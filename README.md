@@ -1,6 +1,6 @@
 # Auto Research Report
 
-基于 SAGE 的 vLLM / vLLM-Ascend 性能优化情报日报流水线。当前版本是可运行脚手架，目标是让三位同学在共同的数据接口上推进采集、分析和交付。
+基于 SAGE 的 vLLM / vLLM-Ascend 性能优化情报日报流水线。
 
 ## 当前能力
 
