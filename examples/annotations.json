@@ -1,0 +1,32 @@
+{
+  "synthetic-kernel-1": {
+    "relevant": true,
+    "category": "kernel",
+    "problem": "GPU 算子存在重复拷贝。",
+    "mechanism": "复用已有缓冲区以减少拷贝。",
+    "evidence_level": "microbenchmark",
+    "performance_summary": "合成材料中，作者报告孤立微基准延迟从 100 us 降到 80 us；不代表端到端收益。",
+    "limitations": ["没有真实模型工作负载。", "没有端到端吞吐或 Ascend 结果。", "PR 尚未合并。"],
+    "evidence_quotes": ["In an isolated microbenchmark, latency changed from 100 us to 80 us.", "No end-to-end throughput, real-model workload or Ascend result was provided."]
+  },
+  "synthetic-ascend-2": {
+    "relevant": true,
+    "category": "kv_cache",
+    "problem": "重复 KV 区间可能造成冗余传输。",
+    "mechanism": "传输前去除被完整包含的区间。",
+    "evidence_level": "proposal",
+    "performance_summary": null,
+    "limitations": ["仅为设计方案，未提供计时或硬件验证。"],
+    "evidence_quotes": ["This is a design proposal with no timing measurements or hardware validation."]
+  },
+  "synthetic-doc-3": {
+    "relevant": false,
+    "category": "other",
+    "problem": "安装指南拼写错误。",
+    "mechanism": "修正文档。",
+    "evidence_level": "none",
+    "performance_summary": null,
+    "limitations": [],
+    "evidence_quotes": ["No runtime code or performance behavior changes."]
+  }
+}

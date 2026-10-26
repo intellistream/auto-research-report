@@ -1,0 +1,58 @@
+import argparse
+import sys
+from datetime import date
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.pipeline import run_pipeline
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate reviewable daily drafts with SAGE")
+    commands = parser.add_subparsers(dest="command", required=True)
+    demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
+    demo.add_argument("--examples", type=Path, default=Path("examples"))
+    demo.add_argument("--analyzer", choices=["fixture", "llm"], default="fixture")
+    live = commands.add_parser("run", help="Analyze a standardized GitHub snapshot")
+    live.add_argument("--input", type=Path, required=True)
+    for command in (demo, live):
+        command.add_argument("--date", type=date.fromisoformat, required=True)
+        command.add_argument("--output", type=Path, default=Path("outputs"))
+        command.add_argument("--backend", choices=["a100", "a6000"])
+        command.add_argument("--max-events", type=int, default=20)
+    args = parser.parse_args()
+    synthetic = args.command == "demo"
+    snapshot_path = args.examples / "events.json" if synthetic else args.input
+    annotations = (
+        args.examples / "annotations.json" if synthetic and args.analyzer == "fixture" else None
+    )
+    try:
+        destination = run_pipeline(
+            snapshot_path,
+            args.date,
+            args.output,
+            annotations_path=annotations,
+            synthetic=synthetic,
+            backend=args.backend,
+            max_events=args.max_events,
+        )
+    except ValidationError:
+        print(
+            "Input or analysis failed schema/evidence validation; inspect the local source.",
+            file=sys.stderr,
+        )
+        return 2
+    except (ValueError, AnalysisError) as exc:
+        # These errors carry explicit configuration/validation messages, not response bodies.
+        print(f"Run failed: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, RuntimeError, KeyError) as exc:
+        # Do not print request/response bodies, source text, environment or credentials.
+        print(
+            f"Run failed ({type(exc).__name__}); no completed draft was published.", file=sys.stderr
+        )
+        return 2
+    print(f"Draft ready for review: {destination / 'report.md'}")
+    return 0

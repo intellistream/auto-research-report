@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-research-report"
+version = "0.1.0"
+description = "Evidence-grounded vLLM and vLLM-Ascend daily drafts orchestrated by SAGE"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "isage==0.3.2.4",
+  "pydantic==2.14.1",
+  "httpx==0.28.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.1.1", "ruff==0.14.14"]
+
+[project.scripts]
+sage-daily = "sage_vllm_daily.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501"]

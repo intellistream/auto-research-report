@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0",
+  "collection_complete": true,
+  "collection_notes": ["合成样例：5 条输入中有 3 条位于目标日期，内容不代表真实 PR。"],
+  "events": [
+    {
+      "event_id": "synthetic-kernel-1",
+      "repository": "vllm-project/vllm",
+      "pr_number": 1,
+      "title": "[合成] 减少算子重复内存拷贝",
+      "url": "https://example.invalid/synthetic/vllm/1",
+      "event_type": "opened",
+      "occurred_at": "2026-10-23T16:00:00Z",
+      "observed_at": "2026-10-25T01:00:00Z",
+      "status": "open",
+      "body": "Synthetic test only. A GPU kernel performs redundant copies. The proposal reuses the existing buffer. In an isolated microbenchmark, latency changed from 100 us to 80 us. No end-to-end throughput, real-model workload or Ascend result was provided. The PR is still open.",
+      "provenance": "synthetic"
+    },
+    {
+      "event_id": "synthetic-ascend-2",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 2,
+      "title": "[合成] KV 传输去重方案",
+      "url": "https://example.invalid/synthetic/vllm-ascend/2",
+      "event_type": "updated",
+      "occurred_at": "2026-10-24T04:00:00Z",
+      "observed_at": "2026-10-25T01:00:00Z",
+      "status": "open",
+      "body": "Synthetic test only. Duplicate KV ranges may cause redundant transfers. The proposed design removes fully contained ranges before transfer. This is a design proposal with no timing measurements or hardware validation.",
+      "provenance": "synthetic"
+    },
+    {
+      "event_id": "synthetic-doc-3",
+      "repository": "vllm-project/vllm",
+      "pr_number": 3,
+      "title": "[合成] 修正文档拼写",
+      "url": "https://example.invalid/synthetic/vllm/3",
+      "event_type": "merged",
+      "occurred_at": "2026-10-24T15:59:59Z",
+      "observed_at": "2026-10-25T01:00:00Z",
+      "status": "merged",
+      "body": "Synthetic test only. Fix a spelling error in the installation guide. No runtime code or performance behavior changes.",
+      "provenance": "synthetic"
+    },
+    {
+      "event_id": "synthetic-next-day-4",
+      "repository": "vllm-project/vllm",
+      "pr_number": 4,
+      "title": "[合成] 次日事件，不应计入",
+      "url": "https://example.invalid/synthetic/vllm/4",
+      "event_type": "opened",
+      "occurred_at": "2026-10-24T16:00:00Z",
+      "observed_at": "2026-10-25T01:00:00Z",
+      "status": "open",
+      "body": "Synthetic boundary test: this event belongs to the next Beijing day.",
+      "provenance": "synthetic"
+    },
+    {
+      "event_id": "synthetic-previous-day-5",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 5,
+      "title": "[合成] 前日事件，不应计入",
+      "url": "https://example.invalid/synthetic/vllm-ascend/5",
+      "event_type": "opened",
+      "occurred_at": "2026-10-23T15:59:59Z",
+      "observed_at": "2026-10-25T01:00:00Z",
+      "status": "open",
+      "body": "Synthetic boundary test: this event belongs to the previous Beijing day.",
+      "provenance": "synthetic"
+    }
+  ]
+}
