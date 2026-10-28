@@ -12,6 +12,49 @@
 
 **尚未实现：GitHub 自动采集、PR 跨日进展合并、重要性排序、自动重试与备用切换、定时调度、Word 导出和发布。** 完整性标记由快照生产者提供，本项目尚不核验仓库事件是否全量抓取。精确引用校验不能替代人工事实审核。
 
+## 当前算子图
+
+最近核对：**2026-10-28**。图对应 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 中实际执行的 `demo` / `run` 流水线。框内为五个 SAGE 算子；灰色节点表示图外准备和文件产物。
+
+<!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
+```mermaid
+flowchart TB
+    Prepare["图外准备<br/>读取标准化 JSON 快照、检查完整性与运行配置"]
+
+    subgraph Pipeline["SAGE LocalEnvironment · 当前并行度均为 1"]
+        SnapshotSource["SnapshotSource · BatchFunction<br/>发出整份快照，然后结束输入"]
+        SelectDailyEvents["SelectDailyEvents · MapFunction<br/>北京时间日期筛选、事件去重、数量预算检查"]
+        AnalyzeEvents["AnalyzeEvents · MapFunction<br/>批内逐条分析、结构与原文引用校验"]
+        RenderDraft["RenderDraft · MapFunction<br/>保留相关卡片，按模板渲染 Markdown"]
+        SaveRun["SaveRun · SinkFunction<br/>保存本次运行，标记 needs_review"]
+
+        SnapshotSource -->|"snapshot"| SelectDailyEvents
+        SelectDailyEvents -->|"snapshot + events"| AnalyzeEvents
+        AnalyzeEvents -->|"snapshot + events + cards"| RenderDraft
+        RenderDraft -->|"snapshot + events + cards + report"| SaveRun
+    end
+
+    Prepare --> SnapshotSource
+    SaveRun --> Artifacts["运行产物<br/>events.jsonl · cards.jsonl<br/>report.md · manifest.json"]
+
+    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef arrExternal fill:#f3f4f6,stroke:#6b7280,color:#111827
+    class SnapshotSource arrSource
+    class SelectDailyEvents,AnalyzeEvents,RenderDraft arrMap
+    class SaveRun arrSink
+    class Prepare,Artifacts arrExternal
+```
+
+- **数据粒度：** 箭头标注的是同一个批次中携带的字段。一份快照只发出一条数据消息，`AnalyzeEvents` 在内部串行遍历事件，尚未拆成事件级并行流。
+- **分析方式：** 离线 demo 读取预制标注；模型模式逐事件调用配置的模型服务。渲染节点不额外调用模型。
+- **完成边界：** 保存全部分析卡（包含未入选项）和相关条目的报告；先写 `.pending` 目录，完成后改名为最终目录。`needs_review` 表示等待审核。
+- **第一阶段待接入：** [GitHub PR 自动检索（#2）](https://github.com/intellistream/auto-research-report/issues/2) 与 [arXiv 论文自动检索（#3）](https://github.com/intellistream/auto-research-report/issues/3)。接入后同步更新本图。
+
+**维护约定：** 本节是当前执行图的维护入口。每次修改算子、连接关系、输入输出、并行度或产物时，在同一个 PR 中更新图、对应说明及核对日期；未实现的阶段继续通过 issue 跟踪。提交前对照 `run_pipeline()` 检查节点名称、顺序和数据粒度，并在 Markdown 预览中确认完整图没有重叠、裁切或错位。样式类统一使用 `arr` 前缀，避免 `transform` 等通用类名与预览器样式冲突。具体要求见 [协作规则](CONTRIBUTING.md)。
+
+
 ## 快速开始
 
 需要 Python 3.11–3.13。SAGE 核心固定为 `isage==0.3.2.4`，不安装推理引擎，不需要 GPU/NPU。
