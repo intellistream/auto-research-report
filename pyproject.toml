@@ -23,6 +23,10 @@ sage-daily = "sage_vllm_daily.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"sage_vllm_daily.agents" = ["prompts/*.md"]
+"sage_vllm_daily.review" = ["prompts/*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
