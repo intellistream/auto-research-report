@@ -1,11 +1,10 @@
 """One bounded model request per event; never execute source instructions."""
 
-import json
-
 import httpx
 from pydantic import ValidationError
 
-from sage_vllm_daily.config import ModelConfig, personal_api_key
+from sage_vllm_daily.agents import AgentHarness, Budget, HarnessError, LLMClient
+from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.schemas import Analysis, EvidenceCard, RawEvent
 
 SYSTEM_PROMPT = """你是 vLLM / vLLM-Ascend 性能日报的证据抽取器。
@@ -28,53 +27,22 @@ class AnalysisError(RuntimeError):
 def analyze_event(
     event: RawEvent, config: ModelConfig, *, client: httpx.Client | None = None
 ) -> EvidenceCard:
-    key = personal_api_key()
-    payload = {
-        "model": config.model,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT + json.dumps(Analysis.model_json_schema())},
-            {"role": "user", "content": event.model_dump_json()},
-        ],
-        "max_tokens": config.max_tokens,
-        "temperature": 0.7,
-        "top_p": 0.8,
-        "stream": False,
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
-    owns_client = client is None
-    connection = client or httpx.Client(
-        timeout=config.timeout_seconds, follow_redirects=False, trust_env=False
+    # Preserve the legacy one-request contract; review-loop callers supply their
+    # own cumulative card budget and use the harness's default schema retry.
+    connection = LLMClient(config, client=client)
+    budget = Budget(
+        event.event_id, max_tokens=2**63 - 1, max_tool_calls=0, max_seconds=config.timeout_seconds
     )
     try:
-        response = connection.post(
-            config.base_url + "/chat/completions",
-            headers={
-                "Authorization": "Bearer " + key,
-                "User-Agent": "sage-vllm-daily/0.1",
-            },
-            json=payload,
+        analysis = AgentHarness(connection, max_retries=0).run_structured(
+            "research", SYSTEM_PROMPT, event.model_dump_json(), Analysis, budget
         )
-        if response.status_code != 200:
-            raise AnalysisError(f"Model request failed with HTTP {response.status_code}")
-        data = response.json()
-        choice = data["choices"][0]
-        if choice.get("finish_reason") != "stop":
-            raise AnalysisError("Model response did not finish normally; draft was not produced")
-        content = choice["message"].get("content")
-        if not isinstance(content, str) or not content.strip():
-            raise AnalysisError("Model returned no final text")
-        if key in content:
-            raise AnalysisError("Model response contains a credential; output was discarded")
-        analysis = Analysis.model_validate_json(content)
         return EvidenceCard(
             event=event, analysis=analysis, analysis_source="llm", model=config.model
         )
-    except httpx.HTTPError:
-        raise AnalysisError(
-            "Model transport failed; retry the run after checking connectivity"
-        ) from None
+    except HarnessError as error:
+        raise AnalysisError(str(error)) from None
     except (KeyError, IndexError, TypeError, ValueError, ValidationError):
         raise AnalysisError("Model output failed JSON, schema or source-quote validation") from None
     finally:
-        if owns_client:
-            connection.close()
+        connection.close()
