@@ -63,7 +63,7 @@ flowchart TB
 ```
 
 - **数据粒度：** 一份快照只发出一条批次 dict 消息，后续箭头保留原有字段。`AnalyzeEvents` 串行遍历 events；`ReviewLoopOperator` 串行遍历 relevant cards；报告循环处理整个报告。`trace` 为共享 Trace 对象，`budgets` 为按卡 ID 保存的 Budget 对象（fixture 模式为空），并非独立流。报告审查新增 `report_review`、`report_review_issues`、`report_review_reason`、`report_review_log`；完整字段表见[架构说明](docs/architecture.md)。
-- **分析方式：** 默认 demo 读取标注，使用规则审查、脚本修订和 fixture 补查，零 token、无网络。`run` / `demo --analyzer llm` 使用 ResearchAgent、规则 + LLMReviewer、SearchAgent，共享每卡预算和 trace。两个循环各在一个 MapFunction 内执行，没有 SAGE 图回边。报告循环默认规则审查与 ExtractiveComposer；渲染不调用模型。
+- **分析方式：** 默认 demo 读取标注，使用规则审查、脚本修订和 fixture 补查，零 token、无网络。`run` / `demo --analyzer llm` 使用 ResearchAgent、规则 + LLMReviewer、SearchAgent，共享每卡预算和 trace。两个循环各在一个 MapFunction 内执行；SAGE 的 `from_future()`/`fill_future()` 反馈边尚未采用。报告循环默认规则审查与 ExtractiveComposer；渲染不调用模型。
 - **完成边界：** 保存全部分析卡（包含未入选项）；仅相关且自动放行的卡片进正文，pending/escalated 的相关卡进入“待核实”。报告审查升级时输出基于卡片重新组合的安全草稿和升级标记，失败候选留在日志。先写 `.pending` 目录，完成后改名。`draft_ready` 只表示产物写完，`needs_review` 始终保留。
 - **采集与研究接线：** GitHub 采集前缀已实现；GitHub PR 和指定版本 arXiv 的定向补查工具已接入 SearchAgent，但 arXiv 批量采集尚未实现。`validate-evidence` 和 `eval` 均为图外独立命令。
 

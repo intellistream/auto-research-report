@@ -32,7 +32,7 @@ flowchart TB
 | ReportReviewLoopOperator | 更新两个报告字段；新增 `report_review`、`report_review_issues`、`report_review_reason`、`report_review_log` |
 | SaveRun | 写文件及 manifest，结束这条流 |
 
-SAGE 0.3.2.4 的 LocalEnvironment/DataStream 不支持此处所需的图回边；两个循环分别在单个 MapFunction 内部执行。flownet 的 `loop()` 尚未验证，未使用。`.sink()` 返回原 DataStream，不提供“写完再继续”的顺序保证；当前保存是末端 sink。
+SAGE 0.3.2.4 的 LocalEnvironment 提供 `env.from_future()` + `DataStream.fill_future()` 反馈边（无内置 max_iterations，退出与防死循环需自行用 filter、轮数字段和守卫实现）；FlowNet 另有 `loop(body, condition, max_iterations)`。本项目目前**未采用、未验证**这两种图级循环，两个循环分别在单个 MapFunction 内部执行。`.sink()` 返回原 DataStream，不提供“写完再继续”的顺序保证；当前保存是末端 sink。
 
 ## 输入：Snapshot / RawEvent
 
