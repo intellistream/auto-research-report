@@ -1,0 +1,129 @@
+{
+  "evidence_items": [
+    {
+      "item_id": "excerpt",
+      "source_type": "arxiv_section",
+      "locator": "https://example.invalid/review/synthetic-paper#section-3",
+      "text": "SYNTHETIC OFFLINE FIXTURE, not a real paper or experiment. Redundant copies increase kernel latency. Removing the redundant copies reduces latency. Kernel microbenchmark: baseline 100 us, optimized 80 us (20% latency reduction), mean of 3 runs. Synthetic accelerator; synthetic model; FP16; single device; 1024 elements; baseline revision fixture-before; candidate revision fixture-after. End-to-end throughput was not measured.",
+      "retrieved_at": "2026-10-28T00:00:00Z",
+      "retrieved_round": 0
+    }
+  ],
+  "round": 0,
+  "review_history": [],
+  "revision_notes": {},
+  "final_status": "pending",
+  "review_status": "needs_review",
+  "schema_version": "2.0",
+  "card_id": "synthetic-review-correct",
+  "title": "SYNTHETIC review fixture: correct",
+  "origin": {
+    "kind": "paper",
+    "url": "https://example.invalid/review/synthetic-paper",
+    "identifier": "synthetic:review-loop",
+    "version": "fixture-v1"
+  },
+  "observed_at": "2026-10-28T00:00:00Z",
+  "event": {
+    "kind": "first_submission",
+    "time": {
+      "precision": "unknown",
+      "timestamp": null,
+      "day": null,
+      "timezone": null,
+      "unknown_reason": "Synthetic fixture has no publication date."
+    },
+    "evidence_ids": [
+      "excerpt"
+    ],
+    "date_note": "Synthetic fixture; not a daily news item."
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": true,
+  "relevance_reason": "Synthetic kernel optimization used only for offline contract tests.",
+  "category": "kernel",
+  "problem": {
+    "text": "Redundant copies increase kernel latency.",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "excerpt"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "Remove redundant copies.",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "excerpt"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "The kernel microbenchmark reports 20% lower latency (100 us to 80 us).",
+      "basis": "author_measurement",
+      "evidence_ids": [
+        "excerpt"
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "measurement_id": "latency",
+      "metric": "kernel latency",
+      "unit": "us",
+      "level": "microbenchmark",
+      "direction": "lower",
+      "baseline": "100",
+      "optimized": "80",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "matched_pair",
+      "attribution": "isolated",
+      "statistic": "mean of 3 runs",
+      "conditions": {
+        "hardware": "synthetic accelerator",
+        "model": "synthetic model",
+        "precision": "FP16",
+        "parallelism": "single device",
+        "workload": "1024 elements",
+        "baseline_revision": "fixture-before",
+        "candidate_revision": "fixture-after",
+        "repetitions": 3
+      },
+      "evidence_ids": [
+        "excerpt"
+      ],
+      "limitations": [
+        "End-to-end throughput was not measured."
+      ]
+    }
+  ],
+  "no_measurement_reason": null,
+  "limitations": [
+    "End-to-end throughput was not measured.",
+    "Synthetic fixture, not a real experiment."
+  ],
+  "unknowns": [],
+  "sources": [
+    {
+      "source_id": "source",
+      "url": "https://example.invalid/review/synthetic-paper",
+      "kind": "paper",
+      "version": "fixture-v1",
+      "captured_at": "2026-10-28T00:00:00Z",
+      "scope": "selected_excerpt",
+      "content": "SYNTHETIC OFFLINE FIXTURE, not a real paper or experiment. Redundant copies increase kernel latency. Removing the redundant copies reduces latency. Kernel microbenchmark: baseline 100 us, optimized 80 us (20% latency reduction), mean of 3 runs. Synthetic accelerator; synthetic model; FP16; single device; 1024 elements; baseline revision fixture-before; candidate revision fixture-after. End-to-end throughput was not measured.",
+      "sha256": "bcd357527572d4d196b347e54966fb98fab408a40df2642448b9d89795ce83ba"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "excerpt",
+      "source_id": "source",
+      "locator": "Section 3, synthetic microbenchmark",
+      "quote": "SYNTHETIC OFFLINE FIXTURE, not a real paper or experiment. Redundant copies increase kernel latency. Removing the redundant copies reduces latency. Kernel microbenchmark: baseline 100 us, optimized 80 us (20% latency reduction), mean of 3 runs. Synthetic accelerator; synthetic model; FP16; single device; 1024 elements; baseline revision fixture-before; candidate revision fixture-after. End-to-end throughput was not measured."
+    }
+  ],
+  "annotation_origin": "llm"
+}

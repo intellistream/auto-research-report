@@ -1,0 +1,127 @@
+{
+  "correct": {
+    "card_id": "synthetic-review-correct",
+    "round": 0,
+    "decision": "pass",
+    "issues": [],
+    "claim_checks": [
+      {
+        "claim": "Redundant copies increase kernel latency.",
+        "field": "problem",
+        "verdict": "supported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      },
+      {
+        "claim": "Remove redundant copies.",
+        "field": "mechanism",
+        "verdict": "supported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      },
+      {
+        "claim": "The kernel microbenchmark reports 20% lower latency (100 us to 80 us).",
+        "field": "performance",
+        "verdict": "supported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      }
+    ],
+    "escalate_reason": null
+  },
+  "overclaim": {
+    "card_id": "synthetic-review-overclaim",
+    "round": 0,
+    "decision": "revise",
+    "issues": [
+      {
+        "issue_id": "issue-overclaim",
+        "card_id": "synthetic-review-overclaim",
+        "field": "performance",
+        "claim": "End-to-end throughput improved by 20%.",
+        "issue_type": "overclaim",
+        "target": "research",
+        "search_hint": null,
+        "severity": "major",
+        "source": "rule",
+        "fingerprint": "6e31271111be8263b228f78f399d77063d648fb1e96584eb13d7652830bb8731"
+      }
+    ],
+    "claim_checks": [
+      {
+        "claim": "Redundant copies increase kernel latency.",
+        "field": "problem",
+        "verdict": "supported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      },
+      {
+        "claim": "Remove redundant copies.",
+        "field": "mechanism",
+        "verdict": "supported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      },
+      {
+        "claim": "End-to-end throughput improved by 20%.",
+        "field": "performance",
+        "verdict": "unsupported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      }
+    ],
+    "escalate_reason": null
+  },
+  "number_mismatch": {
+    "card_id": "synthetic-review-number_mismatch",
+    "round": 0,
+    "decision": "revise",
+    "issues": [
+      {
+        "issue_id": "issue-number_mismatch",
+        "card_id": "synthetic-review-number_mismatch",
+        "field": "performance",
+        "claim": "The kernel microbenchmark reports 30% lower latency (100 us to 70 us).",
+        "issue_type": "number_mismatch",
+        "target": "research",
+        "search_hint": null,
+        "severity": "major",
+        "source": "rule",
+        "fingerprint": "fb247162d805752870144dcd8d5efa139bab098eaffc8b287c4957e8324a9bc4"
+      }
+    ],
+    "claim_checks": [
+      {
+        "claim": "Redundant copies increase kernel latency.",
+        "field": "problem",
+        "verdict": "supported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      },
+      {
+        "claim": "Remove redundant copies.",
+        "field": "mechanism",
+        "verdict": "supported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      },
+      {
+        "claim": "The kernel microbenchmark reports 30% lower latency (100 us to 70 us).",
+        "field": "performance",
+        "verdict": "unsupported",
+        "evidence_item_ids": [
+          "excerpt"
+        ]
+      }
+    ],
+    "escalate_reason": null
+  }
+}

@@ -38,6 +38,83 @@ flowchart LR
 
 源文本是不可信数据，分析器没有执行命令或调用工具的能力。只把待分析 PR 文本发送到显式配置的模型 endpoint，不发送密钥表、Slack 历史或本地研究文件。
 
+## 审查循环契约（T1）
+
+循环入口统一从 `sage_vllm_daily.schemas` 导入。`EvidenceCardV2` **继承**
+`sage_vllm_daily.evidence.EvidenceCardV2`，保留其 problem / mechanism / effects、
+measurements / conditions、sources / evidence 及全部原文、哈希、引用和测量校验；
+没有复制一套分析模型。旧 `EvidenceCard` 保留 v1 分析结构，并共享 `ReviewState`。
+旧 v1 JSON 和现有七张 v2 种子均可直接解析，新增字段默认为空、`round=0`、
+`final_status=pending`、`review_status=needs_review`，无需推测或补造历史。
+v1 的循环 `card_id` 读取 `event.event_id`（只读属性，不新增序列化字段）。
+
+本节只定义数据接口，不表示 ReviewLoop 已接入流水线。循环应在单个 SAGE
+MapFunction 内部执行，直到放行或守卫升级，不以固定两轮作为完成条件。
+
+| 契约 / 字段 | 归属与语义 |
+| --- | --- |
+| `EvidenceItem` | Collect / Search 提供原始证据：`item_id`、`source_type`、`locator`、`text`、带时区的 `retrieved_at`、非负整数 `retrieved_round`；0 表示初始采集。`text` 原样保留。 |
+| `ReviewIssue` | Review 提供 `issue_id`、`card_id`、`field`、`claim`、`issue_type`、`target`、`search_hint`、`severity`、`source`、`fingerprint`。`target=search` 必须有非空检索提示；research 重写，human 人工处理。 |
+| `ClaimCheck` | Review 对某一 `claim` / `field` 给出 supported / partial / unsupported，以及 `evidence_item_ids`；supported / partial 至少引用一条证据。 |
+| `ReviewVerdict` | Review 返回 `card_id`、非负 `round`、pass / revise / escalate、`issues`、`claim_checks`、`escalate_reason`。pass 禁止 blocker / major 和 unsupported claim；escalate 必须有非空理由，预算耗尽时可以没有 issues。问题必须属于同一卡且 issue_id 不重复。 |
+| `SearchOutcome` | Search 按 `issue_id` 返回 `found` 和去重后的 `new_item_ids`。found=true 但没有新 ID 表示只找到了已知证据；found=false 不允许返回新 ID。枯竭守卫依据新证据，而非只看 found。 |
+| `LoopGuardConfig` | 编排层提供正数预算 `max_tokens_per_card`、`max_tool_calls_per_card`、有限的 `max_seconds_per_card`；三个预算必须显式配置。`max_rounds=8`、`no_progress_rounds=2` 为默认兜底。 |
+| `evidence_items` | 卡片追加保存初始和补查证据；item_id 唯一，retrieved_round 不得大于卡片 round。 |
+| `round` / `review_history` | ReviewLoop 管理轮数并追加 `list[ReviewVerdict]`。历史属于同一卡，轮数严格递增且不超过当前轮；claim check 只能引用该审查轮已采集的 evidence_items。 |
+| `revision_notes` | Research 写入 `dict[issue_id, RevisionNote]`；每项是 `{status: fixed / weakened / removed / cannot_fix, explanation: 非空说明}`，不能用辩解替代复审。 |
+| `final_status` / `review_status` | ReviewLoop 管理 pending / passed / escalated 与 needs_review / auto_passed / escalated。预期配对为 pending + needs_review、passed + auto_passed、escalated + escalated；auto_passed 只代表自动审查通过，不代表人工批准。 |
+
+`source_type` 仅允许 pr_body、review_comment、issue_comment、diff、arxiv_abstract、
+arxiv_section、arxiv_table。`locator` 保留工具给出的 URL+锚点、文件:行或章节号；
+契约只要求非空，不用单一 URL 正则排除合法文件或章节定位。来源内容均是不可信数据。
+v2 的 `sources` / `evidence` 继续作为结论引用的真值，`evidence_items` 是循环检索视图，
+不能用它绕过原有的逐字引用校验。工具应在同一原文片段上复用 evidence_id 作为 item_id，
+并维护快照和证据片段；新的来源类型到旧 SourceSnapshot.kind 的映射须显式处理。
+v1 的 evidence_quotes 可逐字引用原 event.body 或补查的 EvidenceItem.text，旧数据校验不变。
+
+问题字段 `performance` 对应 v1 的 performance_summary / evidence_level，或 v2 的
+effects / measurements；`conditions` 对应 v2 measurements[].conditions，v1 缺失条件
+记录在 limitations。`format` 面向表达和格式，其余字段沿用同名分析内容。
+
+`ReviewIssue.make_fingerprint(field, issue_type, claim) -> str` 对 claim 执行 Unicode
+NFKC、casefold、连续空白折叠，再对 `[field, issue_type, normalized_claim]` 的 UTF-8
+紧凑 JSON 求 SHA-256。保留标点、符号和数字，避免合并不同数值或正负方向。
+构造 ReviewIssue 时省略 fingerprint 会自动生成；显式传入的值必须一致。issue_id、
+card_id、severity、source 不参与指纹，避免每轮重新编号掩盖无进展。
+
+`card_content_hash(card: EvidenceCard | evidence.EvidenceCardV2) -> str` 返回 SHA-256，
+用于检测分析内容回到历史状态。v1 哈希 Analysis 中除 evidence_quotes 外的字段；
+v2 哈希 relevant、relevance_reason、category、problem、mechanism、effects、measurements、
+no_measurement_reason、limitations、unknowns，递归排除 evidence_ids / measurement_id。
+保留分析列表顺序，JSON 对象键排序；来源、定位、证据、身份、标题、时间、模型、审查记录、
+修订说明和状态均不参与。因此只补查、换引用 ID 或增加轮数不会掩盖内容重复。
+
+ReviewLoop 仍须执行状态转换和守卫，检查规则层零失败、所有待发布 claim 均已覆盖、
+partial 的限制确实写入 limitations，并保证最终状态对应最后一次审查。Pydantic 只能
+检查结构及引用，不能判断自然语言是否真的被支持；空 claim_checks 也不代表自动放行。
+编排层须按问题指纹跟踪无进展与补查枯竭、按内容哈希检测振荡，并计算实际资源用量。
+每轮审查使用新上下文，只读卡片内容与证据，不把 revision_notes 当作支持证据。
+
+与已有 workflow 契约的衔接：AnalysisRevision 仍是分析版本与 claim_id 路径的外层协议；
+VerificationResult / Finding 和 SupplementResult 仍服务于已有算子示例。
+本次按循环任务要求新增的 ReviewVerdict / ReviewIssue 是卡片轮次反馈，SearchOutcome
+是按问题汇总的检索结果，不替代原始 materials。旧 Finding 只有 blocking / warning，
+也没有 search_hint、稳定指纹和 claim_checks，不能无损强制转换成新接口。
+后续 T6–T9 应显式绑定 task_id / card_id、revision / round、claim_id / field，
+从 SupplementResult.materials 去重后生成 SearchOutcome。不得沿用旧 DecisionInput
+默认两轮作为新循环策略，也不得把旧 pass 直接当作新自动放行。
+
+由于本任务只允许修改 schemas.py，原 evidence.py、导出的 v2 JSON Schema 和
+workflow 模板仍表示旧 v2 基础契约。需要循环字段的调用方应使用
+`schemas.EvidenceCardV2` 及其 `model_json_schema()`；旧基础类型不能读取带扩展字段的
+完整 JSON，直接经旧 AnalysisRevision 序列化也不能保证保留扩展状态。接线任务须显式
+维护循环卡片，模板和旧入口的同步升级交由后续任务处理，不以静默丢字段兼容。
+
+离线 fixture 见 `examples/review/`：correct、overclaim、number_mismatch 三张合成 v2
+卡共享同一原文及哈希；后两张分别夸大为端到端吞吐、将 80 us 错写为 70 us。
+`expected-verdicts.json` 单独保存预期结果，卡片均保持 pending / needs_review，
+不能把测试标签作为真实审查历史。它们验证契约可承载待审错误，不宣称规则审查器已实现。
+
 ## 输出与失败语义
 
 每次运行产生独立目录：`outputs/<date>/<mode>-<run_id>/`。
