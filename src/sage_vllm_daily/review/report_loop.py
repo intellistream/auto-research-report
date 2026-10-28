@@ -27,6 +27,7 @@ from sage_vllm_daily.reporting import (
     entry_from_card,
     evidence_level,
     is_relevant,
+    needs_verification,
 )
 from sage_vllm_daily.schemas import LoopGuardConfig, ReviewIssue, ReviewVerdict
 
@@ -116,9 +117,7 @@ def rule_review_report(
     if [(s.key, s.title) for s in report.sections] != expected_sections:
         add("栏目名称、顺序或数量不符合 ReportProfile")
     by_id = {card.card_id: card for card in cards}
-    pending = {
-        card.card_id for card in cards if is_relevant(card) and card.review_status != "auto_passed"
-    }
+    pending = {card.card_id for card in cards if needs_verification(card)}
     actual_pending = []
     body_ids = set()
     highlight_ids = []
@@ -129,7 +128,10 @@ def rule_review_report(
         for entry in section.entries:
             location = f"{section.key}/{entry.card_id}"
             card = by_id.get(entry.card_id)
-            if card is None or not is_relevant(card):
+            if card is None or (
+                not is_relevant(card)
+                and not (section.key == "pending" and needs_verification(card))
+            ):
                 add(f"{location} 未引用有效的相关卡片", "unsupported")
                 continue
             if section.key == "pending":

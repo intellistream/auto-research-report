@@ -134,6 +134,14 @@ def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
             add("no_measurement_reason", "performance", card.no_measurement_reason)
     for index, text in enumerate(sorted(limitations)):
         add(f"limitations.{index}", "limitations", text)
+    content = card.analysis if isinstance(card, EvidenceCard) else card
+    if not content.relevant:
+        units, fields, limitations = [], {}, set()
+        add(
+            "relevance",
+            "relevance",
+            {"relevant": False, "relevance_reason": content.relevance_reason},
+        )
     if not units:
         raise ValueError("Card has no reviewable content")
     aliases = _evidence_aliases(card)
@@ -297,6 +305,15 @@ def _response_schema(card, units, limitations, previous, trace, budget):
                     raw = {**raw, "problem": None}  # Even malformed problems are irrelevant.
                 try:
                     unit = _UnitJudgment.model_validate(raw)
+                    if scope[unit_id]["field"] == "relevance":
+                        if unit.verdict == "partial":
+                            raise ValueError("Relevance requires a binary judgment")
+                        if unit.verdict == "unsupported" and unit.problem is not None:
+                            # The model judges one unit; code owns the repair route.
+                            unit.problem.target = "research"
+                            unit.problem.issue_type = "unsupported"
+                            unit.problem.severity = "blocker"
+                            unit.problem.search_hint = None
                     _normalize(unit, evidence_ids, limitations)
                 except (ValidationError, ValueError):
                     invalid.add(unit_id)

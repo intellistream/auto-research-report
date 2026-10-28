@@ -413,14 +413,17 @@ def test_demo_cli_and_replay_log(examples, tmp_path, monkeypatch, capsys):
     manifest_path = next(tmp_path.rglob("manifest.json"))
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     destination = manifest_path.parent
-    assert manifest["auto_passed_cards"] == manifest["escalated_cards"] == 1
+    assert manifest["auto_passed_cards"] == 2 and manifest["escalated_cards"] == 1
+    assert manifest["irrelevant_cards"] == manifest["confirmed_irrelevant_cards"] == 1
+    assert manifest["reclassified_relevant_cards"] == 0
+    assert manifest["review_rounds"]["synthetic-doc-3"] == 1
     assert manifest["guard_triggers"] == {"no_progress": 1}
     assert manifest["review_rounds"]["synthetic-kernel-1"] == 2
     records = [
         json.loads(line)
         for line in (destination / "review_log.jsonl").read_text(encoding="utf-8").splitlines()
     ]
-    assert len(records) == 4
+    assert len(records) == 5
     for record in records:
         before = EvidenceCard.model_validate(record["before"])
         after = EvidenceCard.model_validate(record["after"])
@@ -449,6 +452,8 @@ def test_no_review_stays_pending(examples, tmp_path):
     )
     manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
     assert not manifest["review_enabled"]
+    assert manifest["irrelevant_cards"] == 1
+    assert manifest["confirmed_irrelevant_cards"] == manifest["reclassified_relevant_cards"] == 0
     assert manifest["auto_passed_cards"] == manifest["escalated_cards"] == 0
     assert not (destination / "review_log.jsonl").read_text(encoding="utf-8")
     assert "未执行自动审查" in (destination / "report.md").read_text(encoding="utf-8")

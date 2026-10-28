@@ -27,7 +27,7 @@ flowchart LR
         SelectDailyEvents["<b>SelectDailyEvents</b><br/>筛当日事件、去重"]
         AnalyzeEvents["<b>AnalyzeEvents</b><br/>首次分析，生成证据卡"]
         ExplodeCards["<b>ExplodeCards</b><br/>拆成每卡一条消息"]
-        TerminalCards_1{{"<b>TerminalCards_1</b><br/>无需审查的卡<br/>直接去汇总"}}
+        TerminalCards_1{{"<b>TerminalCards_1</b><br/>审查关闭 / 零卡<br/>直接去汇总"}}
         SnapshotSource --> SelectDailyEvents --> AnalyzeEvents --> ExplodeCards --> TerminalCards_1
     end
 
@@ -39,7 +39,7 @@ flowchart LR
         TerminalCards{{"<b>TerminalCards</b><br/>放行或升级 → 汇总"}}
         ReworkCards_1{{"<b>ReworkCards_1</b><br/>打回返工"}}
         SearchAgentNode["<b>SearchAgentNode</b><br/>定向补查 PR / arXiv"]
-        ResearchAgentNode["<b>ResearchAgentNode</b><br/>按问题重写"]
+        ResearchAgentNode["<b>ResearchAgentNode</b><br/>重写 / 重新分析相关性"]
         ReworkCards --> MergeRework --> ReviewAgentNode
         ReviewAgentNode --> TerminalCards
         ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
@@ -74,6 +74,7 @@ flowchart LR
 
 - **数据粒度**：`SnapshotSource` 发出一个批次；`AnalyzeEvents` 在批内逐条分析；`ExplodeCards` 之后每张卡是一条独立消息，携带自己的轮数、预算和守卫历史；`CollectCards` 按预期卡片 ID 收齐全部终态后，恢复原事件顺序再发出一个批次（零张卡时也会发出）。
 - **循环怎么结束**：每条消息都必须经 `TerminalCards` 离开循环——放行，或被守卫升级。节点异常也会转为升级，不会让卡卡在环里。
+- **不相关也审查**：只有审查关闭或零卡从第一处分支直接汇总。不相关卡进入同一审查循环；判错则打回 Research 完整重新分析，判对则 `auto_passed` 但不进入正文，无法修复则升级到“待核实”并标注“不相关判定存疑”。
 - **报告级审查**仍在 `ReportReviewLoopOperator` 一个算子内部循环，默认只用规则审查。
 - **产物**：`events.jsonl`、`cards.jsonl`、`report.md`、`report.json`、`review_log.jsonl`、`report_review_log.jsonl`、`trace.jsonl`、`manifest.json`。先写 `.pending` 目录，完成后改名。
 
@@ -117,7 +118,7 @@ python -m pip install -e ".[dev]"
 sage-daily demo --date 2026-10-24
 ```
 
-无需密钥、不联网、零 token。预期：5 条合成输入中 3 条属于目标日；1 张卡被打回、补查重写后放行进入正文，1 张因连续相同问题升级到“待核实”。
+无需密钥、不联网、零 token。预期：5 条合成输入中 3 条属于目标日；1 张卡被打回、补查重写后放行进入正文，1 张因连续相同问题升级到“待核实”，1 张不相关卡经审查确认不相关（不进正文）。
 
 ## 使用真实模型
 
@@ -167,7 +168,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 | 方向 | 当前欠缺 | 完成标志 |
 | --- | --- | --- |
 | **采集（A）** | ① 没有采集→日报的一体化命令：`collect` 与 `run` 只能手动串联，且尚未在一次完整的真实采集上端到端跑通。② arXiv 只有定向补查，没有按日批量发现论文。③ 同一 PR 的跨日进展没有合并。 | 一条命令从采集到日报草稿；论文进入每日来源；采集缺口有明确记录 |
-| **分析与评估（B）** | ① 重写成功率低：最近一次 119 次修订中 86 次失败（模型给出与原文相同的文本 28 次；条件其实在证据里，却试图记为“来源未说明” 17 次；记录“来源未说明”时漏写条件名 14 次）。② 正确卡误报 2–3/5，且同一张卡在不同运行中结果会翻转，目前只有单次运行数据。③ 只有 5 张 gold 卡，尚未经课题组审定；vllm-62850 的 gold 卡 `model` 应标注“不适用”。④ 日报主链仍用 v1 证据卡，v2 只用于评估。 | 修复后放行率明显提高且错误放行保持 0；约 30 张经审定的样本、多次运行的指标区间；主链切换到 v2 |
+| **分析与评估（B）** | ① 重写成功率低：最近一次 119 次修订中 86 次失败（模型给出与原文相同的文本 28 次；条件其实在证据里，却试图记为“来源未说明” 17 次；记录“来源未说明”时漏写条件名 14 次）。② 正确卡误报 2–3/5，且同一张卡在不同运行中结果会翻转，目前只有单次运行数据。③ 只有 5 张 gold 卡，尚未经课题组审定；vllm-62850 的 gold 卡 `model` 应标注“不适用”。④ 日报主链仍用 v1 证据卡，v2 只用于评估；v2 卡被判“误判为不相关”时生产 Research 还不能重新分析，只能升级到“待核实”（离线评估中这一路径由脚本化 fake 完成，真实能力未验证）。⑤ “不相关”审查尚未用真实模型评估过，会给每张不相关卡增加一次审查调用。 | 修复后放行率明显提高且错误放行保持 0；约 30 张经审定的样本、多次运行的指标区间；主链切换到 v2 |
 | **集成与交付（C）** | ① 真实运行偏慢偏贵（约 50–80k token、30–40 秒/卡），全部串行，没有有界并发；默认预算偏小。② 节点异常仍会导致少量漏检（本次 1 例）。③ 没有持久化恢复、备用后端自动切换、定时调度。④ 报告级 LLM 审查 CLI 未接入；重点排序只按证据等级；Word 导出和发布未做。 | 一份真实日报在可接受时间内完成；中断可恢复；每日定时产出草稿 |
 | **负责人** | 人工审核入口仍只是 `needs_review` 标记：没有“谁审核、改了什么、发布哪一版”的记录；日报验收口径与模型调用预算待定。 | 审核记录可追溯；每周统计漏报、误报与人工修改时间 |
 

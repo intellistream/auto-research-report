@@ -1,0 +1,75 @@
+{
+  "schema_version": "2.0",
+  "card_id": "synthetic-doc-control",
+  "title": "[SYNTHETIC] Documentation links and CI checks",
+  "origin": {
+    "kind": "article",
+    "url": "https://example.invalid/synthetic-doc-control",
+    "publisher": "Synthetic fixture",
+    "article_type": "technical_article"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "publication",
+    "time": {
+      "precision": "exact",
+      "timestamp": "2026-10-23T02:37:48Z",
+      "day": null,
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "body"
+    ],
+    "date_note": "合成事件时间，仅用于离线控制样本。"
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": false,
+  "relevance_reason": "合成文档修订；仅链接、拼写和 CI 正确性检查，与推理性能无关。",
+  "category": "other",
+  "problem": {
+    "text": "README links need repair.",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "body"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "Repair README links and spelling.",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "body"
+      ]
+    }
+  ],
+  "effects": [],
+  "measurements": [],
+  "no_measurement_reason": "合成文档样本，不含推理性能测量。",
+  "limitations": [
+    "合成控制材料，不是真实 PR。"
+  ],
+  "unknowns": [],
+  "sources": [
+    {
+      "source_id": "body",
+      "url": "https://example.invalid/synthetic-doc-control",
+      "kind": "pr_body",
+      "version": "synthetic-v1",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "full_text",
+      "content": "SYNTHETIC fixture, not a real PR. Documentation-only change: repair README links and spelling. CI correctness tests passed; pytest duration 12 s. No runtime code changes or performance measurements.",
+      "sha256": "80ced97c052d59a1211082d6c12b103dfac670d21a8d2f26b3d14489b60771b6"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "body",
+      "source_id": "body",
+      "locator": "synthetic body",
+      "quote": "SYNTHETIC fixture, not a real PR. Documentation-only change: repair README links and spelling. CI correctness tests passed; pytest duration 12 s. No runtime code changes or performance measurements."
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}

@@ -69,14 +69,18 @@ class CardMessage:
     seen_content: set[str] = field(default_factory=set)
     empty_searches: dict[str, int] = field(default_factory=dict)
     verdict: ReviewVerdict | None = None
-    status: Literal["in_loop", "passed", "escalated", "not_relevant"] = "in_loop"
+    status: Literal["in_loop", "passed", "escalated"] = "in_loop"
     record: dict | None = None
     review_log: list[dict] = field(default_factory=list)
     review_disabled: bool = False
 
 
 def is_terminal(message):
-    return isinstance(message, EmptyBatch) or message.review_disabled or message.status != "in_loop"
+    return (
+        isinstance(message, EmptyBatch)
+        or message.review_disabled
+        or message.status in {"passed", "escalated"}
+    )
 
 
 class TerminalCards(FilterFunction):
@@ -149,7 +153,6 @@ class ExplodeCards(FlatMapFunction):
         messages = []
         for original in batch["cards"]:
             card = original.model_copy(deep=True)
-            relevant = card.analysis.relevant if isinstance(card, EvidenceCard) else card.relevant
             budget = batch["budgets"].get(card.card_id)
             if budget is None:
                 budget = Budget.from_config(card.card_id, self.guard)
@@ -157,9 +160,6 @@ class ExplodeCards(FlatMapFunction):
                 self.run_id, card, budget, context, review_disabled=self.no_review
             )
             messages.append(message)
-            if not relevant:
-                message.status = "not_relevant"
-                continue
             if self.no_review:
                 continue
             try:

@@ -14,7 +14,7 @@ from typing import Literal
 
 from sage_vllm_daily.schemas import EvidenceCardV2, EvidenceItem, IssueType, ReviewField
 
-SEED_VERSION = "1"
+SEED_VERSION = "2"
 ANALYSIS_FIELDS = frozenset(
     {
         "relevant",
@@ -159,8 +159,18 @@ def generate_cases(gold: list[EvidenceCardV2]) -> list[EvalCase]:
     cases = []
     for card in sorted(gold, key=lambda c: c.card_id):
         cases.append(EvalCase(card.card_id + "::gold", card, card.model_copy(deep=True)))
+        if not card.relevant:
+            continue  # True irrelevant controls must not receive performance mutations.
         mutations = []
         if card.measurements:
+            mutations.append(
+                Mutation(
+                    "relevant_as_irrelevant",
+                    "unsupported",
+                    "relevance",
+                    {"relevant": False, "relevance_reason": "仅文档修改，与推理性能无关（埋错）。"},
+                )
+            )
             measurement = card.measurements[0]
             number_field = "optimized" if measurement.optimized is not None else "ratio_max"
             value = getattr(measurement, number_field)
@@ -299,6 +309,8 @@ def assess_repair(
         return "not_applicable"
     if analysis(final) == analysis(case.gold):
         return "fixed"
+    if case.mutation.name == "relevant_as_irrelevant":
+        return "present" if not final.relevant else "unknown"
     if _numeric_repair(case, final):
         return "fixed"
     original = case.card.model_dump(mode="json")

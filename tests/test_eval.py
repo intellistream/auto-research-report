@@ -43,7 +43,7 @@ def cases():
 
 
 def test_seed_generation_preserves_evidence_and_is_deterministic(cases):
-    assert len([c for c in cases if c.mutation is None]) == 5
+    assert len([c for c in cases if c.mutation is None]) == 6
     assert {c.mutation.name for c in cases if c.mutation} == {
         "changed_number",
         "deleted_condition",
@@ -51,6 +51,7 @@ def test_seed_generation_preserves_evidence_and_is_deterministic(cases):
         "gpu_as_ascend",
         "gain_without_data",
         "citation_mismatch",
+        "relevant_as_irrelevant",
     }
     assert [c.expected() for c in cases] == [c.expected() for c in generate_cases(load_gold(SUITE))]
     assert len({c.case_id for c in cases}) == len(cases)
@@ -373,7 +374,47 @@ def test_missing_or_duplicate_gold_and_explicit_missing_previous_fail(tmp_path):
 
 def test_seed_source_copies_retain_provenance():
     for path in (SUITE / "gold").glob("*.json"):
+        if path.stem == "synthetic-doc-control":
+            assert "SYNTHETIC" in json.loads(path.read_text("utf-8"))["sources"][0]["content"]
+            continue
         assert path.read_bytes() == (SUITE.parent / "evidence" / path.name).read_bytes()
         assert (
             json.loads(path.read_text("utf-8"))["annotation_origin"] == "assistant_source_checked"
         )
+
+
+def test_relevance_oracle_requires_complete_analysis_restoration(cases):
+    case = next(c for c in cases if c.mutation and c.mutation.name == "relevant_as_irrelevant")
+    result = case.card.model_copy(update={"relevant": True}, deep=True)
+    assert assess_repair(case, result) == "unknown"
+    assert assess_repair(case, case.card) == "present"
+    assert assess_repair(case, case.gold) == "fixed"
+
+
+def test_relevance_fixture_detection_and_true_irrelevant_control(cases):
+    variants = [c for c in cases if c.mutation and c.mutation.name == "relevant_as_irrelevant"]
+    assert len(variants) == 4
+    for case in variants:
+        result = evaluate_case(
+            case, mode="fixture", guard=DEFAULT_GUARD, agent_factory=fixture_agents
+        )
+        assert result["detected"] and result["oracle"] == "fixed"
+        assert result["final_card"]["relevant"]
+        assert any(i["field"] == "relevance" for i in result["initial_issues"])
+    control = next(c for c in cases if not c.gold.relevant)
+    result = evaluate_case(
+        control, mode="fixture", guard=DEFAULT_GUARD, agent_factory=fixture_agents
+    )
+    assert result["initial_decision"] == "pass" and result["auto_passed"]
+    assert not result["final_card"]["relevant"] and result["rounds"] == 1
+
+
+def test_original_sixteen_variants_do_not_regress(cases):
+    variants = [c for c in cases if c.mutation and c.mutation.name != "relevant_as_irrelevant"]
+    assert len(variants) == 16
+    for case in variants:
+        result = evaluate_case(
+            case, mode="fixture", guard=DEFAULT_GUARD, agent_factory=fixture_agents
+        )
+        assert result["detected"]
+        assert not (result["auto_passed"] and result["oracle"] == "present")

@@ -126,6 +126,78 @@ def first_group(unit):
     return {"units": [unit, judgment("mechanism.0")]}
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("verdict", ["supported", "unsupported"])
+def test_irrelevant_uses_one_binary_relevance_unit(examples, snapshot, legacy, verdict):
+    card = next(c for c in load_gold(examples / "eval") if not c.relevant)
+    if legacy:
+        card = EvidenceCard(
+            event=snapshot.events[0],
+            analysis=Analysis(
+                relevant=False,
+                relevance_reason="Documentation only.",
+                category="other",
+                problem="",
+                mechanism="",
+                performance_summary=None,
+                evidence_level="none",
+                limitations=[],
+                evidence_quotes=[],
+            ),
+            analysis_source="fixture",
+            evidence_items=card.evidence_items,
+        )
+    check = judgment("relevance", evidence_item_ids=["body"])
+    if verdict == "unsupported":
+        check = disputed("relevance", target="search", issue_type="evidence_gap", search_hint=HINT)
+        check["evidence_item_ids"] = ["body"]
+    result, requests = run(card, [{"units": [check]}])
+    assert len(requests) == 1
+    payload = request_payload(requests[0])
+    assert payload["units"] == [
+        {
+            "unit_id": "relevance",
+            "field": "relevance",
+            "content": {
+                "relevant": False,
+                "relevance_reason": (card.analysis if legacy else card).relevance_reason,
+            },
+        }
+    ]
+    assert result.claim_checks[0].verdict == verdict
+    assert result.claim_checks[0].field == "relevance"
+    assert result.decision == ("pass" if verdict == "supported" else "revise")
+    if verdict == "unsupported":
+        issue = result.issues[0]
+        assert (issue.field, issue.target, issue.issue_type, issue.severity) == (
+            "relevance",
+            "research",
+            "unsupported",
+            "blocker",
+        )
+        assert issue.search_hint is None
+
+
+def test_llm_confirmation_does_not_override_rule_relevance_signal(card):
+    card.relevant = False
+    result, _ = run(card, [{"units": [judgment("relevance")]}])
+
+    class Accept:
+        def review(self, view, round):
+            return result
+
+    gated = CompositeReviewer(Accept()).review(card, card.round)
+    assert gated.decision == "revise"
+    assert any(i.field == "relevance" and i.source == "rule" for i in gated.issues)
+
+
+def test_relevance_partial_is_not_a_confirmation(card):
+    card.relevant = False
+    reply = {"units": [disputed("relevance", verdict="partial")]}
+    with pytest.raises(HarnessError, match="unchecked units"):
+        run(card, [reply, reply], max_retries=0)
+
+
 @pytest.mark.parametrize("filename", ["correct", "overclaim", "number_mismatch"])
 @pytest.mark.parametrize("max_units,calls", [(1, 7), (2, 4), (6, 4), (100, 4)])
 def test_partition_schema_and_code_owned_claims(examples, filename, max_units, calls):

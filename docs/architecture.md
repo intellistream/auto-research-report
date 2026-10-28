@@ -1,6 +1,6 @@
 # 架构与数据契约
 
-最近核对：**2026-10-28，T13 图级反馈迁移**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
+最近核对：**2026-10-29，T14 不相关判定审查**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
 `collect` 是另一条独立执行链：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集实现为 GitHub。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
 
@@ -10,14 +10,14 @@ flowchart TB
     SelectDailyEvents["SelectDailyEvents · MapFunction"]
     AnalyzeEvents["AnalyzeEvents · MapFunction"]
     ExplodeCards["ExplodeCards · FlatMapFunction<br/>CardMessage / 零卡标记"]
-    ReworkCards["ReworkCards · FilterFunction<br/>相关且启用审查"]
-    TerminalCards_1["TerminalCards_1 · FilterFunction<br/>不相关 / 跳过审查 / 零卡"]
+    ReworkCards["ReworkCards · FilterFunction<br/>启用审查，含不相关卡"]
+    TerminalCards_1["TerminalCards_1 · FilterFunction<br/>审查关闭 / 零卡"]
     MergeRework["MergeRework · MapFunction<br/>合流与 guard_bug 兜底"]
     ReviewAgentNode["ReviewAgentNode · MapFunction<br/>审查、门控、守卫"]
     TerminalCards["TerminalCards · FilterFunction<br/>passed / escalated"]
     ReworkCards_1["ReworkCards_1 · FilterFunction<br/>in_loop"]
     SearchAgentNode["SearchAgentNode · MapFunction<br/>补查；无 search 问题则透传"]
-    ResearchAgentNode["ResearchAgentNode · MapFunction<br/>修订、记日志、round + 1"]
+    ResearchAgentNode["ResearchAgentNode · MapFunction<br/>修订或重新分析、记日志、round + 1"]
     CollectCards["CollectCards · MapFunction<br/>收齐终态，恢复原事件顺序"]
     RenderDraft["RenderDraft · MapFunction"]
     ReportReviewLoopOperator["ReportReviewLoopOperator · MapFunction<br/>报告级内部循环保持现状"]
@@ -45,7 +45,7 @@ flowchart TB
     class SaveRun arrSink
 ```
 
-2026-10-28 对照 T13 demo 实际 `env.pipeline` 核对：16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal；ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。没有有界并发或分布式执行。
+2026-10-29 对照 T14 demo 实际 `env.pipeline` 核对：16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal；ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。没有有界并发或分布式执行。
 
 | 算子 | 输入输出与状态 |
 | --- | --- |
@@ -53,7 +53,7 @@ flowchart TB
 | SelectDailyEvents | 新增 `events`：目标日筛选、去重后的事件列表 |
 | AnalyzeEvents | 新增 `cards`、共享 `trace: GraphTrace`（Trace 子类）、`budgets: dict[card_id, Budget]`；fixture 的 budgets 为空 |
 | ExplodeCards | 每卡一条 CardMessage；共享 CardBatch 保存原批次与 expected_ids；零卡输出 EmptyBatch |
-| ReworkCards / TerminalCards_1 | 初始卡分流：需审查 / 不相关、no-review、零卡 |
+| ReworkCards / TerminalCards_1 | 初始卡分流：需审查（包括不相关） / no-review、零卡 |
 | MergeRework | 合并初始流与反馈流；超过绝对轮数上限转 escalated，记录 guard_bug |
 | ReviewAgentNode | 规则 + LLM 审查、门控与守卫；终态完成该轮日志，返工暂存该轮记录 |
 | TerminalCards / ReworkCards_1 | 审查后分流：终态去汇总 / in_loop 去补查修订 |
@@ -157,6 +157,13 @@ v1 的 evidence_quotes 可逐字引用原 event.body 或补查的 EvidenceItem.t
 effects / measurements；`conditions` 对应 v2 measurements[].conditions，v1 缺失条件
 记录在 limitations。`format` 面向表达和格式，其余字段沿用同名分析内容。
 
+T14 扩展 `ReviewField` 增加 `relevance`，复用 `IssueType=unsupported` 表示不相关判定无证据支持，
+不新增同义问题类型。v1 `Analysis.relevance_reason: str = ""` 为向后兼容的可选字段；旧 JSON
+仍可解析，缺失理由以空串交给审查，不编造解释。v2 沿用已有必填 relevance_reason。
+不相关卡的 LLM 输入只有一个 relevance 单元，内容为 relevant=false 与 relevance_reason；
+supported 表示不相关成立，unsupported 表示实际性能相关，代码构建 blocker / research issue。
+继续使用 T7c 的逐单元响应、证据 ID 和覆盖校验；partial 不作为相关性确认。
+
 `ReviewIssue.make_fingerprint(field, issue_type, claim) -> str` 对 claim 执行 Unicode
 NFKC、casefold、连续空白折叠，再对 `[field, issue_type, normalized_claim]` 的 UTF-8
 紧凑 JSON 求 SHA-256。保留标点、符号和数字，避免合并不同数值或正负方向。
@@ -202,8 +209,11 @@ task_id / card_id、revision / round、claim_id / field，并转换 materials。
 
 `AnalyzeEvents` 在 fixture 模式读取预制 Analysis，在模型模式调用 ResearchAgent.analyze。
 模型模式从初次分析开始创建每卡 Budget，传入后续审查、补查与修订，不能每轮重置。
-`ExplodeCards` 为 v1 原 event.body 建立初始 EvidenceItem，三个 Agent 节点只审查 relevant 卡片；
-非相关卡仍保存，但不进入报告正文或“待核实”。循环只接受全新 pending 卡，尚不支持恢复历史轮次。
+`ExplodeCards` 为 v1 原 event.body 建立初始 EvidenceItem，不相关卡也进入三个 Agent 节点的循环。
+第一处分流仅跳过 no-review 和 EmptyBatch；is_terminal 另认可已 passed / escalated 消息，
+不再产生 not_relevant 终态。参考 run_review_loop 使用同一规则和门控。
+不相关判定经审查成立则 auto_passed，仍不进入正文；升级后进入“待核实”，标注“不相关判定存疑”。
+循环只接受全新 pending 卡，尚不支持恢复历史轮次。
 
 每轮先检查预算，再用去掉 review_history / revision_notes 的全新卡片视图审查。
 CompositeReviewer 合并规则与模型问题，模型 pass 不能覆盖规则失败。
@@ -211,12 +221,25 @@ CompositeReviewer 合并规则与模型问题，模型 pass 不能覆盖规则�
 追加新证据并核验逐问题的 SearchOutcome，再由 ResearchAgent.revise 修订，进入下一轮。
 直接收到 escalate 也立即终止。修订不得改变卡片身份或 v1 原始事件；循环自己维护证据和审查状态。
 
-放行须同时满足：
+相关卡的现有放行条件不变，须同时满足：
 
-1. 规则层零问题（包括规则层 minor）；LLM 层没有 blocker / major，最终判决为 pass。
+1. 规则层与 LLM 层均没有 blocker / major，最终判决为 pass；已记录的 minor 保留但不阻塞。
 2. 每条待发布的 problem、mechanism、performance 声明都有匹配的 ClaimCheck；有声明时空列表不能放行。
 3. claim 为 supported，或为 partial 且 limitations 中有包含完整 claim 并附额外限制文字的条目；所有 check 均不能是 unsupported。
 4. 所需 evidence_item_ids 非空且存在于当前卡片，身份、轮次、schema 和引用校验通过。
+
+不相关卡不要求 problem / mechanism / performance 的 ClaimCheck 覆盖，只审查 relevance；
+两层均无 blocker / major、LLM 单元检查通过且最终 verdict=pass 才放行。规则层扫描全部
+evidence_items 的数字性能信号与结果表，排除纯正确性、CI 时长、单独 perf 字样；无证据则阻塞。
+fixture/demo 仍是显式 rule_only 模式，不把零 token 的规则确认声称为真实 LLM 审查。
+
+Research.revise 遇到 relevance issue 会完整重新分析，不作局部改写。v1 复用 analyze 的提示词、
+数字和逐字引用校验，使用全部已附证据（含后续轮次），只替换 Analysis 和分析来源信息；
+事件、证据、轮数、历史不变。改判相关记录 fixed / “重新分析：判定为性能相关”，下一轮正常复审。
+仍判不相关记录 cannot_fix / “重新分析仍判定为不相关”；v2 暂不安全生成完整新分析，直接
+cannot_fix，原数字、引用和 span 约束不放宽。未解决的 cannot_fix relevance 问题继续阻塞，
+由无进展或振荡等守卫升级，不能因后续模型改口而静默丢失。离线 fake 可脚本化恢复完整分析，
+但不代表生产 v2 重新分析已经实现。
 
 LLMReviewer 使用 temperature=0 的新上下文，核验引用及 claim 覆盖，不以 Research 的修订解释作为证据。
 fixture 模式只用规则层生成 claim checks；其 supported 不代表自然语言语义已核实。
@@ -249,7 +272,7 @@ SearchAgent 连接 GitHub PR 正文、评论、评审、diff 与 arXiv 指定版
 ## 报告审查循环
 
 RenderDraft 用已定案卡片生成 StructuredReport 与 Markdown：相关 auto_passed 卡进正文，
-相关 pending/escalated 卡进“待核实”，非相关卡只计入统计。重点按证据等级优先级、card_id 排序，
+相关 pending/escalated 卡与不相关 escalated 卡进“待核实”，确认不相关的卡只计入统计。重点按证据等级优先级、card_id 排序，
 不是基于真实影响力的语义排名。
 
 ReportReviewLoopOperator 在一个 MapFunction 内执行 Review / Compose 循环。
@@ -280,6 +303,11 @@ CLI 的 `demo` / `run` 默认仅使用报告规则层；可在 Python `run_pipel
 - `trace.jsonl`：共享 harness 的 LLM/工具调用元数据，包含角色、card_id、round、请求哈希、模型、token（缺少服务端 usage 时标记估算）、耗时、脱敏参数和状态；不保存 prompt、响应正文或认证头。每条记录附节点名 node；fixture demo 仅记录 graph_node 步骤，仍为零 token、无网络。注入的报告代理须自行传入共享 Trace，当前报告算子不会自动汇总外部代理 trace。
 - `manifest.json`：输入摘要、SAGE 版本、模型、时间窗、计数，以及 review_enabled / review_mode / review_guard、每卡 review_rounds、auto_passed_cards、escalated_cards、guard_triggers；另存 report_review / issues / reason / rounds 和 report_guard_triggers。始终标记 `status=draft_ready`、`review_status=needs_review`，不含密钥。
 
+相关性计数：`irrelevant_cards` 为进入审查前判为不相关的卡数（关闭审查时取输入卡）；
+`confirmed_irrelevant_cards` 为其中最终仍不相关且有审查历史的 auto_passed 卡；
+`reclassified_relevant_cards` 为其中最终变相关的卡，包括改判后仍需升级的卡。计数从首轮
+review_log.before 与最终卡计算，不增添卡片身份字段。原 relevant_cards 仍表示最终相关数。
+
 只有 SaveRun 的文件写入完成后，`.pending` 目录才改名为最终目录。重跑生成新 run。
 日志随 SaveRun 一起落盘，并非逐轮持久化：此前进程失败时，内存中的 review_log / trace 可能尚未写入。
 
@@ -303,7 +331,7 @@ report_review 和人工审核意见。没有自动发布、持久化循环恢复
 
 `sage-daily eval --suite examples/eval --mode fixture` 是独立评估命令，调用真实卡片循环，
 规则 reviewer 配合空补查 fake 和脚本修订，零 token、无网络。显式 `--mode llm` 才使用真实三类代理。
-默认 5 张开发对照卡与 16 个单类埋错变体，覆盖层级外推、数字改写、条件缺失、GPU 外推 Ascend、
+默认 5 张真实来源开发对照卡、1 张明确标注合成的纯文档控制卡，与 20 个单类埋错变体，覆盖层级外推、数字改写、条件缺失、GPU 外推 Ascend、
 无数据收益和引用错配。开发对照卡仍待课题组接受，不是独立人工金标准。
 
 默认产物位于 `outputs/eval/<mode>/`：

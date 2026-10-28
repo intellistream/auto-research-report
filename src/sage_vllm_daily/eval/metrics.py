@@ -168,7 +168,7 @@ def render_report(summary: dict, comparison: dict, results: list[dict]) -> str:
         "",
         "## Limits",
         "",
-        "Only five source cards; mutations from the same card are correlated, not independent samples.",
+        "Five real-source cards plus a synthetic irrelevant control; same-card mutations are correlated.",
         "Some issue types have only one applicable variant. A zero error rate is not a safety guarantee.",
         "Seeds were source-checked by an assistant and await human acceptance (docs/seed-review.md).",
         "Short source excerpts may cause rule false positives. No evidence or labels are changed to hide these.",

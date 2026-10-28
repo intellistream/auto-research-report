@@ -58,7 +58,7 @@ def fixture_agents(case: EvalCase, budget: Budget, stack: ExitStack) -> tuple:
     return (
         CompositeReviewer(),
         FixtureSearcher(budget=budget),
-        ScriptedResearcher([analysis(case.gold)]),
+        ScriptedResearcher([analysis(case.gold)], reanalysis=analysis(case.gold)),
     )
 
 

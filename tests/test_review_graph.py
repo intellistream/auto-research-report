@@ -248,19 +248,24 @@ def test_out_of_order_completion_retains_event_and_log_order(card_graph_runner, 
         ),
     )
     assert [c.card_id for c in batch["cards"]] == ["slow", "fast", "irrelevant"]
-    assert [r["card_id"] for r in batch["review_log"]] == ["slow", "slow", "slow", "fast"]
+    assert [r["card_id"] for r in batch["review_log"]] == [
+        "slow",
+        "slow",
+        "slow",
+        "fast",
+        "irrelevant",
+        "irrelevant",
+    ]
     completions = [r["card_id"] for r in batch["trace"].records if r["status"] == "passed"]
     assert completions == ["fast", "slow"]
-    assert batch["cards"][-1].review_history == []
+    assert batch["cards"][-1].final_status == "escalated"
 
 
 @pytest.mark.parametrize("completed", [False, True])
 def test_duplicate_terminal_is_error(card, guard, completed):
     ids = (card.card_id,) if completed else (card.card_id, "other")
     context = graph.CardBatch("run", {}, ids)
-    message = graph.CardMessage(
-        "run", card, frozen_budget(card, guard), context, status="not_relevant"
-    )
+    message = graph.CardMessage("run", card, frozen_budget(card, guard), context, status="passed")
     collector = graph.CollectCards()
     collector.execute(message)
     with pytest.raises(ValueError, match="[Dd]uplicate"):
@@ -307,9 +312,6 @@ def test_demo_reference_log_exact_parity(snapshot, examples, card_graph_runner, 
     ]
     reference_log, expected = [], []
     for card in cards:
-        if not card.analysis.relevant:
-            expected.append(card)
-            continue
         prepared = card.model_copy(deep=True)
         prepared.evidence_items = [
             EvidenceItem(
