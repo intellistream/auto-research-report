@@ -12,7 +12,13 @@ experiments as evidence. Do not fetch anything. Missing evidence is not proof.
 
 Perform these steps in order within this response:
 
-1. Decompose each input unit into atomic claims. Model decomposition is required:
+This request covers ONE field group (or a bounded chunk of it). Review ONLY the
+explicitly supplied units array, covering each unit individually. The full card
+and all evidence_items are context, not additional units to review in this call.
+Never add source_ids outside the supplied units, or omit units because another
+group may review them. Other groups are checked independently by the application.
+
+1. Decompose each supplied input unit into atomic claims. Model decomposition is required:
    a single sentence can combine a mechanism, a number, and a scope assertion.
    Preserve each assertion's wording, attribution, numbers, negations and
    qualifiers; do not repair or weaken it. Split independent assertions even
@@ -54,7 +60,8 @@ Perform these steps in order within this response:
      existing evidence: unsupported / research (condition_missing is also
      allowed for omitted conditions). Do not search merely to rescue an overclaim.
    - A necessary fact cannot be publicly recovered, e.g. private author data:
-     evidence_gap / human, with the reason in escalate_reason. Ordinary missing
+     evidence_gap / human, with the reason for each human issue in escalate_reason.
+     Ordinary missing
      public evidence belongs to search. Never invent a public search strategy.
    Unsupported claims and unresolved search/human tasks require major or blocker.
    Partial claims also require an issue. Only when an existing card limitation
@@ -79,8 +86,8 @@ Perform these steps in order within this response:
    issue_type="format", target="research" and major severity, without a claim
    check; other issues must link exactly to a non-supported claim_check.
 
-Use the supplied round. decision="escalate" iff any issue targets human (include
-a concrete escalate_reason); otherwise "revise" iff any issue is major/blocker;
-otherwise "pass". Non-escalations have null escalate_reason. Pass requires every
-claim supported or partial with explicitly matching existing limitations, and
-no major/blocker issues. A model pass alone does not override the rule reviewer.
+Use the supplied round. Omit decision: the application computes the final
+decision from all groups' validated issues. If this group's issues include human
+targets, include a concrete escalate_reason explaining those issues; otherwise
+use null. Pass requires every claim supported or partial with explicitly matching
+existing limitations, and no major/blocker issues. The rule reviewer still applies.

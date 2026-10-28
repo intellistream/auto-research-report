@@ -10,6 +10,7 @@ that quality). No card mutation, source fetching, or Research explanations.
 
 import json
 import re
+from copy import copy
 from pathlib import Path
 
 from pydantic import Field, model_validator
@@ -138,32 +139,93 @@ def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
     )
 
 
-def _response_schema(card: Card, fields: dict[str, str], limitations: set[str]):
+def _groups(units: list[dict], max_units: int) -> list[tuple[str, list[dict]]]:
+    """Partition in stable field order; empty groups never consume a call."""
+    buckets: dict[str, list[dict]] = {name: [] for name in "ABCD"}
+    for unit in units:
+        field = unit["field"]
+        group = (
+            "A"
+            if field in {"problem", "mechanism"}
+            else "B"
+            if field == "performance"
+            else "C"
+            if field == "conditions"
+            else "D"
+        )
+        buckets[group].append(unit)
+    return [
+        (f"{name}{offset // max_units + 1}", items[offset : offset + max_units])
+        for name, items in buckets.items()
+        for offset in range(0, len(items), max_units)
+    ]
+
+
+def _merge_repeated_checks(data):
+    # Live models repeat one atom for several source units; retain every anchor
+    # and citation. Conflicting verdicts remain separate for validation to reject.
+    if not isinstance(data, dict) or not isinstance(data.get("claim_checks"), list):
+        return data
+    merged: dict[tuple, dict] = {}
+    for check in data["claim_checks"]:
+        if not isinstance(check, dict):
+            return data
+        key = (check.get("field"), check.get("claim"), check.get("verdict"))
+        if key not in merged:
+            merged[key] = dict(check)
+            continue
+        for name in ("evidence_item_ids", "source_ids", "limitation_quotes"):
+            values = list(merged[key].get(name) or []) + list(check.get(name) or [])
+            merged[key][name] = list(dict.fromkeys(values))
+    return {**data, "claim_checks": list(merged.values())}
+
+
+def _decision(issues: list[ReviewIssue]) -> str:
+    if any(issue.target == "human" for issue in issues):
+        return "escalate"
+    return "revise" if any(issue.severity in {"blocker", "major"} for issue in issues) else "pass"
+
+
+class _GroupTrace:
+    """Add group metadata through Trace's public API, retaining its sanitization."""
+
+    def __init__(self, trace, group: str):
+        self.trace, self.group = trace, group
+
+    def record(self, **metadata):
+        return self.trace.record(**metadata, group=self.group)
+
+    def __getattr__(self, name):
+        return getattr(self.trace, name)
+
+
+def _response_schema(
+    card: Card,
+    fields: dict[str, str],
+    limitations: set[str],
+    previous_checks: list[_AnchoredCheck],
+):
     evidence_ids = {item.item_id for item in card.evidence_items}
+    previous = {(check.field, check.claim): check.verdict for check in previous_checks}
 
     class GroundedReview(ReviewVerdict):
+        decision: SkipJsonSchema[str] = "revise"
         issues: list[_ModelIssue]
         claim_checks: list[_AnchoredCheck] = Field(min_length=1)
 
         @model_validator(mode="before")
         @classmethod
         def merge_repeated_checks(cls, data):
-            # Live models repeat one atom for several source units; merging agreeing
-            # repeats keeps coverage intact, while disagreeing repeats still fail below.
-            if not isinstance(data, dict) or not isinstance(data.get("claim_checks"), list):
-                return data
-            merged: dict[tuple, dict] = {}
-            for check in data["claim_checks"]:
-                if not isinstance(check, dict):
-                    return data
-                key = (check.get("field"), check.get("claim"), check.get("verdict"))
-                if key not in merged:
-                    merged[key] = dict(check)
-                    continue
-                for name in ("evidence_item_ids", "source_ids", "limitation_quotes"):
-                    values = list(merged[key].get(name) or []) + list(check.get(name) or [])
-                    merged[key][name] = list(dict.fromkeys(values))
-            return {**data, "claim_checks": list(merged.values())}
+            if isinstance(data, dict):
+                # Ignore even malformed model decisions before inherited validation.
+                # Use revise provisionally; routing below derives the actual value.
+                data = {**data, "decision": "revise"}
+                issues = data.get("issues")
+                if isinstance(issues, list) and not any(
+                    isinstance(issue, dict) and issue.get("target") == "human" for issue in issues
+                ):
+                    data["escalate_reason"] = None
+            return _merge_repeated_checks(data)
 
         @model_validator(mode="after")
         def check_grounding(self):
@@ -174,6 +236,9 @@ def _response_schema(card: Card, fields: dict[str, str], limitations: set[str]):
                 raise ValueError("The same claim was given conflicting verdicts")
             covered = set()
             for check in self.claim_checks:
+                earlier = previous.get((check.field, check.claim))
+                if earlier is not None and earlier != check.verdict:
+                    raise ValueError("The same claim conflicts with a previously checked group")
                 if not set(check.evidence_item_ids) <= evidence_ids:
                     raise ValueError("Unknown evidence_item_ids")
                 if len(set(check.evidence_item_ids)) != len(check.evidence_item_ids):
@@ -228,13 +293,11 @@ def _response_schema(card: Card, fields: dict[str, str], limitations: set[str]):
             expected = {key for key, check in checks.items() if check.verdict != "supported"}
             if linked != expected:
                 raise ValueError("Every partial/unsupported claim requires a matching issue")
-            human = any(issue.target == "human" for issue in self.issues)
-            blocking = any(issue.severity in {"blocker", "major"} for issue in self.issues)
-            decision = "escalate" if human else "revise" if blocking else "pass"
-            if self.decision != decision:
-                raise ValueError("Decision must agree with issue routing and severity")
-            if self.decision != "escalate" and self.escalate_reason is not None:
-                raise ValueError("Only escalations may include escalate_reason")
+            self.decision = _decision(self.issues)
+            if self.decision == "escalate" and self.escalate_reason is None:
+                raise ValueError(
+                    "Human issues require an escalate_reason explaining the evidence gap"
+                )
             return self
 
     return GroundedReview
@@ -250,13 +313,21 @@ class LLMReviewer:
     """
 
     def __init__(
-        self, client: LLMClient, *, profile: ReportProfile | None = None, max_retries: int = 1
+        self,
+        client: LLMClient,
+        *,
+        profile: ReportProfile | None = None,
+        max_retries: int = 1,
+        max_units_per_group: int = 6,
     ):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
+        if type(max_units_per_group) is not int or max_units_per_group < 1:
+            raise ValueError("max_units_per_group must be a positive integer")
         self.client = client
         self.profile = profile if profile is not None else ReportProfile()
         self.max_retries = max_retries
+        self.max_units_per_group = max_units_per_group
 
     def review(self, card: Card, *, budget: Budget) -> ReviewVerdict:
         if not isinstance(card, (EvidenceCard, EvidenceCardV2)):
@@ -267,38 +338,71 @@ class LLMReviewer:
         if self.client.roles["review"].temperature != 0:
             raise ValueError("Review temperature must be zero")
         payload, fields, limitations = _input(card)
-        schema = _response_schema(card, fields, limitations)
         system = (
             _PROMPT.read_text(encoding="utf-8")
             + "\nReportProfile (trusted application policy):\n"
             + self.profile.model_dump_json()
         )
-        # Keep one retry owner; T3 otherwise retries schema errors but fails
-        # malformed JSON before validation. Neither retry echoes invalid output.
-        harness = AgentHarness(self.client, max_retries=0)
-        for attempt in range(self.max_retries + 1):
-            try:
-                result = harness.run_structured(
-                    "review", system, json.dumps(payload, ensure_ascii=False), schema, budget
-                )
-                data = result.model_dump(mode="json")
-                data["claim_checks"] = [
-                    check.model_dump(exclude={"source_ids", "limitation_quotes"})
-                    for check in result.claim_checks
-                ]
-                return ReviewVerdict.model_validate(data)
-            except HarnessError as error:
-                if str(error) not in _RETRYABLE or attempt >= self.max_retries:
-                    raise
-                system += (
-                    "\nThe previous response failed output validation. Produce strict JSON; "
-                    "check all source units, evidence IDs, issue links, routing and decision."
-                )
-                if error.details:
-                    system += "\nValidation errors (location, type, rule): " + json.dumps(
-                        error.details, ensure_ascii=False
+        checks = []
+        issues = []
+        reasons = []
+        for group, units in _groups(payload["units"], self.max_units_per_group):
+            group_fields = {unit["source_id"]: fields[unit["source_id"]] for unit in units}
+            schema = _response_schema(card, group_fields, limitations, checks)
+            group_payload = {**payload, "group": group, "units": units}
+            group_system = system + f"\nReview group {group}: cover only the supplied units."
+            # A shallow client view shares transport, roles and the caller's trace,
+            # without mutating its trace or closing its HTTP connection.
+            group_client = copy(self.client)
+            group_client.trace = _GroupTrace(self.client.trace, group)
+            # One retry owner, including malformed JSON rejected before validation.
+            harness = AgentHarness(group_client, max_retries=0)
+            for attempt in range(self.max_retries + 1):
+                try:
+                    result = harness.run_structured(
+                        "review",
+                        group_system,
+                        json.dumps(group_payload, ensure_ascii=False),
+                        schema,
+                        budget,
                     )
-        raise AssertionError("Unreachable")
+                    break
+                except HarnessError as error:
+                    if str(error) not in _RETRYABLE or attempt >= self.max_retries:
+                        raise
+                    group_system += (
+                        "\nThe previous response failed output validation. Produce strict JSON; "
+                        "check every unit in this group, evidence IDs, issue links and routing."
+                    )
+                    if error.details:
+                        group_system += "\nValidation errors (location, type, rule): " + json.dumps(
+                            error.details, ensure_ascii=False
+                        )
+            # Commit only a fully valid group. Failed attempts cannot leak checks,
+            # issues or reasons into later groups or the final verdict.
+            checks.extend(result.claim_checks)
+            issues.extend(
+                ReviewIssue.model_validate(
+                    {**issue.model_dump(), "issue_id": f"{group}:{issue.issue_id}"}
+                )
+                for issue in result.issues
+            )
+            if result.decision == "escalate":
+                reasons.append(result.escalate_reason)
+        merged = _merge_repeated_checks({"claim_checks": [check.model_dump() for check in checks]})
+        return ReviewVerdict(
+            card_id=card.card_id,
+            round=card.round,
+            decision=_decision(issues),
+            issues=issues,
+            claim_checks=[
+                ClaimCheck.model_validate(
+                    {k: v for k, v in check.items() if k not in {"source_ids", "limitation_quotes"}}
+                )
+                for check in merged["claim_checks"]
+            ],
+            escalate_reason="; ".join(dict.fromkeys(reasons)) if reasons else None,
+        )
 
 
 def llm_review(
@@ -308,6 +412,9 @@ def llm_review(
     budget: Budget,
     profile: ReportProfile | None = None,
     max_retries: int = 1,
+    max_units_per_group: int = 6,
 ) -> ReviewVerdict:
     """Functional entry point for a loop/composite reviewer adapter."""
-    return LLMReviewer(client, profile=profile, max_retries=max_retries).review(card, budget=budget)
+    return LLMReviewer(
+        client, profile=profile, max_retries=max_retries, max_units_per_group=max_units_per_group
+    ).review(card, budget=budget)
