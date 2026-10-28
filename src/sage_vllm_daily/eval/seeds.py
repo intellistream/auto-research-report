@@ -106,8 +106,8 @@ def load_gold(suite: Path) -> list[EvidenceCardV2]:
             raise ValueError("Gold cards must be fresh pending cards")
         if not card.evidence_items:
             sources = {s.source_id: s for s in card.sources}
-            for span in card.evidence:
-                source = sources[span.source_id]
+
+            def item_type(source):
                 source_type = {
                     "pr_body": "pr_body",
                     "paper": "arxiv_section",
@@ -119,16 +119,35 @@ def load_gold(suite: Path) -> list[EvidenceCardV2]:
                     source_type = "pr_body" if card.origin.kind == "github_pr" else "arxiv_abstract"
                 if source_type is None:
                     raise ValueError("Unsupported evaluation source kind")
+                return source_type
+
+            for span in card.evidence:
+                source = sources[span.source_id]
                 card.evidence_items.append(
                     EvidenceItem(
                         item_id=span.evidence_id,
-                        source_type=source_type,
+                        source_type=item_type(source),
                         locator=f"{source.url}#eval-span-{span.evidence_id}",
                         text=source.content,
                         retrieved_at=source.captured_at,
                         retrieved_round=0,
                     )
                 )
+            # The full source as captured, once: excerpts alone cannot support the
+            # card's other statements, so a reviewer would rightly call them gaps.
+            cited = {span.source_id for span in card.evidence}
+            for source in card.sources:
+                if source.scope == "full_text" and source.source_id not in cited:
+                    card.evidence_items.append(
+                        EvidenceItem(
+                            item_id=f"source:{source.source_id}",
+                            source_type=item_type(source),
+                            locator=f"{source.url}#eval-source-{source.source_id}",
+                            text=source.content,
+                            retrieved_at=source.captured_at,
+                            retrieved_round=0,
+                        )
+                    )
         cards.append(EvidenceCardV2.model_validate(card.model_dump()))
     if len({c.card_id for c in cards}) != len(cards):
         raise ValueError("Duplicate gold card IDs")

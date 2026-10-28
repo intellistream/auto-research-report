@@ -285,7 +285,9 @@ def test_live_wiring_uses_t7_t8_t9_shared_budget_with_offline_transport(cases, m
     assert result["usage"]["tokens"] == 23 * 3
     assert len(requests) == 3
     assert [r["group"] for r in trace.records if r["role"] == "review"] == ["A1", "B1", "D1"]
-    assert all("expected" not in request["messages"][-1]["content"] for request in requests)
+    # The oracle's key must never reach the model; source prose may say "as expected".
+    assert all('"expected"' not in request["messages"][-1]["content"] for request in requests)
+    assert all('"oracle"' not in request["messages"][-1]["content"] for request in requests)
 
 
 def test_cli_fixture_and_regression_exit_codes(tmp_path, monkeypatch, capsys):

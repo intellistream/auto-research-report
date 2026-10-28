@@ -143,6 +143,16 @@
       "scope": "selected_excerpt",
       "content": "O(N²)\n\n`request_hash_refs[req_id][mm_hash]`\n\n15.87 | 0.29\n\n234.64 | 1.21\n\nI did not do a GPU end-to-end run.",
       "sha256": "6577ae24d1440c22cb713093d9e9df1a8ad1c2efe836d55d70d1ee1aaa38caf9"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/pull/62850",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "source_id": "body_full",
+      "scope": "full_text",
+      "content": "\n\n## Overview\n\nFollow-up to #54284. `EncoderCacheManager.free_encoder_input` scans all of a request's other cached inputs on every call, so freeing a request with N multimodal items is O(N²) on the scheduler thread. This makes it O(N) with the same release semantics.\n\n## Claims\n\n- Freeing a request with N multimodal items is now linear in N: 1,024 items drops from 15.9 ms to 0.29 ms, and 4,096 from 235 ms to 1.2 ms.\n- No behaviour change: an entry is still held until the request's last occurrence of that `mm_hash` is freed, as #54284 requires.\n- Only matters for prompts with hundreds of items (the default limit is 999 per modality). Typical prompts see under 0.1 ms difference.\n\n## Validation\n\n`EncoderCacheManager.free(request)` timed on `main` vs this PR: 5 runs, median in ms, CPU only (CPython 3.12).\n\n| Items per request | `main` | This PR |\n|---|---|---|\n| 256 | 1.36 | 0.09 |\n| 1,024 | 15.87 | 0.29 |\n| 4,096 | 234.64 | 1.21 |\n\n`pytest tests/v1/core/test_encoder_cache_manager.py`: 22 passed (21 existing, including the duplicate-hash tests from #54284, plus 1 new). CI runs the file through `pytest -m cpu_test v1/core`.\n\nI did not do a GPU end-to-end run. This only changes scheduler bookkeeping, so model outputs are unaffected.\n\n## Details\n\nThe `any(...)` check added in #54284 runs on every free, so freeing N inputs costs N(N−1)/2 comparisons on the engine-core thread, and the whole batch waits. This PR keeps `request_hash_refs[req_id][mm_hash]`, a count of the request's cached input ids per hash, updated where `request_cached_ids` changes. The check becomes a dict lookup.\n\nTradeoff: one small dict per request. An out-of-tree manager that subclasses `EncoderCacheManager` and writes `request_cached_ids` directly would also need to update `request_hash_refs`.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n",
+      "sha256": "25dfb648cd39b8a5bf508d328ecad407aea3f721992509ed455559fff7ca860f"
     }
   ],
   "evidence": [

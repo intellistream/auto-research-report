@@ -175,11 +175,23 @@ def test_measurements_keep_two_runs_and_both_directions():
     assert any("未测得" in claim.text for claim in card.effects)
 
 
-def test_seed_source_hashes_are_over_utf8_excerpts():
+def test_seed_source_hashes_are_over_utf8_content():
     card = EvidenceCardV2.model_validate(sample())
     for source in card.sources:
-        assert source.scope == "selected_excerpt"
         assert source.sha256 == hashlib.sha256(source.content.encode("utf-8")).hexdigest()
+    # Excerpts carry the cited spans; the full capture is context, never a span source.
+    cited = {span.source_id for span in card.evidence}
+    full = [s for s in card.sources if s.scope == "full_text"]
+    assert all(s.scope == "selected_excerpt" for s in card.sources if s.source_id in cited)
+    assert all(s.source_id not in cited for s in full)
+    excerpts = {s.source_id: s.content for s in card.sources if s.scope == "selected_excerpt"}
+    for source in full:
+        body = next(s for s in card.sources if s.source_id == "body")
+        assert source.kind == body.kind and source.captured_at == body.captured_at
+        assert all(
+            span.quote in source.content for span in card.evidence if span.source_id == "body"
+        )
+    assert excerpts
 
 
 def test_exported_json_schema_matches_code():
