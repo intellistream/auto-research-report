@@ -69,6 +69,14 @@ class _ToolsUnsupported(HarnessError):
     pass
 
 
+class _InvalidFinalJSON(HarnessError):
+    """Only final-text parsing failures are eligible for JSON correction."""
+
+    def __init__(self):
+        super().__init__("Model output failed JSON or protocol validation")
+        self.trace_index: int | None = None
+
+
 @dataclass
 class Budget:
     card_id: str
@@ -344,6 +352,7 @@ class LLMClient:
         estimated = False
         status = "error"
         model = payload["model"]
+        invalid_json_error = None
         try:
             response = self._client.post(
                 self.config.base_url.rstrip("/") + "/chat/completions",
@@ -428,7 +437,18 @@ class LLMClient:
                 content = message.get("content")
                 if not isinstance(content, str) or not content.strip():
                     raise HarnessError("Model returned no final text")
-                parsed = _json(content)  # Reject prose, Markdown fences and non-finite JSON.
+                # Accept only a whole fenced reply; never extract JSON from prose.
+                fenced = re.fullmatch(
+                    r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", content.strip(), re.S
+                )
+                if fenced:
+                    content = fenced[1]
+                try:
+                    parsed = _json(content)
+                except ValueError:
+                    status = "invalid_json"
+                    invalid_json_error = _InvalidFinalJSON()
+                    raise invalid_json_error from None
                 if self.trace.contains_secret(parsed):
                     raise HarnessError("Model response contains a credential; output was discarded")
                 message = {"role": "assistant", "content": content}
@@ -465,6 +485,8 @@ class LLMClient:
                 model=model,
                 status=status,
             )
+            if invalid_json_error is not None:
+                invalid_json_error.trace_index = index
         return LLMResponse(message, index)
 
 
@@ -522,12 +544,33 @@ class AgentHarness:
     ) -> Result:
         messages = self._messages(system, user, schema, budget)
         for attempt in range(self.max_retries + 1):
-            response = self.client.complete(role, messages, budget)
+            try:
+                response = self.client.complete(role, messages, budget)
+            except _InvalidFinalJSON as error:
+                self._retry_invalid_json(error, messages, attempt)
+                continue
             result = self._validate(response, schema, messages, attempt)
             if result is not None:
                 budget.check()
                 return result
         raise AssertionError("Unreachable")
+
+    def _retry_invalid_json(
+        self, error: _InvalidFinalJSON, messages: list[dict], retries: int
+    ) -> None:
+        if retries >= self.max_retries:
+            raise HarnessError(str(error)) from None
+        assert error.trace_index is not None
+        self.trace.status(error.trace_index, "invalid_json_retry")
+        # Keep existing evidence, but never put the invalid response back into context.
+        messages.append(
+            {
+                "role": "user",
+                "content": "Return only a JSON object matching the supplied final schema. "
+                "No Markdown, no explanation. Use the existing context and tool results; "
+                "do not request or repeat tool calls.",
+            }
+        )
 
     def _tool(self, role: Role, name: str, args: dict, tools: ToolRegistry, budget: Budget) -> str:
         started = time.monotonic()
@@ -579,11 +622,17 @@ class AgentHarness:
         definitions = tools.definitions()
         native = bool(definitions)
         retries = 0
+        final_only = False
         for _ in range(max_steps):
             try:
                 response = self.client.complete(
-                    role, messages, budget, tools=definitions if native else None
+                    role, messages, budget, tools=definitions if native and not final_only else None
                 )
+            except _InvalidFinalJSON as error:
+                self._retry_invalid_json(error, messages, retries)
+                retries += 1
+                final_only = True
+                continue
             except _ToolsUnsupported:
                 native = False
                 messages[0]["content"] += (
@@ -618,7 +667,8 @@ class AgentHarness:
             content = _json(message["content"])
             if isinstance(content, dict) and "tool" in content:
                 if (
-                    set(content) != {"tool", "args"}
+                    final_only
+                    or set(content) != {"tool", "args"}
                     or not isinstance(content["tool"], str)
                     or not isinstance(content["args"], dict)
                 ):
