@@ -3,7 +3,7 @@
 import hashlib
 import json
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 from uuid import uuid4
@@ -11,8 +11,9 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
-from sage_vllm_daily.agents.harness import Budget
-from sage_vllm_daily.analyzers.llm import analyze_event
+from sage_vllm_daily.agents import Budget, LLMClient, Trace
+from sage_vllm_daily.agents.research import ResearchAgent
+from sage_vllm_daily.agents.search import SearchAgent
 from sage_vllm_daily.collectors.snapshot import (
     REPORT_TZ,
     daily_window,
@@ -21,7 +22,8 @@ from sage_vllm_daily.collectors.snapshot import (
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
 from sage_vllm_daily.reporting import render_report
-from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher, demo_agents
+from sage_vllm_daily.review.fakes import demo_agents
+from sage_vllm_daily.review.llm_reviewer import LLMReviewer
 from sage_vllm_daily.review.loop import CompositeReviewer, run_review_loop
 from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem, LoopGuardConfig
 
@@ -53,13 +55,18 @@ class SelectDailyEvents(MapFunction):
 
 
 class AnalyzeEvents(MapFunction):
-    def __init__(self, annotations: dict | None, config: ModelConfig | None):
+    def __init__(
+        self, annotations: dict | None, config: ModelConfig | None, guard: LoopGuardConfig
+    ):
         super().__init__()
         self.annotations = annotations
         self.config = config
+        self.guard = guard
 
     def execute(self, batch):
         cards = []
+        batch["trace"] = Trace()
+        batch["budgets"] = {}
         for event in batch["events"]:
             if self.annotations is not None:
                 analysis = Analysis.model_validate(self.annotations[event.event_id])
@@ -67,18 +74,42 @@ class AnalyzeEvents(MapFunction):
                     EvidenceCard(event=event, analysis=analysis, analysis_source="fixture")
                 )
             else:
-                cards.append(analyze_event(event, self.config))
+                budget = Budget.from_config(event.event_id, self.guard)
+                batch["budgets"][event.event_id] = budget
+                cards.append(
+                    ResearchAgent(self.config, budget=budget, trace=batch["trace"]).analyze(event)
+                )
         batch["cards"] = cards
         return batch
 
 
+class _BudgetReviewer:
+    """Adapt T7's keyword budget API to T6's review(card, round) protocol."""
+
+    def __init__(self, reviewer: LLMReviewer, budget: Budget):
+        self.reviewer, self.budget = reviewer, budget
+
+    def review(self, card, round):
+        self.budget.round = round
+        return self.reviewer.review(card, budget=self.budget)
+
+
 class ReviewLoopOperator(MapFunction):
-    def __init__(self, guard: LoopGuardConfig, demo: bool = False, no_review: bool = False):
+    def __init__(
+        self,
+        guard: LoopGuardConfig,
+        demo: bool = False,
+        no_review: bool = False,
+        config: ModelConfig | None = None,
+        as_of: datetime | None = None,
+    ):
         super().__init__()
         self.guard, self.demo, self.no_review = guard, demo, no_review
+        self.config, self.as_of = config, as_of
 
     def execute(self, batch):
         batch["review_log"] = []
+        trace = batch.setdefault("trace", Trace())
         if self.no_review:
             return batch
         for index, card in enumerate(batch["cards"]):
@@ -86,32 +117,51 @@ class ReviewLoopOperator(MapFunction):
                 continue
             # Make the existing original body visible to T2; do not invent evidence.
             card = card.model_copy(deep=True)
-            card.evidence_items.append(
-                EvidenceItem(
-                    item_id=f"{card.card_id}:body",
-                    source_type="pr_body",
-                    locator=str(card.event.url) + "#body",
-                    text=card.event.body,
-                    retrieved_at=card.event.observed_at,
-                    retrieved_round=0,
+            if not card.evidence_items:
+                card.evidence_items.append(
+                    EvidenceItem(
+                        item_id=f"{card.card_id}:body",
+                        source_type="pr_body",
+                        locator=str(card.event.url) + "#body",
+                        text=card.event.body,
+                        retrieved_at=card.event.observed_at,
+                        retrieved_round=0,
+                    )
                 )
-            )
-            budget = Budget.from_config(card.card_id, self.guard)
+            budget = batch.get("budgets", {}).get(card.card_id)
+            if budget is None:
+                budget = Budget.from_config(card.card_id, self.guard)
             if self.demo:
                 card, searcher, researcher = demo_agents(card, budget)
+                batch["cards"][index] = run_review_loop(
+                    card,
+                    CompositeReviewer(),
+                    searcher,
+                    researcher,
+                    self.guard,
+                    budget,
+                    review_log=batch["review_log"],
+                )
             else:
-                # Until T8/T9 are wired in, missing evidence/revisions stay unresolved.
-                searcher = FixtureSearcher(never_find=True, budget=budget)
-                researcher = ScriptedResearcher(never_fix=True)
-            batch["cards"][index] = run_review_loop(
-                card,
-                CompositeReviewer(),
-                searcher,
-                researcher,
-                self.guard,
-                budget,
-                review_log=batch["review_log"],
-            )
+                if self.config is None:
+                    raise ValueError("Live review requires model configuration")
+                with (
+                    LLMClient(self.config, trace=trace) as connection,
+                    SearchAgent(
+                        self.config, budget=budget, trace=trace, as_of=self.as_of
+                    ) as searcher,
+                ):
+                    reviewer = CompositeReviewer(_BudgetReviewer(LLMReviewer(connection), budget))
+                    researcher = ResearchAgent(self.config, budget=budget, trace=trace)
+                    batch["cards"][index] = run_review_loop(
+                        card,
+                        reviewer,
+                        searcher,
+                        researcher,
+                        self.guard,
+                        budget,
+                        review_log=batch["review_log"],
+                    )
         return batch
 
 
@@ -148,6 +198,7 @@ class SaveRun(SinkFunction):
             "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in review_log),
             encoding="utf-8",
         )
+        batch.get("trace", Trace()).write_jsonl(staging / "trace.jsonl")
         manifest = {
             **self.metadata,
             "status": "draft_ready",
@@ -223,15 +274,26 @@ def run_pipeline(
         "model": config.model if config else None,
         "base_url": config.base_url if config else None,
         "review_enabled": not no_review,
-        "review_mode": "disabled" if no_review else "rule_only",
+        "review_mode": "disabled"
+        if no_review
+        else "rule_only"
+        if annotations is not None
+        else "rule_and_llm",
         "review_guard": guard.model_dump(),
     }
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     (
         env.from_batch(SnapshotSource, snapshot)
         .map(SelectDailyEvents, day, max_events)
-        .map(AnalyzeEvents, annotations, config)
-        .map(ReviewLoopOperator, guard, annotations is not None, no_review)
+        .map(AnalyzeEvents, annotations, config, guard)
+        .map(
+            ReviewLoopOperator,
+            guard,
+            annotations is not None,
+            no_review,
+            config,
+            end - timedelta(microseconds=1),
+        )
         .map(RenderDraft, day, synthetic)
         .sink(SaveRun, destination, metadata)
     )
