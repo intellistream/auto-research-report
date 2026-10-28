@@ -592,6 +592,58 @@ def _present(value) -> bool:
     return bool(value)
 
 
+_PERF_METRIC = re.compile(
+    r"\b(?:latency|throughput|ttft|tpot|tps|qps|rps|bandwidth|speedup|speed.up|"
+    r"memory|vram|timed|timings?|runtime|duration)\b|吞吐|时延|延迟|显存|内存|带宽|加速|性能",
+    re.I,
+)
+_NON_RUNTIME = re.compile(
+    r"\b(?:ci|pytest|lint|coverage|accuracy|correctness|unit.tests?|build|workflow)\b|"
+    r"正确性|准确率|覆盖率|单元测试|构建|流水线",
+    re.I,
+)
+_PERF_CONCLUSION = re.compile(
+    r"\bspeed.?up\b|\blatency\s+(?:reduced|decreased)\b|提升|降低|加速", re.I
+)
+
+
+def performance_signal(text: str) -> str | None:
+    """Return a bounded source excerpt, never infer performance from 'perf' alone.
+
+    Sentence-local signals and contiguous result tables prevent a CI timing or
+    an unrelated PR/version number from qualifying a nearby performance heading.
+    This intentionally leaves qualitative optimization claims to the LLM layer.
+    """
+    lines = text.splitlines()
+    for line in lines:
+        for sentence in re.split(r"[。!?；;]|(?<!\d)\.(?=\s)", line):
+            if not _PERF_METRIC.search(sentence):
+                continue
+            if _NON_RUNTIME.search(sentence):
+                continue
+            numbers = extract_numbers(sentence.rstrip("."))
+            if any(n.unit for n in numbers) or (numbers and _PERF_CONCLUSION.search(sentence)):
+                return sentence.strip()[:240]
+    # Markdown tables put the metric/unit in the header and numbers in rows.
+    for match in re.finditer(r"(?:^[^\n]*\|[^\n]*\n?)+", text, re.M):
+        table = match.group()
+        rows = table.strip().splitlines()
+        # Tables sometimes name only 'main' / 'This PR'; the immediately
+        # preceding timing description then supplies their metric and units.
+        prefix = re.split(r"\n\s*\n", text[: match.start()].strip())[-1][-600:]
+        heading = prefix + " " + rows[0]
+        benchmark = re.search(r"\bbenchmark\b|基准", heading, re.I) and re.search(
+            rf"(?<!\w)(?:{_UNIT})(?!\w)", rows[0], re.I
+        )
+        if len(rows) < 2 or not (_PERF_METRIC.search(heading) or benchmark):
+            continue
+        if _NON_RUNTIME.search(heading + table):
+            continue
+        if any(extract_numbers(row) for row in rows[1:]):
+            return (heading + " " + " ".join(rows[1:]))[:240]
+    return None
+
+
 def rule_review(
     card: EvidenceCard | EvidenceCardV2, *, profile: ReportProfile
 ) -> list[ReviewIssue]:
@@ -625,6 +677,22 @@ def rule_review(
 
     items = {item.item_id: item.text for item in card.evidence_items}
     legacy = isinstance(card, EvidenceCard)
+    relevant = card.analysis.relevant if legacy else card.relevant
+    if not relevant:
+        if not items:
+            add("relevance", "不相关判定缺少可核实的 EvidenceItem", "unsupported")
+        for text in items.values():
+            signal = performance_signal(text)
+            if signal:
+                add("relevance", f"证据含性能测量：{signal}", "unsupported")
+        # A failed full reanalysis cannot disappear if the next LLM changes its
+        # mind. Keep the unresolved decision blocking until a real repair occurs.
+        for verdict in card.review_history:
+            for issue in verdict.issues:
+                note = card.revision_notes.get(issue.issue_id)
+                if issue.field == "relevance" and note and note.status == "cannot_fix":
+                    add("relevance", issue.claim, "unsupported")
+        return list(issues.values())
     spans = {} if legacy else {span.evidence_id: span for span in card.evidence}
     sources = {} if legacy else {source.source_id: source for source in card.sources}
     invalid_ids = set()

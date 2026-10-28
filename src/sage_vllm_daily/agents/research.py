@@ -389,9 +389,13 @@ class ResearchAgent:
             retrieved_round=0,
         )
         items = _evidence([body, *evidence], 0)
+        return self._analyze(event, items, 0)
+
+    def _analyze(self, event, items, round):
+        """Shared complete analysis prompt, numeric checks and quote validation."""
         analysis = self._run(
             event.event_id,
-            0,
+            round,
             SYSTEM_PROMPT,
             {
                 "event": event.model_dump(mode="json"),
@@ -417,7 +421,31 @@ class ResearchAgent:
             analysis_source="llm",
             model=self.config.model,
             evidence_items=[item.model_copy(deep=True) for item in items.values()],
+            round=round,
         )
+
+    def _reanalyze_relevance(self, card, issues, items):
+        result = card.model_copy(deep=True)
+        explanation = "v2 完整重新分析尚不支持安全生成；保留原卡待核实"
+        status = "cannot_fix"
+        if isinstance(card, EvidenceCard):
+            # Use ALL attached evidence, including additions from later rounds.
+            # Never feed the rejected analysis or its defense into initial analysis.
+            fresh = self._analyze(card.event, items, card.round)
+            if fresh.analysis.relevant:
+                result.analysis = fresh.analysis
+                result.analysis_source, result.model = fresh.analysis_source, fresh.model
+                status, explanation = "fixed", "重新分析：判定为性能相关"
+            else:
+                explanation = "重新分析仍判定为不相关"
+        for issue in issues:
+            result.revision_notes[issue.issue_id] = RevisionNote(
+                status=status if issue.field == "relevance" else "cannot_fix",
+                explanation=explanation
+                if issue.field == "relevance"
+                else "等待重新分析后的完整复审",
+            )
+        return type(card).model_validate(result.model_dump())
 
     def revise(
         self, card: Card, issues: Sequence[ReviewIssue], evidence: Sequence[EvidenceItem]
@@ -439,6 +467,8 @@ class ResearchAgent:
         attached = _evidence(card.evidence_items, card.round)
         if any(attached.get(key) != item for key, item in items.items()):
             raise ValueError("ReviewLoop must attach evidence before research revision")
+        if any(issue.field == "relevance" for issue in issues):
+            return self._reanalyze_relevance(card, issues, attached)
         candidates = _candidates(card, issues)
         budget = self.budget or Budget(card.card_id, max_seconds=self.config.timeout_seconds)
         payload = {

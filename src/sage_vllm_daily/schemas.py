@@ -11,7 +11,9 @@ from sage_vllm_daily.evidence import EvidenceCardV2 as BaseEvidenceCardV2
 
 Repository = Literal["vllm-project/vllm", "vllm-project/vllm-ascend"]
 NonEmptyText = Annotated[str, Field(min_length=1, pattern=r"\S")]
-ReviewField = Literal["problem", "mechanism", "performance", "conditions", "limitations", "format"]
+ReviewField = Literal[
+    "problem", "mechanism", "performance", "conditions", "limitations", "format", "relevance"
+]
 IssueType = Literal[
     "unsupported", "overclaim", "number_mismatch", "condition_missing", "evidence_gap", "format"
 ]
@@ -196,6 +198,7 @@ class Snapshot(Contract):
 
 class Analysis(Contract):
     relevant: bool
+    relevance_reason: str = ""
     category: Literal[
         "kv_cache", "scheduling", "quantization", "kernel", "communication", "memory", "other"
     ]

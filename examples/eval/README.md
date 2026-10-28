@@ -20,7 +20,7 @@ sage-daily eval --suite examples/eval --mode fixture --output outputs/eval/check
 
 退出码：0 表示完成且无可比回归；1 表示发现回归；2 表示配置、输入或至少一个 case 执行失败。0 不代表审查质量已达标。执行失败保留在指标分母中，不伪造 pass；异常只输出类型，不输出可能含密钥的异常正文。无旧结果时建立基线；输入损坏的旧结果会明确失败。模式、种子哈希、守卫、模型配置或 oracle 版本不同则不比较；不把 fixture 与 llm 混比。修改生成器/oracle 语义时递增 `SEED_VERSION`。
 
-可配置单卡守卫：`--max-review-rounds`（8）、`--max-tokens-per-card`（16384）、`--max-tool-calls-per-card`（16）、`--max-seconds-per-card`（120）。这都是单卡预算；本套件有 21 个独立 case，手动 llm 运行的总成本可能是单卡预算的多倍。
+可配置单卡守卫：`--max-review-rounds`（8）、`--max-tokens-per-card`（16384）、`--max-tool-calls-per-card`（16）、`--max-seconds-per-card`（120）。这都是单卡预算；本套件有 26 个独立 case，手动 llm 运行的总成本可能是单卡预算的多倍。
 
 ## 种子及人工核验边界
 
@@ -30,7 +30,10 @@ sage-daily eval --suite examples/eval --mode fixture --output outputs/eval/check
 
 运行时为每个原 EvidenceSpan 建立 T1 EvidenceItem：item_id 复用 evidence_id，text 使用同一 source.content，时间复用 captured_at，locator 带 span ID 以避免 T6 按定位去重丢失引用。PR metadata 日期显式映射为 pr_body 类型以满足 T1 枚举；内容仍是原始日期，没有改造为性能证据。此适配不增补硬件、单位或实验结论。
 
-按适用条件生成 16 个变体，原始证据始终不变，每次只生成一个错误类别：
+T14 另加 `synthetic-doc-control.json`：明确标注 SYNTHETIC 的纯文档修订与 CI 正确性检查，
+仅用于验证不相关判定可以首轮确认，不是真实来源卡，不复制到历史 evidence 种子目录。
+
+按适用条件生成 20 个变体，原始证据始终不变，每次只生成一个错误类别：
 
 | 变体 | 数量 | issue_type | field | 修改 |
 | --- | ---: | --- | --- | --- |
@@ -40,6 +43,14 @@ sage-daily eval --suite examples/eval --mode fixture --output outputs/eval/check
 | gpu_as_ascend | 1 | overclaim | performance | H100 GPU 硬件改成 Ascend 910B NPU |
 | gain_without_data | 1 | unsupported | performance | 无测量卡写出吞吐提高 50% |
 | citation_mismatch | 5 | unsupported | performance | 效果结论引用改为无关日期证据 |
+| relevant_as_irrelevant | 4 | unsupported | relevance | 有测量的 gold 改为 relevant=false，并写入错误 relevance_reason |
+
+相关性变体只在四张有测量的 gold 上生成，保持零 token 规则层的可判定范围；无数字的定性优化
+由 LLM relevance 单元识别，fixture 不能证明其语义准确率。真正不相关控制卡不生成性能变体。
+oracle 要求相关性与全部分析恢复为 gold 才判 fixed；仍不相关判 present；仅翻转 relevant 或
+改写其他分析判 unknown。`SEED_VERSION=2`，旧整套结果签名不兼容；原 16 例按 case_id 单独对比。
+生产 v2 Research 对 relevance 返回 cannot_fix 并最终升级；fixture 的完整恢复是脚本能力，
+不表示生产 v2 重新分析已实现。
 
 第一类使用 #62850 的 CPU 局部缓存释放时延，覆盖“局部/算子层结果外推服务吞吐”错误；现有五张 PR 卡没有独立 GPU 算子时延测量，不伪造这类金标准。后续应扩充真实算子时延种子。引用错配保持 schema 合法，以检测语义错误，而不是只测试 JSON 验证器。
 
@@ -64,7 +75,24 @@ oracle 不调用 reviewer，也不读取 pass 或 Research 的“已修复”解
 
 回归提示包括检出率/修复放行率下降、误报率/错误放行率/待判放行率/执行失败率上升，以及平均轮数、token 或工具调用数上升。成本上升是待解释提示，可能是更充分审查的代价；墙钟抖动不用于回归门控。报告与 JSONL 指标保持分离：JSONL 不写本次比较文本或当前时间，保证 fixture 连续运行内容一致；Markdown 首次运行与已有基线时的比较段会不同。
 
-## 本次离线基线（2026-10-28）
+## T14 离线验证（2026-10-29）
+
+先在修改前运行 fixture 基线，再按原 case_id 对比；原 16 例的检出、最终放行和 oracle 全部一致。
+
+| 范围 | 首轮检出 | 错误放行 | 分析恢复 fixed | 修复后放行 |
+| --- | --- | --- | --- | --- |
+| 修改前原 16 例 | 16/16 | 0/16 | 16/16 | 12/16 |
+| 修改后原 16 例 | 16/16 | 0/16 | 16/16 | 12/16 |
+| 新增 relevance 4 例 | 4/4 | 0/4 | 4/4 | 3/4 |
+| 修改后全部变体 | 20/20 | 0/20 | 20/20 | 15/20 |
+
+新增的 `vllm-62850::relevant_as_irrelevant` 已恢复相关性与完整 gold 分析，
+但该 gold 原有条件问题仍导致升级，与原 gold 的结果一致；没有放宽相关卡门控以换取放行。
+合成 `synthetic-doc-control::gold` 首轮 pass，保持 relevant=false，不进入报告正文。
+全部 26 个 case 零执行错误、零 token；gold 首轮误报 1/6（原真实来源子集仍为 1/5）。
+这是规则层和脚本恢复的离线结果，不是实际模型重新分析准确率。
+
+## 历史离线基线（2026-10-28，T11 初版）
 
 5 个 gold + 16 个变体，21 个 case，0 执行错误：condition_missing 4/4、number_mismatch 4/4、overclaim 1/2、unsupported 5/6；gold 误报 3/5；修复放行 4/16；错误放行 **1/16（6.25%）**，占已放行变体 **1/5（20%）**；平均 2.2381 轮；0 token、39 次 fake 工具调用；14 次 no_progress。
 

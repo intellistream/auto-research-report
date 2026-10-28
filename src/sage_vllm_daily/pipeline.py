@@ -20,7 +20,12 @@ from sage_vllm_daily.collectors.snapshot import (
     select_events,
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
-from sage_vllm_daily.reporting import ReportProfile, compose_report, render_structured_report
+from sage_vllm_daily.reporting import (
+    ReportProfile,
+    compose_report,
+    relevance_counts,
+    render_structured_report,
+)
 from sage_vllm_daily.review.graph import CardGraphResources, GraphTrace, build_card_review_graph
 from sage_vllm_daily.review.report_loop import (
     ReportComposer,
@@ -196,6 +201,7 @@ class SaveRun(SinkFunction):
             "events_in_snapshot": len(batch["snapshot"].events),
             "selected_events": len(batch["events"]),
             "relevant_cards": sum(card.analysis.relevant for card in batch["cards"]),
+            **relevance_counts(batch["cards"], review_log),
             "collection_notes": batch["snapshot"].collection_notes,
             "review_rounds": {card.card_id: len(card.review_history) for card in batch["cards"]},
             "auto_passed_cards": sum(

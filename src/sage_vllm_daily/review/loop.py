@@ -44,6 +44,11 @@ class Researcher(Protocol):
 
 
 def _claims(card: Card) -> list[tuple[str, str, list[str]]]:
+    relevant = card.analysis.relevant if isinstance(card, EvidenceCard) else card.relevant
+    if not relevant:
+        # Irrelevant cards assert only a relevance decision, not performance claims.
+        # LLMReviewer enforces coverage of its single relevance unit separately.
+        return []
     if isinstance(card, EvidenceCard):
         ids = [
             item.item_id

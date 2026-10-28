@@ -106,6 +106,31 @@ def is_relevant(card: Card) -> bool:
     return card.analysis.relevant if isinstance(card, EvidenceCard) else card.relevant
 
 
+def needs_verification(card: Card) -> bool:
+    return card.review_status != "auto_passed" and (
+        is_relevant(card) or card.review_status == "escalated"
+    )
+
+
+def relevance_counts(cards: list[Card], review_log: list[dict]) -> dict[str, int]:
+    """Count initial exclusions, their confirmed subset, and recovered relevant cards."""
+    initial = {}
+    for record in review_log:
+        before = record["before"]
+        initial.setdefault(record["card_id"], before.get("analysis", before)["relevant"])
+    excluded = [card for card in cards if not initial.get(card.card_id, is_relevant(card))]
+    return {
+        "irrelevant_cards": len(excluded),
+        "confirmed_irrelevant_cards": sum(
+            not is_relevant(card)
+            and card.review_status == "auto_passed"
+            and bool(card.review_history)
+            for card in excluded
+        ),
+        "reclassified_relevant_cards": sum(is_relevant(card) for card in excluded),
+    }
+
+
 def card_section(card: Card) -> SectionKey:
     if isinstance(card, EvidenceCard):
         repository = card.event.repository
@@ -124,10 +149,11 @@ def evidence_level(card: Card, profile: ReportProfile) -> str:
 
 
 def _pending_reasons(card: Card) -> list[str]:
+    relevance_warning = ["不相关判定存疑"] if not is_relevant(card) else []
     if not card.review_history:
-        return ["未执行自动审查，不能作为已放行结论。"]
+        return relevance_warning + ["未执行自动审查，不能作为已放行结论。"]
     verdict = card.review_history[-1]
-    reasons = ["升级原因：" + (verdict.escalate_reason or "未获放行")]
+    reasons = relevance_warning + ["升级原因：" + (verdict.escalate_reason or "未获放行")]
     for issue in verdict.issues:
         reason = (
             issue.search_hint
@@ -231,11 +257,14 @@ def compose_report(
     if len({card.card_id for card in cards}) != len(cards):
         raise ValueError("Duplicate report card IDs")
     relevant = [card for card in cards if is_relevant(card)]
+    pending = [card for card in cards if needs_verification(card)]
     passed = [card for card in relevant if card.review_status == "auto_passed"]
     rank = {level: index for index, level in enumerate(profile.evidence_priority)}
     passed.sort(key=lambda card: (rank.get(evidence_level(card, profile), len(rank)), card.card_id))
     if collection_complete is False:
         notice = "采集失败或不完整；不能判断今日是否无更新。"
+    elif not relevant and pending:
+        notice = "不相关判定存疑，条目列入待核实；不能判断今日是否无更新。"
     elif not relevant and collection_complete is True:
         notice = "今日无更新（仅指本次已完成采集的输入范围内，未筛选到性能相关条目）。"
     elif not relevant:
@@ -256,8 +285,7 @@ def compose_report(
     ]
     by_key["pending"].entries = [
         entry_from_card(card, highlight=False, profile=profile)
-        for card in sorted(relevant, key=lambda card: card.card_id)
-        if card.review_status != "auto_passed"
+        for card in sorted(pending, key=lambda card: card.card_id)
     ]
     return StructuredReport(
         day=day,
