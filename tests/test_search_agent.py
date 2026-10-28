@@ -498,7 +498,8 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
             {"events": [card.event], "snapshot": snapshot}
         )
         pipeline.ReviewLoopOperator(guard, config=CONFIG, as_of=CUTOFF).execute(batch)
-        batch["report"] = "offline fixture report"
+        pipeline.RenderDraft(date(2026, 10, 24), True).execute(batch)
+        pipeline.ReportReviewLoopOperator(guard).execute(batch)
         destination = tmp_path / "run"
         pipeline.SaveRun(destination, {}).execute(batch)
     batch = captured["batch"]

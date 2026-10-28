@@ -21,10 +21,15 @@ from sage_vllm_daily.collectors.snapshot import (
     select_events,
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
-from sage_vllm_daily.reporting import render_report
+from sage_vllm_daily.reporting import ReportProfile, compose_report, render_structured_report
 from sage_vllm_daily.review.fakes import demo_agents
 from sage_vllm_daily.review.llm_reviewer import LLMReviewer
 from sage_vllm_daily.review.loop import CompositeReviewer, run_review_loop
+from sage_vllm_daily.review.report_loop import (
+    ReportComposer,
+    ReportReviewer,
+    run_report_review_loop,
+)
 from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem, LoopGuardConfig
 
 
@@ -166,13 +171,68 @@ class ReviewLoopOperator(MapFunction):
 
 
 class RenderDraft(MapFunction):
-    def __init__(self, day: date, synthetic: bool):
+    def __init__(self, day: date, synthetic: bool, profile: ReportProfile | None = None):
         super().__init__()
         self.day = day
         self.synthetic = synthetic
+        self.profile = profile or ReportProfile()
 
     def execute(self, batch):
-        batch["report"] = render_report(self.day, batch["cards"], synthetic=self.synthetic)
+        batch["report_structured"] = compose_report(
+            self.day,
+            batch["cards"],
+            synthetic=self.synthetic,
+            collection_complete=batch["snapshot"].collection_complete,
+            collection_notes=batch["snapshot"].collection_notes,
+            profile=self.profile,
+        )
+        batch["report"] = render_structured_report(batch["report_structured"])
+        return batch
+
+
+class ReportReviewLoopOperator(MapFunction):
+    def __init__(
+        self,
+        guard: LoopGuardConfig,
+        reviewer: ReportReviewer | None = None,
+        composer: ReportComposer | None = None,
+        profile: ReportProfile | None = None,
+    ):
+        super().__init__()
+        self.guard, self.reviewer, self.composer = guard, reviewer, composer
+        self.profile = profile or ReportProfile()
+
+    def execute(self, batch):
+        draft = batch["report_structured"]
+        reference = compose_report(
+            draft.day,
+            batch["cards"],
+            synthetic=draft.synthetic,
+            collection_complete=batch["snapshot"].collection_complete,
+            collection_notes=batch["snapshot"].collection_notes,
+            profile=self.profile,
+        )
+        result = run_report_review_loop(
+            draft,
+            batch["cards"],
+            self.guard,
+            reviewer=self.reviewer,
+            composer=self.composer,
+            profile=self.profile,
+            reference=reference,
+        )
+        verdict = result.history[-1]
+        batch["report_structured"] = result.report
+        batch["report_review"] = result.status
+        batch["report_review_issues"] = [issue.model_dump(mode="json") for issue in verdict.issues]
+        batch["report_review_reason"] = verdict.escalate_reason
+        batch["report_review_log"] = result.review_log
+        batch["report"] = render_structured_report(
+            result.report,
+            escalated=result.status == "escalated",
+            issues=verdict.issues,
+            escalate_reason=verdict.escalate_reason,
+        )
         return batch
 
 
@@ -199,10 +259,25 @@ class SaveRun(SinkFunction):
             encoding="utf-8",
         )
         batch.get("trace", Trace()).write_jsonl(staging / "trace.jsonl")
+        report_log = batch["report_review_log"]
+        (staging / "report_review_log.jsonl").write_text(
+            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in report_log),
+            encoding="utf-8",
+        )
+        (staging / "report.json").write_text(
+            batch["report_structured"].model_dump_json(indent=2) + "\n", encoding="utf-8"
+        )
         manifest = {
             **self.metadata,
             "status": "draft_ready",
             "review_status": "needs_review",
+            "report_review": batch["report_review"],
+            "report_review_issues": batch["report_review_issues"],
+            "report_review_reason": batch["report_review_reason"],
+            "report_review_rounds": len(report_log),
+            "report_guard_triggers": dict(
+                Counter(record["guard"] for record in report_log if record["guard"])
+            ),
             "events_in_snapshot": len(batch["snapshot"].events),
             "selected_events": len(batch["events"]),
             "relevant_cards": sum(card.analysis.relevant for card in batch["cards"]),
@@ -233,6 +308,9 @@ def run_pipeline(
     max_events: int = 20,
     max_review_rounds: int = 8,
     no_review: bool = False,
+    report_reviewer: ReportReviewer | None = None,
+    report_composer: ReportComposer | None = None,
+    report_profile: ReportProfile | None = None,
 ) -> Path:
     if max_events < 1:
         raise ValueError("--max-events must be positive")
@@ -280,6 +358,7 @@ def run_pipeline(
         if annotations is not None
         else "rule_and_llm",
         "review_guard": guard.model_dump(),
+        "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
     }
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     (
@@ -294,7 +373,8 @@ def run_pipeline(
             config,
             end - timedelta(microseconds=1),
         )
-        .map(RenderDraft, day, synthetic)
+        .map(RenderDraft, day, synthetic, report_profile)
+        .map(ReportReviewLoopOperator, guard, report_reviewer, report_composer, report_profile)
         .sink(SaveRun, destination, metadata)
     )
     try:
