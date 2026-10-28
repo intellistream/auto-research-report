@@ -23,7 +23,8 @@ from sage_vllm_daily.eval.runner import (
 from sage_vllm_daily.eval.seeds import analysis, assess_repair, generate_cases, load_gold
 from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher
 from sage_vllm_daily.review.loop import CompositeReviewer
-from sage_vllm_daily.schemas import EvidenceCardV2
+from sage_vllm_daily.review.rules import rule_review
+from sage_vllm_daily.schemas import EvidenceCardV2, ReviewIssue
 
 SUITE = Path(__file__).resolve().parents[1] / "examples/eval"
 
@@ -306,13 +307,24 @@ def test_cli_fixture_and_regression_exit_codes(tmp_path, monkeypatch, capsys):
     ]
     monkeypatch.setattr("sys.argv", args)
     assert main() == 0
-    path = tmp_path / "eval_results.jsonl"
-    records = path.read_text("utf-8").splitlines()
-    summary = json.loads(records[0])
-    # Simulate a better prior run; comparison must report worsening, not overwrite silently.
-    summary["metrics"]["erroneous_release_rate"] = {"count": 0, "total": 16, "rate": 0.0}
-    records[0] = json.dumps(summary)
-    path.write_text("\n".join(records) + "\n", encoding="utf-8")
+
+    # Inject a real regression; do not depend on a known erroneous release
+    # remaining unfixed in the production reviewer.
+    def regressed_rules(card, *, profile):
+        return rule_review(card, profile=profile) + [
+            ReviewIssue(
+                issue_id="test-regression",
+                card_id=card.card_id,
+                field="format",
+                claim="Injected false positive",
+                issue_type="format",
+                severity="major",
+                target="research",
+                source="rule",
+            )
+        ]
+
+    monkeypatch.setattr("sage_vllm_daily.review.loop.rule_review", regressed_rules)
     assert main() == 1
     assert "REGRESSION" in capsys.readouterr().out
     monkeypatch.setattr("sys.argv", args + ["--max-review-rounds", "0"])

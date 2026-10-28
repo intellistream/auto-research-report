@@ -7,7 +7,9 @@ from decimal import Decimal
 
 import pytest
 
+from sage_vllm_daily.eval.seeds import generate_cases, load_gold
 from sage_vllm_daily.review import ReportProfile, extract_numbers, rule_review
+from sage_vllm_daily.review.loop import CompositeReviewer
 from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceCardV2, EvidenceItem
 
 
@@ -506,3 +508,174 @@ def test_profile_instances_do_not_share_glossary():
     first = ReportProfile()
     first.glossary["latency"] += ("custom",)
     assert "custom" not in ReportProfile().glossary["latency"]
+
+
+@pytest.mark.parametrize(
+    ("context", "quote", "unit", "baseline", "optimized", "bad"),
+    [
+        ("100 | 80", "100 | 80", "us", "100", "80", False),
+        ("Latency (us)\n100 | 80", "100 | 80", "us", "100", "80", False),
+        ("Latency (ms)\n100 | 80", "100 | 80", "us", "100", "80", True),
+        ("Latency (ms)\n100 | 80", "100 | 80", "us", "100000", "80000", False),
+        ("100 | 80", "100 | 80", "us", "100", "81", True),
+        ("100 | 80", "100 | 80", "req/s", "100", "80", True),
+        ("100 ms | 80 ms", "100 ms | 80 ms", "us", "100", "80", True),
+        ("100 ms | 80 ms", "100 ms | 80 ms", "us", "100000", "80000", False),
+        ("Latency (us)\n100 | 80\nMemory (GB)\n4", "100 | 80", "us", "100", "80", False),
+        ("Latency (ms)\n100 | 80\nMemory (us)\n4", "100 | 80", "us", "100", "80", True),
+    ],
+)
+def test_measurement_cell_units(card, context, quote, unit, baseline, optimized, bad):
+    evidence(card, context)
+    card.evidence[0].quote = quote
+    effect(card, "报告局部测量。")
+    m = card.measurements[0]
+    m.unit, m.baseline, m.optimized = unit, Decimal(baseline), Decimal(optimized)
+    assert bool(issues_of(card, "number_mismatch")) == bad
+
+
+@pytest.mark.parametrize(("unit", "bad"), [("us", False), ("ms", True)])
+def test_table_header_is_column_specific(card, unit, bad):
+    evidence(card, "| Latency (us) | Memory (GB) |\n| --- | --- |\n| 80 | 4 |")
+    card.evidence[0].quote = "80"
+    effect(card, "报告局部测量。")
+    m = card.measurements[0]
+    m.comparison, m.baseline, m.optimized, m.unit = "absolute", None, Decimal(80), unit
+    assert bool(issues_of(card, "number_mismatch")) == bad
+
+
+def test_missing_table_header_cannot_borrow_another_source(card):
+    evidence(card, "Latency (ms)\n100 | 80")
+    card.evidence[0].quote = "100 | 80"
+    effect(card, "报告局部测量。")
+    other = card.sources[0].model_copy(deep=True)
+    other.source_id, other.content = "other", "Latency (us)\n100 | 80"
+    card.sources.append(other)
+    assert issues_of(card, "number_mismatch")
+
+
+def test_numeric_quote_cannot_borrow_values_from_its_source(card):
+    evidence(card, "Latency (us)\n100 | 80\nUnrelated result: 99 us")
+    card.evidence[0].quote = "100 | 80"
+    effect(card, "报告局部测量。")
+    card.measurements[0].optimized = Decimal(99)
+    assert issues_of(card, "number_mismatch")
+
+
+def test_bare_cells_do_not_establish_an_ordered_ratio(card):
+    evidence(card, "100 | 80")
+    effect(card, "时延降低20%。")
+    assert issues_of(card, "number_mismatch")
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_quote_must_match_both_item_and_declared_source(card, valid):
+    original = card.sources[0].model_copy(deep=True)
+    original.source_id = "unreferenced"
+    card.sources.append(original)
+    if not valid:
+        # Text still exists in the item and another source: neither rescues it.
+        card.sources[0].content = "A different experiment."
+    assert bool(issues_of(card, "unsupported")) is not valid
+
+
+@pytest.mark.parametrize("field", ["problem", "mechanism", "performance"])
+def test_metadata_cannot_substantiate_analysis(examples, field):
+    # The real loop adapter labels metadata items pr_body; use span provenance.
+    seed = next(c for c in load_gold(examples / "eval") if c.card_id == "ascend-19550")
+    assert review(seed) == []
+    claim = {
+        "problem": seed.problem,
+        "mechanism": seed.mechanism[0],
+        "performance": seed.effects[0],
+    }[field]
+    claim.evidence_ids = ["date"]
+    assert any(i.field == field for i in issues_of(seed, "unsupported"))
+
+
+@pytest.mark.parametrize(
+    ("value", "level", "missing"),
+    [
+        ("不适用：无模型的数据结构微基准", "microbenchmark", False),
+        ("Not applicable: model-free microbenchmark", "microbenchmark", False),
+        ("不适用：无模型的数据结构微基准", "end_to_end", True),
+        ("不适用", "microbenchmark", True),
+        (None, "microbenchmark", True),
+        ("未提供", "microbenchmark", True),
+    ],
+)
+def test_explicit_model_applicability(card, value, level, missing):
+    evidence(card, "CPU data-structure microbenchmark: baseline 100 us, optimized 80 us.")
+    m = card.measurements[0]
+    m.level, m.conditions.model = level, value
+    assert bool(issues_of(card, "condition_missing")) == missing
+
+
+def test_not_applicable_cannot_override_a_named_model(card):
+    evidence(card, card.evidence_items[0].text + " Model: Qwen3.")
+    card.measurements[0].conditions.model = "不适用：无模型微基准"
+    assert issues_of(card, "condition_missing")
+
+
+def test_partial_unknown_workload_is_still_missing(card):
+    card.measurements[0].conditions.workload = "未提供，细节待补充"
+    assert issues_of(card, "condition_missing")
+
+
+@pytest.mark.parametrize(
+    ("value", "missing"),
+    [("CPU，具体型号未提供", False), ("未提供", True), ("不适用：CPU微基准", True)],
+)
+def test_partial_hardware_disclosure(card, value, missing):
+    card.measurements[0].conditions.hardware = value
+    assert bool(issues_of(card, "condition_missing")) == missing
+
+
+@pytest.mark.parametrize(
+    ("raw", "bad"),
+    [
+        ("One kernel launch per request. Request throughput: 100 req/s to 120 req/s.", False),
+        ("One kernel launch per request. No measurable throughput change.", False),
+        ("Kernel latency: baseline 100 us, optimized 80 us.", True),
+        ("CPU microbenchmark: baseline 100 us, optimized 80 us.", True),
+        ("I did not do a GPU end-to-end run.", True),
+    ],
+)
+def test_measurement_scope_is_not_mechanism_vocabulary(card, raw, bad):
+    evidence(card, raw)
+    m = card.measurements[0]
+    m.metric, m.unit, m.direction, m.level = "request throughput", "req/s", "higher", "end_to_end"
+    effect(card, "服务吞吐提高，端到端性能已验证。")
+    assert bool(issues_of(card, "overclaim")) == bad
+
+
+@pytest.mark.parametrize(
+    ("claim", "bad"),
+    [("作者明确未测得吞吐改善。", False), ("作者测得吞吐改善。", True)],
+)
+def test_qualitative_no_gain_is_not_positive_gain(card, claim, bad):
+    evidence(card, "No measurable throughput change.")
+    no_measurements(card)
+    effect(card, claim)
+    assert bool(issues_of(card, "unsupported")) == bad
+
+
+def test_all_fixture_mutations_detected_and_gold_issues_scoped(examples):
+    for case in generate_cases(load_gold(examples / "eval")):
+        verdict = CompositeReviewer().review(case.card, 1)
+        if case.mutation:
+            assert any(
+                i.issue_type == case.mutation.issue_type and i.field == case.mutation.field
+                for i in verdict.issues
+            ), case.case_id
+        elif case.card.card_id == "vllm-62850":
+            assert len(verdict.issues) == 2
+            assert all(
+                i.issue_type == "condition_missing" and "model" in i.claim for i in verdict.issues
+            )
+            revised = case.card.model_copy(deep=True)
+            for m in revised.measurements:
+                m.conditions.model = "不适用：无模型的数据结构微基准"
+            assert CompositeReviewer().review(revised, 1).decision == "pass"
+        else:
+            assert verdict.decision == "pass", (case.case_id, verdict.issues)
