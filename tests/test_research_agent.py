@@ -163,6 +163,28 @@ def test_analyze_rejects_invented_numbers(snapshot, annotation, text):
         agent.analyze(snapshot.events[0], [])
 
 
+@pytest.mark.parametrize(
+    "text", ["Latency: 81 us across 2 runs.", "吞吐提升两倍。", "共 3 台机器。"]
+)
+def test_analyze_still_rejects_invented_numbers_after_metadata_allowance(
+    snapshot, annotation, text
+):
+    annotation["limitations"] = [text]
+    agent, _ = agent_for(annotation)
+    with pytest.raises(ValueError, match="numbers"):
+        agent.analyze(snapshot.events[0], [])
+
+
+def test_analyze_allows_article_yi_and_event_metadata(snapshot, annotation):
+    # Live Qwen output: "这是一个设计方案" and the event's own timestamp were
+    # flagged as invented numbers, failing the whole run.
+    event = snapshot.events[0]
+    stamp = event.occurred_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    annotation["limitations"] = ["这是一个设计方案，没有基准测试。", f"事件发生时间 {stamp}。"]
+    agent, _ = agent_for(annotation)
+    assert agent.analyze(event, []).analysis.limitations == annotation["limitations"]
+
+
 def test_only_target_field_changes_and_references_are_retained(card):
     before = card.model_dump_json()
     result, agent, _ = run(

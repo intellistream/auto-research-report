@@ -35,8 +35,9 @@ _PROMPTS = Path(__file__).with_name("prompts")
 SYSTEM_PROMPT = (_PROMPTS / "research_system.md").read_text(encoding="utf-8")
 REVISE_PROMPT = (_PROMPTS / "research_revise.md").read_text(encoding="utf-8")
 _NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+# A lone 一 before a classifier is usually the article "a" (一个问题), not a quantity.
 _CHINESE_QUANTITY = re.compile(
-    r"[零〇一二两三四五六七八九十百千万亿点]+(?=\s*(?:倍|%|％|秒|次|个|台|卡))"
+    r"(?!一(?:个|次|台|卡))[零〇一二两三四五六七八九十百千万亿点]+(?=\s*(?:倍|%|％|秒|次|个|台|卡))"
 )
 
 
@@ -201,8 +202,16 @@ class ResearchAgent:
             },
             Analysis,
         )
+        # Event metadata (title, PR number, timestamps) is also source material the
+        # model may restate; performance numbers can still only come from evidence.
+        metadata = [event.title, str(event.pr_number), event.repository]
+        metadata += [event.occurred_at.isoformat(), event.observed_at.isoformat()]
+        metadata += [
+            moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+            for moment in (event.occurred_at, event.observed_at)
+        ]
         if not _numbers(analysis.model_dump(mode="json")) <= _numbers(
-            [item.text for item in items.values()]
+            [item.text for item in items.values()] + metadata
         ):
             raise ValueError("Analysis introduced numbers absent from evidence")
         return EvidenceCard(
