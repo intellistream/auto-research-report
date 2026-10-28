@@ -1,0 +1,346 @@
+"""Per-card review state machine; the SAGE graph itself has no back edge.
+
+Agents must share the supplied Budget and charge real token/tool usage themselves.
+The loop checks that budget and the guard limits before and after every operation.
+Without an LLM, CompositeReviewer provides explicitly rule-only claim checks;
+these are not semantic verification or approval for publication.
+"""
+
+from collections.abc import Iterable
+from typing import Protocol
+
+from sage_vllm_daily.agents.harness import Budget, BudgetExceeded
+from sage_vllm_daily.review.profile import ReportProfile
+from sage_vllm_daily.review.rules import rule_review
+from sage_vllm_daily.schemas import (
+    ClaimCheck,
+    EvidenceCard,
+    EvidenceCardV2,
+    EvidenceItem,
+    LoopGuardConfig,
+    ReviewIssue,
+    ReviewVerdict,
+    SearchOutcome,
+    card_content_hash,
+)
+
+Card = EvidenceCard | EvidenceCardV2
+
+
+class Reviewer(Protocol):
+    def review(self, card: Card, round: int) -> ReviewVerdict: ...
+
+
+class Searcher(Protocol):
+    def search(
+        self, card: Card, issues: list[ReviewIssue], round: int
+    ) -> tuple[list[EvidenceItem], list[SearchOutcome]]: ...
+
+
+class Researcher(Protocol):
+    def revise(
+        self, card: Card, issues: list[ReviewIssue], evidence: list[EvidenceItem]
+    ) -> Card: ...
+
+
+def _claims(card: Card) -> list[tuple[str, str, list[str]]]:
+    if isinstance(card, EvidenceCard):
+        ids = [
+            item.item_id
+            for item in card.evidence_items
+            if any(quote in item.text for quote in card.analysis.evidence_quotes)
+        ]
+        return [
+            (field, text, ids)
+            for field, text in (
+                ("problem", card.analysis.problem),
+                ("mechanism", card.analysis.mechanism),
+                ("performance", card.analysis.performance_summary),
+            )
+            if text and text.strip()
+        ]
+    return [("problem", card.problem.text, card.problem.evidence_ids)] + [
+        (field, claim.text, claim.evidence_ids)
+        for field, claims in (("mechanism", card.mechanism), ("performance", card.effects))
+        for claim in claims
+    ]
+
+
+def _clean_review_input(card: Card) -> Card:
+    view = card.model_copy(deep=True)
+    view.review_history = []
+    view.revision_notes = {}
+    view.final_status, view.review_status = "pending", "needs_review"
+    return view
+
+
+def _merge_issues(issues: Iterable[ReviewIssue]) -> list[ReviewIssue]:
+    # Preserve both layers, even when their fingerprints are identical. Namespaced
+    # IDs avoid a model accidentally reusing a rule ID and suppressing that rule.
+    merged = {}
+    for issue in issues:
+        key = (issue.source, issue.fingerprint)
+        previous = merged.get(key)
+        rank = {"minor": 0, "major": 1, "blocker": 2}
+        if previous is None or rank[issue.severity] > rank[previous.severity]:
+            merged[key] = issue.model_copy(
+                update={"issue_id": f"{issue.source}-{issue.fingerprint}"}, deep=True
+            )
+    return list(merged.values())
+
+
+def _gate(card: Card, verdict: ReviewVerdict, rules: list[ReviewIssue]) -> ReviewVerdict:
+    """Fail closed on rule failures, omitted claims, unknown IDs and partial scope."""
+    issues = list(rules) + list(verdict.issues)
+    available = {item.item_id for item in card.evidence_items}
+    limitations = card.analysis.limitations if isinstance(card, EvidenceCard) else card.limitations
+    checks = {(check.field, check.claim): check for check in verdict.claim_checks}
+    for field, claim, _ in _claims(card):
+        check = checks.get((field, claim))
+        valid = check is not None and check.verdict != "unsupported"
+        if valid:
+            valid = bool(check.evidence_item_ids) and set(check.evidence_item_ids) <= available
+        if valid and check.verdict == "partial":
+            # T1 has no limitation reference on ClaimCheck. Require an explicit
+            # claim-linked limitation rather than accepting any generic caveat.
+            valid = any(claim in text and text.strip() != claim.strip() for text in limitations)
+        if not valid:
+            issues.append(
+                ReviewIssue(
+                    issue_id="claim-coverage",
+                    card_id=card.card_id,
+                    field=field,
+                    claim=claim,
+                    issue_type="unsupported",
+                    severity="major",
+                    target="research",
+                    source="rule",
+                )
+            )
+    issues = _merge_issues(issues)
+    blocked = bool(rules) or any(i.severity in {"blocker", "major"} for i in issues)
+    blocked |= any(check.verdict == "unsupported" for check in verdict.claim_checks)
+    decision = verdict.decision
+    if decision == "pass" and blocked:
+        decision = "revise"
+    return ReviewVerdict(
+        card_id=card.card_id,
+        round=verdict.round,
+        decision=decision,
+        issues=issues,
+        claim_checks=verdict.claim_checks,
+        escalate_reason=verdict.escalate_reason if decision == "escalate" else None,
+    )
+
+
+class CompositeReviewer:
+    def __init__(self, llm: Reviewer | None = None, *, profile: ReportProfile | None = None):
+        self.llm = llm
+        self.profile = profile or ReportProfile()
+
+    def review(self, card: Card, round: int) -> ReviewVerdict:
+        view = _clean_review_input(card)
+        rules = rule_review(view, profile=self.profile)
+        if self.llm is not None:
+            verdict = self.llm.review(view, round)
+            if verdict.card_id != card.card_id or verdict.round != round:
+                raise ValueError("Reviewer returned a different card or round")
+        else:
+            checks = [
+                ClaimCheck(
+                    field=field,
+                    claim=claim,
+                    verdict="supported"
+                    if ids and not any(i.field == field for i in rules)
+                    else "unsupported",
+                    evidence_item_ids=ids,
+                )
+                for field, claim, ids in _claims(card)
+            ]
+            verdict = ReviewVerdict(
+                card_id=card.card_id,
+                round=round,
+                decision="revise"
+                if rules or any(c.verdict == "unsupported" for c in checks)
+                else "pass",
+                issues=[],
+                claim_checks=checks,
+            )
+        return _gate(card, verdict, rules)
+
+
+def _append_evidence(card: Card, items: list[EvidenceItem]) -> list[str]:
+    by_locator = {item.locator: item for item in card.evidence_items}
+    by_id = {item.item_id: item for item in card.evidence_items}
+    added = []
+    for item in items:
+        if item.locator in by_locator:
+            continue  # Keep the first observed contents, ID and retrieval time.
+        if item.item_id in by_id:
+            raise ValueError("Evidence ID reused for a different locator")
+        item = item.model_copy(update={"retrieved_round": card.round}, deep=True)
+        card.evidence_items.append(item)
+        by_locator[item.locator] = by_id[item.item_id] = item
+        added.append(item.item_id)
+    return added
+
+
+def run_review_loop(
+    card: Card,
+    reviewer: Reviewer,
+    searcher: Searcher,
+    researcher: Researcher,
+    guard: LoopGuardConfig,
+    budget: Budget,
+    *,
+    review_log: list[dict] | None = None,
+) -> Card:
+    """Return a finalized copy; optionally append one replay record per round.
+
+    Fresh pending cards only: restart/resume needs persisted guard state, which T1
+    does not yet model. no_progress_rounds counts identical consecutive verdicts.
+    Guard priority is budget, no_progress, oscillation, max_rounds; exhaustion is
+    evaluated immediately after search. Passing review precedes content guards.
+    """
+    card = type(card).model_validate(card.model_dump())
+    if card.final_status != "pending" or card.review_history or card.round:
+        raise ValueError("Review loop requires a fresh pending card")
+    if budget.card_id != card.card_id:
+        raise ValueError("Budget belongs to another card")
+    # Apply the tighter limits to the shared harness budget so tools/LLM calls
+    # enforce them inside an agent, not only when that agent returns.
+    budget.max_tokens = min(budget.max_tokens, guard.max_tokens_per_card)
+    budget.max_tool_calls = min(budget.max_tool_calls, guard.max_tool_calls_per_card)
+    budget.max_seconds = min(budget.max_seconds, guard.max_seconds_per_card)
+    unique = {}
+    for item in card.evidence_items:
+        unique.setdefault(item.locator, item)
+    card.evidence_items = list(unique.values())
+    composite = reviewer if isinstance(reviewer, CompositeReviewer) else CompositeReviewer(reviewer)
+    previous_fingerprints = None
+    unchanged = 0
+    seen_content = set()
+    empty_searches: dict[str, int] = {}
+
+    for round in range(1, guard.max_rounds + 1):
+        card.round = budget.round = round
+        before = _clean_review_input(card).model_dump(mode="json")
+        verdict = None
+        record = {
+            "card_id": card.card_id,
+            "round": round,
+            "before": before,
+            "search_outcomes": [],
+            "added_evidence": [],
+            "guard": None,
+        }
+        reason = None
+        try:
+            budget.check()
+            verdict = composite.review(_clean_review_input(card), round)
+            verdict = ReviewVerdict.model_validate(verdict.model_dump())
+            record["review_verdict"] = verdict.model_dump(mode="json")
+            budget.check()
+            fingerprints = frozenset(i.fingerprint for i in verdict.issues)
+            unchanged = unchanged + 1 if fingerprints == previous_fingerprints else 1
+            previous_fingerprints = fingerprints
+            content = card_content_hash(card)
+            if verdict.decision == "pass":
+                card.final_status, card.review_status = "passed", "auto_passed"
+            elif verdict.decision != "escalate":
+                if unchanged >= guard.no_progress_rounds:
+                    reason = "no_progress: consecutive issue fingerprint sets are unchanged"
+                elif content in seen_content:
+                    reason = "oscillation: analysis content repeats a previous round"
+                elif round >= guard.max_rounds:
+                    reason = "max_rounds: review safety ceiling reached"
+                else:
+                    seen_content.add(content)
+                    search_issues = [i for i in verdict.issues if i.target == "search"]
+                    if search_issues:
+                        budget.check()
+                        items, outcomes = searcher.search(
+                            card.model_copy(deep=True),
+                            [i.model_copy(deep=True) for i in search_issues],
+                            round,
+                        )
+                        added = _append_evidence(card, items)
+                        record["added_evidence"] = [
+                            i.model_dump(mode="json")
+                            for i in card.evidence_items
+                            if i.item_id in added
+                        ]
+                        outcome_map = {outcome.issue_id: outcome for outcome in outcomes}
+                        if len(outcome_map) != len(outcomes) or set(outcome_map) != {
+                            i.issue_id for i in search_issues
+                        }:
+                            raise ValueError("Search must return exactly one outcome per issue")
+                        for issue in search_issues:
+                            outcome = outcome_map[issue.issue_id]
+                            # Count actual new locators, never the searcher's found flag.
+                            new_ids = [key for key in outcome.new_item_ids if key in added]
+                            record["search_outcomes"].append(
+                                outcome.model_copy(update={"new_item_ids": new_ids}).model_dump(
+                                    mode="json"
+                                )
+                            )
+                            if issue.issue_type == "evidence_gap":
+                                empty_searches[issue.fingerprint] = (
+                                    0 if new_ids else empty_searches.get(issue.fingerprint, 0) + 1
+                                )
+                                if empty_searches[issue.fingerprint] >= 2:
+                                    reason = (
+                                        "search_exhausted: two searches returned no new evidence for "
+                                        + issue.fingerprint
+                                    )
+                        budget.check()
+                    if reason is None:
+                        budget.check()
+                        revised = researcher.revise(
+                            card.model_copy(deep=True),
+                            [i.model_copy(deep=True) for i in verdict.issues],
+                            [i.model_copy(deep=True) for i in card.evidence_items],
+                        )
+                        if type(revised) is not type(card) or revised.card_id != card.card_id:
+                            raise ValueError("Researcher changed the card identity/type")
+                        if isinstance(card, EvidenceCard) and revised.event != card.event:
+                            raise ValueError("Researcher changed the original event")
+                        revised = revised.model_copy(deep=True)
+                        # Loop state and evidence are owned by the loop, not the agent.
+                        for name in (
+                            "round",
+                            "review_history",
+                            "evidence_items",
+                            "final_status",
+                            "review_status",
+                        ):
+                            setattr(revised, name, getattr(card, name))
+                        card = type(card).model_validate(revised.model_dump())
+                        budget.check()
+        except BudgetExceeded as error:
+            reason = f"budget: {error.resource} limit reached"
+        if verdict is None:
+            verdict = ReviewVerdict(
+                card_id=card.card_id,
+                round=round,
+                decision="revise",
+                issues=card.review_history[-1].issues if card.review_history else [],
+                claim_checks=[],
+            )
+        if reason is not None:
+            record["guard"] = reason.split(":", 1)[0]
+            verdict = verdict.model_copy(update={"decision": "escalate", "escalate_reason": reason})
+        if verdict.decision == "escalate":
+            card.final_status, card.review_status = "escalated", "escalated"
+        card.review_history.append(verdict)
+        card = type(card).model_validate(card.model_dump())
+        record.update(
+            verdict=verdict.model_dump(mode="json"),
+            after=card.model_dump(mode="json"),
+            usage=budget.used,
+        )
+        if review_log is not None:
+            review_log.append(record)
+        if card.final_status != "pending":
+            return card
+    raise AssertionError("max_rounds guard failed to finalize the card")

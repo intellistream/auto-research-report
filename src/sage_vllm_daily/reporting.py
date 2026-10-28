@@ -30,7 +30,8 @@ def render_report(day: date, cards: list[EvidenceCard], *, synthetic: bool) -> s
     relevant = [card for card in cards if card.analysis.relevant]
     if not relevant:
         lines += ["当前输入快照中未筛选到性能相关条目。", ""]
-    for index, card in enumerate(relevant, 1):
+    passed = [card for card in relevant if card.review_status == "auto_passed"]
+    for index, card in enumerate(passed, 1):
         event, analysis = card.event, card.analysis
         lines += [
             f"## {index}. {plain(event.title)}",
@@ -51,5 +52,37 @@ def render_report(day: date, cards: list[EvidenceCard], *, synthetic: bool) -> s
         ]
         for quote in analysis.evidence_quotes:
             lines += [f"> {plain(quote)}", ""]
+    pending = [card for card in relevant if card.review_status != "auto_passed"]
+    if pending:
+        lines += ["## 待核实", ""]
+        for card in pending:
+            lines += [
+                f"### {plain(card.event.title)}",
+                "",
+                f"- 来源：[原始条目]({card.event.url})",
+                f"- 审核状态：`{card.review_status}`；审查轮数：{len(card.review_history)}",
+            ]
+            if card.review_history:
+                verdict = card.review_history[-1]
+                lines.append(f"- 升级原因：{plain(verdict.escalate_reason or '未获放行')}")
+                for issue in verdict.issues:
+                    # T1 embeds the rule diagnosis in claim and has no reason field.
+                    reason = (
+                        issue.search_hint
+                        or {
+                            "unsupported": "缺少支持证据或完整的结论审查",
+                            "overclaim": "结论超出证据的适用范围",
+                            "number_mismatch": "数字、单位或方向与证据不符",
+                            "condition_missing": "实验条件不完整",
+                            "evidence_gap": "缺少可定位的证据",
+                            "format": "必填字段或格式不符合要求",
+                        }[issue.issue_type]
+                    )
+                    lines.append(
+                        f"- `{issue.issue_type}` ({issue.severity})；claim：{plain(issue.claim)}；原因：{plain(reason)}"
+                    )
+            else:
+                lines.append("- 原因：未执行自动审查，不能作为已放行结论。")
+            lines.append("")
     lines += [f"输入窗口内事件：{len(cards)}；筛选保留：{len(relevant)}。", ""]
     return "\n".join(lines)

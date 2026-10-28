@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections import Counter
 from datetime import date, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -10,6 +11,7 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
+from sage_vllm_daily.agents.harness import Budget
 from sage_vllm_daily.analyzers.llm import analyze_event
 from sage_vllm_daily.collectors.snapshot import (
     REPORT_TZ,
@@ -19,7 +21,9 @@ from sage_vllm_daily.collectors.snapshot import (
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
 from sage_vllm_daily.reporting import render_report
-from sage_vllm_daily.schemas import Analysis, EvidenceCard
+from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher, demo_agents
+from sage_vllm_daily.review.loop import CompositeReviewer, run_review_loop
+from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem, LoopGuardConfig
 
 
 class SnapshotSource(BatchFunction):
@@ -68,6 +72,49 @@ class AnalyzeEvents(MapFunction):
         return batch
 
 
+class ReviewLoopOperator(MapFunction):
+    def __init__(self, guard: LoopGuardConfig, demo: bool = False, no_review: bool = False):
+        super().__init__()
+        self.guard, self.demo, self.no_review = guard, demo, no_review
+
+    def execute(self, batch):
+        batch["review_log"] = []
+        if self.no_review:
+            return batch
+        for index, card in enumerate(batch["cards"]):
+            if not card.analysis.relevant:
+                continue
+            # Make the existing original body visible to T2; do not invent evidence.
+            card = card.model_copy(deep=True)
+            card.evidence_items.append(
+                EvidenceItem(
+                    item_id=f"{card.card_id}:body",
+                    source_type="pr_body",
+                    locator=str(card.event.url) + "#body",
+                    text=card.event.body,
+                    retrieved_at=card.event.observed_at,
+                    retrieved_round=0,
+                )
+            )
+            budget = Budget.from_config(card.card_id, self.guard)
+            if self.demo:
+                card, searcher, researcher = demo_agents(card, budget)
+            else:
+                # Until T8/T9 are wired in, missing evidence/revisions stay unresolved.
+                searcher = FixtureSearcher(never_find=True, budget=budget)
+                researcher = ScriptedResearcher(never_fix=True)
+            batch["cards"][index] = run_review_loop(
+                card,
+                CompositeReviewer(),
+                searcher,
+                researcher,
+                self.guard,
+                budget,
+                review_log=batch["review_log"],
+            )
+        return batch
+
+
 class RenderDraft(MapFunction):
     def __init__(self, day: date, synthetic: bool):
         super().__init__()
@@ -96,6 +143,11 @@ class SaveRun(SinkFunction):
             "".join(card.model_dump_json() + "\n" for card in batch["cards"]), encoding="utf-8"
         )
         (staging / "report.md").write_text(batch["report"], encoding="utf-8")
+        review_log = batch.get("review_log", [])
+        (staging / "review_log.jsonl").write_text(
+            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in review_log),
+            encoding="utf-8",
+        )
         manifest = {
             **self.metadata,
             "status": "draft_ready",
@@ -104,6 +156,14 @@ class SaveRun(SinkFunction):
             "selected_events": len(batch["events"]),
             "relevant_cards": sum(card.analysis.relevant for card in batch["cards"]),
             "collection_notes": batch["snapshot"].collection_notes,
+            "review_rounds": {card.card_id: len(card.review_history) for card in batch["cards"]},
+            "auto_passed_cards": sum(
+                card.review_status == "auto_passed" for card in batch["cards"]
+            ),
+            "escalated_cards": sum(card.review_status == "escalated" for card in batch["cards"]),
+            "guard_triggers": dict(
+                Counter(record["guard"] for record in review_log if record["guard"])
+            ),
         }
         (staging / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -120,9 +180,17 @@ def run_pipeline(
     synthetic: bool = False,
     backend: str | None = None,
     max_events: int = 20,
+    max_review_rounds: int = 8,
+    no_review: bool = False,
 ) -> Path:
     if max_events < 1:
         raise ValueError("--max-events must be positive")
+    guard = LoopGuardConfig(
+        max_rounds=max_review_rounds,
+        max_tokens_per_card=16384,
+        max_tool_calls_per_card=16,
+        max_seconds_per_card=120,
+    )
     snapshot = read_snapshot(snapshot_path)
     if not snapshot.collection_complete:
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
@@ -154,12 +222,16 @@ def run_pipeline(
         "sage_version": version("isage"),
         "model": config.model if config else None,
         "base_url": config.base_url if config else None,
+        "review_enabled": not no_review,
+        "review_mode": "disabled" if no_review else "rule_only",
+        "review_guard": guard.model_dump(),
     }
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     (
         env.from_batch(SnapshotSource, snapshot)
         .map(SelectDailyEvents, day, max_events)
         .map(AnalyzeEvents, annotations, config)
+        .map(ReviewLoopOperator, guard, annotations is not None, no_review)
         .map(RenderDraft, day, synthetic)
         .sink(SaveRun, destination, metadata)
     )

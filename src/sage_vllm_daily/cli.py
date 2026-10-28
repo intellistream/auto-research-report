@@ -29,6 +29,12 @@ def main() -> int:
         command.add_argument("--output", type=Path, default=Path("outputs"))
         command.add_argument("--backend", choices=["a100", "a6000"])
         command.add_argument("--max-events", type=int, default=20)
+        command.add_argument("--max-review-rounds", type=int, default=8)
+        command.add_argument(
+            "--no-review",
+            action="store_true",
+            help="Skip automatic review; relevant cards remain pending verification",
+        )
     args = parser.parse_args()
     if args.command in COMMANDS:
         return run_command(args)
@@ -58,6 +64,8 @@ def main() -> int:
             synthetic=synthetic,
             backend=args.backend,
             max_events=args.max_events,
+            max_review_rounds=args.max_review_rounds,
+            no_review=args.no_review,
         )
     except ValidationError:
         print(
