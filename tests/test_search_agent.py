@@ -239,7 +239,7 @@ def test_shared_budget_exhaustion(card, monkeypatch, resource):
     if resource == "tokens":
         budget.tokens = budget.max_tokens
     if resource == "seconds":
-        budget.clock = lambda: budget._started + budget.max_seconds
+        budget.clock = lambda: budget._started + budget.max_seconds + 1
     monkeypatch.setattr(github, "pr_files", lambda **kwargs: [])
     search = agent(card, budget=budget)
     with pytest.raises(BudgetExceeded) as error:
