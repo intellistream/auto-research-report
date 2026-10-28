@@ -4,11 +4,11 @@
 
 ## 当前能力
 
-- 使用真实的 `SAGE LocalEnvironment` 执行输入、日期筛选、分析、渲染和保存。
+- 使用真实的 `SAGE LocalEnvironment` 执行输入、日期筛选、分析、审查循环、渲染和保存。
 - 无密钥、无网络的合成样例回放；样例报告显著标注“合成样例”。
 - 读取标准化 GitHub 快照，通过 OpenAI 兼容接口生成证据卡。
 - 校验结构、原文引用、北京时间边界和重复事件；采集不完整或模型异常时退出失败。
-- 每次运行生成 `events.jsonl`、`cards.jsonl`、`report.md` 和 `manifest.json`。报告均为待审核草稿。
+- 每次运行生成 `events.jsonl`、`cards.jsonl`、`report.md`、`manifest.json` 和 `review_log.jsonl`。报告均为待审核草稿。
 
 新增真实 GitHub 采集：`sage-daily collect` 通过 SAGE 自动检索两个仓库、归档原始响应和事件，并通过 `replay-collection` 离线复核。采集器支持分页、有限重试、搜索拆分和预算控制；`complete` 只表示指定采集计划完成，不表示历史事件绝对全量。
 
@@ -21,7 +21,7 @@
 
 ## 当前算子图
 
-最近核对：**2026-10-28**。第一张图对应 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 中实际执行的 `demo` / `run` 流水线。框内为五个 SAGE 算子；灰色节点表示图外准备和文件产物。第二张图是新接入的 `collect` 执行前缀；完整自纠错下游仍按项目计划推进。
+最近核对：**2026-10-28**。第一张图对应 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 中实际执行的 `demo` / `run` 流水线。框内为六个 SAGE 算子；灰色节点表示图外准备和文件产物。第二张图是新接入的 `collect` 执行前缀；完整自纠错下游仍按项目计划推进。
 
 <!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
 ```mermaid
@@ -32,31 +32,33 @@ flowchart TB
         SnapshotSource["SnapshotSource · BatchFunction<br/>发出整份快照，然后结束输入"]
         SelectDailyEvents["SelectDailyEvents · MapFunction<br/>北京时间日期筛选、事件去重、数量预算检查"]
         AnalyzeEvents["AnalyzeEvents · MapFunction<br/>批内逐条分析、结构与原文引用校验"]
-        RenderDraft["RenderDraft · MapFunction<br/>保留相关卡片，按模板渲染 Markdown"]
+        ReviewLoop["ReviewLoopOperator · MapFunction<br/>批内逐卡审查、补查与重写，直至放行或守卫升级"]
+        RenderDraft["RenderDraft · MapFunction<br/>已放行卡片进正文，其余进入待核实"]
         SaveRun["SaveRun · SinkFunction<br/>保存本次运行，标记 needs_review"]
 
         SnapshotSource -->|"snapshot"| SelectDailyEvents
         SelectDailyEvents -->|"snapshot + events"| AnalyzeEvents
-        AnalyzeEvents -->|"snapshot + events + cards"| RenderDraft
-        RenderDraft -->|"snapshot + events + cards + report"| SaveRun
+        AnalyzeEvents -->|"snapshot + events + cards"| ReviewLoop
+        ReviewLoop -->|"snapshot + events + cards + review_log"| RenderDraft
+        RenderDraft -->|"snapshot + events + cards + review_log + report"| SaveRun
     end
 
     Prepare --> SnapshotSource
-    SaveRun --> Artifacts["运行产物<br/>events.jsonl · cards.jsonl<br/>report.md · manifest.json"]
+    SaveRun --> Artifacts["运行产物<br/>events.jsonl · cards.jsonl<br/>report.md · manifest.json · review_log.jsonl"]
 
     classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
     classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef arrExternal fill:#f3f4f6,stroke:#6b7280,color:#111827
     class SnapshotSource arrSource
-    class SelectDailyEvents,AnalyzeEvents,RenderDraft arrMap
+    class SelectDailyEvents,AnalyzeEvents,ReviewLoop,RenderDraft arrMap
     class SaveRun arrSink
     class Prepare,Artifacts arrExternal
 ```
 
 - **数据粒度：** 箭头标注的是同一个批次中携带的字段。一份快照只发出一条数据消息，`AnalyzeEvents` 在内部串行遍历事件，尚未拆成事件级并行流。
-- **分析方式：** 离线 demo 读取预制标注；模型模式逐事件调用配置的模型服务。渲染节点不额外调用模型。
-- **完成边界：** 保存全部分析卡（包含未入选项）和相关条目的报告；先写 `.pending` 目录，完成后改名为最终目录。`needs_review` 表示等待审核。
+- **分析方式：** 离线 demo 读取预制标注；模型模式逐事件调用配置的模型服务。ReviewLoop 在单个 MapFunction 内循环，不使用 SAGE 图回边。默认离线 demo 使用脚本修订与 fixture 补查，整个运行零 token；当前自动审查为规则层，LLM 审查接口预留。渲染节点不额外调用模型。
+- **完成边界：** 保存全部分析卡（包含未入选项）和已放行条目的正文；升级卡片列在“待核实”栏；先写 `.pending` 目录，完成后改名为最终目录。`needs_review` 表示等待审核。
 - **采集与研究接线：** [GitHub PR 自动检索（#2）](https://github.com/intellistream/auto-research-report/issues/2) 的采集前缀已实现；[arXiv 论文自动检索（#3）](https://github.com/intellistream/auto-research-report/issues/3) 尚待适配。`validate-evidence` 是图外独立校验命令。
 
 `collect` 对应 [`run_collection()`](src/sage_vllm_daily/retrieval/pipeline.py)，三个真实 SAGE 算子均为并行度 1：
@@ -104,49 +106,6 @@ sage-daily validate-evidence --input examples/evidence
 - [两日 79 项工作的流程映射](docs/weekly-stage-map-20261023-24.md)
 - [可导出的 JSON Schema](schemas/evidence-card-v2.schema.json)
 
-## 当前算子图
-
-最近核对：**2026-10-28**。图对应 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 中实际执行的 `demo` / `run` 流水线。框内为五个 SAGE 算子；灰色节点表示图外准备和文件产物。
-
-<!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
-```mermaid
-flowchart TB
-    Prepare["图外准备<br/>读取标准化 JSON 快照、检查完整性与运行配置"]
-
-    subgraph Pipeline["SAGE LocalEnvironment · 当前并行度均为 1"]
-        SnapshotSource["SnapshotSource · BatchFunction<br/>发出整份快照，然后结束输入"]
-        SelectDailyEvents["SelectDailyEvents · MapFunction<br/>北京时间日期筛选、事件去重、数量预算检查"]
-        AnalyzeEvents["AnalyzeEvents · MapFunction<br/>批内逐条分析、结构与原文引用校验"]
-        RenderDraft["RenderDraft · MapFunction<br/>保留相关卡片，按模板渲染 Markdown"]
-        SaveRun["SaveRun · SinkFunction<br/>保存本次运行，标记 needs_review"]
-
-        SnapshotSource -->|"snapshot"| SelectDailyEvents
-        SelectDailyEvents -->|"snapshot + events"| AnalyzeEvents
-        AnalyzeEvents -->|"snapshot + events + cards"| RenderDraft
-        RenderDraft -->|"snapshot + events + cards + report"| SaveRun
-    end
-
-    Prepare --> SnapshotSource
-    SaveRun --> Artifacts["运行产物<br/>events.jsonl · cards.jsonl<br/>report.md · manifest.json"]
-
-    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
-    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
-    classDef arrExternal fill:#f3f4f6,stroke:#6b7280,color:#111827
-    class SnapshotSource arrSource
-    class SelectDailyEvents,AnalyzeEvents,RenderDraft arrMap
-    class SaveRun arrSink
-    class Prepare,Artifacts arrExternal
-```
-
-- **数据粒度：** 箭头标注的是同一个批次中携带的字段。一份快照只发出一条数据消息，`AnalyzeEvents` 在内部串行遍历事件，尚未拆成事件级并行流。
-- **分析方式：** 离线 demo 读取预制标注；模型模式逐事件调用配置的模型服务。渲染节点不额外调用模型。
-- **完成边界：** 保存全部分析卡（包含未入选项）和相关条目的报告；先写 `.pending` 目录，完成后改名为最终目录。`needs_review` 表示等待审核。
-- **第一阶段待接入：** [GitHub PR 自动检索（#2）](https://github.com/intellistream/auto-research-report/issues/2) 与 [arXiv 论文自动检索（#3）](https://github.com/intellistream/auto-research-report/issues/3)。接入后同步更新本图。
-
-**维护约定：** 本节是当前执行图的维护入口。每次修改算子、连接关系、输入输出、并行度或产物时，在同一个 PR 中更新图、对应说明及核对日期；未实现的阶段继续通过 issue 跟踪。提交前对照 `run_pipeline()` 检查节点名称、顺序和数据粒度，并在 Markdown 预览中确认完整图没有重叠、裁切或错位。样式类统一使用 `arr` 前缀，避免 `transform` 等通用类名与预览器样式冲突。具体要求见 [协作规则](CONTRIBUTING.md)。
-
-
 ## 快速开始
 
 需要 Python 3.11–3.13。SAGE 核心固定为 `isage==0.3.2.4`，不安装推理引擎，不需要 GPU/NPU。
@@ -164,7 +123,28 @@ python -m pip install -e ".[dev]"
 sage-daily demo --date 2026-10-24
 ```
 
-在仓库根目录运行。预期：5 条合成输入中，3 条属于目标日，2 条进入正文。终端输出本次草稿路径。无需 API key，也不会联网。
+在仓库根目录运行。预期：5 条合成输入中，3 条属于目标日，1 条补查、重写后放行进入正文，1 条因无进展升级进入“待核实”。终端输出本次草稿路径。无需 API key，也不会联网。
+
+### 自动审查循环（T6）
+
+默认在 AnalyzeEvents 之后、RenderDraft 之前逐卡审查，只处理 relevant 卡片。五类守卫分别是连续相同问题、内容振荡、同一证据缺口两次补查无新增定位、单卡资源预算和轮数兜底；优先检查预算，再检查无进展、振荡和上限，补查后立即检查枯竭。两轮相同问题即触发无进展，因而可能先于补查枯竭触发；可通过 LoopGuardConfig 调整无进展阈值独立验证其他守卫。
+
+默认兜底上限为 8 轮，可用 `--max-review-rounds N` 调整。单卡默认预算为 16384 token、16 次工具调用和 120 秒；代理须共享 Budget 并记录实际消耗。已完成的调用恰好达到 token/工具预算允许结束，继续调用由 Budget 拦截；同步调用超时只能在返回后升级。
+
+`--no-review` 跳过循环，相关卡保留 pending / needs_review，并进入“待核实”，不冒充自动放行。默认 fixture demo 的两条已知合成 ID 分别演示补查条件后放行、故意保留无证据的收益表述后升级；这些测试修改和补充材料不用于真实 PR。真实 run 在 T7–T9 接入前仅执行规则审查，未配置的补查/修订保持未解决并由守卫升级。
+
+`review_log.jsonl` 每行对应一张卡的一轮，包含 before（提供给 reviewer 的全新视图）、review_verdict（原判决）、search_outcomes、added_evidence、verdict（含守卫后的最终判决）、after（修订后完整卡片）、usage 和 guard。预算在审查前耗尽时没有 review_verdict。before 不携带研究辩解和审查历史；after 保留完整累计历史。可重新解析 before 并执行 CompositeReviewer 验证离线判决，按 card_id / round 回放修订轨迹。manifest 的 review_rounds、auto_passed_cards、escalated_cards、guard_triggers 记录轮数、计数和守卫分布。
+
+接口位于 `review/loop.py`：
+
+- `Reviewer.review(card, round) -> ReviewVerdict`
+- `Searcher.search(card, issues, round) -> tuple[list[EvidenceItem], list[SearchOutcome]]`
+- `Researcher.revise(card, issues, evidence) -> card`
+- `run_review_loop(card, reviewer, searcher, researcher, guard, budget, *, review_log=None) -> card`
+
+复用 T1 的 v1/v2 卡片与 T2 的 rule_review，不修改共享 schema。空 claim_checks 不能放行；每条 problem / mechanism / performance 声明须被覆盖。规则层零失败与 LLM 零 blocker/major 是共同条件。当前没有 LLM 时，supported 仅表示已通过可执行规则，不表示语义核验或人工批准。T1 的 ClaimCheck 缺少 partial 对应的限制引用，因此保守要求 limitations 某项包含完整 claim 并附额外限制文字；后续 T1/T7 可增加结构化关联。ReviewIssue 没有 reason 字段，“待核实”展示规则写入 claim 的诊断，以及 search_hint 或按类型生成的原因。
+
+当前仅接受全新 pending 卡；持久化恢复需要额外的守卫状态，不在 T6 范围。报告级审查循环交由 T10，真实模型语义核验、修订与补查接线交由 T7–T9；旧 architecture.md 的运行图由后续文档任务同步，本节是当前执行图维护入口。
 
 ## 自动采集与回放
 
