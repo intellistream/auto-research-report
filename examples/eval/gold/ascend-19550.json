@@ -1,0 +1,117 @@
+{
+  "schema_version": "2.0",
+  "card_id": "ascend-19550",
+  "title": "合并草稿层对上下文的 WKV 投影",
+  "origin": {
+    "kind": "github_pr",
+    "repository": "vllm-project/vllm-ascend",
+    "pr_number": 19550,
+    "url": "https://github.com/vllm-project/vllm-ascend/pull/19550",
+    "head_sha": "b5be8cf835ca41862c58b958ff8f77078c7b9f82",
+    "base_sha": "d04ca23915093c662b4061c77d0c08a07791d7dc",
+    "status_observed": "open"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "opened",
+    "time": {
+      "precision": "exact",
+      "timestamp": "2026-10-23T02:37:48Z",
+      "day": null,
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "date"
+    ],
+    "date_note": "事件时间来自 GitHub 元数据；正文是抓取时版本，不证明这些实验在该事件日已经存在。"
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": true,
+  "relevance_reason": "直接修改目标推理项目的性能路径。",
+  "category": "kernel",
+  "problem": {
+    "text": "多个草稿层各自对同一份上下文投影，重复支付小矩阵运算的启动开销。",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "problem"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "堆叠各层 WKV 权重，用一次合并投影生成各层结果，再拆分回原有归一化和缓存路径。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "mechanism"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "源码提出减少投影启动的机制，但运行期单测和 NPU 验证仍待完成。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "pending"
+      ]
+    }
+  ],
+  "measurements": [],
+  "no_measurement_reason": "原文没有 NPU 前后性能对照，不能给出加速幅度。",
+  "limitations": [
+    "未独立复现实验；抓取时状态不等于历史日报截止时状态。"
+  ],
+  "unknowns": [
+    "原文历史修订内容及各项实验首次出现时间未重建。",
+    "实际性能收益、真实权重等价性、eager 与图模式验证均待完成。"
+  ],
+  "sources": [
+    {
+      "source_id": "metadata",
+      "url": "https://api.github.com/repos/vllm-project/vllm-ascend/pulls/19550",
+      "kind": "metadata",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "2026-10-23T02:37:48Z",
+      "sha256": "e6945e37907342da83ab0124dd66337fd096291d0bdd5c32f61b22fe5fc2fddf"
+    },
+    {
+      "source_id": "body",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/19550",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "multiple small projection launches over identical inputs.\n\n`MergedColumnParallelLinear`\n\nRuntime unit tests and NPU validation remain pending",
+      "sha256": "933bc02183e39a380ca1733b6f5a40f02dd241486be141d04181efb831878318"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "date",
+      "source_id": "metadata",
+      "locator": "created_at",
+      "quote": "2026-10-23T02:37:48Z"
+    },
+    {
+      "evidence_id": "problem",
+      "source_id": "body",
+      "locator": "What this PR does",
+      "quote": "multiple small projection launches over identical inputs."
+    },
+    {
+      "evidence_id": "mechanism",
+      "source_id": "body",
+      "locator": "What this PR does",
+      "quote": "`MergedColumnParallelLinear`"
+    },
+    {
+      "evidence_id": "pending",
+      "source_id": "body",
+      "locator": "How was this patch tested",
+      "quote": "Runtime unit tests and NPU validation remain pending"
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}

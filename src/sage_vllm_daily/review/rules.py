@@ -126,9 +126,9 @@ def _sentences(text: str) -> list[str]:
 def _negated(text: str) -> bool:
     return bool(
         re.search(
-            r"未(?:提供|测量|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
+            r"未(?:提供|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
             r"不(?:能|代表|意味着|保证|支持)|没有|待验证|待核实|未披露|未说明|"
-            r"\b(?:not|never|without|unknown|unmeasured|unverified)\b|\bno\s+(?:data|measurement|evidence|benchmark|speedup)",
+            r"\b(?:not|never|without|unknown|unmeasured|unverified)\b|\bno\s+(?:data|measurable|measurement|evidence|benchmark|speedup)",
             text,
             re.I,
         )
@@ -295,12 +295,12 @@ _LOW_LEVEL = re.compile(
     r"microbenchmark|micro-benchmark|kernel|operator.level|算子|内核|微基准", re.I
 )
 _HIGH_LEVEL = re.compile(
-    r"end.to.end|端到端|服务吞吐|serv(?:ing|ice) throughput|(?<![a-z])(?:ttft|tpot)(?![a-z])|首字时延",
+    r"end.to.end|端到端|服务吞吐|(?:serv(?:ing|ice)|request) throughput|(?<![a-z])(?:ttft|tpot)(?![a-z])|首字时延",
     re.I,
 )
 _ASCEND = re.compile(r"ascend|(?<![a-z])npu(?![a-z])|昇腾|升腾|(?<!\d)910[abc]?(?!\d)", re.I)
 _CONDITIONS = {
-    "hardware": r"hardware|硬件|gpu|npu|ascend|昇腾|accelerator|a100|h100|h200|b200|910|v100|a6000",
+    "hardware": r"hardware|硬件|cpu|gpu|npu|ascend|昇腾|accelerator|a100|h100|h200|b200|910|v100|a6000",
     "model": r"\bmodel\b|模型|llama|qwen|deepseek|mistral|opt-",
     "workload": r"workload|负载|batch|并发|concurrency|sequence|prompt|input.length|output.length|elements|tokens|shape|bs\s*=",
     "baseline": r"baseline|基线|before|旧版本|原始|对照|相比|compared (?:with|to)",
@@ -324,6 +324,103 @@ def _has_data(text: str, profile: ReportProfile, metric: str | None = None) -> b
         )
         for s in _assertions(text, profile)
     ) or any(_compatible(metric, pair.metric) for pair in _pairs(text, profile))
+
+
+def _low_level_evidence(text: str, profile: ReportProfile) -> bool:
+    """A kernel launch in a mechanism is not the scope of the experiment."""
+    return any(
+        not _negated(sentence)
+        and _LOW_LEVEL.search(sentence)
+        and (
+            re.search(r"micro.?benchmark|operator.level|微基准|算子级", sentence, re.I)
+            or _has_data(sentence, profile)
+            or re.search(r"benchmark|测量", sentence, re.I)
+        )
+        for sentence in _assertions(text, profile)
+    )
+
+
+def _denies_scope(text: str, metric: str | None, profile: ReportProfile) -> bool:
+    return any(
+        _HIGH_LEVEL.search(sentence)
+        and _negated(sentence)
+        and re.search(
+            r"\b(?:run|measured|measurement|tested|test|benchmark|evaluated)\b|测量|测试|验证|实验",
+            sentence,
+            re.I,
+        )
+        and _compatible(metric, _metric(sentence, profile))
+        for sentence in _assertions(text, profile)
+    )
+
+
+_UNIT_LABEL = re.compile(rf"(?<![\w])({_UNIT})(?![\w])", re.I)
+
+
+def _table_number_supported(number, metric, excerpts, profile) -> bool:
+    """Match a literal cell; never derive ratios or borrow another source's unit.
+
+    Selected excerpts can omit headers. In that case the measurement's declared
+    unit is accepted for bare cells, subject to metric compatibility. Explicit
+    units in the cell, its row/column header or metric context take precedence.
+    This does not turn unlabelled table cells into ordered arithmetic pairs.
+    """
+    if number.unit in {"", "%", "x"} or not _unit_matches(metric, number.unit):
+        return False
+    for quote, context in excerpts:
+        # Only numeric excerpts qualify for declaration-based unit inheritance.
+        if re.sub(_NUMBER, "", quote).strip(" \t\r\n|/,;→-()[]"):
+            continue
+        for found in extract_numbers(quote):
+            if found.unit:
+                continue
+            units = set()
+            for line in context.splitlines():
+                # Inline units and headers elsewhere for a different metric do
+                # not supply units to this cell (e.g. kernel us vs token/s).
+                if quote in line or (metric and _metric(line, profile) == metric):
+                    units.update(_unit_name(m.group()) for m in _UNIT_LABEL.finditer(line))
+            lines = context.splitlines()
+            for index, line in enumerate(lines):
+                if quote not in line:
+                    continue
+                # Markdown tables: use this cell's column, not every header unit.
+                if "|" in line:
+                    column = next(
+                        (
+                            i
+                            for i, cell in enumerate(line.split("|"))
+                            if quote.strip() == cell.strip()
+                        ),
+                        None,
+                    )
+                    if column is not None:
+                        units.clear()
+                        for header in reversed(lines[:index]):
+                            if "|" not in header:
+                                break
+                            cells = header.split("|")
+                            if column < len(cells):
+                                labels = {
+                                    _unit_name(m.group())
+                                    for m in _UNIT_LABEL.finditer(cells[column])
+                                }
+                                if labels:
+                                    units.update(labels)
+                                    break
+                if index and not units:
+                    previous = lines[index - 1]
+                    if not extract_numbers(previous) and _compatible(
+                        metric, _metric(previous, profile)
+                    ):
+                        units.update(_unit_name(m.group()) for m in _UNIT_LABEL.finditer(previous))
+            # Conflicting/ambiguous headers must not be resolved using the card.
+            if len(units) > 1:
+                continue
+            unit = next(iter(units), number.unit)
+            if _equal(number, replace(found, unit=unit)):
+                return True
+    return False
 
 
 def _unit_matches(metric: str | None, unit: str) -> bool:
@@ -404,6 +501,9 @@ def rule_review(
 
     items = {item.item_id: item.text for item in card.evidence_items}
     legacy = isinstance(card, EvidenceCard)
+    spans = {} if legacy else {span.evidence_id: span for span in card.evidence}
+    sources = {} if legacy else {source.source_id: source for source in card.sources}
+    invalid_ids = set()
     if legacy:
         analysis = card.analysis
         selected = [
@@ -456,15 +556,72 @@ def rule_review(
                 f"引用未逐字存在于所引 EvidenceItem.text：{quote or '(empty)'}",
                 "unsupported",
             )
+            invalid_ids.update(ids)
+
+    for key, span in spans.items():
+        source = sources.get(span.source_id)
+        if source is None or span.quote not in source.content:
+            invalid_ids.add(key)
+            add("format", f"引用不属于声明的 source {span.source_id}：{span.quote}", "unsupported")
 
     def texts_for(ids):
-        return [items[key] for key in ids if key in items]
+        return [items[key] for key in ids if key in items and key not in invalid_ids]
 
-    def check_conditions(label, texts, conditions=None, written=""):
+    def valid_citations(ids):
+        if not ids or any(key not in items or key in invalid_ids for key in ids):
+            return False
+        if legacy:
+            return True
+        # Dates/status metadata cannot substantiate problem/mechanism/performance.
+        # The source kind comes from the span, not the loop adapter's item type.
+        return all(key in spans for key in ids) and any(
+            sources[spans[key].source_id].kind != "metadata" for key in ids
+        )
+
+    def excerpts_for(ids):
+        return [
+            (spans[key].quote, sources[spans[key].source_id].content)
+            for key in ids
+            if key in spans
+            and key in items
+            and key not in invalid_ids
+            and sources[spans[key].source_id].kind != "metadata"
+        ]
+
+    def check_conditions(label, texts, conditions=None, written="", measurement_level=None):
         for name in _CONDITIONS:
             value = getattr(conditions, "baseline_revision" if name == "baseline" else name, None)
-            present = _present(value) and not _negated(str(value))
-            if not present and _has_condition(written, name):
+            not_applicable = bool(re.search(r"不适用|\bn/?a\b|not applicable", str(value), re.I))
+            if not_applicable:
+                # Only an explicitly model-free microbenchmark may omit a model.
+                # Hardware and workload remain meaningful even for CPU benchmarks.
+                present = (
+                    name == "model"
+                    and measurement_level == "microbenchmark"
+                    and bool(
+                        re.search(
+                            r"无模型|不涉及模型|无需模型|no model|model.free", str(value), re.I
+                        )
+                    )
+                    and not any(
+                        not _negated(sentence)
+                        and re.search(
+                            r"(?:\bmodel\b|模型)\s*[:=：]|llama|qwen|deepseek|mistral",
+                            sentence,
+                            re.I,
+                        )
+                        for text in texts
+                        for sentence in _sentences(text)
+                    )
+                )
+            else:
+                # A known CPU family with an undisclosed SKU is still a disclosed
+                # hardware condition. Negation is scoped to each clause.
+                parts = re.split(r"[,，;；]", str(value)) if name == "hardware" else [str(value)]
+                present = _present(value) and any(
+                    part.strip() and not _negated(part) for part in parts
+                )
+            if not present and not not_applicable and _has_condition(written, name):
                 present = True
             if present:
                 continue
@@ -484,13 +641,13 @@ def rule_review(
         if not text.strip():
             continue
         texts = texts_for(ids)
-        if not ids or any(key not in items for key in ids):
+        if not valid_citations(ids):
             add(field, f"结论缺少可定位的 EvidenceItem：{text}", "unsupported")
         related = [m for m in measurements if set(m.evidence_ids) & set(ids)]
         low_level = (
             level == "microbenchmark"
             or (bool(related) and all(m.level == "microbenchmark" for m in related))
-            or any(_LOW_LEVEL.search(s) for t in texts for s in _sentences(t) if not _negated(s))
+            or any(_low_level_evidence(t, profile) for t in texts)
         )
         for sentence in _assertions(text, profile):
             if _negated(sentence):
@@ -514,7 +671,8 @@ def rule_review(
                 for t in texts
                 for s in _assertions(t, profile)
             )
-            if low_level and not high_evidence and _HIGH_LEVEL.search(sentence):
+            denied_scope = any(_denies_scope(t, _metric(sentence, profile), profile) for t in texts)
+            if (low_level or denied_scope) and not high_evidence and _HIGH_LEVEL.search(sentence):
                 add(field, f"算子/微基准证据不能支持服务级结论：{sentence}", "overclaim", "major")
             if _gain(sentence, profile):
                 if _ASCEND.search(sentence) and not any(
@@ -547,10 +705,10 @@ def rule_review(
 
     for measurement in measurements:
         texts = texts_for(measurement.evidence_ids)
+        excerpts = excerpts_for(measurement.evidence_ids)
+        numeric_texts = [quote for quote, _ in excerpts]
         label = f"measurement {measurement.measurement_id} ({measurement.metric})"
-        if not measurement.evidence_ids or any(
-            key not in items for key in measurement.evidence_ids
-        ):
+        if not valid_citations(measurement.evidence_ids):
             add("performance", f"{label}：缺少可定位的 EvidenceItem", "unsupported")
         metric = _metric(measurement.metric, profile)
         expected_direction = (
@@ -573,8 +731,15 @@ def rule_review(
             literal = f"{value} {'x' if name.startswith('ratio') else measurement.unit}"
             sentence = f"{measurement.metric} {literal}"
             number = extract_numbers(sentence)[-1]
-            supported = _number_supported(number, sentence, texts, profile)
-            pairs = [p for t in texts for p in _pairs(t, profile) if _compatible(metric, p.metric)]
+            supported = _number_supported(number, sentence, numeric_texts, profile)
+            if not supported and name in {"baseline", "optimized"}:
+                supported = _table_number_supported(number, metric, excerpts, profile)
+            pairs = [
+                p
+                for t in numeric_texts
+                for p in _pairs(t, profile)
+                if _compatible(metric, p.metric)
+            ]
             if pairs and name in {"baseline", "optimized"}:
                 supported = any(
                     _equal(number, p.before if name == "baseline" else p.after) for p in pairs
@@ -588,14 +753,16 @@ def rule_review(
             written = " ".join(
                 text for _, text, ids in claims if set(ids) & set(measurement.evidence_ids)
             )
-            check_conditions(label, texts, measurement.conditions, written)
+            check_conditions(label, texts, measurement.conditions, written, measurement.level)
             if _ASCEND.search(measurement.conditions.hardware or "") and not any(
                 _ascend_experiment(text, profile) for text in texts
             ):
                 add("performance", f"{label}：Ascend/NPU 硬件收益缺少实验支持", "overclaim")
         if (
             measurement.level == "end_to_end"
-            and any(_LOW_LEVEL.search(t) for t in texts)
+            and any(
+                _low_level_evidence(t, profile) or _denies_scope(t, metric, profile) for t in texts
+            )
             and not any(
                 _HIGH_LEVEL.search(s) and not _negated(s) and _has_data(s, profile, metric)
                 for t in texts
