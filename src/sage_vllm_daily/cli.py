@@ -32,6 +32,9 @@ def main() -> int:
         command.add_argument("--backend", choices=["a100", "a6000"])
         command.add_argument("--max-events", type=int, default=20)
         command.add_argument("--max-review-rounds", type=int, default=8)
+        command.add_argument("--max-tokens-per-card", type=int, default=16384)
+        command.add_argument("--max-tool-calls-per-card", type=int, default=16)
+        command.add_argument("--max-seconds-per-card", type=int, default=120)
         command.add_argument(
             "--no-review",
             action="store_true",
@@ -69,6 +72,9 @@ def main() -> int:
             backend=args.backend,
             max_events=args.max_events,
             max_review_rounds=args.max_review_rounds,
+            max_tokens_per_card=args.max_tokens_per_card,
+            max_tool_calls_per_card=args.max_tool_calls_per_card,
+            max_seconds_per_card=args.max_seconds_per_card,
             no_review=args.no_review,
         )
     except ValidationError:

@@ -307,6 +307,9 @@ def run_pipeline(
     backend: str | None = None,
     max_events: int = 20,
     max_review_rounds: int = 8,
+    max_tokens_per_card: int = 16384,
+    max_tool_calls_per_card: int = 16,
+    max_seconds_per_card: int = 120,
     no_review: bool = False,
     report_reviewer: ReportReviewer | None = None,
     report_composer: ReportComposer | None = None,
@@ -316,9 +319,9 @@ def run_pipeline(
         raise ValueError("--max-events must be positive")
     guard = LoopGuardConfig(
         max_rounds=max_review_rounds,
-        max_tokens_per_card=16384,
-        max_tool_calls_per_card=16,
-        max_seconds_per_card=120,
+        max_tokens_per_card=max_tokens_per_card,
+        max_tool_calls_per_card=max_tool_calls_per_card,
+        max_seconds_per_card=max_seconds_per_card,
     )
     snapshot = read_snapshot(snapshot_path)
     if not snapshot.collection_complete:

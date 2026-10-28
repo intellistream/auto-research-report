@@ -30,6 +30,7 @@ def main() -> int:
     parser.add_argument("--hint", default="diff benchmark; 评论/讨论")
     parser.add_argument("--as-of", type=datetime.fromisoformat)
     parser.add_argument("--max-tool-calls", type=int, default=3)
+    parser.add_argument("--max-tokens", type=int, default=16384)
     parser.add_argument("--backend", choices=("a100", "a6000"))
     args = parser.parse_args()
     try:
@@ -80,7 +81,7 @@ def main() -> int:
                 severity="major",
                 source="rule",
             )
-            budget, trace = Budget(card.card_id), Trace()
+            budget, trace = Budget(card.card_id, max_tokens=args.max_tokens), Trace()
             with SearchAgent(
                 config,
                 budget=budget,
