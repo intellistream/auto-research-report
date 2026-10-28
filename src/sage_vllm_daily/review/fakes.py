@@ -109,6 +109,11 @@ def demo_agents(
             for issue in rule_review(card, profile=ReportProfile())
             if issue.target == "search"
         }
+        if not hints:
+            # Full source gaps now route directly to research. The scripted
+            # demo still cites this canned supplement, so attach it before
+            # review when no search step will supply it.
+            card.evidence_items.append(item)
         patch = {
             "analysis": {
                 "limitations": card.analysis.limitations + [text],

@@ -10,7 +10,186 @@ import pytest
 from sage_vllm_daily.eval.seeds import generate_cases, load_gold
 from sage_vllm_daily.review import ReportProfile, extract_numbers, rule_review
 from sage_vllm_daily.review.loop import CompositeReviewer
-from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceCardV2, EvidenceItem
+from sage_vllm_daily.review.rules import (
+    _CONDITIONS,
+    condition_absence_confirmed,
+    condition_is_undisclosed,
+)
+from sage_vllm_daily.schemas import (
+    Analysis,
+    EvidenceCard,
+    EvidenceCardV2,
+    EvidenceItem,
+    ReviewIssue,
+    ReviewVerdict,
+)
+
+
+def missing_condition(card, name, *, full=True):
+    parts = {
+        "hardware": "Hardware: synthetic accelerator.",
+        "model": "Model: synthetic model.",
+        "workload": "Workload: 1024 elements.",
+        "baseline": "Baseline: fixture-before.",
+    }
+    evidence(
+        card, "Latency from 100 us to 80 us. " + " ".join(v for k, v in parts.items() if k != name)
+    )
+    setattr(
+        card.measurements[0].conditions, "baseline_revision" if name == "baseline" else name, None
+    )
+    card.sources[0].scope = "full_text" if full else "selected_excerpt"
+    return card
+
+
+@pytest.mark.parametrize("name", list(_CONDITIONS))
+@pytest.mark.parametrize("disclosed", [True, False])
+@pytest.mark.parametrize("full", [True, False])
+def test_absent_conditions_require_completeness_and_disclosure(card, name, disclosed, full):
+    missing_condition(card, name, full=full)
+    if disclosed:
+        card.limitations.append(f"来源未说明 {name}")
+    found = issues_of(card, "condition_missing")
+    assert len(found) == 1
+    assert found[0].severity == ("minor" if full and disclosed else "major")
+    assert found[0].target == ("research" if full else "search")
+    assert bool(found[0].search_hint) is not full
+    if full:
+        assert f"来源未说明 {name}" in found[0].claim
+        if not disclosed:
+            assert "在 limitations 写明" in found[0].claim
+
+
+@pytest.mark.parametrize("name", list(_CONDITIONS))
+def test_measurement_limitation_can_disclose_only_its_own_gap(card, name):
+    missing_condition(card, name)
+    card.measurements.append(
+        card.measurements[0].model_copy(update={"measurement_id": "second"}, deep=True)
+    )
+    card.measurements[0].limitations.append(f"来源未说明 {name}")
+    found = issues_of(card, "condition_missing")
+    assert [i.severity for i in found] == ["minor", "major"]
+
+
+@pytest.mark.parametrize("name", list(_CONDITIONS))
+@pytest.mark.parametrize("disclosed", [True, False])
+def test_uncited_evidence_prevents_absence_waiver(card, name, disclosed):
+    missing_condition(card, name)
+    other = card.evidence_items[0].model_copy(
+        update={"item_id": "uncited", "text": f"{name}: disclosed value."}
+    )
+    card.evidence_items.append(other)
+    if disclosed:
+        card.limitations.append(f"来源未说明 {name}")
+    found = issues_of(card, "condition_missing")
+    assert len(found) == 1
+    assert (found[0].severity, found[0].target) == ("major", "research")
+    assert "缺少实验条件" in found[0].claim
+
+
+@pytest.mark.parametrize(
+    "kind", ["previous", "current", "wrong_name", "wrong_type", "wrong_target", "wrong_field"]
+)
+@pytest.mark.parametrize("disclosed", [True, False])
+def test_search_history_is_condition_specific_and_must_be_prior(card, kind, disclosed):
+    missing_condition(card, "model", full=False)
+    card.round = 2
+    prior = ReviewIssue(
+        issue_id="prior",
+        card_id=card.card_id,
+        field="performance" if kind == "wrong_field" else "conditions",
+        claim="缺少实验条件 " + ("hardware" if kind == "wrong_name" else "model"),
+        issue_type="unsupported" if kind == "wrong_type" else "condition_missing",
+        target="research" if kind == "wrong_target" else "search",
+        search_hint="Look up settings",
+        severity="major",
+        source="rule",
+    )
+    card.review_history = [
+        ReviewVerdict(
+            card_id=card.card_id,
+            round=2 if kind == "current" else 1,
+            decision="revise",
+            issues=[prior],
+            claim_checks=[],
+        )
+    ]
+    if disclosed:
+        card.limitations.append("模型未披露")
+    found = issues_of(card, "condition_missing")[0]
+    assert found.target == ("research" if kind == "previous" else "search")
+    assert found.severity == ("minor" if kind == "previous" and disclosed else "major")
+
+
+@pytest.mark.parametrize(
+    "text,name,expected",
+    [
+        ("来源未说明 model / 模型", "model", True),
+        ("PR 未给出硬件型号", "hardware", True),
+        ("workload not stated", "workload", True),
+        ("基线未披露", "baseline", True),
+        ("The model was not provided in the PR.", "model", True),
+        ("Model: unspecified", "model", True),
+        ("模型没有明确说明", "model", True),
+        ("未报告负载", "workload", True),
+        ("ＨＡＲＤＷＡＲＥ is undisclosed", "hardware", True),
+        ("来源没有披露模型名称", "model", True),
+        ("来源未说明 hardware", "model", False),
+        ("更多模型测试尚待开展", "model", False),
+        ("model stated, hardware not stated", "model", False),
+        ("模型已说明，但硬件未披露", "model", False),
+        ("模型已说明；负载未说明", "model", False),
+        ("并非模型未披露", "model", False),
+        ("来源未说明任何条件", "model", False),
+        ("Model was not tested", "model", False),
+        ("Model not only stated but tested", "model", False),
+        ("The workload improved; latency not stated", "workload", False),
+        ("来源未说明 precision", "precision", False),
+    ],
+)
+def test_undisclosed_condition_pure_recognizer(text, name, expected):
+    assert condition_is_undisclosed(text, name) is expected
+
+
+def test_full_text_must_cover_all_source_snapshots(card):
+    missing_condition(card, "model")
+    other = card.sources[0].model_copy(
+        update={
+            "source_id": "other",
+            "url": "https://example.invalid/other",
+            "scope": "selected_excerpt",
+        },
+        deep=True,
+    )
+    card.sources.append(other)
+    assert not condition_absence_confirmed(card, "model")
+    other.url = card.sources[0].url
+    assert condition_absence_confirmed(card, "model")
+    other.content = "An excerpt absent from the full snapshot."
+    assert not condition_absence_confirmed(card, "model")
+
+
+def test_snapshot_cannot_hide_condition_absent_from_item(card):
+    missing_condition(card, "model")
+    card.sources[0].content += " Model: Qwen."
+    assert not condition_absence_confirmed(card, "model")
+
+
+@pytest.mark.parametrize("source_type", ["arxiv_section", "pr_body", "arxiv_abstract"])
+def test_item_type_alone_does_not_prove_completeness(card, source_type):
+    missing_condition(card, "model", full=False)
+    card.evidence_items[0].source_type = source_type
+    assert not condition_absence_confirmed(card, "model")
+
+
+def test_model_free_exception_checks_uncited_evidence(card):
+    missing_condition(card, "model")
+    card.measurements[0].conditions.model = "不适用：无模型微基准"
+    assert not issues_of(card, "condition_missing")
+    card.evidence_items.append(
+        card.evidence_items[0].model_copy(update={"item_id": "extra", "text": "Model: Qwen."})
+    )
+    assert issues_of(card, "condition_missing")[0].target == "research"
 
 
 @pytest.fixture

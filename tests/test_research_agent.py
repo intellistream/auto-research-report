@@ -229,8 +229,10 @@ def test_model_schema_has_no_patch_or_status_fields():
         "explanation",
         "new_values",
         "new_conditions",
+        "condition",
     }
     assert set(schema["properties"]) == {"rewrites"}
+    assert schema["properties"]["rewrites"]["items"]["required"] == ["issue_id", "action"]
 
 
 @pytest.mark.parametrize(
@@ -247,7 +249,7 @@ def test_model_schema_has_no_patch_or_status_fields():
 def test_prose_cannot_edit_other_fields(card, extra):
     result, _, requests = run(card, [rewrite(card, **extra)])
     assert result.revision_notes["issue"].status == "cannot_fix"
-    assert len(requests) == 1
+    assert len(requests) == (1 if set(extra) <= {"new_conditions", "new_values"} else 2)
     assert_unchanged_except(card, result)
 
 
@@ -308,14 +310,14 @@ def test_invalid_citations_are_local_rejections(card, citations):
     result, agent, requests = run(card, [rewrite(card, citations=citations)])
     assert result.revision_notes["issue"].status == "cannot_fix"
     assert "fabricated-quote-secret" not in json.dumps(agent.trace.records)
-    assert len(requests) == 1
+    assert len(requests) == (2 if citations and citations[0]["quote"] == "   " else 1)
     assert_unchanged_except(card, result)
 
 
 @pytest.mark.parametrize(
     "field", ["issue_id", "action", "new_text", "citations", "limitation", "explanation"]
 )
-def test_missing_entry_field_does_not_retry_or_reject_other_issue(card, field):
+def test_missing_entry_field_retries_only_failed_issue(card, field):
     invalid = rewrite(card)
     invalid.pop(field)
     valid = rewrite(card, "New mechanism.", issue_id="second")
@@ -324,7 +326,7 @@ def test_missing_entry_field_does_not_retry_or_reject_other_issue(card, field):
     )
     assert result.revision_notes["issue"].status == "cannot_fix"
     assert result.revision_notes["second"].status == "fixed"
-    assert len(requests) == 1
+    assert len(requests) == 2
     assert_unchanged_except(card, result, ["mechanism"])
 
 
@@ -356,7 +358,7 @@ def test_one_invalid_issue_does_not_cancel_valid_change(card, bad_first):
 def test_missing_malformed_and_duplicate_entries(card, entries):
     result, _, requests = run(card, entries)
     assert result.revision_notes["issue"].status == "cannot_fix"
-    assert len(requests) == 1
+    assert len(requests) == 2
     assert_unchanged_except(card, result)
 
 
@@ -940,3 +942,421 @@ def test_malformed_entries_are_not_echoed_in_serializer_warnings(card):
     with warnings.catch_warnings(record=True) as captured:
         run(card, [{"issue_id": "issue", "new_text": "private-model-output"}])
     assert captured == []
+
+
+def request_payload(request):
+    import html
+
+    content = html.unescape(request["messages"][1]["content"])
+    return json.loads(content[content.index("\n") + 1 : content.rindex("\n")])
+
+
+@pytest.mark.parametrize("failure", ["missing", "invalid", "unchanged", "duplicate"])
+def test_one_followup_only_for_failed_issues_and_same_budget(card, failure):
+    bad = rewrite(card)
+    if failure == "invalid":
+        bad.pop("explanation")
+        bad["action"] = ["private-output"]
+    if failure == "unchanged":
+        bad["new_text"] = "  " + card.analysis.performance_summary.replace(" ", "\n  ") + " "
+    entries = [] if failure == "missing" else [bad] * (2 if failure == "duplicate" else 1)
+    entries.append(rewrite(card, "Accepted mechanism.", issue_id="second"))
+    budget = Budget(card.card_id)
+    agent, requests = agent_for(
+        None,
+        sequence=[
+            {"rewrites": entries},
+            {
+                "rewrites": [
+                    rewrite(card, "Corrected performance."),
+                    rewrite(card, "Must not overwrite.", issue_id="second"),
+                ]
+            },
+        ],
+        budget=budget,
+    )
+    result = agent.revise(
+        card, [issue(card), issue(card, "mechanism", "second")], card.evidence_items
+    )
+    assert result.analysis.mechanism == "Accepted mechanism."
+    assert result.analysis.performance_summary == "Corrected performance."
+    assert len(requests) == 2
+    assert budget.tokens == 40
+    retry = request_payload(requests[1])
+    assert [i["issue_id"] for i in retry["issues"]] == ["issue"]
+    assert set(retry["candidate_units"]) == set(retry["retry_errors"]) == {"issue"}
+    assert retry["evidence"] == request_payload(requests[0])["evidence"]
+    records = [r for r in agent.trace.records if r.get("issue_id") == "second"]
+    assert len(records) == 1
+    assert "private-output" not in json.dumps(agent.trace.records)
+    assert "private-output" not in json.dumps(retry)
+    if failure == "invalid":
+        errors = retry["retry_errors"]["issue"]["field_errors"]
+        assert {e["field"] for e in errors} == {"action", "explanation"}
+        assert {e["error_type"] for e in errors} == {"literal_error", "missing"}
+
+
+def test_uninjected_budget_is_shared_by_followup(card, monkeypatch):
+    created = []
+
+    def factory(*args, **kwargs):
+        budget = Budget(*args, **kwargs)
+        created.append(budget)
+        return budget
+
+    monkeypatch.setattr("sage_vllm_daily.agents.research.Budget", factory)
+    result, _, requests = run(card, [])
+    assert result.revision_notes["issue"].status == "cannot_fix"
+    assert len(requests) == 2
+    assert len(created) == 1 and created[0].tokens == 40
+
+
+def test_followup_obeys_token_budget(card):
+    budget = Budget(card.card_id, max_tokens=30)
+    agent, requests = agent_for({"rewrites": []}, budget=budget)
+    with pytest.raises(BudgetExceeded):
+        agent.revise(card, [issue(card)], card.evidence_items)
+    assert len(requests) == 2 and requests[1]["max_tokens"] == 10
+
+
+def test_followup_envelope_failure_retains_successes(card):
+    agent, requests = agent_for(
+        None,
+        sequence=[
+            {"rewrites": [rewrite(card, "Accepted mechanism.", issue_id="second")]},
+            "invalid-private-output",
+        ],
+    )
+    result = agent.revise(
+        card, [issue(card), issue(card, "mechanism", "second")], card.evidence_items
+    )
+    assert result.analysis.mechanism == "Accepted mechanism."
+    assert result.revision_notes["issue"].status == "cannot_fix"
+    assert len(requests) == 2
+    assert "invalid-private-output" not in json.dumps(agent.trace.records)
+
+
+@pytest.mark.parametrize("action", ["FIX", "ReWrite", "revise"])
+def test_safe_wire_normalization(card, action):
+    response = rewrite(card, action=action)
+    response["citations"] = response["citations"][0]
+    result, agent, requests = run(card, [response])
+    assert result.revision_notes["issue"].status == "fixed"
+    assert len(requests) == 1
+    assert agent.trace.records[-1]["unit_id"] == "performance_summary"
+
+
+def test_field_diagnostics_nested_errors_never_echo_values_or_unknown_keys(card):
+    response = rewrite(card, citations={"evidence_item_id": "body", "quote": 123})
+    response["private-extra-key"] = "private-extra-value"
+    _, agent, requests = run(card, [response])
+    errors = agent.trace.records[-1]["field_errors"]
+    assert {e["field"] for e in errors} == {"citations.0.quote", "<extra>"}
+    assert "private-extra" not in json.dumps(agent.trace.records)
+    assert "private-extra" not in json.dumps(request_payload(requests[1]))
+
+
+def test_retry_does_not_shift_units_after_accepted_removal(v2):
+    v2.effects.append(v2.effects[0].model_copy(update={"text": "Keep this second effect."}))
+    agent, _ = agent_for(
+        None,
+        sequence=[
+            {
+                "rewrites": [
+                    rewrite(
+                        v2,
+                        None,
+                        action="remove",
+                        target_unit="effects.0",
+                        limitation="Unverified effect.",
+                    )
+                ]
+            },
+            {
+                "rewrites": [
+                    rewrite(
+                        v2, "Revised remaining effect.", issue_id="second", target_unit="effects.1"
+                    )
+                ]
+            },
+        ],
+    )
+    result = agent.revise(v2, [issue(v2), issue(v2, issue_id="second")], v2.evidence_items)
+    assert len(result.effects) == 1
+    assert result.effects[0].text == "Revised remaining effect."
+    assert result.revision_notes["issue"].status == "removed"
+    assert result.revision_notes["second"].status == "fixed"
+
+
+def test_retry_conflict_cannot_overwrite_accepted_issue(card):
+    agent, _ = agent_for(
+        None,
+        sequence=[
+            {"rewrites": [rewrite(card, "Accepted performance.")]},
+            {"rewrites": [rewrite(card, "Conflicting performance.", issue_id="second")]},
+        ],
+    )
+    result = agent.revise(card, [issue(card), issue(card, issue_id="second")], card.evidence_items)
+    assert result.analysis.performance_summary == "Accepted performance."
+    assert result.revision_notes["second"].status == "cannot_fix"
+    assert "conflicts" in result.revision_notes["second"].explanation
+
+
+def undisclosed_issue(card, name="model", **kwargs):
+    return issue(
+        card,
+        "conditions",
+        claim=f"在 limitations 写明来源未说明 {name}",
+        issue_type="condition_missing",
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("name", ["hardware", "model", "workload", "baseline"])
+def test_record_undisclosed_minimal_action_v1(card, name):
+    from sage_vllm_daily.review.rules import condition_is_undisclosed
+
+    card.evidence_items[0].text = "Latency improved."
+    response = {"issue_id": "issue", "action": "record_undisclosed", "condition": name}
+    result, _, requests = run(card, [response], [undisclosed_issue(card, name)])
+    assert result.revision_notes["issue"].status == "fixed"
+    assert result.analysis.limitations[-1] == f"来源未说明 {name}"
+    assert condition_is_undisclosed(result.analysis.limitations[-1], name)
+    assert_unchanged_except(card, result, ["limitations"])
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("v2_card", [True, False])
+def test_record_undisclosed_rejects_condition_in_any_evidence(v2, card, v2_card):
+    card = v2 if v2_card else card
+    card.evidence_items[0].text = "Latency improved."
+    card.evidence_items.append(
+        card.evidence_items[0].model_copy(update={"item_id": "uncited", "text": "Model: Qwen."})
+    )
+    response = {"issue_id": "issue", "action": "record_undisclosed", "condition": "model"}
+    result, _, requests = run(card, [response], [undisclosed_issue(card)])
+    assert result.revision_notes["issue"].status == "cannot_fix"
+    assert result.revision_notes["issue"].explanation == "条件在证据中可找到"
+    assert_unchanged_except(card, result)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("bad", ["wrong_name", "wrong_type", "wrong_field", "human", "extra_text"])
+def test_record_undisclosed_is_scoped_to_issue(card, bad):
+    card.evidence_items[0].text = "Latency improved."
+    response = {
+        "issue_id": "issue",
+        "action": "record_undisclosed",
+        "condition": "hardware" if bad == "wrong_name" else "model",
+    }
+    target = undisclosed_issue(card)
+    if bad == "wrong_type":
+        target = issue(card, "conditions", claim="model missing")
+    elif bad == "wrong_field":
+        target = issue(card, claim="model missing", issue_type="condition_missing")
+    elif bad == "human":
+        target.target = "human"
+    elif bad == "extra_text":
+        response["new_text"] = "Injected text."
+    result, _, _ = run(card, [response], [target])
+    assert result.revision_notes["issue"].status == "cannot_fix"
+    assert_unchanged_except(card, result)
+
+
+@pytest.mark.parametrize(
+    "raw,quote,exact",
+    [
+        ("Latency:\n  60\tus.", "Latency: 60 us.", "Latency:\n  60\tus."),
+        ("Latency: ６０ ｕｓ.", "Latency: 60 us.", "Latency: ６０ ｕｓ."),
+        (
+            "| Latency | us |\n| :--- | ---: |\n| 60 | 80 |",
+            "Latency us 60 80",
+            "Latency | us |\n| :--- | ---: |\n| 60 | 80",
+        ),
+    ],
+)
+def test_normalized_quote_is_saved_as_exact_source_slice(v2, raw, quote, exact):
+    extra = supplement(v2, text=raw)
+    result, _, _ = run(
+        v2,
+        [
+            rewrite(
+                v2,
+                "Revised effect.",
+                target_unit="effects.0",
+                citations={"evidence_item_id": extra.item_id, "quote": quote},
+            )
+        ],
+    )
+    assert result.revision_notes["issue"].status == "fixed"
+    assert result.evidence[-1].quote == exact
+    assert exact in raw
+    assert (
+        json.loads(result.revision_notes["issue"].explanation.split("citations=")[1])[0]["quote"]
+        == exact
+    )
+
+
+@pytest.mark.parametrize(
+    "raw,quote",
+    [
+        ("Latency:\n60 us. Latency:  60 us.", "Latency: 60 us."),
+        ("Latency: 60 us.", "Latency: 61 us."),
+        ("ＡＡ", "A"),
+        ("ﬃ", "f"),
+        ("m²", "m2"),
+        ("①", "1"),
+        ("Latency: 60 us.", "|||"),
+    ],
+)
+def test_normalized_quotes_reject_absent_ambiguous_and_partial_matches(v2, raw, quote):
+    extra = supplement(v2, text=raw)
+    result, _, _ = run(
+        v2,
+        [
+            rewrite(
+                v2,
+                "Revised effect.",
+                target_unit="effects.0",
+                citations=[{"evidence_item_id": extra.item_id, "quote": quote}],
+            )
+        ],
+    )
+    assert result.revision_notes["issue"].status == "cannot_fix"
+    assert "quote" in result.revision_notes["issue"].explanation
+    assert_unchanged_except(v2, result)
+
+
+def without_model(v2):
+    import hashlib
+
+    text = v2.evidence_items[0].text.replace("synthetic model; ", "")
+    v2.evidence_items[0].text = v2.evidence[0].quote = v2.sources[0].content = text
+    v2.sources[0].sha256 = hashlib.sha256(text.encode()).hexdigest()
+    v2.sources[0].scope = "full_text"
+    v2.measurements[0].conditions.model = None
+    return v2
+
+
+def test_record_undisclosed_deduplicates_limitations(v2):
+    without_model(v2)
+    response = {"issue_id": "issue", "action": "record_undisclosed", "condition": "model"}
+    result, _, _ = run(v2, [response], [undisclosed_issue(v2)])
+    again, _, requests = run(result, [response], [undisclosed_issue(result)])
+    assert again.limitations.count("来源未说明 model") == 1
+    assert again.revision_notes["issue"].status == "cannot_fix"
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("condition", [None, "unknown", "missing"])
+def test_record_undisclosed_invalid_condition_gets_one_followup(v2, condition):
+    without_model(v2)
+    response = {"issue_id": "issue", "action": "record_undisclosed"}
+    if condition != "missing":
+        response["condition"] = condition
+    agent, requests = agent_for(
+        None,
+        sequence=[
+            {"rewrites": [response]},
+            {"rewrites": [{**response, "condition": "model"}]},
+        ],
+    )
+    result = agent.revise(v2, [undisclosed_issue(v2)], v2.evidence_items)
+    assert result.revision_notes["issue"].status == "fixed"
+    assert (
+        request_payload(requests[1])["retry_errors"]["issue"]["field_errors"][0]["field"]
+        == "condition"
+    )
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_legacy_pr_body_completeness_and_limitation_rule(card, complete):
+    from sage_vllm_daily.review.rules import condition_absence_confirmed
+
+    raw = "Hardware: synthetic accelerator. Workload: 1024 elements. Baseline: old. Latency from 100 us to 80 us."
+    card.event.body = raw + (" Extra context." if not complete else "")
+    card.evidence_items[0].text = raw
+    card.analysis.problem = "Redundant copies."
+    card.analysis.mechanism = "Remove copies."
+    card.analysis.performance_summary = "Latency from 100 us to 80 us."
+    card.analysis.evidence_quotes = [raw]
+    card.analysis.limitations = [
+        "Hardware: synthetic accelerator. Workload: 1024 elements. Baseline: old.",
+        "来源未说明 model",
+    ]
+    assert condition_absence_confirmed(card, "model") is complete
+    issues = [
+        i for i in rule_review(card, profile=ReportProfile()) if i.issue_type == "condition_missing"
+    ]
+    assert len(issues) == 1
+    assert issues[0].severity == ("minor" if complete else "major")
+    assert issues[0].target == ("research" if complete else "search")
+    card.evidence_items[0].locator = "https://example.invalid/unrelated"
+    assert not condition_absence_confirmed(card, "model")
+
+
+def test_full_source_missing_model_record_then_minor_and_fake_loop_release(v2):
+    from sage_vllm_daily.review.loop import CompositeReviewer, run_review_loop
+    from sage_vllm_daily.schemas import LoopGuardConfig, ReviewVerdict
+
+    without_model(v2)
+    first = rule_review(v2, profile=ReportProfile())
+    assert len(first) == 1 and first[0].severity == "major"
+    assert first[0].target == "research"
+    budget = Budget(v2.card_id)
+    agent, requests = agent_for(
+        {
+            "rewrites": [
+                {
+                    "issue_id": first[0].issue_id,
+                    "action": "record_undisclosed",
+                    "condition": "model",
+                }
+            ]
+        },
+        budget=budget,
+    )
+
+    class SeverityAwareFakeReviewer(CompositeReviewer):
+        # Explicit fake of the new severity policy. Production CompositeReviewer
+        # still blocks minor rules (loop.py is excluded from this task's edits).
+        def review(self, card, round):
+            issues = rule_review(card, profile=self.profile)
+            return ReviewVerdict(
+                card_id=card.card_id,
+                round=round,
+                decision="revise" if any(i.severity != "minor" for i in issues) else "pass",
+                issues=issues,
+                claim_checks=[],
+            )
+
+    class NoSearch:
+        def search(self, *args):
+            pytest.fail("Full text must not require a search")
+
+    log = []
+    guard = LoopGuardConfig(
+        max_tokens_per_card=1000, max_tool_calls_per_card=10, max_seconds_per_card=60
+    )
+    result = run_review_loop(
+        v2, SeverityAwareFakeReviewer(), NoSearch(), agent, guard, budget, review_log=log
+    )
+    assert result.final_status == "passed"
+    assert result.review_status == "auto_passed"
+    assert result.round == 2 and len(requests) == 1
+    assert [i.severity for i in result.review_history[-1].issues] == ["minor"]
+    assert result.limitations[-1] == "来源未说明 model"
+    assert_unchanged_except(
+        v2, result, ["limitations", "review_history", "round", "final_status", "review_status"]
+    )
+
+
+def test_production_gate_releases_recorded_undisclosed_condition(v2):
+    from sage_vllm_daily.review.loop import CompositeReviewer
+
+    without_model(v2)
+    v2.limitations.append("来源未说明 model")
+    assert [i.severity for i in rule_review(v2, profile=ReportProfile())] == ["minor"]
+    verdict = CompositeReviewer().review(v2, 1)
+    assert verdict.decision == "pass"
+    assert [i.severity for i in verdict.issues] == ["minor"]

@@ -118,7 +118,9 @@ def _gate(card: Card, verdict: ReviewVerdict, rules: list[ReviewIssue]) -> Revie
                 )
             )
     issues = _merge_issues(issues)
-    blocked = bool(rules) or any(i.severity in {"blocker", "major"} for i in issues)
+    # Minor rule issues (an undisclosed condition the card records) stay visible but
+    # do not block; any blocker/major from either layer does.
+    blocked = any(i.severity in {"blocker", "major"} for i in [*rules, *issues])
     blocked |= any(check.verdict == "unsupported" for check in verdict.claim_checks)
     decision = verdict.decision
     if decision == "pass" and blocked:
@@ -139,8 +141,10 @@ class CompositeReviewer:
         self.profile = profile or ReportProfile()
 
     def review(self, card: Card, round: int) -> ReviewVerdict:
+        # Rules are code and may read the card's own review history (e.g. whether a
+        # condition was already searched for). The LLM gets a clean, independent view.
         view = _clean_review_input(card)
-        rules = rule_review(view, profile=self.profile)
+        rules = rule_review(card, profile=self.profile)
         if self.llm is not None:
             verdict = self.llm.review(view, round)
             if verdict.card_id != card.card_id or verdict.round != round:
@@ -161,7 +165,8 @@ class CompositeReviewer:
                 card_id=card.card_id,
                 round=round,
                 decision="revise"
-                if rules or any(c.verdict == "unsupported" for c in checks)
+                if any(i.severity in {"blocker", "major"} for i in rules)
+                or any(c.verdict == "unsupported" for c in checks)
                 else "pass",
                 issues=[],
                 claim_checks=checks,
@@ -349,7 +354,7 @@ def run_review_loop(
         node = "ReviewAgentNode"
         try:
             budget.check()
-            verdict = composite.review(_clean_review_input(card), round)
+            verdict = composite.review(card, round)
             verdict = ReviewVerdict.model_validate(verdict.model_dump())
             record["review_verdict"] = verdict.model_dump(mode="json")
             budget.check()

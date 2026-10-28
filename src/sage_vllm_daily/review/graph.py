@@ -328,7 +328,7 @@ class ReviewAgentNode(_AgentNode):
         reviewer = self.agent(message)
         if not isinstance(reviewer, CompositeReviewer):
             reviewer = CompositeReviewer(reviewer)
-        verdict = reviewer.review(_clean_review_input(message.card), message.round)
+        verdict = reviewer.review(message.card, message.round)
         message.verdict = ReviewVerdict.model_validate(verdict.model_dump())
         message.record["review_verdict"] = message.verdict.model_dump(mode="json")
         message.budget.check()

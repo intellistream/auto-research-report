@@ -17,9 +17,18 @@ from typing import Annotated, Literal, TypeVar
 import httpx
 from pydantic import Field, JsonValue, SkipValidation, StrictInt, ValidationError, field_serializer
 
-from sage_vllm_daily.agents import AgentHarness, Budget, LLMClient, RoleConfig, Trace
+from sage_vllm_daily.agents import (
+    AgentHarness,
+    Budget,
+    BudgetExceeded,
+    HarnessError,
+    LLMClient,
+    RoleConfig,
+    Trace,
+)
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.review.llm_reviewer import _claim_text, _input
+from sage_vllm_daily.review.rules import _CONDITIONS, _has_condition, condition_names
 from sage_vllm_daily.schemas import (
     Analysis,
     Contract,
@@ -56,12 +65,15 @@ class _Values(Contract):
 
 class _Rewrite(Contract):
     issue_id: NonEmptyText
-    action: Literal["rewrite", "weaken", "remove", "cannot_fix"]
+    action: Literal["rewrite", "weaken", "remove", "cannot_fix", "record_undisclosed"]
+    condition: Literal["hardware", "model", "workload", "baseline"] | None = None
     target_unit: NonEmptyText | None = None
-    new_text: NonEmptyText | None
-    citations: list[_Citation]
-    limitation: NonEmptyText | None
-    explanation: NonEmptyText
+    # Optional on the wire for minimal record_undisclosed. Other actions still
+    # require these fields, with per-field diagnostics enforced in _apply.
+    new_text: NonEmptyText | None = None
+    citations: list[_Citation] = Field(default_factory=list)
+    limitation: NonEmptyText | None = None
+    explanation: NonEmptyText = "已记录来源未说明的实验条件。"
     new_values: _Values | None = None
     new_conditions: dict[str, NonEmptyText | None] | None = None
 
@@ -175,13 +187,102 @@ def _current_path(path, deleted):
 
 
 def _semantic(value):
+    if isinstance(value, str):
+        return re.sub(r"\s+", "", value)
     if not isinstance(value, dict):
         return value
-    value = {k: v for k, v in value.items() if k != "evidence_ids"}
+    value = {k: _semantic(v) for k, v in value.items() if k != "evidence_ids"}
     for key in ("baseline", "optimized"):
         if value.get(key) is not None:
             value[key] = Decimal(str(value[key]))
     return value
+
+
+def _normalize_entry(raw, units):
+    raw = deepcopy(raw)
+    action = raw.get("action")
+    if isinstance(action, str):
+        action = action.strip().lower().replace("-", "_")
+        action = {"fix": "rewrite", "revise": "rewrite", "delete": "remove"}.get(action, action)
+        raw["action"] = action
+    if raw.get("target_unit") is None and len(units) == 1:
+        raw["target_unit"] = next(iter(units))
+    if isinstance(raw.get("citations"), dict):
+        raw["citations"] = [raw["citations"]]
+    if action == "record_undisclosed":
+        for key, value in (
+            ("new_text", None),
+            ("citations", []),
+            ("limitation", None),
+            ("explanation", "已记录来源未说明的实验条件。"),
+        ):
+            raw.setdefault(key, value)
+    return raw
+
+
+def _field_errors(error):
+    # Pydantic input/msg/context may contain private model text. Unknown extra
+    # keys and dynamic dictionary keys are also untrusted, so redact their names.
+    known = set(_Rewrite.model_fields) | set(_Citation.model_fields) | set(_Values.model_fields)
+    known |= set(_CONDITIONS) | {"baseline_revision", "repetitions", "precision"}
+    return [
+        {
+            "field": ".".join(
+                str(p) if isinstance(p, int) or p in known else "<extra>" for p in e["loc"]
+            ),
+            "error_type": e["type"],
+        }
+        for e in error.errors(include_input=False, include_context=False, include_url=False)
+    ]
+
+
+def _quote_index(text):
+    """Normalize layout with an offset map; never normalize the stored quote."""
+    chars, offsets = [], []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        normalized = "".join(_width_fold(char) for char in line)
+        # Only Markdown table alignment rows may lose punctuation.
+        alignment = bool(
+            re.fullmatch(r"\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*", normalized)
+        )
+        if not alignment:
+            for i, char in enumerate(line):
+                for folded in _width_fold(char):
+                    if not folded.isspace() and folded != "|":
+                        chars.append(folded)
+                        offsets.append(offset + i)
+        offset += len(line)
+    return "".join(chars), offsets
+
+
+def _width_fold(char):
+    # Only width compatibility is permitted, not semantic substitutions such
+    # as superscript ² -> 2 or circled ① -> 1.
+    decomposition = unicodedata.decomposition(char)
+    return (
+        unicodedata.normalize("NFKC", char)
+        if decomposition.startswith(("<wide>", "<narrow>"))
+        else char
+    )
+
+
+def exact_citation_quote(quote: str, text: str) -> str:
+    """Return an exact source slice, or reject absent/ambiguous normalized matches."""
+    if quote in text:
+        return quote
+    needle, _ = _quote_index(quote)
+    haystack, offsets = _quote_index(text)
+    start = haystack.find(needle) if needle else -1
+    if start < 0 or haystack.find(needle, start + 1) >= 0:
+        raise _Rejected("Citation quote does not match evidence verbatim")
+    end = start + len(needle)
+    # Do not match just part of a multi-character NFKC expansion.
+    if (start and offsets[start - 1] == offsets[start]) or (
+        end < len(offsets) and offsets[end - 1] == offsets[end]
+    ):
+        raise _Rejected("Citation quote does not match evidence verbatim")
+    return text[offsets[start] : offsets[end - 1] + 1]
 
 
 def _span_ids(updated, citations, items):
@@ -260,8 +361,8 @@ class ResearchAgent:
         self.trace = trace if trace is not None else Trace()
         self.max_retries = max_retries
 
-    def _run(self, card_id, round, system, payload, schema):
-        budget = self.budget or Budget(card_id, max_seconds=self.config.timeout_seconds)
+    def _run(self, card_id, round, system, payload, schema, *, budget=None):
+        budget = budget or self.budget or Budget(card_id, max_seconds=self.config.timeout_seconds)
         if budget.card_id != card_id:
             raise ValueError("Research budget belongs to another card")
         budget.round = round
@@ -324,7 +425,7 @@ class ResearchAgent:
         """Return a same-type card, committing or rejecting each issue independently.
 
         EvidenceItems must already be attached by the loop. Model/transport/budget
-        failures propagate; invalid entries become cannot_fix without batch retry.
+        failures propagate. Retryable entry failures get one issue-scoped follow-up.
         """
         if not isinstance(card, (EvidenceCard, EvidenceCardV2)):
             raise TypeError("Research requires a T1 EvidenceCard or EvidenceCardV2")
@@ -339,21 +440,60 @@ class ResearchAgent:
         if any(attached.get(key) != item for key, item in items.items()):
             raise ValueError("ReviewLoop must attach evidence before research revision")
         candidates = _candidates(card, issues)
+        budget = self.budget or Budget(card.card_id, max_seconds=self.config.timeout_seconds)
+        payload = {
+            "card": card.model_dump(mode="json", exclude={"revision_notes", "review_history"}),
+            "issues": [issue.model_dump(mode="json") for issue in issues],
+            "candidate_units": candidates,
+            "evidence": [item.model_dump(mode="json") for item in items.values()],
+        }
         proposal = self._run(
             card.card_id,
             card.round,
             SYSTEM_PROMPT + "\n" + REVISE_PROMPT,
-            {
-                "card": card.model_dump(mode="json", exclude={"revision_notes", "review_history"}),
-                "issues": [issue.model_dump(mode="json") for issue in issues],
-                "candidate_units": candidates,
-                "evidence": [item.model_dump(mode="json") for item in items.values()],
-            },
+            payload,
             _Proposal,
+            budget=budget,
         )
-        return self._apply(card, issues, items, proposal, candidates)
+        state, failures = {}, {}
+        result = self._apply(card, issues, items, proposal, candidates, state, failures)
+        retry = [issue for issue in issues if issue.issue_id in failures]
+        if retry:
+            payload = {
+                **payload,
+                "issues": [issue.model_dump(mode="json") for issue in retry],
+                "candidate_units": {i.issue_id: candidates[i.issue_id] for i in retry},
+                "retry_errors": failures,
+                "instruction": "只修复 retry_errors 中的问题；其他问题的成功修订已保留。此为唯一一次补问。",
+            }
+            try:
+                proposal = self._run(
+                    card.card_id,
+                    card.round,
+                    SYSTEM_PROMPT + "\n" + REVISE_PROMPT,
+                    payload,
+                    _Proposal,
+                    budget=budget,
+                )
+            except BudgetExceeded:
+                raise
+            except HarnessError:
+                # The bounded follow-up failed; keep the accepted first-pass
+                # edits and the static cannot_fix notes for the failed issues.
+                self.trace.record(
+                    kind="research_retry",
+                    role="research",
+                    card_id=card.card_id,
+                    round=card.round,
+                    status="failed",
+                    reason="Follow-up request failed",
+                    issue_ids=[i.issue_id for i in retry],
+                )
+                return result
+            result = self._apply(card, retry, items, proposal, candidates, state, {})
+        return result
 
-    def _apply(self, card, issues, items, proposal, candidates):
+    def _apply(self, card, issues, items, proposal, candidates, state, failures):
         by_id = {}
         known = {i.issue_id for i in issues}
         for raw in proposal.rewrites:
@@ -368,144 +508,203 @@ class ResearchAgent:
                     round=card.round,
                     status="unassigned_rewrite",
                     reason="Unknown or missing issue ID",
+                    field_errors=[
+                        {
+                            "field": "issue_id",
+                            "error_type": "missing"
+                            if isinstance(raw, dict) and "issue_id" not in raw
+                            else "invalid",
+                        }
+                    ],
                 )
-        result = card.model_copy(deep=True)
+        result = state.get("result", card.model_copy(deep=True))
         original = card.model_dump(mode="json")
         original_content = original["analysis"] if isinstance(card, EvidenceCard) else original
         anchors = _anchors(card)
-        written, deleted = {}, set()
+        written, deleted = state.setdefault("written", {}), state.setdefault("deleted", set())
         for issue in issues:
             revision, unit_id, reason, cited = None, None, None, []
             status = "cannot_fix"
             action = None
+            field_errors = []
             units = {u["unit_id"] for u in candidates[issue.issue_id]}
             if len(units) == 1:
                 unit_id = next(iter(units))
             try:
                 entries = by_id.get(issue.issue_id, [])
                 if len(entries) != 1:
+                    field_errors = [
+                        {
+                            "field": "rewrites",
+                            "error_type": "missing" if not entries else "duplicate",
+                        }
+                    ]
                     raise _Rejected("Missing or duplicate rewrite for issue")
-                raw_action = entries[0].get("action")
-                if isinstance(raw_action, str) and raw_action in {
+                raw = _normalize_entry(entries[0], units)
+                if isinstance(raw.get("action"), str) and raw["action"] in {
                     "rewrite",
                     "weaken",
                     "remove",
                     "cannot_fix",
+                    "record_undisclosed",
                 }:
-                    action = raw_action
+                    action = raw["action"]
                 try:
-                    revision = _Rewrite.model_validate(entries[0])
-                except ValidationError:
+                    revision = _Rewrite.model_validate(raw)
+                except ValidationError as error:
+                    field_errors = _field_errors(error)
+                if raw.get("action") != "record_undisclosed":
+                    field_errors += [
+                        {"field": field, "error_type": "missing"}
+                        for field in ("new_text", "citations", "limitation", "explanation")
+                        if field not in raw
+                    ]
+                elif raw.get("condition") is None:
+                    field_errors.append(
+                        {
+                            "field": "condition",
+                            "error_type": "missing"
+                            if "condition" not in raw
+                            else "none_not_allowed",
+                        }
+                    )
+                if field_errors:
                     raise _Rejected("Rewrite entry has missing or invalid fields") from None
                 if issue.target == "human":
                     raise _Rejected("Human issue cannot change card content")
                 if revision.action == "cannot_fix":
                     raise _Rejected("Model reported cannot_fix")
-                if revision.target_unit is None and len(units) == 1:
-                    unit_id = next(iter(units))
-                elif revision.target_unit in units:
-                    unit_id = revision.target_unit
+                if revision.action == "record_undisclosed":
+                    result = self._record_undisclosed(result, issue, revision)
+                    unit_id = "limitations"
+                    status = "fixed"
                 else:
-                    raise _Rejected("Target unit is missing or outside issue candidates")
-                if unit_id not in anchors:
-                    raise _Rejected("Deduplicated limitation has multiple physical locations")
-                if not revision.citations:
-                    raise _Rejected("Revision requires citations")
-                for citation in revision.citations:
-                    if citation.evidence_item_id not in items:
-                        raise _Rejected("Unknown citation evidence item ID")
-                    if citation.quote not in items[citation.evidence_item_id].text:
-                        raise _Rejected("Citation quote does not match evidence verbatim")
-                cited = sorted({c.evidence_item_id for c in revision.citations})
-                supported = _revision_numbers([items[key].text for key in cited])
-                numbers = _revision_numbers(
-                    [
-                        revision.new_text,
-                        revision.new_values.model_dump(exclude_unset=True)
-                        if revision.new_values
-                        else None,
-                        revision.new_conditions,
-                        revision.limitation,
-                    ]
-                )
-                if not numbers <= supported:
-                    raise _Rejected("Rewrite contains numbers absent from cited evidence")
-                if revision.action in {"weaken", "remove"} and not revision.limitation:
-                    raise _Rejected("Weakening or removal requires a limitation")
-                path = anchors[unit_id]
-                old = _at(original_content, path)
-                value = self._replacement(card, issue, revision, path, old)
-                if isinstance(value, dict) and path[0] == "measurements":
-                    model = card.measurements[path[1]]
-                    if path[-1] == "conditions":
-                        model = model.conditions
-                    try:
-                        value = type(model).model_validate(value).model_dump(mode="json")
-                    except ValidationError:
-                        raise _Rejected("Replacement unit failed contract validation") from None
-                if _semantic(value) == _semantic(old):
-                    raise _Rejected("Rewrite did not change unit content")
-                if unit_id in written and written[unit_id] != _semantic(value):
-                    raise _Rejected("Rewrite conflicts with an earlier issue on this unit")
-                # Parent removal must not discard another accepted unit's changes.
-                if value is None and any(
-                    anchors[key][: len(path)] == path and key != unit_id for key in written
-                ):
-                    raise _Rejected("Removal conflicts with an earlier descendant unit change")
-                trial = result.model_dump(mode="json")
-                content = trial["analysis"] if isinstance(card, EvidenceCard) else trial
-                refs = (
-                    _span_ids(trial, revision.citations, items)
-                    if isinstance(card, EvidenceCardV2)
-                    else []
-                )
-                same_removal = unit_id in written and value is None
-                if not same_removal:
-                    current_path = _current_path(path, deleted)
-                    parent = _at(content, current_path[:-1])
-                    key = current_path[-1]
-                    if value is None and isinstance(key, int):
-                        del parent[key]
-                    elif isinstance(value, dict):
-                        # Preserve earlier changes to disjoint measurement/conditions units.
-                        current = parent[key]
-                        if path[-1] == "conditions":
-                            current.update(revision.new_conditions)
-                        elif path[0] == "measurements":
-                            current.update(revision.new_values.model_dump(exclude_unset=True))
-                        else:
-                            current["text"] = value["text"]
-                        if path[-1] != "conditions":
-                            current["evidence_ids"] = list(
-                                dict.fromkeys(
-                                    (current["evidence_ids"] if unit_id in written else []) + refs
-                                )
-                            )
+                    if revision.condition is not None:
+                        raise _Rejected("Condition name requires record_undisclosed")
+                    if revision.target_unit is None and len(units) == 1:
+                        unit_id = next(iter(units))
+                    elif revision.target_unit in units:
+                        unit_id = revision.target_unit
                     else:
-                        parent[key] = value
-                append_limitation = revision.action in {"weaken", "remove"} or (
-                    revision.new_conditions is not None
-                    and any(v is None for v in revision.new_conditions.values())
-                )
-                if append_limitation and revision.limitation:
-                    limitation = revision.limitation.strip()
-                    if limitation not in content["limitations"]:
-                        content["limitations"].append(limitation)
-                try:
-                    validated = type(card).model_validate(trial)
-                except ValidationError:
-                    raise _Rejected("Revised card failed contract validation") from None
-                result = validated
-                written[unit_id] = _semantic(value)
-                if value is None and isinstance(path[-1], int):
-                    deleted.add(path)
-                status = {"rewrite": "fixed", "weaken": "weakened", "remove": "removed"}[
-                    revision.action
-                ]
+                        raise _Rejected("Target unit is missing or outside issue candidates")
+                    if unit_id not in anchors:
+                        raise _Rejected("Deduplicated limitation has multiple physical locations")
+                    if not revision.citations:
+                        raise _Rejected("Revision requires citations")
+                    for citation in revision.citations:
+                        if citation.evidence_item_id not in items:
+                            raise _Rejected("Unknown citation evidence item ID")
+                        citation.quote = exact_citation_quote(
+                            citation.quote, items[citation.evidence_item_id].text
+                        )
+                    cited = sorted({c.evidence_item_id for c in revision.citations})
+                    supported = _revision_numbers([items[key].text for key in cited])
+                    numbers = _revision_numbers(
+                        [
+                            revision.new_text,
+                            revision.new_values.model_dump(exclude_unset=True)
+                            if revision.new_values
+                            else None,
+                            revision.new_conditions,
+                            revision.limitation,
+                        ]
+                    )
+                    if not numbers <= supported:
+                        raise _Rejected("Rewrite contains numbers absent from cited evidence")
+                    if revision.action in {"weaken", "remove"} and not revision.limitation:
+                        raise _Rejected("Weakening or removal requires a limitation")
+                    path = anchors[unit_id]
+                    old = _at(original_content, path)
+                    value = self._replacement(card, issue, revision, path, old)
+                    if isinstance(value, dict) and path[0] == "measurements":
+                        model = card.measurements[path[1]]
+                        if path[-1] == "conditions":
+                            model = model.conditions
+                        try:
+                            value = type(model).model_validate(value).model_dump(mode="json")
+                        except ValidationError:
+                            raise _Rejected("Replacement unit failed contract validation") from None
+                    if _semantic(value) == _semantic(old):
+                        raise _Rejected("Rewrite did not change unit content")
+                    if unit_id in written and written[unit_id] != _semantic(value):
+                        raise _Rejected("Rewrite conflicts with an earlier issue on this unit")
+                    # Parent removal must not discard another accepted unit's changes.
+                    if value is None and any(
+                        anchors[key][: len(path)] == path and key != unit_id for key in written
+                    ):
+                        raise _Rejected("Removal conflicts with an earlier descendant unit change")
+                    trial = result.model_dump(mode="json")
+                    content = trial["analysis"] if isinstance(card, EvidenceCard) else trial
+                    refs = (
+                        _span_ids(trial, revision.citations, items)
+                        if isinstance(card, EvidenceCardV2)
+                        else []
+                    )
+                    same_removal = unit_id in written and value is None
+                    if not same_removal:
+                        current_path = _current_path(path, deleted)
+                        parent = _at(content, current_path[:-1])
+                        key = current_path[-1]
+                        if value is None and isinstance(key, int):
+                            del parent[key]
+                        elif isinstance(value, dict):
+                            # Preserve earlier changes to disjoint measurement/conditions units.
+                            current = parent[key]
+                            if path[-1] == "conditions":
+                                current.update(revision.new_conditions)
+                            elif path[0] == "measurements":
+                                current.update(revision.new_values.model_dump(exclude_unset=True))
+                            else:
+                                current["text"] = value["text"]
+                            if path[-1] != "conditions":
+                                current["evidence_ids"] = list(
+                                    dict.fromkeys(
+                                        (current["evidence_ids"] if unit_id in written else [])
+                                        + refs
+                                    )
+                                )
+                        else:
+                            parent[key] = value
+                    append_limitation = revision.action in {"weaken", "remove"} or (
+                        revision.new_conditions is not None
+                        and any(v is None for v in revision.new_conditions.values())
+                    )
+                    if append_limitation and revision.limitation:
+                        limitation = revision.limitation.strip()
+                        if limitation not in content["limitations"]:
+                            content["limitations"].append(limitation)
+                    try:
+                        validated = type(card).model_validate(trial)
+                    except ValidationError:
+                        raise _Rejected("Revised card failed contract validation") from None
+                    result = validated
+                    written[unit_id] = _semantic(value)
+                    if value is None and isinstance(path[-1], int):
+                        deleted.add(path)
+                    status = {"rewrite": "fixed", "weaken": "weakened", "remove": "removed"}[
+                        revision.action
+                    ]
             except _Rejected as error:
                 reason = str(error)
                 # The candidate was a separate copy; revalidate the retained card too.
                 result = type(card).model_validate(result.model_dump(mode="json"))
+            semantic_errors = {
+                "Conditions unit requires only new_conditions": ("new_conditions", "invalid"),
+                "Measurement unit requires only new_values": ("new_values", "invalid"),
+                "Prose unit requires new_text": ("new_text", "missing"),
+                "Target unit is missing or outside issue candidates": ("target_unit", "invalid"),
+                "Rewrite did not change unit content": ("new_text", "unchanged"),
+            }
+            if reason in semantic_errors:
+                field, error_type = semantic_errors[reason]
+                field_errors = [{"field": field, "error_type": error_type}]
+            retryable = issue.target != "human" and reason in {
+                "Missing or duplicate rewrite for issue",
+                "Rewrite entry has missing or invalid fields",
+                *semantic_errors,
+            }
+            if retryable:
+                failures[issue.issue_id] = {"reason": reason, "field_errors": field_errors}
             explanation = reason if reason else revision.explanation
             if reason == "Model reported cannot_fix":
                 explanation += ": " + revision.explanation
@@ -531,8 +730,46 @@ class ResearchAgent:
                 status=status,
                 reason=reason,
                 evidence_item_ids=cited,
+                field_errors=field_errors,
+                retryable=retryable,
             )
+        state["result"] = result
         return type(card).model_validate(result.model_dump(mode="json"))
+
+    @staticmethod
+    def _record_undisclosed(card, issue, revision):
+        name = revision.condition
+        if (
+            issue.field != "conditions"
+            or issue.issue_type != "condition_missing"
+            or name not in _CONDITIONS
+            or name not in condition_names(issue.claim.rsplit("：", 1)[-1])
+        ):
+            raise _Rejected("record_undisclosed requires the issue's missing condition name")
+        if (
+            revision.new_text is not None
+            or revision.new_values is not None
+            or revision.new_conditions is not None
+            or revision.limitation is not None
+            or revision.citations
+        ):
+            raise _Rejected("record_undisclosed accepts only a condition name")
+        if any(_has_condition(item.text, name) for item in card.evidence_items) or (
+            isinstance(card, EvidenceCardV2)
+            and any(
+                _has_condition(s.content, name)
+                for s in card.sources
+                if s.scope == "full_text" and s.kind != "metadata"
+            )
+        ):
+            raise _Rejected("条件在证据中可找到")
+        trial = card.model_dump(mode="json")
+        content = trial["analysis"] if isinstance(card, EvidenceCard) else trial
+        limitation = f"来源未说明 {name}"
+        if limitation in content["limitations"]:
+            raise _Rejected("Rewrite did not change unit content")
+        content["limitations"].append(limitation)
+        return type(card).model_validate(trial)
 
     @staticmethod
     def _replacement(card, issue, revision, path, old):

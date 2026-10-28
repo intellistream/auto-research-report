@@ -540,6 +540,9 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         expected_roles += ["review"] * len(groups)
         if round != rounds[-1]:
             expected_roles += ["revise"]
+            if mode == "invalid_fixture":
+                # Only the failed format issue receives the bounded follow-up.
+                expected_roles += ["revise"]
     assert roles == expected_roles
     assert budget.tokens == 5 * len(expected_roles) and budget.tool_calls == 1
     assert lookups[0]["as_of"] == CUTOFF
