@@ -225,18 +225,57 @@ def test_researcher_cannot_erase_audit_or_evidence(card, guard):
     assert result.review_history[0].issues[0].claim == "missing benchmark"
 
 
-def test_any_rule_failure_blocks_even_minor(card, guard, monkeypatch):
+@pytest.mark.parametrize("severity", ["minor", "major", "blocker"])
+def test_rule_issue_blocks_by_severity(card, guard, monkeypatch, severity):
+    # Minor rule issues (an undisclosed condition recorded in limitations) are kept
+    # on the verdict but do not block; major/blocker rule issues always do, even
+    # when the LLM layer says pass.
     verdict = CompositeReviewer().review(card, 1)
-    minor = issue(card, kind="format", target="research").model_copy(
-        update={"severity": "minor", "source": "rule"}
+    flagged = ReviewIssue(
+        issue_id="undisclosed-model",
+        card_id=card.card_id,
+        field="conditions",
+        claim="来源未说明 model",
+        issue_type="condition_missing",
+        target="research",
+        severity=severity,
+        source="rule",
     )
-    monkeypatch.setattr("sage_vllm_daily.review.loop.rule_review", lambda *a, **k: [minor])
+    monkeypatch.setattr("sage_vllm_daily.review.loop.rule_review", lambda *a, **k: [flagged])
 
     class Optimistic:
         def review(self, card, round):
             return verdict.model_copy(update={"round": round})
 
-    assert run(card, guard, Optimistic()).final_status == "escalated"
+    result = run(card, guard, Optimistic())
+    last = result.review_history[-1]
+    assert result.final_status == ("passed" if severity == "minor" else "escalated"), (
+        last.decision,
+        last.escalate_reason,
+        [(i.issue_type, i.severity, i.source) for i in last.issues],
+    )
+    if severity == "minor":
+        assert any(i.severity == "minor" for i in result.review_history[-1].issues)
+
+
+def test_rules_see_review_history_but_llm_gets_clean_view(card, monkeypatch):
+    seen = {}
+
+    def rules(view, **kwargs):
+        seen.setdefault("rules", len(view.review_history))
+        return []
+
+    class Llm:
+        def review(self, view, round):
+            seen["llm"] = (len(view.review_history), dict(view.revision_notes))
+            return CompositeReviewer().review(card, round)
+
+    reviewed = card.model_copy(deep=True)
+    reviewed.review_history = [CompositeReviewer().review(card, 0)]
+    reviewed.round = 1
+    monkeypatch.setattr("sage_vllm_daily.review.loop.rule_review", rules)
+    CompositeReviewer(Llm()).review(reviewed, 1)
+    assert seen["rules"] == 1 and seen["llm"] == (0, {})
 
 
 @pytest.mark.parametrize("resource", ["tokens", "tool_calls", "seconds"])

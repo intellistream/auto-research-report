@@ -9,8 +9,10 @@ table layouts therefore require research to supply a clearer evidence excerpt.
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from urllib.parse import urldefrag
 
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue
@@ -310,9 +312,110 @@ _CONDITIONS = {
 def _has_condition(text: str, name: str) -> bool:
     # Restrict negation to the condition clause (not an unrelated limitation).
     return any(
-        re.search(_CONDITIONS[name], clause, re.I) and not _negated(clause)
+        re.search(_CONDITIONS[name], clause, re.I)
+        and not _negated(clause)
+        and not condition_is_undisclosed(clause, name)
         for sentence in _sentences(text)
         for clause in re.split(r",(?!\d)|，", sentence)
+    )
+
+
+_CONDITION_NAMES = {
+    "hardware": r"\bhardware\b|硬件(?:型号)?|设备型号|加速器型号",
+    "model": r"\bmodel\b|模型(?:名称)?",
+    "workload": r"\bworkload\b|负载|批大小|批量大小|序列长度|并发数",
+    "baseline": r"\bbaseline\b|基线|对照(?:版本)?",
+}
+
+
+def condition_names(text: str) -> set[str]:
+    """Explicit condition names, without treating a model/device value as a name."""
+    text = unicodedata.normalize("NFKC", text)
+    return {name for name, pattern in _CONDITION_NAMES.items() if re.search(pattern, text, re.I)}
+
+
+def condition_is_undisclosed(text: str, name: str) -> bool:
+    """Recognize a condition-specific disclosure gap, not a generic caveat.
+
+    Only adjacent name/absence predicates within one clause qualify. In
+    particular 'model stated, hardware not stated' does not waive model.
+    """
+    if name not in _CONDITION_NAMES:
+        return False
+    text = unicodedata.normalize("NFKC", text)
+    alias = _CONDITION_NAMES[name]
+    absent = (
+        r"(?:未|没有|未曾)(?:明确)?(?:说明|给出|提供|披露|报告|提及)|"
+        r"(?:not\s+(?:stated|specified|provided|reported|disclosed|mentioned)|"
+        r"unspecified|undisclosed|unreported)\b"
+    )
+    patterns = (
+        rf"(?:{absent})\s*(?:该|其|具体|实验的|the\s+)?\s*(?:{alias})",
+        rf"(?:{alias})\s*(?:条件|信息|型号|名称|configuration|details)?\s*[:：]?\s*"
+        rf"(?:(?:is|was|were|are|has been)\s+)?(?:{absent})",
+    )
+    for clause in re.split(r"[,，;；。.!?\n]|\bbut\b|但是|但", text, flags=re.I):
+        if re.search(
+            r"并非|不是|并不|不能说|并未(?:说明|表示).*(?:未|没有)|\bnot\s+(?:true|that)\b",
+            clause,
+            re.I,
+        ):
+            continue
+        if any(re.search(pattern, clause, re.I) for pattern in patterns):
+            return True
+    return False
+
+
+def _has_complete_sources(card: EvidenceCard | EvidenceCardV2) -> bool:
+    """Require verifiable coverage, never infer completeness from source_type.
+
+    v1: an unabridged pr_body exactly equal to event.body at the event URL.
+    v2: every non-metadata snapshot must be covered by a full_text snapshot
+    at the same URL (fragment ignored), containing that snapshot verbatim.
+    Bare arxiv_section/pr_body items have no completeness flag and do not
+    qualify by themselves; a section may itself be a selected excerpt.
+    """
+    if isinstance(card, EvidenceCard):
+        return any(
+            item.source_type == "pr_body"
+            and item.text == card.event.body
+            and urldefrag(item.locator)[0] == urldefrag(str(card.event.url))[0]
+            for item in card.evidence_items
+        )
+    sources = [s for s in card.sources if s.kind != "metadata"]
+    complete = [s for s in sources if s.scope == "full_text"]
+    return bool(sources) and all(
+        any(
+            urldefrag(str(source.url))[0] == urldefrag(str(full.url))[0]
+            and source.content in full.content
+            for full in complete
+        )
+        for source in sources
+    )
+
+
+def condition_absence_confirmed(card: EvidenceCard | EvidenceCardV2, name: str) -> bool:
+    """All attached evidence is checked, plus complete snapshots as a safeguard."""
+    if name not in _CONDITIONS or any(
+        _has_condition(item.text, name) for item in card.evidence_items
+    ):
+        return False
+    if isinstance(card, EvidenceCardV2) and any(
+        _has_condition(source.content, name)
+        for source in card.sources
+        if source.scope == "full_text" and source.kind != "metadata"
+    ):
+        return False
+    return _has_complete_sources(card) or any(
+        verdict.round < card.round
+        and any(
+            issue.field == "conditions"
+            and issue.issue_type == "condition_missing"
+            and issue.target == "search"
+            and name in condition_names(issue.claim.rsplit("：", 1)[-1])
+            for issue in verdict.issues
+        )
+        for verdict in card.review_history
     )
 
 
@@ -588,7 +691,9 @@ def rule_review(
             and sources[spans[key].source_id].kind != "metadata"
         ]
 
-    def check_conditions(label, texts, conditions=None, written="", measurement_level=None):
+    def check_conditions(
+        label, texts, conditions=None, written="", measurement_level=None, limitations=()
+    ):
         for name in _CONDITIONS:
             value = getattr(conditions, "baseline_revision" if name == "baseline" else name, None)
             not_applicable = bool(re.search(r"不适用|\bn/?a\b|not applicable", str(value), re.I))
@@ -610,7 +715,7 @@ def rule_review(
                             sentence,
                             re.I,
                         )
-                        for text in texts
+                        for text in items.values()
                         for sentence in _sentences(text)
                     )
                 )
@@ -625,7 +730,19 @@ def rule_review(
                 present = True
             if present:
                 continue
-            in_evidence = any(_has_condition(text, name) for text in texts)
+            in_evidence = any(_has_condition(text, name) for text in items.values())
+            if condition_absence_confirmed(card, name):
+                disclosed = any(condition_is_undisclosed(t, name) for t in limitations)
+                add(
+                    "conditions",
+                    f"{label}：来源未说明 {name}"
+                    if disclosed
+                    else f"{label}：在 limitations 写明来源未说明 {name}",
+                    "condition_missing",
+                    "minor" if disclosed else "major",
+                    "research",
+                )
+                continue
             add(
                 "conditions",
                 f"{label}：缺少实验条件 {name}",
@@ -701,7 +818,12 @@ def rule_review(
             written = " ".join(t for _, t, _ in claims)
             if legacy:
                 written += " " + " ".join(card.analysis.limitations)
-            check_conditions(text, texts, written=written)
+            check_conditions(
+                text,
+                texts,
+                written=written,
+                limitations=card.analysis.limitations if legacy else card.limitations,
+            )
 
     for measurement in measurements:
         texts = texts_for(measurement.evidence_ids)
@@ -753,7 +875,14 @@ def rule_review(
             written = " ".join(
                 text for _, text, ids in claims if set(ids) & set(measurement.evidence_ids)
             )
-            check_conditions(label, texts, measurement.conditions, written, measurement.level)
+            check_conditions(
+                label,
+                texts,
+                measurement.conditions,
+                written,
+                measurement.level,
+                [*card.limitations, *measurement.limitations],
+            )
             if _ASCEND.search(measurement.conditions.hardware or "") and not any(
                 _ascend_experiment(text, profile) for text in texts
             ):
