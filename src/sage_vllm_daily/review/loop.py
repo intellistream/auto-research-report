@@ -1,4 +1,4 @@
-"""Per-card review state machine; the SAGE graph itself has no back edge.
+"""Pure sequential reference for the graph's per-card review state machine.
 
 Agents must share the supplied Budget and charge real token/tool usage themselves.
 The loop checks that budget and the guard limits before and after every operation.
@@ -174,6 +174,7 @@ def _append_evidence(card: Card, items: list[EvidenceItem]) -> list[str]:
     by_id = {item.item_id: item for item in card.evidence_items}
     added = []
     for item in items:
+        item = EvidenceItem.model_validate(item.model_dump())
         if item.locator in by_locator:
             continue  # Keep the first observed contents, ID and retrieval time.
         if item.item_id in by_id:
@@ -183,6 +184,116 @@ def _append_evidence(card: Card, items: list[EvidenceItem]) -> list[str]:
         by_locator[item.locator] = by_id[item.item_id] = item
         added.append(item.item_id)
     return added
+
+
+def _guard_reason(guard, budget, verdict, unchanged, content, seen_content, round, empty_searches):
+    """Shared priority and pass semantics for reference and graph execution."""
+    budget.check()
+    if verdict.decision in {"pass", "escalate"}:
+        return None
+    if unchanged >= guard.no_progress_rounds:
+        return "no_progress: consecutive issue fingerprint sets are unchanged"
+    if content in seen_content:
+        return "oscillation: analysis content repeats a previous round"
+    if round >= guard.max_rounds:
+        return "max_rounds: review safety ceiling reached"
+    return _exhaustion_reason(empty_searches)
+
+
+def _exhaustion_reason(empty_searches):
+    exhausted = [key for key, count in empty_searches.items() if count >= 2]
+    if exhausted:
+        return "search_exhausted: two searches returned no new evidence for " + exhausted[-1]
+    return None
+
+
+def _search_round(card, search_issues, searcher, budget, round, empty_searches, record):
+    budget.check()
+    items, outcomes = searcher.search(
+        card.model_copy(deep=True),
+        [i.model_copy(deep=True) for i in search_issues],
+        round,
+    )
+    added = _append_evidence(card, items)
+    record["added_evidence"] = [
+        i.model_dump(mode="json") for i in card.evidence_items if i.item_id in added
+    ]
+    outcome_map = {outcome.issue_id: outcome for outcome in outcomes}
+    if len(outcome_map) != len(outcomes) or set(outcome_map) != {i.issue_id for i in search_issues}:
+        raise ValueError("Search must return exactly one outcome per issue")
+    for issue in search_issues:
+        outcome = outcome_map[issue.issue_id]
+        # Count actual new locators, never the searcher's found flag.
+        new_ids = [key for key in outcome.new_item_ids if key in added]
+        record["search_outcomes"].append(
+            outcome.model_copy(update={"new_item_ids": new_ids}).model_dump(mode="json")
+        )
+        if issue.issue_type == "evidence_gap":
+            empty_searches[issue.fingerprint] = (
+                0 if new_ids else empty_searches.get(issue.fingerprint, 0) + 1
+            )
+    budget.check()
+    return _exhaustion_reason(empty_searches)
+
+
+def _revise_round(card, verdict, researcher, budget):
+    budget.check()
+    revised = researcher.revise(
+        card.model_copy(deep=True),
+        [i.model_copy(deep=True) for i in verdict.issues],
+        [i.model_copy(deep=True) for i in card.evidence_items],
+    )
+    if type(revised) is not type(card) or revised.card_id != card.card_id:
+        raise ValueError("Researcher changed the card identity/type")
+    if isinstance(card, EvidenceCard) and revised.event != card.event:
+        raise ValueError("Researcher changed the original event")
+    revised = revised.model_copy(deep=True)
+    # Loop state and evidence are owned by the loop, not the agent.
+    for name in (
+        "round",
+        "review_history",
+        "evidence_items",
+        "final_status",
+        "review_status",
+    ):
+        setattr(revised, name, getattr(card, name))
+    card = type(card).model_validate(revised.model_dump())
+    return card
+
+
+def _error_reason(error, node):
+    # Exception messages can contain credentials, source text or model responses.
+    if isinstance(error, BudgetExceeded):
+        return f"budget: {error.resource} limit reached"
+    return f"node_error: {node} ({type(error).__name__})"
+
+
+def _finalize_round(card, verdict, round, budget, record, reason=None):
+    """Commit one validated replay record atomically in either executor."""
+    card = card.model_copy(deep=True)
+    if verdict is None:
+        verdict = ReviewVerdict(
+            card_id=card.card_id,
+            round=round,
+            decision="revise",
+            issues=card.review_history[-1].issues if card.review_history else [],
+            claim_checks=[],
+        )
+    if reason is not None:
+        record["guard"] = reason.split(":", 1)[0]
+        verdict = verdict.model_copy(update={"decision": "escalate", "escalate_reason": reason})
+    if verdict.decision == "pass":
+        card.final_status, card.review_status = "passed", "auto_passed"
+    elif verdict.decision == "escalate":
+        card.final_status, card.review_status = "escalated", "escalated"
+    card.review_history.append(verdict)
+    card = type(card).model_validate(card.model_dump())
+    record.update(
+        verdict=verdict.model_dump(mode="json"),
+        after=card.model_dump(mode="json"),
+        usage=budget.used,
+    )
+    return card
 
 
 def run_review_loop(
@@ -235,6 +346,7 @@ def run_review_loop(
             "guard": None,
         }
         reason = None
+        node = "ReviewAgentNode"
         try:
             budget.check()
             verdict = composite.review(_clean_review_input(card), round)
@@ -248,97 +360,28 @@ def run_review_loop(
             if verdict.decision == "pass":
                 card.final_status, card.review_status = "passed", "auto_passed"
             elif verdict.decision != "escalate":
-                if unchanged >= guard.no_progress_rounds:
-                    reason = "no_progress: consecutive issue fingerprint sets are unchanged"
-                elif content in seen_content:
-                    reason = "oscillation: analysis content repeats a previous round"
-                elif round >= guard.max_rounds:
-                    reason = "max_rounds: review safety ceiling reached"
-                else:
+                reason = _guard_reason(
+                    guard, budget, verdict, unchanged, content, seen_content, round, empty_searches
+                )
+                if reason is None:
                     seen_content.add(content)
                     search_issues = [i for i in verdict.issues if i.target == "search"]
                     if search_issues:
-                        budget.check()
-                        items, outcomes = searcher.search(
-                            card.model_copy(deep=True),
-                            [i.model_copy(deep=True) for i in search_issues],
-                            round,
+                        node = "SearchAgentNode"
+                        reason = _search_round(
+                            card, search_issues, searcher, budget, round, empty_searches, record
                         )
-                        added = _append_evidence(card, items)
-                        record["added_evidence"] = [
-                            i.model_dump(mode="json")
-                            for i in card.evidence_items
-                            if i.item_id in added
-                        ]
-                        outcome_map = {outcome.issue_id: outcome for outcome in outcomes}
-                        if len(outcome_map) != len(outcomes) or set(outcome_map) != {
-                            i.issue_id for i in search_issues
-                        }:
-                            raise ValueError("Search must return exactly one outcome per issue")
-                        for issue in search_issues:
-                            outcome = outcome_map[issue.issue_id]
-                            # Count actual new locators, never the searcher's found flag.
-                            new_ids = [key for key in outcome.new_item_ids if key in added]
-                            record["search_outcomes"].append(
-                                outcome.model_copy(update={"new_item_ids": new_ids}).model_dump(
-                                    mode="json"
-                                )
-                            )
-                            if issue.issue_type == "evidence_gap":
-                                empty_searches[issue.fingerprint] = (
-                                    0 if new_ids else empty_searches.get(issue.fingerprint, 0) + 1
-                                )
-                                if empty_searches[issue.fingerprint] >= 2:
-                                    reason = (
-                                        "search_exhausted: two searches returned no new evidence for "
-                                        + issue.fingerprint
-                                    )
-                        budget.check()
                     if reason is None:
+                        node = "ResearchAgentNode"
+                        card = _revise_round(card, verdict, researcher, budget)
                         budget.check()
-                        revised = researcher.revise(
-                            card.model_copy(deep=True),
-                            [i.model_copy(deep=True) for i in verdict.issues],
-                            [i.model_copy(deep=True) for i in card.evidence_items],
-                        )
-                        if type(revised) is not type(card) or revised.card_id != card.card_id:
-                            raise ValueError("Researcher changed the card identity/type")
-                        if isinstance(card, EvidenceCard) and revised.event != card.event:
-                            raise ValueError("Researcher changed the original event")
-                        revised = revised.model_copy(deep=True)
-                        # Loop state and evidence are owned by the loop, not the agent.
-                        for name in (
-                            "round",
-                            "review_history",
-                            "evidence_items",
-                            "final_status",
-                            "review_status",
-                        ):
-                            setattr(revised, name, getattr(card, name))
-                        card = type(card).model_validate(revised.model_dump())
-                        budget.check()
-        except BudgetExceeded as error:
-            reason = f"budget: {error.resource} limit reached"
-        if verdict is None:
-            verdict = ReviewVerdict(
-                card_id=card.card_id,
-                round=round,
-                decision="revise",
-                issues=card.review_history[-1].issues if card.review_history else [],
-                claim_checks=[],
-            )
-        if reason is not None:
-            record["guard"] = reason.split(":", 1)[0]
-            verdict = verdict.model_copy(update={"decision": "escalate", "escalate_reason": reason})
-        if verdict.decision == "escalate":
-            card.final_status, card.review_status = "escalated", "escalated"
-        card.review_history.append(verdict)
-        card = type(card).model_validate(card.model_dump())
-        record.update(
-            verdict=verdict.model_dump(mode="json"),
-            after=card.model_dump(mode="json"),
-            usage=budget.used,
-        )
+        except Exception as error:
+            reason = _error_reason(error, node)
+        try:
+            card = _finalize_round(card, verdict, round, budget, record, reason)
+        except (ValueError, TypeError, AttributeError) as error:
+            # Invalid review references cannot prevent a terminal escalation.
+            card = _finalize_round(card, None, round, budget, record, _error_reason(error, node))
         if review_log is not None:
             review_log.append(record)
         if card.final_status != "pending":

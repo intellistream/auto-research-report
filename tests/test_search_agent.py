@@ -13,6 +13,7 @@ from sage_vllm_daily.agents import Budget, BudgetExceeded, LLMClient, ToolError
 from sage_vllm_daily.agents.search import SearchAgent
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.lookup import arxiv, github
+from sage_vllm_daily.review import graph
 from sage_vllm_daily.schemas import (
     Analysis,
     EvidenceCard,
@@ -337,7 +338,7 @@ def test_arxiv_cutoff_blocks_later_version_before_html(paper):
 
 @pytest.mark.parametrize("mode", ["operator", "live", "llm_demo", "invalid_fixture"])
 def test_actual_live_agents_share_budget_trace_and_complete_loop(
-    card, snapshot, tmp_path, monkeypatch, mode
+    card, snapshot, tmp_path, monkeypatch, mode, card_graph_runner
 ):
     initial = {
         "relevant": True,
@@ -462,18 +463,24 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         return captured["batch"]
 
     monkeypatch.setattr(pipeline.AnalyzeEvents, "execute", capture_analyze)
-    original_loop = pipeline.run_review_loop
+    agents = {}
+    for node in (graph.ReviewAgentNode, graph.SearchAgentNode, graph.ResearchAgentNode):
+        original_make = node.make_agent
 
-    def check_loop(card, reviewer, searcher, researcher, guard, passed_budget, **kwargs):
-        batch = captured["batch"]
-        budget, trace = batch["budgets"][card.card_id], batch["trace"]
-        assert (
-            passed_budget is budget is reviewer.llm.budget is searcher.budget is researcher.budget
-        )
-        assert reviewer.llm.reviewer.client.trace is searcher.trace is researcher.trace is trace
-        return original_loop(card, reviewer, searcher, researcher, guard, passed_budget, **kwargs)
+        def check_agent(self, message, original_make=original_make):
+            agent = original_make(self, message)
+            batch = captured["batch"]
+            budget, trace = batch["budgets"][message.card.card_id], batch["trace"]
+            assert message.budget is budget
+            if isinstance(self, graph.ReviewAgentNode):
+                assert agent.llm.budget is budget
+                assert agent.llm.reviewer.client.trace is trace
+            else:
+                assert agent.budget is budget and agent.trace is trace
+            agents[type(self).__name__] = agent
+            return agent
 
-    monkeypatch.setattr(pipeline, "run_review_loop", check_loop)
+        monkeypatch.setattr(node, "make_agent", check_agent)
     if mode in {"live", "llm_demo"}:
         data = snapshot.model_dump(mode="json")
         data["events"] = [card.event.model_dump(mode="json")]
@@ -497,7 +504,7 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         batch = pipeline.AnalyzeEvents(None, CONFIG, guard).execute(
             {"events": [card.event], "snapshot": snapshot}
         )
-        pipeline.ReviewLoopOperator(guard, config=CONFIG, as_of=CUTOFF).execute(batch)
+        card_graph_runner(batch, guard, config=CONFIG, as_of=CUTOFF)
         pipeline.RenderDraft(date(2026, 10, 24), True).execute(batch)
         pipeline.ReportReviewLoopOperator(guard).execute(batch)
         destination = tmp_path / "run"
@@ -537,11 +544,15 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
     records = [
         json.loads(line) for line in (destination / "trace.jsonl").read_text("utf-8").splitlines()
     ]
-    assert {r["role"] for r in records} == {"research", "review", "search"}
+    assert {r["role"] for r in records if "role" in r} == {"research", "review", "search"}
+    assert set(agents) == {"ReviewAgentNode", "SearchAgentNode", "ResearchAgentNode"}
+    assert len({id(agent) for agent in agents.values()}) == 3
+    assert all(r["node"] in {"AnalyzeEvents", *agents} for r in records)
+    assert agents["ReviewAgentNode"].llm.reviewer.client._client.is_closed
     assert "offline-test-credential" not in (destination / "trace.jsonl").read_text("utf-8")
 
 
-def test_fixture_pipeline_saves_empty_trace(examples, tmp_path):
+def test_fixture_pipeline_saves_zero_token_node_trace(examples, tmp_path):
     destination = pipeline.run_pipeline(
         examples / "events.json",
         date(2026, 10, 24),
@@ -549,7 +560,15 @@ def test_fixture_pipeline_saves_empty_trace(examples, tmp_path):
         annotations_path=examples / "annotations.json",
         synthetic=True,
     )
-    assert (destination / "trace.jsonl").read_text("utf-8") == ""
+    records = [
+        json.loads(line) for line in (destination / "trace.jsonl").read_text("utf-8").splitlines()
+    ]
+    assert {r["node"] for r in records} == {
+        "ReviewAgentNode",
+        "SearchAgentNode",
+        "ResearchAgentNode",
+    }
+    assert all(r["kind"] == "graph_node" and r.get("tokens", 0) == 0 for r in records)
     manifest = json.loads((destination / "manifest.json").read_text("utf-8"))
     assert manifest["mode"] == "fixture_demo" and manifest["review_mode"] == "rule_only"
 

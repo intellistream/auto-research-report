@@ -33,6 +33,32 @@ def guard():
     )
 
 
+@pytest.fixture(autouse=True, params=["reference", "graph"])
+def execution(request, monkeypatch, card_graph_runner):
+    """Apply every existing semantic assertion to both execution strategies."""
+    if request.param == "graph":
+
+        def graph_run(
+            card, guard, reviewer=None, searcher=None, researcher=None, budget=None, log=None
+        ):
+            batch = {
+                "cards": [card],
+                "budgets": {card.card_id: budget or Budget.from_config(card.card_id, guard)},
+            }
+            result = card_graph_runner(
+                batch,
+                guard,
+                reviewer=reviewer or CompositeReviewer(),
+                searcher=searcher or FixtureSearcher(),
+                researcher=researcher or ScriptedResearcher(),
+            )
+            if log is not None:
+                log.extend(result["review_log"])
+            return result["cards"][0]
+
+        monkeypatch.setattr(__name__ + ".run", graph_run)
+
+
 def run(card, guard, reviewer=None, searcher=None, researcher=None, budget=None, log=None):
     return run_review_loop(
         card,
