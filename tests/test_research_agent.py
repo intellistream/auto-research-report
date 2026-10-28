@@ -314,9 +314,15 @@ def test_invalid_citations_are_local_rejections(card, citations):
     assert_unchanged_except(card, result)
 
 
-@pytest.mark.parametrize(
-    "field", ["issue_id", "action", "new_text", "citations", "limitation", "explanation"]
-)
+def test_rewrite_without_limitation_key_is_accepted(card):
+    # limitation is optional for a plain rewrite; T8c's check wrongly required it.
+    entry = rewrite(card)
+    entry.pop("limitation")
+    result, _, _ = run(card, [entry])
+    assert result.revision_notes["issue"].status == "fixed"
+
+
+@pytest.mark.parametrize("field", ["issue_id", "action", "new_text", "citations", "explanation"])
 def test_missing_entry_field_retries_only_failed_issue(card, field):
     invalid = rewrite(card)
     invalid.pop(field)
@@ -485,6 +491,22 @@ def test_duplicate_claim_text_does_not_arbitrarily_lock_first(v2):
     assert result.revision_notes["issue"].status == "fixed"
     assert "effects.0" in agent.trace.records[-1]["candidate_units"]
     assert v2.effects[0] == result.effects[0]
+
+
+def test_measurement_rewrite_without_new_text_key_is_accepted(v2):
+    # Live Qwen output for a number fix omitted new_text entirely (only new_values);
+    # T8c's required-field check rejected every such number repair.
+    unit = next(u for u in _input(v2)[0]["units"] if u["unit_id"] == "measurements.0")
+    response = rewrite(v2, None, new_values={"optimized": 100})
+    response.pop("new_text")
+    response.pop("limitation", None)
+    result, _, requests = run(
+        v2,
+        [response],
+        [issue(v2, claim=_claim_text(unit["content"]), issue_type="number_mismatch")],
+    )
+    assert result.revision_notes["issue"].status == "fixed" and len(requests) == 1
+    assert result.measurements[0].optimized == Decimal("100")
 
 
 def test_structured_claim_exact_match(v2):

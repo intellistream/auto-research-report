@@ -553,13 +553,21 @@ class ResearchAgent:
                     revision = _Rewrite.model_validate(raw)
                 except ValidationError as error:
                     field_errors = _field_errors(error)
-                if raw.get("action") != "record_undisclosed":
+                if action not in {"cannot_fix", "record_undisclosed"}:
+                    # Measurement and condition units carry new_values/new_conditions,
+                    # not new_text; limitation is optional. Unit-specific requirements
+                    # are enforced when the change is applied.
+                    required = ["citations", "explanation"]
+                    if action != "remove" and not (
+                        raw.get("new_values") or raw.get("new_conditions")
+                    ):
+                        required.append("new_text")
                     field_errors += [
                         {"field": field, "error_type": "missing"}
-                        for field in ("new_text", "citations", "limitation", "explanation")
+                        for field in required
                         if field not in raw
                     ]
-                elif raw.get("condition") is None:
+                elif action == "record_undisclosed" and raw.get("condition") is None:
                     field_errors.append(
                         {
                             "field": "condition",

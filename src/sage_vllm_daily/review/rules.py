@@ -303,7 +303,15 @@ _HIGH_LEVEL = re.compile(
 _ASCEND = re.compile(r"ascend|(?<![a-z])npu(?![a-z])|昇腾|升腾|(?<!\d)910[abc]?(?!\d)", re.I)
 _CONDITIONS = {
     "hardware": r"hardware|硬件|cpu|gpu|npu|ascend|昇腾|accelerator|a100|h100|h200|b200|910|v100|a6000",
-    "model": r"\bmodel\b|模型|llama|qwen|deepseek|mistral|opt-",
+    # A disclosed model needs an identifier ("--model X", "model: X", org/name or a
+    # known family), not just the word: "so model outputs are unaffected" names none.
+    "model": (
+        r"--model\b|\bmodel\s*(?:name)?\s*[:=：]|模型\s*(?:名称)?\s*[:=：为是]"
+        r"|\b[\w.-]+/[\w.-]*(?:llama|qwen|deepseek|mistral|gemma|phi|glm|opt|gpt|mixtral|yi)[\w.-]*"
+        r"|llama|qwen|deepseek|mistral|mixtral|gemma|\bglm-?\d|\bopt-\d|gpt-?oss"
+        # A value in a condition list, e.g. "synthetic model; FP16".
+        r"|\b(?!(?:the|a|an|this|that|so|our|its|each|every|no)\b)\w+\s+model\s*(?:[;；]|$)"
+    ),
     "workload": r"workload|负载|batch|并发|concurrency|sequence|prompt|input.length|output.length|elements|tokens|shape|bs\s*=",
     "baseline": r"baseline|基线|before|旧版本|原始|对照|相比|compared (?:with|to)",
 }
