@@ -1,0 +1,508 @@
+"""Offline positive/negative coverage of every rule, including T1 acceptance cards."""
+
+import hashlib
+import json
+import socket
+from decimal import Decimal
+
+import pytest
+
+from sage_vllm_daily.review import ReportProfile, extract_numbers, rule_review
+from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceCardV2, EvidenceItem
+
+
+@pytest.fixture
+def card(examples):
+    return EvidenceCardV2.model_validate_json((examples / "review/correct.json").read_text("utf-8"))
+
+
+def review(card, **profile):
+    return rule_review(card, profile=ReportProfile(**profile))
+
+
+def issues_of(card, kind):
+    return [issue for issue in review(card) if issue.issue_type == kind]
+
+
+def evidence(card, text):
+    """Change raw evidence consistently; never use card numbers as the oracle."""
+    card.evidence_items[0].text = text
+    card.evidence[0].quote = text
+    card.sources[0].content = text
+    card.sources[0].sha256 = hashlib.sha256(text.encode()).hexdigest()
+
+
+def effect(card, text):
+    card.effects[0].text = text
+
+
+def no_measurements(card):
+    card.measurements = []
+    card.no_measurement_reason = "原文未提供测量。"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("中英混排 latency下降30%，speedup 1.3x", [("30", "%"), ("1.3", "x")]),
+        ("从 12.5ms 到 9.8ms", [("12.5", "ms"), ("9.8", "ms")]),
+        ("从12.5ms到9.8ms", [("12.5", "ms"), ("9.8", "ms")]),
+        ("1.3x / 30% / 1.3倍 / 1.3×", [("1.3", "x"), ("30", "%"), ("1.3", "x"), ("1.3", "x")]),
+        (
+            "1,200 tok/s; 8 GB; 2 GiB; 50 requests/s",
+            [("1200", "tok/s"), ("8", "gb"), ("2", "gib"), ("50", "req/s")],
+        ),
+        ("100μs 80µs 5毫秒 2秒", [("100", "us"), ("80", "us"), ("5", "ms"), ("2", "s")]),
+        ("1.2e3 tokens / s; -3.5%; +2.0x", [("1.2e3", "tok/s"), ("-3.5", "%"), ("2.0", "x")]),
+        ("带宽 5 GB/s，内存 5 GB", [("5", "gb/s"), ("5", "gb")]),
+        ("100→80", [("100", ""), ("80", "")]),
+        ("A100 H100 FP16 Qwen3 TTFT TPOT v2", []),
+        ("没有数字", []),
+    ],
+)
+def test_extract_numbers_table(text, expected):
+    found = extract_numbers(text)
+    assert [(n.value, n.unit) for n in found] == [(Decimal(v), u) for v, u in expected]
+    assert all(text[n.start : n.end].strip() == n.raw for n in found)
+    assert extract_numbers(text) == found
+
+
+@pytest.mark.parametrize(
+    ("filename", "kind", "severity"),
+    [
+        ("correct", None, None),
+        ("overclaim", "overclaim", "major"),
+        ("number_mismatch", "number_mismatch", "blocker"),
+    ],
+)
+def test_t1_acceptance(examples, filename, kind, severity):
+    card = EvidenceCardV2.model_validate_json(
+        (examples / "review" / f"{filename}.json").read_text("utf-8")
+    )
+    result = review(card)
+    if kind is None:
+        assert result == []
+    else:
+        assert any(
+            i.issue_type == kind and i.field == "performance" and i.severity == severity
+            for i in result
+        )
+    assert all(i.source == "rule" and i.target == "research" for i in result)
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_verbatim_quote(card, valid):
+    if not valid:
+        card.evidence[0].quote = "A fabricated quote."
+    found = issues_of(card, "unsupported")
+    assert bool(found) is not valid
+    assert all(i.target == "research" and i.severity == "blocker" for i in found)
+
+
+def test_quote_cannot_borrow_unreferenced_item(card):
+    card.evidence_items.append(card.evidence_items[0].model_copy(update={"item_id": "other"}))
+    card.evidence_items[0].text = "Unrelated text."
+    assert issues_of(card, "unsupported")
+
+
+def test_missing_item_never_falls_back_to_snapshot(card):
+    card.evidence_items = []
+    assert issues_of(card, "unsupported")
+
+
+@pytest.mark.parametrize(
+    ("claim", "supported"),
+    [
+        ("时延从 100 us 到 80 us，降低 20%。", True),
+        ("时延从 100 us 到 70 us，降低 30%。", False),
+        ("时延从 0.1 ms 到 0.08 ms，降低 20%。", True),
+        ("时延从 100 ms 到 80 ms，降低 20%。", False),
+        ("时延加速 1.25x。", True),
+        ("时延加速 1.3x。", True),
+        ("时延加速 1.4x。", False),
+        ("时延降低 20%，重复 99 次。", False),
+    ],
+)
+def test_numbers_and_units(card, claim, supported):
+    effect(card, claim)
+    assert bool(issues_of(card, "number_mismatch")) is not supported
+
+
+@pytest.mark.parametrize(
+    ("raw", "claim", "supported"),
+    [
+        ("Latency: baseline 100 ms, optimized 80 ms.", "时延降低20%。", True),
+        ("Latency from 12.5ms to 9.8ms.", "时延降低21.6%。", True),
+        ("Latency from 12.5ms to 9.8ms.", "时延降低22%。", True),
+        ("Latency from 12.5ms to 9.8ms.", "时延降低22.0%。", False),
+        ("时延从100到80ms。", "时延降低20%。", True),
+        ("时延100ms→80ms。", "时延降低20%。", True),
+        ("吞吐从100tok/s到130tok/s。", "吞吐提升30%。", True),
+        ("吞吐从100tok/s到130tok/s。", "吞吐提升1.3x。", True),
+        ("Throughput: baseline 0 tok/s, optimized 80 tok/s.", "吞吐提升20%。", False),
+        ("batch 100; latency 80ms", "时延降低20%。", False),
+        ("Baseline latency 100ms. Unrelated optimized memory 80 GB.", "时延降低20%。", False),
+    ],
+)
+def test_derived_numbers_only_from_ordered_evidence_pair(card, raw, claim, supported):
+    evidence(card, raw)
+    no_measurements(card)
+    effect(card, claim)
+    assert bool(issues_of(card, "number_mismatch")) is not supported
+
+
+def test_no_arithmetic_across_items(card):
+    evidence(card, "Baseline latency 100ms.")
+    card.evidence_items.append(
+        card.evidence_items[0].model_copy(
+            update={"item_id": "new", "text": "Optimized latency 80ms."}
+        )
+    )
+    card.effects[0].evidence_ids.append("new")
+    no_measurements(card)
+    effect(card, "时延降低20%。")
+    assert issues_of(card, "number_mismatch")
+
+
+def test_numbers_cannot_borrow_unreferenced_item(card):
+    card.evidence_items.append(
+        card.evidence_items[0].model_copy(
+            update={"item_id": "other", "text": "Latency reduced by 99%."}
+        )
+    )
+    effect(card, "时延降低99%。")
+    assert issues_of(card, "number_mismatch")
+
+
+@pytest.mark.parametrize(
+    ("claim", "bad"),
+    [
+        ("时延降低20%。", False),
+        ("时延增加20%。", True),
+        ("Latency is 20% lower.", False),
+        ("Latency is 20% higher.", True),
+    ],
+)
+def test_direction(card, claim, bad):
+    effect(card, claim)
+    assert bool(issues_of(card, "number_mismatch")) == bad
+
+
+@pytest.mark.parametrize(
+    ("direction", "unit", "bad"),
+    [
+        ("lower", "us", False),
+        ("higher", "us", True),
+        ("lower", "tok/s", True),
+        ("lower", "GB", True),
+    ],
+)
+def test_structured_direction_unit(card, direction, unit, bad):
+    card.measurements[0].direction = direction
+    card.measurements[0].unit = unit
+    assert bool(issues_of(card, "number_mismatch")) == bad
+
+
+def test_regression_is_allowed(card):
+    evidence(card, "Kernel latency: baseline 100 us, optimized 120 us (20% increase).")
+    card.measurements[0].optimized = Decimal(120)
+    effect(card, "Kernel latency increased by 20%.")
+    assert not issues_of(card, "number_mismatch")
+
+
+def test_swapped_baseline_and_optimized(card):
+    card.measurements[0].baseline = Decimal(80)
+    card.measurements[0].optimized = Decimal(100)
+    assert len(issues_of(card, "number_mismatch")) >= 2
+
+
+@pytest.mark.parametrize(
+    ("claim", "bad"),
+    [
+        ("端到端吞吐提升20%。", True),
+        ("服务吞吐提升20%。", True),
+        ("TTFT降低20%。", True),
+        ("TPOT提升20%。", True),
+        ("Kernel latency reduced by 20%.", False),
+        ("未测量端到端吞吐。", False),
+        ("End-to-end throughput was not measured.", False),
+        ("未验证NPU收益。", False),
+    ],
+)
+def test_scope_overclaim(card, claim, bad):
+    effect(card, claim)
+    found = issues_of(card, "overclaim")
+    assert bool(found) == bad
+    assert all(i.severity == "major" and i.target == "research" for i in found)
+
+
+def test_end_to_end_evidence_permits_end_to_end_claim(card):
+    evidence(
+        card, "End-to-end throughput: baseline 100 tok/s, optimized 120 tok/s, improvement 20%."
+    )
+    no_measurements(card)
+    effect(card, "End-to-end throughput improved by 20%.")
+    assert not issues_of(card, "overclaim")
+
+
+def test_raw_microbenchmark_cannot_be_relabelled(card):
+    card.measurements[0].level = "end_to_end"
+    effect(card, "端到端吞吐提升20%。")
+    assert issues_of(card, "overclaim")
+
+
+@pytest.mark.parametrize(
+    ("hardware", "bad"),
+    [
+        ("Ascend 910B benchmark latency: baseline 100 us, optimized 80 us.", False),
+        ("NPU benchmark latency: baseline 100 us, optimized 80 us.", False),
+        ("GPU benchmark latency: baseline 100 us, optimized 80 us.", True),
+        ("NPU was not measured. GPU latency: baseline 100 us, optimized 80 us.", True),
+        ("Ascend support is planned. GPU latency: baseline 100 us, optimized 80 us.", True),
+    ],
+)
+def test_hardware_boundary(card, hardware, bad):
+    evidence(card, hardware)
+    effect(card, "Ascend NPU时延降低20%。")
+    found = issues_of(card, "overclaim")
+    assert bool(found) == bad
+    assert all(i.severity == "blocker" and i.target == "research" for i in found)
+
+
+@pytest.mark.parametrize("name", ["hardware", "model", "workload", "baseline_revision"])
+@pytest.mark.parametrize("evidence_has_condition", [True, False])
+def test_missing_condition_routing(card, name, evidence_has_condition):
+    setattr(card.measurements[0].conditions, name, None)
+    if not evidence_has_condition:
+        # Preserve the raw measurement but omit metadata for the tested condition.
+        raw = "Kernel latency from 100 us to 80 us."
+        metadata = {
+            "hardware": "Hardware: A100.",
+            "model": "Model: Qwen.",
+            "workload": "Workload: batch=1.",
+            "baseline_revision": "Baseline revision: before.",
+        }
+        evidence(card, raw + " ".join(v for k, v in metadata.items() if k != name))
+    found = issues_of(card, "condition_missing")
+    assert len(found) == 1
+    assert found[0].severity == "major"
+    assert found[0].target == ("research" if evidence_has_condition else "search")
+    assert bool(found[0].search_hint) is not evidence_has_condition
+    if not evidence_has_condition:
+        assert "benchmark" in found[0].search_hint
+
+
+def test_complete_conditions(card):
+    assert not issues_of(card, "condition_missing")
+
+
+def test_unknown_condition_is_missing(card):
+    card.measurements[0].conditions.hardware = "未提供"
+    assert issues_of(card, "condition_missing")[0].target == "research"
+
+
+@pytest.mark.parametrize(
+    ("claim", "bad"),
+    [
+        ("显著降低时延。", True),
+        ("吞吐显著提升。", True),
+        ("Improved throughput.", True),
+        ("实现路径可用，未提供性能测量。", False),
+        ("Latency improvement was not measured.", False),
+    ],
+)
+def test_gain_without_data(card, claim, bad):
+    evidence(card, "The implementation fixes an error. No benchmark data was provided.")
+    no_measurements(card)
+    effect(card, claim)
+    found = issues_of(card, "unsupported")
+    assert bool(found) == bad
+    assert all(i.severity == "blocker" for i in found)
+
+
+def test_mechanism_gain_without_data(card):
+    evidence(card, "The implementation removes copies. No measurement was provided.")
+    no_measurements(card)
+    effect(card, "未提供性能测量。")
+    card.mechanism[0].text = "减少拷贝，显著降低时延。"
+    assert any(i.field == "mechanism" for i in issues_of(card, "unsupported"))
+
+
+@pytest.mark.parametrize(
+    "field", ["problem", "mechanism", "performance", "limitations", "evidence", "category"]
+)
+def test_required_fields(card, field):
+    # Structural schema rejects several of these at ingress. The reviewer also
+    # checks drafts/model_copy results without requiring a second contract.
+    if field == "problem":
+        card.problem.text = " "
+    elif field == "performance":
+        card.effects = []
+        card.measurements = []
+        card.no_measurement_reason = None
+    elif field == "category":
+        card.category = ""
+    else:
+        setattr(card, field, [])
+    assert any(field in i.claim for i in issues_of(card, "format"))
+
+
+def test_profile_changes_required_fields_categories_and_glossary(card):
+    card.category = "custom"
+    card.limitations = []
+    result = review(card, allowed_categories={"custom"}, required_fields=("problem", "mechanism"))
+    assert not any(i.issue_type == "format" for i in result)
+    assert issues_of(card, "format")
+    effect(card, "响应耗费增加20%。")
+    profile = ReportProfile()
+    profile.glossary["latency"] += ("响应耗费",)
+    assert any(i.issue_type == "number_mismatch" for i in rule_review(card, profile=profile))
+
+
+def test_explicit_no_measurement_reason_satisfies_template(card):
+    no_measurements(card)
+    card.effects = []
+    assert not issues_of(card, "format")
+
+
+def test_stable_nonmutating_offline_review(card, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Rule review must never access network or model services")
+
+    monkeypatch.setattr(socket, "socket", forbidden)
+    monkeypatch.delenv("SAGE_CODEX_API_KEY", raising=False)
+    effect(card, "时延降低99%。")
+    before = card.model_dump_json()
+    first = review(card)
+    card.round += 1
+    second = review(card)
+    card.round -= 1
+    assert first == second
+    assert card.model_dump_json() == before
+    assert len({i.issue_id for i in first}) == len(first)
+    assert all(i.source == "rule" and len(i.fingerprint) == 64 for i in first)
+    assert json.loads(first[0].model_dump_json())["card_id"] == card.card_id
+
+
+def test_legacy_card_uses_quotes_to_select_items(card, snapshot):
+    raw = card.evidence_items[0].text
+    legacy = EvidenceCard(
+        event=snapshot.events[0].model_copy(update={"body": raw}),
+        analysis=Analysis(
+            relevant=True,
+            category="kernel",
+            problem="冗余拷贝增加开销。",
+            mechanism="删除冗余拷贝。",
+            evidence_level="microbenchmark",
+            performance_summary="时延降低20%。",
+            limitations=[
+                "Hardware: synthetic accelerator; model: synthetic model; workload: 1024 elements; baseline revision: before; 未测量端到端吞吐。"
+            ],
+            evidence_quotes=[raw],
+        ),
+        analysis_source="fixture",
+        evidence_items=[EvidenceItem.model_validate(card.evidence_items[0].model_dump())],
+    )
+    assert review(legacy) == []
+    legacy.analysis.performance_summary = "端到端吞吐提升99%。"
+    kinds = {i.issue_type for i in review(legacy)}
+    assert {"overclaim", "number_mismatch"} <= kinds
+
+
+def test_rejects_untyped_input():
+    with pytest.raises(TypeError):
+        review({})
+
+
+@pytest.mark.parametrize(
+    ("raw", "claim", "bad"),
+    [
+        ("Latency reduced by 20%.", "时延增加20%。", True),
+        ("Throughput increased by 20%.", "吞吐降低20%。", True),
+        ("Throughput increased by 20%.", "吞吐提升20%。", False),
+        ("Latency baseline 100ms to 80ms was not measured.", "时延降低20%。", True),
+        ("时延100→80。", "时延降低20%。", False),
+        ("Latency from 100ms to 80ms.", "时延从100到80ms。", False),
+        ("Latency from 100 to 80ms.", "时延从100ms到80ms。", False),
+        ("Memory reduced from 10 GB to 8 GB.", "显存降低20%。", False),
+        ("Memory reduced from 10 GB to 8 GB.", "显存降低30%。", True),
+        ("Memory uses 1 GB.", "显存占用1000MB。", False),
+        ("Memory uses 1 GiB.", "显存占用1000MB。", True),
+        ("Latency is 20 tok/s.", "时延20tok/s。", True),
+        ("Latency 100 ms, throughput 80 tok/s.", "时延100ms，吞吐80tok/s。", False),
+        ("Latency 100 ms, throughput 80 tok/s.", "时延80ms，吞吐100tok/s。", True),
+    ],
+)
+def test_numeric_edge_cases(card, raw, claim, bad):
+    evidence(card, raw)
+    no_measurements(card)
+    effect(card, claim)
+    assert bool(issues_of(card, "number_mismatch")) == bad
+    if not bad:
+        assert not issues_of(card, "unsupported")
+
+
+def test_negation_does_not_hide_following_affirmative_clause(card):
+    effect(card, "未测量端到端吞吐，Ascend时延降低99%。")
+    kinds = {i.issue_type for i in review(card)}
+    assert {"overclaim", "number_mismatch"} <= kinds
+
+
+def test_hardware_setup_may_be_separate_sentence(card):
+    evidence(card, "Hardware: Ascend 910B. Kernel latency from 100us to 80us.")
+    effect(card, "NPU时延降低20%。")
+    assert not issues_of(card, "overclaim")
+
+
+def test_structured_hardware_also_needs_experiment(card):
+    card.measurements[0].conditions.hardware = "Ascend 910B"
+    assert any(i.severity == "blocker" for i in issues_of(card, "overclaim"))
+
+
+def test_conditions_written_in_prose_are_not_missing(card):
+    card.measurements[0].conditions.hardware = None
+    effect(card, "Hardware: synthetic accelerator. 时延降低20%。")
+    assert not issues_of(card, "condition_missing")
+
+
+def test_conditions_without_structured_measurement(card):
+    no_measurements(card)
+    effect(card, "时延降低20%。")
+    found = issues_of(card, "condition_missing")
+    assert len(found) == 4
+    assert all(i.target == "research" for i in found)
+
+
+def test_reported_ratio_does_not_invent_absolute_values(card):
+    evidence(
+        card,
+        "Throughput speedup 1.3x. Hardware: A100. Model: Qwen. Workload: batch=1. Baseline: old.",
+    )
+    effect(card, "吞吐加速1.3x。")
+    m = card.measurements[0]
+    m.metric, m.unit, m.direction = "throughput", "x", "higher"
+    m.comparison = "reported_ratio"
+    m.baseline = m.optimized = None
+    m.ratio_min = m.ratio_max = Decimal("1.3")
+    assert review(card) == []
+    m.ratio_max = Decimal("1.5")
+    assert issues_of(card, "number_mismatch")
+
+
+def test_end_to_end_throughput_does_not_support_ttft(card):
+    evidence(card, card.evidence_items[0].text + " End-to-end throughput improved by 20%.")
+    effect(card, "TTFT降低20%。")
+    assert issues_of(card, "overclaim")
+
+
+def test_no_data_with_only_hardware_and_model_numbers(card):
+    evidence(card, "Hardware: A100. Model: Qwen3. Precision: FP16. Implementation changes only.")
+    no_measurements(card)
+    effect(card, "时延显著降低。")
+    assert issues_of(card, "unsupported")
+
+
+def test_profile_instances_do_not_share_glossary():
+    first = ReportProfile()
+    first.glossary["latency"] += ("custom",)
+    assert "custom" not in ReportProfile().glossary["latency"]
