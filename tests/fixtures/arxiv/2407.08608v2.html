@@ -1,0 +1,66 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>FlashAttention-3 (cropped fixture)</title></head><body><article class="ltx_document"><div>arXiv:2407.08608v2</div><section id="S1" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">1 </span>Introduction</h2><p id="S1.p1.1" class="ltx_p">For the Transformer architecture <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib59" title="" class="ltx_ref">59</a>]</cite>, the attention mechanism constitutes the primary computational bottleneck, since computing the self-attention scores of queries and keys has quadratic scaling in the sequence length.
+Scaling attention to longer context will unlock new capabilities (modeling and
+reasoning over multiple long
+documents <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib24" title="" class="ltx_ref">24</a>, <a href="#bib.bib50" title="" class="ltx_ref">50</a>, <a href="#bib.bib43" title="" class="ltx_ref">43</a>]</cite> and files in
+large codebases <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib48" title="" class="ltx_ref">48</a>, <a href="#bib.bib30" title="" class="ltx_ref">30</a>]</cite>), new modalities (high-resolution
+images <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib11" title="" class="ltx_ref">11</a>]</cite>, audio <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib23" title="" class="ltx_ref">23</a>]</cite>, video <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib25" title="" class="ltx_ref">25</a>]</cite>), and new applications (user interaction with long history <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib53" title="" class="ltx_ref">53</a>]</cite>,
+agent workflow with long horizon <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib62" title="" class="ltx_ref">62</a>]</cite>).
+This has generated significant interest in making attention faster in the long-context regime, including
+by approximation <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib27" title="" class="ltx_ref">27</a>, <a href="#bib.bib14" title="" class="ltx_ref">14</a>, <a href="#bib.bib56" title="" class="ltx_ref">56</a>]</cite> and software optimization
+(<cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib45" title="" class="ltx_ref">45</a>, <a href="#bib.bib17" title="" class="ltx_ref">17</a>, <a href="#bib.bib29" title="" class="ltx_ref">29</a>]</cite>), or even alternative
+architectures <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib42" title="" class="ltx_ref">42</a>, <a href="#bib.bib55" title="" class="ltx_ref">55</a>, <a href="#bib.bib22" title="" class="ltx_ref">22</a>]</cite>.</p></section><section id="S3" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">3 </span>FlashAttention-3: Algorithm</h2><p id="S3.p1.1" class="ltx_p">In this section, we describe the <span id="S3.p1.1.1" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span> algorithm. For simplicity, we focus on the
+forward pass, with the backward pass algorithm described in <a href="#A2.SS1" title="B.1 Asynchrony Through Warp Specialization for the Backward Pass ‣ Appendix B Addition Details on Algorithms ‣ FlashAttention-3:Fast and Accurate Attention with Asynchrony and Low-precision" class="ltx_ref"><span class="ltx_text ltx_ref_tag">§</span> <span class="ltx_text ltx_ref_tag">B.1</span></a>. We first indicate how to integrate warp-specialization with a circular SMEM buffer into the base algorithm of <span id="S3.p1.1.2" class="ltx_text ltx_font_smallcaps">FlashAttention-2</span>. We then explain how to exploit asynchrony of WGMMA to define an overlapped GEMM-softmax 2-stage pipeline. Finally, we describe the modifications needed for FP8, both in terms of layout conformance and accuracy via block quantization and incoherent processing.</p><section id="S3.SS1" class="ltx_section"><h3 class="ltx_title ltx_title_subsection"><span class="ltx_tag ltx_tag_subsection">3.1 </span>Producer-Consumer asynchrony through warp-specialization and
+pingpong scheduling</h3></section></section><section id="S4" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">4 </span>Empirical Validation</h2><p id="S4.p1.1" class="ltx_p">We use the primitives from CUTLASS <cite class="ltx_cite ltx_citemacro_citep">[<a href="#bib.bib57" title="" class="ltx_ref">57</a>]</cite> such as WGMMA
+and TMA abstractions to implement <span id="S4.p1.1.1" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span> and evaluate its efficiency and accuracy.</p><section id="S4.SS1" class="ltx_section"><h3 class="ltx_title ltx_title_subsection"><span class="ltx_tag ltx_tag_subsection">4.1 </span>Benchmarking Attention</h3><p id="S4.SS1.p1.1" class="ltx_p">We measure the runtime of different attention methods on an H100 80GB SXM5 GPU
+for different settings (without / with causal mask, head dimension 64 or 128) for FP16 inputs.
+We report the results
+in <a href="#S4.F5" title="In Benchmark settings: ‣ 4.1 Benchmarking Attention ‣ 4 Empirical Validation ‣ FlashAttention-3:Fast and Accurate Attention with Asynchrony and Low-precision" class="ltx_ref"><span class="ltx_text ltx_ref_tag">Fig.</span> <span class="ltx_text ltx_ref_tag">5</span></a> and <a href="#S4.F6" title="In Benchmark settings: ‣ 4.1 Benchmarking Attention ‣ 4 Empirical Validation ‣ FlashAttention-3:Fast and Accurate Attention with Asynchrony and Low-precision" class="ltx_ref"><span class="ltx_text ltx_ref_tag">Fig.</span> <span class="ltx_text ltx_ref_tag">6</span></a>, showing that <span id="S4.SS1.p1.1.1" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span> is around 1.5-2.0<math id="S4.SS1.p1.m1" class="ltx_Math" alttext="\times" display="inline" intent=":literal"><semantics><mo>×</mo><annotation encoding="application/x-tex">\times</annotation></semantics></math> faster
+than <span id="S4.SS1.p1.1.2" class="ltx_text ltx_font_smallcaps">FlashAttention-2</span> in the forward pass and 1.5-1.75<math id="S4.SS1.p1.m2" class="ltx_Math" alttext="\times" display="inline" intent=":literal"><semantics><mo>×</mo><annotation encoding="application/x-tex">\times</annotation></semantics></math> faster in
+the backward pass.
+Compared to a standard attention implementation, <span id="S4.SS1.p1.1.3" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span> can be up
+to 3-16<math id="S4.SS1.p1.m3" class="ltx_Math" alttext="\times" display="inline" intent=":literal"><semantics><mo>×</mo><annotation encoding="application/x-tex">\times</annotation></semantics></math> faster.
+For medium and long sequences (1k and above), <span id="S4.SS1.p1.1.4" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span> even surpasses the speed of a vendor’s library (cuDNN – closed source) that has been optimized for H100 GPUs.</p></section><figure id="S4.T2" class="ltx_table">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_table"><span id="S4.T2.3" class="ltx_text" style="font-size:90%;">Table 2</span>: </span><span id="S4.T2.4" class="ltx_text" style="font-size:90%;">Pipelining ablation measurements</span></figcaption>
+<table id="S4.T2.5" class="ltx_tabular ltx_centering ltx_guessed_headers ltx_align_middle">
+<thead class="ltx_thead">
+<tr id="S4.T2.5.1" class="ltx_tr">
+<th id="S4.T2.5.1.1" class="ltx_td ltx_align_left ltx_th ltx_th_column ltx_border_l ltx_border_r ltx_border_t"><span id="S4.T2.5.1.1.1" class="ltx_text ltx_font_bold">Configuration</span></th>
+<th id="S4.T2.5.1.2" class="ltx_td ltx_align_left ltx_th ltx_th_column ltx_border_r ltx_border_t"><span id="S4.T2.5.1.2.1" class="ltx_text ltx_font_bold">Time</span></th>
+<th id="S4.T2.5.1.3" class="ltx_td ltx_align_left ltx_th ltx_th_column ltx_border_r ltx_border_t"><span id="S4.T2.5.1.3.1" class="ltx_text ltx_font_bold">TFLOPs/s</span></th></tr>
+</thead>
+<tbody class="ltx_tbody">
+<tr id="S4.T2.5.2" class="ltx_tr">
+<td id="S4.T2.5.2.1" class="ltx_td ltx_align_left ltx_border_l ltx_border_r ltx_border_t"><span id="S4.T2.5.2.1.1" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span></td>
+<td id="S4.T2.5.2.2" class="ltx_td ltx_align_left ltx_border_r ltx_border_t">3.538 ms</td>
+<td id="S4.T2.5.2.3" class="ltx_td ltx_align_left ltx_border_r ltx_border_t">661</td></tr>
+<tr id="S4.T2.5.3" class="ltx_tr">
+<td id="S4.T2.5.3.1" class="ltx_td ltx_align_left ltx_border_l ltx_border_r ltx_border_t">No GEMM-Softmax Pipelining, Warp-Specialization</td>
+<td id="S4.T2.5.3.2" class="ltx_td ltx_align_left ltx_border_r ltx_border_t">4.021 ms</td>
+<td id="S4.T2.5.3.3" class="ltx_td ltx_align_left ltx_border_r ltx_border_t">582</td></tr>
+<tr id="S4.T2.5.4" class="ltx_tr">
+<td id="S4.T2.5.4.1" class="ltx_td ltx_align_left ltx_border_b ltx_border_l ltx_border_r ltx_border_t">GEMM-Softmax Pipelining, No Warp-Specialization</td>
+<td id="S4.T2.5.4.2" class="ltx_td ltx_align_left ltx_border_b ltx_border_r ltx_border_t">4.105 ms</td>
+<td id="S4.T2.5.4.3" class="ltx_td ltx_align_left ltx_border_b ltx_border_r ltx_border_t">570</td></tr>
+</tbody>
+</table>
+</figure></section><section id="S5" class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">5 </span>Dicussion, Limitations, Conclusion</h2><p id="S5.p1.1" class="ltx_p">With <span id="S5.p1.1.1" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span>, we have demonstrated that new programming techniques and hardware
+features such as asynchrony and low-precision can have a dramatic impact on the
+efficiency and accuracy of attention.
+We are able to speed up attention by 1.5-2.0<math id="S5.p1.m1" class="ltx_Math" alttext="\times" display="inline" intent=":literal"><semantics><mo>×</mo><annotation encoding="application/x-tex">\times</annotation></semantics></math> times compared to <span id="S5.p1.1.2" class="ltx_text ltx_font_smallcaps">FlashAttention-2</span>, and
+reduce FP8 numerical error by 2.6<math id="S5.p1.m2" class="ltx_Math" alttext="\times" display="inline" intent=":literal"><semantics><mo>×</mo><annotation encoding="application/x-tex">\times</annotation></semantics></math> compared to standard per-tensor quantization.
+Some limitations of our work that we hope to address in the future include: optimizing for
+LLM inference, integrating a persistent kernel design into the FP8 kernel,<span id="footnote10" class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">10</sup><span class="ltx_note_outer"><span class="ltx_note_content"><sup class="ltx_note_mark">10</sup>
+            <span class="ltx_tag ltx_tag_note">10</span>
+            
+            
+            
+            
+            
+            
+            
+          For our benchmarks, FP16 <span id="footnote10.2" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span> has a persistent kernel and load balancing strategy, while FP8 <span id="footnote10.3" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span> does not. This partly explains why FP8 <span id="footnote10.4" class="ltx_text ltx_font_smallcaps">FlashAttention-3</span> does not perform as well for small sequence length and causal masking compared to the FP8 cuDNN kernels.</span></span></span> and understanding the effects of low-precision attention in
+large-scale training.
+Though we have focused on Hopper GPUs in this work, we expect that the
+techniques developed here will apply to other hardware accelerators.
+We hope that a faster and more accurate primitive such as attention will unlock
+new applications in long-context tasks.</p></section></article></body></html>
