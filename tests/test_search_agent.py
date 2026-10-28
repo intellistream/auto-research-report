@@ -521,13 +521,18 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         assert all(note.status == "fixed" for note in result.revision_notes.values())
         check = next(c for c in result.review_history[-1].claim_checks if c.field == "mechanism")
         assert check.evidence_item_ids == ["new"]
-    assert len(reviews) == 2 and [r["round"] for r in reviews] == [1, 2]
-    assert "new" not in {i["item_id"] for i in reviews[0]["evidence_items"]}
-    assert "new" in {i["item_id"] for i in reviews[1]["evidence_items"]}
+    groups = ["A1"] if mode == "invalid_fixture" else ["A1", "D1"]
+    assert [(r["round"], r["group"]) for r in reviews] == [
+        (round, group) for round in (1, 2) for group in groups
+    ]
+    assert all(
+        ("new" in {i["item_id"] for i in review["evidence_items"]}) == (review["round"] == 2)
+        for review in reviews
+    )
     assert batch["review_log"][0]["added_evidence"][0]["item_id"] == "new"
     assert next(i for i in result.evidence_items if i.item_id == "new").retrieved_round == 1
-    assert roles == ["analyze", "review", "revise", "review"]
-    assert budget.tokens == 20 and budget.tool_calls == 1
+    assert roles == ["analyze"] + ["review"] * len(groups) + ["revise"] + ["review"] * len(groups)
+    assert budget.tokens == 5 * (2 + 2 * len(groups)) and budget.tool_calls == 1
     assert lookups[0]["as_of"] == CUTOFF
     records = [
         json.loads(line) for line in (destination / "trace.jsonl").read_text("utf-8").splitlines()

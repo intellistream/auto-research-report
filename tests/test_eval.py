@@ -222,7 +222,7 @@ def test_detection_requires_matching_field(cases):
 
 
 def test_live_wiring_uses_t7_t8_t9_shared_budget_with_offline_transport(cases, monkeypatch):
-    """One real T7 call via mocked HTTP; T8/T9 share its cumulative budget and cutoff."""
+    """Grouped T7 calls via mocked HTTP; T8/T9 share its cumulative budget and cutoff."""
     from sage_vllm_daily.agents.harness import Trace
     from sage_vllm_daily.agents.research import ResearchAgent
     from sage_vllm_daily.agents.search import SearchAgent
@@ -289,9 +289,10 @@ def test_live_wiring_uses_t7_t8_t9_shared_budget_with_offline_transport(cases, m
     )
     assert result["error"] is None
     assert result["auto_passed"]
-    assert result["usage"]["tokens"] == 23
-    assert len(requests) == 1
-    assert "expected" not in requests[0]["messages"][-1]["content"]
+    assert result["usage"]["tokens"] == 23 * 3
+    assert len(requests) == 3
+    assert [r["group"] for r in trace.records if r["role"] == "review"] == ["A1", "B1", "D1"]
+    assert all("expected" not in request["messages"][-1]["content"] for request in requests)
 
 
 def test_cli_fixture_and_regression_exit_codes(tmp_path, monkeypatch, capsys):
