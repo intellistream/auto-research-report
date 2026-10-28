@@ -1,0 +1,248 @@
+{
+  "schema_version": "2.0",
+  "card_id": "ascend-19716",
+  "title": "将 Engram WKV 投影与 MoE 分发重叠",
+  "origin": {
+    "kind": "github_pr",
+    "repository": "vllm-project/vllm-ascend",
+    "pr_number": 19716,
+    "url": "https://github.com/vllm-project/vllm-ascend/pull/19716",
+    "head_sha": "0109248a014e0742aec5ec7bc6c680577b33313b",
+    "base_sha": "8ada3091ae3f9e13b274ee6f3a1b542636e915eb",
+    "status_observed": "open"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "opened",
+    "time": {
+      "precision": "exact",
+      "timestamp": "2026-10-24T11:04:22Z",
+      "day": null,
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "date"
+    ],
+    "date_note": "事件时间来自 GitHub 元数据；正文是抓取时版本，不证明这些实验在该事件日已经存在。"
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": true,
+  "relevance_reason": "直接修改目标推理项目的性能路径。",
+  "category": "scheduling",
+  "problem": {
+    "text": "WKV 投影位于消费端关键路径，准备好的查表结果仍需等待投影完成。",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "mechanism"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "早期路由完成后在独立执行流提交投影，使其与 MoE 分发和计算重叠，消费前同步；开关默认关闭。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "mechanism",
+        "default"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "作者首组 A/B 结果较好，但基线后续波动明显，不能认定稳定提速。",
+      "basis": "author_measurement",
+      "evidence_ids": [
+        "a1",
+        "b",
+        "a2",
+        "repeat",
+        "variation"
+      ]
+    },
+    {
+      "text": "重叠时 WKV 内核本身变慢；机制收益来自隐藏等待，而非该 GEMM 更快。",
+      "basis": "author_measurement",
+      "evidence_ids": [
+        "kernel"
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "measurement_id": "initial-ab",
+      "metric": "output throughput",
+      "unit": "token/s",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": "967.42",
+      "optimized": "1013.02",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "unmatched",
+      "attribution": "uncertain",
+      "statistic": "A1 与 B 单组服务结果",
+      "conditions": {
+        "hardware": "单台 A3，16 逻辑设备；CANN 9.2",
+        "model": "DeepSeek-V4.1-Flash",
+        "precision": "W8A8；WKV 为 BF16",
+        "parallelism": "DP4/TP4/EP；FULL_DECODE_ONLY；SP；PP1",
+        "workload": "并发32；96请求；输入256个随机词；输出512 token；DSpark5；无前缀缓存",
+        "baseline_revision": "A1 较早的关闭调度版本；A2 为最终源码关闭开关",
+        "candidate_revision": "B 最终源码启用开关；具体测量提交未给出",
+        "repetitions": null
+      },
+      "evidence_ids": [
+        "a1",
+        "b",
+        "variation"
+      ],
+      "limitations": [
+        "A1 与 B 源码不完全相同；不能自动计算单变量收益。"
+      ]
+    },
+    {
+      "measurement_id": "final-a2",
+      "metric": "output throughput baseline A2",
+      "unit": "token/s",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": null,
+      "optimized": "865.11",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "absolute",
+      "attribution": "uncertain",
+      "statistic": "原文所述单组对照",
+      "conditions": {
+        "hardware": "单台 A3，16 逻辑设备；CANN 9.2",
+        "model": "DeepSeek-V4.1-Flash",
+        "precision": "W8A8；WKV 为 BF16",
+        "parallelism": "DP4/TP4/EP；FULL_DECODE_ONLY；SP；PP1",
+        "workload": "并发32；96请求；输入256个随机词；输出512 token；DSpark5；无前缀缓存",
+        "baseline_revision": "A1 较早的关闭调度版本；A2 为最终源码关闭开关",
+        "candidate_revision": "B 最终源码启用开关；具体测量提交未给出",
+        "repetitions": null
+      },
+      "evidence_ids": [
+        "a2"
+      ],
+      "limitations": []
+    },
+    {
+      "measurement_id": "repeat-a2",
+      "metric": "output throughput baseline A2 repeat",
+      "unit": "token/s",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": null,
+      "optimized": "933.83",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "absolute",
+      "attribution": "uncertain",
+      "statistic": "原文所述单组对照",
+      "conditions": {
+        "hardware": "单台 A3，16 逻辑设备；CANN 9.2",
+        "model": "DeepSeek-V4.1-Flash",
+        "precision": "W8A8；WKV 为 BF16",
+        "parallelism": "DP4/TP4/EP；FULL_DECODE_ONLY；SP；PP1",
+        "workload": "并发32；96请求；输入256个随机词；输出512 token；DSpark5；无前缀缓存",
+        "baseline_revision": "A1 较早的关闭调度版本；A2 为最终源码关闭开关",
+        "candidate_revision": "B 最终源码启用开关；具体测量提交未给出",
+        "repetitions": null
+      },
+      "evidence_ids": [
+        "repeat"
+      ],
+      "limitations": []
+    }
+  ],
+  "no_measurement_reason": null,
+  "limitations": [
+    "未独立复现实验；抓取时状态不等于历史日报截止时状态。",
+    "未声称 A5 或生产负载已验证；短轨迹中的内核耗时不能替代服务级因果对照。"
+  ],
+  "unknowns": [
+    "原文历史修订内容及各项实验首次出现时间未重建。"
+  ],
+  "sources": [
+    {
+      "source_id": "metadata",
+      "url": "https://api.github.com/repos/vllm-project/vllm-ascend/pulls/19716",
+      "kind": "metadata",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "2026-10-24T11:04:22Z",
+      "sha256": "28ffd7f8c165ba0f59ed20a9e94df7ebab93279d4135af264acb8e7c6d66825b"
+    },
+    {
+      "source_id": "body",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/19716",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "separate stream\n\nfalse by default\n\n967.42\n\n1013.02\n\n865.11\n\n933.83\n\nBaseline variation\n\n328 to 443 us",
+      "sha256": "7caf5a5ea682f1b3bbc584fd4d93d1969bf9a41767291a49c3997ac51b5a2263"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "date",
+      "source_id": "metadata",
+      "locator": "created_at",
+      "quote": "2026-10-24T11:04:22Z"
+    },
+    {
+      "evidence_id": "mechanism",
+      "source_id": "body",
+      "locator": "What this PR does",
+      "quote": "separate stream"
+    },
+    {
+      "evidence_id": "default",
+      "source_id": "body",
+      "locator": "User-facing change",
+      "quote": "false by default"
+    },
+    {
+      "evidence_id": "a1",
+      "source_id": "body",
+      "locator": "Real A3 execution / A1",
+      "quote": "967.42"
+    },
+    {
+      "evidence_id": "b",
+      "source_id": "body",
+      "locator": "Real A3 execution / B",
+      "quote": "1013.02"
+    },
+    {
+      "evidence_id": "a2",
+      "source_id": "body",
+      "locator": "Real A3 execution / A2",
+      "quote": "865.11"
+    },
+    {
+      "evidence_id": "repeat",
+      "source_id": "body",
+      "locator": "Real A3 execution / A2 repeat",
+      "quote": "933.83"
+    },
+    {
+      "evidence_id": "variation",
+      "source_id": "body",
+      "locator": "Paragraph after benchmark table",
+      "quote": "Baseline variation"
+    },
+    {
+      "evidence_id": "kernel",
+      "source_id": "body",
+      "locator": "Short trace paragraph",
+      "quote": "328 to 443 us"
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}

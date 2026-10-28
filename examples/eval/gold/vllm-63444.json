@@ -1,0 +1,190 @@
+{
+  "schema_version": "2.0",
+  "card_id": "vllm-63444",
+  "title": "批量清零新请求的草稿 token",
+  "origin": {
+    "kind": "github_pr",
+    "repository": "vllm-project/vllm",
+    "pr_number": 63444,
+    "url": "https://github.com/vllm-project/vllm/pull/63444",
+    "head_sha": "5d12c9125659c21f3972243c2bb8a4e137798c6d",
+    "base_sha": "c50aca14416ef29f6ed0ed256302f30646726dcd",
+    "status_observed": "open"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "opened",
+    "time": {
+      "precision": "exact",
+      "timestamp": "2026-10-24T04:05:32Z",
+      "day": null,
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "date"
+    ],
+    "date_note": "事件时间来自 GitHub 元数据；正文是抓取时版本，不证明这些实验在该事件日已经存在。"
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": true,
+  "relevance_reason": "直接修改目标推理项目的性能路径。",
+  "category": "scheduling",
+  "problem": {
+    "text": "每个新请求各自清零草稿行，形成很多小 GPU 操作和内核启动。",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "problem"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "主机端收集槽位，再在 apply_staged_writes 中一次上传索引并统一清零。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "mechanism"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "两次测量一降一升，作者明确未测得吞吐改善；不能只选上升的那次。",
+      "basis": "author_measurement",
+      "evidence_ids": [
+        "baseline",
+        "candidate",
+        "no-gain"
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "measurement_id": "run1",
+      "metric": "request throughput",
+      "unit": "req/s",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": "1703",
+      "optimized": "1688",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "matched_pair",
+      "attribution": "isolated",
+      "statistic": "第1次运行",
+      "conditions": {
+        "hardware": "1×H100 80GB",
+        "model": "Qwen/Qwen3-0.6B",
+        "precision": null,
+        "parallelism": "MRV2；单GPU",
+        "workload": "4000请求；128输入/16输出；n-gram speculative decoding 3 tokens",
+        "baseline_revision": "main 2d40c0609f nightly wheel",
+        "candidate_revision": "this PR，测量提交未单列",
+        "repetitions": 2
+      },
+      "evidence_ids": [
+        "baseline",
+        "candidate"
+      ],
+      "limitations": []
+    },
+    {
+      "measurement_id": "run2",
+      "metric": "request throughput",
+      "unit": "req/s",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": "1698",
+      "optimized": "1710",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "matched_pair",
+      "attribution": "isolated",
+      "statistic": "第2次运行",
+      "conditions": {
+        "hardware": "1×H100 80GB",
+        "model": "Qwen/Qwen3-0.6B",
+        "precision": null,
+        "parallelism": "MRV2；单GPU",
+        "workload": "4000请求；128输入/16输出；n-gram speculative decoding 3 tokens",
+        "baseline_revision": "main 2d40c0609f nightly wheel",
+        "candidate_revision": "this PR，测量提交未单列",
+        "repetitions": 2
+      },
+      "evidence_ids": [
+        "baseline",
+        "candidate"
+      ],
+      "limitations": []
+    }
+  ],
+  "no_measurement_reason": null,
+  "limitations": [
+    "未独立复现实验；抓取时状态不等于历史日报截止时状态。"
+  ],
+  "unknowns": [
+    "原文历史修订内容及各项实验首次出现时间未重建。",
+    "模型精度、服务基准的实际并发未明确给出；不能拿输出一致性测试的 max_num_seqs 代替。"
+  ],
+  "sources": [
+    {
+      "source_id": "metadata",
+      "url": "https://api.github.com/repos/vllm-project/vllm/pulls/63444",
+      "kind": "metadata",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "2026-10-24T04:05:32Z",
+      "sha256": "0da58c218918128f5136b1aef8dd44a10cc3cea90a374d0e9aea38454083e180"
+    },
+    {
+      "source_id": "body",
+      "url": "https://github.com/vllm-project/vllm/pull/63444",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "one small GPU op and one kernel launch per added request\n\n`index_fill_`\n\n1,703 / 1,698\n\n1,688 / 1,710\n\nNo measurable throughput change",
+      "sha256": "aa9ceef4e10fdf3bab030b4af2d7d28ec1a35dfcac8eaf122e6c68bc835ca961"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "date",
+      "source_id": "metadata",
+      "locator": "created_at",
+      "quote": "2026-10-24T04:05:32Z"
+    },
+    {
+      "evidence_id": "problem",
+      "source_id": "body",
+      "locator": "Overview",
+      "quote": "one small GPU op and one kernel launch per added request"
+    },
+    {
+      "evidence_id": "mechanism",
+      "source_id": "body",
+      "locator": "Overview / Details",
+      "quote": "`index_fill_`"
+    },
+    {
+      "evidence_id": "baseline",
+      "source_id": "body",
+      "locator": "Benchmark / main row",
+      "quote": "1,703 / 1,698"
+    },
+    {
+      "evidence_id": "candidate",
+      "source_id": "body",
+      "locator": "Benchmark / this PR row",
+      "quote": "1,688 / 1,710"
+    },
+    {
+      "evidence_id": "no-gain",
+      "source_id": "body",
+      "locator": "Claims / Benchmark",
+      "quote": "No measurable throughput change"
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}
