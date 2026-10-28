@@ -4,6 +4,7 @@ import html
 import json
 import socket
 from contextlib import ExitStack
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -74,6 +75,27 @@ def test_oracle_rejects_cosmetic_rewrite_and_measurement_reordering(cases):
     changed.effects[0].text = "A different claim needs independent adjudication."
     assert assess_repair(case, changed) == "unknown"
     assert assess_repair(case, case.gold) == "fixed"
+
+
+def test_oracle_accepts_number_reformatting_and_recited_measurement_only(cases):
+    # Live repair of ascend-19409::changed_number wrote 197.40 as "197.4" and cited
+    # the full body; the measurement is correctly restored.
+    case = next(c for c in cases if c.mutation and c.mutation.name == "changed_number")
+    repaired = case.gold.model_copy(deep=True)
+    for measurement in repaired.measurements:
+        measurement.baseline = str(Decimal(str(measurement.baseline)).normalize())
+        measurement.evidence_ids = list(measurement.evidence_ids)
+    assert assess_repair(case, repaired) == "fixed"
+
+    still_wrong = repaired.model_copy(deep=True)
+    (path,) = case.mutation.changes
+    index, key = int(path.split(".")[1]), path.rsplit(".", 1)[-1]
+    setattr(still_wrong.measurements[index], key, case.mutation.changes[path])
+    assert assess_repair(case, still_wrong) == "present"
+
+    other_edit = repaired.model_copy(deep=True)
+    other_edit.effects[0].text = "A different claim needs independent adjudication."
+    assert assess_repair(case, other_edit) == "unknown"
 
 
 def test_fixture_results_are_byte_reproducible_and_compare_previous(tmp_path):

@@ -8,7 +8,7 @@ call to the reviewer being evaluated.
 import hashlib
 import json
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Literal
 
@@ -254,6 +254,38 @@ def generate_cases(gold: list[EvidenceCardV2]) -> list[EvalCase]:
     return cases
 
 
+def _canonical_number(value):
+    try:
+        return str(Decimal(str(value)).normalize())
+    except (InvalidOperation, TypeError, ValueError):
+        return value
+
+
+def _numeric_repair(case: EvalCase, final: EvidenceCardV2) -> bool:
+    """Gold analysis restored exactly, up to number formatting and measurement citations.
+
+    A live rewrite of "197.40" as "197.4", citing the full body instead of the
+    excerpt span, is the same repaired measurement; string equality would leave
+    it unadjudicated. Every other analysis field must still equal gold exactly.
+    """
+    if not case.mutation.changes or not all(
+        path.startswith("measurements.") and path.rsplit(".", 1)[-1] in {"baseline", "optimized"}
+        for path in case.mutation.changes
+    ):
+        return False
+
+    def canonical(card):
+        data = analysis(card)
+        for measurement in data["measurements"]:
+            measurement.pop("evidence_ids", None)
+            for key in ("baseline", "optimized"):
+                measurement[key] = _canonical_number(measurement.get(key))
+        data["measurements"].sort(key=lambda m: m["measurement_id"])
+        return data
+
+    return canonical(final) == canonical(case.gold)
+
+
 def assess_repair(
     case: EvalCase, final: EvidenceCardV2
 ) -> Literal["fixed", "present", "unknown", "not_applicable"]:
@@ -266,6 +298,8 @@ def assess_repair(
     if case.mutation is None:
         return "not_applicable"
     if analysis(final) == analysis(case.gold):
+        return "fixed"
+    if _numeric_repair(case, final):
         return "fixed"
     original = case.card.model_dump(mode="json")
     current = final.model_dump(mode="json")
