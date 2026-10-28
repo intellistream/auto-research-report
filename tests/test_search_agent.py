@@ -396,46 +396,30 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         assert "revision_notes" not in payload["card"]
         assert "review_history" not in payload["card"]
         checks = []
-        issues = []
         for unit in payload["units"]:
             missing = unit["field"] == "mechanism" and unit["content"] != revised
             checks.append(
                 {
-                    "field": unit["field"],
-                    "claim": unit["content"],
+                    "unit_id": unit["unit_id"],
                     "verdict": "unsupported" if missing else "supported",
                     "evidence_item_ids": []
                     if missing
                     else ["new"]
                     if unit["field"] == "mechanism"
                     else [payload["evidence_items"][0]["item_id"]],
-                    "source_ids": [unit["source_id"]],
-                    "limitation_quotes": [],
+                    "problem": None,
+                    "limitation_quote": None,
                 }
             )
             if missing:
-                issues.append(
-                    {
-                        "issue_id": "gap",
-                        "card_id": card.card_id,
-                        "field": "mechanism",
-                        "claim": unit["content"],
-                        "issue_type": "evidence_gap",
-                        "target": "search",
-                        "search_hint": "source: diff; find: buffer",
-                        "severity": "major",
-                        "source": "llm",
-                    }
-                )
-        return reply(
-            {
-                "card_id": card.card_id,
-                "round": payload["round"],
-                "decision": "revise" if issues else "pass",
-                "issues": issues,
-                "claim_checks": checks,
-            }
-        )
+                checks[-1]["problem"] = {
+                    "issue_type": "evidence_gap",
+                    "target": "search",
+                    "search_hint": "source: diff; find: buffer",
+                    "severity": "major",
+                    "reason": "Implementation evidence is missing.",
+                }
+        return reply({"units": checks})
 
     original_init = LLMClient.__init__
 
@@ -522,12 +506,15 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         check = next(c for c in result.review_history[-1].claim_checks if c.field == "mechanism")
         assert check.evidence_item_ids == ["new"]
     groups = ["A1"] if mode == "invalid_fixture" else ["A1", "D1"]
-    assert [(r["round"], r["group"]) for r in reviews] == [
+    review_calls = [
+        r for r in batch["trace"].records if r["kind"] == "llm" and r["role"] == "review"
+    ]
+    assert [(r["round"], r["group"]) for r in review_calls] == [
         (round, group) for round in (1, 2) for group in groups
     ]
     assert all(
-        ("new" in {i["item_id"] for i in review["evidence_items"]}) == (review["round"] == 2)
-        for review in reviews
+        ("new" in {i["item_id"] for i in review["evidence_items"]}) == (call["round"] == 2)
+        for review, call in zip(reviews, review_calls, strict=True)
     )
     assert batch["review_log"][0]["added_evidence"][0]["item_id"] == "new"
     assert next(i for i in result.evidence_items if i.item_id == "new").retrieved_round == 1

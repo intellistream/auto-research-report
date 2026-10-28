@@ -240,23 +240,16 @@ def test_live_wiring_uses_t7_t8_t9_shared_budget_with_offline_transport(cases, m
             content = unit["content"]
             checks.append(
                 {
-                    "field": unit["field"],
-                    "claim": content["text"] if isinstance(content, dict) else content,
+                    "unit_id": unit["unit_id"],
                     "verdict": "supported",
                     "evidence_item_ids": content["evidence_ids"]
                     if isinstance(content, dict)
                     else ["pending"],
-                    "source_ids": [unit["source_id"]],
-                    "limitation_quotes": [],
+                    "problem": None,
+                    "limitation_quote": None,
                 }
             )
-        response = {
-            "card_id": data["card_id"],
-            "round": data["round"],
-            "decision": "pass",
-            "issues": [],
-            "claim_checks": checks,
-        }
+        response = {"units": checks}
         return httpx.Response(
             200,
             json={

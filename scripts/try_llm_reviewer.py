@@ -28,17 +28,23 @@ def main() -> int:
         "--fixture", choices=("correct", "overclaim", "number_mismatch"), default="correct"
     )
     parser.add_argument("--backend", choices=("a100", "a6000"))
+    parser.add_argument("--max-units-per-group", type=int, default=6)
+    parser.add_argument("--max-retries", type=int, default=1)
     args = parser.parse_args()
     card = EvidenceCardV2.model_validate_json(
         (ROOT / "examples" / "review" / f"{args.fixture}.json").read_text(encoding="utf-8")
     )
     try:
-        # Atomic checks are longer than legacy analysis; bound the output and
-        # shared budget explicitly, including the single validation retry.
+        # Per-unit judgments share a card budget across all groups, bounded
+        # format retries and at most one missing-unit repair per group.
         config = replace(ModelConfig.from_env(args.backend), max_tokens=8192, timeout_seconds=120)
         budget = Budget(card.card_id, max_tokens=65536, max_tool_calls=0, max_seconds=240)
         with LLMClient(config) as client:
-            verdict = LLMReviewer(client).review(card, budget=budget)
+            verdict = LLMReviewer(
+                client,
+                max_units_per_group=args.max_units_per_group,
+                max_retries=args.max_retries,
+            ).review(card, budget=budget)
         print(verdict.model_dump_json(indent=2))
     except HarnessError as error:
         # Harness errors are sanitized; never print response bodies or credentials.
