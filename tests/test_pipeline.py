@@ -62,3 +62,51 @@ def test_budget_failure_leaves_no_success_manifest(examples, tmp_path):
             max_events=2,
         )
     assert not list(tmp_path.rglob("manifest.json"))
+
+
+def test_actual_pipeline_feedback_wiring(examples, tmp_path, monkeypatch):
+    from sage.runtime import LocalEnvironment
+
+    from sage_vllm_daily.review import loop
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("pipeline must not call the sequential reference")
+
+    monkeypatch.setattr(loop, "run_review_loop", forbidden)
+    submit = LocalEnvironment.submit
+    captured = {}
+
+    def inspect(self, **kwargs):
+        captured.update({t.basename: t for t in self.pipeline})
+        return submit(self, **kwargs)
+
+    monkeypatch.setattr(LocalEnvironment, "submit", inspect)
+    run_pipeline(
+        examples / "events.json",
+        DAY,
+        tmp_path,
+        annotations_path=examples / "annotations.json",
+        synthetic=True,
+    )
+    expected = {
+        "SnapshotSource": {"SelectDailyEvents": 0},
+        "SelectDailyEvents": {"AnalyzeEvents": 0},
+        "AnalyzeEvents": {"ExplodeCards": 0},
+        "card_rework": {},
+        "ExplodeCards": {"ReworkCards": 0, "TerminalCards_1": 0},
+        "ReworkCards": {"MergeRework": 0},
+        "MergeRework": {"ReviewAgentNode": 0},
+        "ReviewAgentNode": {"TerminalCards": 0, "ReworkCards_1": 0},
+        "TerminalCards": {"CollectCards": 0},
+        "ReworkCards_1": {"SearchAgentNode": 0},
+        "SearchAgentNode": {"ResearchAgentNode": 0},
+        "ResearchAgentNode": {"MergeRework": 1},
+        "TerminalCards_1": {"CollectCards": 1},
+        "CollectCards": {"RenderDraft": 0},
+        "RenderDraft": {"ReportReviewLoopOperator": 0},
+        "ReportReviewLoopOperator": {"SaveRun": 0},
+        "SaveRun": {},
+    }
+    assert {name: t.downstreams for name, t in captured.items()} == expected
+    assert captured["card_rework"].filled
+    assert all(t.parallelism == 1 for t in captured.values())

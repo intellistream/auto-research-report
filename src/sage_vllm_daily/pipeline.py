@@ -11,9 +11,8 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
-from sage_vllm_daily.agents import Budget, LLMClient, Trace
+from sage_vllm_daily.agents import Budget, Trace
 from sage_vllm_daily.agents.research import ResearchAgent
-from sage_vllm_daily.agents.search import SearchAgent
 from sage_vllm_daily.collectors.snapshot import (
     REPORT_TZ,
     daily_window,
@@ -22,15 +21,13 @@ from sage_vllm_daily.collectors.snapshot import (
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
 from sage_vllm_daily.reporting import ReportProfile, compose_report, render_structured_report
-from sage_vllm_daily.review.fakes import demo_agents
-from sage_vllm_daily.review.llm_reviewer import LLMReviewer
-from sage_vllm_daily.review.loop import CompositeReviewer, run_review_loop
+from sage_vllm_daily.review.graph import CardGraphResources, GraphTrace, build_card_review_graph
 from sage_vllm_daily.review.report_loop import (
     ReportComposer,
     ReportReviewer,
     run_report_review_loop,
 )
-from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem, LoopGuardConfig
+from sage_vllm_daily.schemas import Analysis, EvidenceCard, LoopGuardConfig
 
 
 class SnapshotSource(BatchFunction):
@@ -70,7 +67,7 @@ class AnalyzeEvents(MapFunction):
 
     def execute(self, batch):
         cards = []
-        batch["trace"] = Trace()
+        batch["trace"] = GraphTrace()
         batch["budgets"] = {}
         for event in batch["events"]:
             if self.annotations is not None:
@@ -85,88 +82,6 @@ class AnalyzeEvents(MapFunction):
                     ResearchAgent(self.config, budget=budget, trace=batch["trace"]).analyze(event)
                 )
         batch["cards"] = cards
-        return batch
-
-
-class _BudgetReviewer:
-    """Adapt T7's keyword budget API to T6's review(card, round) protocol."""
-
-    def __init__(self, reviewer: LLMReviewer, budget: Budget):
-        self.reviewer, self.budget = reviewer, budget
-
-    def review(self, card, round):
-        self.budget.round = round
-        return self.reviewer.review(card, budget=self.budget)
-
-
-class ReviewLoopOperator(MapFunction):
-    def __init__(
-        self,
-        guard: LoopGuardConfig,
-        demo: bool = False,
-        no_review: bool = False,
-        config: ModelConfig | None = None,
-        as_of: datetime | None = None,
-    ):
-        super().__init__()
-        self.guard, self.demo, self.no_review = guard, demo, no_review
-        self.config, self.as_of = config, as_of
-
-    def execute(self, batch):
-        batch["review_log"] = []
-        trace = batch.setdefault("trace", Trace())
-        if self.no_review:
-            return batch
-        for index, card in enumerate(batch["cards"]):
-            if not card.analysis.relevant:
-                continue
-            # Make the existing original body visible to T2; do not invent evidence.
-            card = card.model_copy(deep=True)
-            if not card.evidence_items:
-                card.evidence_items.append(
-                    EvidenceItem(
-                        item_id=f"{card.card_id}:body",
-                        source_type="pr_body",
-                        locator=str(card.event.url) + "#body",
-                        text=card.event.body,
-                        retrieved_at=card.event.observed_at,
-                        retrieved_round=0,
-                    )
-                )
-            budget = batch.get("budgets", {}).get(card.card_id)
-            if budget is None:
-                budget = Budget.from_config(card.card_id, self.guard)
-            if self.demo:
-                card, searcher, researcher = demo_agents(card, budget)
-                batch["cards"][index] = run_review_loop(
-                    card,
-                    CompositeReviewer(),
-                    searcher,
-                    researcher,
-                    self.guard,
-                    budget,
-                    review_log=batch["review_log"],
-                )
-            else:
-                if self.config is None:
-                    raise ValueError("Live review requires model configuration")
-                with (
-                    LLMClient(self.config, trace=trace) as connection,
-                    SearchAgent(
-                        self.config, budget=budget, trace=trace, as_of=self.as_of
-                    ) as searcher,
-                ):
-                    reviewer = CompositeReviewer(_BudgetReviewer(LLMReviewer(connection), budget))
-                    researcher = ResearchAgent(self.config, budget=budget, trace=trace)
-                    batch["cards"][index] = run_review_loop(
-                        card,
-                        reviewer,
-                        searcher,
-                        researcher,
-                        self.guard,
-                        budget,
-                        review_log=batch["review_log"],
-                    )
         return batch
 
 
@@ -364,26 +279,35 @@ def run_pipeline(
         "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
     }
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
-    (
-        env.from_batch(SnapshotSource, snapshot)
-        .map(SelectDailyEvents, day, max_events)
-        .map(AnalyzeEvents, annotations, config, guard)
-        .map(
-            ReviewLoopOperator,
-            guard,
-            annotations is not None,
-            no_review,
-            config,
-            end - timedelta(microseconds=1),
-        )
-        .map(RenderDraft, day, synthetic, report_profile)
-        .map(ReportReviewLoopOperator, guard, report_reviewer, report_composer, report_profile)
-        .sink(SaveRun, destination, metadata)
-    )
+    resources = CardGraphResources()
     try:
+        batches = (
+            env.from_batch(SnapshotSource, snapshot)
+            .map(SelectDailyEvents, day, max_events)
+            .map(AnalyzeEvents, annotations, config, guard)
+        )
+        (
+            build_card_review_graph(
+                env,
+                batches,
+                run_id,
+                guard,
+                demo=annotations is not None,
+                no_review=no_review,
+                config=config,
+                as_of=end - timedelta(microseconds=1),
+                resources=resources,
+            )
+            .map(RenderDraft, day, synthetic, report_profile)
+            .map(ReportReviewLoopOperator, guard, report_reviewer, report_composer, report_profile)
+            .sink(SaveRun, destination, metadata)
+        )
         env.submit(autostop=True)
     finally:
-        env.close()
+        try:
+            resources.close()
+        finally:
+            env.close()
     if not (destination / "manifest.json").is_file():
         raise RuntimeError("SAGE finished without a complete output manifest")
     return destination

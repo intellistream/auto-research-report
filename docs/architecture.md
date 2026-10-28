@@ -1,38 +1,100 @@
 # 架构与数据契约
 
-最近核对：**2026-10-28，T1–T11 合入后**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
+最近核对：**2026-10-28，T13 图级反馈迁移**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
 `collect` 是另一条独立执行链：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集实现为 GitHub。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
 
 ```mermaid
 flowchart TB
-    SnapshotSource["SnapshotSource · BatchFunction"] --> SelectDailyEvents["SelectDailyEvents · MapFunction"]
-    SelectDailyEvents --> AnalyzeEvents["AnalyzeEvents · MapFunction"]
-    AnalyzeEvents --> ReviewLoop["ReviewLoopOperator · MapFunction<br/>卡片 Review / Search / Research 循环"]
-    ReviewLoop --> RenderDraft["RenderDraft · MapFunction"]
-    RenderDraft --> ReportReviewLoop["ReportReviewLoopOperator · MapFunction<br/>报告 Review / Compose 循环"]
-    ReportReviewLoop --> SaveRun["SaveRun · SinkFunction"]
+    SnapshotSource["SnapshotSource · BatchFunction"]
+    SelectDailyEvents["SelectDailyEvents · MapFunction"]
+    AnalyzeEvents["AnalyzeEvents · MapFunction"]
+    ExplodeCards["ExplodeCards · FlatMapFunction<br/>CardMessage / 零卡标记"]
+    ReworkCards["ReworkCards · FilterFunction<br/>相关且启用审查"]
+    TerminalCards_1["TerminalCards_1 · FilterFunction<br/>不相关 / 跳过审查 / 零卡"]
+    MergeRework["MergeRework · MapFunction<br/>合流与 guard_bug 兜底"]
+    ReviewAgentNode["ReviewAgentNode · MapFunction<br/>审查、门控、守卫"]
+    TerminalCards["TerminalCards · FilterFunction<br/>passed / escalated"]
+    ReworkCards_1["ReworkCards_1 · FilterFunction<br/>in_loop"]
+    SearchAgentNode["SearchAgentNode · MapFunction<br/>补查；无 search 问题则透传"]
+    ResearchAgentNode["ResearchAgentNode · MapFunction<br/>修订、记日志、round + 1"]
+    CollectCards["CollectCards · MapFunction<br/>收齐终态，恢复原事件顺序"]
+    RenderDraft["RenderDraft · MapFunction"]
+    ReportReviewLoopOperator["ReportReviewLoopOperator · MapFunction<br/>报告级内部循环保持现状"]
+    SaveRun["SaveRun · SinkFunction"]
+
+    SnapshotSource -->|snapshot| SelectDailyEvents
+    SelectDailyEvents -->|snapshot + events| AnalyzeEvents
+    AnalyzeEvents -->|原批次 + cards + trace + budgets| ExplodeCards
+    ExplodeCards --> ReworkCards --> MergeRework --> ReviewAgentNode
+    ExplodeCards --> TerminalCards_1 --> CollectCards
+    ReviewAgentNode --> TerminalCards --> CollectCards
+    ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
+    ResearchAgentNode -->|"fill_future / from_future: card_rework"| MergeRework
+    CollectCards -->|原批次 + review_log，更新 cards| RenderDraft
+    RenderDraft -->|原批次 + report_structured + report| ReportReviewLoopOperator
+    ReportReviewLoopOperator -->|原批次 + 报告审查字段| SaveRun
+
     classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+    classDef arrFilter fill:#fff7ed,stroke:#ea580c,color:#7c2d12
     classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
     class SnapshotSource arrSource
-    class SelectDailyEvents,AnalyzeEvents,ReviewLoop,RenderDraft,ReportReviewLoop arrMap
+    class SelectDailyEvents,AnalyzeEvents,ExplodeCards,MergeRework,ReviewAgentNode,SearchAgentNode,ResearchAgentNode,CollectCards,RenderDraft,ReportReviewLoopOperator arrMap
+    class ReworkCards,TerminalCards_1,TerminalCards,ReworkCards_1 arrFilter
     class SaveRun arrSink
 ```
 
-七个算子均为真实 SAGE 算子，并行度均为 1。SnapshotSource 发出一条包含整份快照的 dict 后返回 StopSignal；各 MapFunction 逐步扩充同一批次，SaveRun 消费整个批次。当前没有事件/卡片级 `flatmap`，没有有界并发，也没有分布式执行。
+2026-10-28 对照 T13 demo 实际 `env.pipeline` 核对：16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal；ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。没有有界并发或分布式执行。
 
-| 算子 | 写入或更新的批次字段（其余字段保留） |
+| 算子 | 输入输出与状态 |
 | --- | --- |
-| SnapshotSource | `snapshot` |
-| SelectDailyEvents | `events`：目标日筛选、去重后的事件列表 |
-| AnalyzeEvents | `cards`、共享 `trace: Trace`、`budgets: dict[card_id, Budget]`；fixture 的 budgets 为空 |
-| ReviewLoopOperator | 更新 `cards`；新增 `review_log`，使用共享 trace 和每卡预算 |
-| RenderDraft | `report_structured: StructuredReport`、`report: str` |
-| ReportReviewLoopOperator | 更新两个报告字段；新增 `report_review`、`report_review_issues`、`report_review_reason`、`report_review_log` |
+| SnapshotSource | 输出 `snapshot` 批次 |
+| SelectDailyEvents | 新增 `events`：目标日筛选、去重后的事件列表 |
+| AnalyzeEvents | 新增 `cards`、共享 `trace: GraphTrace`（Trace 子类）、`budgets: dict[card_id, Budget]`；fixture 的 budgets 为空 |
+| ExplodeCards | 每卡一条 CardMessage；共享 CardBatch 保存原批次与 expected_ids；零卡输出 EmptyBatch |
+| ReworkCards / TerminalCards_1 | 初始卡分流：需审查 / 不相关、no-review、零卡 |
+| MergeRework | 合并初始流与反馈流；超过绝对轮数上限转 escalated，记录 guard_bug |
+| ReviewAgentNode | 规则 + LLM 审查、门控与守卫；终态完成该轮日志，返工暂存该轮记录 |
+| TerminalCards / ReworkCards_1 | 审查后分流：终态去汇总 / in_loop 去补查修订 |
+| SearchAgentNode | 仅处理 target=search，追加证据与检索结果；无问题透传；枯竭立即升级 |
+| ResearchAgentNode | revise，完成该轮日志并令消息 round + 1；反馈至 MergeRework |
+| CollectCards | 按 expected_ids 收齐唯一终态，更新 `cards`、`review_log` 并发出原批次 |
+| RenderDraft | 新增 `report_structured: StructuredReport`、`report: str` |
+| ReportReviewLoopOperator | 更新报告；新增 `report_review`、`report_review_issues`、`report_review_reason`、`report_review_log` |
 | SaveRun | 写文件及 manifest，结束这条流 |
 
-SAGE 0.3.2.4 的 LocalEnvironment 提供 `env.from_future()` + `DataStream.fill_future()` 反馈边（无内置 max_iterations，退出与防死循环需自行用 filter、轮数字段和守卫实现）；FlowNet 另有 `loop(body, condition, max_iterations)`。本项目目前**未采用、未验证**这两种图级循环，两个循环分别在单个 MapFunction 内部执行。`.sink()` 返回原 DataStream，不提供“写完再继续”的顺序保证；当前保存是末端 sink。
+SAGE 0.3.2.4 本地反馈接线是 `future = env.from_future("card_rework")`、
+`initial.connect(future).map(MergeRework, guard)`，再令修订流 `fill_future(future)`。
+这里 connect + map 是逐条合流，不是 zip 或等待配对；第二输入无需 CoMap。
+FutureTransformation 填充后重接真实边 `ResearchAgentNode → MergeRework`（input_index=1）。
+`tests/test_sage_feedback.py` 用两个源元素验证 0→1→2→3、10→11→12→13，
+上一元素的反馈队列清空才读取下一元素，`submit(autostop=True)` 正常返回。
+没有内置 max_iterations；FlowNet 的 loop() 仍未使用、未验证。
+`.sink()` 返回原 DataStream，不代表“写完再继续”；保存仍是末端 sink。
+
+### 消息与汇总完成判定
+
+`review/graph.py::CardMessage` 复用 T1 Card、ReviewVerdict、Budget，新增运行时信封，
+不改 schemas.py、不替换 v2 证据或既有 workflow 契约。字段包括 run_id、card、round、
+budget、fingerprint_history、unchanged、seen_content、empty_searches、verdict、status、
+当前 record、本卡 review_log 和共享 context。status 为 in_loop / passed / escalated /
+not_relevant；review_disabled 专门保持 --no-review 的 pending/needs_review 语义。
+Research 后消息 round 指向下一轮，card.round 保留最近完成轮；进入 Review 时同步。
+
+ExplodeCards 在发消息前建立唯一 expected_ids（含不相关卡），通过共享 CardBatch 交给
+每条消息。CollectCards 按 run_id 保存已收齐的终态 card_id；数量相等且每个 ID 属于
+expected_ids 即完成。此判断不依赖 StopSignal 或反馈完成顺序，BFS 下一个源批次即可
+完成汇总。空批次使用 EmptyBatch；同一卡的重复终态、已完成 run 的重复消息直接报错。
+输出按 expected_ids 的原顺序组织卡片及逐卡逐轮日志，保留 snapshot/events/trace/budgets
+及其他原批次字段。保留 completed run 集合用于拒绝迟到重复，尚不支持无限流状态回收。
+
+三个 Agent 节点惰性创建并各自持有代理；Review 持有自己的 LLMClient，Search/Research
+沿用既有代理的逐调用 LLMClient 上下文管理。每卡代理跨轮复用，同一卡 Budget 不重置。
+GraphTrace 是同一 run 的 Trace 子类，给嵌套模型、工具与 graph_node 记录附 node 字段。
+当前同步本地执行才允许这个节点归因上下文；parallelism>1 尚未验证。
+本地运行时只自动 close sink，因此 run_pipeline 在 finally 中关闭 CardGraphResources
+登记的所有节点，再关闭 env；即使某个 close 失败，也尝试关闭其余资源。
 
 ## 输入：Snapshot / RawEvent
 
@@ -67,7 +129,7 @@ measurements / conditions、sources / evidence 及全部原文、哈希、引用
 `final_status=pending`、`review_status=needs_review`，无需推测或补造历史。
 v1 的循环 `card_id` 读取 `event.event_id`（只读属性，不新增序列化字段）。
 
-ReviewLoop 已接入流水线。以下契约由卡片循环与代理复用；循环直到放行或升级，
+卡片级 SAGE 反馈图已接入流水线，run_review_loop 保留为纯函数参考实现，不被 pipeline 调用。以下契约由卡片循环与代理复用；循环直到放行或升级，
 不以固定两轮作为完成条件。
 
 | 契约 / 字段 | 归属与语义 |
@@ -140,7 +202,7 @@ task_id / card_id、revision / round、claim_id / field，并转换 materials。
 
 `AnalyzeEvents` 在 fixture 模式读取预制 Analysis，在模型模式调用 ResearchAgent.analyze。
 模型模式从初次分析开始创建每卡 Budget，传入后续审查、补查与修订，不能每轮重置。
-`ReviewLoopOperator` 只审查 relevant 卡片，为 v1 原 event.body 建立初始 EvidenceItem；
+`ExplodeCards` 为 v1 原 event.body 建立初始 EvidenceItem，三个 Agent 节点只审查 relevant 卡片；
 非相关卡仍保存，但不进入报告正文或“待核实”。循环只接受全新 pending 卡，尚不支持恢复历史轮次。
 
 每轮先检查预算，再用去掉 review_history / revision_notes 的全新卡片视图审查。
@@ -215,7 +277,7 @@ CLI 的 `demo` / `run` 默认仅使用报告规则层；可在 Python `run_pipel
 - `report.json`：最终 StructuredReport；报告自动审查状态另存于 manifest。
 - `review_log.jsonl`：每卡每轮的 before、review_verdict、search_outcomes、added_evidence、最终 verdict、after、usage、guard。before 是去掉历史和辩解的审查输入；after 是含累计历史的完整卡片。审查前预算耗尽时无 review_verdict。按 card_id / round 回放；空日志也会建文件。
 - `report_review_log.jsonl`：每报告每轮的 before、review_verdict、verdict、after、usage、guard，使用 report_id / round 关联；升级轮的 after 可能是被拒绝的候选，最终 report.json 为安全回退结果。
-- `trace.jsonl`：共享 harness 的 LLM/工具调用元数据，包含角色、card_id、round、请求哈希、模型、token（缺少服务端 usage 时标记估算）、耗时、脱敏参数和状态；不保存 prompt、响应正文或认证头。fixture demo 没有真实模型/工具调用，文件为空。注入的报告代理须自行传入共享 Trace，当前报告算子不会自动汇总外部代理 trace。
+- `trace.jsonl`：共享 harness 的 LLM/工具调用元数据，包含角色、card_id、round、请求哈希、模型、token（缺少服务端 usage 时标记估算）、耗时、脱敏参数和状态；不保存 prompt、响应正文或认证头。每条记录附节点名 node；fixture demo 仅记录 graph_node 步骤，仍为零 token、无网络。注入的报告代理须自行传入共享 Trace，当前报告算子不会自动汇总外部代理 trace。
 - `manifest.json`：输入摘要、SAGE 版本、模型、时间窗、计数，以及 review_enabled / review_mode / review_guard、每卡 review_rounds、auto_passed_cards、escalated_cards、guard_triggers；另存 report_review / issues / reason / rounds 和 report_guard_triggers。始终标记 `status=draft_ready`、`review_status=needs_review`，不含密钥。
 
 只有 SaveRun 的文件写入完成后，`.pending` 目录才改名为最终目录。重跑生成新 run。
@@ -226,7 +288,10 @@ CLI 的 `demo` / `run` 默认仅使用报告规则层；可在 Python `run_pipel
 | 卡片守卫触发或 reviewer 主动升级 | 保存 escalated 卡及未解决问题，相关卡只进“待核实”；其余步骤完成时 CLI 返回 0 |
 | 报告守卫触发或主动升级 | 保存安全回退草稿、问题和失败候选日志；manifest.report_review=escalated，完成写盘时 CLI 返回 0 |
 | 报告 reviewer/composer 的 HarnessError、ValueError、TypeError | 循环捕获并以 `agent_error` 升级；不持久化异常正文 |
-| 快照不完整、来源模式错误、事件超预算、卡片模型/工具/契约错误 | 不伪装成空更新或放行；卡片循环仅捕获 BudgetExceeded，其他错误向上传播，CLI 返回非零 |
+| 快照不完整、来源模式错误、事件超预算、初始分析错误 | 不伪装成空更新或放行；向上传播，CLI 返回非零 |
+| 卡片审查、补查、修订与代理初始化异常 | 转 escalated；保留审计，node_error 仅记录节点与异常类型，不记录可能含密钥的异常原文 |
+| round 超过 max_rounds + 1 | MergeRework 转 escalated 并记录 guard_bug；不再调用代理 |
+| 重复终态、未知 card_id、冲突 run 上下文 | CollectCards 报错，不能静默计数或重复生成报告 |
 | 初次 AnalyzeEvents 预算耗尽 | 还未进入卡片循环，属于运行失败，不保证能产出 escalated 卡 |
 | 写盘失败或 SAGE 结束但没有最终 manifest | 返回非零；可能保留 `.pending`，不得当作成功产物；完整性不能仅凭目录存在判断 |
 
