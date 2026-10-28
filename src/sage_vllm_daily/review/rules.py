@@ -478,7 +478,20 @@ def _table_number_supported(number, metric, excerpts, profile) -> bool:
     """
     if number.unit in {"", "%", "x"} or not _unit_matches(metric, number.unit):
         return False
+    # A quote of whole table rows ("| main | 1,703 / 1,698 |") is checked cell by
+    # cell: each numeric-only cell is matched exactly like a single-cell quote,
+    # with the same column-header unit rules. Label cells are never numbers.
+    cells = []
     for quote, context in excerpts:
+        cells.append((quote, context))
+        if "|" in quote:
+            cells.extend(
+                (cell.strip(), context)
+                for line in quote.splitlines()
+                for cell in line.split("|")
+                if cell.strip() and cell.strip() != quote.strip()
+            )
+    for quote, context in cells:
         # Only numeric excerpts qualify for declaration-based unit inheritance.
         if re.sub(_NUMBER, "", quote).strip(" \t\r\n|/,;→-()[]"):
             continue

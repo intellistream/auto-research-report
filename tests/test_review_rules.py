@@ -858,3 +858,21 @@ def test_all_fixture_mutations_detected_and_gold_issues_scoped(examples):
             assert CompositeReviewer().review(revised, 1).decision == "pass"
         else:
             assert verdict.decision == "pass", (case.case_id, verdict.issues)
+
+
+def test_table_rows_quote_supports_each_numeric_cell():
+    # Live repair quoted two whole table rows; correct cells were judged unsupported.
+    from sage_vllm_daily.review.rules import _metric, _table_number_supported
+
+    profile = ReportProfile()
+    body = (
+        "| | req/s (run 1 / run 2) |\n|---|---:|\n"
+        "| main | 1,703 / 1,698 |\n| this PR | 1,688 / 1,710 |\n"
+    )
+    quote = "| main | 1,703 / 1,698 |\n| this PR | 1,688 / 1,710 |"
+    metric = _metric("request throughput", profile)
+    for value, expected in (("1703", True), ("1710", True), ("16881", False), ("1700", False)):
+        number = extract_numbers(f"request throughput {value} req/s")[-1]
+        assert _table_number_supported(number, metric, [(quote, body)], profile) is expected
+    wrong_unit = extract_numbers("request throughput 1703 ms")[-1]
+    assert not _table_number_supported(wrong_unit, metric, [(quote, body)], profile)

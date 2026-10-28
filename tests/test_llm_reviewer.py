@@ -12,7 +12,7 @@ import pytest
 from sage_vllm_daily.agents import Budget, BudgetExceeded, HarnessError, LLMClient, RoleConfig
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.eval.seeds import load_gold
-from sage_vllm_daily.review.llm_reviewer import LLMReviewer, llm_review
+from sage_vllm_daily.review.llm_reviewer import LLMReviewer, _input, llm_review
 from sage_vllm_daily.review.loop import CompositeReviewer
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.schemas import (
@@ -959,3 +959,42 @@ def test_manual_script_uses_new_contract_with_offline_transport(monkeypatch, cap
     assert entry() == 0
     verdict = ReviewVerdict.model_validate_json(capsys.readouterr().out)
     assert verdict.decision == "pass" and len(requests) == 4
+
+
+def test_long_evidence_ids_are_aliased_for_the_model_and_mapped_back(card):
+    # Live Qwen dropped a character from 71-char "github:<hash>" IDs, so every
+    # citation of SearchAgent evidence was rejected as unknown.
+    long_id = "github:" + "9db4390454691" * 5
+    card.evidence_items.append(card.evidence_items[0].model_copy(update={"item_id": long_id}))
+    payload = _input(card)[0]
+    shown = [item["item_id"] for item in payload["evidence_items"]]
+    assert long_id not in shown and "ev1" in shown
+
+    def cite_alias(group_payload):
+        assert "ev1" in [i["item_id"] for i in group_payload["evidence_items"]]
+        return {
+            "units": [
+                judgment(unit["unit_id"], evidence_item_ids=["ev1"])
+                for unit in group_payload["units"]
+            ]
+        }
+
+    verdict, _ = run(card, [cite_alias] * len(fixture_groups()))
+    assert verdict.decision == "pass"
+    assert all(check.evidence_item_ids == [long_id] for check in verdict.claim_checks)
+
+
+def test_alias_does_not_validate_a_mistyped_long_id(card):
+    long_id = "github:" + "ab12" * 16
+
+    def mistyped(group_payload):
+        return {
+            "units": [
+                judgment(unit["unit_id"], evidence_item_ids=[long_id[:-1]])
+                for unit in group_payload["units"]
+            ]
+        }
+
+    card.evidence_items.append(card.evidence_items[0].model_copy(update={"item_id": long_id}))
+    with pytest.raises(HarnessError):
+        run(card, [mistyped] * 4, max_retries=0)

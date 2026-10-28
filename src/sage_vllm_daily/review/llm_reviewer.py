@@ -66,6 +66,27 @@ def _claim_text(content) -> str:
     return json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+_ALIAS_OVER = 24
+
+
+def _evidence_aliases(card: Card) -> dict[str, str]:
+    """Short, stable model-facing IDs for long evidence IDs.
+
+    SearchAgent items are named "github:<64 hex>"; live models copied those with a
+    character missing, so valid citations were rejected as unknown. The model sees
+    and cites "ev1", "ev2", ...; code maps them back before any check.
+    """
+    used = {item.item_id for item in card.evidence_items}
+    aliases, index = {}, 0
+    for item in card.evidence_items:
+        if len(item.item_id) > _ALIAS_OVER:
+            index += 1
+            while f"ev{index}" in used:
+                index += 1
+            aliases[item.item_id] = f"ev{index}"
+    return aliases
+
+
 def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
     units = []
     fields = {}
@@ -115,11 +136,15 @@ def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
         add(f"limitations.{index}", "limitations", text)
     if not units:
         raise ValueError("Card has no reviewable content")
+    aliases = _evidence_aliases(card)
     return (
         {
             "card": context,
             "units": units,
-            "evidence_items": [item.model_dump(mode="json") for item in card.evidence_items],
+            "evidence_items": [
+                {**item.model_dump(mode="json"), "item_id": aliases.get(item.item_id, item.item_id)}
+                for item in card.evidence_items
+            ],
         },
         fields,
         limitations,
@@ -223,6 +248,7 @@ def _merge_unit(first: _UnitJudgment, other: _UnitJudgment) -> _UnitJudgment:
 def _response_schema(card, units, limitations, previous, trace, budget):
     scope = {unit["unit_id"]: unit for unit in units}
     evidence_ids = {item.item_id for item in card.evidence_items}
+    real_ids = {alias: real for real, alias in _evidence_aliases(card).items()}
 
     class ScopedUnit(_UnitJudgment):
         unit_id: NonEmptyText = Field(json_schema_extra={"enum": list(scope)})
@@ -259,6 +285,14 @@ def _response_schema(card, units, limitations, previous, trace, budget):
                             "unit_conflict", "Repeated unit_id has conflicting verdicts"
                         )
                     seen_verdicts[unit_id] = verdict
+                if isinstance(raw.get("evidence_item_ids"), list):
+                    raw = {
+                        **raw,
+                        "evidence_item_ids": [
+                            real_ids.get(i, i) if isinstance(i, str) else i
+                            for i in raw["evidence_item_ids"]
+                        ],
+                    }
                 if verdict == "supported":
                     raw = {**raw, "problem": None}  # Even malformed problems are irrelevant.
                 try:
