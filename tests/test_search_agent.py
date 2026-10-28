@@ -365,7 +365,7 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         if "event" in payload:
             roles.append("analyze")
             return reply(initial)
-        if "allowed_paths" in payload:
+        if "candidate_units" in payload:
             roles.append("revise")
             assert any(i["item_id"] == "new" for i in payload["card"]["evidence_items"])
             assert any(i["item_id"] == "new" for i in payload["evidence"])
@@ -373,16 +373,22 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
                 assert all(i["field"] == "mechanism" for i in payload["issues"])
             return reply(
                 {
-                    "revisions": [
+                    "rewrites": [
                         {
                             "issue_id": i["issue_id"],
-                            "status": "fixed",
+                            "action": "rewrite",
+                            "target_unit": "mechanism",
+                            "new_text": revised,
                             "explanation": "Implementation found",
-                            "changes": [
+                            "limitation": None,
+                            "citations": [
                                 {
-                                    "path": "mechanism",
-                                    "value": revised,
-                                    "evidence_item_ids": ["new"],
+                                    "evidence_item_id": "new",
+                                    "quote": next(
+                                        item["text"]
+                                        for item in payload["evidence"]
+                                        if item["item_id"] == "new"
+                                    ),
                                 }
                             ],
                         }
@@ -499,10 +505,13 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
     if mode == "invalid_fixture":
         assert result.final_status == "escalated"
         assert batch["review_log"][-1]["guard"] == "no_progress"
-        assert result.analysis.mechanism == initial["mechanism"]
-        assert all(note.status == "cannot_fix" for note in result.revision_notes.values())
+        # A format problem cannot revoke the independently valid mechanism rewrite.
+        assert result.analysis.mechanism == revised
+        assert {note.status for note in result.revision_notes.values()} == {"fixed", "cannot_fix"}
         assert all(
-            "outside the issue field" in n.explanation for n in result.revision_notes.values()
+            "outside issue candidates" in n.explanation
+            for n in result.revision_notes.values()
+            if n.status == "cannot_fix"
         )
     else:
         assert result.final_status == "passed"
@@ -513,20 +522,26 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         check = next(c for c in result.review_history[-1].claim_checks if c.field == "mechanism")
         assert check.evidence_item_ids == ["new"]
     groups = ["A1"] if mode == "invalid_fixture" else ["A1", "D1"]
+    rounds = (1, 2, 3) if mode == "invalid_fixture" else (1, 2)
     review_calls = [
         r for r in batch["trace"].records if r["kind"] == "llm" and r["role"] == "review"
     ]
     assert [(r["round"], r["group"]) for r in review_calls] == [
-        (round, group) for round in (1, 2) for group in groups
+        (round, group) for round in rounds for group in groups
     ]
     assert all(
-        ("new" in {i["item_id"] for i in review["evidence_items"]}) == (call["round"] == 2)
+        ("new" in {i["item_id"] for i in review["evidence_items"]}) == (call["round"] >= 2)
         for review, call in zip(reviews, review_calls, strict=True)
     )
     assert batch["review_log"][0]["added_evidence"][0]["item_id"] == "new"
     assert next(i for i in result.evidence_items if i.item_id == "new").retrieved_round == 1
-    assert roles == ["analyze"] + ["review"] * len(groups) + ["revise"] + ["review"] * len(groups)
-    assert budget.tokens == 5 * (2 + 2 * len(groups)) and budget.tool_calls == 1
+    expected_roles = ["analyze"]
+    for round in rounds:
+        expected_roles += ["review"] * len(groups)
+        if round != rounds[-1]:
+            expected_roles += ["revise"]
+    assert roles == expected_roles
+    assert budget.tokens == 5 * len(expected_roles) and budget.tool_calls == 1
     assert lookups[0]["as_of"] == CUTOFF
     records = [
         json.loads(line) for line in (destination / "trace.jsonl").read_text("utf-8").splitlines()
