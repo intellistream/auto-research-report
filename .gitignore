@@ -12,6 +12,7 @@ htmlcov/
 build/
 dist/
 outputs/
+collections/
 data/
 .sage/
 *.log

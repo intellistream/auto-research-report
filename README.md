@@ -10,7 +10,99 @@
 - 校验结构、原文引用、北京时间边界和重复事件；采集不完整或模型异常时退出失败。
 - 每次运行生成 `events.jsonl`、`cards.jsonl`、`report.md` 和 `manifest.json`。报告均为待审核草稿。
 
-**尚未实现：GitHub 自动采集、PR 跨日进展合并、重要性排序、自动重试与备用切换、定时调度、Word 导出和发布。** 完整性标记由快照生产者提供，本项目尚不核验仓库事件是否全量抓取。精确引用校验不能替代人工事实审核。
+新增真实 GitHub 采集：`sage-daily collect` 通过 SAGE 自动检索两个仓库、归档原始响应和事件，并通过 `replay-collection` 离线复核。采集器支持分页、有限重试、搜索拆分和预算控制；`complete` 只表示指定采集计划完成，不表示历史事件绝对全量。
+
+**尚未实现：研究—核验—补查的完整模型闭环、arXiv 适配器、策略自动晋升、PR 跨日进展合并、重要性排序、模型备用切换、定时调度、Word 导出和发布。** 精确引用校验不能替代人工事实审核。
+
+- [五阶段项目计划与验收](docs/superpowers/plans/2026-10-28-self-correcting-workflow.md)
+- [14 个算子的固定输入输出协议](docs/operator-contracts.md)
+- [JSON Schema 与可校验模板索引](examples/workflow/index.json)
+- [真实采集与回放验证记录](docs/retrieval-validation-20261028.md)
+
+## 当前算子图
+
+最近核对：**2026-10-28**。第一张图对应 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 中实际执行的 `demo` / `run` 流水线。框内为五个 SAGE 算子；灰色节点表示图外准备和文件产物。第二张图是新接入的 `collect` 执行前缀；完整自纠错下游仍按项目计划推进。
+
+<!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
+```mermaid
+flowchart TB
+    Prepare["图外准备<br/>读取标准化 JSON 快照、检查完整性与运行配置"]
+
+    subgraph Pipeline["SAGE LocalEnvironment · 当前并行度均为 1"]
+        SnapshotSource["SnapshotSource · BatchFunction<br/>发出整份快照，然后结束输入"]
+        SelectDailyEvents["SelectDailyEvents · MapFunction<br/>北京时间日期筛选、事件去重、数量预算检查"]
+        AnalyzeEvents["AnalyzeEvents · MapFunction<br/>批内逐条分析、结构与原文引用校验"]
+        RenderDraft["RenderDraft · MapFunction<br/>保留相关卡片，按模板渲染 Markdown"]
+        SaveRun["SaveRun · SinkFunction<br/>保存本次运行，标记 needs_review"]
+
+        SnapshotSource -->|"snapshot"| SelectDailyEvents
+        SelectDailyEvents -->|"snapshot + events"| AnalyzeEvents
+        AnalyzeEvents -->|"snapshot + events + cards"| RenderDraft
+        RenderDraft -->|"snapshot + events + cards + report"| SaveRun
+    end
+
+    Prepare --> SnapshotSource
+    SaveRun --> Artifacts["运行产物<br/>events.jsonl · cards.jsonl<br/>report.md · manifest.json"]
+
+    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef arrExternal fill:#f3f4f6,stroke:#6b7280,color:#111827
+    class SnapshotSource arrSource
+    class SelectDailyEvents,AnalyzeEvents,RenderDraft arrMap
+    class SaveRun arrSink
+    class Prepare,Artifacts arrExternal
+```
+
+- **数据粒度：** 箭头标注的是同一个批次中携带的字段。一份快照只发出一条数据消息，`AnalyzeEvents` 在内部串行遍历事件，尚未拆成事件级并行流。
+- **分析方式：** 离线 demo 读取预制标注；模型模式逐事件调用配置的模型服务。渲染节点不额外调用模型。
+- **完成边界：** 保存全部分析卡（包含未入选项）和相关条目的报告；先写 `.pending` 目录，完成后改名为最终目录。`needs_review` 表示等待审核。
+- **采集与研究接线：** [GitHub PR 自动检索（#2）](https://github.com/intellistream/auto-research-report/issues/2) 的采集前缀已实现；[arXiv 论文自动检索（#3）](https://github.com/intellistream/auto-research-report/issues/3) 尚待适配。`validate-evidence` 是图外独立校验命令。
+
+`collect` 对应 [`run_collection()`](src/sage_vllm_daily/retrieval/pipeline.py)，三个真实 SAGE 算子均为并行度 1：
+
+```mermaid
+flowchart TB
+    Request["RetrievalRequest<br/>时间窗、来源、预算"]
+    Retrieval["SourceRetrieval · BatchFunction<br/>检索并逐请求归档"]
+    Checkpoint["PersistCollectionCheckpoint · MapFunction<br/>保存采集包，发出检查点"]
+    Receipt["CollectionReceipt · SinkFunction<br/>校验检查点，结束 collect 模式"]
+    Files["采集包与原始响应<br/>manifest.json · snapshot-v1.json"]
+    Request --> Retrieval
+    Retrieval -->|CollectionBundle| Checkpoint
+    Checkpoint -->|CollectionCheckpoint| Receipt
+    Checkpoint -.-> Files
+    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef arrExternal fill:#f3f4f6,stroke:#6b7280,color:#111827
+    class Retrieval arrSource
+    class Checkpoint arrMap
+    class Receipt arrSink
+    class Request,Files arrExternal
+```
+
+这是目标统一图中可单独执行的采集前缀。P2/P3 将从同一个检查点继续接完整性检查、研究任务、核验与补查。当前尚无 `daily` 命令，也未把待实现节点画成已运行能力。`RequireComplete` 已有测试，供后续下游接线；collect 模式允许保存 partial/failed 审计包，由 CLI 返回非零状态。
+
+**维护约定：** 本节是当前执行图的维护入口。每次修改算子、连接关系、输入输出、并行度或产物时，在同一个 PR 中更新图、对应说明及核对日期；未实现的阶段继续通过 issue 跟踪。提交前对照 `run_pipeline()` 检查节点名称、顺序和数据粒度，并在 Markdown 预览中确认完整图没有重叠、裁切或错位。样式类统一使用 `arr` 前缀，避免 `transform` 等通用类名与预览器样式冲突。具体要求见 [协作规则](CONTRIBUTING.md)。
+
+## 日报验收与 v2 证据契约
+
+新增独立的 v2 证据卡，覆盖 PR、论文与文章，多组实验、日期精度和逐结论证据引用。首批 5 个 PR 与 2 篇文章已对照原始来源整理为开发样本，仍需课题组审核。
+
+```bash
+sage-daily validate-evidence --input examples/evidence
+```
+
+此命令离线验证结构、哈希和引用，不调用模型。现有 `demo` / `run` 仍使用 v1；v2 尚未接入自动分析和日报生成。样本不是完整日报或独立保留验收集。
+
+- [日报验收规范](docs/report-acceptance.md)
+- [v2 数据契约与兼容边界](docs/evidence-contract-v2.md)
+- [7 个真实样本的核验记录](docs/seed-review.md)
+- [10 月 23–24 日写作审阅与改写示例](docs/editorial-review-20261023-24.md)
+- [周报流程分类与归纳设计](docs/weekly-report-design.md)
+- [两日 79 项工作的流程映射](docs/weekly-stage-map-20261023-24.md)
+- [可导出的 JSON Schema](schemas/evidence-card-v2.schema.json)
 
 ## 当前算子图
 
@@ -73,6 +165,24 @@ sage-daily demo --date 2026-10-24
 ```
 
 在仓库根目录运行。预期：5 条合成输入中，3 条属于目标日，2 条进入正文。终端输出本次草稿路径。无需 API key，也不会联网。
+
+## 自动采集与回放
+
+```bash
+# 采集不调用模型；GitHub 凭据可配置在 GITHUB_TOKEN。
+sage-daily collect --date 2026-10-27 --output collections
+
+# 可指定精确窗口和预算；超预算明确保存 partial 并返回退出码 2。
+sage-daily collect --start 2026-10-28T01:00:00Z --end 2026-10-28T02:00:00Z --max-records 4
+
+# 校验原始响应哈希，并离线重复规范化。
+sage-daily replay-collection --input collections/2026-10-28/collect-RUN_ID
+
+# 重新生成各算子的 JSON Schema 和合成模板。
+sage-daily export-workflow-contracts --output examples/workflow
+```
+
+每次采集包含 `collection.json`、原始响应及请求账本、记录/事件/材料 JSONL、覆盖与失败清单。详细字段及日期依据见 [算子协议](docs/operator-contracts.md)。默认匿名 API 额度较低；完整日期可能需要令牌和更高的显式预算。原始材料默认不进入 Git。
 
 ## 使用模型接口
 

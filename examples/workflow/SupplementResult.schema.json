@@ -1,0 +1,172 @@
+{
+  "$defs": {
+    "Material": {
+      "additionalProperties": false,
+      "properties": {
+        "material_id": {
+          "minLength": 1,
+          "title": "Material Id",
+          "type": "string"
+        },
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "object_id": {
+          "minLength": 1,
+          "title": "Object Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "pr_body",
+            "issue_comment",
+            "review",
+            "review_comment",
+            "commit",
+            "timeline",
+            "paper_abstract",
+            "code_diff",
+            "metadata"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "response_id": {
+          "minLength": 1,
+          "title": "Response Id",
+          "type": "string"
+        },
+        "locator": {
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "temporality": {
+          "default": "captured_state_only",
+          "enum": [
+            "captured_state_only",
+            "versioned_record"
+          ],
+          "title": "Temporality",
+          "type": "string"
+        }
+      },
+      "required": [
+        "material_id",
+        "record_id",
+        "object_id",
+        "kind",
+        "url",
+        "captured_at",
+        "content",
+        "sha256",
+        "response_id",
+        "locator"
+      ],
+      "title": "Material",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "retrieval_id": {
+      "minLength": 1,
+      "title": "Retrieval Id",
+      "type": "string"
+    },
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "found",
+        "not_found",
+        "partial",
+        "failed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "materials": {
+      "items": {
+        "$ref": "#/$defs/Material"
+      },
+      "title": "Materials",
+      "type": "array"
+    },
+    "notes": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Notes",
+      "type": "array"
+    },
+    "requests_used": {
+      "minimum": 0,
+      "title": "Requests Used",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "retrieval_id",
+    "task_id",
+    "status",
+    "materials",
+    "notes",
+    "requests_used"
+  ],
+  "title": "SupplementResult",
+  "type": "object"
+}

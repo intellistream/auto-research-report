@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "candidate_id": {
+      "minLength": 1,
+      "title": "Candidate Id",
+      "type": "string"
+    },
+    "evaluation_id": {
+      "minLength": 1,
+      "title": "Evaluation Id",
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "reject",
+        "needs_review",
+        "canary"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "rollback_version": {
+      "minLength": 1,
+      "title": "Rollback Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "candidate_id",
+    "evaluation_id",
+    "action",
+    "reason",
+    "rollback_version"
+  ],
+  "title": "PromotionDecision",
+  "type": "object"
+}

@@ -1,0 +1,1109 @@
+{
+  "$defs": {
+    "ArxivMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "arxiv_paper",
+          "default": "arxiv_paper",
+          "title": "Kind",
+          "type": "string"
+        },
+        "identifier": {
+          "minLength": 1,
+          "title": "Identifier",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "authors": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Authors",
+          "type": "array"
+        },
+        "categories": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Categories",
+          "type": "array"
+        },
+        "published": {
+          "format": "date-time",
+          "title": "Published",
+          "type": "string"
+        },
+        "updated": {
+          "format": "date-time",
+          "title": "Updated",
+          "type": "string"
+        },
+        "pdf_url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Pdf Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identifier",
+        "version",
+        "authors",
+        "categories",
+        "published",
+        "updated",
+        "pdf_url"
+      ],
+      "title": "ArxivMetadata",
+      "type": "object"
+    },
+    "ArxivSource": {
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {
+          "const": "arxiv",
+          "default": "arxiv",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "queries": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Queries",
+          "type": "array"
+        },
+        "categories": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Categories",
+          "type": "array"
+        }
+      },
+      "required": [
+        "queries"
+      ],
+      "title": "ArxivSource",
+      "type": "object"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_requests": {
+          "default": 500,
+          "minimum": 1,
+          "title": "Max Requests",
+          "type": "integer"
+        },
+        "max_pages": {
+          "default": 200,
+          "minimum": 1,
+          "title": "Max Pages",
+          "type": "integer"
+        },
+        "max_records": {
+          "default": 1000,
+          "minimum": 1,
+          "title": "Max Records",
+          "type": "integer"
+        },
+        "max_raw_bytes": {
+          "default": 104857600,
+          "minimum": 1,
+          "title": "Max Raw Bytes",
+          "type": "integer"
+        },
+        "max_query_splits": {
+          "default": 32,
+          "minimum": 0,
+          "title": "Max Query Splits",
+          "type": "integer"
+        },
+        "max_elapsed_seconds": {
+          "default": 900,
+          "exclusiveMinimum": 0,
+          "title": "Max Elapsed Seconds",
+          "type": "number"
+        }
+      },
+      "title": "Budget",
+      "type": "object"
+    },
+    "Discovery": {
+      "additionalProperties": false,
+      "properties": {
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "query_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Query Ids",
+          "type": "array"
+        },
+        "resolution": {
+          "enum": [
+            "supported_events_found",
+            "no_supported_event_found",
+            "fetch_failed"
+          ],
+          "title": "Resolution",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_id",
+        "query_ids",
+        "resolution"
+      ],
+      "title": "Discovery",
+      "type": "object"
+    },
+    "Failure": {
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {
+          "enum": [
+            "github",
+            "arxiv"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "scope": {
+          "minLength": 1,
+          "title": "Scope",
+          "type": "string"
+        },
+        "code": {
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "response_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Response Id"
+        }
+      },
+      "required": [
+        "source_type",
+        "scope",
+        "code",
+        "message"
+      ],
+      "title": "Failure",
+      "type": "object"
+    },
+    "GitHubMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "github_pull_request",
+          "default": "github_pull_request",
+          "title": "Kind",
+          "type": "string"
+        },
+        "repository": {
+          "enum": [
+            "vllm-project/vllm",
+            "vllm-project/vllm-ascend"
+          ],
+          "title": "Repository",
+          "type": "string"
+        },
+        "pr_number": {
+          "exclusiveMinimum": 0,
+          "title": "Pr Number",
+          "type": "integer"
+        },
+        "node_id": {
+          "minLength": 1,
+          "title": "Node Id",
+          "type": "string"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Author"
+        },
+        "draft": {
+          "title": "Draft",
+          "type": "boolean"
+        },
+        "status_observed": {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "title": "Status Observed",
+          "type": "string"
+        },
+        "head_sha": {
+          "minLength": 1,
+          "title": "Head Sha",
+          "type": "string"
+        },
+        "base_sha": {
+          "minLength": 1,
+          "title": "Base Sha",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "merged_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Merged At"
+        },
+        "closed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Closed At"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        }
+      },
+      "required": [
+        "repository",
+        "pr_number",
+        "node_id",
+        "author",
+        "draft",
+        "status_observed",
+        "head_sha",
+        "base_sha",
+        "created_at",
+        "updated_at",
+        "merged_at",
+        "closed_at",
+        "labels"
+      ],
+      "title": "GitHubMetadata",
+      "type": "object"
+    },
+    "GitHubSource": {
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {
+          "const": "github",
+          "default": "github",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "enum": [
+              "vllm-project/vllm",
+              "vllm-project/vllm-ascend"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Repositories",
+          "type": "array"
+        },
+        "credential_env": {
+          "default": "GITHUB_TOKEN",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "title": "Credential Env",
+          "type": "string"
+        }
+      },
+      "title": "GitHubSource",
+      "type": "object"
+    },
+    "Material": {
+      "additionalProperties": false,
+      "properties": {
+        "material_id": {
+          "minLength": 1,
+          "title": "Material Id",
+          "type": "string"
+        },
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "object_id": {
+          "minLength": 1,
+          "title": "Object Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "pr_body",
+            "issue_comment",
+            "review",
+            "review_comment",
+            "commit",
+            "timeline",
+            "paper_abstract",
+            "code_diff",
+            "metadata"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "response_id": {
+          "minLength": 1,
+          "title": "Response Id",
+          "type": "string"
+        },
+        "locator": {
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "temporality": {
+          "default": "captured_state_only",
+          "enum": [
+            "captured_state_only",
+            "versioned_record"
+          ],
+          "title": "Temporality",
+          "type": "string"
+        }
+      },
+      "required": [
+        "material_id",
+        "record_id",
+        "object_id",
+        "kind",
+        "url",
+        "captured_at",
+        "content",
+        "sha256",
+        "response_id",
+        "locator"
+      ],
+      "title": "Material",
+      "type": "object"
+    },
+    "QueryTrace": {
+      "additionalProperties": false,
+      "properties": {
+        "query_id": {
+          "minLength": 1,
+          "title": "Query Id",
+          "type": "string"
+        },
+        "repository": {
+          "enum": [
+            "vllm-project/vllm",
+            "vllm-project/vllm-ascend"
+          ],
+          "title": "Repository",
+          "type": "string"
+        },
+        "qualifier": {
+          "enum": [
+            "created",
+            "merged",
+            "closed",
+            "updated"
+          ],
+          "title": "Qualifier",
+          "type": "string"
+        },
+        "start": {
+          "format": "date-time",
+          "title": "Start",
+          "type": "string"
+        },
+        "end_inclusive": {
+          "format": "date-time",
+          "title": "End Inclusive",
+          "type": "string"
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Id"
+        },
+        "total_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Count"
+        },
+        "incomplete_results": {
+          "default": false,
+          "title": "Incomplete Results",
+          "type": "boolean"
+        },
+        "pages": {
+          "default": 0,
+          "title": "Pages",
+          "type": "integer"
+        },
+        "fetched": {
+          "default": 0,
+          "title": "Fetched",
+          "type": "integer"
+        },
+        "response_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Response Ids",
+          "type": "array"
+        },
+        "status": {
+          "default": "pending",
+          "enum": [
+            "pending",
+            "complete",
+            "split",
+            "partial"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query_id",
+        "repository",
+        "qualifier",
+        "start",
+        "end_inclusive"
+      ],
+      "title": "QueryTrace",
+      "type": "object"
+    },
+    "RawResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "response_id": {
+          "minLength": 1,
+          "title": "Response Id",
+          "type": "string"
+        },
+        "method": {
+          "const": "GET",
+          "default": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "status_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Status Code"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Headers",
+          "type": "object"
+        },
+        "body_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body Sha256"
+        },
+        "body_bytes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Body Bytes",
+          "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        }
+      },
+      "required": [
+        "response_id",
+        "url",
+        "captured_at",
+        "status_code"
+      ],
+      "title": "RawResponse",
+      "type": "object"
+    },
+    "RetrievalRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "window": {
+          "$ref": "#/$defs/Window"
+        },
+        "sources": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "arxiv": "#/$defs/ArxivSource",
+                "github": "#/$defs/GitHubSource"
+              },
+              "propertyName": "source_type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/GitHubSource"
+              },
+              {
+                "$ref": "#/$defs/ArxivSource"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryPolicy"
+        }
+      },
+      "required": [
+        "window"
+      ],
+      "title": "RetrievalRequest",
+      "type": "object"
+    },
+    "RetryPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "max_attempts": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Timeout Seconds",
+          "type": "number"
+        },
+        "base_delay_seconds": {
+          "default": 1,
+          "minimum": 0,
+          "title": "Base Delay Seconds",
+          "type": "number"
+        },
+        "max_delay_seconds": {
+          "default": 60,
+          "maximum": 60,
+          "minimum": 0,
+          "title": "Max Delay Seconds",
+          "type": "number"
+        }
+      },
+      "title": "RetryPolicy",
+      "type": "object"
+    },
+    "SourceEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "source_type": {
+          "default": "github",
+          "enum": [
+            "github",
+            "arxiv"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "event_type": {
+          "enum": [
+            "opened",
+            "merged",
+            "closed",
+            "reopened",
+            "issue_comment",
+            "issue_comment_edited",
+            "review",
+            "review_comment",
+            "review_comment_edited",
+            "code_revision",
+            "first_submission",
+            "version_update"
+          ],
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Occurred At"
+        },
+        "date_membership": {
+          "enum": [
+            "in_window",
+            "outside_window",
+            "uncertain"
+          ],
+          "title": "Date Membership",
+          "type": "string"
+        },
+        "time_basis": {
+          "minLength": 1,
+          "title": "Time Basis",
+          "type": "string"
+        },
+        "response_id": {
+          "minLength": 1,
+          "title": "Response Id",
+          "type": "string"
+        },
+        "locator": {
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "material_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Material Ids",
+          "type": "array"
+        },
+        "date_note": {
+          "minLength": 1,
+          "title": "Date Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "record_id",
+        "event_type",
+        "occurred_at",
+        "date_membership",
+        "time_basis",
+        "response_id",
+        "locator",
+        "material_ids",
+        "date_note"
+      ],
+      "title": "SourceEvent",
+      "type": "object"
+    },
+    "SourceRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "source_type": {
+          "enum": [
+            "github",
+            "arxiv"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "canonical_url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Canonical Url",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "content_temporality": {
+          "default": "captured_state_only",
+          "enum": [
+            "captured_state_only",
+            "versioned_record"
+          ],
+          "title": "Content Temporality",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "material_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Material Ids",
+          "type": "array"
+        },
+        "metadata": {
+          "discriminator": {
+            "mapping": {
+              "arxiv_paper": "#/$defs/ArxivMetadata",
+              "github_pull_request": "#/$defs/GitHubMetadata"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/GitHubMetadata"
+            },
+            {
+              "$ref": "#/$defs/ArxivMetadata"
+            }
+          ],
+          "title": "Metadata"
+        }
+      },
+      "required": [
+        "record_id",
+        "source_type",
+        "canonical_url",
+        "title",
+        "content",
+        "observed_at",
+        "material_ids",
+        "metadata"
+      ],
+      "title": "SourceRecord",
+      "type": "object"
+    },
+    "Window": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "format": "date-time",
+          "title": "Start",
+          "type": "string"
+        },
+        "end_exclusive": {
+          "format": "date-time",
+          "title": "End Exclusive",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "Asia/Shanghai",
+          "enum": [
+            "UTC",
+            "Asia/Shanghai"
+          ],
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end_exclusive"
+      ],
+      "title": "Window",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "request": {
+      "$ref": "#/$defs/RetrievalRequest"
+    },
+    "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "finished_at": {
+      "format": "date-time",
+      "title": "Finished At",
+      "type": "string"
+    },
+    "status": {
+      "default": "failed",
+      "enum": [
+        "complete",
+        "partial",
+        "failed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "records": {
+      "items": {
+        "$ref": "#/$defs/SourceRecord"
+      },
+      "title": "Records",
+      "type": "array"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/SourceEvent"
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "materials": {
+      "items": {
+        "$ref": "#/$defs/Material"
+      },
+      "title": "Materials",
+      "type": "array"
+    },
+    "discoveries": {
+      "items": {
+        "$ref": "#/$defs/Discovery"
+      },
+      "title": "Discoveries",
+      "type": "array"
+    },
+    "queries": {
+      "items": {
+        "$ref": "#/$defs/QueryTrace"
+      },
+      "title": "Queries",
+      "type": "array"
+    },
+    "raw_responses": {
+      "items": {
+        "$ref": "#/$defs/RawResponse"
+      },
+      "title": "Raw Responses",
+      "type": "array"
+    },
+    "failures": {
+      "items": {
+        "$ref": "#/$defs/Failure"
+      },
+      "title": "Failures",
+      "type": "array"
+    },
+    "coverage_limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Coverage Limitations",
+      "type": "array"
+    },
+    "statistics": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Statistics",
+      "type": "object"
+    },
+    "authentication_mode": {
+      "default": "not_applicable",
+      "enum": [
+        "anonymous",
+        "token",
+        "not_applicable"
+      ],
+      "title": "Authentication Mode",
+      "type": "string"
+    },
+    "collector_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Collector Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "request",
+    "started_at",
+    "finished_at"
+  ],
+  "title": "CollectionBundle",
+  "type": "object"
+}

@@ -1,0 +1,37 @@
+{
+  "dataset_version": "0.1",
+  "purpose": "development_seed_only",
+  "review_status": "needs_review",
+  "observed_at": "2026-10-27T01:56:49Z",
+  "scope": "5 PR与2篇文章的定向核验样本；不是完整日报或保留验收集。",
+  "cases": [
+    {
+      "file": "ascend-19409.json",
+      "card_id": "ascend-19409"
+    },
+    {
+      "file": "ascend-19550.json",
+      "card_id": "ascend-19550"
+    },
+    {
+      "file": "ascend-19716.json",
+      "card_id": "ascend-19716"
+    },
+    {
+      "file": "vllm-63444.json",
+      "card_id": "vllm-63444"
+    },
+    {
+      "file": "vllm-62850.json",
+      "card_id": "vllm-62850"
+    },
+    {
+      "file": "paper-cake.json",
+      "card_id": "paper-cake"
+    },
+    {
+      "file": "blog-glm53.json",
+      "card_id": "blog-glm53"
+    }
+  ]
+}

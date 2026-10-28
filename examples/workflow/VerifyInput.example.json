@@ -1,0 +1,110 @@
+{
+  "task": {
+    "schema_version": "1.0",
+    "task_id": "t1",
+    "record_id": "github:pull:vllm-project/vllm:1",
+    "event_ids": [
+      "opened:1"
+    ],
+    "material_ids": [],
+    "window": {
+      "start": "2026-10-23T16:00:00Z",
+      "end_exclusive": "2026-10-24T16:00:00Z",
+      "timezone": "Asia/Shanghai"
+    },
+    "questions": [
+      "What is supported by the original evidence?"
+    ],
+    "max_rounds": 2
+  },
+  "analysis": {
+    "schema_version": "1.0",
+    "task_id": "t1",
+    "revision": 1,
+    "previous_revision": null,
+    "card": {
+      "schema_version": "2.0",
+      "card_id": "synthetic-card",
+      "title": "Synthetic contract example",
+      "origin": {
+        "kind": "github_pr",
+        "repository": "vllm-project/vllm",
+        "pr_number": 1,
+        "url": "https://github.com/vllm-project/vllm/pull/1",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "status_observed": "open"
+      },
+      "observed_at": "2026-10-25T00:00:00Z",
+      "event": {
+        "kind": "opened",
+        "time": {
+          "precision": "exact",
+          "timestamp": "2026-10-24T01:00:00Z",
+          "day": null,
+          "timezone": null,
+          "unknown_reason": null
+        },
+        "evidence_ids": [
+          "e1"
+        ],
+        "date_note": "Synthetic date"
+      },
+      "evidence_temporality": "captured_state_only",
+      "relevant": true,
+      "relevance_reason": "Synthetic kernel proposal",
+      "category": "kernel",
+      "problem": {
+        "text": "A kernel optimization is proposed.",
+        "basis": "author_statement",
+        "evidence_ids": [
+          "e1"
+        ]
+      },
+      "mechanism": [
+        {
+          "text": "A kernel optimization is proposed.",
+          "basis": "author_statement",
+          "evidence_ids": [
+            "e1"
+          ]
+        }
+      ],
+      "effects": [],
+      "measurements": [],
+      "no_measurement_reason": "No benchmark supplied",
+      "limitations": [
+        "Synthetic example"
+      ],
+      "unknowns": [],
+      "sources": [
+        {
+          "source_id": "s1",
+          "url": "https://github.com/vllm-project/vllm/pull/1",
+          "kind": "pr_body",
+          "version": "synthetic-v1",
+          "captured_at": "2026-10-25T00:00:00Z",
+          "scope": "full_text",
+          "content": "Synthetic example: a kernel optimization is proposed. No benchmark is supplied.",
+          "sha256": "583dd27d8e26ca7e3e73ad1ef1b02c8b5c9de5df7bba1d3117ad41d81c543a62"
+        }
+      ],
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "source_id": "s1",
+          "locator": "/body",
+          "quote": "Synthetic example: a kernel optimization is proposed. No benchmark is supplied."
+        }
+      ],
+      "annotation_origin": "llm",
+      "review_status": "needs_review"
+    },
+    "claim_ids": {
+      "/problem": "c1",
+      "/mechanism/0": "c2"
+    },
+    "change_reason": ""
+  },
+  "materials": []
+}

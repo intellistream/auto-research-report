@@ -1,0 +1,9 @@
+{
+  "task_id": "t1",
+  "analysis_revision": 1,
+  "action": "retrieve",
+  "finding_ids": [
+    "f1"
+  ],
+  "reason": "Evidence needed"
+}

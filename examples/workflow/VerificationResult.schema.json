@@ -1,0 +1,130 @@
+{
+  "$defs": {
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "finding_id": {
+          "minLength": 1,
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "claim_id": {
+          "minLength": 1,
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "invalid_reference",
+            "wrong_number",
+            "missing_conditions",
+            "unsupported_generalization",
+            "temporal_mismatch",
+            "contradiction",
+            "other"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "blocking",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "suggested_action": {
+          "enum": [
+            "revise",
+            "retrieve",
+            "human_review"
+          ],
+          "title": "Suggested Action",
+          "type": "string"
+        },
+        "resolution_criteria": {
+          "minLength": 1,
+          "title": "Resolution Criteria",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "claim_id",
+        "category",
+        "severity",
+        "reason",
+        "suggested_action",
+        "resolution_criteria"
+      ],
+      "title": "Finding",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "analysis_revision": {
+      "minimum": 1,
+      "title": "Analysis Revision",
+      "type": "integer"
+    },
+    "verdict": {
+      "enum": [
+        "pass",
+        "needs_revision",
+        "needs_evidence",
+        "unresolved"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "checks_executed": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Checks Executed",
+      "type": "array"
+    },
+    "reviewer_version": {
+      "default": "1.0",
+      "minLength": 1,
+      "title": "Reviewer Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "analysis_revision",
+    "verdict",
+    "findings"
+  ],
+  "title": "VerificationResult",
+  "type": "object"
+}

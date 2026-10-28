@@ -1,0 +1,98 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "retrieval_id": {
+      "minLength": 1,
+      "title": "Retrieval Id",
+      "type": "string"
+    },
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "finding_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Finding Ids",
+      "type": "array"
+    },
+    "record_id": {
+      "minLength": 1,
+      "title": "Record Id",
+      "type": "string"
+    },
+    "question": {
+      "minLength": 1,
+      "title": "Question",
+      "type": "string"
+    },
+    "material_kinds": {
+      "items": {
+        "enum": [
+          "pr_body",
+          "issue_comment",
+          "review",
+          "review_comment",
+          "commit",
+          "code_diff",
+          "paper_abstract",
+          "metadata"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Material Kinds",
+      "type": "array"
+    },
+    "target_revision": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Target Revision"
+    },
+    "historical_cutoff": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Historical Cutoff"
+    },
+    "max_requests": {
+      "default": 10,
+      "minimum": 1,
+      "title": "Max Requests",
+      "type": "integer"
+    },
+    "resolution_criteria": {
+      "minLength": 1,
+      "title": "Resolution Criteria",
+      "type": "string"
+    }
+  },
+  "required": [
+    "retrieval_id",
+    "task_id",
+    "finding_ids",
+    "record_id",
+    "question",
+    "material_kinds",
+    "resolution_criteria"
+  ],
+  "title": "RetrievalTask",
+  "type": "object"
+}

@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "analysis_revision": {
+      "minimum": 1,
+      "title": "Analysis Revision",
+      "type": "integer"
+    },
+    "action": {
+      "enum": [
+        "accept",
+        "revise",
+        "retrieve",
+        "unresolved",
+        "human_review"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "finding_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Finding Ids",
+      "type": "array"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "analysis_revision",
+    "action",
+    "finding_ids",
+    "reason"
+  ],
+  "title": "Decision",
+  "type": "object"
+}

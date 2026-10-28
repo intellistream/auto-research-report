@@ -1,0 +1,10 @@
+{
+  "retrieval_id": "r1",
+  "task_id": "t1",
+  "status": "not_found",
+  "materials": [],
+  "notes": [
+    "No benchmark found"
+  ],
+  "requests_used": 1
+}

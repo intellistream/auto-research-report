@@ -1,0 +1,9 @@
+{
+  "run_id": "synthetic-example",
+  "markdown": "# Synthetic example\nNo accepted items.",
+  "included_task_ids": [],
+  "unresolved_task_ids": [
+    "t1"
+  ],
+  "review_status": "needs_review"
+}

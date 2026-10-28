@@ -1,5 +1,9 @@
 # 架构与数据契约
 
+本文描述现有 v1 运行链。新增的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 已提供原型及真实开发样本，通过 `validate-evidence` 独立验证；尚未替换下述 v1 输入与分析接口。
+
+2026-10-28：新增 `collect` 执行前缀及 [统一研究工作流协议](operator-contracts.md)。`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt` 已通过真实 SAGE 运行；`CollectionBundle` 是跨来源采集契约，v2 EvidenceCard 是后续分析契约。下一阶段从持久化检查点接入完整性检查与任务级研究闭环。两条当前可执行链见 README；完整目标图不等于已实现能力。
+
 ```mermaid
 flowchart LR
     A[标准化快照] --> B[SAGE SnapshotSource]
@@ -45,4 +49,4 @@ flowchart LR
 
 只有所有步骤完成后，`.pending` 目录才改名为最终目录。失败返回非零退出码，不生成完整报告清单；可能保留 `.pending` 目录用于检查。重跑生成新 run，保留审计轨迹。
 
-当前没有自动发布、自动重试、失败恢复、跨后端自动切换或质量评分。不要把“生成 JSON”当作“通过事实审核”。
+v1 分析链没有自动发布、模型自动重试、失败恢复、跨后端自动切换或质量评分。新采集前缀提供 HTTP 有限重试与归档重放，尚未提供完整任务恢复。不要把“生成 JSON”当作“通过事实审核”。

@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "window": {
+    "start": "2026-10-23T16:00:00Z",
+    "end_exclusive": "2026-10-24T16:00:00Z",
+    "timezone": "Asia/Shanghai"
+  },
+  "sources": [
+    {
+      "source_type": "github",
+      "repositories": [
+        "vllm-project/vllm",
+        "vllm-project/vllm-ascend"
+      ],
+      "credential_env": "GITHUB_TOKEN"
+    }
+  ],
+  "budget": {
+    "max_requests": 500,
+    "max_pages": 200,
+    "max_records": 1000,
+    "max_raw_bytes": 104857600,
+    "max_query_splits": 32,
+    "max_elapsed_seconds": 900.0
+  },
+  "retry": {
+    "max_attempts": 3,
+    "timeout_seconds": 30.0,
+    "base_delay_seconds": 1.0,
+    "max_delay_seconds": 60.0
+  }
+}

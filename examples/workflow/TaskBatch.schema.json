@@ -1,0 +1,130 @@
+{
+  "$defs": {
+    "ResearchTask": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "task_id": {
+          "minLength": 1,
+          "title": "Task Id",
+          "type": "string"
+        },
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "event_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Event Ids",
+          "type": "array"
+        },
+        "material_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Material Ids",
+          "type": "array"
+        },
+        "window": {
+          "$ref": "#/$defs/Window"
+        },
+        "questions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Questions",
+          "type": "array"
+        },
+        "max_rounds": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Rounds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task_id",
+        "record_id",
+        "event_ids",
+        "material_ids",
+        "window",
+        "questions"
+      ],
+      "title": "ResearchTask",
+      "type": "object"
+    },
+    "Window": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "format": "date-time",
+          "title": "Start",
+          "type": "string"
+        },
+        "end_exclusive": {
+          "format": "date-time",
+          "title": "End Exclusive",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "Asia/Shanghai",
+          "enum": [
+            "UTC",
+            "Asia/Shanghai"
+          ],
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end_exclusive"
+      ],
+      "title": "Window",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "collection_run_id": {
+      "minLength": 1,
+      "title": "Collection Run Id",
+      "type": "string"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/$defs/ResearchTask"
+      },
+      "title": "Tasks",
+      "type": "array"
+    },
+    "excluded_record_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Excluded Record Ids",
+      "type": "array"
+    }
+  },
+  "required": [
+    "collection_run_id",
+    "tasks"
+  ],
+  "title": "TaskBatch",
+  "type": "object"
+}

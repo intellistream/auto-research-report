@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_id": {
+          "minLength": 1,
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "path",
+        "sha256"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "candidate_id": {
+      "minLength": 1,
+      "title": "Candidate Id",
+      "type": "string"
+    },
+    "baseline_version": {
+      "minLength": 1,
+      "title": "Baseline Version",
+      "type": "string"
+    },
+    "candidate_version": {
+      "minLength": 1,
+      "title": "Candidate Version",
+      "type": "string"
+    },
+    "component": {
+      "enum": [
+        "query",
+        "prompt",
+        "configuration",
+        "code",
+        "graph"
+      ],
+      "title": "Component",
+      "type": "string"
+    },
+    "change_artifact": {
+      "$ref": "#/$defs/ArtifactRef"
+    },
+    "motivating_case_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Motivating Case Ids",
+      "type": "array"
+    },
+    "hypothesis": {
+      "minLength": 1,
+      "title": "Hypothesis",
+      "type": "string"
+    }
+  },
+  "required": [
+    "candidate_id",
+    "baseline_version",
+    "candidate_version",
+    "component",
+    "change_artifact",
+    "motivating_case_ids",
+    "hypothesis"
+  ],
+  "title": "ChangeCandidate",
+  "type": "object"
+}

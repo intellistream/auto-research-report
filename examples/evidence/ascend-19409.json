@@ -1,0 +1,189 @@
+{
+  "schema_version": "2.0",
+  "card_id": "ascend-19409",
+  "title": "避免编译后的嵌入交换复制整块缓冲区",
+  "origin": {
+    "kind": "github_pr",
+    "repository": "vllm-project/vllm-ascend",
+    "pr_number": 19409,
+    "url": "https://github.com/vllm-project/vllm-ascend/pull/19409",
+    "head_sha": "b84acc5e944b6aef29ffcbf35443007cd332e0e3",
+    "base_sha": "a9958712bad1859cb994ee25967fe068888c244f",
+    "status_observed": "merged"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "merged",
+    "time": {
+      "precision": "exact",
+      "timestamp": "2026-10-23T01:06:26Z",
+      "day": null,
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "date"
+    ],
+    "date_note": "事件时间来自 GitHub 元数据；正文是抓取时版本，不证明这些实验在该事件日已经存在。"
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": true,
+  "relevance_reason": "直接修改目标推理项目的性能路径。",
+  "category": "memory",
+  "problem": {
+    "text": "固定容量通信缓冲区的局部写入可能被函数化为整块复制，小解码批次也承担大量本地搬运。",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "problem"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "改用本次调用所需的补齐与掩码，并调用已有集合通信接口，省去持久大缓冲区的局部写入与整块复制。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "mechanism"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "作者三轮均值显示输出吞吐提高、TPOT 下降；通信载荷未减少，不能把搬运量减少写成常驻显存节省。",
+      "basis": "author_measurement",
+      "evidence_ids": [
+        "throughput",
+        "tpot",
+        "boundary"
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "measurement_id": "throughput",
+      "metric": "end-to-end output throughput",
+      "unit": "token/s",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": "197.40",
+      "optimized": "212.01",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "matched_pair",
+      "attribution": "isolated",
+      "statistic": "三轮均值",
+      "conditions": {
+        "hardware": "A3，8 NPUs",
+        "model": "DeepSeek-V4-Flash",
+        "precision": "W4A8",
+        "parallelism": "DP1 × TP1 × PCP8 + EP8；MRV2；FULL_DECODE_ONLY",
+        "workload": "并发 8；输入 32 / 输出 1024 token；两轮预热；temperature=0，seed=1024，ignore_eos=true",
+        "baseline_revision": "576b1b0c3",
+        "candidate_revision": "8ff49a6cd",
+        "repetitions": 3
+      },
+      "evidence_ids": [
+        "throughput"
+      ],
+      "limitations": []
+    },
+    {
+      "measurement_id": "tpot",
+      "metric": "client TPOT",
+      "unit": "ms",
+      "level": "end_to_end",
+      "direction": "lower",
+      "baseline": "40.08",
+      "optimized": "37.31",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "matched_pair",
+      "attribution": "isolated",
+      "statistic": "三轮均值",
+      "conditions": {
+        "hardware": "A3，8 NPUs",
+        "model": "DeepSeek-V4-Flash",
+        "precision": "W4A8",
+        "parallelism": "DP1 × TP1 × PCP8 + EP8；MRV2；FULL_DECODE_ONLY",
+        "workload": "并发 8；输入 32 / 输出 1024 token；两轮预热；temperature=0，seed=1024，ignore_eos=true",
+        "baseline_revision": "576b1b0c3",
+        "candidate_revision": "8ff49a6cd",
+        "repetitions": 3
+      },
+      "evidence_ids": [
+        "tpot"
+      ],
+      "limitations": []
+    }
+  ],
+  "no_measurement_reason": null,
+  "limitations": [
+    "未独立复现实验；抓取时状态不等于历史日报截止时状态。",
+    "实验候选 8ff49a6cd 与抓取时 head 不同，不能声称当前 head 已按同条件复测。",
+    "原文中 DSV4.1 历史实验与本组 DSV4 测试分开，不合并收益。"
+  ],
+  "unknowns": [
+    "原文历史修订内容及各项实验首次出现时间未重建。"
+  ],
+  "sources": [
+    {
+      "source_id": "metadata",
+      "url": "https://api.github.com/repos/vllm-project/vllm-ascend/pulls/19409",
+      "kind": "metadata",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "2026-10-23T01:06:26Z",
+      "sha256": "40cc1160db5661bac376fb8b07aa633ae20264621857fb9c2b159343ade2a0e1"
+    },
+    {
+      "source_id": "body",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/19409",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "AOT functionalization\n\ninvocation-local padding and masking\n\n197.40 token/s | 212.01 token/s\n\n40.08 ms | 37.31 ms\n\nEmbedding collective payloads are unchanged",
+      "sha256": "503124b3cea5dc4dccb1977b6a05acc066746957c4e565322314118407349b51"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "date",
+      "source_id": "metadata",
+      "locator": "merged_at",
+      "quote": "2026-10-23T01:06:26Z"
+    },
+    {
+      "evidence_id": "problem",
+      "source_id": "body",
+      "locator": "What this PR does",
+      "quote": "AOT functionalization"
+    },
+    {
+      "evidence_id": "mechanism",
+      "source_id": "body",
+      "locator": "What this PR does",
+      "quote": "invocation-local padding and masking"
+    },
+    {
+      "evidence_id": "throughput",
+      "source_id": "body",
+      "locator": "End-to-end performance / throughput row",
+      "quote": "197.40 token/s | 212.01 token/s"
+    },
+    {
+      "evidence_id": "tpot",
+      "source_id": "body",
+      "locator": "End-to-end performance / Client TPOT row",
+      "quote": "40.08 ms | 37.31 ms"
+    },
+    {
+      "evidence_id": "boundary",
+      "source_id": "body",
+      "locator": "Profiling evidence",
+      "quote": "Embedding collective payloads are unchanged"
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}

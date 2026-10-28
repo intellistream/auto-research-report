@@ -1,0 +1,155 @@
+{
+  "schema_version": "2.0",
+  "card_id": "paper-cake",
+  "title": "CANNBot-CAKE：基于设备反馈生成与迭代优化 Ascend 算子",
+  "origin": {
+    "kind": "paper",
+    "url": "https://arxiv.org/abs/2610.31034v1",
+    "identifier": "arXiv:2610.31034",
+    "version": "v1"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "first_submission",
+    "time": {
+      "precision": "exact",
+      "timestamp": "2026-10-22T10:12:45Z",
+      "day": null,
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "date"
+    ],
+    "date_note": "只证明 arXiv v1 提交时间，公开公告日期需要另证。"
+  },
+  "evidence_temporality": "versioned_record",
+  "relevant": true,
+  "relevance_reason": "面向 Ascend 算子生成与优化，机制可借鉴；没有证明 vllm-ascend 服务提速。",
+  "category": "kernel",
+  "problem": {
+    "text": "Ascend 高性能算子开发依赖专业知识，生成可运行版本后仍需设备反馈定位性能瓶颈。",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "mechanism"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "通过多 DSL 路由生成算子，再以正确性、性能和剖析反馈迭代候选；经审核的经验供后续任务复用。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "mechanism",
+        "reuse"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "作者在 Ascend 950PR 的53项 CANN-Bench v1.1 算子上报告平均加速比1.334；这是算子层聚合结果。",
+      "basis": "author_measurement",
+      "evidence_ids": [
+        "ratio",
+        "hardware"
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "measurement_id": "aggregate-ratio",
+      "metric": "average operator performance speedup",
+      "unit": "x",
+      "level": "microbenchmark",
+      "direction": "higher",
+      "baseline": null,
+      "optimized": null,
+      "ratio_min": "1.334",
+      "ratio_max": "1.334",
+      "comparison": "reported_ratio",
+      "attribution": "combined",
+      "statistic": "作者报告的聚合平均加速比",
+      "conditions": {
+        "hardware": "Ascend950PR",
+        "model": null,
+        "precision": null,
+        "parallelism": null,
+        "workload": "CANN-Bench v1.1；53算子；每项20标准与80隐藏用例；2026-10-15榜单快照",
+        "baseline_revision": "各算子基线，统一提交未提供",
+        "candidate_revision": "跨基准1.1.0–1.1.2分别选择最佳结果",
+        "repetitions": null
+      },
+      "evidence_ids": [
+        "ratio",
+        "hardware"
+      ],
+      "limitations": [
+        "无法从单一聚合值恢复各算子绝对基线与耗时。"
+      ]
+    }
+  ],
+  "no_measurement_reason": null,
+  "limitations": [
+    "仅对照作者原文，未独立复现实验。",
+    "EngramGateFusion案例使用不同设备条件，不能与950PR聚合结果混合归因。"
+  ],
+  "unknowns": [
+    "首次公开公告时间未核实；不能据提交时间把它认定为10月23日新发表。",
+    "目标 vLLM 或 vllm-ascend 服务级效果未提供。"
+  ],
+  "sources": [
+    {
+      "source_id": "metadata",
+      "url": "https://arxiv.org/abs/2610.31034",
+      "kind": "metadata",
+      "version": "arXiv v1",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "22 Oct 2026 10:12:45 UTC",
+      "sha256": "233d62547bf76dc2229ef62ae4053f003896b9d2de8ba61026cc6b50e806b9d6"
+    },
+    {
+      "source_id": "paper",
+      "url": "https://arxiv.org/html/2610.31034v1",
+      "kind": "paper",
+      "version": "arXiv v1",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "separate Generation and Evolution modes\n\nreviewed knowledge reuse\n\n1.334\n\nAscend 950PR",
+      "sha256": "ef78bd4c0cfb74195e8568714aec9f95ff54ad68290127d8a8973de4ba3fb580"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "date",
+      "source_id": "metadata",
+      "locator": "Submission history / v1",
+      "quote": "22 Oct 2026 10:12:45 UTC"
+    },
+    {
+      "evidence_id": "mechanism",
+      "source_id": "paper",
+      "locator": "Abstract",
+      "quote": "separate Generation and Evolution modes"
+    },
+    {
+      "evidence_id": "reuse",
+      "source_id": "paper",
+      "locator": "Abstract",
+      "quote": "reviewed knowledge reuse"
+    },
+    {
+      "evidence_id": "ratio",
+      "source_id": "paper",
+      "locator": "Abstract / average performance speedup",
+      "quote": "1.334"
+    },
+    {
+      "evidence_id": "hardware",
+      "source_id": "paper",
+      "locator": "Section 6 Setup",
+      "quote": "Ascend 950PR"
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}
