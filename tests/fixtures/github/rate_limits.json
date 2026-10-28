@@ -1,0 +1,4 @@
+[
+  {"status": 429, "headers": {"Retry-After": "2"}, "body": {"message": "Synthetic secondary rate limit"}},
+  {"status": 403, "headers": {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1792886403"}, "body": {"message": "Synthetic primary rate limit"}}
+]
