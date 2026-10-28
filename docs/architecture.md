@@ -1,19 +1,38 @@
 # 架构与数据契约
 
-本文描述现有 v1 运行链。新增的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 已提供原型及真实开发样本，通过 `validate-evidence` 独立验证；尚未替换下述 v1 输入与分析接口。
+最近核对：**2026-10-28，T1–T11 合入后**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
-2026-10-28：新增 `collect` 执行前缀及 [统一研究工作流协议](operator-contracts.md)。`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt` 已通过真实 SAGE 运行；`CollectionBundle` 是跨来源采集契约，v2 EvidenceCard 是后续分析契约。下一阶段从持久化检查点接入完整性检查与任务级研究闭环。两条当前可执行链见 README；完整目标图不等于已实现能力。
+`collect` 是另一条独立执行链：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集实现为 GitHub。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
 
 ```mermaid
-flowchart LR
-    A[标准化快照] --> B[SAGE SnapshotSource]
-    B --> C[时间窗与去重]
-    C --> D[逐条分析与引用校验]
-    D --> E[草稿渲染]
-    E --> F[保存报告和运行清单]
+flowchart TB
+    SnapshotSource["SnapshotSource · BatchFunction"] --> SelectDailyEvents["SelectDailyEvents · MapFunction"]
+    SelectDailyEvents --> AnalyzeEvents["AnalyzeEvents · MapFunction"]
+    AnalyzeEvents --> ReviewLoop["ReviewLoopOperator · MapFunction<br/>卡片 Review / Search / Research 循环"]
+    ReviewLoop --> RenderDraft["RenderDraft · MapFunction"]
+    RenderDraft --> ReportReviewLoop["ReportReviewLoopOperator · MapFunction<br/>报告 Review / Compose 循环"]
+    ReportReviewLoop --> SaveRun["SaveRun · SinkFunction"]
+    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class SnapshotSource arrSource
+    class SelectDailyEvents,AnalyzeEvents,ReviewLoop,RenderDraft,ReportReviewLoop arrMap
+    class SaveRun arrSink
 ```
 
-当前是单机、有限输入批处理。各阶段均为真实 SAGE 算子；分析算子暂时串行处理整个批次。后续在不改变契约的情况下调整为每事件数据流和有界并发。暂不使用分布式环境。
+七个算子均为真实 SAGE 算子，并行度均为 1。SnapshotSource 发出一条包含整份快照的 dict 后返回 StopSignal；各 MapFunction 逐步扩充同一批次，SaveRun 消费整个批次。当前没有事件/卡片级 `flatmap`，没有有界并发，也没有分布式执行。
+
+| 算子 | 写入或更新的批次字段（其余字段保留） |
+| --- | --- |
+| SnapshotSource | `snapshot` |
+| SelectDailyEvents | `events`：目标日筛选、去重后的事件列表 |
+| AnalyzeEvents | `cards`、共享 `trace: Trace`、`budgets: dict[card_id, Budget]`；fixture 的 budgets 为空 |
+| ReviewLoopOperator | 更新 `cards`；新增 `review_log`，使用共享 trace 和每卡预算 |
+| RenderDraft | `report_structured: StructuredReport`、`report: str` |
+| ReportReviewLoopOperator | 更新两个报告字段；新增 `report_review`、`report_review_issues`、`report_review_reason`、`report_review_log` |
+| SaveRun | 写文件及 manifest，结束这条流 |
+
+SAGE 0.3.2.4 的 LocalEnvironment/DataStream 不支持此处所需的图回边；两个循环分别在单个 MapFunction 内部执行。flownet 的 `loop()` 尚未验证，未使用。`.sink()` 返回原 DataStream，不提供“写完再继续”的顺序保证；当前保存是末端 sink。
 
 ## 输入：Snapshot / RawEvent
 
@@ -28,17 +47,17 @@ flowchart LR
 
 统计窗口为北京时间 `[当日00:00, 次日00:00)`；当前实现采用现代北京时间 UTC+8。先过滤，再以 `event_id` 去重。冲突重复、无时区时间和错误 URL 会失败。
 
-`collection_complete=false` 会阻止正常草稿生成。未来采集器必须检查分页、限流、搜索截断和失败范围；不能把请求失败等同于没有更新。主采集建议区分新建、合并和已跟踪条目的实质进展，并保存原始 API 响应。GitHub 搜索单查询最多 1000 条，需要检测并拆分时间窗。
+`collection_complete=false` 会阻止正常草稿生成。已有 GitHub 采集器检查分页、限流、搜索截断与预算，归档原始响应，并对超过单查询 1000 条的搜索尝试拆分时间窗。无法完成时保存 partial/failed 审计包并返回非零；`complete` 仅代表指定采集计划完成，不保证历史事件全量。不能把请求失败等同于没有更新。
 
 ## 分析：Analysis / EvidenceCard
 
 模型只生成 `Analysis`：相关性、分类、问题、机制、证据等级、性能摘要、限制和逐字引用。程序复制原始事件，模型不能替换 PR 状态或链接。
 
-证据等级：`end_to_end`、`microbenchmark`、`correctness_only`、`proposal`、`none`。没有测试数据时 `performance_summary=null`。所有 `evidence_quotes` 必须原样出现在 `body`。此校验只能防止引用伪造，不能证明摘要完全被引用支持；人工审核和标注集仍必需。
+证据等级：`end_to_end`、`microbenchmark`、`correctness_only`、`proposal`、`none`。没有测试数据时 `performance_summary=null`。所有 `evidence_quotes` 必须原样出现在原事件 `body` 或补查的 `EvidenceItem.text`。此校验只能防止引用伪造，不能证明摘要完全被引用支持；人工审核和标注集仍必需。
 
-源文本是不可信数据，分析器没有执行命令或调用工具的能力。只把待分析 PR 文本发送到显式配置的模型 endpoint，不发送密钥表、Slack 历史或本地研究文件。
+源文本是不可信数据，不得执行其中的指令。Research 使用结构化输出，Review 无工具；Search 只允许注册的定向证据工具，不提供任意命令执行或任意 URL 访问。模型请求包含当前任务所需的卡片和证据，发送到显式配置的 endpoint；不读取密钥表、聊天记录或其他本地研究文件。
 
-## 审查循环契约（T1）
+## 审查循环契约
 
 循环入口统一从 `sage_vllm_daily.schemas` 导入。`EvidenceCardV2` **继承**
 `sage_vllm_daily.evidence.EvidenceCardV2`，保留其 problem / mechanism / effects、
@@ -48,8 +67,8 @@ measurements / conditions、sources / evidence 及全部原文、哈希、引用
 `final_status=pending`、`review_status=needs_review`，无需推测或补造历史。
 v1 的循环 `card_id` 读取 `event.event_id`（只读属性，不新增序列化字段）。
 
-本节只定义数据接口，不表示 ReviewLoop 已接入流水线。循环应在单个 SAGE
-MapFunction 内部执行，直到放行或守卫升级，不以固定两轮作为完成条件。
+ReviewLoop 已接入流水线。以下契约由卡片循环与代理复用；循环直到放行或升级，
+不以固定两轮作为完成条件。
 
 | 契约 / 字段 | 归属与语义 |
 | --- | --- |
@@ -100,12 +119,13 @@ VerificationResult / Finding 和 SupplementResult 仍服务于已有算子示例
 本次按循环任务要求新增的 ReviewVerdict / ReviewIssue 是卡片轮次反馈，SearchOutcome
 是按问题汇总的检索结果，不替代原始 materials。旧 Finding 只有 blocking / warning，
 也没有 search_hint、稳定指纹和 claim_checks，不能无损强制转换成新接口。
-后续 T6–T9 应显式绑定 task_id / card_id、revision / round、claim_id / field，
-从 SupplementResult.materials 去重后生成 SearchOutcome。不得沿用旧 DecisionInput
+当前日报主链直接使用 EvidenceCard / EvidenceItem / ReviewVerdict / SearchOutcome，
+尚未通过旧 AnalysisRevision / SupplementResult 编排。后续统一工作流接线须显式绑定
+task_id / card_id、revision / round、claim_id / field，并转换 materials。不得沿用旧 DecisionInput
 默认两轮作为新循环策略，也不得把旧 pass 直接当作新自动放行。
 
-由于本任务只允许修改 schemas.py，原 evidence.py、导出的 v2 JSON Schema 和
-workflow 模板仍表示旧 v2 基础契约。需要循环字段的调用方应使用
+原 evidence.py、导出的 v2 JSON Schema 和 workflow 模板仍表示 v2 基础契约。
+需要循环字段的调用方应使用
 `schemas.EvidenceCardV2` 及其 `model_json_schema()`；旧基础类型不能读取带扩展字段的
 完整 JSON，直接经旧 AnalysisRevision 序列化也不能保证保留扩展状态。接线任务须显式
 维护循环卡片，模板和旧入口的同步升级交由后续任务处理，不以静默丢字段兼容。
@@ -113,7 +133,77 @@ workflow 模板仍表示旧 v2 基础契约。需要循环字段的调用方应�
 离线 fixture 见 `examples/review/`：correct、overclaim、number_mismatch 三张合成 v2
 卡共享同一原文及哈希；后两张分别夸大为端到端吞吐、将 80 us 错写为 70 us。
 `expected-verdicts.json` 单独保存预期结果，卡片均保持 pending / needs_review，
-不能把测试标签作为真实审查历史。它们验证契约可承载待审错误，不宣称规则审查器已实现。
+不能把测试标签作为真实审查历史。规则审查与模型审查均已实现；这些样例用于契约和回路验证，
+更完整的埋错评估位于 `examples/eval/`。
+
+## 卡片审查流程与放行标准
+
+`AnalyzeEvents` 在 fixture 模式读取预制 Analysis，在模型模式调用 ResearchAgent.analyze。
+模型模式从初次分析开始创建每卡 Budget，传入后续审查、补查与修订，不能每轮重置。
+`ReviewLoopOperator` 只审查 relevant 卡片，为 v1 原 event.body 建立初始 EvidenceItem；
+非相关卡仍保存，但不进入报告正文或“待核实”。循环只接受全新 pending 卡，尚不支持恢复历史轮次。
+
+每轮先检查预算，再用去掉 review_history / revision_notes 的全新卡片视图审查。
+CompositeReviewer 合并规则与模型问题，模型 pass 不能覆盖规则失败。
+通过则结束；未通过先检查守卫，需要补查时把 `target=search` 的问题交给 SearchAgent，
+追加新证据并核验逐问题的 SearchOutcome，再由 ResearchAgent.revise 修订，进入下一轮。
+直接收到 escalate 也立即终止。修订不得改变卡片身份或 v1 原始事件；循环自己维护证据和审查状态。
+
+放行须同时满足：
+
+1. 规则层零问题（包括规则层 minor）；LLM 层没有 blocker / major，最终判决为 pass。
+2. 每条待发布的 problem、mechanism、performance 声明都有匹配的 ClaimCheck；有声明时空列表不能放行。
+3. claim 为 supported，或为 partial 且 limitations 中有包含完整 claim 并附额外限制文字的条目；所有 check 均不能是 unsupported。
+4. 所需 evidence_item_ids 非空且存在于当前卡片，身份、轮次、schema 和引用校验通过。
+
+LLMReviewer 使用 temperature=0 的新上下文，核验引用及 claim 覆盖，不以 Research 的修订解释作为证据。
+fixture 模式只用规则层生成 claim checks；其 supported 不代表自然语言语义已核实。
+`passed / auto_passed` 仅表示自动门控通过，所有报告仍待人工审核。
+
+SearchAgent 连接 GitHub PR 正文、评论、评审、diff 与 arXiv 指定版本元数据、章节、表格等定向工具。
+它不负责全网发现或 arXiv 批量采集。日报主链补查截止为目标日结束前一微秒；eval 使用卡片 observed_at。
+新增证据按 locator 去重，复用 ID 指向另一定位会失败；`found=true` 但没有实际新增定位不计作补查进展。
+工具失败不是空结果，不能据此宣称“无证据”。
+
+## 守卫与资源边界
+
+| 守卫 | 触发条件与结果 |
+| --- | --- |
+| `no_progress` | 连续 `no_progress_rounds=2` 轮问题指纹集合不变，升级人工；不是固定执行两轮 |
+| `oscillation` | 未放行的内容哈希重复此前某轮；卡片哈希忽略证据和审查元数据，报告哈希忽略来源 URL/引文但保留事实与顺序 |
+| `search_exhausted` | 同一 evidence_gap 指纹连续两次补查无实际新证据；有新增则重置该计数；仅卡片循环适用 |
+| `budget` | 每卡默认 16384 token、16 次工具调用、120 秒；超出预算升级人工 |
+| `max_rounds` | 默认 8 轮的安全上限；CLI 用 `--max-review-rounds` 同时配置卡片和报告循环 |
+
+预算在各操作前后检查；通过审查优先于内容守卫，否则依次检查无进展、振荡、轮数上限。
+补查后立即检查枯竭。因此默认无进展阈值可能先于第二次补查触发；不能保证每种守卫都在同一运行中出现。
+已完成的调用恰好达到 token/工具额度可结束，下一次调用会被阻止；墙钟达到上限即超时。
+同步 Python 工具无法中途强制抢占，超时会在返回后检查。模型模式 Budget 从初次分析持续计时，
+也包含批内等待后续阶段的墙钟时间。
+
+报告有独立 Budget，使用同一 LoopGuardConfig 的限额和轮数，不与某张卡的余额混用。
+卡片/报告审查直接要求人工升级时不必等待守卫。守卫停止的结果是 escalated，不是 pass。
+
+## 报告审查循环
+
+RenderDraft 用已定案卡片生成 StructuredReport 与 Markdown：相关 auto_passed 卡进正文，
+相关 pending/escalated 卡进“待核实”，非相关卡只计入统计。重点按证据等级优先级、card_id 排序，
+不是基于真实影响力的语义排名。
+
+ReportReviewLoopOperator 在一个 MapFunction 内执行 Review / Compose 循环。
+规则核对可信日期和采集元数据、模板标题/分栏、条目去重与待核实覆盖、状态、事实/限制与卡片投影、重点顺序及理由。
+已放行条目可以整项省略；待核实条目及问题必须完整保留。
+默认 ExtractiveComposer 从卡片恢复报告，重排或恢复已有条目，不生成新证据或新事实。
+报告级 `claim_checks=[]` 是合法协议：事实通过逐条对照卡片和 issues 检查，不能套用卡片的 claim 覆盖规则。
+
+CLI 的 `demo` / `run` 默认仅使用报告规则层；可在 Python `run_pipeline(report_reviewer=..., report_composer=...)`
+注入模型 reviewer / composer。已有 LLMReportReviewer 使用全新上下文、temperature=0，检查跨条目矛盾、
+重点排序及新增结论；规则失败仍不能被模型 pass 覆盖。报告循环不搜索、不修改卡片，无补查枯竭守卫。
+`--no-review` 只跳过卡片审查，报告循环照常执行，不能借报告 pass 把 pending 卡升级成正文结论。
+
+报告升级时返回可信卡片重新组合的 reference 草稿，Markdown 标注报告未获自动放行并列出待处理问题；
+失败候选保留在 report_review_log，而不作为最终正文。报告状态独立保存在 manifest.report_review，
+不改变卡片状态，也不改变整份报告 needs_review 的人工审核要求。
 
 ## 输出与失败语义
 
@@ -122,8 +212,46 @@ workflow 模板仍表示旧 v2 基础契约。需要循环字段的调用方应�
 - `events.jsonl`：窗口内去重后的事件。
 - `cards.jsonl`：包括未入选条目的全部分析，便于检查漏选。
 - `report.md`：待审核草稿，保留来源、状态观测时间和原文证据。
-- `manifest.json`：输入摘要、SAGE 版本、模型、时间窗、条目计数和审核状态，不含密钥。
+- `report.json`：最终 StructuredReport；报告自动审查状态另存于 manifest。
+- `review_log.jsonl`：每卡每轮的 before、review_verdict、search_outcomes、added_evidence、最终 verdict、after、usage、guard。before 是去掉历史和辩解的审查输入；after 是含累计历史的完整卡片。审查前预算耗尽时无 review_verdict。按 card_id / round 回放；空日志也会建文件。
+- `report_review_log.jsonl`：每报告每轮的 before、review_verdict、verdict、after、usage、guard，使用 report_id / round 关联；升级轮的 after 可能是被拒绝的候选，最终 report.json 为安全回退结果。
+- `trace.jsonl`：共享 harness 的 LLM/工具调用元数据，包含角色、card_id、round、请求哈希、模型、token（缺少服务端 usage 时标记估算）、耗时、脱敏参数和状态；不保存 prompt、响应正文或认证头。fixture demo 没有真实模型/工具调用，文件为空。注入的报告代理须自行传入共享 Trace，当前报告算子不会自动汇总外部代理 trace。
+- `manifest.json`：输入摘要、SAGE 版本、模型、时间窗、计数，以及 review_enabled / review_mode / review_guard、每卡 review_rounds、auto_passed_cards、escalated_cards、guard_triggers；另存 report_review / issues / reason / rounds 和 report_guard_triggers。始终标记 `status=draft_ready`、`review_status=needs_review`，不含密钥。
 
-只有所有步骤完成后，`.pending` 目录才改名为最终目录。失败返回非零退出码，不生成完整报告清单；可能保留 `.pending` 目录用于检查。重跑生成新 run，保留审计轨迹。
+只有 SaveRun 的文件写入完成后，`.pending` 目录才改名为最终目录。重跑生成新 run。
+日志随 SaveRun 一起落盘，并非逐轮持久化：此前进程失败时，内存中的 review_log / trace 可能尚未写入。
 
-v1 分析链没有自动发布、模型自动重试、失败恢复、跨后端自动切换或质量评分。新采集前缀提供 HTTP 有限重试与归档重放，尚未提供完整任务恢复。不要把“生成 JSON”当作“通过事实审核”。
+| 情形 | 运行结果 |
+| --- | --- |
+| 卡片守卫触发或 reviewer 主动升级 | 保存 escalated 卡及未解决问题，相关卡只进“待核实”；其余步骤完成时 CLI 返回 0 |
+| 报告守卫触发或主动升级 | 保存安全回退草稿、问题和失败候选日志；manifest.report_review=escalated，完成写盘时 CLI 返回 0 |
+| 报告 reviewer/composer 的 HarnessError、ValueError、TypeError | 循环捕获并以 `agent_error` 升级；不持久化异常正文 |
+| 快照不完整、来源模式错误、事件超预算、卡片模型/工具/契约错误 | 不伪装成空更新或放行；卡片循环仅捕获 BudgetExceeded，其他错误向上传播，CLI 返回非零 |
+| 初次 AnalyzeEvents 预算耗尽 | 还未进入卡片循环，属于运行失败，不保证能产出 escalated 卡 |
+| 写盘失败或 SAGE 结束但没有最终 manifest | 返回非零；可能保留 `.pending`，不得当作成功产物；完整性不能仅凭目录存在判断 |
+
+自动审查升级与运行失败是不同结果。退出 0 / draft_ready 都不代表事实审核通过；须同时查看卡片状态、
+report_review 和人工审核意见。没有自动发布、持久化循环恢复或模型备用切换。
+已有 harness 对传输/结构化输出提供有限重试，采集器也有 HTTP 有限重试；它们不构成整次任务恢复。
+
+## 评估报告与质量边界
+
+`sage-daily eval --suite examples/eval --mode fixture` 是独立评估命令，调用真实卡片循环，
+规则 reviewer 配合空补查 fake 和脚本修订，零 token、无网络。显式 `--mode llm` 才使用真实三类代理。
+默认 5 张开发对照卡与 16 个单类埋错变体，覆盖层级外推、数字改写、条件缺失、GPU 外推 Ascend、
+无数据收益和引用错配。开发对照卡仍待课题组接受，不是独立人工金标准。
+
+默认产物位于 `outputs/eval/<mode>/`：
+
+- `eval_report.md`：各类检出率、gold 误报率、修复后放行率、错误放行率、未判定放行、轮数、成本、守卫与回归提示。
+- `eval_results.jsonl`：首行 summary，其余逐 case 保存输入/最终卡、埋错路径与前后值、首审问题、逐轮日志、独立 oracle 和成本。
+- `eval_results.previous.jsonl`：覆盖已有结果前备份上一份 JSONL；同一目录不能并发写入。eval 不额外写独立 trace.jsonl，成本和轮次保存在结果内。
+
+检出率按初审命中预期 issue_type + field 统计；误报率为 gold 首审非 pass 比例（含执行失败）；
+修复放行为最终 auto_passed 且 oracle=fixed 的变体比例；错误放行为 auto_passed 且 oracle=present / 全部变体，
+另报其在已放行变体中的比例。oracle 对照注入内容和 gold，不采信 reviewer 或修订说明；
+其他改写/删结论判为 unknown，不能算修复成功。执行失败留在分母中，不计 pass。
+
+退出码 0 表示完成且无可比回归，1 表示指标回归，2 表示输入/配置或 case 执行失败；0 不是质量达标证明。
+仅签名匹配的模式、种子、守卫和模型配置等结果可比较。样本量小且同源变体相关，fixture 脚本修复也不代表真实 Research 能修好。
+详细定义见[评估说明](../examples/eval/README.md)；其中历史基线须按其日期/版本解读，当前结果以本次生成的报告为准。
