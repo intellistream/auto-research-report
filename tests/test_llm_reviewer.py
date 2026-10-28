@@ -217,7 +217,9 @@ def test_every_non_supported_claim_requires_exact_issue(card, status):
         lambda r: r.update(card_id="another-card"),
         lambda r: r.update(round=9),
         lambda r: r["claim_checks"].pop(0),
-        lambda r: r["claim_checks"].append(copy.deepcopy(r["claim_checks"][0])),
+        lambda r: r["claim_checks"].append(
+            {**copy.deepcopy(r["claim_checks"][0]), "verdict": "unsupported"}
+        ),
         lambda r: r["claim_checks"][0].update(evidence_item_ids=["invented"]),
         lambda r: r["claim_checks"][0].update(evidence_item_ids=[]),
         lambda r: r["claim_checks"][0].update(source_ids=["invented"]),
@@ -287,6 +289,53 @@ def test_schema_retry_can_fix_missing_issue(card):
     bad["issues"] = []
     verdict, requests = run(card, [bad, good])
     assert verdict.decision == "revise" and len(requests) == 2
+
+
+@pytest.mark.parametrize("fingerprint", ["", "not-a-hash"])
+def test_model_written_fingerprint_is_ignored_and_derived(card, fingerprint):
+    # Live Qwen output filled the derived field with "" and failed validation.
+    reply = disputed(card)
+    reply["issues"][0]["fingerprint"] = fingerprint
+    verdict, requests = run(card, [reply])
+    issue = verdict.issues[0]
+    assert len(requests) == 1
+    assert issue.fingerprint == issue.make_fingerprint(issue.field, issue.issue_type, issue.claim)
+
+
+def test_schema_shown_to_model_omits_derived_fingerprint(card):
+    _, requests = run(card, [response(card)])
+    system = requests[0]["messages"][0]["content"]
+    assert '"fingerprint"' not in system.split("Final JSON schema:")[-1]
+
+
+def test_agreeing_repeated_claim_checks_are_merged(card):
+    reply = response(card)
+    claim = reply["claim_checks"][3]["claim"]
+    reply["claim_checks"].insert(4, copy.deepcopy(reply["claim_checks"][3]))
+    count = len(reply["claim_checks"])
+    verdict, requests = run(card, [reply])
+    assert len(requests) == 1 and verdict.decision == "pass"
+    assert [c.claim for c in verdict.claim_checks].count(claim) == 1
+    assert len(verdict.claim_checks) == count - 1
+
+
+def test_coverage_error_names_unchecked_units(card):
+    bad = response(card)
+    dropped = bad["claim_checks"].pop()
+    verdict, requests = run(card, [bad, response(card)])
+    retry_system = requests[1]["messages"][0]["content"]
+    assert verdict.decision == "pass" and len(requests) == 2
+    assert dropped["source_ids"][0] in retry_system
+
+
+def test_retry_prompt_names_the_violated_rule_without_echoing_output(card):
+    bad = disputed(card, kind="overclaim", target="human")
+    bad["escalate_reason"] = "SECRET-LOOKING-OUTPUT-VALUE"
+    verdict, requests = run(card, [bad, disputed(card)])
+    retry_system = requests[1]["messages"][0]["content"]
+    assert verdict.decision == "revise" and len(requests) == 2
+    assert "Human targets must be blocking evidence gaps" in retry_system
+    assert "SECRET-LOOKING-OUTPUT-VALUE" not in retry_system
 
 
 def test_budget_and_http_errors_do_not_retry(card):

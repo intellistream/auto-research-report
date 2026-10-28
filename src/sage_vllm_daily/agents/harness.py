@@ -37,7 +37,21 @@ the supplied final schema, or a tool request when tools are explicitly enabled.
 
 
 class HarnessError(RuntimeError):
-    pass
+    def __init__(self, message: str = "", *, details: list[dict] | None = None):
+        super().__init__(message)
+        # Locations, error types and application-authored validator messages only.
+        self.details = list(details or [])
+
+
+def safe_validation_details(error: ValidationError) -> list[dict]:
+    """Error locations and types; messages only for our own validators, never inputs."""
+    details = []
+    for item in error.errors():
+        detail = {"loc": list(item["loc"]), "type": item["type"]}
+        if item["type"] == "value_error":
+            detail["msg"] = str(item.get("ctx", {}).get("error", ""))[:200]
+        details.append(detail)
+    return details
 
 
 class BudgetExceeded(HarnessError):
@@ -485,17 +499,20 @@ class AgentHarness:
             return result
         except ValidationError as error:
             self.trace.status(response.trace_index, "validation_error")
+            # Do not echo invalid values; validator messages are application-authored.
+            details = self.trace.clean(safe_validation_details(error))
             if retries >= self.max_retries:
                 raise HarnessError(
-                    "Model output failed schema validation after bounded retries"
+                    "Model output failed schema validation after bounded retries",
+                    details=details,
                 ) from None
-            # Do not echo invalid values or custom-validator exception messages.
-            details = [{"loc": list(item["loc"]), "type": item["type"]} for item in error.errors()]
             messages.append(
                 {
                     "role": "user",
                     "content": "Output schema validation failed. Correct these errors: "
-                    + untrusted_source(json.dumps(self.trace.clean(details)), "validation-errors"),
+                    + untrusted_source(
+                        json.dumps(details, ensure_ascii=False), "validation-errors"
+                    ),
                 }
             )
             return None

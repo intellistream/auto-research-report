@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from pydantic import Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from sage_vllm_daily.agents import AgentHarness, Budget, HarnessError, LLMClient
 from sage_vllm_daily.review.profile import ReportProfile
@@ -21,6 +22,7 @@ from sage_vllm_daily.schemas import (
     EvidenceCard,
     EvidenceCardV2,
     NonEmptyText,
+    ReviewIssue,
     ReviewVerdict,
 )
 
@@ -42,6 +44,19 @@ class _AnchoredCheck(ClaimCheck):
 
     source_ids: list[NonEmptyText] = Field(min_length=1)
     limitation_quotes: list[NonEmptyText] = Field(default_factory=list)
+
+
+class _ModelIssue(ReviewIssue):
+    """Issue as the model writes it; the fingerprint is always derived by code."""
+
+    fingerprint: SkipJsonSchema[str] = Field(default="", pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_derived_fingerprint(cls, data):
+        if isinstance(data, dict):
+            data = {key: value for key, value in data.items() if key != "fingerprint"}
+        return data
 
 
 def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
@@ -127,7 +142,28 @@ def _response_schema(card: Card, fields: dict[str, str], limitations: set[str]):
     evidence_ids = {item.item_id for item in card.evidence_items}
 
     class GroundedReview(ReviewVerdict):
+        issues: list[_ModelIssue]
         claim_checks: list[_AnchoredCheck] = Field(min_length=1)
+
+        @model_validator(mode="before")
+        @classmethod
+        def merge_repeated_checks(cls, data):
+            # Live models repeat one atom for several source units; merging agreeing
+            # repeats keeps coverage intact, while disagreeing repeats still fail below.
+            if not isinstance(data, dict) or not isinstance(data.get("claim_checks"), list):
+                return data
+            merged: dict[tuple, dict] = {}
+            for check in data["claim_checks"]:
+                if not isinstance(check, dict):
+                    return data
+                key = (check.get("field"), check.get("claim"), check.get("verdict"))
+                if key not in merged:
+                    merged[key] = dict(check)
+                    continue
+                for name in ("evidence_item_ids", "source_ids", "limitation_quotes"):
+                    values = list(merged[key].get(name) or []) + list(check.get(name) or [])
+                    merged[key][name] = list(dict.fromkeys(values))
+            return {**data, "claim_checks": list(merged.values())}
 
         @model_validator(mode="after")
         def check_grounding(self):
@@ -135,7 +171,7 @@ def _response_schema(card: Card, fields: dict[str, str], limitations: set[str]):
                 raise ValueError("Review must match current card and round")
             checks = {(c.field, c.claim): c for c in self.claim_checks}
             if len(checks) != len(self.claim_checks):
-                raise ValueError("Duplicate claim checks")
+                raise ValueError("The same claim was given conflicting verdicts")
             covered = set()
             for check in self.claim_checks:
                 if not set(check.evidence_item_ids) <= evidence_ids:
@@ -153,7 +189,8 @@ def _response_schema(card: Card, fields: dict[str, str], limitations: set[str]):
                 if check.verdict != "partial" and check.limitation_quotes:
                     raise ValueError("Only partial claims use limitation_quotes")
             if covered != fields.keys():
-                raise ValueError("Every source unit must be checked")
+                missing = sorted(fields.keys() - covered)
+                raise ValueError(f"Every source unit must be checked; unchecked: {missing}")
 
             linked = set()
             for issue in self.issues:
@@ -257,6 +294,10 @@ class LLMReviewer:
                     "\nThe previous response failed output validation. Produce strict JSON; "
                     "check all source units, evidence IDs, issue links, routing and decision."
                 )
+                if error.details:
+                    system += "\nValidation errors (location, type, rule): " + json.dumps(
+                        error.details, ensure_ascii=False
+                    )
         raise AssertionError("Unreachable")
 
 
