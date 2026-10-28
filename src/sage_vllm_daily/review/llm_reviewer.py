@@ -199,6 +199,47 @@ class _GroupTrace:
         return getattr(self.trace, name)
 
 
+def _scope_to_group(data: dict, fields: dict[str, str]) -> dict:
+    """Drop checks of units outside this group, with the issues that only they support.
+
+    The model sees the whole card as context and live models also check units that
+    belong to other groups, or re-check another group's claim (e.g. a performance
+    claim anchored to condition units). Those are reviewed in their own group, so
+    such checks are out of scope here, never coverage. In-group coverage stays
+    mandatory.
+    """
+    checks = data.get("claim_checks")
+    if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
+        return data
+    kept, dropped = [], set()
+    for check in checks:
+        source_ids = check.get("source_ids")
+        if not isinstance(source_ids, list):
+            kept.append(check)
+            continue
+        in_group = [
+            source_id
+            for source_id in source_ids
+            if source_id in fields and check.get("field") in {fields[source_id], "conditions"}
+        ]
+        if in_group:
+            kept.append({**check, "source_ids": in_group})
+        elif source_ids:
+            dropped.add((check.get("field"), check.get("claim")))
+        else:
+            kept.append(check)
+    kept_keys = {(c.get("field"), c.get("claim")) for c in kept}
+    issues = data.get("issues")
+    if isinstance(issues, list):
+        issues = [
+            issue
+            for issue in issues
+            if not isinstance(issue, dict)
+            or (issue.get("field"), issue.get("claim")) not in dropped - kept_keys
+        ]
+    return {**data, "claim_checks": kept, "issues": issues}
+
+
 def _response_schema(
     card: Card,
     fields: dict[str, str],
@@ -220,6 +261,8 @@ def _response_schema(
                 # Ignore even malformed model decisions before inherited validation.
                 # Use revise provisionally; routing below derives the actual value.
                 data = {**data, "decision": "revise"}
+                issues = data.get("issues")
+                data = _scope_to_group(data, fields)
                 issues = data.get("issues")
                 if isinstance(issues, list) and not any(
                     isinstance(issue, dict) and issue.get("target") == "human" for issue in issues

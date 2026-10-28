@@ -662,13 +662,53 @@ def test_invalid_group_limit_rejected_before_http(card, limit):
     assert requests == []
 
 
-def test_group_rejects_units_outside_its_scope(card):
+def test_group_drops_checks_of_units_outside_its_scope(card):
+    # Live Qwen output checked whole-card units in every group; those are out of
+    # scope there and must neither fail the group nor count as its coverage.
+    groups, _ = fixture_groups(card)
     requests = []
-    with connection([response(card)], requests) as client:
+    with connection([response(card)] * len(groups), requests) as client:
+        verdict = LLMReviewer(client, max_retries=0).review(card, budget=Budget(card.card_id))
+    assert len(requests) == len(groups) and verdict.decision == "pass"
+    claims = [(check.field, check.claim) for check in verdict.claim_checks]
+    assert len(claims) == len(set(claims)) == len(response(card)["claim_checks"])
+
+
+def test_other_groups_claim_anchored_to_in_group_units_is_out_of_scope(card):
+    # Live Qwen re-flagged the performance overclaim inside the conditions group,
+    # anchored to condition units. It belongs to the performance group.
+    groups, replies = fixture_groups(card)
+    index = next(i for i, name in enumerate(groups) if name.startswith("C"))
+    stray = disputed(card)
+    check = next(c for c in stray["claim_checks"] if c["verdict"] != "supported")
+    replies[index]["claim_checks"].append(
+        {**check, "source_ids": list(groups[list(groups)[index]])}
+    )
+    replies[index]["issues"] = stray["issues"]
+    with connection(replies, []) as client:
+        verdict = LLMReviewer(client, max_retries=0).review(card, budget=Budget(card.card_id))
+    assert verdict.decision == "pass" and not verdict.issues
+
+
+def test_out_of_scope_issue_is_dropped_but_in_scope_coverage_still_required(card):
+    groups, replies = fixture_groups(card)
+    first = next(iter(groups))
+    stray = disputed(card)  # Performance issue, which belongs to a later group.
+    replies[0]["issues"] = stray["issues"]
+    replies[0]["claim_checks"].append(
+        next(c for c in stray["claim_checks"] if c["verdict"] != "supported")
+    )
+    requests = []
+    with connection(replies, requests) as client:
+        verdict = LLMReviewer(client, max_retries=0).review(card, budget=Budget(card.card_id))
+    assert verdict.decision == "pass" and not verdict.issues
+
+    missing = copy.deepcopy(replies[0])
+    missing["claim_checks"] = missing["claim_checks"][1:]
+    with connection([missing], []) as client:
         with pytest.raises(HarnessError) as error:
             LLMReviewer(client, max_retries=0).review(card, budget=Budget(card.card_id))
-    assert "Unknown source unit" in str(error.value.details)
-    assert len(requests) == 1
+    assert "unchecked" in str(error.value.details) and groups[first]
 
 
 @pytest.mark.parametrize("human", [False, True])
