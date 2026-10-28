@@ -92,6 +92,7 @@ def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
             for index, claim in enumerate(getattr(card, name)):
                 add(f"{name}.{index}", field, claim.model_dump(mode="json"))
         limitations = set(card.limitations)
+        seen_conditions = set()
         for index, item in enumerate(card.measurements):
             measurement = item.model_dump(mode="json")
             add(
@@ -99,10 +100,14 @@ def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
                 "performance",
                 {k: v for k, v in measurement.items() if k not in {"conditions", "limitations"}},
             )
-            # Null denotes an unknown, not an asserted experimental setting.
-            for name, value in measurement["conditions"].items():
-                if value is not None:
-                    add(f"measurements.{index}.conditions.{name}", "conditions", {name: value})
+            # Null denotes an unknown, not an asserted experimental setting. One unit per
+            # measurement, and identical condition sets once: live models skipped
+            # units when shown one near-duplicate unit per condition per measurement.
+            conditions = {k: v for k, v in measurement["conditions"].items() if v is not None}
+            key = _claim_text(conditions) if conditions else None
+            if key is not None and key not in seen_conditions:
+                seen_conditions.add(key)
+                add(f"measurements.{index}.conditions", "conditions", conditions)
             limitations.update(measurement["limitations"])
         if card.no_measurement_reason:
             add("no_measurement_reason", "performance", card.no_measurement_reason)

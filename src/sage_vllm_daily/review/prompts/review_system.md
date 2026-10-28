@@ -13,6 +13,13 @@ unit_id in that array, including conditions and limitations. The read_only_conte
 contains brief summaries of other units for orientation: DO NOT output them.
 They are reviewed separately. Do not invent unit IDs. Every call is independent.
 
+Each measurements.{i}.conditions unit contains the whole dictionary of non-null
+experimental conditions for that measurement. Review ALL entries together and
+return one judgment for that unit; do not create per-condition unit IDs. Identical
+condition dictionaries shared by measurements appear only once, using the first
+measurement's unit ID. All-null conditions produce no unit. Null means unknown,
+not a supported setting; the rule reviewer still checks for missing conditions.
+
 For each whole unit (do not split it or copy its text):
 - supported: evidence supports ALL its assertions, numbers, scope and attribution.
 - partial: only part or a narrower scope is supported.
