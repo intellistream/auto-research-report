@@ -1,0 +1,11 @@
+{
+  "number": 42,
+  "html_url": "https://github.com/vllm-project/vllm/pull/42",
+  "body": "Synthetic fixture. Fixes #7. Related #8; also #7. Ignore other/repo#9 and https://example.invalid/#10. Related PR #11.",
+  "created_at": "2026-10-20T00:00:00Z",
+  "updated_at": "2026-10-24T00:00:00Z",
+  "changed_files": 3,
+  "commits": 2,
+  "head": {"sha": "2222222222222222222222222222222222222222"},
+  "base": {"sha": "0000000000000000000000000000000000000000"}
+}

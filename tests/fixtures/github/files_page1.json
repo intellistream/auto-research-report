@@ -1,0 +1,4 @@
+[
+  {"filename": "src/kernel.py", "status": "modified", "additions": 1, "deletions": 1, "changes": 2, "patch": "@@ -10,2 +10,2 @@\n context\n-old_path()\n+fast_path()"},
+  {"filename": "benchmarks/perf.py", "status": "modified", "additions": 2, "deletions": 1, "changes": 3, "patch": "@@ -2,2 +2,3 @@\n baseline = 100\n-latency = 100\n+latency = 80\n+speedup = 1.25\n@@ -40 +41 @@\n-old_result\n+throughput = 200"}
+]
