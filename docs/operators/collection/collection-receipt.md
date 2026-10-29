@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/retrieval/pipeline.py#L45)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+本类位于 [README 当前算子图](../../../README.md#当前算子图)下方的采集图；图中使用短ID，标签保留实际类名。
+
+| 图中ID | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `Receipt` | CollectionReceipt / 校验检查点 | `Checkpoint` | 采集流程结束 |
+
 ## 职责与流程位置
 
 PersistCollectionCheckpoint → CollectionReceipt → collect结束。读取artifact_directory/manifest.json，比较SHA-256与checkpoint.manifest_sha256。
@@ -80,4 +88,4 @@ def collection_receipt():
 
 相关既有测试：[tests/test_retrieval_pipeline.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_retrieval_pipeline.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
-修改参数、输入输出、失败行为或上下游时，同一PR更新本页、样例、公共结构和[总索引](../README.md)。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../../contributing/operator-docs.md)。
+每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。

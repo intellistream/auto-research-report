@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L113)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `ReportReviewLoopOperator` | 报告审查 | `RenderDraft` | `SaveRun` |
+
 ## 职责与流程位置
 
 RenderDraft → 本节点内部run_report_review_loop → SaveRun。重新从卡片构造reference，规则核对跨条目数字、来源、栏目、状态和限制。报告级循环在一个算子内部，不经过卡片反馈边。默认不调用模型，CLI未接报告LLM参数。报告使用独立report:<day>预算，不继续消耗某一卡预算。
@@ -103,4 +111,4 @@ def report_review_loop():
 
 相关既有测试：[tests/test_report_loop.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_report_loop.py), [tests/test_pipeline.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_pipeline.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
-修改参数、输入输出、失败行为或上下游时，同一PR更新本页、样例、公共结构和[总索引](../README.md)。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../../contributing/operator-docs.md)。
+每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。

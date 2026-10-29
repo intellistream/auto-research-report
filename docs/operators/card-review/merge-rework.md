@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L199)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `MergeRework` | 汇合新卡与返工卡 | `ReworkCards`、`ResearchAgentNode` | `ReviewAgentNode` |
+
 ## 职责与流程位置
 
 ReworkCards和ResearchAgentNode的反馈先通过connect(future)合流，再进入本Map，之后到ReviewAgentNode。非终态且message.round > max_rounds+1时建立并结束异常轮次。合流由SAGE连接完成，本节点不分类卡片。
@@ -82,4 +90,4 @@ def merge_rework():
 
 相关既有测试：[tests/test_review_graph.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_graph.py), [tests/test_sage_feedback.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_sage_feedback.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
-修改参数、输入输出、失败行为或上下游时，同一PR更新本页、样例、公共结构和[总索引](../README.md)。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../../contributing/operator-docs.md)。
+每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。

@@ -4,6 +4,15 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L91)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下实例与标签按 [README 当前算子图](../../../README.md#当前算子图)核对；过滤节点的 `_1` 是图中实例后缀，不是另一种算子类。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `ReworkCards` | 进入审查 | `ExplodeCards` | `MergeRework` |
+| `ReworkCards_1` | 返工 | `ReviewAgentNode` | `SearchAgentNode` |
+
 ## 职责与流程位置
 
 两个实例共用这个类：ReworkCards为ExplodeCards → MergeRework，选择首次需要审查的消息；ReworkCards_1为ReviewAgentNode → SearchAgentNode，选择审查后仍in_loop的消息。EmptyBatch、review_disabled或passed/escalated消息被排除。不相关卡不因相关性标签而直接排除。
@@ -73,4 +82,4 @@ def rework_cards():
 
 相关既有测试：[tests/test_review_graph.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_graph.py), [tests/test_relevance_review.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_relevance_review.py), [tests/test_pipeline.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_pipeline.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
-修改参数、输入输出、失败行为或上下游时，同一PR更新本页、样例、公共结构和[总索引](../README.md)。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../../contributing/operator-docs.md)。
+每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
