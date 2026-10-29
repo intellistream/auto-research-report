@@ -1,6 +1,6 @@
 # 四段工作流协作开发指南
 
-本次交付落实职责边界、阶段契约、代码拆分和离线调试。原有 examples、scripts、schemas 不作清理；人员按[负责人登记](ownership.md)认领，目前均待定。算子细节沿用 [PR #15](https://github.com/intellistream/auto-research-report/pull/15) 合入的[手册](../operators/README.md)与[模板](../templates/operator.md)。
+本次交付落实职责边界、阶段契约、代码拆分和离线调试。原有 examples、scripts、schemas 不作清理。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 打磨 Agent 环路，ziao 负责相关工作关联及两层分类组稿；共享职责与交接要求见[负责人登记](ownership.md)。算子细节沿用 [PR #15](https://github.com/intellistream/auto-research-report/pull/15) 合入的[手册](../operators/README.md)与[模板](../templates/operator.md)。
 
 ## 从哪里开始修改
 
@@ -24,7 +24,7 @@
 
 四个逻辑阶段不要求四段各拥有独立进程。ExplodeCards 和 CollectCards 分属分析、报告职责，但由审查子图连接以形成拆卡—反馈—收齐路径；职责归属见负责人表。
 
-## 接入另一位成员开发的 Search
+## 接入 MingXuan、shiwen 共同开发的 SearchEvents
 
 当前主链输入仍是 Snapshot，搜索/输入准备阶段负责校验、筛日与去重。新的每日发现 Search 应通过这一阶段的契约进入后续分析；它的网络采集实现不由本次重构重复开发。采集不完整必须明确失败，空结果必须与失败区分。原始材料、版本、时间窗口的保真映射由提供方和接收方共同验收。
 

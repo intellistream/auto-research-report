@@ -1,19 +1,31 @@
 # 工作流职责与负责人登记
 
-具体负责人均为**待定**；认领时填写姓名或 GitHub 账号，每个范围指定一位主责，同一人可负责多项。以下职责同时覆盖代码、测试和文档；未认领不代表已经有人负责。
+以下记录已确认的团队分工，职责同时覆盖代码、测试和文档。mingxuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，具体算子分工由两人商定；Ruicheng 牵头 Agent 环路，Zhe、Changwu 参与；ziao 负责报告组稿。未明确安排的共享职责继续标为**待定**。
+
+## 三组开发任务与交接目标
+
+| 团队 | 开发目标 | 交接要求 |
+| --- | --- | --- |
+| MingXuan Kuang、shiwen（Slack 显示名 yao） | 共同设计 SearchEvents 与 AnalyzeEvents，使首次结构化分析准确贴合 PR 的实际改动 | 联合确定取材范围、输入输出与证据字段；分析结论可追溯到原始材料，区分事实、推断和缺失信息；与审查组共同验收初始卡片 |
+| Ruicheng Zhang（牵头）、Zhe Cao、Changwu Li | 打磨 ReviewAgent、SearchAgent、ResearchAgent 的职责、执行策略与内容质量 | 明确评审问题如何转成补查任务、补查证据如何支持修订、修订如何重新接受评审；提供通过、补查、重写和无法解决时的样例；三个子 Agent 的个人分工由组内商定 |
+| Ziao Wang | 将通过评审的 PR 与论文关联相关工作，按推理环节两层分类组稿，把关报告质量 | 与审查组约定通过状态、来源标识和证据交接；关联有依据、可追溯；明确两层分类的具体定义与归类规则，并与上游共同确认所需字段 |
+
+以上是开发职责和验收方向，不代表功能已经实现。当前主链仍以 Snapshot/RawEvent 为输入；论文主链、相关工作 join 和两层分类的新增模型与实现，需要相应接口和实现 PR。具体分类名称尚未确定，不在此预设。
+
+SearchEvents 负责主流程入口的事件发现与取材；SearchAgent 负责评审环路中的定向补查，两者分别由上述第一组、第二组负责。共用来源适配器时共同评审接口，避免两套互不兼容的证据结构。
 
 ## 四个子流程与代码边界
 
 | 子流程 | 主责 | 主要代码范围 | 对外交付 | 接收评审方 |
 | --- | --- | --- | --- | --- |
-| 搜索与输入准备 | 待定 | workflows/search.py、operators/search/；来源实现仍在 retrieval/、lookup/ | 快照、筛选后事件、范围与完整性信息 | 首次分析主责（待定） |
-| 首次分析与卡片生成 | 待定 | workflows/analysis.py、operators/analysis/ | 事件和初始卡片；失败时已完成卡片及安全错误记录 | 审查主责（待定） |
-| 审查与修订 | 待定 | workflows/review.py、operators/review/、review/ | 已终结卡片、逐轮记录和升级原因 | 报告主责（待定） |
-| 汇总与报告 | 待定 | workflows/report.py、operators/report/、reporting.py | 顺序恢复后的卡片、报告草稿与运行清单 | 主流程协调人和人工审核人（均待定） |
+| 搜索与输入准备 | MingXuan、shiwen 共同负责 | workflows/search.py、operators/search/；来源实现仍在 retrieval/、lookup/ | 快照、筛选后事件、范围与完整性信息 | MingXuan、shiwen 联合验收分析输入 |
+| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | workflows/analysis.py、operators/analysis/ | 事件和初始卡片；失败时已完成卡片及安全错误记录 | Ruicheng 牵头的审查组 |
+| 审查与修订 | Ruicheng 牵头；Zhe、Changwu 参与 | workflows/review.py、operators/review/、review/；模型策略在 agents/ | 已终结卡片、逐轮记录和升级原因 | ziao |
+| 汇总与报告 | ziao | workflows/report.py、operators/report/、reporting.py | 顺序恢复后的卡片、报告草稿与运行清单；后续扩展相关工作关联和两层分类 | 主流程协调人和最终发布审核人（均待定） |
 
 SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards 属于分析；六种审查节点属于审查；CollectCards/RenderDraft/ReportReviewLoopOperator/SaveRun 属于报告。反馈子图负责连接拆卡与汇总节点，节点实现仍由对应主责维护，构图调用不改变代码所有权。
 
-当前搜索阶段接收标准快照，未来每日发现 Search 接入由搜索主责负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由审查主责评审。另一开发线的采集能力不在本次重构中重复实现或删除。
+当前搜索阶段接收标准快照，未来 SearchEvents 接入由 MingXuan、shiwen 共同负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由 Ruicheng 牵头的审查组评审。另一开发线的采集能力不在本次重构中重复实现或删除。
 
 ## 共享部分
 
@@ -29,15 +41,15 @@ SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards
 
 | 范围 | 算子或材料 | 主责 | 交接评审方 |
 | --- | --- | --- | --- |
-| 采集与归档 | SourceRetrieval、PersistCollectionCheckpoint、CollectionReceipt、RequireComplete | 待定 | 输入与筛选维护者（待定） |
-| 输入与筛选 | SnapshotSource、SelectDailyEvents | 待定 | 首次分析维护者（待定） |
-| 事件分析与卡片生成 | AnalyzeEvents、ExplodeCards | 待定 | 卡片审查维护者（待定） |
-| 卡片审查与修订 | ReworkCards、MergeRework、ReviewAgentNode、SearchAgentNode、ResearchAgentNode、TerminalCards | 待定；可逐节点细分 | 相邻节点与汇总维护者（待定） |
-| 汇总与报告输出 | CollectCards、RenderDraft、ReportReviewLoopOperator、SaveRun | 待定 | 审查维护者和报告审核负责人（待定） |
+| 采集与归档 | SourceRetrieval、PersistCollectionCheckpoint、CollectionReceipt、RequireComplete | 旧流水线维护主责待定 | MingXuan、shiwen |
+| 输入与筛选 | SnapshotSource、SelectDailyEvents；后续 SearchEvents 接入 | MingXuan、shiwen | 两人联合验收首次分析接口 |
+| 事件分析与卡片生成 | AnalyzeEvents、ExplodeCards | MingXuan、shiwen | Ruicheng 牵头的审查组 |
+| 卡片审查与修订 | ReworkCards、MergeRework、ReviewAgentNode、SearchAgentNode、ResearchAgentNode、TerminalCards | Ruicheng 牵头；Zhe、Changwu 参与，逐节点分工组内商定 | 相邻节点维护者及 ziao |
+| 汇总与报告输出 | CollectCards、RenderDraft、ReportReviewLoopOperator、SaveRun | ziao | 审查组；最终发布审核人待定 |
 | 公共数据结构 | contracts/、共享类型与样例 | 待定一人统一协调 | 所有受影响模块维护者 |
 | 文档入口和规则 | docs/README、operators索引、模板与维护规范 | 待定 | 各模块主责 |
 
-认领后用具体GitHub账号/姓名替换待定；记录到对应PR。谁改实现谁同步文档，主责核对长期准确性。交接时更新人员、核对版本与待解决项，接收者运行正常例和关键失败例后记录实际结果。
+新增认领和组内分工确定后更新本表，并记录到对应 PR。谁改实现谁同步文档，主责核对长期准确性。交接时更新人员、核对版本与待解决项，接收者运行正常例和关键失败例后记录实际结果。
 
 ## 交接与分支规则
 

@@ -173,7 +173,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 ## 当前欠缺与分工
 
-协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`workflows/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。各范围负责人暂为“待定”，认领和交接见[职责表](docs/contributing/ownership.md)。搜索阶段目前仍以标准快照作为接入点，每日发现 Search 的开发继续由独立工作承接。
+协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`workflows/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段目前仍以标准快照作为接入点，SearchEvents 的开发继续由独立工作承接。
 
 新增[离线调试入口](docs/offline-debugging.md)：`sage-daily debug --stage search|analysis|review|report|all` 可按标准 JSON 独立运行子流程；`sage-daily debug --node AnalyzeEvents` 调用已有节点案例。默认不联网，各阶段 JSON 不含运行时预算和连接，重放不能当作生产断点恢复。
 
