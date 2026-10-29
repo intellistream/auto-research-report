@@ -1,0 +1,142 @@
+{
+  "SourceRetrieval": {
+    "input": {
+      "schema": "RetrievalRequest.schema.json",
+      "example": "RetrievalRequest.example.json"
+    },
+    "output": {
+      "schema": "CollectionBundle.schema.json",
+      "example": "CollectionBundle.example.json"
+    }
+  },
+  "PersistCollectionCheckpoint": {
+    "input": {
+      "schema": "CollectionBundle.schema.json",
+      "example": "CollectionBundle.example.json"
+    },
+    "output": {
+      "schema": "CollectionCheckpoint.schema.json",
+      "example": "CollectionCheckpoint.example.json"
+    }
+  },
+  "RequireComplete": {
+    "input": {
+      "schema": "CollectionCheckpoint.schema.json",
+      "example": "CollectionCheckpoint.example.json"
+    },
+    "output": {
+      "schema": "CollectionCheckpoint.schema.json",
+      "example": "CollectionCheckpoint.example.json"
+    }
+  },
+  "BuildResearchTasks": {
+    "input": {
+      "schema": "CollectionBundle.schema.json",
+      "example": "CollectionBundle.example.json"
+    },
+    "output": {
+      "schema": "TaskBatch.schema.json",
+      "example": "TaskBatch.example.json"
+    }
+  },
+  "Research": {
+    "input": {
+      "schema": "ResearchInput.schema.json",
+      "example": "ResearchInput.example.json"
+    },
+    "output": {
+      "schema": "AnalysisRevision.schema.json",
+      "example": "AnalysisRevision.example.json"
+    }
+  },
+  "Verify": {
+    "input": {
+      "schema": "VerifyInput.schema.json",
+      "example": "VerifyInput.example.json"
+    },
+    "output": {
+      "schema": "VerificationResult.schema.json",
+      "example": "VerificationResult.example.json"
+    }
+  },
+  "DecideNextAction": {
+    "input": {
+      "schema": "DecisionInput.schema.json",
+      "example": "DecisionInput.example.json"
+    },
+    "output": {
+      "schema": "Decision.schema.json",
+      "example": "Decision.example.json"
+    }
+  },
+  "PlanSupplement": {
+    "input": {
+      "schema": "SupplementInput.schema.json",
+      "example": "SupplementInput.example.json"
+    },
+    "output": {
+      "schema": "RetrievalTask.schema.json",
+      "example": "RetrievalTask.example.json"
+    }
+  },
+  "TargetedRetrieval": {
+    "input": {
+      "schema": "RetrievalTask.schema.json",
+      "example": "RetrievalTask.example.json"
+    },
+    "output": {
+      "schema": "SupplementResult.schema.json",
+      "example": "SupplementResult.example.json"
+    }
+  },
+  "ComposeReport": {
+    "input": {
+      "schema": "ReportInput.schema.json",
+      "example": "ReportInput.example.json"
+    },
+    "output": {
+      "schema": "ReportDraft.schema.json",
+      "example": "ReportDraft.example.json"
+    }
+  },
+  "ReportCheck": {
+    "input": {
+      "schema": "ReportCheckInput.schema.json",
+      "example": "ReportCheckInput.example.json"
+    },
+    "output": {
+      "schema": "ReportCheckResult.schema.json",
+      "example": "ReportCheckResult.example.json"
+    }
+  },
+  "ProposeImprovement": {
+    "input": {
+      "schema": "FeedbackBatch.schema.json",
+      "example": "FeedbackBatch.example.json"
+    },
+    "output": {
+      "schema": "ChangeCandidate.schema.json",
+      "example": "ChangeCandidate.example.json"
+    }
+  },
+  "EvaluateCandidate": {
+    "input": {
+      "schema": "EvaluationInput.schema.json",
+      "example": "EvaluationInput.example.json"
+    },
+    "output": {
+      "schema": "EvaluationResult.schema.json",
+      "example": "EvaluationResult.example.json"
+    }
+  },
+  "PlanPromotion": {
+    "input": {
+      "schema": "PromotionInput.schema.json",
+      "example": "PromotionInput.example.json"
+    },
+    "output": {
+      "schema": "PromotionDecision.schema.json",
+      "example": "PromotionDecision.example.json"
+    }
+  }
+}

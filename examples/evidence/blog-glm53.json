@@ -1,0 +1,162 @@
+{
+  "schema_version": "2.0",
+  "card_id": "blog-glm53",
+  "title": "GLM-5.3：PCP、DCP 与 Hybrid HiSparse 的组合部署",
+  "origin": {
+    "kind": "article",
+    "url": "https://vllm.ai/blog/2026-10-23-glm53-part2-pcp-dcp-hisparse",
+    "publisher": "vLLM Team",
+    "article_type": "official_blog"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "publication",
+    "time": {
+      "precision": "date",
+      "timestamp": null,
+      "day": "2026-10-23",
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "date"
+    ],
+    "date_note": "页面只给日期，没有时区或时分秒；北京时间严格窗口归属待核实。"
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": true,
+  "relevance_reason": "vLLM官方文章，直接涉及长上下文推理的并行和缓存开销。",
+  "category": "kv_cache",
+  "problem": {
+    "text": "长上下文同时受预填充计算和KV容量约束；只切分查询仍可能在各卡复制完整KV。",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "mechanism"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "PCP分担查询计算，DCP分片持久KV；解码侧结合主机内存中的Hybrid HiSparse，并通过连接器衔接P/D布局。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "mechanism"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "作者报告等吞吐下每用户交互速度为DP预填充对照的1.7–3.2倍；不能改写为吞吐提高同样倍数。",
+      "basis": "author_measurement",
+      "evidence_ids": [
+        "ratio"
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "measurement_id": "interactivity",
+      "metric": "P90 E2E-normalized output tokens/s per user at equal throughput",
+      "unit": "x",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": null,
+      "optimized": null,
+      "ratio_min": "1.7",
+      "ratio_max": "3.2",
+      "comparison": "reported_ratio",
+      "attribution": "combined",
+      "statistic": "作者报告的跨配置相对范围",
+      "conditions": {
+        "hardware": "两节点，各8×H200，共16GPU",
+        "model": "GLM-5.3",
+        "precision": "FP8 KV；模型权重精度未在所核验段落明确提供",
+        "parallelism": "PCP8×DCP8×EP8预填充；DP解码＋EP8＋Hybrid HiSparse；MTP3",
+        "workload": "AgentX；每并发重启服务；运行1小时；固定合成接受长度2.99；同吞吐比较",
+        "baseline_revision": "9e38b4111a，同vLLM构建的DP8预填充对照",
+        "candidate_revision": "测量9e38b4111a；复现gist为2537629eb2",
+        "repetitions": null
+      },
+      "evidence_ids": [
+        "ratio",
+        "acceptance",
+        "measured",
+        "repro"
+      ],
+      "limitations": [
+        "原始各点成对值未录入本种子；不能把区间端点任意配对计算百分比。"
+      ]
+    }
+  ],
+  "no_measurement_reason": null,
+  "limitations": [
+    "仅对照作者原文，未独立复现实验。",
+    "固定合成草稿接受长度不能当作真实接受率；逻辑吞吐包含缓存输入token。",
+    "测量版本与复现gist版本不同，尚未核验差异；没有Ascend实验。"
+  ],
+  "unknowns": [
+    "发布时区未提供，严格北京时间归属待核实。",
+    "各配置重复实验次数未提供。"
+  ],
+  "sources": [
+    {
+      "source_id": "metadata",
+      "url": "https://vllm.ai/blog/2026-10-23-glm53-part2-pcp-dcp-hisparse",
+      "kind": "metadata",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "October 23, 2026",
+      "sha256": "b07495160bab3f07c5e091a7244e47fe858a82d9df5345a3a35bd92aa438bfb9"
+    },
+    {
+      "source_id": "article",
+      "url": "https://vllm.ai/blog/2026-10-23-glm53-part2-pcp-dcp-hisparse",
+      "kind": "article",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "PCP splits queries; DCP splits KV.\n\n1.7–3.2×\n\nsynthetic acceptance length fixed at 2.99\n\n9e38b4111a\n\n2537629eb2",
+      "sha256": "413979e9786997807033c32ba515d3d26d03c45ec04adb86f648ae674acb09d8"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "date",
+      "source_id": "metadata",
+      "locator": "Visible publication date",
+      "quote": "October 23, 2026"
+    },
+    {
+      "evidence_id": "mechanism",
+      "source_id": "article",
+      "locator": "DCP / Note",
+      "quote": "PCP splits queries; DCP splits KV."
+    },
+    {
+      "evidence_id": "ratio",
+      "source_id": "article",
+      "locator": "Results / comparison at equal throughput",
+      "quote": "1.7–3.2×"
+    },
+    {
+      "evidence_id": "acceptance",
+      "source_id": "article",
+      "locator": "Results / benchmark setup",
+      "quote": "synthetic acceptance length fixed at 2.99"
+    },
+    {
+      "evidence_id": "measured",
+      "source_id": "article",
+      "locator": "Try it / measured build",
+      "quote": "9e38b4111a"
+    },
+    {
+      "evidence_id": "repro",
+      "source_id": "article",
+      "locator": "Try it / reproduction gist build",
+      "quote": "2537629eb2"
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}

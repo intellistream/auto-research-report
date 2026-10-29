@@ -1,0 +1,1292 @@
+{
+  "$defs": {
+    "AnalysisRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "task_id": {
+          "minLength": 1,
+          "title": "Task Id",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "previous_revision": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Revision"
+        },
+        "card": {
+          "$ref": "#/$defs/EvidenceCardV2"
+        },
+        "claim_ids": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Claim Ids",
+          "type": "object"
+        },
+        "change_reason": {
+          "default": "",
+          "title": "Change Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "revision",
+        "card",
+        "claim_ids"
+      ],
+      "title": "AnalysisRevision",
+      "type": "object"
+    },
+    "ArticleOrigin": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "article",
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "publisher": {
+          "minLength": 1,
+          "title": "Publisher",
+          "type": "string"
+        },
+        "article_type": {
+          "enum": [
+            "official_blog",
+            "technical_article"
+          ],
+          "title": "Article Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "url",
+        "publisher",
+        "article_type"
+      ],
+      "title": "ArticleOrigin",
+      "type": "object"
+    },
+    "EvidenceCardV2": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "2.0",
+          "default": "2.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "card_id": {
+          "minLength": 1,
+          "title": "Card Id",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "origin": {
+          "discriminator": {
+            "mapping": {
+              "article": "#/$defs/ArticleOrigin",
+              "github_pr": "#/$defs/PullRequestOrigin",
+              "paper": "#/$defs/PaperOrigin"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PullRequestOrigin"
+            },
+            {
+              "$ref": "#/$defs/PaperOrigin"
+            },
+            {
+              "$ref": "#/$defs/ArticleOrigin"
+            }
+          ],
+          "title": "Origin"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/ProgressEvent"
+        },
+        "evidence_temporality": {
+          "enum": [
+            "captured_state_only",
+            "versioned_record"
+          ],
+          "title": "Evidence Temporality",
+          "type": "string"
+        },
+        "relevant": {
+          "title": "Relevant",
+          "type": "boolean"
+        },
+        "relevance_reason": {
+          "minLength": 1,
+          "title": "Relevance Reason",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "kv_cache",
+            "scheduling",
+            "quantization",
+            "kernel",
+            "communication",
+            "memory",
+            "other"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "problem": {
+          "$ref": "#/$defs/SupportedClaim"
+        },
+        "mechanism": {
+          "items": {
+            "$ref": "#/$defs/SupportedClaim"
+          },
+          "minItems": 1,
+          "title": "Mechanism",
+          "type": "array"
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/SupportedClaim"
+          },
+          "title": "Effects",
+          "type": "array"
+        },
+        "measurements": {
+          "items": {
+            "$ref": "#/$defs/Measurement"
+          },
+          "title": "Measurements",
+          "type": "array"
+        },
+        "no_measurement_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "No Measurement Reason"
+        },
+        "limitations": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        },
+        "unknowns": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Unknowns",
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/SourceSnapshot"
+          },
+          "minItems": 1,
+          "title": "Sources",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceSpan"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "annotation_origin": {
+          "enum": [
+            "assistant_source_checked",
+            "llm",
+            "human"
+          ],
+          "title": "Annotation Origin",
+          "type": "string"
+        },
+        "review_status": {
+          "const": "needs_review",
+          "default": "needs_review",
+          "title": "Review Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "card_id",
+        "title",
+        "origin",
+        "observed_at",
+        "event",
+        "evidence_temporality",
+        "relevant",
+        "relevance_reason",
+        "category",
+        "problem",
+        "mechanism",
+        "effects",
+        "measurements",
+        "limitations",
+        "unknowns",
+        "sources",
+        "evidence",
+        "annotation_origin"
+      ],
+      "title": "EvidenceCardV2",
+      "type": "object"
+    },
+    "EvidenceSpan": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_id": {
+          "minLength": 1,
+          "title": "Evidence Id",
+          "type": "string"
+        },
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "locator": {
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "source_id",
+        "locator",
+        "quote"
+      ],
+      "title": "EvidenceSpan",
+      "type": "object"
+    },
+    "ExperimentConditions": {
+      "additionalProperties": false,
+      "properties": {
+        "hardware": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Hardware"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Model"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Precision"
+        },
+        "parallelism": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parallelism"
+        },
+        "workload": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Workload"
+        },
+        "baseline_revision": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Baseline Revision"
+        },
+        "candidate_revision": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Candidate Revision"
+        },
+        "repetitions": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Repetitions"
+        }
+      },
+      "required": [
+        "hardware",
+        "model",
+        "precision",
+        "parallelism",
+        "workload",
+        "baseline_revision",
+        "candidate_revision",
+        "repetitions"
+      ],
+      "title": "ExperimentConditions",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "finding_id": {
+          "minLength": 1,
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "claim_id": {
+          "minLength": 1,
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "invalid_reference",
+            "wrong_number",
+            "missing_conditions",
+            "unsupported_generalization",
+            "temporal_mismatch",
+            "contradiction",
+            "other"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "blocking",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "suggested_action": {
+          "enum": [
+            "revise",
+            "retrieve",
+            "human_review"
+          ],
+          "title": "Suggested Action",
+          "type": "string"
+        },
+        "resolution_criteria": {
+          "minLength": 1,
+          "title": "Resolution Criteria",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "claim_id",
+        "category",
+        "severity",
+        "reason",
+        "suggested_action",
+        "resolution_criteria"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "Material": {
+      "additionalProperties": false,
+      "properties": {
+        "material_id": {
+          "minLength": 1,
+          "title": "Material Id",
+          "type": "string"
+        },
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "object_id": {
+          "minLength": 1,
+          "title": "Object Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "pr_body",
+            "issue_comment",
+            "review",
+            "review_comment",
+            "commit",
+            "timeline",
+            "paper_abstract",
+            "code_diff",
+            "metadata"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "response_id": {
+          "minLength": 1,
+          "title": "Response Id",
+          "type": "string"
+        },
+        "locator": {
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "temporality": {
+          "default": "captured_state_only",
+          "enum": [
+            "captured_state_only",
+            "versioned_record"
+          ],
+          "title": "Temporality",
+          "type": "string"
+        }
+      },
+      "required": [
+        "material_id",
+        "record_id",
+        "object_id",
+        "kind",
+        "url",
+        "captured_at",
+        "content",
+        "sha256",
+        "response_id",
+        "locator"
+      ],
+      "title": "Material",
+      "type": "object"
+    },
+    "Measurement": {
+      "additionalProperties": false,
+      "properties": {
+        "measurement_id": {
+          "minLength": 1,
+          "title": "Measurement Id",
+          "type": "string"
+        },
+        "metric": {
+          "minLength": 1,
+          "title": "Metric",
+          "type": "string"
+        },
+        "unit": {
+          "minLength": 1,
+          "title": "Unit",
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "end_to_end",
+            "microbenchmark",
+            "analytic_estimate"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "direction": {
+          "enum": [
+            "higher",
+            "lower"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "baseline": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline"
+        },
+        "optimized": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Optimized"
+        },
+        "ratio_min": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ratio Min"
+        },
+        "ratio_max": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ratio Max"
+        },
+        "comparison": {
+          "enum": [
+            "matched_pair",
+            "unmatched",
+            "absolute",
+            "reported_ratio"
+          ],
+          "title": "Comparison",
+          "type": "string"
+        },
+        "attribution": {
+          "enum": [
+            "isolated",
+            "combined",
+            "uncertain"
+          ],
+          "title": "Attribution",
+          "type": "string"
+        },
+        "statistic": {
+          "minLength": 1,
+          "title": "Statistic",
+          "type": "string"
+        },
+        "conditions": {
+          "$ref": "#/$defs/ExperimentConditions"
+        },
+        "evidence_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "limitations": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "measurement_id",
+        "metric",
+        "unit",
+        "level",
+        "direction",
+        "comparison",
+        "attribution",
+        "statistic",
+        "conditions",
+        "evidence_ids",
+        "limitations"
+      ],
+      "title": "Measurement",
+      "type": "object"
+    },
+    "PaperOrigin": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "paper",
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "identifier": {
+          "minLength": 1,
+          "title": "Identifier",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "url",
+        "identifier",
+        "version"
+      ],
+      "title": "PaperOrigin",
+      "type": "object"
+    },
+    "ProgressEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "opened",
+            "merged",
+            "closed",
+            "code_revision",
+            "new_measurement",
+            "first_submission",
+            "publication",
+            "article_revision"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "time": {
+          "$ref": "#/$defs/TemporalValue"
+        },
+        "evidence_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "date_note": {
+          "minLength": 1,
+          "title": "Date Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "time",
+        "evidence_ids",
+        "date_note"
+      ],
+      "title": "ProgressEvent",
+      "type": "object"
+    },
+    "PullRequestOrigin": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "github_pr",
+          "title": "Kind",
+          "type": "string"
+        },
+        "repository": {
+          "enum": [
+            "vllm-project/vllm",
+            "vllm-project/vllm-ascend"
+          ],
+          "title": "Repository",
+          "type": "string"
+        },
+        "pr_number": {
+          "exclusiveMinimum": 0,
+          "title": "Pr Number",
+          "type": "integer"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "head_sha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "title": "Head Sha",
+          "type": "string"
+        },
+        "base_sha": {
+          "pattern": "^[0-9a-f]{40}$",
+          "title": "Base Sha",
+          "type": "string"
+        },
+        "status_observed": {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "title": "Status Observed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "repository",
+        "pr_number",
+        "url",
+        "head_sha",
+        "base_sha",
+        "status_observed"
+      ],
+      "title": "PullRequestOrigin",
+      "type": "object"
+    },
+    "ResearchTask": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "task_id": {
+          "minLength": 1,
+          "title": "Task Id",
+          "type": "string"
+        },
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "event_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Event Ids",
+          "type": "array"
+        },
+        "material_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Material Ids",
+          "type": "array"
+        },
+        "window": {
+          "$ref": "#/$defs/Window"
+        },
+        "questions": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Questions",
+          "type": "array"
+        },
+        "max_rounds": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Max Rounds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task_id",
+        "record_id",
+        "event_ids",
+        "material_ids",
+        "window",
+        "questions"
+      ],
+      "title": "ResearchTask",
+      "type": "object"
+    },
+    "SourceSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "pr_body",
+            "code_diff",
+            "article",
+            "paper",
+            "metadata"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "selected_excerpt",
+            "full_text"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "content": {
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "url",
+        "kind",
+        "version",
+        "captured_at",
+        "scope",
+        "content",
+        "sha256"
+      ],
+      "title": "SourceSnapshot",
+      "type": "object"
+    },
+    "SupportedClaim": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "basis": {
+          "enum": [
+            "author_statement",
+            "code_reading",
+            "author_measurement",
+            "inference"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "text",
+        "basis",
+        "evidence_ids"
+      ],
+      "title": "SupportedClaim",
+      "type": "object"
+    },
+    "TemporalValue": {
+      "additionalProperties": false,
+      "properties": {
+        "precision": {
+          "enum": [
+            "exact",
+            "date",
+            "unknown"
+          ],
+          "title": "Precision",
+          "type": "string"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
+        },
+        "day": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Day"
+        },
+        "timezone": {
+          "anyOf": [
+            {
+              "enum": [
+                "UTC",
+                "Asia/Shanghai"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timezone"
+        },
+        "unknown_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unknown Reason"
+        }
+      },
+      "required": [
+        "precision"
+      ],
+      "title": "TemporalValue",
+      "type": "object"
+    },
+    "VerificationResult": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "minLength": 1,
+          "title": "Task Id",
+          "type": "string"
+        },
+        "analysis_revision": {
+          "minimum": 1,
+          "title": "Analysis Revision",
+          "type": "integer"
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "needs_revision",
+            "needs_evidence",
+            "unresolved"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "checks_executed": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Checks Executed",
+          "type": "array"
+        },
+        "reviewer_version": {
+          "default": "1.0",
+          "minLength": 1,
+          "title": "Reviewer Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "analysis_revision",
+        "verdict",
+        "findings"
+      ],
+      "title": "VerificationResult",
+      "type": "object"
+    },
+    "Window": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "format": "date-time",
+          "title": "Start",
+          "type": "string"
+        },
+        "end_exclusive": {
+          "format": "date-time",
+          "title": "End Exclusive",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "Asia/Shanghai",
+          "enum": [
+            "UTC",
+            "Asia/Shanghai"
+          ],
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end_exclusive"
+      ],
+      "title": "Window",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "task": {
+      "$ref": "#/$defs/ResearchTask"
+    },
+    "materials": {
+      "items": {
+        "$ref": "#/$defs/Material"
+      },
+      "title": "Materials",
+      "type": "array"
+    },
+    "previous": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AnalysisRevision"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "feedback": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VerificationResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "task",
+    "materials"
+  ],
+  "title": "ResearchInput",
+  "type": "object"
+}

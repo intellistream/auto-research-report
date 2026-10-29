@@ -1,0 +1,127 @@
+{
+  "schema_version": "2.0",
+  "card_id": "ascend-19550",
+  "title": "合并草稿层对上下文的 WKV 投影",
+  "origin": {
+    "kind": "github_pr",
+    "repository": "vllm-project/vllm-ascend",
+    "pr_number": 19550,
+    "url": "https://github.com/vllm-project/vllm-ascend/pull/19550",
+    "head_sha": "b5be8cf835ca41862c58b958ff8f77078c7b9f82",
+    "base_sha": "d04ca23915093c662b4061c77d0c08a07791d7dc",
+    "status_observed": "open"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "opened",
+    "time": {
+      "precision": "exact",
+      "timestamp": "2026-10-23T02:37:48Z",
+      "day": null,
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "date"
+    ],
+    "date_note": "事件时间来自 GitHub 元数据；正文是抓取时版本，不证明这些实验在该事件日已经存在。"
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": true,
+  "relevance_reason": "直接修改目标推理项目的性能路径。",
+  "category": "kernel",
+  "problem": {
+    "text": "多个草稿层各自对同一份上下文投影，重复支付小矩阵运算的启动开销。",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "problem"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "堆叠各层 WKV 权重，用一次合并投影生成各层结果，再拆分回原有归一化和缓存路径。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "mechanism"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "源码提出减少投影启动的机制，但运行期单测和 NPU 验证仍待完成。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "pending"
+      ]
+    }
+  ],
+  "measurements": [],
+  "no_measurement_reason": "原文没有 NPU 前后性能对照，不能给出加速幅度。",
+  "limitations": [
+    "未独立复现实验；抓取时状态不等于历史日报截止时状态。"
+  ],
+  "unknowns": [
+    "原文历史修订内容及各项实验首次出现时间未重建。",
+    "实际性能收益、真实权重等价性、eager 与图模式验证均待完成。"
+  ],
+  "sources": [
+    {
+      "source_id": "metadata",
+      "url": "https://api.github.com/repos/vllm-project/vllm-ascend/pulls/19550",
+      "kind": "metadata",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "2026-10-23T02:37:48Z",
+      "sha256": "e6945e37907342da83ab0124dd66337fd096291d0bdd5c32f61b22fe5fc2fddf"
+    },
+    {
+      "source_id": "body",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/19550",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "multiple small projection launches over identical inputs.\n\n`MergedColumnParallelLinear`\n\nRuntime unit tests and NPU validation remain pending",
+      "sha256": "933bc02183e39a380ca1733b6f5a40f02dd241486be141d04181efb831878318"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/19550",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "source_id": "body_full",
+      "scope": "full_text",
+      "content": "### What this PR does / why we need it?\n\nThis PR ports the DeepSeek V4.1 DSpark context WKV stacking optimization from upstream vLLM:\n\n- Upstream PR: https://github.com/vllm-project/vllm/pull/63063\n- Related vLLM Ascend implementation for DeepSeek V4: https://github.com/vllm-project/vllm-ascend/pull/17263\n\nIn the current DeepSeek V4.1 DSpark implementation, every draft layer independently applies its WKV projection to the same context hidden states:\n\n```text\nX -> WKV_0\nX -> WKV_1\nX -> WKV_2\n```\n\nThis introduces multiple small projection launches over identical inputs.\n\nThis PR stacks the per-layer WKV projections into a single `MergedColumnParallelLinear`:\n\n```text\nX -> [WKV_0 | WKV_1 | WKV_2]\n```\n\nThe merged output is split back into per-layer KV states before the existing KV normalization, RoPE, and KV-cache insertion logic.\n\nThe implementation also:\n\n- Preserves the original per-layer WKV weights used by draft-token forward.\n- Loads each checkpoint WKV weight and quantization parameter into the corresponding merged projection shard.\n- Reuses the first DSpark WKV prefix so ModelSlim selects the correct quantization scheme for the synthetic projection.\n- Executes the merged projection during profiling even when context slot mappings are unavailable.\n- Computes and reuses the context RoPE tensors across all draft layers.\n\nThis reduces projection launch overhead and is expected to improve GEMM utilization during DeepSeek V4.1 DSpark context processing on Ascend NPUs.\n\n### Does this PR introduce _any_ user-facing change?\n\nNo.\n\nThis is an internal DSpark performance optimization. It does not change public APIs, configuration options, or intended model output semantics.\n\n### How was this patch tested?\n\nAdded targeted unit tests covering:\n\n1. Duplicating each draft layer's WKV parameters into the correct merged projection shard.\n2. Loading duplicated parameters through the merged linear weight loader.\n3. Remapping synthetic merged projection parameter names.\n4. Executing one stacked WKV projection and splitting its output in the correct layer order.\n5. Skipping layers without context slot mappings.\n6. Preserving profiling behavior when slot mappings are unavailable.\n7. Skipping the projection when context positions are empty.\n\nLocal checks completed:\n\n```text\nRuff lint: passed\nRuff format check: passed\nPython AST parsing: passed\ngit diff --check: passed\n```\n\nRuntime unit tests and NPU validation remain pending because the local environment does not contain the complete vLLM, PyTorch-NPU, and Ascend runtime dependencies.\n\nValidation to be completed before requesting final review:\n\n- [ ] Run the targeted unit tests in a complete vLLM Ascend environment.\n- [ ] Validate real-weight W8A8_DYNAMIC projection equivalence on Ascend 910B.\n- [ ] Run an eager-mode inference smoke test.\n- [ ] Run an ACLGraph-mode inference smoke test.\n- [ ] Compare performance against the original per-layer projection path.\n\n---\n\n### Checklist\n\n#### Testing\n\n- [x] **Boundary / edge-case coverage**: Empty context positions and missing slot mappings are covered.\n- [ ] **Regression test**: This is a performance optimization rather than a bug fix.\n- [ ] **Error / failure path coverage**: No new external failure path is introduced.\n- [x] **Meaningful & reliable tests**: Tests verify weight routing, layer ordering, projection count, and profiling behavior.\n- [ ] **Performance impact**: Ascend 910B benchmark results will be added before requesting final review.\n- vLLM main: https://github.com/vllm-project/vllm/commit/a98247ab4db686ee03c66d5feb3c761e52a2f8ab\n",
+      "sha256": "40204d001f726f3965a9f9878289d9916ec08735679b360c6460c43e5e28532c"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "date",
+      "source_id": "metadata",
+      "locator": "created_at",
+      "quote": "2026-10-23T02:37:48Z"
+    },
+    {
+      "evidence_id": "problem",
+      "source_id": "body",
+      "locator": "What this PR does",
+      "quote": "multiple small projection launches over identical inputs."
+    },
+    {
+      "evidence_id": "mechanism",
+      "source_id": "body",
+      "locator": "What this PR does",
+      "quote": "`MergedColumnParallelLinear`"
+    },
+    {
+      "evidence_id": "pending",
+      "source_id": "body",
+      "locator": "How was this patch tested",
+      "quote": "Runtime unit tests and NPU validation remain pending"
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}

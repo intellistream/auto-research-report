@@ -1,0 +1,7 @@
+{
+  "candidate_id": "candidate-1",
+  "evaluation_id": "eval-1",
+  "action": "needs_review",
+  "reason": "Synthetic example; no deployment performed",
+  "rollback_version": "policy-1"
+}

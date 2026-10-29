@@ -1,0 +1,16 @@
+{
+  "retrieval_id": "r1",
+  "task_id": "t1",
+  "finding_ids": [
+    "f1"
+  ],
+  "record_id": "github:pull:vllm-project/vllm:1",
+  "question": "Is there benchmark evidence?",
+  "material_kinds": [
+    "issue_comment"
+  ],
+  "target_revision": null,
+  "historical_cutoff": null,
+  "max_requests": 10,
+  "resolution_criteria": "A linked benchmark, or an explicit not-found result"
+}

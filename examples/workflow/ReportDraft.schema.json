@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "markdown": {
+      "minLength": 1,
+      "title": "Markdown",
+      "type": "string"
+    },
+    "included_task_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Included Task Ids",
+      "type": "array"
+    },
+    "unresolved_task_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Unresolved Task Ids",
+      "type": "array"
+    },
+    "review_status": {
+      "const": "needs_review",
+      "default": "needs_review",
+      "title": "Review Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "markdown",
+    "included_task_ids",
+    "unresolved_task_ids"
+  ],
+  "title": "ReportDraft",
+  "type": "object"
+}

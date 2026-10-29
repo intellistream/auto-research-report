@@ -1,0 +1,19 @@
+{
+  "task_id": "t1",
+  "analysis_revision": 1,
+  "verdict": "needs_evidence",
+  "findings": [
+    {
+      "finding_id": "f1",
+      "claim_id": "c2",
+      "category": "missing_conditions",
+      "severity": "blocking",
+      "evidence_ids": [],
+      "reason": "Check for benchmark evidence",
+      "suggested_action": "retrieve",
+      "resolution_criteria": "Find benchmark or explicitly retain no-measurement limitation"
+    }
+  ],
+  "checks_executed": [],
+  "reviewer_version": "1.0"
+}

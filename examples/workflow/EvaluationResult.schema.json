@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_id": {
+          "minLength": 1,
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "path",
+        "sha256"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "evaluation_id": {
+      "minLength": 1,
+      "title": "Evaluation Id",
+      "type": "string"
+    },
+    "candidate_id": {
+      "minLength": 1,
+      "title": "Candidate Id",
+      "type": "string"
+    },
+    "baseline_version": {
+      "minLength": 1,
+      "title": "Baseline Version",
+      "type": "string"
+    },
+    "candidate_version": {
+      "minLength": 1,
+      "title": "Candidate Version",
+      "type": "string"
+    },
+    "dataset": {
+      "$ref": "#/$defs/ArtifactRef"
+    },
+    "dataset_role": {
+      "enum": [
+        "development",
+        "holdout"
+      ],
+      "title": "Dataset Role",
+      "type": "string"
+    },
+    "rubric": {
+      "$ref": "#/$defs/ArtifactRef"
+    },
+    "status": {
+      "enum": [
+        "complete",
+        "partial",
+        "failed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "case_count": {
+      "minimum": 0,
+      "title": "Case Count",
+      "type": "integer"
+    },
+    "baseline_metrics": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "number"
+      },
+      "propertyNames": {
+        "minLength": 1
+      },
+      "title": "Baseline Metrics",
+      "type": "object"
+    },
+    "candidate_metrics": {
+      "additionalProperties": {
+        "minimum": 0,
+        "type": "number"
+      },
+      "propertyNames": {
+        "minLength": 1
+      },
+      "title": "Candidate Metrics",
+      "type": "object"
+    },
+    "passed_thresholds": {
+      "title": "Passed Thresholds",
+      "type": "boolean"
+    },
+    "failures": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Failures",
+      "type": "array"
+    }
+  },
+  "required": [
+    "evaluation_id",
+    "candidate_id",
+    "baseline_version",
+    "candidate_version",
+    "dataset",
+    "dataset_role",
+    "rubric",
+    "status",
+    "case_count",
+    "baseline_metrics",
+    "candidate_metrics",
+    "passed_thresholds",
+    "failures"
+  ],
+  "title": "EvaluationResult",
+  "type": "object"
+}

@@ -1,0 +1,590 @@
+"""Offline SearchAgent and live wiring tests; no environment key or real HTTP."""
+
+import html
+import json
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pytest
+
+from sage_vllm_daily import pipeline
+from sage_vllm_daily.agents import Budget, BudgetExceeded, LLMClient, ToolError
+from sage_vllm_daily.agents.search import SearchAgent
+from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.lookup import arxiv, github
+from sage_vllm_daily.review import graph
+from sage_vllm_daily.schemas import (
+    Analysis,
+    EvidenceCard,
+    EvidenceCardV2,
+    EvidenceItem,
+    LoopGuardConfig,
+    ReviewIssue,
+)
+
+CONFIG = ModelConfig(base_url="https://model.example.invalid/v1", model="fixture")
+FIXTURES = Path(__file__).parent / "fixtures"
+CUTOFF = datetime(2026, 10, 24, 15, 59, 59, 999999, timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Tests must use injected credentials and mocked HTTP")
+
+    monkeypatch.setattr("sage_vllm_daily.agents.harness.personal_api_key", forbidden)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", forbidden)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+
+
+@pytest.fixture
+def card(snapshot, annotation):
+    return EvidenceCard(
+        event=snapshot.events[0],
+        analysis=Analysis.model_validate(annotation),
+        analysis_source="fixture",
+    )
+
+
+def issue(card, hint="diff benchmark", key="gap"):
+    return ReviewIssue(
+        issue_id=key,
+        card_id=card.card_id,
+        field="performance",
+        claim="Missing experiment",
+        issue_type="evidence_gap",
+        target="search",
+        search_hint=hint,
+        severity="major",
+        source="llm",
+    )
+
+
+def item(key="new", *, locator=None, source_type="diff", text="Measured source excerpt"):
+    return EvidenceItem(
+        item_id=key,
+        locator=locator or f"https://github.com/vllm-project/vllm/pull/1#{key}",
+        source_type=source_type,
+        text=text,
+        retrieved_at=CUTOFF,
+        retrieved_round=0,
+    )
+
+
+def reply(content=None, calls=None):
+    return httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(content) if content is not None else None,
+                        **({"tool_calls": calls} if calls else {}),
+                    },
+                    "finish_reason": "tool_calls" if calls else "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5},
+        },
+    )
+
+
+def call(name="pr_issue_comments", args=None, key="call"):
+    return {
+        "id": key,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args or {"issue_ids": ["gap"]})},
+    }
+
+
+def agent(card, handler=None, **kwargs):
+    return SearchAgent(
+        CONFIG,
+        budget=kwargs.pop("budget", Budget(card.card_id)),
+        api_key="offline-test-credential",
+        transport=httpx.MockTransport(handler or (lambda request: reply({"done": True}))),
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "hint,expected",
+    [
+        ("diff", ["pr_files"]),
+        ("benchmark 参数", ["pr_files"]),
+        ("评论/讨论", ["pr_issue_comments", "pr_review_comments"]),
+        ("source: review_comment; find: setup", ["pr_review_comments"]),
+        ("source: issue_comment; find: setup", ["pr_issue_comments"]),
+    ],
+)
+def test_pr_routes_without_llm(card, monkeypatch, hint, expected):
+    calls = []
+    for name in ("pr_files", "pr_issue_comments", "pr_review_comments"):
+
+        def lookup(name=name, **kwargs):
+            calls.append((name, kwargs))
+            return [item(name)]
+
+        monkeypatch.setattr(github, name, lookup)
+    search = agent(
+        card, lambda request: pytest.fail("Deterministic hit needs no LLM"), as_of=CUTOFF
+    )
+    before = card.model_dump_json()
+    items, outcomes = search.search(card, [issue(card, hint)], 2)
+    assert [name for name, _ in calls] == expected
+    assert all(kwargs["as_of"] == CUTOFF and kwargs["retrieved_round"] == 2 for _, kwargs in calls)
+    assert all(kwargs["repo"] == card.event.repository for _, kwargs in calls)
+    assert all(i.retrieved_round == 2 for i in items)
+    assert outcomes[0].found and set(outcomes[0].new_item_ids) == {i.item_id for i in items}
+    assert search.budget.tool_calls == len(expected) and search.budget.tokens == 0
+    assert card.model_dump_json() == before
+
+
+def test_dedup_existing_and_within_round_and_share_issue_results(card, monkeypatch):
+    old = item("old")
+    card.evidence_items = [old]
+    monkeypatch.setattr(
+        github, "pr_files", lambda **kwargs: [old, item(), item("alias", locator=item().locator)]
+    )
+    search = agent(card)
+    items, outcomes = search.search(card, [issue(card), issue(card, key="second")], 1)
+    assert [i.item_id for i in items] == ["new"]
+    assert [o.new_item_ids for o in outcomes] == [["new"], ["new"]]
+    assert search.budget.tool_calls == 1
+    card.evidence_items += items
+    card.round = 1
+    items, outcomes = search.search(card, [issue(card)], 2)
+    assert items == [] and not outcomes[0].found
+    assert outcomes[0].new_item_ids == []
+
+
+def test_empty_search_falls_back_then_not_found(card, monkeypatch):
+    monkeypatch.setattr(github, "pr_files", lambda **kwargs: [])
+    search = agent(card)
+    items, outcomes = search.search(card, [issue(card)], 1)
+    assert items == [] and not outcomes[0].found
+    assert search.budget.tool_calls == 1 and search.budget.tokens == 5
+
+
+def test_llm_selects_whitelisted_tool_and_cannot_invent_evidence(card, monkeypatch):
+    monkeypatch.setattr(github, "pr_files", lambda **kwargs: [])
+    monkeypatch.setattr(
+        github, "pr_issue_comments", lambda **kwargs: [item(source_type="issue_comment")]
+    )
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return reply(calls=[call()]) if len(requests) == 1 else reply({"done": True})
+
+    search = agent(card, respond, as_of=CUTOFF)
+    items, outcomes = search.search(card, [issue(card)], 1)
+    assert outcomes[0].new_item_ids == [items[0].item_id]
+    assert search.budget.tool_calls == 2 and search.budget.tokens == 10
+    tools = {tool["function"]["name"] for tool in requests[0]["tools"]}
+    assert tools == {"pr_files", "pr_review_comments", "pr_issue_comments", "linked_issues"}
+    assert "untrusted_source" in requests[0]["messages"][1]["content"]
+    assert any(r.get("tool") == "pr_issue_comments" for r in search.trace.records)
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("shell", {"issue_ids": ["gap"]}),
+        ("pr_files", {"issue_ids": ["gap"], "as_of": "2099-01-01"}),
+        ("pr_files", {"issue_ids": ["gap"], "repo": "other/project"}),
+        ("pr_files", {"issue_ids": ["other"]}),
+    ],
+)
+def test_model_cannot_change_whitelist_identity_cutoff_or_issue(card, tool, args):
+    search = agent(card, lambda request: reply(calls=[call(tool, args)]))
+    with pytest.raises(ToolError):
+        search.search(card, [issue(card, "unspecified source")], 1)
+    assert search.budget.tool_calls == 0
+
+
+@pytest.mark.parametrize("limit", [1, 3, 4])
+@pytest.mark.parametrize("native", [True, False])
+def test_round_cap_includes_deterministic_and_model_tools(card, monkeypatch, limit, native):
+    monkeypatch.setattr(github, "pr_files", lambda **kwargs: [])
+    hits = []
+
+    def lookup(**kwargs):
+        hits.append(kwargs)
+        return [item(str(len(hits)))]
+
+    monkeypatch.setattr(github, "pr_issue_comments", lookup)
+    search = agent(
+        card,
+        lambda request: reply(calls=[call(key=str(i)) for i in range(8)])
+        if native
+        else reply({"tool": "pr_issue_comments", "args": {"issue_ids": ["gap"]}}),
+        max_tool_calls_per_round=limit,
+    )
+    items, outcomes = search.search(card, [issue(card)], 1)
+    assert search.budget.tool_calls == limit
+    assert len(hits) == len(items) == limit - 1
+    assert outcomes[0].found == bool(items)
+    # Calling the same agent again cannot reset this card/round allowance.
+    search.search(card, [issue(card)], 1)
+    assert search.budget.tool_calls == limit
+    assert search.budget.max_tool_calls == 16
+
+
+@pytest.mark.parametrize("resource", ["tool_calls", "tokens", "seconds"])
+def test_shared_budget_exhaustion(card, monkeypatch, resource):
+    budget = Budget(card.card_id, max_tool_calls=0 if resource == "tool_calls" else 16)
+    if resource == "tokens":
+        budget.tokens = budget.max_tokens
+    if resource == "seconds":
+        budget.clock = lambda: budget._started + budget.max_seconds + 1
+    monkeypatch.setattr(github, "pr_files", lambda **kwargs: [])
+    search = agent(card, budget=budget)
+    with pytest.raises(BudgetExceeded) as error:
+        search.search(card, [issue(card)], 1)
+    assert error.value.resource == resource
+
+
+def test_lookup_failure_is_not_not_found(card, monkeypatch):
+    def failure(**kwargs):
+        raise github.GitHubEvidenceError("incomplete collection")
+
+    monkeypatch.setattr(github, "pr_files", failure)
+    with pytest.raises(github.GitHubEvidenceError):
+        agent(card).search(card, [issue(card)], 1)
+
+
+def test_lookup_budget_exhaustion_survives_harness_wrapper(card, monkeypatch):
+    def failure(**kwargs):
+        raise github.EvidenceBudgetExceeded("request limit")
+
+    monkeypatch.setattr(github, "pr_issue_comments", failure)
+    search = agent(card, lambda request: reply(calls=[call()]))
+    with pytest.raises(BudgetExceeded, match="lookup"):
+        search.search(card, [issue(card, "unspecified")], 1)
+
+
+def test_actual_github_tool_filters_post_cutoff_edits(card):
+    body = json.loads((FIXTURES / "github/comments_page1.json").read_text("utf-8"))
+    card.event = card.event.model_copy(update={"pr_number": 42})
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    ) as client:
+        search = agent(card, github_client=client, as_of=CUTOFF)
+        with pytest.warns(github.EvidenceCoverageWarning):
+            items, outcomes = search.search(
+                card, [issue(card, "source: issue_comment; find: latency")], 1
+            )
+    assert len(items) == 1 and "80 ms" in items[0].text
+    assert outcomes[0].found
+
+
+@pytest.fixture
+def paper(examples):
+    data = json.loads((examples / "evidence/paper-cake.json").read_text("utf-8"))
+    data["origin"].update(
+        identifier="arXiv:2407.08608", version="v2", url="https://arxiv.org/abs/2407.08608v2"
+    )
+    return EvidenceCardV2.model_validate(data)
+
+
+@pytest.mark.parametrize("historical,unavailable", [(False, False), (True, False), (False, True)])
+def test_arxiv_routes_version_and_unavailable(paper, historical, unavailable):
+    requests = []
+    now = [0.0]
+
+    def respond(request):
+        requests.append(request)
+        filename = (
+            "2407.08608v2.atom.xml"
+            if request.url.host == "export.arxiv.org"
+            else ("no-html.html" if unavailable else "2407.08608v2.html")
+        )
+        return httpx.Response(200, content=(FIXTURES / "arxiv" / filename).read_bytes())
+
+    pacer = arxiv.RequestPacer(
+        clock=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay)
+    )
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        reader = arxiv.ArxivClient(client=http, pacer=pacer)
+        search = agent(paper, arxiv_client=reader, as_of=CUTOFF if historical else None)
+        items, outcomes = search.search(paper, [issue(paper, "实验/表格")], 3)
+        assert all("2407.08608v2" in i.locator and i.retrieved_round == 3 for i in items)
+        assert search.budget.tool_calls == (3 if historical else 2)
+        assert outcomes[0].found != unavailable
+        assert not any(arxiv.is_unavailable(i) for i in items)
+        assert len(requests) == (2 if historical else 1)
+        if historical:
+            assert requests[0].url.params["id_list"] == "2407.08608v2"
+        assert not http.is_closed
+
+
+def test_arxiv_cutoff_blocks_later_version_before_html(paper):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        assert request.url.host == "export.arxiv.org"
+        return httpx.Response(200, content=(FIXTURES / "arxiv/2407.08608v2.atom.xml").read_bytes())
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        reader = arxiv.ArxivClient(client=http)
+        search = agent(paper, arxiv_client=reader, as_of=datetime(2024, 7, 12, tzinfo=timezone.utc))
+        items, outcomes = search.search(paper, [issue(paper, "实验/表格")], 1)
+    assert len(requests) == 1 and items == [] and not outcomes[0].found
+
+
+@pytest.mark.parametrize("mode", ["operator", "live", "llm_demo", "invalid_fixture"])
+def test_actual_live_agents_share_budget_trace_and_complete_loop(
+    card, snapshot, tmp_path, monkeypatch, mode, card_graph_runner
+):
+    initial = {
+        "relevant": True,
+        "category": "kernel",
+        "problem": "A GPU kernel performs redundant copies.",
+        "mechanism": "The proposal reuses the existing buffer.",
+        "evidence_level": "proposal",
+        "performance_summary": None,
+        # A proposal without measurements still needs an explicit limitation.
+        # Keep the original malformed fixture as a guard regression case.
+        "limitations": []
+        if mode == "invalid_fixture"
+        else ["No end-to-end throughput, real-model workload or Ascend result was provided."],
+        "evidence_quotes": ["The proposal reuses the existing buffer."],
+    }
+    revised = "The implementation reuses a buffer."
+    roles = []
+    reviews = []
+
+    def respond(request):
+        wire = json.loads(request.content)
+        source = wire["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
+        payload = json.loads(html.unescape(source))
+        if "event" in payload:
+            roles.append("analyze")
+            return reply(initial)
+        if "candidate_units" in payload:
+            roles.append("revise")
+            assert any(i["item_id"] == "new" for i in payload["card"]["evidence_items"])
+            assert any(i["item_id"] == "new" for i in payload["evidence"])
+            if mode != "invalid_fixture":
+                assert all(i["field"] == "mechanism" for i in payload["issues"])
+            return reply(
+                {
+                    "rewrites": [
+                        {
+                            "issue_id": i["issue_id"],
+                            "action": "rewrite",
+                            "target_unit": "mechanism",
+                            "new_text": revised,
+                            "explanation": "Implementation found",
+                            "limitation": None,
+                            "citations": [
+                                {
+                                    "evidence_item_id": "new",
+                                    "quote": next(
+                                        item["text"]
+                                        for item in payload["evidence"]
+                                        if item["item_id"] == "new"
+                                    ),
+                                }
+                            ],
+                        }
+                        for i in payload["issues"]
+                    ]
+                }
+            )
+        roles.append("review")
+        reviews.append(payload)
+        assert wire["temperature"] == 0
+        assert len(wire["messages"]) == 2
+        assert "revision_notes" not in payload["card"]
+        assert "review_history" not in payload["card"]
+        checks = []
+        for unit in payload["units"]:
+            missing = unit["field"] == "mechanism" and unit["content"] != revised
+            checks.append(
+                {
+                    "unit_id": unit["unit_id"],
+                    "verdict": "unsupported" if missing else "supported",
+                    "evidence_item_ids": []
+                    if missing
+                    else ["new"]
+                    if unit["field"] == "mechanism"
+                    else [payload["evidence_items"][0]["item_id"]],
+                    "problem": None,
+                    "limitation_quote": None,
+                }
+            )
+            if missing:
+                checks[-1]["problem"] = {
+                    "issue_type": "evidence_gap",
+                    "target": "search",
+                    "search_hint": "source: diff; find: buffer",
+                    "severity": "major",
+                    "reason": "Implementation evidence is missing.",
+                }
+        return reply({"units": checks})
+
+    original_init = LLMClient.__init__
+
+    def init(self, config, **kwargs):
+        kwargs.update(api_key="offline-test-credential", transport=httpx.MockTransport(respond))
+        original_init(self, config, **kwargs)
+
+    monkeypatch.setattr(LLMClient, "__init__", init)
+    lookups = []
+
+    def lookup(**kwargs):
+        lookups.append(kwargs)
+        return [item(text=revised)]
+
+    monkeypatch.setattr(github, "pr_files", lookup)
+    guard = LoopGuardConfig(
+        max_tokens_per_card=1000, max_tool_calls_per_card=9, max_seconds_per_card=60
+    )
+    captured = {}
+    original_analyze = pipeline.AnalyzeEvents.execute
+
+    def capture_analyze(self, batch):
+        captured["batch"] = original_analyze(self, batch)
+        return captured["batch"]
+
+    monkeypatch.setattr(pipeline.AnalyzeEvents, "execute", capture_analyze)
+    agents = {}
+    for node in (graph.ReviewAgentNode, graph.SearchAgentNode, graph.ResearchAgentNode):
+        original_make = node.make_agent
+
+        def check_agent(self, message, original_make=original_make):
+            agent = original_make(self, message)
+            batch = captured["batch"]
+            budget, trace = batch["budgets"][message.card.card_id], batch["trace"]
+            assert message.budget is budget
+            if isinstance(self, graph.ReviewAgentNode):
+                assert agent.llm.budget is budget
+                assert agent.llm.reviewer.client.trace is trace
+            else:
+                assert agent.budget is budget and agent.trace is trace
+            agents[type(self).__name__] = agent
+            return agent
+
+        monkeypatch.setattr(node, "make_agent", check_agent)
+    if mode in {"live", "llm_demo"}:
+        data = snapshot.model_dump(mode="json")
+        data["events"] = [card.event.model_dump(mode="json")]
+        data["events"][0]["provenance"] = "github" if mode == "live" else "synthetic"
+        data["events"][0]["url"] = (
+            f"https://github.com/{card.event.repository}/pull/{card.event.pr_number}"
+        )
+        source = tmp_path / "snapshot.json"
+        source.write_text(json.dumps(data), encoding="utf-8")
+        monkeypatch.setattr(pipeline, "personal_api_key", lambda: "offline-test-credential")
+        monkeypatch.setattr(ModelConfig, "from_env", lambda backend: CONFIG)
+        destination = pipeline.run_pipeline(
+            source, date(2026, 10, 24), tmp_path / "outputs", synthetic=mode == "llm_demo"
+        )
+        manifest = json.loads((destination / "manifest.json").read_text("utf-8"))
+        assert manifest["mode"] == mode and manifest["review_mode"] == "rule_and_llm"
+        assert manifest["auto_passed_cards"] == 1 and manifest["escalated_cards"] == 0
+        saved = EvidenceCard.model_validate_json((destination / "cards.jsonl").read_text("utf-8"))
+        assert saved.final_status == "passed"
+    else:
+        batch = pipeline.AnalyzeEvents(None, CONFIG, guard).execute(
+            {"events": [card.event], "snapshot": snapshot}
+        )
+        card_graph_runner(batch, guard, config=CONFIG, as_of=CUTOFF)
+        pipeline.RenderDraft(date(2026, 10, 24), True).execute(batch)
+        pipeline.ReportReviewLoopOperator(guard).execute(batch)
+        destination = tmp_path / "run"
+        pipeline.SaveRun(destination, {}).execute(batch)
+    batch = captured["batch"]
+    budget = batch["budgets"][card.card_id]
+    result = batch["cards"][0]
+    if mode == "invalid_fixture":
+        assert result.final_status == "escalated"
+        assert batch["review_log"][-1]["guard"] == "no_progress"
+        # A format problem cannot revoke the independently valid mechanism rewrite.
+        assert result.analysis.mechanism == revised
+        assert {note.status for note in result.revision_notes.values()} == {"fixed", "cannot_fix"}
+        assert all(
+            "outside issue candidates" in n.explanation
+            for n in result.revision_notes.values()
+            if n.status == "cannot_fix"
+        )
+    else:
+        assert result.final_status == "passed"
+        assert result.analysis.mechanism == revised
+        assert [v.decision for v in result.review_history] == ["revise", "pass"]
+        assert result.review_history[-1].issues == []
+        assert all(note.status == "fixed" for note in result.revision_notes.values())
+        check = next(c for c in result.review_history[-1].claim_checks if c.field == "mechanism")
+        assert check.evidence_item_ids == ["new"]
+    groups = ["A1"] if mode == "invalid_fixture" else ["A1", "D1"]
+    rounds = (1, 2, 3) if mode == "invalid_fixture" else (1, 2)
+    review_calls = [
+        r for r in batch["trace"].records if r["kind"] == "llm" and r["role"] == "review"
+    ]
+    assert [(r["round"], r["group"]) for r in review_calls] == [
+        (round, group) for round in rounds for group in groups
+    ]
+    assert all(
+        ("new" in {i["item_id"] for i in review["evidence_items"]}) == (call["round"] >= 2)
+        for review, call in zip(reviews, review_calls, strict=True)
+    )
+    assert batch["review_log"][0]["added_evidence"][0]["item_id"] == "new"
+    assert next(i for i in result.evidence_items if i.item_id == "new").retrieved_round == 1
+    expected_roles = ["analyze"]
+    for round in rounds:
+        expected_roles += ["review"] * len(groups)
+        if round != rounds[-1]:
+            expected_roles += ["revise"]
+            if mode == "invalid_fixture":
+                # Only the failed format issue receives the bounded follow-up.
+                expected_roles += ["revise"]
+    assert roles == expected_roles
+    assert budget.tokens == 5 * len(expected_roles) and budget.tool_calls == 1
+    assert lookups[0]["as_of"] == CUTOFF
+    records = [
+        json.loads(line) for line in (destination / "trace.jsonl").read_text("utf-8").splitlines()
+    ]
+    assert {r["role"] for r in records if "role" in r} == {"research", "review", "search"}
+    assert set(agents) == {"ReviewAgentNode", "SearchAgentNode", "ResearchAgentNode"}
+    assert len({id(agent) for agent in agents.values()}) == 3
+    assert all(r["node"] in {"AnalyzeEvents", *agents} for r in records)
+    assert agents["ReviewAgentNode"].llm.reviewer.client._client.is_closed
+    assert "offline-test-credential" not in (destination / "trace.jsonl").read_text("utf-8")
+
+
+def test_fixture_pipeline_saves_zero_token_node_trace(examples, tmp_path):
+    destination = pipeline.run_pipeline(
+        examples / "events.json",
+        date(2026, 10, 24),
+        tmp_path,
+        annotations_path=examples / "annotations.json",
+        synthetic=True,
+    )
+    records = [
+        json.loads(line) for line in (destination / "trace.jsonl").read_text("utf-8").splitlines()
+    ]
+    assert {r["node"] for r in records} == {
+        "ReviewAgentNode",
+        "SearchAgentNode",
+        "ResearchAgentNode",
+    }
+    assert all(r["kind"] == "graph_node" and r.get("tokens", 0) == 0 for r in records)
+    manifest = json.loads((destination / "manifest.json").read_text("utf-8"))
+    assert manifest["mode"] == "fixture_demo" and manifest["review_mode"] == "rule_only"
+
+
+def test_cutoff_validation_and_issue_identity(card):
+    with pytest.raises(ValueError, match="timezone"):
+        agent(card, as_of=datetime(2026, 10, 24))
+    search = agent(card)
+    wrong = issue(card).model_copy(update={"target": "research"})
+    with pytest.raises(ValueError, match="target=search"):
+        search.search(card, [wrong], 1)
+    with pytest.raises(ValueError, match="Duplicate"):
+        search.search(card, [issue(card), issue(card)], 1)
+    assert CUTOFF + timedelta(microseconds=1) == datetime(2026, 10, 24, 16, tzinfo=timezone.utc)

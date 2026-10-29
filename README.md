@@ -1,63 +1,109 @@
 # Auto Research Report
 
-基于 SAGE 的 vLLM / vLLM-Ascend 性能优化情报日报流水线。
+基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报流水线：分析 PR 与论文的研究问题、优化方法、效果与边界，并通过**自动审查循环**——审查不通过就打回补查或重写，直到审查放行——输出待人工审核的日报草稿。
 
 ## 当前能力
 
-- 使用真实的 `SAGE LocalEnvironment` 执行输入、日期筛选、分析、渲染和保存。
-- 无密钥、无网络的合成样例回放；样例报告显著标注“合成样例”。
-- 读取标准化 GitHub 快照，通过 OpenAI 兼容接口生成证据卡。
-- 校验结构、原文引用、北京时间边界和重复事件；采集不完整或模型异常时退出失败。
-- 每次运行生成 `events.jsonl`、`cards.jsonl`、`report.md` 和 `manifest.json`。报告均为待审核草稿。
+- **SAGE 数据流**：用 `LocalEnvironment` 执行完整日报链；卡片审查循环是图级反馈边（`from_future` / `fill_future`），审查、补查、重写是三个独立算子。
+- **自动审查与放行**：规则审查（零 token）+ LLM 审查；两层都没有 blocker / major 才放行。五种守卫防止死循环：连续相同问题、内容振荡、补查无新证据、单卡预算、轮数上限。未放行的卡进入日报“待核实”栏，不进入结论。
+- **定向补查**：按审查问题读取 GitHub PR 的 diff、评论、关联 issue，以及 arXiv 论文的章节和表格。
+- **自动采集**：`sage-daily collect` 检索两个仓库的 PR、归档原始响应，可离线回放复核。
+- **可追溯**：每次运行保存证据卡、结构化报告、逐轮审查日志和模型调用 trace。
+- **评估**：`sage-daily eval` 用已核验样本和埋错变体，统计检出率、误报率和错误放行率。
 
-**尚未实现：GitHub 自动采集、PR 跨日进展合并、重要性排序、自动重试与备用切换、定时调度、Word 导出和发布。** 完整性标记由快照生产者提供，本项目尚不核验仓库事件是否全量抓取。精确引用校验不能替代人工事实审核。
+所有输出都是**待人工审核的草稿**。精确引用校验不能替代事实审核。
 
 ## 当前算子图
 
-最近核对：**2026-10-28**。图对应 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 中实际执行的 `demo` / `run` 流水线。框内为五个 SAGE 算子；灰色节点表示图外准备和文件产物。
+最近核对：**2026-10-29**，对照 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 与 [`build_card_review_graph()`](src/sage_vllm_daily/review/graph.py) 实际构建的 `env.pipeline`。全部算子并行度为 1。
 
 <!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
 ```mermaid
-flowchart TB
-    Prepare["图外准备<br/>读取标准化 JSON 快照、检查完整性与运行配置"]
-
-    subgraph Pipeline["SAGE LocalEnvironment · 当前并行度均为 1"]
-        SnapshotSource["SnapshotSource · BatchFunction<br/>发出整份快照，然后结束输入"]
-        SelectDailyEvents["SelectDailyEvents · MapFunction<br/>北京时间日期筛选、事件去重、数量预算检查"]
-        AnalyzeEvents["AnalyzeEvents · MapFunction<br/>批内逐条分析、结构与原文引用校验"]
-        RenderDraft["RenderDraft · MapFunction<br/>保留相关卡片，按模板渲染 Markdown"]
-        SaveRun["SaveRun · SinkFunction<br/>保存本次运行，标记 needs_review"]
-
-        SnapshotSource -->|"snapshot"| SelectDailyEvents
-        SelectDailyEvents -->|"snapshot + events"| AnalyzeEvents
-        AnalyzeEvents -->|"snapshot + events + cards"| RenderDraft
-        RenderDraft -->|"snapshot + events + cards + report"| SaveRun
+%%{init: {"flowchart": {"nodeSpacing": 22, "rankSpacing": 30}}}%%
+flowchart LR
+    subgraph S1["① 输入与首次分析"]
+        direction TB
+        SnapshotSource["<b>SnapshotSource</b><br/>读入快照"]
+        SelectDailyEvents["<b>SelectDailyEvents</b><br/>筛当日事件、去重"]
+        AnalyzeEvents["<b>AnalyzeEvents</b><br/>首次分析，生成证据卡"]
+        ExplodeCards["<b>ExplodeCards</b><br/>拆成每卡一条消息"]
+        TerminalCards_1{{"<b>TerminalCards_1</b><br/>审查关闭 / 零卡<br/>直接去汇总"}}
+        SnapshotSource --> SelectDailyEvents --> AnalyzeEvents --> ExplodeCards --> TerminalCards_1
     end
 
-    Prepare --> SnapshotSource
-    SaveRun --> Artifacts["运行产物<br/>events.jsonl · cards.jsonl<br/>report.md · manifest.json"]
+    subgraph S2["② 卡片审查循环（图级反馈边）"]
+        direction TB
+        ReworkCards{{"<b>ReworkCards</b><br/>需审查的卡"}}
+        MergeRework["<b>MergeRework</b><br/>合并新卡与返工卡"]
+        ReviewAgentNode["<b>ReviewAgentNode</b><br/>规则 + LLM 审查<br/>放行判定、守卫"]
+        TerminalCards{{"<b>TerminalCards</b><br/>放行或升级 → 汇总"}}
+        ReworkCards_1{{"<b>ReworkCards_1</b><br/>打回返工"}}
+        SearchAgentNode["<b>SearchAgentNode</b><br/>定向补查 PR / arXiv"]
+        ResearchAgentNode["<b>ResearchAgentNode</b><br/>重写 / 重新分析相关性"]
+        ReworkCards --> MergeRework --> ReviewAgentNode
+        ReviewAgentNode --> TerminalCards
+        ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
+        ResearchAgentNode -. "反馈边 card_rework" .-> MergeRework
+    end
 
+    subgraph S3["③ 汇总与出稿"]
+        direction TB
+        CollectCards["<b>CollectCards</b><br/>收齐全部卡、恢复顺序"]
+        RenderDraft["<b>RenderDraft</b><br/>组稿并渲染"]
+        ReportReviewLoopOperator["<b>ReportReview</b><br/><b>LoopOperator</b><br/>报告级审查"]
+        SaveRun["<b>SaveRun</b><br/>保存产物，标记待审"]
+        CollectCards --> RenderDraft --> ReportReviewLoopOperator --> SaveRun
+    end
+
+    S1 --> S2
+    S2 --> S3
+
+    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
+    classDef arrAgent fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef arrFilter fill:#fff7ed,stroke:#ea580c,color:#7c2d12
+    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class SnapshotSource arrSource
+    class SelectDailyEvents,ExplodeCards,MergeRework,CollectCards,RenderDraft arrMap
+    class AnalyzeEvents,ReviewAgentNode,SearchAgentNode,ResearchAgentNode,ReportReviewLoopOperator arrAgent
+    class ReworkCards,ReworkCards_1,TerminalCards,TerminalCards_1 arrFilter
+    class SaveRun arrSink
+```
+
+图例：蓝色为数据源，黄色为调用模型的 Agent 算子，紫色为确定性处理，橙色六边形为过滤分支，绿色为输出。为便于展示，阶段之间画成一条箭头：实际是 `ExplodeCards` 连到 `ReworkCards`，`TerminalCards` 与 `TerminalCards_1` 都连到 `CollectCards`。
+
+- **数据粒度**：`SnapshotSource` 发出一个批次；`AnalyzeEvents` 在批内逐条分析；`ExplodeCards` 之后每张卡是一条独立消息，携带自己的轮数、预算和守卫历史；`CollectCards` 按预期卡片 ID 收齐全部终态后，恢复原事件顺序再发出一个批次（零张卡时也会发出）。
+- **循环怎么结束**：每条消息都必须经 `TerminalCards` 离开循环——放行，或被守卫升级。节点异常也会转为升级，不会让卡卡在环里。
+- **不相关也审查**：只有审查关闭或零卡从第一处分支直接汇总。不相关卡进入同一审查循环；判错则打回 Research 完整重新分析，判对则 `auto_passed` 但不进入正文，无法修复则升级到“待核实”并标注“不相关判定存疑”。
+- **报告级审查**仍在 `ReportReviewLoopOperator` 一个算子内部循环，默认只用规则审查。
+- **产物**：`events.jsonl`、`cards.jsonl`、`report.md`、`report.json`、`review_log.jsonl`、`report_review_log.jsonl`、`trace.jsonl`、`manifest.json`。先写 `.pending` 目录，完成后改名。
+
+`collect` 是独立执行的采集链，尚未与日报主链连成一条命令：
+
+```mermaid
+flowchart LR
+    Request["<b>RetrievalRequest</b><br/>时间窗、来源、预算"]
+    Retrieval["<b>SourceRetrieval</b><br/>检索并逐请求归档"]
+    Checkpoint["<b>PersistCollectionCheckpoint</b><br/>保存采集包"]
+    Receipt["<b>CollectionReceipt</b><br/>校验检查点"]
+    Files["采集包与原始响应<br/>snapshot-v1.json 等"]
+    Request --> Retrieval --> Checkpoint --> Receipt
+    Checkpoint -.-> Files
     classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
     classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
     classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef arrExternal fill:#f3f4f6,stroke:#6b7280,color:#111827
-    class SnapshotSource arrSource
-    class SelectDailyEvents,AnalyzeEvents,RenderDraft arrMap
-    class SaveRun arrSink
-    class Prepare,Artifacts arrExternal
+    class Retrieval arrSource
+    class Checkpoint arrMap
+    class Receipt arrSink
+    class Request,Files arrExternal
 ```
 
-- **数据粒度：** 箭头标注的是同一个批次中携带的字段。一份快照只发出一条数据消息，`AnalyzeEvents` 在内部串行遍历事件，尚未拆成事件级并行流。
-- **分析方式：** 离线 demo 读取预制标注；模型模式逐事件调用配置的模型服务。渲染节点不额外调用模型。
-- **完成边界：** 保存全部分析卡（包含未入选项）和相关条目的报告；先写 `.pending` 目录，完成后改名为最终目录。`needs_review` 表示等待审核。
-- **第一阶段待接入：** [GitHub PR 自动检索（#2）](https://github.com/intellistream/auto-research-report/issues/2) 与 [arXiv 论文自动检索（#3）](https://github.com/intellistream/auto-research-report/issues/3)。接入后同步更新本图。
-
-**维护约定：** 本节是当前执行图的维护入口。每次修改算子、连接关系、输入输出、并行度或产物时，在同一个 PR 中更新图、对应说明及核对日期；未实现的阶段继续通过 issue 跟踪。提交前对照 `run_pipeline()` 检查节点名称、顺序和数据粒度，并在 Markdown 预览中确认完整图没有重叠、裁切或错位。样式类统一使用 `arr` 前缀，避免 `transform` 等通用类名与预览器样式冲突。具体要求见 [协作规则](CONTRIBUTING.md)。
-
+**维护约定**：修改算子、连接、输入输出、并行度或产物时，在同一个 PR 中更新上图、说明和核对日期，并在 Markdown 预览中确认图没有重叠或裁切。样式类统一用 `arr` 前缀。详见 [协作规则](CONTRIBUTING.md)。
 
 ## 快速开始
 
-需要 Python 3.11–3.13。SAGE 核心固定为 `isage==0.3.2.4`，不安装推理引擎，不需要 GPU/NPU。
+需要 Python 3.11–3.13。SAGE 核心固定为 `isage==0.3.2.4`，不需要 GPU/NPU。
 
 ```bash
 git clone https://github.com/intellistream/auto-research-report.git
@@ -72,28 +118,38 @@ python -m pip install -e ".[dev]"
 sage-daily demo --date 2026-10-24
 ```
 
-在仓库根目录运行。预期：5 条合成输入中，3 条属于目标日，2 条进入正文。终端输出本次草稿路径。无需 API key，也不会联网。
+无需密钥、不联网、零 token。预期：5 条合成输入中 3 条属于目标日；1 张卡被打回、补查重写后放行进入正文，1 张因连续相同问题升级到“待核实”，1 张不相关卡经审查确认不相关（不进正文）。
 
-## 使用模型接口
+## 使用真实模型
 
-默认模型：`Qwen/Qwen3.5-35B-A3B`。默认 A100：`https://a100-engine.sage.org.ai/v1`；备用 A6000：`https://a6000-engine.sage.org.ai/v1`。
-
-由开发者将自己的个人密钥放入当前进程的 `SAGE_CODEX_API_KEY` 环境变量。密钥不得进入 Git、命令参数、样例或日志。`.env.example` 仅说明变量，CLI 不会自动加载 `.env`。
+默认模型 `Qwen/Qwen3.5-35B-A3B`；默认地址 A100 `https://a100-engine.sage.org.ai/v1`，备用 A6000 `https://a6000-engine.sage.org.ai/v1`。把个人密钥放在 `SAGE_CODEX_API_KEY` 环境变量中；密钥不得进入 Git、命令参数、样例或日志，CLI 不会读取 `.env`。
 
 ```bash
-# 使用真实模型分析合成输入，输出仍标注合成样例。
+# 真实模型分析合成输入（输出仍标注合成样例）
 sage-daily demo --date 2026-10-24 --analyzer llm --backend a100
 
-# 分析采集同学提供的真实快照。
-sage-daily run --input data/snapshot.json --date 2026-10-24 --backend a100
-
-# 手动切换备用；不会自动重复请求。
-sage-daily run --input data/snapshot.json --date 2026-10-24 --backend a6000
+# 分析真实快照；真实运行建议显式放宽每卡预算（见下）
+sage-daily run --input data/snapshot.json --date 2026-10-24 --backend a100 \
+  --max-tokens-per-card 200000 --max-seconds-per-card 900
 ```
 
-`SAGE_DAILY_BASE_URL` 如已设置，会覆盖 `--backend` 对应地址；切换备用前需清除该覆盖。只向你信任的 HTTPS 服务发送个人密钥。
+**每卡预算**：默认 16384 token、16 次工具调用、120 秒。真实模型实测每卡约 50–80k token、30–40 秒，默认值会让多数卡因预算升级，所以真实运行需显式放宽（`--max-tokens-per-card`、`--max-tool-calls-per-card`、`--max-seconds-per-card`）。轮数兜底默认 8，可用 `--max-review-rounds` 调整；`--no-review` 跳过卡片审查。默认每次最多 20 个事件（`--max-events`），超过会明确失败。`SAGE_DAILY_BASE_URL` 会覆盖 `--backend`。
 
-默认每次最多分析 20 个窗口内事件，每个模型请求最多 1536 输出 token；超过条目数会明确失败，不会悄悄截断。确认调用预算后可设置 `--max-events`。当前逐条串行调用、关闭思考模式，拒绝截断、非 JSON、未正常完成或证据引用不匹配的输出。
+## 采集、回放与评估
+
+```bash
+# 采集（不调用模型；GITHUB_TOKEN 可提高 API 额度）
+sage-daily collect --date 2026-10-27 --output collections
+sage-daily replay-collection --input collections/2026-10-27/collect-RUN_ID
+
+# 离线评估（零 token）；--mode llm 用真实模型
+sage-daily eval --suite examples/eval --mode fixture
+
+# 离线校验 v2 证据卡
+sage-daily validate-evidence --input examples/evidence
+```
+
+采集包里的 `snapshot-v1.json` 与 `run --input` 的格式一致。`complete` 只表示指定的采集计划完成，不代表历史事件绝对全量；采集未完成时 `run` 会拒绝生成日报。评估口径和样本限制见 [评估说明](examples/eval/README.md)。
 
 ## 开发检查
 
@@ -103,63 +159,28 @@ ruff check .
 ruff format --check .
 ```
 
-CI 只使用合成样例和模拟 HTTP 响应，不需要个人密钥，不调用共享推理服务。手动 Demo 工作流可生成报告 artifact；尚未设置定时任务。
+CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推理服务。
 
-## 分工与资料
+## 当前欠缺与分工
 
-以下是后续开发任务；具体负责人姓名确定后替换 A / B / C。三人均覆盖 vLLM 和 vLLM-Ascend，按流水线模块协作。
+真实模型评估（2026-10-28，Qwen3.5-35B-A3B，21 例，单次运行）：**错误放行 0/16**（6 次运行均为 0），首轮检出埋错 15/16，打回后放行 4/16，正确卡被误打回 3/5。审查已能可靠拦错；欠缺主要在“修好并放行”“端到端每日运行”和“样本与验收”三处。
 
-### 同学 A：采集与归档
+| 方向 | 当前欠缺 | 完成标志 |
+| --- | --- | --- |
+| **采集（A）** | ① 没有采集→日报的一体化命令：`collect` 与 `run` 只能手动串联，且尚未在一次完整的真实采集上端到端跑通。② arXiv 只有定向补查，没有按日批量发现论文。③ 同一 PR 的跨日进展没有合并。 | 一条命令从采集到日报草稿；论文进入每日来源；采集缺口有明确记录 |
+| **分析与评估（B）** | ① 重写成功率低：最近一次 119 次修订中 86 次失败（模型给出与原文相同的文本 28 次；条件其实在证据里，却试图记为“来源未说明” 17 次；记录“来源未说明”时漏写条件名 14 次）。② 正确卡误报 2–3/5，且同一张卡在不同运行中结果会翻转，目前只有单次运行数据。③ 只有 5 张 gold 卡，尚未经课题组审定；vllm-62850 的 gold 卡 `model` 应标注“不适用”。④ 日报主链仍用 v1 证据卡，v2 只用于评估；v2 卡被判“误判为不相关”时生产 Research 还不能重新分析，只能升级到“待核实”（离线评估中这一路径由脚本化 fake 完成，真实能力未验证）。⑤ “不相关”审查尚未用真实模型评估过，会给每张不相关卡增加一次审查调用。 | 修复后放行率明显提高且错误放行保持 0；约 30 张经审定的样本、多次运行的指标区间；主链切换到 v2 |
+| **集成与交付（C）** | ① 真实运行偏慢偏贵（约 50–80k token、30–40 秒/卡），全部串行，没有有界并发；默认预算偏小。② 节点异常仍会导致少量漏检（本次 1 例）。③ 没有持久化恢复、备用后端自动切换、定时调度。④ 报告级 LLM 审查 CLI 未接入；重点排序只按证据等级；Word 导出和发布未做。 | 一份真实日报在可接受时间内完成；中断可恢复；每日定时产出草稿 |
+| **负责人** | 人工审核入口仍只是 `needs_review` 标记：没有“谁审核、改了什么、发布哪一版”的记录；日报验收口径与模型调用预算待定。 | 审核记录可追溯；每周统计漏报、误报与人工修改时间 |
 
-**输入：** 仓库列表、报告日期和采集范围。**输出：** 符合 `Snapshot` 契约的 JSON、原始 API 响应和采集记录。主修改目录为 `src/sage_vllm_daily/collectors/`。
+尚未验证：`parallelism > 1`、FlowNet `loop()`、分布式执行。
 
-1. **打通 GitHub 读取。** 读取两个仓库的 PR，提取标题、正文、链接、创建/合并时间和当前状态；先为每个仓库提供可核验样本。
-2. **定义事件和时间。** 区分新建、合并、关闭与实质更新；生成稳定 `event_id`；按北京时间取窗口，保留发生时间和抓取时间。
-3. **补齐证据。** 获取分析所需的评论、评审和代码变更片段，记录来源及时间；补采历史日报时，避免把截止时间之后的材料混入当天证据。
-4. **处理采集异常。** 完成分页、限流处理、有限重试、搜索截断检测和失败记录；缺页或请求失败时标记 `collection_complete=false`。
-5. **交付可回放数据。** 保存原始响应和标准化快照，提供离线转换方式及去重、时间边界、失败场景测试。
+## 资料
 
-**验收重点：** B 能直接读取快照；C 能据完整性标记判断是否继续；任何条目都能回到原始证据；相同事件不重复出现。
-
-### 同学 B：筛选、证据卡与质量评估
-
-**输入：** A 的标准化快照，以及负责人审核过的样本。**输出：** 证据卡、筛选理由、标注集和质量评估结果。主修改目录为 `src/sage_vllm_daily/analyzers/`。
-
-1. **建立判断标准。** 明确哪些改动值得进入性能日报，统一 KV cache、调度、量化、算子、通信、内存等分类，记录不入选的原因。
-2. **制作人工标注集。** 从共同核验的 5 个 PR 开始，扩展到约 30 条；覆盖无关改动、无数字、微基准、端到端结果、性能回退和未合并条目。
-3. **完善证据抽取。** 用中文解释瓶颈和机制，保留原文引用；区分作者报告与本项目复现，记录硬件、模型、工作负载、基线和限制。
-4. **校验性能结论。** 推进数字、单位、比较对象和测试层级的结构化表达；缺失信息留空，不把算子提速推成服务吞吐提升或 Ascend 收益。
-5. **评估和排序。** 在保留的验收样本上统计漏选、误选、数字错误和证据错误；给重要条目排序，并提供可解释的理由。
-
-**验收重点：** 关键结论能定位到证据；无数据时不生成收益数字；状态和来源保持原始记录；重要条目召回以 90% 为起步目标，同时报告样本数与误选情况。
-
-### 同学 C：SAGE 集成、运行与报告交付
-
-**输入：** A 的快照、B 的分析接口和报告口径。**输出：** 可执行流程、日报草稿、运行清单和部署说明。主修改 `pipeline.py`、`reporting.py`、`cli.py`、`config.py` 及 `.github/workflows/`。
-
-1. **接入真实数据。** 将 A / B 模块串入现有 SAGE 数据流，保留离线演示；检查数据契约，明确每一步的失败位置。
-2. **管理模型调用。** 记录模型、参数、耗时和 token 用量；增加调用预算与有界并发，定义超时、限流和备用入口切换规则。
-3. **完善报告呈现。** 按 B 的重要性结果组织条目，展示问题、机制、证据、条件、限制和来源；按约定合并同 PR 进展，并记录未展开条目的数量。
-4. **保证运行可追溯。** 保存输入摘要、代码/提示词版本和逐条结果；区分成功、部分失败和失败，设计恢复与重跑，避免把失败当作“今日无更新”。
-5. **部署每日草稿。** 在约定环境配置定时运行、日志和保留策略；连续观察 5 天，整理运行记录、错误说明和人工审核入口。
-
-**验收重点：** 一条命令运行；无密钥的 CI 保持通过；失败有明确记录；重跑不会重复交付；生成内容保持待审核，发布由负责人决定。
-
-### 项目负责人：口径、接口与验收
-
-- 组织核验首批 5 个真实 PR，确定日报样稿、统计范围和证据标准。
-- 确定运行环境、模型调用预算和报告交付时间，协调跨模块依赖。
-- 审核共享 `schemas.py` 的变更；A 负责原始事件字段，B 负责分析字段，C 负责运行记录，涉及的同学共同检查兼容性。
-- 每周检查一次真实日报的漏报、误报与修改时间；根据证据决定是否进入连续运行或发布阶段。
-
-| 检查点 | A 交付 | B 交付 | C 交付 |
-| --- | --- | --- | --- |
-| 第 1 天 | 两仓库的字段映射和样本计划 | 5 个共同样本的标注规则 | 跑通现有演示，确认输入/输出契约 |
-| 第 3 个工作日 | 可被读取的真实快照 | 5 个 PR 的证据卡 | 真实快照到日报草稿的完整演示 |
-| 第一周末 | 采集异常测试和回放数据 | 标注集初版及错误统计 | 运行清单、错误处理和报告联调 |
-| 第二周末 | 每日采集与补采记录 | 独立样本验收和每日抽查 | 连续 5 天运行记录及交付说明 |
-
-上述计划以每人每周约 10–15 小时为参考，具体任务顺序、交接材料和验收方法见 [详细任务书](docs/student-tasks.md)。公共契约见 [架构与接口](docs/architecture.md)，提交要求见 [协作规则](CONTRIBUTING.md)。
+- [架构、数据契约与失败语义](docs/architecture.md)：审查循环、日志字段、守卫顺序的完整说明
+- [算子输入输出协议](docs/operator-contracts.md) · [JSON Schema 索引](examples/workflow/index.json)
+- [日报验收规范](docs/report-acceptance.md) · [v2 证据契约](docs/evidence-contract-v2.md) · [真实样本核验记录](docs/seed-review.md)
+- [评估口径与样本限制](examples/eval/README.md) · [采集与回放验证记录](docs/retrieval-validation-20261028.md)
+- [原分工任务书（2026-10-27，部分已完成）](docs/student-tasks.md) · [协作规则](CONTRIBUTING.md)
 
 ## 上游参考
 
@@ -167,4 +188,4 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要个人密钥，不调�
 - [vLLM](https://github.com/vllm-project/vllm) 与 [vLLM-Ascend](https://github.com/vllm-project/vllm-ascend)：目标信息源。
 - [Qwen 模型说明](https://huggingface.co/Qwen/Qwen3.5-35B-A3B)：模型接口与思考模式参数。
 
-本仓库未收录个人密钥、群聊记录或既有研究材料。开源范围与许可证由项目负责人另行确定。
+本仓库不收录个人密钥、群聊记录或非公开研究材料。开源范围与许可证由项目负责人另行确定。

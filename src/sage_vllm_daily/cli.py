@@ -6,23 +6,57 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
+from sage_vllm_daily.evidence_io import read_evidence_cards
 from sage_vllm_daily.pipeline import run_pipeline
+from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate reviewable daily drafts with SAGE")
     commands = parser.add_subparsers(dest="command", required=True)
+    add_commands(commands)
+    add_eval_command(commands)
     demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
     demo.add_argument("--examples", type=Path, default=Path("examples"))
     demo.add_argument("--analyzer", choices=["fixture", "llm"], default="fixture")
     live = commands.add_parser("run", help="Analyze a standardized GitHub snapshot")
     live.add_argument("--input", type=Path, required=True)
+    validate = commands.add_parser(
+        "validate-evidence", help="Validate v2 cards without model calls"
+    )
+    validate.add_argument("--input", type=Path, required=True)
     for command in (demo, live):
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
         command.add_argument("--backend", choices=["a100", "a6000"])
         command.add_argument("--max-events", type=int, default=20)
+        command.add_argument("--max-review-rounds", type=int, default=8)
+        command.add_argument("--max-tokens-per-card", type=int, default=16384)
+        command.add_argument("--max-tool-calls-per-card", type=int, default=16)
+        command.add_argument("--max-seconds-per-card", type=int, default=120)
+        command.add_argument(
+            "--no-review",
+            action="store_true",
+            help="Skip automatic review; relevant cards remain pending verification",
+        )
     args = parser.parse_args()
+    if args.command == "eval":
+        return run_eval_command(args)
+    if args.command in COMMANDS:
+        return run_command(args)
+    if args.command == "validate-evidence":
+        try:
+            cards = read_evidence_cards(args.input)
+        except (ValidationError, ValueError, OSError, KeyError, TypeError):
+            print(
+                "Evidence validation failed; inspect the local card or manifest.", file=sys.stderr
+            )
+            return 2
+        print(
+            f"Validated {len(cards)} v2 evidence cards. Structural checks only; human review required."
+        )
+        return 0
     synthetic = args.command == "demo"
     snapshot_path = args.examples / "events.json" if synthetic else args.input
     annotations = (
@@ -37,6 +71,11 @@ def main() -> int:
             synthetic=synthetic,
             backend=args.backend,
             max_events=args.max_events,
+            max_review_rounds=args.max_review_rounds,
+            max_tokens_per_card=args.max_tokens_per_card,
+            max_tool_calls_per_card=args.max_tool_calls_per_card,
+            max_seconds_per_card=args.max_seconds_per_card,
+            no_review=args.no_review,
         )
     except ValidationError:
         print(

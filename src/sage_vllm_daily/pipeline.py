@@ -2,7 +2,8 @@
 
 import hashlib
 import json
-from datetime import date, datetime
+from collections import Counter
+from datetime import date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 from uuid import uuid4
@@ -10,7 +11,8 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
-from sage_vllm_daily.analyzers.llm import analyze_event
+from sage_vllm_daily.agents import Budget, Trace
+from sage_vllm_daily.agents.research import ResearchAgent
 from sage_vllm_daily.collectors.snapshot import (
     REPORT_TZ,
     daily_window,
@@ -18,8 +20,19 @@ from sage_vllm_daily.collectors.snapshot import (
     select_events,
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
-from sage_vllm_daily.reporting import render_report
-from sage_vllm_daily.schemas import Analysis, EvidenceCard
+from sage_vllm_daily.reporting import (
+    ReportProfile,
+    compose_report,
+    relevance_counts,
+    render_structured_report,
+)
+from sage_vllm_daily.review.graph import CardGraphResources, GraphTrace, build_card_review_graph
+from sage_vllm_daily.review.report_loop import (
+    ReportComposer,
+    ReportReviewer,
+    run_report_review_loop,
+)
+from sage_vllm_daily.schemas import Analysis, EvidenceCard, LoopGuardConfig
 
 
 class SnapshotSource(BatchFunction):
@@ -49,13 +62,18 @@ class SelectDailyEvents(MapFunction):
 
 
 class AnalyzeEvents(MapFunction):
-    def __init__(self, annotations: dict | None, config: ModelConfig | None):
+    def __init__(
+        self, annotations: dict | None, config: ModelConfig | None, guard: LoopGuardConfig
+    ):
         super().__init__()
         self.annotations = annotations
         self.config = config
+        self.guard = guard
 
     def execute(self, batch):
         cards = []
+        batch["trace"] = GraphTrace()
+        batch["budgets"] = {}
         for event in batch["events"]:
             if self.annotations is not None:
                 analysis = Analysis.model_validate(self.annotations[event.event_id])
@@ -63,19 +81,78 @@ class AnalyzeEvents(MapFunction):
                     EvidenceCard(event=event, analysis=analysis, analysis_source="fixture")
                 )
             else:
-                cards.append(analyze_event(event, self.config))
+                budget = Budget.from_config(event.event_id, self.guard)
+                batch["budgets"][event.event_id] = budget
+                cards.append(
+                    ResearchAgent(self.config, budget=budget, trace=batch["trace"]).analyze(event)
+                )
         batch["cards"] = cards
         return batch
 
 
 class RenderDraft(MapFunction):
-    def __init__(self, day: date, synthetic: bool):
+    def __init__(self, day: date, synthetic: bool, profile: ReportProfile | None = None):
         super().__init__()
         self.day = day
         self.synthetic = synthetic
+        self.profile = profile or ReportProfile()
 
     def execute(self, batch):
-        batch["report"] = render_report(self.day, batch["cards"], synthetic=self.synthetic)
+        batch["report_structured"] = compose_report(
+            self.day,
+            batch["cards"],
+            synthetic=self.synthetic,
+            collection_complete=batch["snapshot"].collection_complete,
+            collection_notes=batch["snapshot"].collection_notes,
+            profile=self.profile,
+        )
+        batch["report"] = render_structured_report(batch["report_structured"])
+        return batch
+
+
+class ReportReviewLoopOperator(MapFunction):
+    def __init__(
+        self,
+        guard: LoopGuardConfig,
+        reviewer: ReportReviewer | None = None,
+        composer: ReportComposer | None = None,
+        profile: ReportProfile | None = None,
+    ):
+        super().__init__()
+        self.guard, self.reviewer, self.composer = guard, reviewer, composer
+        self.profile = profile or ReportProfile()
+
+    def execute(self, batch):
+        draft = batch["report_structured"]
+        reference = compose_report(
+            draft.day,
+            batch["cards"],
+            synthetic=draft.synthetic,
+            collection_complete=batch["snapshot"].collection_complete,
+            collection_notes=batch["snapshot"].collection_notes,
+            profile=self.profile,
+        )
+        result = run_report_review_loop(
+            draft,
+            batch["cards"],
+            self.guard,
+            reviewer=self.reviewer,
+            composer=self.composer,
+            profile=self.profile,
+            reference=reference,
+        )
+        verdict = result.history[-1]
+        batch["report_structured"] = result.report
+        batch["report_review"] = result.status
+        batch["report_review_issues"] = [issue.model_dump(mode="json") for issue in verdict.issues]
+        batch["report_review_reason"] = verdict.escalate_reason
+        batch["report_review_log"] = result.review_log
+        batch["report"] = render_structured_report(
+            result.report,
+            escalated=result.status == "escalated",
+            issues=verdict.issues,
+            escalate_reason=verdict.escalate_reason,
+        )
         return batch
 
 
@@ -96,14 +173,44 @@ class SaveRun(SinkFunction):
             "".join(card.model_dump_json() + "\n" for card in batch["cards"]), encoding="utf-8"
         )
         (staging / "report.md").write_text(batch["report"], encoding="utf-8")
+        review_log = batch.get("review_log", [])
+        (staging / "review_log.jsonl").write_text(
+            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in review_log),
+            encoding="utf-8",
+        )
+        batch.get("trace", Trace()).write_jsonl(staging / "trace.jsonl")
+        report_log = batch["report_review_log"]
+        (staging / "report_review_log.jsonl").write_text(
+            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in report_log),
+            encoding="utf-8",
+        )
+        (staging / "report.json").write_text(
+            batch["report_structured"].model_dump_json(indent=2) + "\n", encoding="utf-8"
+        )
         manifest = {
             **self.metadata,
             "status": "draft_ready",
             "review_status": "needs_review",
+            "report_review": batch["report_review"],
+            "report_review_issues": batch["report_review_issues"],
+            "report_review_reason": batch["report_review_reason"],
+            "report_review_rounds": len(report_log),
+            "report_guard_triggers": dict(
+                Counter(record["guard"] for record in report_log if record["guard"])
+            ),
             "events_in_snapshot": len(batch["snapshot"].events),
             "selected_events": len(batch["events"]),
             "relevant_cards": sum(card.analysis.relevant for card in batch["cards"]),
+            **relevance_counts(batch["cards"], review_log),
             "collection_notes": batch["snapshot"].collection_notes,
+            "review_rounds": {card.card_id: len(card.review_history) for card in batch["cards"]},
+            "auto_passed_cards": sum(
+                card.review_status == "auto_passed" for card in batch["cards"]
+            ),
+            "escalated_cards": sum(card.review_status == "escalated" for card in batch["cards"]),
+            "guard_triggers": dict(
+                Counter(record["guard"] for record in review_log if record["guard"])
+            ),
         }
         (staging / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -120,9 +227,23 @@ def run_pipeline(
     synthetic: bool = False,
     backend: str | None = None,
     max_events: int = 20,
+    max_review_rounds: int = 8,
+    max_tokens_per_card: int = 16384,
+    max_tool_calls_per_card: int = 16,
+    max_seconds_per_card: int = 120,
+    no_review: bool = False,
+    report_reviewer: ReportReviewer | None = None,
+    report_composer: ReportComposer | None = None,
+    report_profile: ReportProfile | None = None,
 ) -> Path:
     if max_events < 1:
         raise ValueError("--max-events must be positive")
+    guard = LoopGuardConfig(
+        max_rounds=max_review_rounds,
+        max_tokens_per_card=max_tokens_per_card,
+        max_tool_calls_per_card=max_tool_calls_per_card,
+        max_seconds_per_card=max_seconds_per_card,
+    )
     snapshot = read_snapshot(snapshot_path)
     if not snapshot.collection_complete:
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
@@ -154,19 +275,45 @@ def run_pipeline(
         "sage_version": version("isage"),
         "model": config.model if config else None,
         "base_url": config.base_url if config else None,
+        "review_enabled": not no_review,
+        "review_mode": "disabled"
+        if no_review
+        else "rule_only"
+        if annotations is not None
+        else "rule_and_llm",
+        "review_guard": guard.model_dump(),
+        "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
     }
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
-    (
-        env.from_batch(SnapshotSource, snapshot)
-        .map(SelectDailyEvents, day, max_events)
-        .map(AnalyzeEvents, annotations, config)
-        .map(RenderDraft, day, synthetic)
-        .sink(SaveRun, destination, metadata)
-    )
+    resources = CardGraphResources()
     try:
+        batches = (
+            env.from_batch(SnapshotSource, snapshot)
+            .map(SelectDailyEvents, day, max_events)
+            .map(AnalyzeEvents, annotations, config, guard)
+        )
+        (
+            build_card_review_graph(
+                env,
+                batches,
+                run_id,
+                guard,
+                demo=annotations is not None,
+                no_review=no_review,
+                config=config,
+                as_of=end - timedelta(microseconds=1),
+                resources=resources,
+            )
+            .map(RenderDraft, day, synthetic, report_profile)
+            .map(ReportReviewLoopOperator, guard, report_reviewer, report_composer, report_profile)
+            .sink(SaveRun, destination, metadata)
+        )
         env.submit(autostop=True)
     finally:
-        env.close()
+        try:
+            resources.close()
+        finally:
+            env.close()
     if not (destination / "manifest.json").is_file():
         raise RuntimeError("SAGE finished without a complete output manifest")
     return destination

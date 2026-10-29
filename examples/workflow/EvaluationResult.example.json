@@ -1,0 +1,27 @@
+{
+  "evaluation_id": "eval-1",
+  "candidate_id": "candidate-1",
+  "baseline_version": "policy-1",
+  "candidate_version": "policy-2",
+  "dataset": {
+    "artifact_id": "synthetic-fixture",
+    "path": "examples/synthetic.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "dataset_role": "holdout",
+  "rubric": {
+    "artifact_id": "synthetic-fixture",
+    "path": "examples/synthetic.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "status": "complete",
+  "case_count": 1,
+  "baseline_metrics": {
+    "unsupported_claim_rate": 1.0
+  },
+  "candidate_metrics": {
+    "unsupported_claim_rate": 0.0
+  },
+  "passed_thresholds": true,
+  "failures": []
+}

@@ -1,0 +1,220 @@
+{
+  "$defs": {
+    "ArxivSource": {
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {
+          "const": "arxiv",
+          "default": "arxiv",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "queries": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Queries",
+          "type": "array"
+        },
+        "categories": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Categories",
+          "type": "array"
+        }
+      },
+      "required": [
+        "queries"
+      ],
+      "title": "ArxivSource",
+      "type": "object"
+    },
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_requests": {
+          "default": 500,
+          "minimum": 1,
+          "title": "Max Requests",
+          "type": "integer"
+        },
+        "max_pages": {
+          "default": 200,
+          "minimum": 1,
+          "title": "Max Pages",
+          "type": "integer"
+        },
+        "max_records": {
+          "default": 1000,
+          "minimum": 1,
+          "title": "Max Records",
+          "type": "integer"
+        },
+        "max_raw_bytes": {
+          "default": 104857600,
+          "minimum": 1,
+          "title": "Max Raw Bytes",
+          "type": "integer"
+        },
+        "max_query_splits": {
+          "default": 32,
+          "minimum": 0,
+          "title": "Max Query Splits",
+          "type": "integer"
+        },
+        "max_elapsed_seconds": {
+          "default": 900,
+          "exclusiveMinimum": 0,
+          "title": "Max Elapsed Seconds",
+          "type": "number"
+        }
+      },
+      "title": "Budget",
+      "type": "object"
+    },
+    "GitHubSource": {
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {
+          "const": "github",
+          "default": "github",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "enum": [
+              "vllm-project/vllm",
+              "vllm-project/vllm-ascend"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Repositories",
+          "type": "array"
+        },
+        "credential_env": {
+          "default": "GITHUB_TOKEN",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "title": "Credential Env",
+          "type": "string"
+        }
+      },
+      "title": "GitHubSource",
+      "type": "object"
+    },
+    "RetryPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "max_attempts": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Timeout Seconds",
+          "type": "number"
+        },
+        "base_delay_seconds": {
+          "default": 1,
+          "minimum": 0,
+          "title": "Base Delay Seconds",
+          "type": "number"
+        },
+        "max_delay_seconds": {
+          "default": 60,
+          "maximum": 60,
+          "minimum": 0,
+          "title": "Max Delay Seconds",
+          "type": "number"
+        }
+      },
+      "title": "RetryPolicy",
+      "type": "object"
+    },
+    "Window": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "format": "date-time",
+          "title": "Start",
+          "type": "string"
+        },
+        "end_exclusive": {
+          "format": "date-time",
+          "title": "End Exclusive",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "Asia/Shanghai",
+          "enum": [
+            "UTC",
+            "Asia/Shanghai"
+          ],
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end_exclusive"
+      ],
+      "title": "Window",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "window": {
+      "$ref": "#/$defs/Window"
+    },
+    "sources": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "arxiv": "#/$defs/ArxivSource",
+            "github": "#/$defs/GitHubSource"
+          },
+          "propertyName": "source_type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/GitHubSource"
+          },
+          {
+            "$ref": "#/$defs/ArxivSource"
+          }
+        ]
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    },
+    "retry": {
+      "$ref": "#/$defs/RetryPolicy"
+    }
+  },
+  "required": [
+    "window"
+  ],
+  "title": "RetrievalRequest",
+  "type": "object"
+}

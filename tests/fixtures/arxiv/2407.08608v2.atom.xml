@@ -1,0 +1,40 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/24swWQy5qhMt+T170+5TyWjixUw</id>
+  <title>arXiv Query: search_query=&amp;id_list=2407.08608v2&amp;start=0&amp;max_results=1</title>
+  <updated>2026-10-28T06:03:14Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=&amp;start=0&amp;max_results=1&amp;id_list=2407.08608v2" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>1</opensearch:itemsPerPage>
+  <opensearch:totalResults>1</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2407.08608v2</id>
+    <title>FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision</title>
+    <updated>2024-07-12T22:15:02Z</updated>
+    <link href="https://arxiv.org/abs/2407.08608v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2407.08608v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Attention, as a core layer of the ubiquitous Transformer architecture, is the bottleneck for large language models and long-context applications. FlashAttention elaborated an approach to speed up attention on GPUs through minimizing memory reads/writes. However, it has yet to take advantage of new capabilities present in recent hardware, with FlashAttention-2 achieving only 35% utilization on the H100 GPU. We develop three main techniques to speed up attention on Hopper GPUs: exploiting asynchrony of the Tensor Cores and TMA to (1) overlap overall computation and data movement via warp-specialization and (2) interleave block-wise matmul and softmax operations, and (3) block quantization and incoherent processing that leverages hardware support for FP8 low-precision. We demonstrate that our method, FlashAttention-3, achieves speedup on H100 GPUs by 1.5-2.0$\times$ with FP16 reaching up to 740 TFLOPs/s (75% utilization), and with FP8 reaching close to 1.2 PFLOPs/s. We validate that FP8 FlashAttention-3 achieves 2.6$\times$ lower numerical error than a baseline FP8 attention.</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2024-07-11T15:44:48Z</published>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name>Jay Shah</name>
+    </author>
+    <author>
+      <name>Ganesh Bikshandi</name>
+    </author>
+    <author>
+      <name>Ying Zhang</name>
+    </author>
+    <author>
+      <name>Vijay Thakkar</name>
+    </author>
+    <author>
+      <name>Pradeep Ramani</name>
+    </author>
+    <author>
+      <name>Tri Dao</name>
+    </author>
+  </entry>
+</feed>

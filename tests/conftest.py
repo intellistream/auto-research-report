@@ -23,3 +23,61 @@ def annotation():
     return json.loads((EXAMPLES / "annotations.json").read_text(encoding="utf-8"))[
         "synthetic-kernel-1"
     ]
+
+
+@pytest.fixture
+def card_graph_runner(monkeypatch):
+    """Run the production wiring, optionally injecting the same reference agents."""
+    from sage.foundation import BatchFunction, SinkFunction
+    from sage.runtime import LocalEnvironment, StopSignal
+
+    from sage_vllm_daily.review import graph
+
+    class Source(BatchFunction):
+        def __init__(self, batch):
+            super().__init__()
+            self.batch = batch
+
+        def execute(self):
+            batch, self.batch = self.batch, None
+            return batch if batch is not None else StopSignal("done")
+
+    class Output(SinkFunction):
+        def __init__(self, results):
+            super().__init__()
+            self.results = results
+
+        def execute(self, batch):
+            self.results.append(batch)
+
+    def run(batch, guard, *, reviewer=None, searcher=None, researcher=None, **options):
+        env = LocalEnvironment("test-card-graph")
+        resources = graph.CardGraphResources()
+        outputs = []
+        with monkeypatch.context() as patch:
+            for node, agent in (
+                (graph.ReviewAgentNode, reviewer),
+                (graph.SearchAgentNode, searcher),
+                (graph.ResearchAgentNode, researcher),
+            ):
+                if agent is not None:
+                    patch.setattr(node, "make_agent", lambda self, msg, agent=agent: agent)
+            try:
+                graph.build_card_review_graph(
+                    env,
+                    env.from_batch(Source, batch),
+                    "test-run",
+                    guard,
+                    resources=resources,
+                    **options,
+                ).sink(Output, outputs)
+                env.submit(autostop=True)
+            finally:
+                try:
+                    resources.close()
+                finally:
+                    env.close()
+        assert len(outputs) == 1
+        return outputs[0]
+
+    return run

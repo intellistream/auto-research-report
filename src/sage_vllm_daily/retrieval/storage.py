@@ -1,0 +1,122 @@
+"""Atomic publication of audit artifacts and verified offline normalization replay."""
+
+import hashlib
+import json
+from pathlib import Path
+
+from sage_vllm_daily.retrieval.contracts import CollectionBundle
+from sage_vllm_daily.retrieval.github_normalize import normalize
+from sage_vllm_daily.retrieval.http import API_VERSION
+from sage_vllm_daily.schemas import RawEvent, Snapshot
+
+
+def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
+    records = {r.record_id: r for r in bundle.records}
+    materials = {m.material_id: m for m in bundle.materials}
+    events = []
+    for event in bundle.events:
+        if event.source_type != "github" or event.date_membership != "in_window":
+            continue
+        record = records[event.record_id]
+        selected = [materials[mid] for mid in event.material_ids]
+        body = "\n\n".join(
+            f"Source: {m.url}\nCaptured: {m.captured_at.isoformat()}\nTemporality: {m.temporality}\n{m.content}"
+            for m in selected
+        )
+        events.append(
+            RawEvent(
+                event_id=event.event_id,
+                repository=record.metadata.repository,
+                pr_number=record.metadata.pr_number,
+                title=record.title,
+                url=record.canonical_url,
+                event_type=event.event_type
+                if event.event_type in ("opened", "merged", "closed")
+                else "updated",
+                occurred_at=event.occurred_at,
+                observed_at=max([record.observed_at, *[m.captured_at for m in selected]]),
+                status=record.metadata.status_observed,
+                body=body,
+                provenance="github",
+            )
+        )
+    return Snapshot(
+        collection_complete=bundle.status == "complete",
+        collection_notes=[
+            *bundle.coverage_limitations,
+            "v1 compatibility export loses typed event metadata; use collection.json for research.",
+            "Current source text must not be represented as historical cutoff text.",
+        ],
+        events=events,
+    )
+
+
+def save_collection(bundle: CollectionBundle, staging: Path, destination: Path) -> Path:
+    if destination.exists():
+        raise FileExistsError("Collection destination already exists")
+    staging.mkdir(parents=True, exist_ok=True)
+    for filename, data in [
+        ("collection.json", bundle.model_dump(mode="json")),
+        ("request.json", bundle.request.model_dump(mode="json")),
+        ("snapshot-v1.json", snapshot_v1(bundle).model_dump(mode="json")),
+    ]:
+        (staging / filename).write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    for field in ("records", "events", "materials", "discoveries", "queries", "failures"):
+        (staging / f"{field}.jsonl").write_text(
+            "".join(x.model_dump_json() + "\n" for x in getattr(bundle, field)), encoding="utf-8"
+        )
+    files = {
+        path.relative_to(staging).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(staging.rglob("*"))
+        if path.is_file() and path.name != "manifest.json"
+    }
+    manifest = dict(
+        schema_version="1.0",
+        run_id=bundle.run_id,
+        status=bundle.status,
+        api_version=API_VERSION,
+        files=files,
+        statistics=bundle.statistics,
+        coverage_limitations=bundle.coverage_limitations,
+        record_count=len(bundle.records),
+        event_count=len(bundle.events),
+        review_status="needs_review",
+    )
+    (staging / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging.rename(destination)
+    return destination
+
+
+def replay_collection(directory: Path) -> CollectionBundle:
+    root = directory.resolve()
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("schema_version") != "1.0" or "collection.json" not in manifest.get(
+        "files", {}
+    ):
+        raise ValueError("Invalid collection manifest")
+    for relative, digest in manifest["files"].items():
+        path = (root / relative).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError("Invalid manifest path")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("Artifact hash mismatch")
+    bundle = CollectionBundle.model_validate_json(
+        (root / "collection.json").read_text(encoding="utf-8")
+    )
+    for raw in bundle.raw_responses:
+        if raw.body_sha256:
+            path = root / "raw/sha256" / f"{raw.body_sha256}.json"
+            body = path.read_bytes()
+            if hashlib.sha256(body).hexdigest() != raw.body_sha256 or len(body) != raw.body_bytes:
+                raise ValueError("Raw response hash mismatch")
+    records, events, materials, discoveries, _ = normalize(bundle, root)
+    updates = dict(records=records, events=events, materials=materials, discoveries=discoveries)
+    for key, value in updates.items():
+        if value != getattr(bundle, key):
+            raise ValueError(f"Normalization replay mismatch: {key}")
+    return CollectionBundle.model_validate({**bundle.model_dump(), **updates})

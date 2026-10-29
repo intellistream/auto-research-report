@@ -1,0 +1,11 @@
+{
+  "baseline_version": "policy-1",
+  "traces": [],
+  "reviewed_cases": [
+    {
+      "artifact_id": "synthetic-fixture",
+      "path": "examples/synthetic.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

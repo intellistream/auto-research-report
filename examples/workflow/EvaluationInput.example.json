@@ -1,0 +1,34 @@
+{
+  "candidate": {
+    "candidate_id": "candidate-1",
+    "baseline_version": "policy-1",
+    "candidate_version": "policy-2",
+    "component": "prompt",
+    "change_artifact": {
+      "artifact_id": "synthetic-fixture",
+      "path": "examples/synthetic.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "motivating_case_ids": [
+      "case-1"
+    ],
+    "hypothesis": "Make experiment level explicit"
+  },
+  "dataset": {
+    "artifact_id": "synthetic-fixture",
+    "path": "examples/synthetic.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "dataset_role": "holdout",
+  "evidence_manifest": {
+    "artifact_id": "synthetic-fixture",
+    "path": "examples/synthetic.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "rubric": {
+    "artifact_id": "synthetic-fixture",
+    "path": "examples/synthetic.json",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "max_model_requests": 10
+}

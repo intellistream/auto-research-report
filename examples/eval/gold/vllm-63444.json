@@ -1,0 +1,200 @@
+{
+  "schema_version": "2.0",
+  "card_id": "vllm-63444",
+  "title": "批量清零新请求的草稿 token",
+  "origin": {
+    "kind": "github_pr",
+    "repository": "vllm-project/vllm",
+    "pr_number": 63444,
+    "url": "https://github.com/vllm-project/vllm/pull/63444",
+    "head_sha": "5d12c9125659c21f3972243c2bb8a4e137798c6d",
+    "base_sha": "c50aca14416ef29f6ed0ed256302f30646726dcd",
+    "status_observed": "open"
+  },
+  "observed_at": "2026-10-27T01:56:49Z",
+  "event": {
+    "kind": "opened",
+    "time": {
+      "precision": "exact",
+      "timestamp": "2026-10-24T04:05:32Z",
+      "day": null,
+      "timezone": null,
+      "unknown_reason": null
+    },
+    "evidence_ids": [
+      "date"
+    ],
+    "date_note": "事件时间来自 GitHub 元数据；正文是抓取时版本，不证明这些实验在该事件日已经存在。"
+  },
+  "evidence_temporality": "captured_state_only",
+  "relevant": true,
+  "relevance_reason": "直接修改目标推理项目的性能路径。",
+  "category": "scheduling",
+  "problem": {
+    "text": "每个新请求各自清零草稿行，形成很多小 GPU 操作和内核启动。",
+    "basis": "author_statement",
+    "evidence_ids": [
+      "problem"
+    ]
+  },
+  "mechanism": [
+    {
+      "text": "主机端收集槽位，再在 apply_staged_writes 中一次上传索引并统一清零。",
+      "basis": "author_statement",
+      "evidence_ids": [
+        "mechanism"
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "text": "两次测量一降一升，作者明确未测得吞吐改善；不能只选上升的那次。",
+      "basis": "author_measurement",
+      "evidence_ids": [
+        "baseline",
+        "candidate",
+        "no-gain"
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "measurement_id": "run1",
+      "metric": "request throughput",
+      "unit": "req/s",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": "1703",
+      "optimized": "1688",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "matched_pair",
+      "attribution": "isolated",
+      "statistic": "第1次运行",
+      "conditions": {
+        "hardware": "1×H100 80GB",
+        "model": "Qwen/Qwen3-0.6B",
+        "precision": null,
+        "parallelism": "MRV2；单GPU",
+        "workload": "4000请求；128输入/16输出；n-gram speculative decoding 3 tokens",
+        "baseline_revision": "main 2d40c0609f nightly wheel",
+        "candidate_revision": "this PR，测量提交未单列",
+        "repetitions": 2
+      },
+      "evidence_ids": [
+        "baseline",
+        "candidate"
+      ],
+      "limitations": []
+    },
+    {
+      "measurement_id": "run2",
+      "metric": "request throughput",
+      "unit": "req/s",
+      "level": "end_to_end",
+      "direction": "higher",
+      "baseline": "1698",
+      "optimized": "1710",
+      "ratio_min": null,
+      "ratio_max": null,
+      "comparison": "matched_pair",
+      "attribution": "isolated",
+      "statistic": "第2次运行",
+      "conditions": {
+        "hardware": "1×H100 80GB",
+        "model": "Qwen/Qwen3-0.6B",
+        "precision": null,
+        "parallelism": "MRV2；单GPU",
+        "workload": "4000请求；128输入/16输出；n-gram speculative decoding 3 tokens",
+        "baseline_revision": "main 2d40c0609f nightly wheel",
+        "candidate_revision": "this PR，测量提交未单列",
+        "repetitions": 2
+      },
+      "evidence_ids": [
+        "baseline",
+        "candidate"
+      ],
+      "limitations": []
+    }
+  ],
+  "no_measurement_reason": null,
+  "limitations": [
+    "未独立复现实验；抓取时状态不等于历史日报截止时状态。"
+  ],
+  "unknowns": [
+    "原文历史修订内容及各项实验首次出现时间未重建。",
+    "模型精度、服务基准的实际并发未明确给出；不能拿输出一致性测试的 max_num_seqs 代替。"
+  ],
+  "sources": [
+    {
+      "source_id": "metadata",
+      "url": "https://api.github.com/repos/vllm-project/vllm/pulls/63444",
+      "kind": "metadata",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "2026-10-24T04:05:32Z",
+      "sha256": "0da58c218918128f5136b1aef8dd44a10cc3cea90a374d0e9aea38454083e180"
+    },
+    {
+      "source_id": "body",
+      "url": "https://github.com/vllm-project/vllm/pull/63444",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "scope": "selected_excerpt",
+      "content": "one small GPU op and one kernel launch per added request\n\n`index_fill_`\n\n1,703 / 1,698\n\n1,688 / 1,710\n\nNo measurable throughput change",
+      "sha256": "aa9ceef4e10fdf3bab030b4af2d7d28ec1a35dfcac8eaf122e6c68bc835ca961"
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/pull/63444",
+      "kind": "pr_body",
+      "version": "observed:2026-10-27T01:56:49Z",
+      "captured_at": "2026-10-27T01:56:49Z",
+      "source_id": "body_full",
+      "scope": "full_text",
+      "content": "## Overview\n\n`RequestState.add_request()` zeroes the new request's row of `draft_tokens` immediately, which is\none small GPU op and one kernel launch per added request. Defer the reset and do all of them in a\nsingle `index_fill_` in `apply_staged_writes()`.\n\n## Claims\n\n- Removes one GPU op and one kernel launch per request admitted while speculative decoding is on;\n  a step that admits many new requests now pays one.\n- **No measurable throughput change at the size tested** (see Validation). This is a launch-count\n  cleanup, not a speedup: the removed op is tiny, and at 4,000 requests its cost is below run-to-run\n  noise. It is worth landing because it removes a per-request launch from the admission path at no\n  behavioural cost, and because the benefit grows with the number of requests admitted per step —\n  but no benchmark in this PR demonstrates that growth, so the claim is kept to what was measured.\n- Behaviour is unchanged, including for a slot re-added within the same step.\n- Nothing is recorded when speculative decoding is off.\n\n## Validation\n\nEnvironment: 1x H100 80GB, vLLM main @ 2d40c0609f (nightly wheel), torch 2.14.0+cu130,\nFlashInfer 0.7.2, Model Runner V2 (`VLLM_USE_V2_MODEL_RUNNER=1`).\n\n### Tests\n\n```bash\npytest tests/v1/worker/test_gpu_request_state.py\n# 3 passed\n\npytest tests/v1/spec_decode/test_ngram.py tests/v1/spec_decode/test_ngram_gpu.py\n# 20 passed (on this branch and on unpatched main)\n\npre-commit run --from-ref origin/main --to-ref HEAD\n# exit 0\n```\n\nThe whole `tests/v1/worker` directory was also run on this branch and on unpatched main: the same\nresults on both, plus the 3 new tests (998 vs 995 passed). The failures that remain are identical\non main; they are environment-only (missing models / optional packages on the test host).\n\nThe three new tests cover the batched reset of several added slots, a slot removed and re-added\nwithin the same step (`index_fill_` tolerates duplicate indices), and the no-spec-decode case. The\nbatched-reset test was tightened after review so that it fails if the reset is dropped; an earlier\nversion of it would have passed either way.\n\n`tests/v1/worker/test_gpu_request_state.py` is picked up by the existing \"V1 Executor + Worker\"\nBuildkite job, which already runs `tests/v1/worker` by directory, so no CI configuration change is\nneeded. The benchmark below was run by hand and is not part of CI.\n\n### Benchmark\n\nGenerate with n-gram speculative decoding (3 tokens), 4,000 new 128-token requests x 16 output\ntokens, Qwen/Qwen3-0.6B, two runs:\n\n| | req/s (run 1 / run 2) |\n|---|---|\n| main | 1,703 / 1,698 |\n| this PR | 1,688 / 1,710 |\n\nNo measurable throughput change at this size, as expected.\n\nOutput check: greedy generation with n-gram speculative decoding (3 tokens), Qwen/Qwen3-0.6B,\n2,000 requests of 16-255 prompt tokens (half repetitive so the proposer proposes) x 32 output\ntokens, `max_num_seqs=128`. This PR is identical to main: 2,000/2,000 requests match and\n0/64,000 tokens differ; a main-vs-main control run is identical too.\n\n## Details\n\nThe reset is replaced by recording the slot index in a host-side list; `apply_staged_writes()` then\nzeroes all recorded rows with one `index_fill_` fed by a single asynchronous pinned host-to-device\nupload of the indices, and clears the list.\n\nOrdering is preserved. `add_request()` has a single caller, `GPUModelRunner.add_requests()`, which\ncalls `req_states.apply_staged_writes()` a few lines later in the same method and under the same\ncondition, so a slot can never be recorded without being reset in the same step. The reset lands\nbefore `prepare_inputs()` reads `draft_tokens` in `combine_sampled_and_draft_tokens()`, and before\nthe proposers write them back at the end of `execute_model()`. The only earlier reader,\n`update_pp_decode_requests()`, already ran before `add_request()` zeroed the row, so its ordering is\nunaffected.\n\n**CPU/GPU synchronization.** The change adds none. `req_idx` is a host-side integer, the index list\nis uploaded with the pinned, non-blocking `async_tensor_h2d` helper, and `index_fill_` is a single\ndevice-side kernel; nothing reads a GPU tensor from the host. The net effect on the main execution\nthread is strictly fewer launches than before.\n\n**Trade-off.** The reset is no longer visible at the `add_request()` call site, which is a small\nreadability cost: a caller that added a request and read `draft_tokens` without applying the staged\nwrites would now see stale values. That pattern does not exist in the runner, and the new tests pin\nthe contract.\n\n### Duplicate check\n\nSearched open vLLM issues and PRs on 2026-10-22: `gh search issues --repo vllm-project/vllm\n--state open` for \"draft_tokens\" and \"RequestState add_request\", and\n`gh pr list --state open --search \"states.py staged writes\"`. The closest open PR is #62018, which\nfuses the `StagedWriteTensor` writes of `RequestState.add_request()` into fewer calls. It is a\ndifferent mechanism (fusing correlated staged writes, not removing the per-request `draft_tokens`\nzeroing) and does not touch the draft-token path, but it edits the same file, so whichever lands\nsecond should expect a small conflict in `vllm/v1/worker/gpu/states.py`. Nothing open duplicates\nthis change.\n\nTwo other open PRs, #59908 and #63210, also touch `vllm/v1/worker/gpu/states.py` /\n`buffer_utils.py`, but not the draft-token path, and both merge cleanly with this PR (checked with\n`git merge-tree` on 2026-10-22).\n\nThe code, tests, docs and this description were written with AI assistance (GitHub Copilot). I\nreviewed every changed line; the tests and benchmarks listed above were run on the hardware\ndescribed.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n",
+      "sha256": "98fd9618cfecc7dd40b46d23c7971a5b2df8c612076378fd0df7f3b744fbcf65"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "date",
+      "source_id": "metadata",
+      "locator": "created_at",
+      "quote": "2026-10-24T04:05:32Z"
+    },
+    {
+      "evidence_id": "problem",
+      "source_id": "body",
+      "locator": "Overview",
+      "quote": "one small GPU op and one kernel launch per added request"
+    },
+    {
+      "evidence_id": "mechanism",
+      "source_id": "body",
+      "locator": "Overview / Details",
+      "quote": "`index_fill_`"
+    },
+    {
+      "evidence_id": "baseline",
+      "source_id": "body",
+      "locator": "Benchmark / main row",
+      "quote": "1,703 / 1,698"
+    },
+    {
+      "evidence_id": "candidate",
+      "source_id": "body",
+      "locator": "Benchmark / this PR row",
+      "quote": "1,688 / 1,710"
+    },
+    {
+      "evidence_id": "no-gain",
+      "source_id": "body",
+      "locator": "Claims / Benchmark",
+      "quote": "No measurable throughput change"
+    }
+  ],
+  "annotation_origin": "assistant_source_checked",
+  "review_status": "needs_review"
+}
