@@ -176,6 +176,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 ## 资料
 
+- [开发文档与算子接口手册](docs/README.md)：五类算子、输入输出、离线示例、模板与维护责任
 - [架构、数据契约与失败语义](docs/architecture.md)：审查循环、日志字段、守卫顺序的完整说明
 - [算子输入输出协议](docs/operator-contracts.md) · [JSON Schema 索引](examples/workflow/index.json)
 - [日报验收规范](docs/report-acceptance.md) · [v2 证据契约](docs/evidence-contract-v2.md) · [真实样本核验记录](docs/seed-review.md)

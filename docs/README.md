@@ -1,0 +1,22 @@
+# 开发文档
+
+## 先看什么
+
+1. [架构与当前数据流](architecture.md)：主流程、卡片反馈和失败语义；流程图见[项目README](../README.md#当前算子图)。
+2. [算子接口手册](operators/README.md)：按五类查18个公共算子类的职责、输入输出、调用与例子。
+3. [公共数据结构](contracts/README.md)：批次、单卡消息、证据/审查、报告产物、采集检查点。
+4. [离线算子示例](../examples/operators/README.md)：不联网、不用模型密钥的运行示例。
+5. [算子文档模板](templates/operator.md)、[维护规范](contributing/operator-docs.md)和[负责人表](contributing/ownership.md)：各成员维护自己部分的统一入口。
+
+## 现有专题资料
+
+| 内容 | 入口 |
+| --- | --- |
+| 统一工作流协议与示例 | [operator-contracts](operator-contracts.md)、[workflow索引](../examples/workflow/index.json)；适用阶段以原文为准 |
+| v2证据约束 | [evidence-contract-v2](evidence-contract-v2.md) |
+| 报告验收 | [report-acceptance](report-acceptance.md) |
+| 评估 | [examples/eval](../examples/eval/README.md) |
+| 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |
+| 历史分工 | [student-tasks](student-tasks.md)；当前文档维护认领填负责人表 |
+
+现有专题保持原路径；按算子使用时从手册进入，共享字段引用公共结构说明。主链当前输入是快照，采集命令产出的snapshot-v1.json用于交接。
