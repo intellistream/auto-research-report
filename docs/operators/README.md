@@ -65,6 +65,6 @@ README 的第二张图展示采集与归档，当前调用3个类；`RequireComp
 
 详情页给出构造/执行接口、参数、输入输出、异常、副作用、离线示例和源码位置。图中的中文标签用于定位，真实接口仍以对应类和方法为准。
 
-新增说明使用[算子模板](../templates/operator.md)，更新时遵循[维护规范](../contributing/operator-docs.md)，负责人和接收评审方登记在[负责人表](../contributing/ownership.md)。README标签、实例名或上下游改变时，同步本索引和详情页的“图中位置”；接口或字段改变时，再同步相关输入输出、公共结构与示例。
+新增说明使用[算子模板](../templates/operator.md)，负责人和接收评审方登记在[负责人表](../contributing/ownership.md)。**每次修改都必须在同一PR完整核对并同步接口文档和示例**；逐项执行[新增与修改文件清单、完整性要求和提交前必查表](maintenance.md)，不得遗漏相关页面、公共字段、案例、输出或链接。
 
 图示与位置核对日期：2026-10-29；基线：[main ce7209f](https://github.com/intellistream/auto-research-report/blob/ce7209f480de4016631cf316abb130e2ccc61343/README.md#当前算子图)。这是图示核对记录，各详情页的接口源码基线另行保留；模型案例为fake/fixture，不代表真实服务质量。
