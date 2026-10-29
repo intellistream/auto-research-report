@@ -1,82 +1,92 @@
 # Auto Research Report
 
-基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报流水线：分析 PR 与论文的研究问题、优化方法、效果与边界，并通过**自动审查循环**——审查不通过就打回补查或重写，直到审查放行——输出待人工审核的日报草稿。
+基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报工具。系统将采集到的 PR 事件逐条分析，整理优化方法、性能结果及适用条件，经过审查后生成日报草稿。
+
+有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。当前 GitHub 采集与日报生成分两步执行，arXiv 支持定向补查，尚未接入每日批量发现。
 
 ## 当前能力
 
-- **SAGE 数据流**：用 `LocalEnvironment` 执行完整日报链；卡片审查循环是图级反馈边（`from_future` / `fill_future`），审查、补查、重写是三个独立算子。
+- **SAGE 数据流**：用 `LocalEnvironment` 执行从快照输入到草稿保存的流程；审查、补查、重写是三个独立算子，通过反馈边进入下一轮审查。
 - **自动审查与放行**：规则审查（零 token）+ LLM 审查；两层都没有 blocker / major 才放行。五种守卫防止死循环：连续相同问题、内容振荡、补查无新证据、单卡预算、轮数上限。未放行的卡进入日报“待核实”栏，不进入结论。
 - **定向补查**：按审查问题读取 GitHub PR 的 diff、评论、关联 issue，以及 arXiv 论文的章节和表格。
 - **自动采集**：`sage-daily collect` 检索两个仓库的 PR、归档原始响应，可离线回放复核。
 - **可追溯**：每次运行保存证据卡、结构化报告、逐轮审查日志和模型调用 trace。
-- **评估**：`sage-daily eval` 用已核验样本和埋错变体，统计检出率、误报率和错误放行率。
+- **评估**：`sage-daily eval` 用开发对照样本和埋错变体，统计检出率、误报率和错误放行率；对照样本仍待课题组审定。
 
 所有输出都是**待人工审核的草稿**。精确引用校验不能替代事实审核。
 
 ## 当前算子图
 
-最近核对：**2026-10-29**，对照 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 与 [`build_card_review_graph()`](src/sage_vllm_daily/review/graph.py) 实际构建的 `env.pipeline`。全部算子并行度为 1。
+**从左向右阅读：读取快照 → 分析事件 → 逐卡审查 → 汇总出稿。** 下方是补查、重写后返回审查的路径，上方是关闭审查或空批次时的旁路。
+
+这里的**算子**是数据处理节点，例如筛选、分析或审查。**卡片**是一条事件对应的结构化分析记录，包含原始事件、分析结论、来源证据和审查状态；多张卡片最终汇总成一份日报。
+
+最近核对：**2026-10-29**，与 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/review/graph.py) 的实际接线一致，共 16 个执行算子、17 条连接。当前全部算子并行度为 1。
 
 <!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
+![当前算子图：主流程从左向右，旁路在上、返工循环在下](docs/images/current-operator-graph.svg)
+
+[查看高清矢量图](docs/images/current-operator-graph.svg)
+
+<details>
+<summary>展开 Mermaid 源码</summary>
+
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 22, "rankSpacing": 30}}}%%
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Segoe UI, Microsoft YaHei, sans-serif", "fontSize": "14px", "lineColor": "#94a3b8", "edgeLabelBackground": "#ffffff"}, "flowchart": {"curve": "linear", "nodeSpacing": 40, "rankSpacing": 28, "padding": 12}}}%%
 flowchart LR
-    subgraph S1["① 输入与首次分析"]
-        direction TB
-        SnapshotSource["<b>SnapshotSource</b><br/>读入快照"]
-        SelectDailyEvents["<b>SelectDailyEvents</b><br/>筛当日事件、去重"]
-        AnalyzeEvents["<b>AnalyzeEvents</b><br/>首次分析，生成证据卡"]
-        ExplodeCards["<b>ExplodeCards</b><br/>拆成每卡一条消息"]
-        TerminalCards_1{{"<b>TerminalCards_1</b><br/>审查关闭 / 零卡<br/>直接去汇总"}}
-        SnapshotSource --> SelectDailyEvents --> AnalyzeEvents --> ExplodeCards --> TerminalCards_1
+    subgraph arrMain[" "]
+        direction LR
+    SnapshotSource["<b>读入快照</b><br/>SnapshotSource"]
+    SelectDailyEvents["<b>筛选 · 去重</b><br/>SelectDailyEvents"]
+    AnalyzeEvents["<b>首次分析</b><br/>AnalyzeEvents"]
+    ExplodeCards["<b>拆成单卡</b><br/>ExplodeCards"]
+    ReworkCards{{"<b>进入审查</b><br/>ReworkCards"}}
+    MergeRework["<b>汇合新卡与返工卡</b><br/>MergeRework"]
+    ReviewAgentNode["<b>规则 + 模型审查</b><br/>ReviewAgentNode"]
+    TerminalCards{{"<b>放行 / 升级</b><br/>TerminalCards"}}
+    CollectCards["<b>收齐 · 恢复顺序</b><br/>CollectCards"]
+    RenderDraft["<b>组稿</b><br/>RenderDraft"]
+    ReportReviewLoopOperator["<b>报告审查</b><br/>ReportReview<br/>LoopOperator"]
+    SaveRun["<b>保存待审草稿</b><br/>SaveRun"]
+    SnapshotSource --> SelectDailyEvents --> AnalyzeEvents --> ExplodeCards
+    ExplodeCards --> ReworkCards --> MergeRework --> ReviewAgentNode
+    ReviewAgentNode --> TerminalCards --> CollectCards
+    CollectCards --> RenderDraft --> ReportReviewLoopOperator --> SaveRun
     end
+    ReworkCards_1{{"<b>返工</b><br/>ReworkCards_1"}}
+    SearchAgentNode["<b>定向补查</b><br/>SearchAgentNode"]
+    ResearchAgentNode["<b>重写 / 重新分析</b><br/>ResearchAgentNode"]
+    TerminalCards_1{{"<b>审查关闭 / 空批次</b><br/>TerminalCards_1"}}
 
-    subgraph S2["② 卡片审查循环（图级反馈边）"]
-        direction TB
-        ReworkCards{{"<b>ReworkCards</b><br/>需审查的卡"}}
-        MergeRework["<b>MergeRework</b><br/>合并新卡与返工卡"]
-        ReviewAgentNode["<b>ReviewAgentNode</b><br/>规则 + LLM 审查<br/>放行判定、守卫"]
-        TerminalCards{{"<b>TerminalCards</b><br/>放行或升级 → 汇总"}}
-        ReworkCards_1{{"<b>ReworkCards_1</b><br/>打回返工"}}
-        SearchAgentNode["<b>SearchAgentNode</b><br/>定向补查 PR / arXiv"]
-        ResearchAgentNode["<b>ResearchAgentNode</b><br/>重写 / 重新分析相关性"]
-        ReworkCards --> MergeRework --> ReviewAgentNode
-        ReviewAgentNode --> TerminalCards
-        ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
-        ResearchAgentNode -. "反馈边 card_rework" .-> MergeRework
-    end
+    ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
+    ResearchAgentNode -. "下一轮审查 · card_rework" .-> MergeRework
+    ExplodeCards --> TerminalCards_1 --> CollectCards
 
-    subgraph S3["③ 汇总与出稿"]
-        direction TB
-        CollectCards["<b>CollectCards</b><br/>收齐全部卡、恢复顺序"]
-        RenderDraft["<b>RenderDraft</b><br/>组稿并渲染"]
-        ReportReviewLoopOperator["<b>ReportReview</b><br/><b>LoopOperator</b><br/>报告级审查"]
-        SaveRun["<b>SaveRun</b><br/>保存产物，标记待审"]
-        CollectCards --> RenderDraft --> ReportReviewLoopOperator --> SaveRun
-    end
-
-    S1 --> S2
-    S2 --> S3
-
-    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
-    classDef arrAgent fill:#fef3c7,stroke:#d97706,color:#78350f
-    classDef arrFilter fill:#fff7ed,stroke:#ea580c,color:#7c2d12
-    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    style arrMain fill:none,stroke:none
+    classDef arrSource fill:#eff6ff,stroke:#60a5fa,color:#1e3a8a,rx:8,ry:8
+    classDef arrMap fill:#f8fafc,stroke:#cbd5e1,color:#334155,rx:8,ry:8
+    classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e,rx:8,ry:8
+    classDef arrFilter fill:#fff7ed,stroke:#fdba74,color:#9a3412
+    classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46,rx:8,ry:8
     class SnapshotSource arrSource
     class SelectDailyEvents,ExplodeCards,MergeRework,CollectCards,RenderDraft arrMap
     class AnalyzeEvents,ReviewAgentNode,SearchAgentNode,ResearchAgentNode,ReportReviewLoopOperator arrAgent
     class ReworkCards,ReworkCards_1,TerminalCards,TerminalCards_1 arrFilter
     class SaveRun arrSink
+    linkStyle 11,12,13,14 stroke:#d97706,stroke-width:1.5px
+    linkStyle 15,16 stroke:#94a3b8,stroke-width:1px,stroke-dasharray:4 4
 ```
 
-图例：蓝色为数据源，黄色为调用模型的 Agent 算子，紫色为确定性处理，橙色六边形为过滤分支，绿色为输出。为便于展示，阶段之间画成一条箭头：实际是 `ExplodeCards` 连到 `ReworkCards`，`TerminalCards` 与 `TerminalCards_1` 都连到 `CollectCards`。
+</details>
 
-- **数据粒度**：`SnapshotSource` 发出一个批次；`AnalyzeEvents` 在批内逐条分析；`ExplodeCards` 之后每张卡是一条独立消息，携带自己的轮数、预算和守卫历史；`CollectCards` 按预期卡片 ID 收齐全部终态后，恢复原事件顺序再发出一个批次（零张卡时也会发出）。
-- **循环怎么结束**：每条消息都必须经 `TerminalCards` 离开循环——放行，或被守卫升级。节点异常也会转为升级，不会让卡卡在环里。
-- **不相关也审查**：只有审查关闭或零卡从第一处分支直接汇总。不相关卡进入同一审查循环；判错则打回 Research 完整重新分析，判对则 `auto_passed` 但不进入正文，无法修复则升级到“待核实”并标注“不相关判定存疑”。
-- **报告级审查**仍在 `ReportReviewLoopOperator` 一个算子内部循环，默认只用规则审查。
-- **产物**：`events.jsonl`、`cards.jsonl`、`report.md`、`report.json`、`review_log.jsonl`、`report_review_log.jsonl`、`trace.jsonl`、`manifest.json`。先写 `.pending` 目录，完成后改名。
+图例：蓝色为数据源，浅灰色为确定性处理，浅黄色为分析 / 审查节点，橙色六边形为过滤算子，绿色为输出。点击“查看高清矢量图”可放大查看完整算子名。
+
+- **首次分析与拆卡**：先在批次内逐条分析事件，再由 `ExplodeCards` 拆成单卡消息。每张卡分别记录审查轮数、预算和历史。
+- **审查入口**：`MergeRework` 汇合首次进入的新卡和重写后返回的卡，将它们逐条交给审查算子；它不合并卡片内容，也不等待两张卡配对。
+- **审查与返工**：通过审查的卡片结束循环；需要修改的卡片经过定向补查、重写，再回到审查入口。达到轮数或预算限制、反复无进展，或审查代理发生异常时，卡片会被“升级”（`escalated`），即停止自动返工并保留问题供人工核实。
+- **所有卡片默认都审查**：包括初次被判断为“不相关”的卡片。审查确认不相关后不进入正文；发现误判则重新分析；无法确认时进入“待核实”，标注“不相关判定存疑”。只有显式关闭卡片审查或空批次走上方旁路，跳过审查不等于自动放行。
+- **汇总与报告审查**：`CollectCards` 收齐卡片并恢复原事件顺序，然后组稿。报告级审查在 `ReportReviewLoopOperator` 内部循环，CLI 默认只用规则审查；自动放行也不替代最终人工审核。
+- **保存产物**：输出 `report.md`、`report.json`，同时保留事件、卡片、两层审查日志、调用轨迹和运行清单。文件先写入 `.pending` 目录，完整写入后改名。详细字段及失败处理见[架构文档](docs/architecture.md#输出与失败语义)。
 
 `collect` 是独立执行的采集链，尚未与日报主链连成一条命令：
 
@@ -163,7 +173,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 ## 当前欠缺与分工
 
-真实模型评估（2026-10-28，Qwen3.5-35B-A3B，21 例，单次运行）：**错误放行 0/16**（6 次运行均为 0），首轮检出埋错 15/16，打回后放行 4/16，正确卡被误打回 3/5。审查已能可靠拦错；欠缺主要在“修好并放行”“端到端每日运行”和“样本与验收”三处。
+真实模型评估（2026-10-28，Qwen3.5-35B-A3B，21 例）：最近一次运行中，**错误放行 0/16**，首轮检出埋错 15/16，打回后放行 4/16，正确卡被误打回 3/5；已有 6 次运行的错误放行均为 0。样本量较小，这些结果尚不足以证明实际日报中的稳定表现。当前重点是提高修复后放行率、打通每日运行，并扩大经人工审定的评估样本。
 
 | 方向 | 当前欠缺 | 完成标志 |
 | --- | --- | --- |

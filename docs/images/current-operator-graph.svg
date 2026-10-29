@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2150" height="650" viewBox="0 0 2150 650" role="img" aria-labelledby="title description">
+<title id="title">Auto Research Report 横向算子图</title>
+<desc id="description">16 个执行算子，17 条连接。主流程从左向右；上方为审查关闭或空批次旁路，下方为补查、重写及下一轮审查反馈。</desc>
+<style>text{font-family:Segoe UI,Microsoft YaHei,PingFang SC,Arial,sans-serif}</style>
+<rect width="100%" height="100%" rx="16" fill="#ffffff"/>
+<defs>
+<marker id="main" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8Z" fill="#94a3b8"/></marker>
+<marker id="rework" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L8 4 L0 8Z" fill="#d97706"/></marker>
+</defs>
+<text x="36" y="47" font-size="25" fill="#0f172a" font-weight="700" text-anchor="start">Auto Research Report</text>
+<text x="36" y="76" font-size="15" fill="#64748b" font-weight="400" text-anchor="start">当前算子图 · 正常流程从左向右，逐卡审查后汇总出稿</text>
+<text x="36" y="253" font-size="15" fill="#94a3b8" font-weight="600" text-anchor="start">01</text>
+<text x="66" y="253" font-size="17" fill="#334155" font-weight="600" text-anchor="start">输入与首次分析</text>
+<path d="M36 269 H708" stroke="#e2e8f0"/>
+<text x="732" y="253" font-size="15" fill="#94a3b8" font-weight="600" text-anchor="start">02</text>
+<text x="762" y="253" font-size="17" fill="#334155" font-weight="600" text-anchor="start">卡片审查</text>
+<path d="M732 269 H1404" stroke="#e2e8f0"/>
+<text x="1428" y="253" font-size="15" fill="#94a3b8" font-weight="600" text-anchor="start">03</text>
+<text x="1458" y="253" font-size="17" fill="#334155" font-weight="600" text-anchor="start">汇总与出稿</text>
+<path d="M1428 269 H2100" stroke="#e2e8f0"/>
+<polyline points="186,338.0 210,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="360,338.0 384,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="534,338.0 558,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="708,338.0 732,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="882,338.0 906,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="1056,338.0 1080,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="1230,338.0 1254,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="1404,338.0 1428,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="1578,338.0 1602,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="1752,338.0 1776,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="1926,338.0 1950,338.0" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#main)"/>
+<polyline points="633,300 633,154 1080,154" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#main)"/>
+<polyline points="1230,154 1566,154 1566,300" fill="none" stroke="#94a3b8" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#main)"/>
+<text x="1058" y="142" font-size="13" fill="#64748b" font-weight="400" text-anchor="end">仅特殊情况</text>
+<polyline points="1155,376 1155,448" fill="none" stroke="#d97706" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#rework)"/>
+<text x="1168" y="417" font-size="13" fill="#b45309" font-weight="400" text-anchor="start">需返工</text>
+<polyline points="1230,486 1254,486" fill="none" stroke="#d97706" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#rework)"/>
+<polyline points="1404,486 1428,486" fill="none" stroke="#d97706" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#rework)"/>
+<polyline points="1503,524 1503,566 981,566 981,376" fill="none" stroke="#d97706" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#rework)"/>
+<text x="1242.0" y="591" font-size="14" fill="#b45309" font-weight="400" text-anchor="middle">返回下一轮审查 · card_rework</text>
+<g id="SnapshotSource"><title>SnapshotSource</title>
+<rect x="36" y="300" width="150" height="76" rx="9" fill="#eff6ff" stroke="#93c5fd"/>
+<text x="111" y="331" font-size="15" fill="#1e40af" font-weight="600" text-anchor="middle">读入快照</text>
+<text x="111" y="354" font-size="11.5" fill="#1e40af" font-weight="400" text-anchor="middle">SnapshotSource</text>
+</g>
+<g id="SelectDailyEvents"><title>SelectDailyEvents</title>
+<rect x="210" y="300" width="150" height="76" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="285" y="331" font-size="15" fill="#334155" font-weight="600" text-anchor="middle">筛选 · 去重</text>
+<text x="285" y="354" font-size="11.5" fill="#334155" font-weight="400" text-anchor="middle">SelectDailyEvents</text>
+</g>
+<g id="AnalyzeEvents"><title>AnalyzeEvents</title>
+<rect x="384" y="300" width="150" height="76" rx="9" fill="#fffbeb" stroke="#fbbf24"/>
+<text x="459" y="331" font-size="15" fill="#92400e" font-weight="600" text-anchor="middle">首次分析</text>
+<text x="459" y="354" font-size="11.5" fill="#92400e" font-weight="400" text-anchor="middle">AnalyzeEvents</text>
+</g>
+<g id="ExplodeCards"><title>ExplodeCards</title>
+<rect x="558" y="300" width="150" height="76" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="633" y="331" font-size="15" fill="#334155" font-weight="600" text-anchor="middle">拆成单卡</text>
+<text x="633" y="354" font-size="11.5" fill="#334155" font-weight="400" text-anchor="middle">ExplodeCards</text>
+</g>
+<g id="ReworkCards"><title>ReworkCards</title>
+<polygon points="744,300 870,300 882,338 870,376 744,376 732,338" fill="#fff7ed" stroke="#fdba74"/>
+<text x="807" y="331" font-size="15" fill="#9a3412" font-weight="600" text-anchor="middle">进入审查</text>
+<text x="807" y="354" font-size="11.5" fill="#9a3412" font-weight="400" text-anchor="middle">ReworkCards</text>
+</g>
+<g id="MergeRework"><title>MergeRework</title>
+<rect x="906" y="300" width="150" height="76" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="981" y="331" font-size="15" fill="#334155" font-weight="600" text-anchor="middle">汇合新卡与返工卡</text>
+<text x="981" y="354" font-size="11.5" fill="#334155" font-weight="400" text-anchor="middle">MergeRework</text>
+</g>
+<g id="ReviewAgentNode"><title>ReviewAgentNode</title>
+<rect x="1080" y="300" width="150" height="76" rx="9" fill="#fffbeb" stroke="#fbbf24"/>
+<text x="1155" y="331" font-size="15" fill="#92400e" font-weight="600" text-anchor="middle">规则 + 模型审查</text>
+<text x="1155" y="354" font-size="11.5" fill="#92400e" font-weight="400" text-anchor="middle">ReviewAgentNode</text>
+</g>
+<g id="TerminalCards"><title>TerminalCards</title>
+<polygon points="1266,300 1392,300 1404,338 1392,376 1266,376 1254,338" fill="#fff7ed" stroke="#fdba74"/>
+<text x="1329" y="331" font-size="15" fill="#9a3412" font-weight="600" text-anchor="middle">放行 / 升级</text>
+<text x="1329" y="354" font-size="11.5" fill="#9a3412" font-weight="400" text-anchor="middle">TerminalCards</text>
+</g>
+<g id="CollectCards"><title>CollectCards</title>
+<rect x="1428" y="300" width="150" height="76" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="1503" y="331" font-size="15" fill="#334155" font-weight="600" text-anchor="middle">收齐 · 恢复顺序</text>
+<text x="1503" y="354" font-size="11.5" fill="#334155" font-weight="400" text-anchor="middle">CollectCards</text>
+</g>
+<g id="RenderDraft"><title>RenderDraft</title>
+<rect x="1602" y="300" width="150" height="76" rx="9" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="1677" y="331" font-size="15" fill="#334155" font-weight="600" text-anchor="middle">组稿</text>
+<text x="1677" y="354" font-size="11.5" fill="#334155" font-weight="400" text-anchor="middle">RenderDraft</text>
+</g>
+<g id="ReportReviewLoopOperator"><title>ReportReviewLoopOperator</title>
+<rect x="1776" y="300" width="150" height="76" rx="9" fill="#fffbeb" stroke="#fbbf24"/>
+<text x="1851" y="327" font-size="15" fill="#92400e" font-weight="600" text-anchor="middle">报告审查</text>
+<text x="1851" y="347" font-size="11.5" fill="#92400e" font-weight="400" text-anchor="middle">ReportReview</text>
+<text x="1851" y="363" font-size="11.5" fill="#92400e" font-weight="400" text-anchor="middle">LoopOperator</text>
+</g>
+<g id="SaveRun"><title>SaveRun</title>
+<rect x="1950" y="300" width="150" height="76" rx="9" fill="#ecfdf5" stroke="#6ee7b7"/>
+<text x="2025" y="331" font-size="15" fill="#065f46" font-weight="600" text-anchor="middle">保存待审草稿</text>
+<text x="2025" y="354" font-size="11.5" fill="#065f46" font-weight="400" text-anchor="middle">SaveRun</text>
+</g>
+<g id="ReworkCards_1"><title>ReworkCards_1</title>
+<polygon points="1092,448 1218,448 1230,486 1218,524 1092,524 1080,486" fill="#fff7ed" stroke="#fdba74"/>
+<text x="1155" y="479" font-size="15" fill="#9a3412" font-weight="600" text-anchor="middle">返工</text>
+<text x="1155" y="502" font-size="11.5" fill="#9a3412" font-weight="400" text-anchor="middle">ReworkCards_1</text>
+</g>
+<g id="SearchAgentNode"><title>SearchAgentNode</title>
+<rect x="1254" y="448" width="150" height="76" rx="9" fill="#fffbeb" stroke="#fbbf24"/>
+<text x="1329" y="479" font-size="15" fill="#92400e" font-weight="600" text-anchor="middle">定向补查</text>
+<text x="1329" y="502" font-size="11.5" fill="#92400e" font-weight="400" text-anchor="middle">SearchAgentNode</text>
+</g>
+<g id="ResearchAgentNode"><title>ResearchAgentNode</title>
+<rect x="1428" y="448" width="150" height="76" rx="9" fill="#fffbeb" stroke="#fbbf24"/>
+<text x="1503" y="479" font-size="15" fill="#92400e" font-weight="600" text-anchor="middle">重写 / 重新分析</text>
+<text x="1503" y="502" font-size="11.5" fill="#92400e" font-weight="400" text-anchor="middle">ResearchAgentNode</text>
+</g>
+<g id="TerminalCards_1"><title>TerminalCards_1</title>
+<polygon points="1092,116 1218,116 1230,154 1218,192 1092,192 1080,154" fill="#fff7ed" stroke="#fdba74"/>
+<text x="1155" y="147" font-size="15" fill="#9a3412" font-weight="600" text-anchor="middle">审查关闭 / 空批次</text>
+<text x="1155" y="170" font-size="11.5" fill="#9a3412" font-weight="400" text-anchor="middle">TerminalCards_1</text>
+</g>
+<rect x="36" y="620" width="12" height="12" rx="3" fill="#eff6ff" stroke="#93c5fd"/>
+<text x="56" y="631" font-size="12" fill="#64748b" font-weight="400" text-anchor="start">数据源</text>
+<rect x="190" y="620" width="12" height="12" rx="3" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="210" y="631" font-size="12" fill="#64748b" font-weight="400" text-anchor="start">确定性处理</text>
+<rect x="344" y="620" width="12" height="12" rx="3" fill="#fffbeb" stroke="#fbbf24"/>
+<text x="364" y="631" font-size="12" fill="#64748b" font-weight="400" text-anchor="start">分析 / 审查</text>
+<rect x="498" y="620" width="12" height="12" rx="3" fill="#fff7ed" stroke="#fdba74"/>
+<text x="518" y="631" font-size="12" fill="#64748b" font-weight="400" text-anchor="start">过滤分支</text>
+<rect x="652" y="620" width="12" height="12" rx="3" fill="#ecfdf5" stroke="#6ee7b7"/>
+<text x="672" y="631" font-size="12" fill="#64748b" font-weight="400" text-anchor="start">输出</text>
+<text x="2114" y="631" font-size="12" fill="#64748b" font-weight="400" text-anchor="end">16 个算子 / 并行度 1 · 报告审查在算子内部循环 · 输出仍需人工审核</text>
+</svg>
