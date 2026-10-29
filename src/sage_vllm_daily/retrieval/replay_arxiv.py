@@ -121,6 +121,36 @@ def replay_arxiv(bundle, root, context=None) -> ReconstructedSource:
         by_query[raw.query_id].append(raw)
 
     saved_queries = [q for q in bundle.queries if isinstance(q, ArxivQueryTrace)]
+    if not saved_queries:
+        # Dispatch can refuse to start a source before calling its adapter.
+        # In that case no query plan or attempts exist; the source-level
+        # failure, not a fabricated query trace, is the evidence of refusal.
+        failures = [f for f in bundle.failures if f.source_type == "arxiv"]
+        if (
+            raws
+            or len(failures) != 1
+            or failures[0].scope != "arxiv"
+            or failures[0].code not in {"elapsed_budget", "adapter_not_installed"}
+            or failures[0].response_id is not None
+        ):
+            raise ValueError("Archive contains no arXiv query trace or valid dispatch failure")
+        return ReconstructedSource(
+            records=[],
+            events=[],
+            materials=[],
+            discoveries=[],
+            outcome=SourceOutcome(
+                source_type="arxiv",
+                status="failed",
+                planned_scopes=len(source.queries),
+                completed_scopes=0,
+                useful_records=0,
+                requests=0,
+                pages=0,
+                raw_bytes=0,
+            ),
+            reserved=0,
+        )
     _validate_plan(bundle, source, saved_queries)
 
     failures_by_scope = defaultdict(list)
