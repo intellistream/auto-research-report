@@ -6,6 +6,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L308)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `ReviewAgentNode` | 规则 + 模型审查 | `MergeRework` | `TerminalCards`、`ReworkCards_1` |
+
 ## 职责与流程位置
 
 MergeRework → ReviewAgentNode → TerminalCards或ReworkCards_1。开始轮次时同步card和budget轮数。CompositeReviewer合并规则与可选LLM；调用前后检查预算。pass/escalate或守卫命中时结束本轮；否则把verdict交给补查和修订。无blocker/major是放行必要条件，引用与ClaimCheck还须满足gate。不相关卡同样审查；确认不相关后可auto_passed但不进正文。提示词：review/prompts/review_system.md。
@@ -110,4 +118,4 @@ def review_agent_node():
 
 相关既有测试：[tests/test_review_graph.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_graph.py), [tests/test_review_loop.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_loop.py), [tests/test_relevance_review.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_relevance_review.py), [tests/test_llm_reviewer.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_llm_reviewer.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
-修改参数、输入输出、失败行为或上下游时，同一PR更新本页、样例、公共结构和[总索引](../README.md)。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../../contributing/operator-docs.md)。
+每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
