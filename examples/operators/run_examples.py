@@ -1,0 +1,460 @@
+"""Offline operator examples. Run from any directory after installing the project."""
+
+import argparse
+import json
+from datetime import date, datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from sage.runtime import StopSignal
+
+from sage_vllm_daily.collectors.snapshot import read_snapshot
+from sage_vllm_daily.pipeline import (
+    AnalyzeEvents,
+    RenderDraft,
+    ReportReviewLoopOperator,
+    SaveRun,
+    SelectDailyEvents,
+    SnapshotSource,
+)
+from sage_vllm_daily.retrieval.contracts import CollectionBundle
+from sage_vllm_daily.retrieval.pipeline import (
+    CollectionReceipt,
+    PersistCollectionCheckpoint,
+    RequireComplete,
+    SourceRetrieval,
+)
+from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher
+from sage_vllm_daily.review.graph import (
+    CollectCards,
+    EmptyBatch,
+    ExplodeCards,
+    MergeRework,
+    ResearchAgentNode,
+    ReviewAgentNode,
+    ReworkCards,
+    SearchAgentNode,
+    TerminalCards,
+)
+from sage_vllm_daily.review.loop import CompositeReviewer
+from sage_vllm_daily.schemas import EvidenceCardV2, EvidenceItem, LoopGuardConfig, ReviewIssue
+
+ROOT = Path(__file__).resolve().parents[2]
+EXAMPLES = ROOT / "examples"
+DAY = date(2026, 10, 24)
+
+
+def guard():
+    return LoopGuardConfig(
+        max_tokens_per_card=16384, max_tool_calls_per_card=16, max_seconds_per_card=120
+    )
+
+
+def analyzed_batch():
+    snapshot = read_snapshot(EXAMPLES / "events.json")
+    annotations = json.loads((EXAMPLES / "annotations.json").read_text(encoding="utf-8"))
+    batch = SelectDailyEvents(DAY, 20).execute({"snapshot": snapshot})
+    return AnalyzeEvents(annotations, None, guard()).execute(batch)
+
+
+def fresh_message(*, v2=False):
+    if v2:
+        card = EvidenceCardV2.model_validate_json(
+            (EXAMPLES / "review/correct.json").read_text(encoding="utf-8")
+        )
+    else:
+        card = next(c for c in analyzed_batch()["cards"] if c.card_id == "synthetic-doc-3")
+    return ExplodeCards("operator-example", guard()).execute({"cards": [card]})[0]
+
+
+class RequestRevision:
+    """Synthetic review feedback for illustrating search and revision interfaces."""
+
+    def __init__(self, *, search=False):
+        self.search = search
+
+    def review(self, card, round):
+        verdict = CompositeReviewer().review(card, round)
+        issue = ReviewIssue(
+            issue_id="example-issue",
+            card_id=card.card_id,
+            field="limitations",
+            claim="Synthetic example: document the remaining limitation",
+            issue_type="evidence_gap" if self.search else "unsupported",
+            target="search" if self.search else "research",
+            search_hint="documentation" if self.search else None,
+            severity="major",
+            source="llm",
+        )
+        return verdict.model_copy(update={"decision": "revise", "issues": [issue]})
+
+
+def rework_message(*, search=False):
+    node = ReviewAgentNode(guard(), agent=RequestRevision(search=search))
+    try:
+        result = node.execute(fresh_message(v2=True))
+        assert result.status == "in_loop"
+        return result
+    finally:
+        node.close()
+
+
+def empty_report_batch():
+    snapshot = read_snapshot(EXAMPLES / "events.json").model_copy(
+        update={"events": [], "collection_notes": []}, deep=True
+    )
+    return {"snapshot": snapshot, "events": [], "cards": [], "review_log": []}
+
+
+def example_bundle():
+    return CollectionBundle.model_validate_json(
+        (EXAMPLES / "workflow/CollectionBundle.example.json").read_text(encoding="utf-8")
+    )
+
+
+def expect_error(error_type, callback):
+    try:
+        callback()
+    except error_type as error:
+        return type(error).__name__
+    raise AssertionError(f"Expected {error_type.__name__}")
+
+
+def snapshot_source():
+    snapshot = read_snapshot(EXAMPLES / "events.json")
+    source = SnapshotSource(snapshot)
+    batch = source.execute()
+    assert batch["snapshot"] is snapshot
+    assert isinstance(source.execute(), StopSignal)
+    return {"events_in_snapshot": len(snapshot.events), "second_call": "StopSignal"}
+
+
+def select_daily_events():
+    snapshot = read_snapshot(EXAMPLES / "events.json")
+    batch = {"snapshot": snapshot}
+    result = SelectDailyEvents(DAY, 20).execute(batch)
+    ids = [event.event_id for event in result["events"]]
+    assert result is batch and ids == [
+        "synthetic-kernel-1",
+        "synthetic-ascend-2",
+        "synthetic-doc-3",
+    ]
+    error = expect_error(
+        ValueError, lambda: SelectDailyEvents(DAY, 2).execute({"snapshot": snapshot})
+    )
+    return {"selected_ids": ids, "max_events_2": error}
+
+
+def analyze_events():
+    batch = analyzed_batch()
+    assert len(batch["cards"]) == 3 and batch["budgets"] == {}
+    assert {card.analysis_source for card in batch["cards"]} == {"fixture"}
+    error = expect_error(
+        KeyError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
+    )
+    return {
+        "cards": 3,
+        "analysis_source": "fixture",
+        "budget_entries": 0,
+        "missing_annotation": error,
+    }
+
+
+def explode_cards():
+    messages = ExplodeCards("example", guard()).execute(analyzed_batch())
+    assert len(messages) == 3 and all(m.status == "in_loop" for m in messages)
+    empty = ExplodeCards("empty", guard()).execute({"cards": []})
+    assert len(empty) == 1 and isinstance(empty[0], EmptyBatch)
+    card = analyzed_batch()["cards"][0]
+    error = expect_error(
+        ValueError, lambda: ExplodeCards("duplicate", guard()).execute({"cards": [card, card]})
+    )
+    return {"messages": 3, "zero_cards": "EmptyBatch", "duplicate_id": error}
+
+
+def rework_cards():
+    node = ReworkCards()
+    initial = node.execute(fresh_message())
+    empty = ExplodeCards("empty", guard()).execute({"cards": []})[0]
+    assert initial is True and node.execute(empty) is False
+    return {"in_loop_kept": True, "empty_batch_kept": False}
+
+
+def terminal_cards():
+    node = TerminalCards()
+    initial = node.execute(fresh_message())
+    empty = ExplodeCards("empty", guard()).execute({"cards": []})[0]
+    assert initial is False and node.execute(empty) is True
+    return {"in_loop_kept": False, "empty_batch_kept": True}
+
+
+def merge_rework():
+    config = guard()
+    message = fresh_message()
+    assert MergeRework(config).execute(message) is message
+    message.round = config.max_rounds + 2
+    result = MergeRework(config).execute(message)
+    assert result.status == "escalated" and result.review_log[-1]["guard"] == "guard_bug"
+    return {"ordinary_message": "same object", "excess_rounds": "escalated", "guard": "guard_bug"}
+
+
+def review_agent_node():
+    node = ReviewAgentNode(guard(), demo=True)
+    try:
+        message = node.execute(fresh_message())
+        assert message.status == "passed" and message.card.review_status == "auto_passed"
+        broken = ReviewAgentNode(guard())
+        try:
+            failed = broken.execute(fresh_message())
+            assert failed.status == "escalated"
+        finally:
+            broken.close()
+        return {
+            "status": message.status,
+            "review_status": message.card.review_status,
+            "card_round": message.card.round,
+            "relevant": message.card.analysis.relevant,
+            "missing_live_config": failed.status,
+        }
+    finally:
+        node.close()
+
+
+def search_agent_node():
+    message = rework_message(search=True)
+    item = EvidenceItem(
+        item_id="example-supplement",
+        source_type="pr_body",
+        locator="fixture://supplement/body",
+        text="Synthetic supporting text for this interface example.",
+        retrieved_at=datetime(2026, 10, 25, tzinfo=timezone.utc),
+        retrieved_round=0,
+    )
+    searcher = FixtureSearcher({"documentation": [item]})
+    node = SearchAgentNode(guard(), agent=searcher)
+    try:
+        result = node.execute(message)
+        assert result.status == "in_loop"
+        assert result.card.evidence_items[-1].item_id == item.item_id
+        assert result.record["search_outcomes"][0]["new_item_ids"] == [item.item_id]
+        no_search = rework_message()
+        assert node.execute(no_search) is no_search and searcher.calls == 1
+        return {
+            "status": result.status,
+            "added_ids": [item.item_id],
+            "round": result.round,
+            "no_search_issue": "pass-through without another search",
+        }
+    finally:
+        node.close()
+
+
+def research_agent_node():
+    class BrokenResearcher:
+        def revise(self, *args):
+            raise ValueError("Synthetic revision failure")
+
+    message = rework_message()
+    revised = message.card.limitations + ["Synthetic example revision"]
+    node = ResearchAgentNode(guard(), agent=ScriptedResearcher([{"limitations": revised}]))
+    try:
+        result = node.execute(message)
+        assert result.card.limitations == revised
+        assert result.round == 2 and result.card.round == 1 and result.status == "in_loop"
+        broken = ResearchAgentNode(guard(), agent=BrokenResearcher())
+        try:
+            failed = broken.execute(rework_message())
+            assert failed.status == "escalated"
+        finally:
+            broken.close()
+        return {
+            "next_message_round": result.round,
+            "completed_card_round": result.card.round,
+            "status": result.status,
+            "review_log_entries": len(result.review_log),
+            "revision_exception": failed.status,
+        }
+    finally:
+        node.close()
+
+
+def collect_cards():
+    messages = ExplodeCards("collect-example", guard(), no_review=True).execute(analyzed_batch())
+    node = CollectCards()
+    assert node.execute(messages[0]) is None and node.execute(messages[1]) is None
+    batch = node.execute(messages[2])
+    assert len(batch["cards"]) == 3
+    error = expect_error(ValueError, lambda: node.execute(messages[2]))
+    return {"before_complete": None, "cards_after_complete": 3, "duplicate_terminal": error}
+
+
+def render_draft():
+    batch = RenderDraft(DAY, synthetic=True).execute(empty_report_batch())
+    report = batch["report_structured"]
+    assert len(report.sections) == 5 and report.total_cards == 0 and report.synthetic is True
+    duplicate = empty_report_batch()
+    duplicate["cards"] = [analyzed_batch()["cards"][0]] * 2
+    error = expect_error(ValueError, lambda: RenderDraft(DAY, True).execute(duplicate))
+    return {
+        "total_cards": report.total_cards,
+        "sections": [s.key for s in report.sections],
+        "markdown_type": type(batch["report"]).__name__,
+        "duplicate_card": error,
+    }
+
+
+def report_review_loop():
+    class BrokenReviewer:
+        def review(self, *args, **kwargs):
+            raise ValueError("Synthetic report review failure")
+
+    batch = RenderDraft(DAY, synthetic=True).execute(empty_report_batch())
+    result = ReportReviewLoopOperator(guard()).execute(batch)
+    assert result["report_review"] == "auto_passed" and result["report_review_issues"] == []
+    broken_batch = RenderDraft(DAY, True).execute(empty_report_batch())
+    failed = ReportReviewLoopOperator(guard(), reviewer=BrokenReviewer()).execute(broken_batch)
+    assert failed["report_review"] == "escalated"
+    return {
+        "report_review": result["report_review"],
+        "issues": [],
+        "rounds": len(result["report_review_log"]),
+        "review_exception": failed["report_review"],
+    }
+
+
+def save_run():
+    batch = RenderDraft(DAY, synthetic=True).execute(empty_report_batch())
+    batch = ReportReviewLoopOperator(guard()).execute(batch)
+    with TemporaryDirectory(prefix="operator-example-") as directory:
+        destination = Path(directory) / "run"
+        assert SaveRun(destination, {"run_id": "example"}).execute(batch) is None
+        manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["review_status"] == "needs_review"
+        assert len(list(destination.iterdir())) == 8
+        destination.with_name(destination.name + ".pending").mkdir()
+        error = expect_error(FileExistsError, lambda: SaveRun(destination, {}).execute(batch))
+        return {
+            "files": sorted(p.name for p in destination.iterdir()),
+            "review_status": manifest["review_status"],
+            "existing_staging": error,
+        }
+
+
+def source_retrieval():
+    def broken_collector(request, staging):
+        raise ValueError("Synthetic collection failure")
+
+    bundle = example_bundle()
+    with TemporaryDirectory(prefix="operator-example-") as directory:
+        node = SourceRetrieval(
+            bundle.request,
+            Path(directory),
+            collector=lambda request, staging: bundle,
+            run_id="example",
+        )
+        result = node.execute()
+        assert result.run_id == "example" and isinstance(node.execute(), StopSignal)
+        broken = SourceRetrieval(bundle.request, Path(directory), collector=broken_collector)
+        error = expect_error(ValueError, broken.execute)
+        assert isinstance(broken.execute(), StopSignal)
+        return {
+            "run_id": result.run_id,
+            "status": result.status,
+            "second_call": "StopSignal",
+            "collector_exception": error,
+            "after_exception": "StopSignal, no source-level retry",
+        }
+
+
+def persist_collection_checkpoint():
+    with TemporaryDirectory(prefix="operator-example-") as directory:
+        root = Path(directory)
+        checkpoint = PersistCollectionCheckpoint(root / "staging", root / "saved").execute(
+            example_bundle()
+        )
+        assert (root / "saved/manifest.json").is_file() and len(checkpoint.manifest_sha256) == 64
+        assert not (root / "staging").exists()
+        error = expect_error(
+            FileExistsError,
+            lambda: PersistCollectionCheckpoint(root / "staging", root / "saved").execute(
+                example_bundle()
+            ),
+        )
+        return {
+            "collection_status": checkpoint.collection.status,
+            "manifest_exists": True,
+            "manifest_hash_length": len(checkpoint.manifest_sha256),
+            "staging_exists": False,
+            "existing_destination": error,
+        }
+
+
+def collection_receipt():
+    with TemporaryDirectory(prefix="operator-example-") as directory:
+        root = Path(directory)
+        checkpoint = PersistCollectionCheckpoint(root / "staging", root / "saved").execute(
+            example_bundle()
+        )
+        node = CollectionReceipt()
+        assert node.execute(checkpoint) is None
+        with (root / "saved/manifest.json").open("a", encoding="utf-8") as stream:
+            stream.write("\n")
+        error = expect_error(RuntimeError, lambda: node.execute(checkpoint))
+        return {"unchanged_manifest": None, "changed_manifest": error}
+
+
+def require_complete():
+    with TemporaryDirectory(prefix="operator-example-") as directory:
+        root = Path(directory)
+        checkpoint = PersistCollectionCheckpoint(root / "staging", root / "saved").execute(
+            example_bundle()
+        )
+        node = RequireComplete()
+        error = expect_error(ValueError, lambda: node.execute(checkpoint))
+        complete = checkpoint.model_copy(
+            update={"collection": checkpoint.collection.model_copy(update={"status": "complete"})}
+        )
+        assert node.execute(complete) is complete
+        assert (root / "saved/manifest.json").is_file()
+        return {
+            "failed_bundle": error,
+            "synthetic_complete_gate": "same object",
+            "saved_manifest_preserved": True,
+        }
+
+
+CASES = {
+    "SnapshotSource": snapshot_source,
+    "SelectDailyEvents": select_daily_events,
+    "AnalyzeEvents": analyze_events,
+    "ExplodeCards": explode_cards,
+    "ReworkCards": rework_cards,
+    "MergeRework": merge_rework,
+    "ReviewAgentNode": review_agent_node,
+    "SearchAgentNode": search_agent_node,
+    "ResearchAgentNode": research_agent_node,
+    "TerminalCards": terminal_cards,
+    "CollectCards": collect_cards,
+    "RenderDraft": render_draft,
+    "ReportReviewLoopOperator": report_review_loop,
+    "SaveRun": save_run,
+    "SourceRetrieval": source_retrieval,
+    "PersistCollectionCheckpoint": persist_collection_checkpoint,
+    "CollectionReceipt": collection_receipt,
+    "RequireComplete": require_complete,
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--all", action="store_true")
+    mode.add_argument("--case", choices=CASES)
+    args = parser.parse_args()
+    selected = CASES if args.all else {args.case: CASES[args.case]}
+    results = {name: example() for name, example in selected.items()}
+    print(json.dumps(results, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,7 @@
 # 架构与数据契约
 
+逐算子接口、输入输出与示例见[算子手册](operators/README.md)，公共对象见[数据结构索引](contracts/README.md)。
+
 最近核对：**2026-10-29，T14 不相关判定审查**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
 `collect` 是另一条独立执行链：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集实现为 GitHub。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
