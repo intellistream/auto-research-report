@@ -403,3 +403,52 @@ def test_commit_endpoint_limit_cannot_claim_full_history(tmp_path):
     result = collect(tmp_path, responder)
     assert result.status == "partial"
     assert any(f.code == "commit_history_limit" for f in result.failures)
+
+
+def test_repositories_are_interleaved_per_qualifier(tmp_path):
+    from sage_vllm_daily.retrieval.contracts import (
+        Budget,
+        GitHubSource,
+        RetrievalRequest,
+        Window,
+    )
+
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=["vllm-project/vllm", "vllm-project/vllm-ascend"])],
+        budget=Budget(max_pages=6, max_records=1),
+    )
+    result = collect(tmp_path, req=req)
+    order = [(query.repository, query.qualifier) for query in result.queries[:4]]
+    assert order == [
+        ("vllm-project/vllm", "created"),
+        ("vllm-project/vllm-ascend", "created"),
+        ("vllm-project/vllm", "merged"),
+        ("vllm-project/vllm-ascend", "merged"),
+    ]
+
+
+def test_exhausted_record_budget_emits_one_range_failure(tmp_path):
+    def responder(req):
+        if req.url.path == "/search/issues":
+            return httpx.Response(
+                200,
+                json={
+                    "total_count": 3,
+                    "incomplete_results": False,
+                    "items": [pr(1), pr(2), pr(3)],
+                },
+            )
+        tail = req.url.path.rsplit("/", 1)[1]
+        if "/pulls/" in req.url.path and tail.isdigit():
+            number = int(tail)
+            data = pr(number)
+            data["html_url"] = f"https://github.com/{REPO}/pull/{number}"
+            return httpx.Response(200, json=data)
+        return httpx.Response(200, json=[])
+
+    result = collect(tmp_path, responder, request(max_records=1))
+    budget = [f for f in result.failures if f.code == "record_budget"]
+    assert len(budget) == 1
+    assert budget[0].scope.startswith("github:pulls:remaining:")
+    assert len(result.records) == 1

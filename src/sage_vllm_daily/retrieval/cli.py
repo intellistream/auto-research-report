@@ -5,12 +5,20 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-from sage_vllm_daily.retrieval.contracts import Budget, GitHubSource, RetrievalRequest, Window
-from sage_vllm_daily.retrieval.pipeline import run_collection
+from sage_vllm_daily.retrieval.arxiv_mapping import keyword_expression
+from sage_vllm_daily.retrieval.contracts import (
+    ArxivSource,
+    Budget,
+    GitHubSource,
+    RetrievalRequest,
+    Window,
+)
+from sage_vllm_daily.retrieval.pipeline import DEFAULT_COLLECTOR, run_collection
 from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.workflow.export import export_contracts
 
 COMMANDS = {"collect", "replay-collection", "export-workflow-contracts"}
+SOURCE_TYPES = ("github", "arxiv")
 
 
 def add_commands(commands):
@@ -23,9 +31,20 @@ def add_commands(commands):
     window.add_argument("--config", type=Path)
     collect.add_argument("--end", type=datetime.fromisoformat)
     collect.add_argument("--timezone", choices=["UTC", "Asia/Shanghai"], default="Asia/Shanghai")
-    collect.add_argument("--source", choices=["github"], default="github")
+    collect.add_argument("--source", action="append", choices=list(SOURCE_TYPES))
     collect.add_argument(
         "--repository", action="append", choices=["vllm-project/vllm", "vllm-project/vllm-ascend"]
+    )
+    collect.add_argument("--keyword", action="append", help='Phrase; encoded as all:"..."')
+    collect.add_argument("--query", action="append", help="Raw arXiv API expression")
+    collect.add_argument("--category", action="append", help="arXiv category, repeatable")
+    collect.add_argument("--page-size", type=int, default=100)
+    collect.add_argument("--cache-dir", type=Path, help="Persistent arXiv response cache")
+    collect.add_argument("--cache-ttl", type=float, default=3600.0)
+    collect.add_argument(
+        "--offline-cache",
+        action="store_true",
+        help="Read cached arXiv pages only; a miss fails the source",
     )
     for field, info in Budget.model_fields.items():
         collect.add_argument(
@@ -33,7 +52,7 @@ def add_commands(commands):
         )
     collect.add_argument("--output", type=Path, default=Path("collections"))
     replay = commands.add_parser(
-        "replay-collection", help="Verify archives and repeat normalization offline"
+        "replay-collection", help="Verify archives and rebuild normalization offline"
     )
     replay.add_argument("--input", type=Path, required=True)
     export = commands.add_parser(
@@ -42,14 +61,38 @@ def add_commands(commands):
     export.add_argument("--output", type=Path, required=True)
 
 
+def _arxiv_source(args, keywords, queries):
+    if keywords and queries:
+        raise ValueError("--keyword and --query are different interfaces; use one of them")
+    if keywords:
+        expressions = [keyword_expression(keyword) for keyword in keywords]
+    elif queries:
+        expressions = [query.strip() for query in queries if query.strip()]
+    else:
+        raise ValueError("arXiv collection requires --keyword, --query or a --config file")
+    return ArxivSource(
+        queries=expressions,
+        categories=[category for category in (args.category or [])],
+    )
+
+
 def collection_request(args):
     overrides = {
         key: getattr(args, key) for key in Budget.model_fields if getattr(args, key) is not None
     }
+    requested = args.source or ["github"]
     if args.config:
-        if args.end or args.repository or overrides:
+        if (
+            args.end
+            or args.repository
+            or overrides
+            or args.source
+            or args.keyword
+            or args.query
+            or args.category
+        ):
             raise ValueError(
-                "Configuration file cannot be combined with window, repository or budget overrides"
+                "Configuration file cannot be combined with window, source, query or budget overrides"
             )
         return RetrievalRequest.model_validate_json(args.config.read_text(encoding="utf-8"))
     if args.start:
@@ -60,11 +103,17 @@ def collection_request(args):
         if args.end:
             raise ValueError("--end requires --start")
         window = Window.for_day(args.date, args.timezone)
-    return RetrievalRequest(
-        window=window,
-        sources=[GitHubSource(**({"repositories": args.repository} if args.repository else {}))],
-        budget=Budget(**overrides),
-    )
+    if len(set(requested)) != len(requested):
+        raise ValueError("Each source type may be requested once")
+    sources = []
+    for source_type in requested:
+        if source_type == "github":
+            sources.append(
+                GitHubSource(**({"repositories": args.repository} if args.repository else {}))
+            )
+        else:
+            sources.append(_arxiv_source(args, args.keyword, args.query))
+    return RetrievalRequest(window=window, sources=sources, budget=Budget(**overrides))
 
 
 def run_command(args):
@@ -75,14 +124,31 @@ def run_command(args):
             return 0
         if args.command == "replay-collection":
             bundle = replay_collection(args.input)
+            outcomes = ", ".join(
+                f"{outcome.source_type}={outcome.status}" for outcome in bundle.source_outcomes
+            )
             print(
-                f"Replayed {len(bundle.records)} records / {len(bundle.events)} events; collection status: {bundle.status}"
+                f"Replayed and verified {len(bundle.records)} records / "
+                f"{len(bundle.events)} events; collection status: {bundle.status}"
+                + (f" ({outcomes})" if outcomes else "")
             )
             return 0 if bundle.status == "complete" else 2
-        path = run_collection(collection_request(args), args.output)
+        request = collection_request(args)
+        cache_dir = args.cache_dir
+        if cache_dir is None and any(source.source_type == "arxiv" for source in request.sources):
+            cache_dir = args.output / ".cache" / "arxiv"
+        path = run_collection(
+            request,
+            args.output,
+            collector=DEFAULT_COLLECTOR,
+            cache_dir=cache_dir,
+            cache_ttl_seconds=args.cache_ttl,
+            offline=args.offline_cache,
+        )
         manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
         print(
-            f"Collection {manifest['status']}: {path}; {manifest['record_count']} records / {manifest['event_count']} events"
+            f"Collection {manifest['status']}: {path}; "
+            f"{manifest['record_count']} records / {manifest['event_count']} events"
         )
         return 0 if manifest["status"] == "complete" else 2
     except (ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:

@@ -1,6 +1,5 @@
-"""Bounded GitHub HTTP with an append-only attempt ledger and immutable body blobs."""
+"""Bounded GitHub HTTP with a shared ledger and immutable body blobs."""
 
-import hashlib
 import json
 import os
 import time
@@ -11,7 +10,21 @@ from pathlib import Path
 
 import httpx
 
+from sage_vllm_daily.retrieval.budget import BudgetLedger
 from sage_vllm_daily.retrieval.contracts import GitHubSource, RawResponse, RetrievalRequest
+from sage_vllm_daily.retrieval.errors import CollectionError
+from sage_vllm_daily.retrieval.transport import RawRecorder
+
+__all__ = [
+    "API_ROOT",
+    "API_VERSION",
+    "SAVED_HEADERS",
+    "ArchivedHTTP",
+    "CollectionError",
+    "check_url",
+    "next_link",
+    "utcnow",
+]
 
 API_ROOT = "https://api.github.com"
 API_VERSION = "2022-11-28"
@@ -32,13 +45,6 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
-class CollectionError(Exception):
-    def __init__(self, code: str, response_id: str | None = None):
-        super().__init__(code)
-        self.code = code
-        self.response_id = response_id
-
-
 def check_url(url: str):
     parsed = httpx.URL(url)
     if (
@@ -53,58 +59,45 @@ def check_url(url: str):
 
 
 class ArchivedHTTP:
+    """One GitHub transport sharing the run-wide ledger and blob store."""
+
     def __init__(
         self,
         request: RetrievalRequest,
         root: Path,
         *,
         client: httpx.Client,
+        ledger: BudgetLedger | None = None,
+        recorder: RawRecorder | None = None,
         now=utcnow,
         sleep=time.sleep,
     ):
         self.request, self.root, self.client = request, root, client
         self.now, self.sleep = now, sleep
-        self.responses: list[RawResponse] = []
-        self.bytes = 0
-        self.started = time.monotonic()
+        self.ledger = ledger or BudgetLedger(request.budget, sleep=sleep)
+        self.recorder = recorder or RawRecorder(root, self.ledger, now)
         self.token = ""
         for source in request.sources:
             if isinstance(source, GitHubSource):
                 self.token = os.environ.get(source.credential_env, "").strip()
         (root / "raw/sha256").mkdir(parents=True, exist_ok=True)
 
+    @property
+    def responses(self) -> list[RawResponse]:
+        return self.recorder.responses
+
+    @property
+    def bytes(self) -> int:
+        return self.ledger.counts["raw_byte"]
+
+    @property
+    def authentication_mode(self) -> str:
+        return "token" if self.token else "anonymous"
+
     def remaining_seconds(self):
-        return self.request.budget.max_elapsed_seconds - (time.monotonic() - self.started)
+        return self.ledger.remaining_seconds()
 
-    def _record(self, *, url, status, headers, body, error=None):
-        # Credentials are never persisted, including accidental response echoes.
-        if self.token and self.token.encode() in body:
-            body, error = b"", "credential_echo"
-        digest = hashlib.sha256(body).hexdigest() if body else None
-        if digest:
-            path = self.root / "raw/sha256" / f"{digest}.json"
-            if not path.exists():
-                path.write_bytes(body)
-        item = RawResponse(
-            response_id=f"a{len(self.responses) + 1:06d}",
-            url=url,
-            captured_at=self.now(),
-            status_code=status,
-            headers={
-                k: v
-                for k, v in headers.items()
-                if k.lower() in SAVED_HEADERS and (not self.token or self.token not in v)
-            },
-            body_sha256=digest,
-            body_bytes=len(body),
-            error=error,
-        )
-        self.responses.append(item)
-        with (self.root / "raw/index.jsonl").open("a", encoding="utf-8") as stream:
-            stream.write(item.model_dump_json() + "\n")
-        return item
-
-    def get(self, path: str, params: dict | None = None):
+    def get(self, path: str, params: dict | None = None, *, query_id=None, page_offset=None):
         url = path if path.startswith("https://") else API_ROOT + path
         check_url(url)
         headers = {
@@ -114,11 +107,10 @@ class ArchivedHTTP:
         }
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
+        delay = 0.0
         for attempt in range(self.request.retry.max_attempts):
-            if len(self.responses) >= self.request.budget.max_requests:
-                raise CollectionError("request_budget")
-            if self.remaining_seconds() <= 0:
-                raise CollectionError("elapsed_budget")
+            # Every attempt, including retries, is charged to the shared ledger.
+            self.ledger.before_request("github", retry_delay=delay)
             req = self.client.build_request(
                 "GET",
                 url,
@@ -134,22 +126,36 @@ class ArchivedHTTP:
                     status, response_headers = response.status_code, dict(response.headers)
                     chunks = []
                     for chunk in response.iter_bytes(chunk_size=65536):
-                        remaining = self.request.budget.max_raw_bytes - self.bytes
+                        remaining = self.ledger.remaining_bytes()
                         if len(chunk) > remaining:
                             chunks.append(chunk[:remaining])
-                            self.bytes += remaining
+                            self.ledger.consume_bytes(remaining)
                             error = "raw_byte_budget"
                             break
                         chunks.append(chunk)
-                        self.bytes += len(chunk)
+                        self.ledger.consume_bytes(len(chunk))
                         if self.remaining_seconds() <= 0:
                             error = "elapsed_budget"
                             break
                     body = b"".join(chunks)
             except httpx.TransportError:
                 error = "transport_error"
-            raw = self._record(
-                url=str(req.url), status=status, headers=response_headers, body=body, error=error
+            raw = self.recorder.record(
+                source_type="github",
+                url=str(req.url),
+                status=status,
+                headers={
+                    key: value
+                    for key, value in response_headers.items()
+                    if key.lower() in SAVED_HEADERS
+                },
+                body=body,
+                error=error,
+                body_format="json",
+                query_id=query_id,
+                page_offset=page_offset,
+                retry_index=attempt,
+                token=self.token,
             )
             if raw.error and raw.error != "transport_error":
                 raise CollectionError(raw.error, raw.response_id)
@@ -194,7 +200,6 @@ class ArchivedHTTP:
                 raise CollectionError(
                     "rate_limit_wait" if rate_limited else "retry_wait_budget", raw.response_id
                 )
-            self.sleep(delay)
         raise AssertionError("unreachable")
 
 

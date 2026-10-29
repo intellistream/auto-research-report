@@ -8,13 +8,35 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
-from sage_vllm_daily.retrieval.github import collect_github
+from sage_vllm_daily.retrieval.arxiv import make_arxiv_adapter
+from sage_vllm_daily.retrieval.dispatch import collect_sources
+from sage_vllm_daily.retrieval.github import make_github_adapter
 from sage_vllm_daily.retrieval.storage import save_collection
 from sage_vllm_daily.workflow.contracts import CollectionCheckpoint
 
 
+def make_default_collector(*, cache_dir=None, cache_ttl_seconds=3600.0, offline=False):
+    """Bind both source adapters to one shared ledger and blob store."""
+
+    def collect(request, root):
+        adapters = {
+            "github": make_github_adapter(),
+            "arxiv": make_arxiv_adapter(
+                cache_dir=cache_dir,
+                cache_ttl_seconds=cache_ttl_seconds,
+                offline=offline,
+            ),
+        }
+        return collect_sources(request, root, adapters=adapters)
+
+    return collect
+
+
+DEFAULT_COLLECTOR = make_default_collector()
+
+
 class SourceRetrieval(BatchFunction):
-    def __init__(self, request, staging: Path, collector=collect_github, run_id=None):
+    def __init__(self, request, staging: Path, collector=DEFAULT_COLLECTOR, run_id=None):
         super().__init__()
         self.request, self.staging, self.collector = request, staging, collector
         self.done = False
@@ -57,7 +79,19 @@ class RequireComplete(MapFunction):
         return checkpoint
 
 
-def run_collection(request, output_root: Path, *, collector=collect_github) -> Path:
+def run_collection(
+    request,
+    output_root: Path,
+    *,
+    collector=DEFAULT_COLLECTOR,
+    cache_dir=None,
+    cache_ttl_seconds: float = 3600.0,
+    offline: bool = False,
+) -> Path:
+    if collector is DEFAULT_COLLECTOR:
+        collector = make_default_collector(
+            cache_dir=cache_dir, cache_ttl_seconds=cache_ttl_seconds, offline=offline
+        )
     job_id = uuid4().hex[:12]
     zone = timezone.utc if request.window.timezone == "UTC" else timezone(timedelta(hours=8))
     destination = (

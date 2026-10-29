@@ -1,0 +1,69 @@
+# Issues #2 / #3 联合采集：实现与验收
+
+本文件记录本轮统一采集链的实现边界、可复现命令与逐条验收状态。归档目录（`collections/`）已被 gitignore，仓库内不提交原始缓存与运行日志；下文的归档路径是本地证据位置。
+
+## 命令
+
+```bash
+# GitHub 双仓（无 token 时匿名 60 req/h）
+sage-daily collect --date 2026-10-26 --repository vllm-project/vllm \
+  --repository vllm-project/vllm-ascend --max-requests 45 --max-pages 30 --max-records 3 \
+  --output collections
+
+# arXiv 按日发现（--keyword 是短语；--query 是原样 API 表达式，二者不可混用）
+sage-daily collect --date 2026-10-21 --source arxiv --keyword "KV cache" \
+  --category cs.DC --max-requests 3 --max-pages 3 --output collections
+
+# 双来源同一次运行
+sage-daily collect --config config/retrieval-both.example.json --output collections
+
+# 离线回放（校验每个 blob 的 SHA-256，并按来源重建记录与覆盖率）
+sage-daily replay-collection --input collections/<date>/collect-<run_id>
+```
+
+## 协议要点
+
+- 正式采集链仍为 `SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`；来源适配器在该算子内部串行分派，不新增算子。
+- 一次运行一个 `BudgetLedger`：请求、逻辑页、唯一记录、归档字节、总耗时。重试计请求不计页；`pages_reserved` 与 `outcome.pages` 不是同一指标。
+- `CollectionBundle` 1.1：`queries` 按 `source_type` 判别，`source_outcomes` 每个请求来源恰一份，`complete` 必须 `completed_scopes == planned_scopes`；聚合为全 complete → complete、全 failed → failed、其余 partial。
+- 原始响应统一经 `RawRecorder` 落盘：`raw/sha256/<sha256>.{json,atom.xml}` + 追加式 `raw/index.jsonl`，响应 ID 带来源前缀。失败与截断响应同样归档并校验哈希。
+- arXiv 缓存只存成功且可解析的 Atom；命中保留原始 `captured_at`、另记 `reused_at`，不计网络请求但计页数与字节；`--offline-cache` 未命中即失败。
+- 回放分来源重建：`replay_github` 从归档搜索 URL 与响应体重建查询树与覆盖，`replay_arxiv` 重新解析 Atom 并重算页状态、时窗与冲突；`SourceOutcome` 必须由重建得出，不接受保存值。
+- 重试语义：失败的 attempt 会归档，但不被查询引用；回放按页偏移取最终 attempt，因此「429 后重试成功」不会把完成的查询降级为 `partial`。
+- 预算语义：单来源运行按 `max_records` 复现记录预算的停止位置（停止的查询为 `partial`，其后查询保持 `pending`）；混合来源共享预算时，用归档记录前缀判定停止点，停止点之后的查询无响应时须由该查询自己的 `Failure` 行支撑。
+
+## 验收状态
+
+| Issue | 验收项 | 状态 | 证据 |
+| --- | --- | --- | --- |
+| #2.1 | 单次覆盖两个仓库 | PASS | `collections/2026-10-26/collect-44d7e3f44764`：一次运行内 `vllm` 149 条 + `vllm-ascend` 149 条记录，同一 manifest、一份 source outcome |
+| #2.2 | 双仓真实有界样例 | PASS | 同上：每仓均有可核验 PR（含 opened/merged/review/commit 事件），如 `vllm-ascend:18431`、`vllm-ascend:16881` |
+| #2.3 | 日期与历史限制 | PASS | 每个事件带 `time_basis`/`locator`；commit 时间标 uncertain；正文标记 captured_state |
+| #2.4 | 离线重放/稳定身份 | PASS | `replay-collection` 对 1.0 与 1.1 归档均校验 blob 并重建；记录/事件 ID 稳定 |
+| #2.5 | 异常与边界 | PASS | `tests/test_github_retrieval.py`：拆分、1000 上限、count 漂移、`incomplete_results`、429/403、超时、字节上限、空结果 |
+| #2.6 | SAGE 实际执行 | PASS | `sage-daily collect` 在真实 `isage` 运行时执行三算子作业并落盘（见上表归档） |
+| #2.7 | 共同契约 | PASS | 混合来源、来源隔离、ID 冲突与悬空引用均有测试；schema/示例/README 已同步 |
+| #3.1 | 参数化调用 | PASS | `--date/--start/--keyword/--query/--category/--config/--output` 与预算参数 |
+| #3.2 | 真实窗口 | PASS | `collections/2026-10-21/collect-6383f4a30cd8`：1 查询 / 1 响应 / 4 篇，raw Atom + manifest + 规范化记录齐全 |
+| #3.3 | 预选 known items | PARTIAL | 该窗口 4 篇均为 KV cache 主题；未预先固定目标论文清单，不能称为 recall |
+| #3.4 | 去重/版本 | PASS | 跨查询合并保留全部 `query_ids`；`arxiv:2610.29873` 观察到 v2 与 `updated` 晚于 `published`，事件仍基于 `published` |
+| #3.5 | 字段可核验 | PASS | 记录字段逐项来自归档 Atom；公告日期与历史版本明确标为未知 |
+| #3.6 | 离线故障矩阵 | PASS | `tests/test_arxiv_adapter.py`：跨页重复、total 漂移、record 预算、429→成功、Retry-After 超时、冲突、cache 命中/未命中 |
+| #3.7 | 统一 SAGE 联调 | PARTIAL | arXiv 已通过共享 `CollectionBundle` 落盘；双来源混合的真实运行尚未同时完成 |
+| #3.8 | 完整交付 | PARTIAL | 本文档 + 字段映射 + 回归测试齐全；双仓真实样例与混合样例待补 |
+
+## 真实证据摘要
+
+- arXiv `2026-10-21`：`status=complete`，query `total=4`，`pages=1`，`outside_window=0`，4 条记录，回放 `complete`。标题含 `RISK-KV`、`UlaCache`、`HAWK` 等 KV cache 方向论文。
+- GitHub `2026-10-26` 第一次运行：`requests=36`、`pages_reserved=30`、`raw_bytes≈26 MB`，`completed_scopes=3/8`；`updated` 限定符单日 2347 条导致页预算耗尽，`vllm-ascend` 未被覆盖。据此修正为「每个 repository 先跑 lifecycle 限定符」的轮转顺序。
+- GitHub 第二次运行（修正后）：两仓 created/merged/closed 全部 complete；detail 阶段 403 且 `x-ratelimit-remaining: 0`，匿名额度耗尽，记录 0 条。两次运行在同一小时内消耗了 60 次额度。
+- 混合来源 `2026-10-21`（`collections/2026-10-21/collect-630a7765a1e8`）：一个请求内同时声明 GitHub 与 arXiv，`max_requests=8`。GitHub 用完全部请求额度（6/8 root complete、2 个 `updated` 因额度中断），arXiv 随后得到 `request_budget` 失败而不是被静默省略；聚合 `partial`，两份 `SourceOutcome` 与各自的 `Failure` 均落盘。该次运行证明共享预算与来源隔离，但**不是**一次成功的双来源完整运行。
+- GitHub `2026-10-26` 完整预算运行（`collections/2026-10-26/collect-44d7e3f44764`，`GITHUB_TOKEN` 已配置，`authentication_mode=token`）：默认预算（500 请求 / 200 页 / 1000 记录），耗时 703 秒，500 次请求中 498 次 HTTP 200、2 次 transport error；产出 298 条记录（两仓各 149）与 563 个事件，`discoveries` 2198 条（1900 条 `fetch_failed` 是预算未覆盖的候选，未伪造成空结果）。状态 `partial`：`completed_scopes=7/8`，缺口为 1322 次 `page_budget` 与 702 次 `request_budget`。回放 2.5 秒通过。
+
+## 已知限制
+
+- 默认预算（500 请求 / 200 页 / 1000 记录）在真实网络上约需 700 秒（实测 ~1.4 s/请求）；需要快速验证时用 `--max-requests 60 --max-pages 40 --max-records 40 --max-elapsed-seconds 180`，并把 `--created/merged/closed` 之外的 `updated` 候选视为可牺牲项。
+- 无 token 时 GitHub 60 req/h；`updated` 限定符在历史日期上覆盖「窗口起点 → 当前」，候选量远大于单日新增，容易挤占预算。
+- arXiv 传输按 3 秒最小间隔节流；仓库仍可能返回 429，届时该来源记为失败并停止试探，不反复探测。
+- 缓存为进程外持久目录，未实现跨机器协调；`--offline-cache` 只读。
+- 回放通过只证明归档自洽，不证明采集完整；`complete` 仅指计划范围执行完毕。

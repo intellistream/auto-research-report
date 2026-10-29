@@ -7,7 +7,13 @@ from pathlib import Path
 from sage_vllm_daily.retrieval.contracts import CollectionBundle
 from sage_vllm_daily.retrieval.github_normalize import normalize
 from sage_vllm_daily.retrieval.http import API_VERSION
+from sage_vllm_daily.retrieval.replay_arxiv import replay_arxiv
+from sage_vllm_daily.retrieval.replay_dispatch import verify_reconstruction
+from sage_vllm_daily.retrieval.replay_github import replay_github
 from sage_vllm_daily.schemas import RawEvent, Snapshot
+
+REPLAY_ADAPTERS = {"github": replay_github, "arxiv": replay_arxiv}
+SOURCE_PROTOCOLS = {"github": API_VERSION, "arxiv": "arxiv-atom-v1"}
 
 
 def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
@@ -45,6 +51,7 @@ def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
         collection_notes=[
             *bundle.coverage_limitations,
             "v1 compatibility export loses typed event metadata; use collection.json for research.",
+            "Only GitHub records are exported; arXiv papers are not represented as RawEvent.",
             "Current source text must not be represented as historical cutoff text.",
         ],
         events=events,
@@ -73,10 +80,14 @@ def save_collection(bundle: CollectionBundle, staging: Path, destination: Path) 
         if path.is_file() and path.name != "manifest.json"
     }
     manifest = dict(
-        schema_version="1.0",
+        schema_version=bundle.schema_version,
         run_id=bundle.run_id,
         status=bundle.status,
-        api_version=API_VERSION,
+        api_version=SOURCE_PROTOCOLS["github"],
+        source_protocols={
+            source.source_type: SOURCE_PROTOCOLS[source.source_type]
+            for source in bundle.request.sources
+        },
         files=files,
         statistics=bundle.statistics,
         coverage_limitations=bundle.coverage_limitations,
@@ -95,9 +106,8 @@ def save_collection(bundle: CollectionBundle, staging: Path, destination: Path) 
 def replay_collection(directory: Path) -> CollectionBundle:
     root = directory.resolve()
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("schema_version") != "1.0" or "collection.json" not in manifest.get(
-        "files", {}
-    ):
+    version = manifest.get("schema_version")
+    if version not in {"1.0", "1.1"} or "collection.json" not in manifest.get("files", {}):
         raise ValueError("Invalid collection manifest")
     for relative, digest in manifest["files"].items():
         path = (root / relative).resolve()
@@ -108,6 +118,11 @@ def replay_collection(directory: Path) -> CollectionBundle:
     bundle = CollectionBundle.model_validate_json(
         (root / "collection.json").read_text(encoding="utf-8")
     )
+    # The manifest version governs replay; never guess from the archive contents.
+    if bundle.schema_version != version:
+        raise ValueError("Manifest and collection versions disagree")
+    if version == "1.1":
+        return verify_reconstruction(bundle, root, adapters=REPLAY_ADAPTERS)
     for raw in bundle.raw_responses:
         if raw.body_sha256:
             path = root / "raw/sha256" / f"{raw.body_sha256}.json"
