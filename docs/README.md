@@ -20,6 +20,7 @@
 | v2证据约束 | [evidence-contract-v2](evidence-contract-v2.md) |
 | 报告验收 | [report-acceptance](report-acceptance.md) |
 | 评估 | [examples/eval](../examples/eval/README.md) |
+| 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |
 | 历史分工 | [student-tasks](student-tasks.md)；当前文档维护认领填负责人表 |
 

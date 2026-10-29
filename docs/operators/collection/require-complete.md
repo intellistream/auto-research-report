@@ -4,9 +4,9 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/retrieval/pipeline.py#L53)。本文说明当前实现；示例使用合成输入和离线代理。
 
-## 图中位置
+## 执行位置
 
-本类未画在 README 两张当前流程图中，当前 `run_collection()` 不调用它。它是检查点持久化后可单独使用的完整性门控；不要把它添加到当前图的3节点采集链中。
+当前 `run_collection()` 不调用本类。它是检查点持久化后可单独使用的完整性门控，详见[旧 Collect 入口说明](../../compatibility/collect.md#当前入口)。
 
 ## 职责与流程位置
 

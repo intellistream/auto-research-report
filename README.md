@@ -2,7 +2,7 @@
 
 基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报工具。系统将采集到的 PR 事件逐条分析，整理优化方法、性能结果及适用条件，经过审查后生成日报草稿。
 
-有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。当前 GitHub 采集与日报生成分两步执行，arXiv 支持定向补查，尚未接入每日批量发现。
+有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。SearchEvents 正在接入，当前版本仍支持[旧采集入口](docs/compatibility/collect.md)；arXiv 支持定向补查，尚未接入每日批量发现。
 
 ## 接口文档与示例同步（强制）
 
@@ -15,7 +15,7 @@
 - **SAGE 数据流**：用 `LocalEnvironment` 执行从快照输入到草稿保存的流程；审查、补查、重写是三个独立算子，通过反馈边进入下一轮审查。
 - **自动审查与放行**：规则审查（零 token）+ LLM 审查；两层都没有 blocker / major 才放行。五种守卫防止死循环：连续相同问题、内容振荡、补查无新证据、单卡预算、轮数上限。未放行的卡进入日报“待核实”栏，不进入结论。
 - **定向补查**：按审查问题读取 GitHub PR 的 diff、评论、关联 issue，以及 arXiv 论文的章节和表格。
-- **自动采集**：`sage-daily collect` 检索两个仓库的 PR、归档原始响应，可离线回放复核。
+- **兼容采集入口**：旧 `collect` 支持检索两个仓库的 PR、归档原始响应和离线回放，使用方式见[兼容说明](docs/compatibility/collect.md)。
 - **可追溯**：每次运行保存证据卡、结构化报告、逐轮审查日志和模型调用 trace。
 - **评估**：`sage-daily eval` 用开发对照样本和埋错变体，统计检出率、误报率和错误放行率；对照样本仍待课题组审定。
 
@@ -94,26 +94,7 @@ flowchart LR
 - **汇总与报告审查**：`CollectCards` 收齐卡片并恢复原事件顺序，然后组稿。报告级审查在 `ReportReviewLoopOperator` 内部循环，CLI 默认只用规则审查；自动放行也不替代最终人工审核。
 - **保存产物**：输出 `report.md`、`report.json`，同时保留事件、卡片、两层审查日志、调用轨迹和运行清单。文件先写入 `.pending` 目录，完整写入后改名。详细字段及失败处理见[架构文档](docs/architecture.md#输出与失败语义)。
 
-`collect` 是独立执行的采集链，尚未与日报主链连成一条命令：
-
-```mermaid
-flowchart LR
-    Request["<b>RetrievalRequest</b><br/>时间窗、来源、预算"]
-    Retrieval["<b>SourceRetrieval</b><br/>检索并逐请求归档"]
-    Checkpoint["<b>PersistCollectionCheckpoint</b><br/>保存采集包"]
-    Receipt["<b>CollectionReceipt</b><br/>校验检查点"]
-    Files["采集包与原始响应<br/>snapshot-v1.json 等"]
-    Request --> Retrieval --> Checkpoint --> Receipt
-    Checkpoint -.-> Files
-    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
-    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
-    classDef arrExternal fill:#f3f4f6,stroke:#6b7280,color:#111827
-    class Retrieval arrSource
-    class Checkpoint arrMap
-    class Receipt arrSink
-    class Request,Files arrExternal
-```
+SearchEvents 正在接入，当前版本仍支持旧采集入口；旧命令及迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
 
 **维护约定**：修改算子、连接、输入输出、并行度或产物时，在同一个 PR 中更新上图、说明和核对日期，并在 Markdown 预览中确认图没有重叠或裁切。样式类统一用 `arr` 前缀。详见 [协作规则](CONTRIBUTING.md)。
 
@@ -151,13 +132,9 @@ sage-daily run --input data/snapshot.json --date 2026-10-24 --backend a100 \
 
 **每卡预算**：默认 16384 token、16 次工具调用、120 秒。真实模型实测每卡约 50–80k token、30–40 秒，默认值会让多数卡因预算升级，所以真实运行需显式放宽（`--max-tokens-per-card`、`--max-tool-calls-per-card`、`--max-seconds-per-card`）。轮数兜底默认 8，可用 `--max-review-rounds` 调整；`--no-review` 跳过卡片审查。默认每次最多 20 个事件（`--max-events`），超过会明确失败。`SAGE_DAILY_BASE_URL` 会覆盖 `--backend`。
 
-## 采集、回放与评估
+## 评估与证据校验
 
 ```bash
-# 采集（不调用模型；GITHUB_TOKEN 可提高 API 额度）
-sage-daily collect --date 2026-10-27 --output collections
-sage-daily replay-collection --input collections/2026-10-27/collect-RUN_ID
-
 # 离线评估（零 token）；--mode llm 用真实模型
 sage-daily eval --suite examples/eval --mode fixture
 
@@ -165,7 +142,7 @@ sage-daily eval --suite examples/eval --mode fixture
 sage-daily validate-evidence --input examples/evidence
 ```
 
-采集包里的 `snapshot-v1.json` 与 `run --input` 的格式一致。`complete` 只表示指定的采集计划完成，不代表历史事件绝对全量；采集未完成时 `run` 会拒绝生成日报。评估口径和样本限制见 [评估说明](examples/eval/README.md)。
+评估口径和样本限制见 [评估说明](examples/eval/README.md)。
 
 ## 开发检查
 

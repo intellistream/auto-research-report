@@ -8,7 +8,7 @@
 
 ## 先按图找到位置
 
-README 的第一张图从左向右展示日报流程，包含 **16 个执行实例、17 条连接**，当前并行度均为1：
+README 的日报主图从左向右展示日报流程，包含 **16 个执行实例、17 条连接**，当前并行度均为1：
 
 - **中间主线**：读入快照 → 筛选与去重 → 首次分析 → 拆成单卡 → 进入审查、汇合新卡与返工卡 → 规则与模型审查 → 放行或升级 → 收齐并恢复顺序 → 组稿 → 报告审查 → 保存待审草稿。
 - **下方返工路径**：`ReviewAgentNode → ReworkCards_1 → SearchAgentNode → ResearchAgentNode → MergeRework`。反馈边 `card_rework` 表示进入下一轮审查；修订本身不直接放行。
@@ -16,18 +16,18 @@ README 的第一张图从左向右展示日报流程，包含 **16 个执行实�
 
 `MergeRework` 汇合两路消息后逐条交给审查，不合并卡片内容、不等待两张卡配对；`CollectCards` 才按批次收齐并恢复顺序。升级（escalated）表示结束自动返工，保留问题供人工核实。报告审查在 `ReportReviewLoopOperator` 内部循环；自动放行仍需人工审核。
 
-`ReworkCards` 与 `ReworkCards_1`、`TerminalCards` 与 `TerminalCards_1` 分别是同一类的两处实例，所以第一张图的16个节点对应14个算子类页面。下面逐项保留当前图的实例名和中文标签。
+`ReworkCards` 与 `ReworkCards_1`、`TerminalCards` 与 `TerminalCards_1` 分别是同一类的两处实例，所以日报主图的16个节点对应14个算子类页面。下面逐项保留当前图的实例名和中文标签。
 
-README 的第二张图展示采集与归档，当前调用3个类；`RequireComplete` 类另有实现，但该采集入口不调用它。采集包中的 `snapshot-v1.json` 交给日报 `run --input` 读取。加上这4个类，本手册共说明 **18个公共算子类**；内部基类、Agent服务和构图函数作为相关页的依赖说明。
+[旧 Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，`run_collection()` 当前调用3个类；`RequireComplete` 类另有实现，但该采集入口不调用它。采集包中的 `snapshot-v1.json` 交给日报 `run --input` 读取。加上这4个类，本手册共说明 **18个公共算子类**；内部基类、Agent服务和构图函数作为相关页的依赖说明。
 
 ## 采集与归档
 
-| 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
+| 算子详情 | 当前调用入口 | 接入情况 | 职责 |
 | --- | --- | --- | --- |
-| [SourceRetrieval](collection/source-retrieval.md) | 采集图 `Retrieval` | SourceRetrieval / 检索并逐请求归档 | 按请求采集来源材料 |
-| [PersistCollectionCheckpoint](collection/persist-collection-checkpoint.md) | 采集图 `Checkpoint` | PersistCollectionCheckpoint / 保存采集包 | 保存采集包并生成检查点 |
-| [CollectionReceipt](collection/collection-receipt.md) | 采集图 `Receipt` | CollectionReceipt / 校验检查点 | 校验保存的manifest |
-| [RequireComplete](collection/require-complete.md) | 两张图均无对应实例 | — | 继续处理前的采集完整性门控 |
+| [SourceRetrieval](collection/source-retrieval.md) | `run_collection()` | 检索并逐请求归档 | 按请求采集来源材料 |
+| [PersistCollectionCheckpoint](collection/persist-collection-checkpoint.md) | `run_collection()` | 保存采集包 | 保存采集包并生成检查点 |
+| [CollectionReceipt](collection/collection-receipt.md) | `run_collection()` | 校验检查点 | 校验保存的manifest |
+| [RequireComplete](collection/require-complete.md) | 未接入 `run_collection()` | 可独立使用 | 继续处理前的采集完整性门控 |
 
 ## 输入与筛选
 
