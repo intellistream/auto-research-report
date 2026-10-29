@@ -380,6 +380,14 @@ def test_github_split_child_window_mutation_is_rejected(tmp_path):
     bundle = github_collect(tmp_path / "run", req, truncated)
     assert any(q.status == "split" for q in bundle.queries)
     assert replay_collection(archive_of(tmp_path / "run", bundle))
+    over_budget = bundle.model_dump()
+    over_budget["request"]["budget"]["max_query_splits"] = 0
+    with pytest.raises(ValueError, match="split budget"):
+        verify_reconstruction(
+            CollectionBundle.model_validate(over_budget),
+            tmp_path / "run",
+            adapters=REPLAY_ADAPTERS,
+        )
     data = bundle.model_dump()
     child = next(q for q in data["queries"] if q["parent_id"] is not None)
     child["start"] = child["start"].replace(year=2025)
@@ -393,9 +401,7 @@ def test_github_split_child_window_mutation_is_rejected(tmp_path):
 
 def test_github_incomplete_results_with_exact_count_is_partial(tmp_path):
     def incomplete(req):
-        return httpx.Response(
-            200, json={"total_count": 0, "incomplete_results": True, "items": []}
-        )
+        return httpx.Response(200, json={"total_count": 0, "incomplete_results": True, "items": []})
 
     req = RetrievalRequest(
         window=Window.for_day(date(2026, 10, 24)),
@@ -417,9 +423,7 @@ def test_github_invalid_json_http_200_does_not_count_a_page(tmp_path):
     )
     assert all(q.pages == 0 and q.response_ids == [] for q in bundle.queries)
     assert all(f.code == "invalid_json" for f in bundle.failures)
-    assert all(
-        raw.status_code == 200 and raw.error is None for raw in bundle.raw_responses
-    )
+    assert all(raw.status_code == 200 and raw.error is None for raw in bundle.raw_responses)
     assert replay_collection(archive_of(tmp_path / "run", bundle)).status == "failed"
 
 
