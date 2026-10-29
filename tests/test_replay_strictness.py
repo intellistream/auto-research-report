@@ -379,7 +379,6 @@ def test_github_split_child_window_mutation_is_rejected(tmp_path):
     )
     bundle = github_collect(tmp_path / "run", req, truncated)
     assert any(q.status == "split" for q in bundle.queries)
-    assert replay_collection(archive_of(tmp_path / "run", bundle))
     over_budget = bundle.model_dump()
     over_budget["request"]["budget"]["max_query_splits"] = 0
     with pytest.raises(ValueError, match="split budget"):
@@ -394,6 +393,7 @@ def test_github_split_child_window_mutation_is_rejected(tmp_path):
     forged = CollectionBundle.model_validate(data)
     with pytest.raises(ValueError, match="Request/split plan"):
         verify_reconstruction(forged, tmp_path / "run", adapters=REPLAY_ADAPTERS)
+    assert replay_collection(archive_of(tmp_path / "run", bundle))
 
 
 # F12 · both HTTP decoding and incomplete_results are part of the state machine
@@ -465,13 +465,13 @@ def test_arxiv_dispatch_time_block_without_query_trace_replays(tmp_path):
     assert [o.status for o in bundle.source_outcomes] == ["complete", "failed"]
     assert not [q for q in bundle.queries if q.source_type == "arxiv"]
     assert [(f.scope, f.code) for f in bundle.failures] == [("arxiv", "elapsed_budget")]
-    assert replay_collection(archive_of(tmp_path / "run", bundle)).status == "partial"
 
     data = bundle.model_dump()
     data["failures"] = []
     forged = CollectionBundle.model_validate(data)
     with pytest.raises(ValueError, match="dispatch failure"):
         verify_reconstruction(forged, tmp_path / "run", adapters=REPLAY_ADAPTERS)
+    assert replay_collection(archive_of(tmp_path / "run", bundle)).status == "partial"
 
 
 # F14 · received prefixes are charged before an expired deadline stops collection
