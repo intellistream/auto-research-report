@@ -341,3 +341,166 @@ def test_committed_contracts_match_export(tmp_path):
     )
     assert single.schema_version == mixed.schema_version == "1.1"
     assert {source.source_type for source in mixed.request.sources} == {"github", "arxiv"}
+
+
+# F11 · a self-consistent trace/URL must still match the requested GitHub roots
+
+
+def test_github_request_repository_mutation_is_rejected(tmp_path):
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=[REPO])],
+    )
+    bundle = github_collect(tmp_path / "run", req, github_handler)
+    assert bundle.status == "complete"
+    data = bundle.model_dump()
+    data["request"]["sources"][0]["repositories"] = ["vllm-project/vllm-ascend"]
+    forged = CollectionBundle.model_validate(data)
+    with pytest.raises(ValueError, match="Request/split plan"):
+        verify_reconstruction(forged, tmp_path / "run", adapters=REPLAY_ADAPTERS)
+
+
+def test_github_split_child_window_mutation_is_rejected(tmp_path):
+    def truncated(req):
+        if req.url.path == "/search/issues" and "created:" in req.url.params["q"]:
+            if "2026-10-23T16:00:00Z" in req.url.params["q"]:
+                return httpx.Response(
+                    200, json={"total_count": 1, "incomplete_results": True, "items": []}
+                )
+        return httpx.Response(
+            200, json={"total_count": 0, "incomplete_results": False, "items": []}
+        )
+
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=[REPO])],
+        budget=Budget(max_query_splits=1),
+    )
+    bundle = github_collect(tmp_path / "run", req, truncated)
+    assert any(q.status == "split" for q in bundle.queries)
+    assert replay_collection(archive_of(tmp_path / "run", bundle))
+    data = bundle.model_dump()
+    child = next(q for q in data["queries"] if q["parent_id"] is not None)
+    child["start"] = child["start"].replace(year=2025)
+    forged = CollectionBundle.model_validate(data)
+    with pytest.raises(ValueError, match="Request/split plan"):
+        verify_reconstruction(forged, tmp_path / "run", adapters=REPLAY_ADAPTERS)
+
+
+# F12 · both HTTP decoding and incomplete_results are part of the state machine
+
+
+def test_github_incomplete_results_with_exact_count_is_partial(tmp_path):
+    def incomplete(req):
+        return httpx.Response(
+            200, json={"total_count": 0, "incomplete_results": True, "items": []}
+        )
+
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=[REPO])],
+        budget=Budget(max_query_splits=0),
+    )
+    bundle = github_collect(tmp_path / "run", req, incomplete)
+    assert all(q.status == "partial" and q.incomplete_results for q in bundle.queries)
+    assert replay_collection(archive_of(tmp_path / "run", bundle)).status == "failed"
+
+
+def test_github_invalid_json_http_200_does_not_count_a_page(tmp_path):
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=[REPO])],
+    )
+    bundle = github_collect(
+        tmp_path / "run", req, lambda _: httpx.Response(200, content=b"not-json")
+    )
+    assert all(q.pages == 0 and q.response_ids == [] for q in bundle.queries)
+    assert all(f.code == "invalid_json" for f in bundle.failures)
+    assert all(raw.status_code == 200 and raw.error is None for raw in bundle.raw_responses)
+    assert replay_collection(archive_of(tmp_path / "run", bundle)).status == "failed"
+
+
+# F13 · shared deadline can prevent dispatch from starting a later adapter
+
+
+def test_arxiv_dispatch_time_block_without_query_trace_replays(tmp_path):
+    clock = [0.0]
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=[REPO]), ArxivSource(queries=['all:"x"'])],
+        budget=Budget(max_elapsed_seconds=1),
+    )
+
+    def empty(req):
+        return httpx.Response(
+            200, json={"total_count": 0, "incomplete_results": False, "items": []}
+        )
+
+    github_adapter = make_github_adapter(
+        client=httpx.Client(transport=httpx.MockTransport(empty)), now=lambda: NOW
+    )
+
+    def exhaust_after_github(session):
+        github_adapter(session)
+        clock[0] = 2.0
+
+    bundle = collect_sources(
+        req,
+        tmp_path / "run",
+        adapters={"github": exhaust_after_github, "arxiv": lambda _: pytest.fail("started")},
+        now=lambda: NOW,
+        ledger=BudgetLedger(req.budget, clock=lambda: clock[0], sleep=lambda _: None),
+    )
+    assert bundle.status == "partial"
+    assert [o.status for o in bundle.source_outcomes] == ["complete", "failed"]
+    assert not [q for q in bundle.queries if q.source_type == "arxiv"]
+    assert [(f.scope, f.code) for f in bundle.failures] == [("arxiv", "elapsed_budget")]
+    assert replay_collection(archive_of(tmp_path / "run", bundle)).status == "partial"
+
+    data = bundle.model_dump()
+    data["failures"] = []
+    forged = CollectionBundle.model_validate(data)
+    with pytest.raises(ValueError, match="dispatch failure"):
+        verify_reconstruction(forged, tmp_path / "run", adapters=REPLAY_ADAPTERS)
+
+
+# F14 · received prefixes are charged before an expired deadline stops collection
+
+
+@pytest.mark.parametrize("kind", ["github", "arxiv"])
+def test_deadline_keeps_raw_byte_ledger_consistent(tmp_path, kind):
+    clock = [0.0]
+
+    class Slow(httpx.SyncByteStream):
+        def __iter__(self):
+            clock[0] = 2.0
+            yield b"x" * 55
+
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=(
+            [GitHubSource(repositories=[REPO])]
+            if kind == "github"
+            else [ArxivSource(queries=['all:"x"'])]
+        ),
+        budget=Budget(max_elapsed_seconds=1),
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=Slow()))
+    )
+    adapter = (
+        make_github_adapter(client=client, now=lambda: NOW)
+        if kind == "github"
+        else make_arxiv_adapter(client=client, now=lambda: NOW, page_size=1)
+    )
+    bundle = collect_sources(
+        req,
+        tmp_path / kind,
+        adapters={kind: adapter},
+        now=lambda: NOW,
+        ledger=BudgetLedger(req.budget, clock=lambda: clock[0], sleep=lambda _: None),
+    )
+    assert bundle.statistics["raw_bytes"] == 55
+    assert sum(raw.body_bytes for raw in bundle.raw_responses) == 55
+    assert [r.error for r in bundle.raw_responses] == ["elapsed_budget"]
+    assert read_blob(tmp_path / kind, bundle.raw_responses[0]) == b"x" * 55
