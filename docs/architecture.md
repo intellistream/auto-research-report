@@ -4,46 +4,60 @@
 
 `collect` 是另一条独立执行链：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集实现为 GitHub。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
 
+![当前算子图：主流程从左向右，旁路在上、返工循环在下](images/current-operator-graph.svg)
+
+[查看高清矢量图](images/current-operator-graph.svg)
+
+<details>
+<summary>展开 Mermaid 源码</summary>
+
 ```mermaid
-flowchart TB
-    SnapshotSource["SnapshotSource · BatchFunction"]
-    SelectDailyEvents["SelectDailyEvents · MapFunction"]
-    AnalyzeEvents["AnalyzeEvents · MapFunction"]
-    ExplodeCards["ExplodeCards · FlatMapFunction<br/>CardMessage / 零卡标记"]
-    ReworkCards["ReworkCards · FilterFunction<br/>启用审查，含不相关卡"]
-    TerminalCards_1["TerminalCards_1 · FilterFunction<br/>审查关闭 / 零卡"]
-    MergeRework["MergeRework · MapFunction<br/>合流与 guard_bug 兜底"]
-    ReviewAgentNode["ReviewAgentNode · MapFunction<br/>审查、门控、守卫"]
-    TerminalCards["TerminalCards · FilterFunction<br/>passed / escalated"]
-    ReworkCards_1["ReworkCards_1 · FilterFunction<br/>in_loop"]
-    SearchAgentNode["SearchAgentNode · MapFunction<br/>补查；无 search 问题则透传"]
-    ResearchAgentNode["ResearchAgentNode · MapFunction<br/>修订或重新分析、记日志、round + 1"]
-    CollectCards["CollectCards · MapFunction<br/>收齐终态，恢复原事件顺序"]
-    RenderDraft["RenderDraft · MapFunction"]
-    ReportReviewLoopOperator["ReportReviewLoopOperator · MapFunction<br/>报告级内部循环保持现状"]
-    SaveRun["SaveRun · SinkFunction"]
-
-    SnapshotSource -->|snapshot| SelectDailyEvents
-    SelectDailyEvents -->|snapshot + events| AnalyzeEvents
-    AnalyzeEvents -->|原批次 + cards + trace + budgets| ExplodeCards
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Segoe UI, Microsoft YaHei, sans-serif", "fontSize": "14px", "lineColor": "#94a3b8", "edgeLabelBackground": "#ffffff"}, "flowchart": {"curve": "linear", "nodeSpacing": 40, "rankSpacing": 28, "padding": 12}}}%%
+flowchart LR
+    subgraph arrMain[" "]
+        direction LR
+    SnapshotSource["<b>读入快照</b><br/>SnapshotSource"]
+    SelectDailyEvents["<b>筛选 · 去重</b><br/>SelectDailyEvents"]
+    AnalyzeEvents["<b>首次分析</b><br/>AnalyzeEvents"]
+    ExplodeCards["<b>拆成单卡</b><br/>ExplodeCards"]
+    ReworkCards{{"<b>进入审查</b><br/>ReworkCards"}}
+    MergeRework["<b>汇合新卡与返工卡</b><br/>MergeRework"]
+    ReviewAgentNode["<b>规则 + 模型审查</b><br/>ReviewAgentNode"]
+    TerminalCards{{"<b>放行 / 升级</b><br/>TerminalCards"}}
+    CollectCards["<b>收齐 · 恢复顺序</b><br/>CollectCards"]
+    RenderDraft["<b>组稿</b><br/>RenderDraft"]
+    ReportReviewLoopOperator["<b>报告审查</b><br/>ReportReview<br/>LoopOperator"]
+    SaveRun["<b>保存待审草稿</b><br/>SaveRun"]
+    SnapshotSource --> SelectDailyEvents --> AnalyzeEvents --> ExplodeCards
     ExplodeCards --> ReworkCards --> MergeRework --> ReviewAgentNode
-    ExplodeCards --> TerminalCards_1 --> CollectCards
     ReviewAgentNode --> TerminalCards --> CollectCards
-    ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
-    ResearchAgentNode -->|"fill_future / from_future: card_rework"| MergeRework
-    CollectCards -->|原批次 + review_log，更新 cards| RenderDraft
-    RenderDraft -->|原批次 + report_structured + report| ReportReviewLoopOperator
-    ReportReviewLoopOperator -->|原批次 + 报告审查字段| SaveRun
+    CollectCards --> RenderDraft --> ReportReviewLoopOperator --> SaveRun
+    end
+    ReworkCards_1{{"<b>返工</b><br/>ReworkCards_1"}}
+    SearchAgentNode["<b>定向补查</b><br/>SearchAgentNode"]
+    ResearchAgentNode["<b>重写 / 重新分析</b><br/>ResearchAgentNode"]
+    TerminalCards_1{{"<b>审查关闭 / 空批次</b><br/>TerminalCards_1"}}
 
-    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
-    classDef arrFilter fill:#fff7ed,stroke:#ea580c,color:#7c2d12
-    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
+    ResearchAgentNode -. "下一轮审查 · card_rework" .-> MergeRework
+    ExplodeCards --> TerminalCards_1 --> CollectCards
+
+    style arrMain fill:none,stroke:none
+    classDef arrSource fill:#eff6ff,stroke:#60a5fa,color:#1e3a8a,rx:8,ry:8
+    classDef arrMap fill:#f8fafc,stroke:#cbd5e1,color:#334155,rx:8,ry:8
+    classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e,rx:8,ry:8
+    classDef arrFilter fill:#fff7ed,stroke:#fdba74,color:#9a3412
+    classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46,rx:8,ry:8
     class SnapshotSource arrSource
-    class SelectDailyEvents,AnalyzeEvents,ExplodeCards,MergeRework,ReviewAgentNode,SearchAgentNode,ResearchAgentNode,CollectCards,RenderDraft,ReportReviewLoopOperator arrMap
-    class ReworkCards,TerminalCards_1,TerminalCards,ReworkCards_1 arrFilter
+    class SelectDailyEvents,ExplodeCards,MergeRework,CollectCards,RenderDraft arrMap
+    class AnalyzeEvents,ReviewAgentNode,SearchAgentNode,ResearchAgentNode,ReportReviewLoopOperator arrAgent
+    class ReworkCards,ReworkCards_1,TerminalCards,TerminalCards_1 arrFilter
     class SaveRun arrSink
+    linkStyle 11,12,13,14 stroke:#d97706,stroke-width:1.5px
+    linkStyle 15,16 stroke:#94a3b8,stroke-width:1px,stroke-dasharray:4 4
 ```
+
+</details>
 
 2026-10-29 对照 T14 demo 实际 `env.pipeline` 核对：16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal；ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。没有有界并发或分布式执行。
 

@@ -18,59 +18,64 @@
 最近核对：**2026-10-29**，对照 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 与 [`build_card_review_graph()`](src/sage_vllm_daily/review/graph.py) 实际构建的 `env.pipeline`。全部算子并行度为 1。
 
 <!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
+![当前算子图：主流程从左向右，旁路在上、返工循环在下](docs/images/current-operator-graph.svg)
+
+[查看高清矢量图](docs/images/current-operator-graph.svg)
+
+<details>
+<summary>展开 Mermaid 源码</summary>
+
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 22, "rankSpacing": 30}}}%%
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Segoe UI, Microsoft YaHei, sans-serif", "fontSize": "14px", "lineColor": "#94a3b8", "edgeLabelBackground": "#ffffff"}, "flowchart": {"curve": "linear", "nodeSpacing": 40, "rankSpacing": 28, "padding": 12}}}%%
 flowchart LR
-    subgraph S1["① 输入与首次分析"]
-        direction TB
-        SnapshotSource["<b>SnapshotSource</b><br/>读入快照"]
-        SelectDailyEvents["<b>SelectDailyEvents</b><br/>筛当日事件、去重"]
-        AnalyzeEvents["<b>AnalyzeEvents</b><br/>首次分析，生成证据卡"]
-        ExplodeCards["<b>ExplodeCards</b><br/>拆成每卡一条消息"]
-        TerminalCards_1{{"<b>TerminalCards_1</b><br/>审查关闭 / 零卡<br/>直接去汇总"}}
-        SnapshotSource --> SelectDailyEvents --> AnalyzeEvents --> ExplodeCards --> TerminalCards_1
+    subgraph arrMain[" "]
+        direction LR
+    SnapshotSource["<b>读入快照</b><br/>SnapshotSource"]
+    SelectDailyEvents["<b>筛选 · 去重</b><br/>SelectDailyEvents"]
+    AnalyzeEvents["<b>首次分析</b><br/>AnalyzeEvents"]
+    ExplodeCards["<b>拆成单卡</b><br/>ExplodeCards"]
+    ReworkCards{{"<b>进入审查</b><br/>ReworkCards"}}
+    MergeRework["<b>汇合新卡与返工卡</b><br/>MergeRework"]
+    ReviewAgentNode["<b>规则 + 模型审查</b><br/>ReviewAgentNode"]
+    TerminalCards{{"<b>放行 / 升级</b><br/>TerminalCards"}}
+    CollectCards["<b>收齐 · 恢复顺序</b><br/>CollectCards"]
+    RenderDraft["<b>组稿</b><br/>RenderDraft"]
+    ReportReviewLoopOperator["<b>报告审查</b><br/>ReportReview<br/>LoopOperator"]
+    SaveRun["<b>保存待审草稿</b><br/>SaveRun"]
+    SnapshotSource --> SelectDailyEvents --> AnalyzeEvents --> ExplodeCards
+    ExplodeCards --> ReworkCards --> MergeRework --> ReviewAgentNode
+    ReviewAgentNode --> TerminalCards --> CollectCards
+    CollectCards --> RenderDraft --> ReportReviewLoopOperator --> SaveRun
     end
+    ReworkCards_1{{"<b>返工</b><br/>ReworkCards_1"}}
+    SearchAgentNode["<b>定向补查</b><br/>SearchAgentNode"]
+    ResearchAgentNode["<b>重写 / 重新分析</b><br/>ResearchAgentNode"]
+    TerminalCards_1{{"<b>审查关闭 / 空批次</b><br/>TerminalCards_1"}}
 
-    subgraph S2["② 卡片审查循环（图级反馈边）"]
-        direction TB
-        ReworkCards{{"<b>ReworkCards</b><br/>需审查的卡"}}
-        MergeRework["<b>MergeRework</b><br/>合并新卡与返工卡"]
-        ReviewAgentNode["<b>ReviewAgentNode</b><br/>规则 + LLM 审查<br/>放行判定、守卫"]
-        TerminalCards{{"<b>TerminalCards</b><br/>放行或升级 → 汇总"}}
-        ReworkCards_1{{"<b>ReworkCards_1</b><br/>打回返工"}}
-        SearchAgentNode["<b>SearchAgentNode</b><br/>定向补查 PR / arXiv"]
-        ResearchAgentNode["<b>ResearchAgentNode</b><br/>重写 / 重新分析相关性"]
-        ReworkCards --> MergeRework --> ReviewAgentNode
-        ReviewAgentNode --> TerminalCards
-        ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
-        ResearchAgentNode -. "反馈边 card_rework" .-> MergeRework
-    end
+    ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
+    ResearchAgentNode -. "下一轮审查 · card_rework" .-> MergeRework
+    ExplodeCards --> TerminalCards_1 --> CollectCards
 
-    subgraph S3["③ 汇总与出稿"]
-        direction TB
-        CollectCards["<b>CollectCards</b><br/>收齐全部卡、恢复顺序"]
-        RenderDraft["<b>RenderDraft</b><br/>组稿并渲染"]
-        ReportReviewLoopOperator["<b>ReportReview</b><br/><b>LoopOperator</b><br/>报告级审查"]
-        SaveRun["<b>SaveRun</b><br/>保存产物，标记待审"]
-        CollectCards --> RenderDraft --> ReportReviewLoopOperator --> SaveRun
-    end
-
-    S1 --> S2
-    S2 --> S3
-
-    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
-    classDef arrAgent fill:#fef3c7,stroke:#d97706,color:#78350f
-    classDef arrFilter fill:#fff7ed,stroke:#ea580c,color:#7c2d12
-    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    style arrMain fill:none,stroke:none
+    classDef arrSource fill:#eff6ff,stroke:#60a5fa,color:#1e3a8a,rx:8,ry:8
+    classDef arrMap fill:#f8fafc,stroke:#cbd5e1,color:#334155,rx:8,ry:8
+    classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e,rx:8,ry:8
+    classDef arrFilter fill:#fff7ed,stroke:#fdba74,color:#9a3412
+    classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46,rx:8,ry:8
     class SnapshotSource arrSource
     class SelectDailyEvents,ExplodeCards,MergeRework,CollectCards,RenderDraft arrMap
     class AnalyzeEvents,ReviewAgentNode,SearchAgentNode,ResearchAgentNode,ReportReviewLoopOperator arrAgent
     class ReworkCards,ReworkCards_1,TerminalCards,TerminalCards_1 arrFilter
     class SaveRun arrSink
+    linkStyle 11,12,13,14 stroke:#d97706,stroke-width:1.5px
+    linkStyle 15,16 stroke:#94a3b8,stroke-width:1px,stroke-dasharray:4 4
 ```
 
-图例：蓝色为数据源，黄色为调用模型的 Agent 算子，紫色为确定性处理，橙色六边形为过滤分支，绿色为输出。为便于展示，阶段之间画成一条箭头：实际是 `ExplodeCards` 连到 `ReworkCards`，`TerminalCards` 与 `TerminalCards_1` 都连到 `CollectCards`。
+</details>
+
+从左向右阅读主线：**输入 → 首次分析 → 卡片审查 → 汇总出稿**。橙色路径表示补查、重写及返回下一轮审查；灰色旁路只用于审查关闭或空批次。所有连线均连接实际算子，保留完整的 16 个执行节点。
+
+图例：蓝色为数据源，浅灰色为确定性处理，浅黄色为分析 / 审查节点，橙色六边形为过滤算子，绿色为输出。报告审查默认只使用规则，循环在该算子内部执行。点击“查看高清矢量图”可放大查看完整算子名。
 
 - **数据粒度**：`SnapshotSource` 发出一个批次；`AnalyzeEvents` 在批内逐条分析；`ExplodeCards` 之后每张卡是一条独立消息，携带自己的轮数、预算和守卫历史；`CollectCards` 按预期卡片 ID 收齐全部终态后，恢复原事件顺序再发出一个批次（零张卡时也会发出）。
 - **循环怎么结束**：每条消息都必须经 `TerminalCards` 离开循环——放行，或被守卫升级。节点异常也会转为升级，不会让卡卡在环里。
