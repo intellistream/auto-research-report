@@ -12,7 +12,7 @@ The search state machine must be replayed, not guessed:
 
 import json
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -26,13 +26,12 @@ STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def _payload(raw, root):
+    """Distinguish successful JSON decoding from a rejected HTTP 200 body."""
     body = read_blob(root, raw)
-    if not body:
-        return None
     try:
-        return json.loads(body)
+        return True, json.loads(body)
     except (ValueError, UnicodeError):
-        return None
+        return False, None
 
 
 def _query_of(raw):
@@ -64,8 +63,71 @@ def _query_of(raw):
     return None
 
 
-def _rebuild_trace(saved, raws, root):
-    """Replay the search loop: pages, counts and status must follow the archive."""
+def _validate_plan(bundle, source, saved_queries, raws, failures):
+    """Bind roots to the Request and require the collector's exact DFS split tree.
+
+    A trace and its URL may agree with each other yet both refer to a repo
+    absent from the request. Roots are therefore constructed independently.
+    """
+    if not saved_queries:
+        if raws or len(failures) != 1 or (
+            failures[0].scope != "github"
+            or failures[0].code not in {"elapsed_budget", "adapter_not_installed"}
+            or failures[0].response_id is not None
+        ):
+            raise ValueError("GitHub plan has no queries and no dispatch failure")
+        return
+
+    window = bundle.request.window
+    start = window.start.astimezone(timezone.utc).replace(microsecond=0)
+    end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
+    updated_end = bundle.started_at.astimezone(timezone.utc).replace(microsecond=0)
+    index = 0
+
+    def consume(repository, qualifier, lower, upper, parent_id=None):
+        nonlocal index
+        if index >= len(saved_queries):
+            raise ValueError("GitHub query plan is missing a root or split child")
+        query = saved_queries[index]
+        index += 1
+        if (
+            query.repository != repository
+            or query.qualifier != qualifier
+            or query.start != lower
+            or query.end_inclusive != upper
+            or query.parent_id != parent_id
+        ):
+            raise ValueError(f"GitHub query differs from Request/split plan: {query.query_id}")
+        if bundle.schema_version == "1.1" and query.query_id != f"github:query:{index:06d}":
+            raise ValueError("GitHub query IDs do not follow collector traversal order")
+        if query.status == "split":
+            seconds = int((upper - lower).total_seconds())
+            if seconds < 1:
+                raise ValueError("GitHub split interval is too short")
+            middle = lower + timedelta(seconds=seconds // 2)
+            consume(repository, qualifier, lower, middle, query.query_id)
+            consume(
+                repository,
+                qualifier,
+                middle + timedelta(seconds=1),
+                upper,
+                query.query_id,
+            )
+
+    for qualifier in ("created", "merged", "closed", "updated"):
+        for repository in source.repositories:
+            consume(
+                repository,
+                qualifier,
+                start,
+                updated_end if qualifier == "updated" else end,
+            )
+    if index != len(saved_queries):
+        raise ValueError("GitHub query plan has extra or detached split children")
+
+
+def _rebuild_trace(saved, raws, root, failures):
+    """Reproduce parsing, page admission and shape validation in collector order."""
     rebuilt = QueryTrace(
         query_id=saved.query_id,
         repository=saved.repository,
@@ -75,27 +137,46 @@ def _rebuild_trace(saved, raws, root):
         parent_id=saved.parent_id,
     )
     if not raws:
-        # The query never left the process (budget exhausted before the request).
-        if saved.status != "partial" or saved.response_ids:
-            raise ValueError(f"Search trace has no archived response: {saved.query_id}")
+        if saved.status != "partial" or saved.response_ids or not failures:
+            raise ValueError(f"Search trace has no archived response/failure: {saved.query_id}")
         rebuilt.status = "partial"
         return rebuilt, set(), True
 
     expected = (saved.repository, saved.qualifier, saved.start, saved.end_inclusive)
     seen_items = set()
     broken = False
+    last_offset = None
+    retry_index = 0
     for raw in raws:
-        if raw.body_format != "json":
-            raise ValueError("GitHub query referenced a non-JSON body")
+        if raw.body_format != "json" or raw.origin != "network":
+            raise ValueError("GitHub query referenced a non-network JSON response")
         if _query_of(raw) != expected:
             raise ValueError("Archived search URL differs from the saved query")
+        if raw.page_offset != rebuilt.pages:
+            raise ValueError(f"GitHub attempt offset differs from collector: {saved.query_id}")
+        if raw.page_offset != last_offset:
+            retry_index = 0
+            last_offset = raw.page_offset
+        if raw.retry_index != retry_index:
+            raise ValueError(f"GitHub retry sequence differs from collector: {saved.query_id}")
+        retry_index += 1
         if raw.error is not None or raw.status_code != 200:
-            # A failed attempt stays archived but is not consumed by the query.
+            # Retried failures and truncated streaming attempts are not pages.
             continue
+
+        decoded, payload = _payload(raw, root)
+        if not decoded:
+            # Archived HTTP 200 is not consumed until json.loads succeeds.
+            if not any(
+                f.code == "invalid_json" and f.response_id == raw.response_id for f in failures
+            ):
+                raise ValueError("Malformed GitHub JSON lacks its collector failure")
+            broken = True
+            break
+
         rebuilt.response_ids.append(raw.response_id)
-        # The collector counts the page before validating its payload shape.
         rebuilt.pages += 1
-        payload = _payload(raw, root)
+        # Business-shape validation happens only *after* page admission.
         if (
             not isinstance(payload, dict)
             or not isinstance(payload.get("total_count"), int)
@@ -112,18 +193,31 @@ def _rebuild_trace(saved, raws, root):
         rebuilt.incomplete_results |= payload["incomplete_results"]
         rebuilt.fetched += len(payload["items"])
         for item in payload["items"]:
-            if isinstance(item, dict) and isinstance(item.get("number"), int):
-                seen_items.add(item["number"])
+            if not isinstance(item, dict) or not isinstance(item.get("number"), int):
+                broken = True
+                break
+            seen_items.add(item["number"])
+        if broken:
+            break
     if broken:
         rebuilt.status = "partial"
         return rebuilt, seen_items, True
     return rebuilt, seen_items, False
 
 
-def _status_of(rebuilt, seen_items, has_children):
+def _status_of(rebuilt, seen_items, has_children, failures):
     if has_children:
+        if rebuilt.total_count is None or not (
+            rebuilt.total_count > 1000 or rebuilt.incomplete_results
+        ):
+            raise ValueError("GitHub split has no truncated search evidence")
         return "split"
-    if rebuilt.total_count is not None and len(seen_items) == rebuilt.total_count:
+    if (
+        not failures
+        and not rebuilt.incomplete_results
+        and rebuilt.total_count is not None
+        and len(seen_items) == rebuilt.total_count
+    ):
         return "complete"
     return "partial"
 
@@ -142,6 +236,11 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         by_query[raw.query_id].append(raw)
 
     saved_queries = [q for q in bundle.queries if isinstance(q, QueryTrace)]
+    failures = [f for f in bundle.failures if f.source_type == "github"]
+    _validate_plan(bundle, source, saved_queries, raws, failures)
+    failures_by_scope = defaultdict(list)
+    for failure in failures:
+        failures_by_scope[failure.scope].append(failure)
     children = defaultdict(list)
     for query in saved_queries:
         if query.parent_id is not None:
@@ -150,18 +249,20 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
     rebuilt_queries = []
     for saved in saved_queries:
         rebuilt, seen_items, terminal = _rebuild_trace(
-            saved, by_query.get(saved.query_id, []), root
+            saved, by_query.get(saved.query_id, []), root, failures_by_scope[saved.query_id]
         )
         if not terminal:
-            rebuilt.status = _status_of(rebuilt, seen_items, children.get(saved.query_id))
+            rebuilt.status = _status_of(
+                rebuilt, seen_items, children.get(saved.query_id), failures_by_scope[saved.query_id]
+            )
         saved_fields = saved.model_dump()
         rebuilt_fields = rebuilt.model_dump()
         saved_fields.pop("response_ids")
         rebuilt_fields.pop("response_ids")
         if saved_fields != rebuilt_fields:
             raise ValueError(f"Search trace does not match its archived evidence: {saved.query_id}")
-        if not set(saved.response_ids) <= set(rebuilt.response_ids):
-            raise ValueError(f"Search trace references unarchived responses: {saved.query_id}")
+        if saved.response_ids != rebuilt.response_ids:
+            raise ValueError(f"Search trace references unexpected responses: {saved.query_id}")
         rebuilt_queries.append(rebuilt)
 
     view = SimpleNamespace(
