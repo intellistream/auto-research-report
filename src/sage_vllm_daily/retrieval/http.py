@@ -39,6 +39,8 @@ SAVED_HEADERS = {
     "content-type",
     "x-github-request-id",
 }
+# Codes after which this source cannot make further progress in this run.
+TERMINAL_CODES = {"raw_byte_budget", "elapsed_budget", "request_budget", "page_budget"}
 
 
 def utcnow():
@@ -118,28 +120,34 @@ class ArchivedHTTP:
                 headers=headers,
                 timeout=min(self.request.retry.timeout_seconds, self.remaining_seconds()),
             )
-            body, status, response_headers, error = b"", None, {}, None
+            status, response_headers, error = None, {}, None
+            chunks: list[bytes] = []
             try:
                 with closing(
                     self.client.send(req, stream=True, follow_redirects=False)
                 ) as response:
                     status, response_headers = response.status_code, dict(response.headers)
-                    chunks = []
                     for chunk in response.iter_bytes(chunk_size=65536):
-                        remaining = self.ledger.remaining_bytes()
-                        if len(chunk) > remaining:
-                            chunks.append(chunk[:remaining])
-                            self.ledger.consume_bytes(remaining)
-                            error = "raw_byte_budget"
+                        try:
+                            remaining = self.ledger.remaining_bytes()
+                            if len(chunk) > remaining:
+                                chunks.append(chunk[:remaining])
+                                self.ledger.consume_bytes(remaining)
+                                error = "raw_byte_budget"
+                                break
+                            chunks.append(chunk)
+                            self.ledger.consume_bytes(len(chunk))
+                        except CollectionError as exc:
+                            # The attempt already happened; keep the received prefix.
+                            error = exc.code if exc.code in TERMINAL_CODES else "elapsed_budget"
                             break
-                        chunks.append(chunk)
-                        self.ledger.consume_bytes(len(chunk))
                         if self.remaining_seconds() <= 0:
                             error = "elapsed_budget"
                             break
-                    body = b"".join(chunks)
             except httpx.TransportError:
                 error = "transport_error"
+            finally:
+                body = b"".join(chunks)
             raw = self.recorder.record(
                 source_type="github",
                 url=str(req.url),

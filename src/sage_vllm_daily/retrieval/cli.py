@@ -13,7 +13,7 @@ from sage_vllm_daily.retrieval.contracts import (
     RetrievalRequest,
     Window,
 )
-from sage_vllm_daily.retrieval.pipeline import DEFAULT_COLLECTOR, run_collection
+from sage_vllm_daily.retrieval.pipeline import run_collection
 from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.workflow.export import export_contracts
 
@@ -134,16 +134,18 @@ def run_command(args):
             )
             return 0 if bundle.status == "complete" else 2
         request = collection_request(args)
+        if not 1 <= args.page_size <= 2000:
+            raise ValueError("--page-size must be between 1 and 2000")
         cache_dir = args.cache_dir
         if cache_dir is None and any(source.source_type == "arxiv" for source in request.sources):
             cache_dir = args.output / ".cache" / "arxiv"
         path = run_collection(
             request,
             args.output,
-            collector=DEFAULT_COLLECTOR,
             cache_dir=cache_dir,
             cache_ttl_seconds=args.cache_ttl,
             offline=args.offline_cache,
+            page_size=args.page_size,
         )
         manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
         print(

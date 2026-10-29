@@ -32,6 +32,25 @@ sage-daily replay-collection --input collections/<date>/collect-<run_id>
 - 重试语义：失败的 attempt 会归档，但不被查询引用；回放按页偏移取最终 attempt，因此「429 后重试成功」不会把完成的查询降级为 `partial`。
 - 预算语义：单来源运行按 `max_records` 复现记录预算的停止位置（停止的查询为 `partial`，其后查询保持 `pending`）；混合来源共享预算时，用归档记录前缀判定停止点，停止点之后的查询无响应时须由该查询自己的 `Failure` 行支撑。
 
+## 严格复审的修复（2026-10-29）
+
+对 PR #7 的第一版提交做了逐条反例复现，以下问题已修复并固化为断言式回归（`tests/test_replay_strictness.py`）：
+
+| 编号 | 问题 | 修复 |
+| --- | --- | --- |
+| F1 | 查询局部失败（无效 Atom、页偏移/计数异常）被回放当成来源整体停止 | 回放按归档的 Failure 码区分局部与终止；局部失败只结束该查询，后续查询继续 |
+| F2 | GitHub 回放凭 `total>1000` 推断已拆分；非法 shape 的 200 响应不算页 | 拆分只由子查询存在证明；每个被消费的 200 都计一页；其余情形按 partial |
+| F3 | 混合预算回放用「保存的记录」反推接纳前缀 | 记录预算按来源顺序与 `max_records` 重算，adapter 回报本来源实际占用数，供下一来源使用 |
+| F4 | 回放不校验请求、查询计划与请求 URL | 从 `RetrievalRequest` 重建查询计划并比对 query id/表达式/窗口/页大小；每个 attempt 校验 canonical URL 与重试序号 |
+| F5 | 流式过程中超时/读错误会丢掉已发生的 attempt 或已收字节 | 已发出的 attempt 一律归档状态与已收前缀，再抛出来源错误（两个 transport 同步修复） |
+| F6 | CLI 显式传 `collector=DEFAULT_COLLECTOR` 覆盖测试注入，离线测试实际走 live transport | 改为 `collector=None` 才绑定默认适配器；`tests/conftest.py` 增加断网守卫，真实 host 直接失败 |
+| F7 | 第二页起的 Atom locator 用跨页偏移，指向不存在的 entry | locator 使用页内下标；分页偏移只留在 `page_offset` |
+| F8 | `--page-size` 被静默忽略 | 从 CLI 传到 adapter 并校验 1–2000，测试断言实际 `max_results` |
+| F9 | 被分页校验拒绝的响应仍进入成功 cache | 缓存提升推迟到 `PageState.accept` 通过之后，拒绝时显式失效 |
+| F10 | 提交的公开 schema 仍是 1.0、且无 `source_outcomes` | 重新导出 schema；新增 1.1 单源/混合示例与 `protocol-examples.json`，并加「提交物 == 当前导出」测试 |
+
+`index.json` 的键集仍严格等于算子名，1.1 示例索引单独放在 `examples/workflow/protocol-examples.json`。
+
 ## 验收状态
 
 | Issue | 验收项 | 状态 | 证据 |

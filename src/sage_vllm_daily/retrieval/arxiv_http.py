@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 
@@ -19,17 +20,25 @@ API_URL = "https://export.arxiv.org/api/query"
 SAVED_HEADERS = {"content-type", "retry-after", "etag", "last-modified"}
 MINIMUM_INTERVAL_SECONDS = 3.0
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+# These mean the run cannot make further progress on this source.
+TERMINAL_CODES = {"raw_byte_budget", "elapsed_budget", "request_budget", "page_budget"}
 
 
 def utcnow():
     return datetime.now(timezone.utc)
 
 
+def canonical_url(expression: str, page_size: int, offset: int) -> str:
+    """The exact request URL for one logical page; shared by transport and replay."""
+    query = SimpleNamespace(expression=expression, page_size=page_size)
+    return str(httpx.URL(API_URL, params=query_params(query, offset)))
+
+
 class ArxivCache:
-    """Content-addressed cache for successful Atom pages only.
+    """Content-addressed cache for pages that already passed pagination checks.
 
     A hit reuses the original capture time; `reused_at` records this run. Failed,
-    truncated or unparseable bodies are never stored.
+    truncated or semantically rejected pages are never promoted here.
     """
 
     def __init__(self, directory: Path, *, ttl_seconds: float, now=utcnow):
@@ -53,6 +62,14 @@ class ArxivCache:
     @staticmethod
     def key(url: str) -> str:
         return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+    def _write_index(self):
+        temporary = self.index_path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(self.entries, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, self.index_path)
 
     def lookup(self, key: str):
         entry = self.entries.get(key)
@@ -89,12 +106,12 @@ class ArxivCache:
             "captured_at": captured_at.isoformat(),
             "headers": {k: v for k, v in headers.items() if k.lower() in SAVED_HEADERS},
         }
-        temporary = self.index_path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(self.entries, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(temporary, self.index_path)
+        self._write_index()
+
+    def discard(self, key: str):
+        if key in self.entries:
+            del self.entries[key]
+            self._write_index()
 
 
 class ArxivHTTP:
@@ -120,8 +137,8 @@ class ArxivHTTP:
         self.now, self.sleep = now, sleep
         self.minimum_interval = minimum_interval
 
-    def canonical_url(self, query, offset) -> str:
-        return str(httpx.URL(API_URL, params=query_params(query, offset)))
+    def url_for(self, query, offset) -> str:
+        return canonical_url(query.expression, query.page_size, offset)
 
     def _cached(self, url, query, offset):
         if self.cache is None:
@@ -148,8 +165,19 @@ class ArxivHTTP:
         )
         return body, raw
 
+    def remember(self, query, offset, body: bytes, raw):
+        """Promote a page to the cache only after its semantic checks passed."""
+        if self.cache is None or raw.origin == "cache":
+            return
+        url = self.url_for(query, offset)
+        self.cache.store(self.cache.key(url), url, body, raw.headers, captured_at=raw.captured_at)
+
+    def forget(self, query, offset):
+        if self.cache is not None:
+            self.cache.discard(self.cache.key(self.url_for(query, offset)))
+
     def get(self, query, offset):
-        url = self.canonical_url(query, offset)
+        url = self.url_for(query, offset)
         cached = self._cached(url, query, offset)
         if cached is not None:
             return cached
@@ -171,54 +199,55 @@ class ArxivHTTP:
                 },
                 timeout=min(self.request.retry.timeout_seconds, self.ledger.remaining_seconds()),
             )
-            body, status, headers, error = b"", None, {}, None
+            status, headers, error = None, {}, None
+            chunks: list[bytes] = []
             try:
                 with closing(
                     self.client.send(request, stream=True, follow_redirects=False)
                 ) as response:
                     status, headers = response.status_code, dict(response.headers)
-                    chunks = []
                     for chunk in response.iter_bytes(chunk_size=65536):
-                        remaining = self.ledger.remaining_bytes()
-                        if len(chunk) > remaining:
-                            chunks.append(chunk[:remaining])
-                            self.ledger.consume_bytes(remaining)
-                            error = "raw_byte_budget"
+                        try:
+                            remaining = self.ledger.remaining_bytes()
+                            if len(chunk) > remaining:
+                                chunks.append(chunk[:remaining])
+                                self.ledger.consume_bytes(remaining)
+                                error = "raw_byte_budget"
+                                break
+                            chunks.append(chunk)
+                            self.ledger.consume_bytes(len(chunk))
+                        except CollectionError as exc:
+                            # The attempt already happened; keep what arrived.
+                            error = exc.code if exc.code in TERMINAL_CODES else "elapsed_budget"
                             break
-                        chunks.append(chunk)
-                        self.ledger.consume_bytes(len(chunk))
                         if self.ledger.remaining_seconds() <= 0:
                             error = "elapsed_budget"
                             break
-                    body = b"".join(chunks)
             except httpx.TransportError:
                 error = "transport_error"
+            finally:
+                # Whatever arrived before an error is still archived and hashed.
+                body = b"".join(chunks)
             raw = self.recorder.record(
                 source_type="arxiv",
                 url=str(request.url),
                 status=status,
                 headers={k: v for k, v in headers.items() if k.lower() in SAVED_HEADERS},
                 body=body,
-                # HTTP status is kept as an error code for auditability; retries are
-                # decided below from `status`, not from this field.
                 error=error or (None if status == 200 else f"http_{status}"),
                 body_format="atom",
                 query_id=query.query_id,
                 page_offset=offset,
                 retry_index=attempt,
             )
-            if error and error != "transport_error":
+            if error in TERMINAL_CODES:
                 raise CollectionError(error, raw.response_id)
             if error is None and status == 200:
                 try:
                     parse_arxiv_feed(body)
                 except ValueError:
-                    # Malformed or truncated XML is archived but never cached.
+                    # Malformed XML is archived but never cached.
                     raise CollectionError("invalid_atom", raw.response_id) from None
-                if self.cache is not None and not raw.error:
-                    self.cache.store(
-                        self.cache.key(url), url, body, headers, captured_at=raw.captured_at
-                    )
                 return body, raw
             code = error or f"http_{status}"
             retryable = error == "transport_error" or status in RETRYABLE_STATUS
@@ -240,7 +269,8 @@ class ArxivHTTP:
                             seconds = None
                 # An unparseable Retry-After must never be shortened.
                 delay = max(
-                    delay, seconds if seconds is not None else self.request.retry.max_delay_seconds
+                    delay,
+                    seconds if seconds is not None else self.request.retry.max_delay_seconds,
                 )
             if (
                 delay > self.request.retry.max_delay_seconds

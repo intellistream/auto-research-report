@@ -5,7 +5,14 @@ import json
 from datetime import date
 from pathlib import Path
 
-from sage_vllm_daily.retrieval.contracts import CollectionBundle, RetrievalRequest, Window
+from sage_vllm_daily.retrieval.contracts import (
+    ArxivSource,
+    CollectionBundle,
+    GitHubSource,
+    RetrievalRequest,
+    SourceOutcome,
+    Window,
+)
 from sage_vllm_daily.workflow.contracts import (
     AnalysisRevision,
     CollectionCheckpoint,
@@ -255,6 +262,69 @@ def examples_by_type():
     return {type(model): model for model in models}
 
 
+def protocol_examples(window):
+    """Validated 1.1 bundles: one single-source and one mixed-source example.
+
+    The 1.0 example stays as the compatibility fixture; these show the new wire
+    format that `collect_sources()` actually writes.
+    """
+    single = CollectionBundle(
+        schema_version="1.1",
+        run_id="synthetic-arxiv-1.1",
+        request=RetrievalRequest(window=window, sources=[ArxivSource(queries=['all:"example"'])]),
+        started_at="2026-10-25T00:00:00Z",
+        finished_at="2026-10-25T00:00:01Z",
+        status="complete",
+        source_outcomes=[
+            SourceOutcome(
+                source_type="arxiv",
+                status="complete",
+                planned_scopes=1,
+                completed_scopes=1,
+                useful_records=0,
+                requests=0,
+                pages=0,
+                raw_bytes=0,
+            )
+        ],
+    )
+    mixed = CollectionBundle(
+        schema_version="1.1",
+        run_id="synthetic-mixed-1.1",
+        request=RetrievalRequest(
+            window=window,
+            sources=[GitHubSource(), ArxivSource(queries=['all:"example"'])],
+        ),
+        started_at="2026-10-25T00:00:00Z",
+        finished_at="2026-10-25T00:00:01Z",
+        status="partial",
+        source_outcomes=[
+            SourceOutcome(
+                source_type="github",
+                status="complete",
+                planned_scopes=8,
+                completed_scopes=8,
+                useful_records=0,
+                requests=0,
+                pages=0,
+                raw_bytes=0,
+            ),
+            SourceOutcome(
+                source_type="arxiv",
+                status="partial",
+                planned_scopes=2,
+                completed_scopes=1,
+                useful_records=0,
+                requests=0,
+                pages=0,
+                raw_bytes=0,
+            ),
+        ],
+        coverage_limitations=["Synthetic protocol example, not a real collection"],
+    )
+    return {"1.1-single": single, "1.1-mixed": mixed}
+
+
 def export_contracts(destination: Path):
     destination.mkdir(parents=True, exist_ok=True)
     examples = examples_by_type()
@@ -274,4 +344,17 @@ def export_contracts(destination: Path):
                     json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                 )
             index[name][side] = {"schema": schema_file, "example": example_file}
+    window = Window.for_day(date(2026, 10, 24))
+    protocol = {}
+    for label, bundle in protocol_examples(window).items():
+        filename = f"CollectionBundle.{label}.example.json"
+        (destination / filename).write_text(
+            json.dumps(bundle.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        protocol[label] = filename
+    # Kept out of index.json so its keys stay exactly the operator names.
+    (destination / "protocol-examples.json").write_text(
+        json.dumps(protocol, indent=2) + "\n", encoding="utf-8"
+    )
     (destination / "index.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")

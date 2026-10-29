@@ -15,9 +15,43 @@
           "type": "string"
         },
         "version": {
-          "minLength": 1,
-          "title": "Version",
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        },
+        "atom_id": {
+          "anyOf": [
+            {
+              "format": "uri",
+              "maxLength": 2083,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Atom Id"
+        },
+        "primary_category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Primary Category"
         },
         "authors": {
           "items": {
@@ -46,11 +80,18 @@
           "type": "string"
         },
         "pdf_url": {
-          "format": "uri",
-          "maxLength": 2083,
-          "minLength": 1,
-          "title": "Pdf Url",
-          "type": "string"
+          "anyOf": [
+            {
+              "format": "uri",
+              "maxLength": 2083,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Pdf Url"
         }
       },
       "required": [
@@ -63,6 +104,101 @@
         "pdf_url"
       ],
       "title": "ArxivMetadata",
+      "type": "object"
+    },
+    "ArxivQueryTrace": {
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {
+          "const": "arxiv",
+          "default": "arxiv",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "query_id": {
+          "minLength": 1,
+          "title": "Query Id",
+          "type": "string"
+        },
+        "expression": {
+          "minLength": 1,
+          "title": "Expression",
+          "type": "string"
+        },
+        "start": {
+          "format": "date-time",
+          "title": "Start",
+          "type": "string"
+        },
+        "end_exclusive": {
+          "format": "date-time",
+          "title": "End Exclusive",
+          "type": "string"
+        },
+        "page_size": {
+          "default": 100,
+          "maximum": 2000,
+          "minimum": 1,
+          "title": "Page Size",
+          "type": "integer"
+        },
+        "total_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Count"
+        },
+        "pages": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Pages",
+          "type": "integer"
+        },
+        "fetched": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Fetched",
+          "type": "integer"
+        },
+        "outside_window": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Outside Window",
+          "type": "integer"
+        },
+        "response_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Response Ids",
+          "type": "array"
+        },
+        "status": {
+          "default": "pending",
+          "enum": [
+            "pending",
+            "complete",
+            "partial"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query_id",
+        "expression",
+        "start",
+        "end_exclusive"
+      ],
+      "title": "ArxivQueryTrace",
       "type": "object"
     },
     "ArxivSource": {
@@ -145,8 +281,11 @@
       "additionalProperties": false,
       "properties": {
         "schema_version": {
-          "const": "1.0",
           "default": "1.0",
+          "enum": [
+            "1.0",
+            "1.1"
+          ],
           "title": "Schema Version",
           "type": "string"
         },
@@ -208,9 +347,30 @@
         },
         "queries": {
           "items": {
-            "$ref": "#/$defs/QueryTrace"
+            "discriminator": {
+              "mapping": {
+                "arxiv": "#/$defs/ArxivQueryTrace",
+                "github": "#/$defs/QueryTrace"
+              },
+              "propertyName": "source_type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/QueryTrace"
+              },
+              {
+                "$ref": "#/$defs/ArxivQueryTrace"
+              }
+            ]
           },
           "title": "Queries",
+          "type": "array"
+        },
+        "source_outcomes": {
+          "items": {
+            "$ref": "#/$defs/SourceOutcome"
+          },
+          "title": "Source Outcomes",
           "type": "array"
         },
         "raw_responses": {
@@ -619,6 +779,12 @@
     "QueryTrace": {
       "additionalProperties": false,
       "properties": {
+        "source_type": {
+          "const": "github",
+          "default": "github",
+          "title": "Source Type",
+          "type": "string"
+        },
         "query_id": {
           "minLength": 1,
           "title": "Query Id",
@@ -723,6 +889,78 @@
     "RawResponse": {
       "additionalProperties": false,
       "properties": {
+        "source_type": {
+          "default": "github",
+          "enum": [
+            "github",
+            "arxiv"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "origin": {
+          "default": "network",
+          "enum": [
+            "network",
+            "cache"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "reused_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reused At"
+        },
+        "body_format": {
+          "default": "json",
+          "enum": [
+            "json",
+            "atom",
+            "binary"
+          ],
+          "title": "Body Format",
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query Id"
+        },
+        "page_offset": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page Offset"
+        },
+        "retry_index": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Retry Index",
+          "type": "integer"
+        },
         "response_id": {
           "minLength": 1,
           "title": "Response Id",
@@ -989,6 +1227,70 @@
         "date_note"
       ],
       "title": "SourceEvent",
+      "type": "object"
+    },
+    "SourceOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "source_type": {
+          "enum": [
+            "github",
+            "arxiv"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "planned_scopes": {
+          "minimum": 1,
+          "title": "Planned Scopes",
+          "type": "integer"
+        },
+        "completed_scopes": {
+          "minimum": 0,
+          "title": "Completed Scopes",
+          "type": "integer"
+        },
+        "useful_records": {
+          "minimum": 0,
+          "title": "Useful Records",
+          "type": "integer"
+        },
+        "requests": {
+          "minimum": 0,
+          "title": "Requests",
+          "type": "integer"
+        },
+        "pages": {
+          "minimum": 0,
+          "title": "Pages",
+          "type": "integer"
+        },
+        "raw_bytes": {
+          "minimum": 0,
+          "title": "Raw Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_type",
+        "status",
+        "planned_scopes",
+        "completed_scopes",
+        "useful_records",
+        "requests",
+        "pages",
+        "raw_bytes"
+      ],
+      "title": "SourceOutcome",
       "type": "object"
     },
     "SourceRecord": {

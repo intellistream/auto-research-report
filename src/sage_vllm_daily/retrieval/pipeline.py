@@ -15,7 +15,9 @@ from sage_vllm_daily.retrieval.storage import save_collection
 from sage_vllm_daily.workflow.contracts import CollectionCheckpoint
 
 
-def make_default_collector(*, cache_dir=None, cache_ttl_seconds=3600.0, offline=False):
+def make_default_collector(
+    *, cache_dir=None, cache_ttl_seconds=3600.0, offline=False, page_size=100
+):
     """Bind both source adapters to one shared ledger and blob store."""
 
     def collect(request, root):
@@ -25,6 +27,7 @@ def make_default_collector(*, cache_dir=None, cache_ttl_seconds=3600.0, offline=
                 cache_dir=cache_dir,
                 cache_ttl_seconds=cache_ttl_seconds,
                 offline=offline,
+                page_size=page_size,
             ),
         }
         return collect_sources(request, root, adapters=adapters)
@@ -32,11 +35,8 @@ def make_default_collector(*, cache_dir=None, cache_ttl_seconds=3600.0, offline=
     return collect
 
 
-DEFAULT_COLLECTOR = make_default_collector()
-
-
 class SourceRetrieval(BatchFunction):
-    def __init__(self, request, staging: Path, collector=DEFAULT_COLLECTOR, run_id=None):
+    def __init__(self, request, staging: Path, collector=None, run_id=None):
         super().__init__()
         self.request, self.staging, self.collector = request, staging, collector
         self.done = False
@@ -46,7 +46,8 @@ class SourceRetrieval(BatchFunction):
         if self.done:
             return StopSignal("retrieval-complete")
         self.done = True
-        bundle = self.collector(self.request, self.staging)
+        collector = self.collector or make_default_collector()
+        bundle = collector(self.request, self.staging)
         return bundle.model_copy(update={"run_id": self.run_id}) if self.run_id else bundle
 
 
@@ -83,14 +84,23 @@ def run_collection(
     request,
     output_root: Path,
     *,
-    collector=DEFAULT_COLLECTOR,
+    collector=None,
     cache_dir=None,
     cache_ttl_seconds: float = 3600.0,
     offline: bool = False,
+    page_size: int = 100,
 ) -> Path:
-    if collector is DEFAULT_COLLECTOR:
+    """Run the three-node graph; `collector=None` binds the default adapters.
+
+    An injected collector is used as-is: the CLI must not silently replace it,
+    otherwise offline tests would exercise the live transport.
+    """
+    if collector is None:
         collector = make_default_collector(
-            cache_dir=cache_dir, cache_ttl_seconds=cache_ttl_seconds, offline=offline
+            cache_dir=cache_dir,
+            cache_ttl_seconds=cache_ttl_seconds,
+            offline=offline,
+            page_size=page_size,
         )
     job_id = uuid4().hex[:12]
     zone = timezone.utc if request.window.timezone == "UTC" else timezone(timedelta(hours=8))

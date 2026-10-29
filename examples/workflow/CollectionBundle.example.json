@@ -41,6 +41,7 @@
   "materials": [],
   "discoveries": [],
   "queries": [],
+  "source_outcomes": [],
   "raw_responses": [],
   "failures": [],
   "coverage_limitations": [

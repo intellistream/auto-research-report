@@ -81,3 +81,18 @@ def card_graph_runner(monkeypatch):
         return outputs[0]
 
     return run
+
+
+@pytest.fixture(autouse=True)
+def deny_real_network(monkeypatch):
+    """Fail loudly if a test tries to reach a real host.
+
+    `httpx.MockTransport` bypasses the default transport entirely, so offline
+    tests keep working; anything using a live transport fails at send time.
+    """
+    import httpx
+
+    def blocked(self, request):
+        raise AssertionError(f"real network access is disabled in tests: {request.url}")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", blocked)

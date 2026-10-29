@@ -334,7 +334,7 @@ def test_replay_rejects_forged_complete_even_with_matching_empty_records(tmp_pat
     )
 
     def replay(source):
-        def run(bundle, root):
+        def run(bundle, root, context=None):
             outcome = next(o for o in bundle.source_outcomes if o.source_type == source)
             if source == "github":
                 outcome = outcome.model_copy(update={"status": "failed", "completed_scopes": 0})

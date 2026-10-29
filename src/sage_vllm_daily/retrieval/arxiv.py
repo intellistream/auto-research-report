@@ -6,7 +6,14 @@ from pathlib import Path
 import httpx
 
 from sage_vllm_daily.collectors.arxiv_atom import parse_arxiv_feed
-from sage_vllm_daily.retrieval.arxiv_http import ArxivCache, ArxivHTTP, utcnow
+from sage_vllm_daily.retrieval.arxiv_http import (
+    TERMINAL_CODES as TRANSPORT_TERMINAL_CODES,
+)
+from sage_vllm_daily.retrieval.arxiv_http import (
+    ArxivCache,
+    ArxivHTTP,
+    utcnow,
+)
 from sage_vllm_daily.retrieval.arxiv_mapping import merge_observations, plan_queries
 from sage_vllm_daily.retrieval.arxiv_pages import PageState
 from sage_vllm_daily.retrieval.errors import CollectionError
@@ -20,15 +27,20 @@ LIMITATIONS = [
     "Pacing is per process; other arXiv clients sharing this access must be coordinated.",
 ]
 
-# These codes mean the source cannot make further progress in this run.
+# Codes that end the whole source. Everything else is a query-local failure: the
+# collector records it and continues with the next planned query.
 STOP_CODES = {
     "rate_limited",
     "rate_limit_wait",
     "retry_wait_budget",
     "request_budget",
     "elapsed_budget",
+    "raw_byte_budget",
+    "page_budget",
+    "record_budget",
     "cache_miss",
 }
+TERMINAL_CODES = STOP_CODES | TRANSPORT_TERMINAL_CODES
 
 
 def _identity(paper):
@@ -96,10 +108,15 @@ def collect_arxiv_source(
                     feed = parse_arxiv_feed(body)
                     state.accept(feed, raw.response_id)
                 except CollectionError as exc:
+                    # A rejected page must not stay reusable from the cache.
+                    if exc.code not in TERMINAL_CODES:
+                        transport.forget(query, offset)
                     query.status = "partial"
                     session.fail(query.query_id, exc)
                     stop = stop or exc.code in STOP_CODES
                     break
+                # Promote to cache only now that offset/count/duplicate checks passed.
+                transport.remember(query, offset, body, raw)
                 query.response_ids.append(raw.response_id)
                 query.pages = state.pages
                 query.total_count = state.total
@@ -126,8 +143,9 @@ def collect_arxiv_source(
                         stop = True
                         break
                     identities[record_id] = identity
+                    # The locator is page-local: the blob only holds this page's entries.
                     observations.append(
-                        (paper, raw, f"/atom:feed/atom:entry[{offset + index}]", query.query_id)
+                        (paper, raw, f"/atom:feed/atom:entry[{index}]", query.query_id)
                     )
                 if stop:
                     break
