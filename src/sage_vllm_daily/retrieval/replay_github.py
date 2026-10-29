@@ -211,8 +211,10 @@ def _rebuild_trace(saved, raws, root, failures):
 
 def _status_of(rebuilt, seen_items, has_children, failures):
     if has_children:
-        if rebuilt.pages != 1 or rebuilt.total_count is None or not (
-            rebuilt.total_count > 1000 or rebuilt.incomplete_results
+        if (
+            rebuilt.pages != 1
+            or rebuilt.total_count is None
+            or not (rebuilt.total_count > 1000 or rebuilt.incomplete_results)
         ):
             raise ValueError("GitHub split has no truncated search evidence")
         return "split"
