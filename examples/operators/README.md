@@ -7,7 +7,7 @@ python examples/operators/run_examples.py --all
 python examples/operators/run_examples.py --case SearchAgentNode
 ```
 
-脚本为18个公共算子类各提供一个命名案例，输出JSON摘要。完整输入来自现有events.json、annotations.json、review/correct.json、workflow/CollectionBundle.example.json；公共fixture构造函数、导入和case对应都在run_examples.py中。每份[算子文档](../../docs/operators/README.md)展示对应函数及其输入输出断言。
+脚本为18个公共算子类各提供一个命名案例，输出JSON摘要。完整输入来自现有events.json、annotations.json、review/correct.json、workflow/CollectionBundle.example.json；公共fixture构造函数、导入和case对应都在run_examples.py中。日报节点使用 `operators/` 的规范导入，运行消息使用 `runtime/`，采集节点继续使用 `retrieval/`。每份[算子文档](../../docs/operators/README.md)展示对应函数及其输入输出断言；CI 运行全部案例。
 
 例子调用真实算子方法，但模型/搜索使用固定代理和合成材料，不发HTTP请求、不读密钥。文件示例使用TemporaryDirectory，退出后清理临时产物；输出不记录真实临时路径。此脚本说明单节点接口，整图执行仍使用已有demo和测试。
 

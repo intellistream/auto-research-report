@@ -1,0 +1,62 @@
+from sage_vllm_daily.agents import LLMClient
+from sage_vllm_daily.review.llm_reviewer import LLMReviewer
+from sage_vllm_daily.review.loop import (
+    CompositeReviewer,
+    _guard_reason,
+)
+from sage_vllm_daily.runtime.card import _AgentNode, _begin_round, _BudgetReviewer, _finish_round
+from sage_vllm_daily.schemas import (
+    ReviewVerdict,
+    card_content_hash,
+)
+
+
+class ReviewAgentNode(_AgentNode):
+    def make_agent(self, message):
+        if self.demo:
+            return CompositeReviewer()
+        if self.config is None:
+            raise ValueError("Live review requires model configuration")
+        if message.run_id not in self.connections:
+            self.connections[message.run_id] = LLMClient(
+                self.config, trace=message.context.batch["trace"]
+            )
+        return CompositeReviewer(
+            _BudgetReviewer(
+                LLMReviewer(self.connections[message.run_id]),
+                message.budget,
+            )
+        )
+
+    def step(self, message):
+        _begin_round(message)
+        message.budget.check()
+        reviewer = self.agent(message)
+        if not isinstance(reviewer, CompositeReviewer):
+            reviewer = CompositeReviewer(reviewer)
+        verdict = reviewer.review(message.card, message.round)
+        message.verdict = ReviewVerdict.model_validate(verdict.model_dump())
+        message.record["review_verdict"] = message.verdict.model_dump(mode="json")
+        message.budget.check()
+        fingerprints = frozenset(i.fingerprint for i in message.verdict.issues)
+        message.unchanged = (
+            message.unchanged + 1
+            if message.fingerprint_history and fingerprints == message.fingerprint_history[-1]
+            else 1
+        )
+        message.fingerprint_history.append(fingerprints)
+        content = card_content_hash(message.card)
+        reason = _guard_reason(
+            self.guard,
+            message.budget,
+            message.verdict,
+            message.unchanged,
+            content,
+            message.seen_content,
+            message.round,
+            message.empty_searches,
+        )
+        if reason is not None or message.verdict.decision in {"pass", "escalate"}:
+            return _finish_round(message, reason)
+        message.seen_content.add(content)
+        return message

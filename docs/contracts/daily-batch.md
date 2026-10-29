@@ -1,6 +1,6 @@
 # 日报批次
 
-当前批次为Python dict，没有单独的强类型Batch模型。下表记录每步读取/增加的键；原字典大多原地修改。
+当前节点仍兼容Python dict，由[强类型阶段契约](stages.md)在生产边界校验业务字段；PreparedInput、AnalyzedBatch、ReviewedBatch、ReportBatch 分别描述四段交接。from_batch/apply_to 显式适配旧字典，运行时对象仍留在进程内。下表记录每步读取/增加的键；原字典大多原地修改。
 
 | 阶段 | 使用/增加字段 | 数据粒度 |
 | --- | --- | --- |

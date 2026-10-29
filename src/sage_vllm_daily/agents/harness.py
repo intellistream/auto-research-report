@@ -14,6 +14,7 @@ import json
 import math
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, TypeVar
@@ -87,6 +88,9 @@ class Budget:
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     tokens: int = field(default=0, init=False)
     tool_calls: int = field(default=0, init=False)
+    timing: Literal["wall", "active"] = "wall"
+    _elapsed: float = field(default=0.0, init=False, repr=False)
+    _depth: int = field(default=0, init=False, repr=False)
     _started: float = field(init=False, repr=False)
 
     def __post_init__(self):
@@ -99,6 +103,8 @@ class Budget:
             or self.max_seconds <= 0
         ):
             raise ValueError("Invalid card budget limits")
+        if self.timing not in {"wall", "active"}:
+            raise ValueError("Invalid budget timing mode")
         self._started = self.clock()
 
     @classmethod
@@ -116,8 +122,26 @@ class Budget:
         return {
             "tokens": self.tokens,
             "tool_calls": self.tool_calls,
-            "seconds": max(0.0, self.clock() - self._started),
+            "seconds": self._elapsed
+            + (
+                max(0.0, self.clock() - self._started)
+                if self.timing == "wall" or self._depth
+                else 0.0
+            ),
         }
+
+    @contextmanager
+    def processing(self):
+        """Charge active work only; nested operations share the same interval."""
+        if self.timing == "active" and self._depth == 0:
+            self._started = self.clock()
+        self._depth += 1
+        try:
+            yield self
+        finally:
+            self._depth -= 1
+            if self.timing == "active" and self._depth == 0:
+                self._elapsed += max(0.0, self.clock() - self._started)
 
     @property
     def remaining_seconds(self) -> float:

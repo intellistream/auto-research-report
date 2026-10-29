@@ -77,7 +77,7 @@ def test_contract_export_and_replay_cli_need_no_credentials(tmp_path, monkeypatc
 
 
 def test_build_tasks_groups_pr_events_and_excludes_uncertain_commits(tmp_path):
-    from sage_vllm_daily.workflow.tasks import build_tasks
+    from sage_vllm_daily.retrieval.tasks import build_tasks
 
     bundle = local_collect(request(), tmp_path)
     tasks = build_tasks(bundle)
@@ -91,9 +91,9 @@ def test_complete_gate_rejects_partial_after_checkpoint_exists(tmp_path):
 
     import pytest
 
+    from sage_vllm_daily.contracts.research import CollectionCheckpoint
     from sage_vllm_daily.retrieval.pipeline import RequireComplete, run_collection
     from sage_vllm_daily.retrieval.storage import replay_collection
-    from sage_vllm_daily.workflow.contracts import CollectionCheckpoint
 
     path = run_collection(request(max_requests=5), tmp_path, collector=local_collect)
     bundle = replay_collection(path)

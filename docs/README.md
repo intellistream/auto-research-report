@@ -2,6 +2,10 @@
 
 ## 先看什么
 
+先用[项目目录与依赖边界](contributing/project-layout.md)定位代码、规范导入路径和兼容入口。
+
+新成员先看[四段工作流协作指南](contributing/workflows.md)、[职责与负责人](contributing/ownership.md)、[阶段交接契约](contracts/stages.md)和[离线全链/子流程调试](offline-debugging.md)。具体算子接口继续沿用下面的手册。
+
 1. [架构与当前数据流](architecture.md)：主流程、卡片反馈和失败语义；流程图见[项目README](../README.md#当前算子图)，可[打开横向高清图](images/current-operator-graph.svg)。
 2. [算子接口手册](operators/README.md)：按当前图的中文标签、实例名和上下游定位，按五类查18个公共算子类的职责、输入输出、调用与例子。
 3. [公共数据结构](contracts/README.md)：批次、单卡消息、证据/审查、报告产物、采集检查点。

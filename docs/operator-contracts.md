@@ -1,5 +1,7 @@
 # 自纠错工作流：固定算子输入输出协议 v1.0
 
+当前类型定义为 [contracts/research.py](../src/sage_vllm_daily/contracts/research.py)、[contracts/improvement.py](../src/sage_vllm_daily/contracts/improvement.py)；任务生成在 [retrieval/tasks.py](../src/sage_vllm_daily/retrieval/tasks.py)，决策参考实现在 [review/decision.py](../src/sage_vllm_daily/review/decision.py)，导出工具在 [devtools/export_contracts.py](../src/sage_vllm_daily/devtools/export_contracts.py)。旧 `workflow/` 只保留兼容导入；当前日报的实际阶段交接另见 [stages](contracts/stages.md)，不要将下表目标协议视作全部接入主链。
+
 本协议依据 2026-10-28 已确认的架构。类型定义是唯一可执行真值；下表区分已实现能力和已冻结接口。固定模板意味着字段、语义和引用关系固定，示例内容不是生产数据。模型输出必须经过类型校验后才能进入下一算子。
 
 项目实施顺序见 [项目计划](superpowers/plans/2026-10-28-self-correcting-workflow.md)。所有算子的输入/输出 JSON Schema 与可解析示例见 [模板索引](../examples/workflow/index.json)。可重新生成：

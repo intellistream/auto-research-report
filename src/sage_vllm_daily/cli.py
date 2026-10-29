@@ -6,9 +6,10 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_command
 from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
-from sage_vllm_daily.pipeline import run_pipeline
+from sage_vllm_daily.orchestration.daily import run_pipeline
 from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
 
 
@@ -17,6 +18,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     add_commands(commands)
     add_eval_command(commands)
+    add_debug_command(commands)
     demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
     demo.add_argument("--examples", type=Path, default=Path("examples"))
     demo.add_argument("--analyzer", choices=["fixture", "llm"], default="fixture")
@@ -41,6 +43,8 @@ def main() -> int:
             help="Skip automatic review; relevant cards remain pending verification",
         )
     args = parser.parse_args()
+    if args.command == "debug":
+        return run_debug_command(args)
     if args.command == "eval":
         return run_eval_command(args)
     if args.command in COMMANDS:

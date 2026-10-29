@@ -1,5 +1,7 @@
 # 采集请求、采集包与检查点
 
+CollectionCheckpoint 当前定义在 [contracts/research.py](../../src/sage_vllm_daily/contracts/research.py)；旧 `workflow.contracts` 保留兼容导出。下方固定提交链接保留原字段核对依据。
+
 当前collect入口为run_collection：SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt。RequireComplete类存在，但该入口不调用它。采集包保存snapshot-v1.json作为日报run --input的兼容输入；当前仍需分别启动采集和日报命令。
 
 | 模型 | 作用 |

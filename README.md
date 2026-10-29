@@ -27,7 +27,7 @@
 
 这里的**算子**是数据处理节点，例如筛选、分析或审查。**卡片**是一条事件对应的结构化分析记录，包含原始事件、分析结论、来源证据和审查状态；多张卡片最终汇总成一份日报。
 
-最近核对：**2026-10-29**，与 [`run_pipeline()`](src/sage_vllm_daily/pipeline.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/review/graph.py) 的实际接线一致，共 16 个执行算子、17 条连接。当前全部算子并行度为 1。
+最近核对：**2026-10-29**，与 [`run_pipeline()`](src/sage_vllm_daily/orchestration/daily.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/orchestration/review.py) 的实际接线一致，共 16 个执行算子、17 条连接。当前全部算子并行度为 1。代码按四个子流程拆分，接线保持一致；旧 pipeline.py 和 review/graph.py 保留兼容导出。
 
 <!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
 ![当前算子图：主流程从左向右，旁路在上、返工循环在下](docs/images/current-operator-graph.svg)
@@ -178,6 +178,14 @@ ruff format --check .
 CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推理服务。
 
 ## 当前欠缺与分工
+
+代码入口与迁移说明见[项目目录与依赖边界](docs/contributing/project-layout.md)：`orchestration/` 组装生产流程，`operators/` 实现各段算子，`contracts/` 定义交接数据，`devtools/` 提供离线调试与协议导出。旧 `workflow/` 仅保留兼容导出。
+
+协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段目前仍以标准快照作为接入点，SearchEvents 的开发继续由独立工作承接。
+
+新增[离线调试入口](docs/offline-debugging.md)：`sage-daily debug --stage search|analysis|review|report|all` 可按标准 JSON 独立运行子流程；`sage-daily debug --node AnalyzeEvents` 调用已有节点案例。默认不联网，各阶段 JSON 不含运行时预算和连接，重放不能当作生产断点恢复。
+
+图执行中的每卡时间预算改为累计活动处理时间，等待其他卡不计入；首次分析失败保存已完成卡和安全错误记录到本次运行的 `.failed` 目录，停止正常出稿。具体契约和失败语义见[阶段交接说明](docs/contracts/stages.md)。
 
 真实模型评估（2026-10-28，Qwen3.5-35B-A3B，21 例）：最近一次运行中，**错误放行 0/16**，首轮检出埋错 15/16，打回后放行 4/16，正确卡被误打回 3/5；已有 6 次运行的错误放行均为 0。样本量较小，这些结果尚不足以证明实际日报中的稳定表现。当前重点是提高修复后放行率、打通每日运行，并扩大经人工审定的评估样本。
 

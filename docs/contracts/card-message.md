@@ -2,6 +2,8 @@
 
 CardBatch、CardMessage和EmptyBatch是dataclass，不是Pydantic JSON协议。CardBatch.batch指向同一个运行批次，CardMessage.budget和trace是共享进程资源。当前图并行度为1，不支持凭这些对象直接做分布式传输或重启恢复。
 
+当前实现已移至 [runtime/card.py](../../src/sage_vllm_daily/runtime/card.py)，review/graph.py 保留兼容导出；下方带提交号的字段引用是此前基线，字段解释继续适用。跨子流程的业务JSON使用[阶段契约](stages.md)，不直接序列化CardMessage。图中的Budget采用活动计时，跨节点保留计数，暂停期间不消耗单卡时间。
+
 | 对象/字段 | 作用 |
 | --- | --- |
 | CardBatch.run_id / expected_ids | 批次身份与预期全部卡ID及顺序 |

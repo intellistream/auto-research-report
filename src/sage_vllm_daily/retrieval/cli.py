@@ -5,10 +5,10 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
+from sage_vllm_daily.devtools.export_contracts import export_contracts
 from sage_vllm_daily.retrieval.contracts import Budget, GitHubSource, RetrievalRequest, Window
 from sage_vllm_daily.retrieval.pipeline import run_collection
 from sage_vllm_daily.retrieval.storage import replay_collection
-from sage_vllm_daily.workflow.export import export_contracts
 
 COMMANDS = {"collect", "replay-collection", "export-workflow-contracts"}
 
