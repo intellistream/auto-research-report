@@ -365,7 +365,8 @@ def test_github_split_child_window_mutation_is_rejected(tmp_path):
         if req.url.path == "/search/issues" and "created:" in req.url.params["q"]:
             if "2026-10-23T16:00:00Z" in req.url.params["q"]:
                 return httpx.Response(
-                    200, json={"total_count": 1, "incomplete_results": True, "items": []}
+                    200,
+                    json={"total_count": 1, "incomplete_results": True, "items": []},
                 )
         return httpx.Response(
             200, json={"total_count": 0, "incomplete_results": False, "items": []}
@@ -416,7 +417,9 @@ def test_github_invalid_json_http_200_does_not_count_a_page(tmp_path):
     )
     assert all(q.pages == 0 and q.response_ids == [] for q in bundle.queries)
     assert all(f.code == "invalid_json" for f in bundle.failures)
-    assert all(raw.status_code == 200 and raw.error is None for raw in bundle.raw_responses)
+    assert all(
+        raw.status_code == 200 and raw.error is None for raw in bundle.raw_responses
+    )
     assert replay_collection(archive_of(tmp_path / "run", bundle)).status == "failed"
 
 
@@ -447,7 +450,10 @@ def test_arxiv_dispatch_time_block_without_query_trace_replays(tmp_path):
     bundle = collect_sources(
         req,
         tmp_path / "run",
-        adapters={"github": exhaust_after_github, "arxiv": lambda _: pytest.fail("started")},
+        adapters={
+            "github": exhaust_after_github,
+            "arxiv": lambda _: pytest.fail("started"),
+        },
         now=lambda: NOW,
         ledger=BudgetLedger(req.budget, clock=lambda: clock[0], sleep=lambda _: None),
     )
