@@ -9,6 +9,7 @@
 - 读取标准化 GitHub 快照，通过 OpenAI 兼容接口生成证据卡。
 - 校验结构、原文引用、北京时间边界和重复事件；采集不完整或模型异常时退出失败。
 - 每次运行生成 `events.jsonl`、`cards.jsonl`、`report.md` 和 `manifest.json`。报告均为待审核草稿。
+- 独立的 arXiv 采集器（`scripts/arxiv_sage_collect.py`）：按北京时间半开窗口检索论文，核对分页与预算，保存原始 Atom 及 sha256，可离线回放。**尚未接入日报主流水线**，用法与验收边界见 [Issue #3 说明](docs/issue3-arxiv-acceptance.md)。
 
 **尚未实现：GitHub 自动采集、PR 跨日进展合并、重要性排序、自动重试与备用切换、定时调度、Word 导出和发布。** 完整性标记由快照生产者提供，本项目尚不核验仓库事件是否全量抓取。精确引用校验不能替代人工事实审核。
 

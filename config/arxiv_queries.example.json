@@ -1,0 +1,8 @@
+{
+  "keywords": [
+    "vLLM", "Ascend NPU", "LLM inference", "LLM serving",
+    "KV cache", "prefill", "speculative decoding", "quantization",
+    "tensor parallelism", "communication"
+  ],
+  "categories": ["cs.DC", "cs.PF", "cs.LG", "cs.AI", "cs.CL"]
+}
