@@ -19,13 +19,13 @@ from sage_vllm_daily.contracts.stages import (
     ReportBatch,
     ReviewedBatch,
 )
+from sage_vllm_daily.orchestration.analysis import build_analysis_stage
+from sage_vllm_daily.orchestration.daily import run_pipeline
+from sage_vllm_daily.orchestration.report import build_report_stage
+from sage_vllm_daily.orchestration.review import build_card_review_graph
+from sage_vllm_daily.orchestration.search import build_search_stage
 from sage_vllm_daily.runtime.card import CardGraphResources
 from sage_vllm_daily.schemas import LoopGuardConfig
-from sage_vllm_daily.workflows.analysis import build_analysis_stage
-from sage_vllm_daily.workflows.daily import run_pipeline
-from sage_vllm_daily.workflows.report import build_report_stage
-from sage_vllm_daily.workflows.review import build_card_review_graph
-from sage_vllm_daily.workflows.search import build_search_stage
 
 
 class HandoffSource(BatchFunction):

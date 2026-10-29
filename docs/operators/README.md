@@ -1,6 +1,6 @@
 # 算子接口手册
 
-协作开发按[四个子流程](../contributing/workflows.md)认领；本手册仍保留原有五类导航，避免改变既有文档入口。顶层构图在 workflows/daily.py，节点实际实现在 operators/，旧 pipeline.py/review/graph.py 兼容导出。阶段业务契约见[交接模型](../contracts/stages.md)，人员均在[职责表](../contributing/ownership.md)登记。节点名称、数量和连接保持原图一致。
+协作开发按[四个子流程](../contributing/workflows.md)认领；本手册仍保留原有五类导航，避免改变既有文档入口。顶层构图在 orchestration/daily.py，节点实际实现在 operators/，旧 pipeline.py/review/graph.py 兼容导出。阶段业务契约见[交接模型](../contracts/stages.md)，人员均在[职责表](../contributing/ownership.md)登记。节点名称、数量和连接保持原图一致。
 
 本手册按仓库 [README 的当前算子图](../../README.md#当前算子图)定位，按职责分五类：采集与归档、输入与筛选、事件分析与卡片生成、卡片审查与修订、汇总与报告输出。
 

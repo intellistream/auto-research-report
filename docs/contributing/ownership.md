@@ -16,12 +16,14 @@ SearchEvents 负责主流程入口的事件发现与取材；SearchAgent 负责�
 
 ## 四个子流程与代码边界
 
+下表路径相对于 `src/sage_vllm_daily/`；完整目录和兼容迁移见[项目结构](project-layout.md)。分工按职责维护，不随人员变化重命名模块。
+
 | 子流程 | 主责 | 主要代码范围 | 对外交付 | 接收评审方 |
 | --- | --- | --- | --- | --- |
-| 搜索与输入准备 | MingXuan、shiwen 共同负责 | workflows/search.py、operators/search/；来源实现仍在 retrieval/、lookup/ | 快照、筛选后事件、范围与完整性信息 | MingXuan、shiwen 联合验收分析输入 |
-| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | workflows/analysis.py、operators/analysis/ | 事件和初始卡片；失败时已完成卡片及安全错误记录 | Ruicheng 牵头的审查组 |
-| 审查与修订 | Ruicheng 牵头；Zhe、Changwu 参与 | workflows/review.py、operators/review/、review/；模型策略在 agents/ | 已终结卡片、逐轮记录和升级原因 | ziao |
-| 汇总与报告 | ziao | workflows/report.py、operators/report/、reporting.py | 顺序恢复后的卡片、报告草稿与运行清单；后续扩展相关工作关联和两层分类 | 主流程协调人和最终发布审核人（均待定） |
+| 搜索与输入准备 | MingXuan、shiwen 共同负责 | orchestration/search.py、operators/search/；来源实现仍在 retrieval/、lookup/ | 快照、筛选后事件、范围与完整性信息 | MingXuan、shiwen 联合验收分析输入 |
+| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | orchestration/analysis.py、operators/analysis/ | 事件和初始卡片；失败时已完成卡片及安全错误记录 | Ruicheng 牵头的审查组 |
+| 审查与修订 | Ruicheng 牵头；Zhe、Changwu 参与 | orchestration/review.py、operators/review/、review/；模型策略在 agents/ | 已终结卡片、逐轮记录和升级原因 | ziao |
+| 汇总与报告 | ziao | orchestration/report.py、operators/report/、reporting.py | 顺序恢复后的卡片、报告草稿与运行清单；后续扩展相关工作关联和两层分类 | 主流程协调人和最终发布审核人（均待定） |
 
 SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards 属于分析；六种审查节点属于审查；CollectCards/RenderDraft/ReportReviewLoopOperator/SaveRun 属于报告。反馈子图负责连接拆卡与汇总节点，节点实现仍由对应主责维护，构图调用不改变代码所有权。
 
@@ -31,11 +33,13 @@ SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards
 
 | 范围 | 主责 | 责任与评审 |
 | --- | --- | --- |
-| 顶层 DAG 与 CLI | 待定 | workflows/daily.py 及 CLI；四段组装、配置、环境生命周期、端到端验收；子流程不得自行提交或关闭顶层环境 |
-| 公共业务契约 | 待定 | contracts/；现有 schemas.py、retrieval/contracts.py、workflow/contracts.py 按领域维护；提供方与所有直接接收方共同评审 |
+| 顶层 DAG 与 CLI | 待定 | orchestration/daily.py 及 CLI；四段组装、配置、环境生命周期、端到端验收；子流程不得自行提交或关闭顶层环境 |
+| 公共业务契约 | 待定 | contracts/（stages、research、improvement）；现有 schemas.py、evidence.py、retrieval/contracts.py 按领域维护；提供方与所有直接接收方共同评审 |
 | 运行资源与预算 | 待定 | runtime/、agents/harness.py；计时、trace、连接和关闭；运行状态不冒充业务 JSON |
 | 模型研究共享实现 | 待定 | agents/research.py 同时服务首次分析与修订，两个子流程主责共同评审共享修改 |
-| 离线调试与回归 | 待定 | 子流程调试入口、tests/、现有节点样例；各段维护自己的正常与失败例，集成主责验收全链 |
+| 离线调试与回归 | 待定 | devtools/、tests/、现有节点样例；各段维护自己的正常与失败例，集成主责验收全链 |
+
+`retrieval/tasks.py` 的任务构造随输入准备由 MingXuan、shiwen 维护；`review/decision.py` 的研究协议决策由 Ruicheng 牵头的审查组维护。这两项尚未接入日报主链，接入需单独评审。旧 `workflow/` 只导出新位置的对象，其兼容调整由共享接口维护者与相关领域主责共同核对。
 
 ## 算子文档对应责任
 

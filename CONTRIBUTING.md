@@ -14,6 +14,8 @@
 
 ## 子流程开发
 
-顶层 `workflows/daily.py` 负责构图和环境生命周期，子图只接流并返回流，实际节点在 `operators/`。CLI 负责参数、调用与退出码，业务契约不导入 SAGE 节点或 CLI。旧 `pipeline.py`、`review/graph.py` 为兼容导出入口，新增实现写到对应职责模块。
+新增代码按[项目目录与依赖边界](docs/contributing/project-layout.md)放置。`workflow/`、`pipeline.py`、`review/graph.py` 只作旧导入兼容，不在其中新增业务实现；仓库内部调用使用规范路径。
+
+顶层 `orchestration/daily.py` 负责构图和环境生命周期，子图只接流并返回流，实际节点在 `operators/`。CLI 负责参数、调用与退出码，业务契约不导入 SAGE 节点或 CLI。旧 `pipeline.py`、`review/graph.py` 为兼容导出入口，新增实现写到对应职责模块。
 
 每个子流程必须可用标准输入独立离线验收，并由全链测试验证连接。离线替身只替换外部模型和网络，不跳过守卫、完整性检查、反馈边与保存逻辑。单节点示例用来解释接口，不能替代整图验证。完整交接步骤见[协作开发指南](docs/contributing/workflows.md)。

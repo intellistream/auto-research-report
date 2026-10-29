@@ -1,6 +1,6 @@
 # MergeRework：接收初始与返工消息并检查异常轮次
 
-当前实现：[operators/review/routing.py](../../../src/sage_vllm_daily/operators/review/routing.py)；顶层接线见 [workflows/daily.py](../../../src/sage_vllm_daily/workflows/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+当前实现：[operators/review/routing.py](../../../src/sage_vllm_daily/operators/review/routing.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：卡片审查与修订。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 

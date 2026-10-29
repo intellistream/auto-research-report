@@ -6,11 +6,11 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_command
 from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
-from sage_vllm_daily.pipeline import run_pipeline
+from sage_vllm_daily.orchestration.daily import run_pipeline
 from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
-from sage_vllm_daily.workflows.debug_cli import add_debug_command, run_debug_command
 
 
 def main() -> int:

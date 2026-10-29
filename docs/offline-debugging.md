@@ -1,5 +1,7 @@
 # 离线全链与子流程调试
 
+实现入口为 [devtools/debug.py](../src/sage_vllm_daily/devtools/debug.py)，调用 [orchestration/](../src/sage_vllm_daily/orchestration/) 的生产子图；目录迁移不改变下列命令。公共算子样例直接从 `operators/` 导入实现。
+
 安装开发依赖后在仓库根目录执行。默认示例不读模型密钥、不发网络请求；使用真实 SAGE 构图、契约、反馈和报告审查。外部分析与补查由离线 fixture 替代，因此结果只证明工程行为。
 
 ## 整图

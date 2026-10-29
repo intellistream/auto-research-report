@@ -11,7 +11,7 @@ def test_operator_implementations_are_owned_by_stages():
     from sage_vllm_daily import pipeline
 
     assert pipeline.AnalyzeEvents.__module__ == "sage_vllm_daily.operators.analysis.analyze"
-    assert pipeline.run_pipeline.__module__ == "sage_vllm_daily.workflows.daily"
+    assert pipeline.run_pipeline.__module__ == "sage_vllm_daily.orchestration.daily"
 
 
 def test_active_budget_excludes_other_cards_and_keeps_usage():
@@ -67,8 +67,8 @@ def test_analysis_failure_preserves_successes(snapshot, examples, tmp_path):
 
 
 def test_independent_stages_use_production_builders(examples, tmp_path):
-    assert importlib.util.find_spec("sage_vllm_daily.workflows.debug") is not None
-    from sage_vllm_daily.workflows.debug import run_stage
+    assert importlib.util.find_spec("sage_vllm_daily.devtools.debug") is not None
+    from sage_vllm_daily.devtools.debug import run_stage
 
     source = examples / "events.json"
     for stage in ["search", "analysis", "review", "report"]:
@@ -156,7 +156,7 @@ def test_graph_analysis_three_cards_charge_only_active_time(snapshot, examples):
 
 def test_debug_empty_handoffs_and_node(examples, snapshot, tmp_path, monkeypatch):
     from sage_vllm_daily.cli import main
-    from sage_vllm_daily.workflows.debug import run_stage
+    from sage_vllm_daily.devtools.debug import run_stage
 
     source = tmp_path / "empty.json"
     source.write_text(
@@ -203,7 +203,7 @@ def test_whole_graph_failure_checkpoint_has_no_report(examples, tmp_path):
 def test_debug_rejects_live_provenance_and_wrong_day(snapshot, tmp_path):
     from sage_vllm_daily.collectors.snapshot import select_events
     from sage_vllm_daily.contracts.stages import PreparedInput
-    from sage_vllm_daily.workflows.debug import run_stage
+    from sage_vllm_daily.devtools.debug import run_stage
 
     day = date(2026, 10, 24)
     data = snapshot.model_dump(mode="json")
@@ -224,11 +224,11 @@ def test_composed_builders_accept_source_and_analysis_dependencies(snapshot, exa
     from sage.runtime import LocalEnvironment
 
     from sage_vllm_daily.contracts.stages import AnalyzedBatch
+    from sage_vllm_daily.devtools.debug import HandoffSink
     from sage_vllm_daily.operators.search.input import SnapshotSource
+    from sage_vllm_daily.orchestration.analysis import build_analysis_stage
+    from sage_vllm_daily.orchestration.search import build_search_stage
     from sage_vllm_daily.schemas import Analysis, EvidenceCard, LoopGuardConfig
-    from sage_vllm_daily.workflows.analysis import build_analysis_stage
-    from sage_vllm_daily.workflows.debug import HandoffSink
-    from sage_vllm_daily.workflows.search import build_search_stage
 
     annotations = json.loads((examples / "annotations.json").read_text(encoding="utf-8"))
     calls = []
@@ -348,7 +348,7 @@ def test_node_json_input_and_incompatible_flags(examples, tmp_path, monkeypatch)
 
 
 def test_debug_failure_isolated_and_retry_rejected(examples, tmp_path):
-    from sage_vllm_daily.workflows.debug import run_stage
+    from sage_vllm_daily.devtools.debug import run_stage
 
     parent_manifest = tmp_path / "manifest.json"
     parent_manifest.write_text("unrelated", encoding="utf-8")
@@ -370,7 +370,7 @@ def test_debug_failure_isolated_and_retry_rejected(examples, tmp_path):
 
 def test_render_node_supplied_input(examples, tmp_path):
     from sage_vllm_daily.contracts.stages import RenderedBatch
-    from sage_vllm_daily.workflows.debug import run_node, run_stage
+    from sage_vllm_daily.devtools.debug import run_node, run_stage
 
     source = examples / "events.json"
     day = date(2026, 10, 24)
@@ -395,7 +395,7 @@ def test_render_node_supplied_input(examples, tmp_path):
     "stage,annotations,no_review", [("search", True, False), ("report", False, True)]
 )
 def test_stage_rejects_unused_flags(examples, tmp_path, stage, annotations, no_review):
-    from sage_vllm_daily.workflows.debug import run_stage
+    from sage_vllm_daily.devtools.debug import run_stage
 
     with pytest.raises(ValueError):
         run_stage(

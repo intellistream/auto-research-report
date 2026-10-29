@@ -1,6 +1,6 @@
 # SelectDailyEvents：筛选目标日事件并检查数量
 
-当前实现：[operators/search/input.py](../../../src/sage_vllm_daily/operators/search/input.py)；顶层接线见 [workflows/daily.py](../../../src/sage_vllm_daily/workflows/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+当前实现：[operators/search/input.py](../../../src/sage_vllm_daily/operators/search/input.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：输入与筛选。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 

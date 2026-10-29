@@ -6,7 +6,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from sage_vllm_daily.workflows.debug import run_node, run_stage
+from sage_vllm_daily.devtools.debug import run_node, run_stage
 
 
 def add_debug_command(commands):

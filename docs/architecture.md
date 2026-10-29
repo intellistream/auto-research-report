@@ -4,7 +4,9 @@
 
 ## 协作实现布局
 
-顶层执行入口为 [workflows/daily.py](../src/sage_vllm_daily/workflows/daily.py)，按搜索/输入准备、首次分析、审查/修订、报告四段调用可组合子图；子图不创建、提交或关闭顶层环境。节点实现分别位于 operators/search、analysis、review、report，旧 pipeline.py 与 review/graph.py 保留兼容导出。当前节点数和连接不因文件拆分改变。
+目录与依赖规则见[项目结构](contributing/project-layout.md)。`workflow/` 仅保留旧协议导入兼容；协议模型在 `contracts/research.py` 与 `contracts/improvement.py`，调试和导出工具在 `devtools/`。
+
+顶层执行入口为 [orchestration/daily.py](../src/sage_vllm_daily/orchestration/daily.py)，按搜索/输入准备、首次分析、审查/修订、报告四段调用可组合子图；子图不创建、提交或关闭顶层环境。节点实现分别位于 operators/search、analysis、review、report，旧 pipeline.py 与 review/graph.py 保留兼容导出。当前节点数和连接不因文件拆分改变。
 
 四段业务交接使用 [contracts/stages.py](../src/sage_vllm_daily/contracts/stages.py) 中的模型校验，通过显式适配保留现有batch字典调用。运行时消息、trace和资源位于 runtime/，不包含在业务JSON中。详见[阶段契约](contracts/stages.md)、[协作指南](contributing/workflows.md)与[离线调试](offline-debugging.md)。
 
@@ -99,8 +101,8 @@ FutureTransformation 填充后重接真实边 `ResearchAgentNode → MergeRework
 
 ### 消息与汇总完成判定
 
-`review/graph.py::CardMessage` 复用 T1 Card、ReviewVerdict、Budget，新增运行时信封，
-不改 schemas.py、不替换 v2 证据或既有 workflow 契约。字段包括 run_id、card、round、
+`runtime/card.py::CardMessage` 复用 T1 Card、ReviewVerdict、Budget，新增运行时信封，
+不改 schemas.py、不替换 v2 证据或研究协议契约。字段包括 run_id、card、round、
 budget、fingerprint_history、unchanged、seen_content、empty_searches、verdict、status、
 当前 record、本卡 review_log 和共享 context。status 为 in_loop / passed / escalated /
 not_relevant；review_disabled 专门保持 --no-review 的 pending/needs_review 语义。
@@ -207,7 +209,7 @@ partial 的限制确实写入 limitations，并保证最终状态对应最后一
 编排层须按问题指纹跟踪无进展与补查枯竭、按内容哈希检测振荡，并计算实际资源用量。
 每轮审查使用新上下文，只读卡片内容与证据，不把 revision_notes 当作支持证据。
 
-与已有 workflow 契约的衔接：AnalysisRevision 仍是分析版本与 claim_id 路径的外层协议；
+与 `contracts/research.py` 的衔接：AnalysisRevision 仍是分析版本与 claim_id 路径的外层协议；
 VerificationResult / Finding 和 SupplementResult 仍服务于已有算子示例。
 本次按循环任务要求新增的 ReviewVerdict / ReviewIssue 是卡片轮次反馈，SearchOutcome
 是按问题汇总的检索结果，不替代原始 materials。旧 Finding 只有 blocking / warning，
@@ -287,8 +289,8 @@ SearchAgent 连接 GitHub PR 正文、评论、评审、diff 与 arXiv 指定版
 预算在各操作前后检查；通过审查优先于内容守卫，否则依次检查无进展、振荡、轮数上限。
 补查后立即检查枯竭。因此默认无进展阈值可能先于第二次补查触发；不能保证每种守卫都在同一运行中出现。
 已完成的调用恰好达到 token/工具额度可结束，下一次调用会被阻止；墙钟达到上限即超时。
-同步 Python 工具无法中途强制抢占，超时会在返回后检查。模型模式 Budget 从初次分析持续计时，
-也包含批内等待后续阶段的墙钟时间。
+同步 Python 工具无法中途强制抢占，超时会在返回后检查。日报图的单卡 Budget 从初次分析到后续审查累计活动处理时间，
+不计其他卡片处理期间的等待；独立 Agent 的默认 Budget 仍按墙钟计时。
 
 报告有独立 Budget，使用同一 LoopGuardConfig 的限额和轮数，不与某张卡的余额混用。
 卡片/报告审查直接要求人工升级时不必等待守卫。守卫停止的结果是 escalated，不是 pass。

@@ -4,13 +4,15 @@
 
 ## 从哪里开始修改
 
+完整目录、依赖规则和旧路径迁移表见[项目结构说明](project-layout.md)。构图在 `orchestration/`，离线调试在 `devtools/`，旧 `workflow/` 仅保留兼容导出。
+
 | 工作 | 首先阅读 | 实现位置 |
 | --- | --- | --- |
-| 改整体阶段顺序或接线 | workflows/daily.py | 顶层和对应子图；同步流程图与整图测试 |
-| 改搜索结果如何进入分析 | workflows/search.py、contracts/stages.py | operators/search/ 和阶段适配器 |
-| 改首次分析 | workflows/analysis.py | operators/analysis/、agents/research.py |
-| 改审查、补查、重写 | workflows/review.py | operators/review/；具体模型策略在 agents/、review/ |
-| 改汇总与报告 | workflows/report.py | operators/report/、reporting.py |
+| 改整体阶段顺序或接线 | orchestration/daily.py | 顶层和对应子图；同步流程图与整图测试 |
+| 改搜索结果如何进入分析 | orchestration/search.py、contracts/stages.py | operators/search/ 和阶段适配器 |
+| 改首次分析 | orchestration/analysis.py | operators/analysis/、agents/research.py |
+| 改审查、补查、重写 | orchestration/review.py | operators/review/；具体模型策略在 agents/、review/ |
+| 改汇总与报告 | orchestration/report.py | operators/report/、reporting.py |
 | 改跨阶段字段 | contracts/stages.py | 模型、两个相邻阶段和契约测试一起修改 |
 | 改预算和资源关闭 | runtime/、agents/harness.py | 运行时实现与虚拟时钟/异常清理测试 |
 
@@ -18,7 +20,7 @@
 
 ## 依赖方向与构图约定
 
-依赖方向为 CLI → workflows → operators → 领域实现/外部适配器。业务 contracts 只描述数据和约束；它不依赖 CLI 或 SAGE 节点。runtime 管理进程内计时、trace、连接及资源生命周期。
+依赖方向为 CLI → orchestration → operators → 领域实现/外部适配器。业务 contracts 只描述数据和约束；它不依赖 CLI 或 SAGE 节点。runtime 管理进程内计时、trace、连接及资源生命周期。devtools 调用生产实现用于离线开发，不成为算子或构图的依赖。
 
 `daily.py` 是主流程的阅读入口。子流程接受已有环境/输入流并返回输出流，不自行创建或提交另一运行环境。顶层负责提交与关闭，错误也必须走资源释放路径。审查子图内部保留反馈边，不能用普通顺序循环替代后声称仍验证了 SAGE 接线。
 

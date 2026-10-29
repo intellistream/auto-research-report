@@ -14,6 +14,10 @@ from sage_vllm_daily.collectors.snapshot import (
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
 from sage_vllm_daily.operators.report.save import SaveRun
+from sage_vllm_daily.orchestration.analysis import build_analysis_stage
+from sage_vllm_daily.orchestration.report import build_report_stage
+from sage_vllm_daily.orchestration.review import build_card_review_graph
+from sage_vllm_daily.orchestration.search import build_search_stage
 from sage_vllm_daily.reporting import (
     ReportProfile,
 )
@@ -23,10 +27,6 @@ from sage_vllm_daily.review.report_loop import (
 )
 from sage_vllm_daily.runtime.card import CardGraphResources
 from sage_vllm_daily.schemas import LoopGuardConfig
-from sage_vllm_daily.workflows.analysis import build_analysis_stage
-from sage_vllm_daily.workflows.report import build_report_stage
-from sage_vllm_daily.workflows.review import build_card_review_graph
-from sage_vllm_daily.workflows.search import build_search_stage
 
 
 def run_pipeline(

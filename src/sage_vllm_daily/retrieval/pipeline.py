@@ -8,9 +8,9 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
+from sage_vllm_daily.contracts.research import CollectionCheckpoint
 from sage_vllm_daily.retrieval.github import collect_github
 from sage_vllm_daily.retrieval.storage import save_collection
-from sage_vllm_daily.workflow.contracts import CollectionCheckpoint
 
 
 class SourceRetrieval(BatchFunction):
