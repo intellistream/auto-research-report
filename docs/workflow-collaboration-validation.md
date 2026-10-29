@@ -78,3 +78,9 @@ wheel 在临时源码副本中用 `pip wheel --no-deps --no-build-isolation --no
 | 开发工具与自动验证 | docs/offline-debugging.md、docs/operators/maintenance.md、.github/workflows/ci.yml、tests/test_architecture_boundaries.py | 已更新调试入口、CI 示例执行说明及依赖/兼容回归；既有 CLI 命令验证通过 |
 
 未实现 SearchEvents 网络取材、论文主链、相关工作 join 或两层分类。上述结果验证结构迁移和既有行为兼容，不代表真实模型内容质量验收；跨平台结果以对应提交的 CI 为准。
+
+### CI 发现的测试隔离问题
+
+提交 `7c40e5d` 的 Ubuntu/Python 3.13 CI 在既有正则查询测试中失败：`tests/test_evidence_github.py` 的离线 fixture 修改全局 `time.sleep`，导致标准库 `subprocess` 等待子进程时触发禁止 HTTP 的断言。该提交的 Ubuntu/Python 3.11 通过。修正为只替换 `lookup.github` 模块的时钟命名空间，继续禁止真实 HTTP 和非预期重试等待；标准库时钟不再受影响。
+
+新增回归验证标准库可正常等待、GitHub 查询仍阻止非预期等待。修正后本地 `python -m pytest tests/test_evidence_github.py` 为 72 passed；ruff 检查和格式检查通过。测试总数增加为 1165，最终完整跨平台结果见 PR 最新提交 CI；生产查询代码和算子接口没有改动。
