@@ -63,6 +63,19 @@ class BudgetLedger:
         # The transport must stream and cap the chunk at remaining_bytes().
         self._charge("raw_byte", self.budget.max_raw_bytes, amount)
 
+    def consume_received_bytes(self, amount):
+        """Account bytes already received, even if the deadline just expired.
+
+        The network transports retain a capped prefix before checking time.
+        An elapsed budget stops subsequent work, but cannot erase bytes that
+        have already arrived and will be written to the archive.
+        """
+        if amount < 0:
+            raise ValueError("Negative budget charge")
+        if amount > self.remaining_bytes():
+            raise CollectionError("raw_byte_budget")
+        self.counts["raw_byte"] += amount
+
     def reserve_record(self, record_id):
         if record_id in self.identities:
             return False
