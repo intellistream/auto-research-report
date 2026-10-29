@@ -132,11 +132,11 @@ class ArchivedHTTP:
                             remaining = self.ledger.remaining_bytes()
                             if len(chunk) > remaining:
                                 chunks.append(chunk[:remaining])
-                                self.ledger.consume_bytes(remaining)
+                                self.ledger.consume_received_bytes(remaining)
                                 error = "raw_byte_budget"
                                 break
                             chunks.append(chunk)
-                            self.ledger.consume_bytes(len(chunk))
+                            self.ledger.consume_received_bytes(len(chunk))
                         except CollectionError as exc:
                             # The attempt already happened; keep the received prefix.
                             error = exc.code if exc.code in TERMINAL_CODES else "elapsed_budget"
