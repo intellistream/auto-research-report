@@ -150,7 +150,7 @@ def analyze_events():
     assert len(batch["cards"]) == 3 and batch["budgets"] == {}
     assert {card.analysis_source for card in batch["cards"]} == {"fixture"}
     error = expect_error(
-        KeyError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
+        RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
     return {
         "cards": 3,

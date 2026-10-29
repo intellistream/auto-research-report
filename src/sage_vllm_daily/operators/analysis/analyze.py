@@ -1,0 +1,110 @@
+"""Initial analysis with cumulative active budgets and durable failure results."""
+
+import json
+from pathlib import Path
+
+from sage.foundation import MapFunction
+
+from sage_vllm_daily.agents import Budget
+from sage_vllm_daily.agents.research import ResearchAgent
+from sage_vllm_daily.contracts.stages import (
+    AnalysisCheckpoint,
+    AnalysisFailure,
+    AnalyzedBatch,
+    PreparedInput,
+)
+from sage_vllm_daily.runtime.card import GraphTrace
+from sage_vllm_daily.schemas import Analysis, EvidenceCard
+
+
+class InitialAnalysisFailed(RuntimeError):
+    def __init__(self, checkpoint):
+        self.checkpoint = checkpoint
+        super().__init__(
+            "Initial analysis failed; completed results retained in analysis checkpoint"
+        )
+
+
+class AnalyzeEvents(MapFunction):
+    def __init__(
+        self,
+        annotations,
+        config,
+        guard,
+        *,
+        checkpoint_path=None,
+        agent_factory=None,
+        budget_factory=None,
+    ):
+        super().__init__()
+        if annotations is None and config is None and agent_factory is None:
+            raise ValueError("Initial analysis requires model configuration or fixture annotations")
+        if annotations is not None and not isinstance(annotations, dict):
+            raise ValueError("Fixture annotations must be an object")
+        self.annotations, self.config, self.guard = annotations, config, guard
+        self.checkpoint_path = checkpoint_path
+        if checkpoint_path is not None:
+            path = Path(checkpoint_path)
+            if path.exists() or path.with_name("manifest.json").exists():
+                raise ValueError("Failure checkpoint destination already exists")
+        self.agent_factory = agent_factory or ResearchAgent
+        self.budget_factory = budget_factory or Budget.from_config
+
+    def execute(self, batch):
+        prepared = PreparedInput.from_batch(batch) if "snapshot" in batch else None
+        cards, failures = [], []
+        batch["trace"], batch["budgets"] = GraphTrace(), {}
+        for event in batch["events"]:
+            try:
+                if self.annotations is not None:
+                    analysis = Analysis.model_validate(self.annotations[event.event_id])
+                    card = EvidenceCard(event=event, analysis=analysis, analysis_source="fixture")
+                else:
+                    budget = self.budget_factory(event.event_id, self.guard, timing="active")
+                    batch["budgets"][event.event_id] = budget
+                    with budget.processing():
+                        agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
+                        try:
+                            card = agent.analyze(event)
+                            budget.check()
+                        finally:
+                            close = getattr(agent, "close", None)
+                            if close:
+                                close()
+                card = EvidenceCard.model_validate(card.model_dump())
+                if card.event != event or card.card_id != event.event_id:
+                    raise ValueError("Analysis result belongs to another event")
+                cards.append(card)
+            except Exception as error:
+                failures.append(
+                    AnalysisFailure(event_id=event.event_id, error_type=type(error).__name__)
+                )
+        batch["cards"] = cards
+        if failures:
+            checkpoint = (
+                AnalysisCheckpoint(**prepared.model_dump(), cards=cards, failures=failures)
+                if prepared
+                else {"cards": cards, "failures": failures}
+            )
+            if self.checkpoint_path is not None and prepared:
+                path = Path(self.checkpoint_path)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_suffix(path.suffix + ".pending")
+                temporary.write_text(checkpoint.model_dump_json(indent=2) + "\n", encoding="utf-8")
+                temporary.replace(path)
+                manifest = {
+                    "status": "failed",
+                    "failed_stage": "analysis",
+                    "selected_events": len(batch["events"]),
+                    "successful_events": len(cards),
+                    "failures": [failure.model_dump(mode="json") for failure in failures],
+                    "checkpoint": path.name,
+                }
+                path.with_name("manifest.json").write_text(
+                    json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+                )
+                batch["trace"].write_jsonl(path.with_suffix(".trace.jsonl"))
+            raise InitialAnalysisFailed(checkpoint)
+        if prepared:
+            AnalyzedBatch.from_batch(batch).apply_to(batch)
+        return batch

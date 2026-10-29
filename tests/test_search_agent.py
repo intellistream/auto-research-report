@@ -480,7 +480,9 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         )
         source = tmp_path / "snapshot.json"
         source.write_text(json.dumps(data), encoding="utf-8")
-        monkeypatch.setattr(pipeline, "personal_api_key", lambda: "offline-test-credential")
+        monkeypatch.setattr(
+            "sage_vllm_daily.workflows.daily.personal_api_key", lambda: "offline-test-credential"
+        )
         monkeypatch.setattr(ModelConfig, "from_env", lambda backend: CONFIG)
         destination = pipeline.run_pipeline(
             source, date(2026, 10, 24), tmp_path / "outputs", synthetic=mode == "llm_demo"

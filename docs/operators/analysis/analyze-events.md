@@ -1,5 +1,7 @@
 # AnalyzeEvents：逐事件完成首次分析
 
+当前实现：[operators/analysis/analyze.py](../../../src/sage_vllm_daily/operators/analysis/analyze.py)；顶层接线见 [workflows/daily.py](../../../src/sage_vllm_daily/workflows/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+
 分类：事件分析与卡片生成。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
@@ -12,7 +14,7 @@ SelectDailyEvents → AnalyzeEvents → ExplodeCards。按事件顺序分析；a
 
 ```python
 def __init__(
-    self, annotations: dict | None, config: ModelConfig | None, guard: LoopGuardConfig
+    self, annotations, config, guard, *, checkpoint_path=None, agent_factory=None, budget_factory=None
 ):
     ...
 
@@ -25,6 +27,9 @@ def execute(self, batch):
 | annotations | dict \| None；必填 | 非None时按event_id读取预制Analysis |
 | config | ModelConfig \| None；必填 | 真实模型配置；fixture示例传None |
 | guard | LoopGuardConfig；必填 | 每卡预算与轮数配置 |
+| checkpoint_path | Path \| None；None | 失败检查点路径；生产入口提供本次运行专属.failed目录 |
+| agent_factory | callable \| None；None | 模型分析代理注入点；默认ResearchAgent |
+| budget_factory | callable \| None；None | 每卡预算工厂；生产图使用active计时 |
 
 ## 运行输入
 
@@ -45,11 +50,11 @@ def execute(self, batch):
 
 ## 异常与限制
 
-缺annotation为KeyError；结构、引用、模型或预算错误向外传播，可能中止整次作业。本节点没有后续AgentNode的异常升级外壳。空events生成空cards。
+配置错误在运行前拒绝；每事件的annotation、结构、引用、模型或预算错误收集为AnalysisFailure。处理完本批后，如有失败则保存AnalysisCheckpoint并抛InitialAnalysisFailed；已成功卡片保留，不生成正常报告。空events生成空cards。
 
 ## 状态与副作用
 
-覆盖batch.trace、budgets和cards。fixture模式离线；模型模式调用模型并累计预算，不在此保存业务文件。
+覆盖batch.trace、budgets和cards。fixture模式离线；模型模式调用模型并累计活动处理预算，其他卡的等待时间不计入。checkpoint_path用于失败审计；agent_factory和budget_factory是依赖注入点。失败检查点保留成功结果，不自动恢复或继续成稿。
 
 ## 输入输出示例
 
@@ -67,7 +72,7 @@ def analyze_events():
     assert len(batch["cards"]) == 3 and batch["budgets"] == {}
     assert {card.analysis_source for card in batch["cards"]} == {"fixture"}
     error = expect_error(
-        KeyError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
+        RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
     return {
         "cards": 3,
@@ -84,7 +89,7 @@ def analyze_events():
   "cards": 3,
   "analysis_source": "fixture",
   "budget_entries": 0,
-  "missing_annotation": "KeyError"
+  "missing_annotation": "InitialAnalysisFailed"
 }
 ```
 

@@ -1,5 +1,7 @@
 # SaveRun：保存报告、证据卡与运行记录
 
+当前实现：[operators/report/save.py](../../../src/sage_vllm_daily/operators/report/save.py)；顶层接线见 [workflows/daily.py](../../../src/sage_vllm_daily/workflows/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+
 分类：汇总与报告输出。SAGE类型：SinkFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L159)。本文说明当前实现；示例使用合成输入和离线代理。
@@ -44,7 +46,7 @@ def execute(self, batch):
 
 ## 异常与限制
 
-路径冲突、缺字段、序列化、写盘或rename错误直接传播，可能留下.pending。没有覆盖/回滚/断点恢复承诺；pending不是完整结果。
+落盘前先校验ReportBatch，字段缺失、未终结卡片和身份不一致会在写文件前失败。路径冲突、序列化、写盘或rename错误直接传播，可能留下.pending。没有覆盖/回滚/断点恢复承诺；pending不是完整结果。首次分析失败审计由分析阶段保存，不经过SaveRun。
 
 ## 状态与副作用
 

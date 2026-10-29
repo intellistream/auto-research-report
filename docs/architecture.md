@@ -2,6 +2,14 @@
 
 逐算子接口、输入输出与示例见[算子手册](operators/README.md)，公共对象见[数据结构索引](contracts/README.md)。
 
+## 协作实现布局
+
+顶层执行入口为 [workflows/daily.py](../src/sage_vllm_daily/workflows/daily.py)，按搜索/输入准备、首次分析、审查/修订、报告四段调用可组合子图；子图不创建、提交或关闭顶层环境。节点实现分别位于 operators/search、analysis、review、report，旧 pipeline.py 与 review/graph.py 保留兼容导出。当前节点数和连接不因文件拆分改变。
+
+四段业务交接使用 [contracts/stages.py](../src/sage_vllm_daily/contracts/stages.py) 中的模型校验，通过显式适配保留现有batch字典调用。运行时消息、trace和资源位于 runtime/，不包含在业务JSON中。详见[阶段契约](contracts/stages.md)、[协作指南](contributing/workflows.md)与[离线调试](offline-debugging.md)。
+
+图执行的单卡预算采用累计活动处理时间；等待其他卡不计入，token和工具调用跨轮累计。首次分析错误保存成功卡片、失败清单和trace到本次运行的.failed目录，不写正常草稿。离线阶段JSON重放会创建新预算，不是生产恢复能力。后文既有流程与产物说明在此基础上阅读。
+
 最近核对：**2026-10-29，T14 不相关判定审查**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
 `collect` 是另一条独立执行链：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集实现为 GitHub。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
@@ -332,11 +340,12 @@ review_log.before 与最终卡计算，不增添卡片身份字段。原 relevan
 | 卡片守卫触发或 reviewer 主动升级 | 保存 escalated 卡及未解决问题，相关卡只进“待核实”；其余步骤完成时 CLI 返回 0 |
 | 报告守卫触发或主动升级 | 保存安全回退草稿、问题和失败候选日志；manifest.report_review=escalated，完成写盘时 CLI 返回 0 |
 | 报告 reviewer/composer 的 HarnessError、ValueError、TypeError | 循环捕获并以 `agent_error` 升级；不持久化异常正文 |
-| 快照不完整、来源模式错误、事件超预算、初始分析错误 | 不伪装成空更新或放行；向上传播，CLI 返回非零 |
+| 快照不完整、来源模式错误、事件超预算 | 不伪装成空更新或放行；向上传播，CLI 返回非零 |
+| 初始分析错误 | 保存已完成卡片、失败列表、trace及status=failed清单到本次.failed目录；不写正常报告，CLI返回非零 |
 | 卡片审查、补查、修订与代理初始化异常 | 转 escalated；保留审计，node_error 仅记录节点与异常类型，不记录可能含密钥的异常原文 |
 | round 超过 max_rounds + 1 | MergeRework 转 escalated 并记录 guard_bug；不再调用代理 |
 | 重复终态、未知 card_id、冲突 run 上下文 | CollectCards 报错，不能静默计数或重复生成报告 |
-| 初次 AnalyzeEvents 预算耗尽 | 还未进入卡片循环，属于运行失败，不保证能产出 escalated 卡 |
+| 初次 AnalyzeEvents 预算耗尽 | 还未进入卡片循环，记录为分析失败并保存检查点；不伪造 escalated 卡 |
 | 写盘失败或 SAGE 结束但没有最终 manifest | 返回非零；可能保留 `.pending`，不得当作成功产物；完整性不能仅凭目录存在判断 |
 
 自动审查升级与运行失败是不同结果。退出 0 / draft_ready 都不代表事实审核通过；须同时查看卡片状态、

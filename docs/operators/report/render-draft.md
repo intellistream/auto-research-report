@@ -1,5 +1,7 @@
 # RenderDraft：组织并渲染报告草稿
 
+当前实现：[operators/report/render.py](../../../src/sage_vllm_daily/operators/report/render.py)；顶层接线见 [workflows/daily.py](../../../src/sage_vllm_daily/workflows/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+
 分类：汇总与报告输出。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L93)。本文说明当前实现；示例使用合成输入和离线代理。
@@ -42,7 +44,7 @@ def execute(self, batch):
 
 ## 异常与限制
 
-重复卡ID、栏目配置缺失/重复等错误抛ValueError。零卡正常生成含范围说明的空报告；关闭卡片审查不等于卡片已获放行。
+先校验ReviewedBatch，重复卡ID、身份不匹配或未终结且未关闭审查的卡片会在组稿前抛ValidationError（ValueError子类）。栏目配置缺失/重复等错误抛ValueError。零卡正常生成含范围说明的空报告；关闭卡片审查不等于卡片已获放行。输出经RenderedBatch校验。
 
 ## 状态与副作用
 
@@ -87,7 +89,7 @@ def render_draft():
     "pending"
   ],
   "markdown_type": "str",
-  "duplicate_card": "ValueError"
+  "duplicate_card": "ValidationError"
 }
 ```
 

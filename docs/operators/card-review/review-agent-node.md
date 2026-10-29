@@ -1,5 +1,7 @@
 # ReviewAgentNode：逐轮审查卡片并决定下一步
 
+当前实现：[operators/review/review.py](../../../src/sage_vllm_daily/operators/review/review.py)；顶层接线见 [workflows/daily.py](../../../src/sage_vllm_daily/workflows/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+
 分类：卡片审查与修订。SAGE类型：_AgentNode（继承MapFunction）。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L308)。本文说明当前实现；示例使用合成输入和离线代理。

@@ -1,0 +1,137 @@
+import hashlib
+import json
+from datetime import date, datetime, timedelta
+from importlib.metadata import version
+from pathlib import Path
+from uuid import uuid4
+
+from sage.runtime import LocalEnvironment
+
+from sage_vllm_daily.collectors.snapshot import (
+    REPORT_TZ,
+    daily_window,
+    read_snapshot,
+)
+from sage_vllm_daily.config import ModelConfig, personal_api_key
+from sage_vllm_daily.operators.report.save import SaveRun
+from sage_vllm_daily.reporting import (
+    ReportProfile,
+)
+from sage_vllm_daily.review.report_loop import (
+    ReportComposer,
+    ReportReviewer,
+)
+from sage_vllm_daily.runtime.card import CardGraphResources
+from sage_vllm_daily.schemas import LoopGuardConfig
+from sage_vllm_daily.workflows.analysis import build_analysis_stage
+from sage_vllm_daily.workflows.report import build_report_stage
+from sage_vllm_daily.workflows.review import build_card_review_graph
+from sage_vllm_daily.workflows.search import build_search_stage
+
+
+def run_pipeline(
+    snapshot_path: Path,
+    day: date,
+    output_root: Path,
+    *,
+    annotations_path: Path | None = None,
+    synthetic: bool = False,
+    backend: str | None = None,
+    max_events: int = 20,
+    max_review_rounds: int = 8,
+    max_tokens_per_card: int = 16384,
+    max_tool_calls_per_card: int = 16,
+    max_seconds_per_card: int = 120,
+    no_review: bool = False,
+    report_reviewer: ReportReviewer | None = None,
+    report_composer: ReportComposer | None = None,
+    report_profile: ReportProfile | None = None,
+) -> Path:
+    if max_events < 1:
+        raise ValueError("--max-events must be positive")
+    guard = LoopGuardConfig(
+        max_rounds=max_review_rounds,
+        max_tokens_per_card=max_tokens_per_card,
+        max_tool_calls_per_card=max_tool_calls_per_card,
+        max_seconds_per_card=max_seconds_per_card,
+    )
+    snapshot = read_snapshot(snapshot_path)
+    if not snapshot.collection_complete:
+        raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
+    expected = "synthetic" if synthetic else "github"
+    if any(event.provenance != expected for event in snapshot.events):
+        raise ValueError("Snapshot provenance does not match demo/run mode")
+    if annotations_path and not synthetic:
+        raise ValueError("Fixture annotations are permitted only for synthetic demos")
+    annotations = (
+        json.loads(annotations_path.read_text(encoding="utf-8")) if annotations_path else None
+    )
+    config = None
+    if annotations is None:
+        personal_api_key()  # Fail before submitting the graph; never persist the key.
+        config = ModelConfig.from_env(backend)
+    start, end = daily_window(day)
+    run_id = uuid4().hex[:12]
+    mode = "fixture_demo" if annotations is not None else ("llm_demo" if synthetic else "live")
+    destination = output_root.resolve() / day.isoformat() / f"{mode}-{run_id}"
+    metadata = {
+        "run_id": run_id,
+        "created_at": datetime.now(REPORT_TZ).isoformat(),
+        "report_date": day.isoformat(),
+        "timezone": "Asia/Shanghai",
+        "window_start": start.isoformat(),
+        "window_end_exclusive": end.isoformat(),
+        "mode": mode,
+        "source_sha256": hashlib.sha256(snapshot_path.read_bytes()).hexdigest(),
+        "sage_version": version("isage"),
+        "model": config.model if config else None,
+        "base_url": config.base_url if config else None,
+        "review_enabled": not no_review,
+        "review_mode": "disabled"
+        if no_review
+        else "rule_only"
+        if annotations is not None
+        else "rule_and_llm",
+        "review_guard": guard.model_dump(),
+        "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
+    }
+    env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
+    resources = CardGraphResources()
+    try:
+        batches = build_search_stage(env, snapshot, day, max_events)
+        analyzed = build_analysis_stage(
+            batches,
+            annotations,
+            config,
+            guard,
+            checkpoint_path=destination.with_name(destination.name + ".failed") / "analysis.json",
+        )
+        reviewed = build_card_review_graph(
+            env,
+            analyzed,
+            run_id,
+            guard,
+            demo=annotations is not None,
+            no_review=no_review,
+            config=config,
+            as_of=end - timedelta(microseconds=1),
+            resources=resources,
+        )
+        build_report_stage(
+            reviewed,
+            day,
+            synthetic,
+            guard,
+            reviewer=report_reviewer,
+            composer=report_composer,
+            profile=report_profile,
+        ).sink(SaveRun, destination, metadata)
+        env.submit(autostop=True)
+    finally:
+        try:
+            resources.close()
+        finally:
+            env.close()
+    if not (destination / "manifest.json").is_file():
+        raise RuntimeError("SAGE finished without a complete output manifest")
+    return destination

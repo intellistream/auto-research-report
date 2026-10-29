@@ -17,6 +17,8 @@ SaveRun落盘：
 
 先写destination.pending，成功后rename为destination。pending可能是失败残留，不能消费为完成结果。manifest.status=draft_ready、review_status=needs_review；report_review单独表示auto_passed/escalated。自动放行不等于人工批准，也不触发发布。
 
+首次分析异常在正常报告目录之外保存 `.failed/analysis.json`、`analysis.trace.jsonl` 和失败清单，保留成功卡片与安全错误类型，不生成正常草稿。失败状态不是 draft_ready。保存节点当前实现位于 [operators/report/save.py](../../src/sage_vllm_daily/operators/report/save.py)，落盘前校验 ReportBatch；详见[阶段契约](stages.md)。
+
 report_review_issues是ReviewIssue的JSON列表，report_review_reason是升级原因或None，report_review_log是逐轮记录。来源文件和证据的身份可追溯，不应在文档复制真实运行日志、密钥或认证头。
 
 ### ReportEntry

@@ -1,5 +1,7 @@
 # 算子接口手册
 
+协作开发按[四个子流程](../contributing/workflows.md)认领；本手册仍保留原有五类导航，避免改变既有文档入口。顶层构图在 workflows/daily.py，节点实际实现在 operators/，旧 pipeline.py/review/graph.py 兼容导出。阶段业务契约见[交接模型](../contracts/stages.md)，人员均在[职责表](../contributing/ownership.md)登记。节点名称、数量和连接保持原图一致。
+
 按职责分五类：采集与归档、输入与筛选、事件分析与卡片生成、卡片审查与修订、汇总与报告输出。
 
 用户提供的主流程图从SnapshotSource到SaveRun，共16个执行实例；ReworkCards和TerminalCards各有两个实例，对应14个类。加上采集与归档4个类，本手册说明18个公共算子类。内部_AgentNode、普通Agent服务和构图函数不另算业务节点，依赖在相关页面解释。
