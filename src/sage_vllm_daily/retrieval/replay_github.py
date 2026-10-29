@@ -99,13 +99,8 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
             or query.end_inclusive != upper
             or query.parent_id != parent_id
         ):
-            raise ValueError(
-                f"GitHub query differs from Request/split plan: {query.query_id}"
-            )
-        if (
-            bundle.schema_version == "1.1"
-            and query.query_id != f"github:query:{index:06d}"
-        ):
+            raise ValueError(f"GitHub query differs from Request/split plan: {query.query_id}")
+        if bundle.schema_version == "1.1" and query.query_id != f"github:query:{index:06d}":
             raise ValueError("GitHub query IDs do not follow collector traversal order")
         if query.status == "split":
             seconds = int((upper - lower).total_seconds())
@@ -131,6 +126,8 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
             )
     if index != len(saved_queries):
         raise ValueError("GitHub query plan has extra or detached split children")
+    if sum(q.status == "split" for q in saved_queries) > bundle.request.budget.max_query_splits:
+        raise ValueError("GitHub split tree exceeds the Request split budget")
 
 
 def _rebuild_trace(saved, raws, root, failures):
@@ -145,9 +142,7 @@ def _rebuild_trace(saved, raws, root, failures):
     )
     if not raws:
         if saved.status != "partial" or saved.response_ids or not failures:
-            raise ValueError(
-                f"Search trace has no archived response/failure: {saved.query_id}"
-            )
+            raise ValueError(f"Search trace has no archived response/failure: {saved.query_id}")
         rebuilt.status = "partial"
         return rebuilt, set(), True
 
@@ -162,16 +157,12 @@ def _rebuild_trace(saved, raws, root, failures):
         if _query_of(raw) != expected:
             raise ValueError("Archived search URL differs from the saved query")
         if raw.page_offset != rebuilt.pages:
-            raise ValueError(
-                f"GitHub attempt offset differs from collector: {saved.query_id}"
-            )
+            raise ValueError(f"GitHub attempt offset differs from collector: {saved.query_id}")
         if raw.page_offset != last_offset:
             retry_index = 0
             last_offset = raw.page_offset
         if raw.retry_index != retry_index:
-            raise ValueError(
-                f"GitHub retry sequence differs from collector: {saved.query_id}"
-            )
+            raise ValueError(f"GitHub retry sequence differs from collector: {saved.query_id}")
         retry_index += 1
         if raw.error is not None or raw.status_code != 200:
             # Retried failures and truncated streaming attempts are not pages.
@@ -181,8 +172,7 @@ def _rebuild_trace(saved, raws, root, failures):
         if not decoded:
             # Archived HTTP 200 is not consumed until json.loads succeeds.
             if not any(
-                f.code == "invalid_json" and f.response_id == raw.response_id
-                for f in failures
+                f.code == "invalid_json" and f.response_id == raw.response_id for f in failures
             ):
                 raise ValueError("Malformed GitHub JSON lacks its collector failure")
             broken = True
@@ -221,7 +211,7 @@ def _rebuild_trace(saved, raws, root, failures):
 
 def _status_of(rebuilt, seen_items, has_children, failures):
     if has_children:
-        if rebuilt.total_count is None or not (
+        if rebuilt.pages != 1 or rebuilt.total_count is None or not (
             rebuilt.total_count > 1000 or rebuilt.incomplete_results
         ):
             raise ValueError("GitHub split has no truncated search evidence")
