@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L93)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `RenderDraft` | 组稿 | `CollectCards` | `ReportReviewLoopOperator` |
+
 ## 职责与流程位置
 
 CollectCards → RenderDraft → ReportReviewLoopOperator。compose_report按来源和状态组织五栏，render_structured_report只渲染。放行且相关的卡进入正文；升级或未获放行的相关卡列待核实；确认不相关的卡不进正文。重点排序依据profile，不添加新证据。

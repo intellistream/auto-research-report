@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `AnalyzeEvents` | 首次分析 | `SelectDailyEvents` | `ExplodeCards` |
+
 ## 职责与流程位置
 
 SelectDailyEvents → AnalyzeEvents → ExplodeCards。按事件顺序分析；annotations存在则校验Analysis并构造fixture卡，否则为每卡创建共享Budget，调用 ResearchAgent.analyze。后续审查、补查、修订继续使用该预算。提示词为 agents/prompts/research_system.md；修订不是在本节点完成。

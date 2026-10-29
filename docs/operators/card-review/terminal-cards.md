@@ -4,6 +4,15 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L86)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下实例与标签按 [README 当前算子图](../../../README.md#当前算子图)核对；过滤节点的 `_1` 是图中实例后缀，不是另一种算子类。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `TerminalCards` | 放行 / 升级 | `ReviewAgentNode` | `CollectCards` |
+| `TerminalCards_1` | 审查关闭 / 空批次 | `ExplodeCards` | `CollectCards` |
+
 ## 职责与流程位置
 
 TerminalCards为ReviewAgentNode → CollectCards，放行passed或升级escalated消息；TerminalCards_1为ExplodeCards → CollectCards，直接传递EmptyBatch、关闭审查的消息或已升级消息。它与ReworkCards的判定互补。_1是图中实例后缀，源码没有TerminalCards_1类。

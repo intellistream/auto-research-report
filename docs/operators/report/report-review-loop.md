@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L113)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `ReportReviewLoopOperator` | 报告审查 | `RenderDraft` | `SaveRun` |
+
 ## 职责与流程位置
 
 RenderDraft → 本节点内部run_report_review_loop → SaveRun。重新从卡片构造reference，规则核对跨条目数字、来源、栏目、状态和限制。报告级循环在一个算子内部，不经过卡片反馈边。默认不调用模型，CLI未接报告LLM参数。报告使用独立report:<day>预算，不继续消耗某一卡预算。

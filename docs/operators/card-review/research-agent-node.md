@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L387)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `ResearchAgentNode` | 重写 / 重新分析 | `SearchAgentNode` | `MergeRework` |
+
 ## 职责与流程位置
 
 SearchAgentNode → ResearchAgentNode → card_rework反馈 → MergeRework。调用ResearchAgent.revise，记录修订结果，再回到审查；修订本身不自动放行。v1事件身份不可改；循环回填历史、证据和状态。相关性误判可触发重新分析；生产v2完整重新分析仍保守返回cannot_fix。提示词为agents/prompts/research_revise.md，首次分析提示词与此不同。

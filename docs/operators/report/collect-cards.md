@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L409)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `CollectCards` | 收齐 · 恢复顺序 | `TerminalCards`、`TerminalCards_1` | `RenderDraft` |
+
 ## 职责与流程位置
 
 TerminalCards、TerminalCards_1 → CollectCards → RenderDraft。按run_id维护pending与completed，收到所有预期ID后一次性输出批次；EmptyBatch在预期ID为空时立即输出。它不进行推理环节分类。

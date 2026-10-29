@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L138)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `ExplodeCards` | 拆成单卡 | `AnalyzeEvents` | `ReworkCards`、`TerminalCards_1` |
+
 ## 职责与流程位置
 
 AnalyzeEvents → ExplodeCards → ReworkCards 或 TerminalCards_1。建立expected_ids并取得/创建每卡Budget。启用审查时要求全新pending卡，对v1卡补正文EvidenceItem，按locator去重。初始message.round=1，card.round仍为0，直到开始审查时同步。不相关卡同样进入审查。

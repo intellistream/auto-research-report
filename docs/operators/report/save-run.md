@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L159)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `SaveRun` | 保存待审草稿 | `ReportReviewLoopOperator` | 草稿与审计文件 |
+
 ## 职责与流程位置
 
 ReportReviewLoopOperator → SaveRun → 文件。先创建destination同名加.pending的临时目录，写完events/cards/report/review/trace/manifest后rename为最终目录。run_pipeline在SAGE执行结束后还会检查最终manifest存在。

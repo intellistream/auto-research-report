@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L359)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `SearchAgentNode` | 定向补查 | `ReworkCards_1` | `ResearchAgentNode` |
+
 ## 职责与流程位置
 
 ReworkCards_1 → SearchAgentNode → ResearchAgentNode。没有搜索问题时不初始化SearchAgent，直接透传。每个问题需对应一个SearchOutcome；按locator去重，补查到旧材料不算新证据。evidence_gap连续无新证据达到限制时升级。真实SearchAgent使用lookup/github.py与lookup/arxiv.py，必要时由模型选择工具；提示词为agents/prompts/search_system.md。

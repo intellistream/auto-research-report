@@ -4,6 +4,14 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/retrieval/pipeline.py#L31)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 图中位置
+
+本类位于 [README 当前算子图](../../../README.md#当前算子图)下方的采集图；图中使用短ID，标签保留实际类名。
+
+| 图中ID | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `Checkpoint` | PersistCollectionCheckpoint / 保存采集包 | `Retrieval` | `Receipt`；另保存采集文件 |
+
 ## 职责与流程位置
 
 SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt。save_collection生成审计文件、snapshot-v1兼容投影、文件清单及哈希，再将staging改名为最终目录；读取manifest计算检查点哈希。
