@@ -12,6 +12,7 @@
 
 | 接入方式 | 输入 | 下游 |
 | --- | --- | --- |
+| `run --collect` | 现场采集得到的 `CollectionBundle`（先跑 `collect` 链） | `AnalyzeEvents` |
 | `run --collection <archive>` | 已验证的 1.1 `CollectionBundle` | `AnalyzeEvents` |
 | `run --input <snapshot>`（默认） | 快照 JSON | `SnapshotSource → SelectDailyEvents` |
 

@@ -87,4 +87,6 @@ class EvidenceGap(Handoff):
 4. 事件发现仍来自 `CollectionBundle.events`，不做候选发现与相关性筛选；`collect` 仍需先执行。
 5. 未取到材料的事件保留，并写入 `evidence_gaps`（版本化）；运行期 `batch["search"]` 另留计数。
 
-仍待推进：一次命令完成检索→分析（需网络发现）、证据截断标记、Review 规则消费缺口、arXiv 事件进入首次分析。
+已补：`run --collect` 把采集与分析串成一条命令（窗口取 `--date`，复用 `collect` 链与回放校验，缺模型配置时先失败）。
+
+仍待推进：证据截断标记、Review 规则消费缺口、arXiv 事件进入首次分析、真实网络下一次完整的检索→分析运行。

@@ -90,10 +90,13 @@ def timed_handler(*, prs=(1,), comments=True, body="Kernel improvement"):
     return respond
 
 
-def collect(tmp_path, responder=None, *, budget=None):
+def collect(tmp_path, responder=None, *, budget=None, req=None):
+    base = request() if req is None else req
+    if budget is not None:
+        base = base.model_copy(update={"budget": budget})
     with httpx.Client(transport=httpx.MockTransport(responder or timed_handler())) as client:
         return collect_github(
-            request() if budget is None else request().model_copy(update={"budget": budget}),
+            base,
             tmp_path,
             client=client,
             now=lambda: NOW,
@@ -339,3 +342,105 @@ def test_pipeline_refuses_partial_collection(tmp_path):
     archive = save_collection(partial, staging, tmp_path / "archive")
     with pytest.raises(ValueError, match="incomplete"):
         run_pipeline(None, DAY, tmp_path / "out", collection_path=archive)
+
+
+def stub_collector():
+    """A collector with the same signature as `run_collection`'s seam."""
+
+    def stub(request, root):
+        return collect(root, req=request)
+
+    return stub
+
+
+def run_args(**overrides):
+    from types import SimpleNamespace
+
+    base = dict(collect=True, date=DAY, repository=None, keyword=None, category=None)
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def test_run_collect_builds_a_dated_request_from_the_report_day():
+    from sage_vllm_daily.cli import collection_request_for_run
+
+    request = collection_request_for_run(run_args(repository=[REPO], keyword=["KV cache"]))
+    assert request.window == Window.for_day(DAY), "the window follows --date, not the caller"
+    assert [source.source_type for source in request.sources] == ["github", "arxiv"]
+    assert request.sources[0].repositories == [REPO]
+    assert request.sources[1].queries == ['all:"KV cache"']
+
+
+def test_run_collect_rejects_missing_or_stray_selectors():
+    from sage_vllm_daily.cli import collection_request_for_run
+
+    with pytest.raises(ValueError, match="requires --repository"):
+        collection_request_for_run(run_args())
+    with pytest.raises(ValueError, match="require --collect"):
+        collection_request_for_run(run_args(collect=False, repository=[REPO]))
+    with pytest.raises(ValueError, match="--category requires --keyword"):
+        collection_request_for_run(run_args(category=["cs.DC"]))
+
+
+def test_collect_mode_fails_fast_before_spending_the_collection(tmp_path, monkeypatch):
+    from sage_vllm_daily.cli import collection_request_for_run
+    from sage_vllm_daily.orchestration.daily import run_pipeline
+
+    monkeypatch.delenv("SAGE_CODEX_API_KEY", raising=False)
+    root = tmp_path / "collections"
+    with pytest.raises(ValueError, match="SAGE_CODEX_API_KEY"):
+        run_pipeline(
+            None,
+            DAY,
+            tmp_path / "out",
+            collection_request=collection_request_for_run(run_args(repository=[REPO])),
+            collection_root=root,
+            collector=stub_collector(),
+        )
+    assert not root.exists(), "no archive may be produced for a run that cannot analyze"
+
+
+def test_collect_mode_reports_the_partial_archive_it_just_wrote(tmp_path, monkeypatch):
+    from sage_vllm_daily.cli import collection_request_for_run
+    from sage_vllm_daily.orchestration.daily import run_pipeline
+
+    monkeypatch.setenv("SAGE_CODEX_API_KEY", "test-key")
+    root = tmp_path / "collections"
+    with pytest.raises(ValueError, match="incomplete") as error:
+        run_pipeline(
+            None,
+            DAY,
+            tmp_path / "out",
+            collection_request=collection_request_for_run(run_args(repository=[REPO])).model_copy(
+                update={"budget": Budget(max_pages=1)}
+            ),
+            collection_root=root,
+            collector=stub_collector(),
+        )
+    archives = list(root.glob(f"{DAY}/*"))
+    assert len(archives) == 1
+    assert str(archives[0]) in str(error.value), (
+        "the operator must be told which archive to inspect"
+    )
+
+
+def test_complete_collection_reaches_analysis_and_reports_the_model_failure(tmp_path, monkeypatch):
+    from sage_vllm_daily.cli import collection_request_for_run
+    from sage_vllm_daily.operators.analysis.analyze import InitialAnalysisFailed
+    from sage_vllm_daily.orchestration.daily import run_pipeline
+
+    monkeypatch.setenv("SAGE_CODEX_API_KEY", "test-key")
+    # No model endpoint is reachable in tests, so analysis must fail closed while the
+    # checkpoint keeps the selected events and their evidence.
+    with pytest.raises((InitialAnalysisFailed, OSError, RuntimeError)) as error:
+        run_pipeline(
+            None,
+            DAY,
+            tmp_path / "out",
+            collection_request=collection_request_for_run(run_args(repository=[REPO])),
+            collection_root=tmp_path / "collections",
+            collector=stub_collector(),
+        )
+    checkpoint = getattr(error.value, "checkpoint", None)
+    assert checkpoint is not None, "collection and prepared input must have succeeded"
+    assert checkpoint.events, "SearchEvents selected the day's events from the archive"

@@ -39,6 +39,9 @@ def run_pipeline(
     output_root: Path,
     *,
     collection_path: Path | None = None,
+    collection_request=None,
+    collection_root: Path = Path("collections"),
+    collector=None,
     annotations_path: Path | None = None,
     synthetic: bool = False,
     backend: str | None = None,
@@ -60,13 +63,31 @@ def run_pipeline(
         max_tool_calls_per_card=max_tool_calls_per_card,
         max_seconds_per_card=max_seconds_per_card,
     )
-    if (snapshot_path is None) == (collection_path is None):
-        raise ValueError("Provide exactly one of a snapshot path or a verified collection")
+    given = [
+        snapshot_path is not None,
+        collection_path is not None,
+        collection_request is not None,
+    ]
+    if sum(given) != 1:
+        raise ValueError(
+            "Provide exactly one of a snapshot path, a verified collection, or a collection request"
+        )
+    collected = collection_request is not None
+    if collected:
+        # A collection can take minutes; never spend it on a run that cannot analyze.
+        if annotations_path is None:
+            personal_api_key()
+        from sage_vllm_daily.retrieval.pipeline import run_collection
+
+        collection_path = run_collection(collection_request, collection_root, collector=collector)
     collection = None
     if collection_path is not None:
         collection = replay_collection(collection_path)
         if collection.status != "complete":
-            raise ValueError("Collection is incomplete; no normal draft will be generated")
+            raise ValueError(
+                "Collection is incomplete; no normal draft will be generated. "
+                f"Inspect the archive at {collection_path}"
+            )
         snapshot = snapshot_v1(collection)
         source_digest = hashlib.sha256((collection_path / "manifest.json").read_bytes()).hexdigest()
     else:
@@ -99,7 +120,12 @@ def run_pipeline(
         "window_end_exclusive": end.isoformat(),
         "mode": mode,
         "source_sha256": source_digest,
-        "source_mode": "collection" if collection is not None else "snapshot",
+        "source_mode": "collected"
+        if collected
+        else "collection"
+        if collection is not None
+        else "snapshot",
+        "collection_run_id": collection.run_id if collection is not None else None,
         "sage_version": version("isage"),
         "model": config.model if config else None,
         "base_url": config.base_url if config else None,

@@ -4,7 +4,7 @@
 
 | 阶段 | 输入 | 输出 | 关键约束 |
 | --- | --- | --- | --- |
-| 搜索与输入准备 | Snapshot、日期、事件上限 | PreparedInput | 采集完整；事件唯一且与原快照一致；筛日、去重和预算上限由输入准备节点执行 |
+| 搜索与输入准备 | Snapshot 或已验证采集包、日期、事件上限 | PreparedInput | 采集完整；事件唯一且与原快照一致；筛日、选材料与字符预算由输入准备节点执行，缺失原因记入 `evidence_gaps` |
 | 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 每个事件有一张卡，卡片身份与原事件相符，顺序与输入一致 |
 | 审查与修订 | AnalyzedBatch、审查配置 | ReviewedBatch | 卡片终结或显式关闭审查；保留逐轮记录；关闭审查不代表通过 |
 | 报告 | ReviewedBatch、报告配置 | ReportBatch | 结构报告、Markdown、报告审查状态与日志齐全 |
