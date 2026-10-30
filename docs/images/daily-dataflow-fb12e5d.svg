@@ -1,0 +1,495 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3490" height="8442" viewBox="0 0 3490 8442" role="img" aria-label="日报主链信息补全"><title>日报主链信息补全</title><defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#333"></path></marker></defs><style>text{font-family:'Microsoft YaHei','Noto Sans CJK SC',sans-serif}svg{background:white}</style><text id="label-0" x="1760" y="48" text-anchor="middle" font-size="28" fill="#222"><tspan x="1760" dy="0">日报主链：消息、字段变化与终态</tspan></text>
+<text id="label-1" x="1760" y="87" text-anchor="middle" font-size="19" fill="#222"><tspan x="1760" dy="0">矩形＝数据；斜框＝算子；箭头标读取或修改；保持原有 16 个算子与分支</tspan></text>
+<text id="label-2" x="1760" y="117" text-anchor="middle" font-size="17" fill="#222"><tspan x="1760" dy="0">依据 main · fb12e5d · 静态代码核对 · 不展示停止信号</tspan></text>
+<g id="Snapshot" data-box="outer" data-kind="data"><rect x="1450" y="170" width="800" height="64" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-3" x="1850" y="202" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">Snapshot</tspan></text>
+</g>
+<g id="SnapshotSource" data-box="outer" data-kind="operator"><polygon points="1474,374 2250,374 2226,484 1450,484" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-4" x="1850" y="405" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">读入快照 · SnapshotSource</tspan></text>
+<text id="label-5" x="1850" y="439" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">execute() 无上游参数；仅发出一个 batch</tspan></text>
+</g>
+<path id="edge-0" data-from="Snapshot" data-to="SnapshotSource" d="M1850,234 L1850,374" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1743.96875" y="290" width="211.0625" height="28" fill="white"></rect><text id="label-6" x="1850" y="311" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">整个 Snapshot；构造输入</tspan></text>
+<g id="B0" data-box="outer" data-kind="data"><rect x="1450" y="614" width="800" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-7" x="1850" y="646" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">batch</tspan></text>
+<rect x="1466" y="664" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-8" x="1480" y="689" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">snapshot：输入对象引用</tspan></text>
+</g>
+<path id="edge-1" data-from="SnapshotSource" data-to="B0" d="M1850,484 L1850,614" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1736.875" y="535" width="225.9013671875" height="28" fill="white"></rect><text id="label-9" x="1850" y="556" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">新建 batch；保存 snapshot</tspan></text>
+<g id="SelectDailyEvents" data-box="outer" data-kind="operator"><polygon points="1474,857 2250,857 2226,942 1450,942" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-10" x="1850" y="888" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">筛选当日事件 · SelectDailyEvents</tspan></text>
+</g>
+<path id="edge-2" data-from="B0" data-to="SelectDailyEvents" d="M1850,717 L1850,857" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1759.0078125" y="773" width="181.1142578125" height="28" fill="white"></rect><text id="label-11" x="1850" y="794" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 snapshot.events</tspan></text>
+<g id="param-SelectDailyEvents" data-box="outer" data-kind="data"><rect x="2330" y="848" width="390" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-12" x="2525" y="880" text-anchor="middle" font-size="20" fill="#222"><tspan x="2525" dy="0">构造参数</tspan></text>
+<rect x="2346" y="898" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-13" x="2360" y="923" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">day、max_events</tspan></text>
+</g>
+<path id="edge-3" data-from="param-SelectDailyEvents" data-to="SelectDailyEvents" d="M2330,899.5 L2250,899.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2250" y="843.5" width="80" height="28" fill="white"></rect><text id="label-14" x="2290" y="864.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="2290" dy="0">构造参数</tspan></text>
+<g id="B1" data-box="outer" data-kind="data"><rect x="1450" y="1122" width="800" height="142" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-15" x="1850" y="1154" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">batch</tspan></text>
+<rect x="1466" y="1172" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-16" x="1480" y="1197" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">snapshot</tspan></text>
+<rect x="1466" y="1211" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-17" x="1480" y="1236" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">events：筛选、去重并排序后的事件</tspan></text>
+</g>
+<path id="edge-4" data-from="SelectDailyEvents" data-to="B1" d="M1850,942 L1850,1122" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1595.359375" y="993" width="508.28125" height="78" fill="white"></rect><text id="label-18" x="1850" y="1014" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">新增 events；按 occurred_at 筛北京时间当日 [00:00, 次日00:00)</tspan><tspan x="1850" dy="25">按 event_id 去重；冲突报错；按 occurred_at / event_id 排序</tspan><tspan x="1850" dy="25">超过 max_events 报错，不截断</tspan></text>
+<g id="AnalyzeEvents" data-box="outer" data-kind="operator"><polygon points="1474,1404 2250,1404 2226,1489 1450,1489" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-19" x="1850" y="1435" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">首次分析 · AnalyzeEvents</tspan></text>
+</g>
+<path id="edge-5" data-from="B1" data-to="AnalyzeEvents" d="M1850,1264 L1850,1404" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1798.0859375" y="1320" width="102.94580078125" height="28" fill="white"></rect><text id="label-20" x="1850" y="1341" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 events</tspan></text>
+<g id="param-AnalyzeEvents" data-box="outer" data-kind="data"><rect x="2330" y="1395" width="390" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-21" x="2525" y="1427" text-anchor="middle" font-size="20" fill="#222"><tspan x="2525" dy="0">构造参数</tspan></text>
+<rect x="2346" y="1445" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-22" x="2360" y="1470" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">annotations、config、guard</tspan></text>
+</g>
+<path id="edge-6" data-from="param-AnalyzeEvents" data-to="AnalyzeEvents" d="M2330,1446.5 L2250,1446.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2250" y="1390.5" width="80" height="28" fill="white"></rect><text id="label-23" x="2290" y="1411.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="2290" dy="0">构造参数</tspan></text>
+<g id="B2" data-box="outer" data-kind="data"><rect x="1450" y="1649" width="800" height="259" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-24" x="1850" y="1681" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">batch</tspan></text>
+<rect x="1466" y="1699" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-25" x="1480" y="1724" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">snapshot</tspan></text>
+<rect x="1466" y="1738" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-26" x="1480" y="1763" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">events</tspan></text>
+<rect x="1466" y="1777" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-27" x="1480" y="1802" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">cards：每个事件一张初始 EvidenceCard；不相关卡也保留</tspan></text>
+<rect x="1466" y="1816" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-28" x="1480" y="1841" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">trace：新建共享 GraphTrace</tspan></text>
+<rect x="1466" y="1855" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-29" x="1480" y="1880" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">budgets：按卡 ID 保存预算；fixture 模式此处为空</tspan></text>
+</g>
+<path id="edge-7" data-from="AnalyzeEvents" data-to="B2" d="M1850,1489 L1850,1649" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1632.25" y="1530" width="435.84423828125" height="78" fill="white"></rect><text id="label-30" x="1850" y="1551" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">新增 cards、trace、budgets</tspan><tspan x="1850" dy="25">annotations 非空：直接生成 fixture 卡</tspan><tspan x="1850" dy="25">否则逐事件建 Budget，并调用 ResearchAgent.analyze</tspan></text>
+<g id="ExplodeCards" data-box="outer" data-kind="operator"><polygon points="1474,2048 2250,2048 2226,2183 1450,2183" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-31" x="1850" y="2079" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">拆成单卡消息 · ExplodeCards</tspan></text>
+<text id="label-32" x="1850" y="2113" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">返回消息列表；flatmap 逐条送出</tspan><tspan x="1850" dy="25">重复 card_id 报错；逐卡初始化异常转 escalated</tspan></text>
+</g>
+<path id="edge-8" data-from="B2" data-to="ExplodeCards" d="M1850,1908 L1850,2048" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1620.96875" y="1964" width="457.71728515625" height="28" fill="white"></rect><text id="label-33" x="1850" y="1985" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 cards、budgets、trace；原 batch 放入共享 context</tspan></text>
+<g id="param-ExplodeCards" data-box="outer" data-kind="data"><rect x="930" y="2064" width="390" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-34" x="1125" y="2096" text-anchor="middle" font-size="20" fill="#222"><tspan x="1125" dy="0">构造参数</tspan></text>
+<rect x="946" y="2114" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-35" x="960" y="2139" text-anchor="start" font-size="18" fill="#222"><tspan x="960" dy="0">run_id、guard、demo、no_review</tspan></text>
+</g>
+<path id="edge-9" data-from="param-ExplodeCards" data-to="ExplodeCards" d="M1320,2115.5 L1450,2115.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1345" y="2059.5" width="80" height="28" fill="white"></rect><text id="label-36" x="1385" y="2080.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1385" dy="0">构造参数</tspan></text>
+<g id="M0" data-box="outer" data-kind="data"><rect x="1450" y="2333" width="800" height="610" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-37" x="1850" y="2365" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">CardMessage：每张卡一条（以下列正常初值）</tspan></text>
+<rect x="1466" y="2383" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-38" x="1480" y="2408" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">run_id</tspan></text>
+<rect x="1466" y="2422" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-39" x="1480" y="2447" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">card：深拷贝原卡；新卡 card.round=0</tspan></text>
+<rect x="1466" y="2461" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-40" x="1480" y="2486" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">budget：复用原预算，或按 guard 新建；累计用量不清零</tspan></text>
+<rect x="1466" y="2500" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-41" x="1480" y="2525" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">context：CardBatch { run_id, batch, expected_ids }</tspan></text>
+<rect x="1466" y="2539" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-42" x="1480" y="2564" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">round=1；指消息当前待审轮次</tspan></text>
+<rect x="1466" y="2578" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-43" x="1480" y="2603" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">fingerprint_history=[]：各轮问题指纹集合</tspan></text>
+<rect x="1466" y="2617" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-44" x="1480" y="2642" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">unchanged=0：连续相同问题计数</tspan></text>
+<rect x="1466" y="2656" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-45" x="1480" y="2681" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">seen_content=set()：历史内容哈希</tspan></text>
+<rect x="1466" y="2695" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-46" x="1480" y="2720" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">empty_searches={}：按问题指纹记录空搜索次数</tspan></text>
+<rect x="1466" y="2734" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-47" x="1480" y="2759" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">verdict=None</tspan></text>
+<rect x="1466" y="2773" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-48" x="1480" y="2798" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">status=in_loop；初始化失败时整条消息转为升级终态</tspan></text>
+<rect x="1466" y="2812" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-49" x="1480" y="2837" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">record=None：当前未提交轮次记录</tspan></text>
+<rect x="1466" y="2851" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-50" x="1480" y="2876" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">review_log=[]：已提交轮次记录</tspan></text>
+<rect x="1466" y="2890" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-51" x="1480" y="2915" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">review_disabled=no_review</tspan></text>
+</g>
+<path id="edge-10" data-from="ExplodeCards" data-to="M0" d="M1850,2183 L1850,2333" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1583.71875" y="2231.5" width="532.55859375" height="53" fill="white"></rect><text id="label-52" x="1850" y="2252.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">非零卡：每张卡一条 CardMessage；重置 batch.review_log=[]</tspan><tspan x="1850" dy="25">启用审查时收紧预算；必要时补正文 EvidenceItem、按 locator 去重</tspan></text>
+<g id="ReworkCards" data-box="outer" data-kind="operator"><polygon points="1474,3083 2250,3083 2226,3193 1450,3193" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-53" x="1850" y="3114" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">保留需要审查的消息 · ReworkCards</tspan></text>
+<text id="label-54" x="1850" y="3148" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">execute(message) → bool；filter 为真时保留原消息</tspan></text>
+</g>
+<path id="edge-11" data-from="M0" data-to="ReworkCards" d="M1850,2943 L1850,3083" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1607.84375" y="2986.5" width="483.3125" height="53" fill="white"></rect><text id="label-55" x="1850" y="3007.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取消息类型、review_disabled、status</tspan><tspan x="1850" dy="25">仅非 EmptyBatch、未禁用审查、非 passed/escalated 时通过</tspan></text>
+<g id="M1" data-box="outer" data-kind="data"><rect x="1450" y="3323" width="800" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-56" x="1850" y="3355" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">CardMessage</tspan></text>
+<rect x="1466" y="3373" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-57" x="1480" y="3398" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">所有字段不变</tspan></text>
+</g>
+<path id="edge-12" data-from="ReworkCards" data-to="M1" d="M1850,3193 L1850,3323" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1661.484375" y="3244" width="376.03125" height="28" fill="white"></rect><text id="label-58" x="1850" y="3265" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">条件满足：流上保留原消息；方法本身返回 bool</tspan></text>
+<g id="MergeRework" data-box="outer" data-kind="operator"><polygon points="1474,3566 2250,3566 2226,3701 1450,3701" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-59" x="1850" y="3597" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">审查入口与轮次兜底 · MergeRework</tspan></text>
+<text id="label-60" x="1850" y="3631" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">上游 connect 将初始流与反馈流连接；此处不拼多卡</tspan><tspan x="1850" dy="25">round &gt; guard.max_rounds + 1 且非终态 → guard_bug 升级</tspan></text>
+</g>
+<path id="edge-13" data-from="M1" data-to="MergeRework" d="M1850,3426 L1850,3566" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1591.203125" y="3482" width="516.9384765625" height="28" fill="white"></rect><text id="label-61" x="1850" y="3503" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 round、终态字段；异常时还使用 card/budget/record/trace</tspan></text>
+<g id="param-MergeRework" data-box="outer" data-kind="data"><rect x="2330" y="3582" width="390" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-62" x="2525" y="3614" text-anchor="middle" font-size="20" fill="#222"><tspan x="2525" dy="0">构造参数</tspan></text>
+<rect x="2346" y="3632" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-63" x="2360" y="3657" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">guard：最大轮次限制</tspan></text>
+</g>
+<path id="edge-14" data-from="param-MergeRework" data-to="MergeRework" d="M2330,3633.5 L2250,3633.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2250" y="3577.5" width="80" height="28" fill="white"></rect><text id="label-64" x="2290" y="3598.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="2290" dy="0">构造参数</tspan></text>
+<g id="M2" data-box="outer" data-kind="data"><rect x="1450" y="3831" width="800" height="181" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-65" x="1850" y="3863" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">CardMessage</tspan></text>
+<rect x="1466" y="3881" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-66" x="1480" y="3906" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">正常：所有字段不变</tspan></text>
+<rect x="1466" y="3920" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-67" x="1480" y="3945" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">越界：status、card.final_status、card.review_status → escalated</tspan></text>
+<rect x="1466" y="3959" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-68" x="1480" y="3984" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">越界：提交本轮记录，追加 review_history / review_log / trace</tspan></text>
+</g>
+<path id="edge-15" data-from="MergeRework" data-to="M2" d="M1850,3701 L1850,3831" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1708" y="3752" width="283" height="28" fill="white"></rect><text id="label-69" x="1850" y="3773" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">正常原样传递；越界兜底则结束该卡</tspan></text>
+<g id="ReviewAgentNode" data-box="outer" data-kind="operator"><polygon points="1474,4172 2250,4172 2226,4307 1450,4307" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-70" x="1850" y="4203" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">卡片审查 · ReviewAgentNode</tspan></text>
+<text id="label-71" x="1850" y="4237" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">_begin_round → review → 守卫判断 → 必要时 _finish_round</tspan><tspan x="1850" dy="25">demo：规则审查；正常模型模式：规则 + LLM；已终态直接透传</tspan></text>
+</g>
+<path id="edge-16" data-from="M2" data-to="ReviewAgentNode" d="M1850,4012 L1850,4172" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1559.8515625" y="4065.5" width="579.42724609375" height="53" fill="white"></rect><text id="label-72" x="1850" y="4086.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 card、budget、round、run_id、context.batch.trace</tspan><tspan x="1850" dy="25">读取 fingerprint_history、unchanged、seen_content、empty_searches</tspan></text>
+<g id="param-ReviewAgentNode" data-box="outer" data-kind="data"><rect x="2330" y="4104.5" width="390" height="270" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-73" x="2525" y="4136.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="2525" dy="0">构造参数</tspan></text>
+<rect x="2346" y="4154.5" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-74" x="2360" y="4179.5" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">guard、demo=False、config=None</tspan></text>
+<rect x="2346" y="4193.5" width="358" height="60" fill="white" stroke="#999"></rect>
+<text id="label-75" x="2360" y="4218.5" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">as_of=None、resources=None</tspan><tspan x="2360" dy="25">agent=None</tspan></text>
+<rect x="2346" y="4257.5" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-76" x="2360" y="4282.5" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">as_of：此节点接收但当前不使用</tspan></text>
+<rect x="2346" y="4296.5" width="358" height="60" fill="white" stroke="#999"></rect>
+<text id="label-77" x="2360" y="4321.5" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">agent：可选注入</tspan><tspan x="2360" dy="25">resources：登记清理资源</tspan></text>
+</g>
+<path id="edge-17" data-from="param-ReviewAgentNode" data-to="ReviewAgentNode" d="M2330,4239.5 L2250,4239.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2250" y="4183.5" width="80" height="28" fill="white"></rect><text id="label-78" x="2290" y="4204.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="2290" dy="0">构造参数</tspan></text>
+<g id="M3" data-box="outer" data-kind="data"><rect x="1450" y="4457" width="800" height="440" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-79" x="1850" y="4489" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">CardMessage：通过或升级终态</tspan></text>
+<rect x="1466" y="4507" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-80" x="1480" y="4532" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">通过：card.final_status=passed；card.review_status=auto_passed</tspan></text>
+<rect x="1466" y="4546" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-81" x="1480" y="4571" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">升级：card.final_status=escalated；card.review_status=escalated</tspan></text>
+<rect x="1466" y="4585" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-82" x="1480" y="4610" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">status：对应 passed 或 escalated</tspan></text>
+<rect x="1466" y="4624" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-83" x="1480" y="4649" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">verdict：ReviewVerdict；decision 为 pass 或 escalate</tspan></text>
+<rect x="1466" y="4663" width="768" height="60" fill="white" stroke="#999"></rect>
+<text id="label-84" x="1480" y="4688" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">verdict 字段：card_id、round、decision、issues、claim_checks、</tspan><tspan x="1480" dy="25">escalate_reason；升级原因由审查或守卫 / 异常给出</tspan></text>
+<rect x="1466" y="4727" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-85" x="1480" y="4752" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">card.review_history、review_log：追加本轮结果；record=None</tspan></text>
+<rect x="1466" y="4766" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-86" x="1480" y="4791" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">round：本轮；_begin_round 同步 card.round / budget.round</tspan></text>
+<rect x="1466" y="4805" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-87" x="1480" y="4830" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">fingerprint_history、unchanged：完成审查后更新；预算累计，trace 追加</tspan></text>
+<rect x="1466" y="4844" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-88" x="1480" y="4869" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">run_id、context、review_disabled 等其余身份信息保留</tspan></text>
+</g>
+<path id="edge-18" data-from="ReviewAgentNode" data-to="M3" d="M1850,4307 L1850,4457" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1630.1875" y="4355.5" width="440.62353515625" height="53" fill="white"></rect><text id="label-89" x="1850" y="4376.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">审查 pass / escalate，或守卫 / 异常导致升级：提交本轮</tspan><tspan x="1850" dy="25">MergeRework 已产生的终态由 Review 原样传递</tspan></text>
+<g id="TerminalCards" data-box="outer" data-kind="operator"><polygon points="1474,5037 2250,5037 2226,5147 1450,5147" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-90" x="1850" y="5068" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">保留终态消息 · TerminalCards</tspan></text>
+<text id="label-91" x="1850" y="5102" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">execute(message) → bool；filter 保留原消息</tspan></text>
+</g>
+<path id="edge-19" data-from="M3" data-to="TerminalCards" d="M1850,4897 L1850,5037" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1645.0625" y="4953" width="409.873046875" height="28" fill="white"></rect><text id="label-92" x="1850" y="4974" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取消息类型、review_disabled、status；保留终态</tspan></text>
+<g id="M4" data-box="outer" data-kind="data"><rect x="1450" y="5277" width="800" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-93" x="1850" y="5309" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">CardMessage</tspan></text>
+<rect x="1466" y="5327" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-94" x="1480" y="5352" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">内容不变；passed / escalated 均可汇总</tspan></text>
+</g>
+<path id="edge-20" data-from="TerminalCards" data-to="M4" d="M1850,5147 L1850,5277" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1682.5" y="5198" width="335" height="28" fill="white"></rect><text id="label-95" x="1850" y="5219" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">终态条件为真：流上保留消息，不修改字段</tspan></text>
+<g id="CollectCards" data-box="outer" data-kind="operator"><polygon points="1474,5520 2250,5520 2226,5655 1450,5655" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-96" x="1850" y="5551" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">收齐卡片并恢复顺序 · CollectCards</tspan></text>
+<text id="label-97" x="1850" y="5585" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">未收齐：execute → None；收齐或零卡：execute → batch</tspan><tspan x="1850" dy="25">非终态、重复 / 未知 ID、冲突 context 会报错</tspan></text>
+</g>
+<path id="edge-21" data-from="M4" data-to="CollectCards" d="M1850,5380 L1850,5520" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1630.7421875" y="5423.5" width="438.64208984375" height="53" fill="white"></rect><text id="label-98" x="1850" y="5444.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 card、review_log、终态信息</tspan><tspan x="1850" dy="25">context.run_id、context.batch、context.expected_ids</tspan></text>
+<g id="B3" data-box="outer" data-kind="data"><rect x="1450" y="5800" width="800" height="298" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-99" x="1850" y="5832" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">batch</tspan></text>
+<rect x="1466" y="5850" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-100" x="1480" y="5875" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">snapshot</tspan></text>
+<rect x="1466" y="5889" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-101" x="1480" y="5914" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">events</tspan></text>
+<rect x="1466" y="5928" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-102" x="1480" y="5953" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">cards：按 expected_ids 原顺序收齐；可含通过、升级、未审卡</tspan></text>
+<rect x="1466" y="5967" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-103" x="1480" y="5992" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">trace：共享追加后的记录</tspan></text>
+<rect x="1466" y="6006" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-104" x="1480" y="6031" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">budgets：保留原映射；fixture 后建预算未回填此映射</tspan></text>
+<rect x="1466" y="6045" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-105" x="1480" y="6070" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">review_log：按卡顺序汇总所有已提交轮次</tspan></text>
+</g>
+<path id="edge-22" data-from="CollectCards" data-to="B3" d="M1850,5655 L1850,5800" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1667.84375" y="5701" width="364.3125" height="53" fill="white"></rect><text id="label-106" x="1850" y="5722" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">收齐后返回原 batch；更新 cards、review_log</tspan><tspan x="1850" dy="25">零卡：cards=[]、review_log=[]</tspan></text>
+<g id="RenderDraft" data-box="outer" data-kind="operator"><polygon points="1474,6238 2250,6238 2226,6398 1450,6398" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-107" x="1850" y="6269" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">组织并渲染草稿 · RenderDraft</tspan></text>
+<text id="label-108" x="1850" y="6303" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">compose_report → render_structured_report</tspan><tspan x="1850" dy="25">相关且 auto_passed → 正文；相关未放行或 escalated → 待核实</tspan><tspan x="1850" dy="25">确认不相关卡不进入正文；输入 cards 列表仍保留</tspan></text>
+</g>
+<path id="edge-23" data-from="B3" data-to="RenderDraft" d="M1850,6098 L1850,6238" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1599.90625" y="6154" width="499.30810546875" height="28" fill="white"></rect><text id="label-109" x="1850" y="6175" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 cards；snapshot.collection_complete / collection_notes</tspan></text>
+<g id="param-RenderDraft" data-box="outer" data-kind="data"><rect x="2330" y="6266.5" width="390" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-110" x="2525" y="6298.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="2525" dy="0">构造参数</tspan></text>
+<rect x="2346" y="6316.5" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-111" x="2360" y="6341.5" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">day、synthetic、profile=None</tspan></text>
+</g>
+<path id="edge-24" data-from="param-RenderDraft" data-to="RenderDraft" d="M2330,6318 L2250,6318" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2250" y="6262" width="80" height="28" fill="white"></rect><text id="label-112" x="2290" y="6283" text-anchor="middle" font-size="17" fill="#222"><tspan x="2290" dy="0">构造参数</tspan></text>
+<g id="B4" data-box="outer" data-kind="data"><rect x="1450" y="6528" width="800" height="181" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-113" x="1850" y="6560" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">batch</tspan></text>
+<rect x="1466" y="6578" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-114" x="1480" y="6603" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">snapshot、events、cards、trace、budgets、review_log：保留</tspan></text>
+<rect x="1466" y="6617" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-115" x="1480" y="6642" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report_structured：StructuredReport</tspan></text>
+<rect x="1466" y="6656" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-116" x="1480" y="6681" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report：Markdown 文本</tspan></text>
+</g>
+<path id="edge-25" data-from="RenderDraft" data-to="B4" d="M1850,6398 L1850,6528" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1714.5859375" y="6449" width="270.48486328125" height="28" fill="white"></rect><text id="label-117" x="1850" y="6470" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">新增 report_structured 和 report</tspan></text>
+<g id="ReportReviewLoopOperator" data-box="outer" data-kind="operator"><polygon points="1474,6849 2250,6849 2226,6984 1450,6984" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-118" x="1850" y="6880" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">报告审查 · ReportReviewLoopOperator</tspan></text>
+<text id="label-119" x="1850" y="6914" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">算子内部执行 Review / Compose 多轮循环；不新增图分支</tspan><tspan x="1850" dy="25">默认规则审查；可注入 reviewer；报告另建独立 Budget</tspan></text>
+</g>
+<path id="edge-26" data-from="B4" data-to="ReportReviewLoopOperator" d="M1850,6709 L1850,6849" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1635.8828125" y="6752.5" width="427.35693359375" height="53" fill="white"></rect><text id="label-120" x="1850" y="6773.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 report_structured（含 day、synthetic）、cards</tspan><tspan x="1850" dy="25">snapshot.collection_complete / collection_notes</tspan></text>
+<g id="param-ReportReviewLoopOperator" data-box="outer" data-kind="data"><rect x="2330" y="6845.5" width="390" height="142" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-121" x="2525" y="6877.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="2525" dy="0">构造参数</tspan></text>
+<rect x="2346" y="6895.5" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-122" x="2360" y="6920.5" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">guard、reviewer=None</tspan></text>
+<rect x="2346" y="6934.5" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-123" x="2360" y="6959.5" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">composer=None、profile=None</tspan></text>
+</g>
+<path id="edge-27" data-from="param-ReportReviewLoopOperator" data-to="ReportReviewLoopOperator" d="M2330,6916.5 L2250,6916.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2250" y="6860.5" width="80" height="28" fill="white"></rect><text id="label-124" x="2290" y="6881.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="2290" dy="0">构造参数</tspan></text>
+<g id="B5" data-box="outer" data-kind="data"><rect x="1450" y="7134" width="800" height="362" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-125" x="1850" y="7166" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">batch：报告审查完成</tspan></text>
+<rect x="1466" y="7184" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-126" x="1480" y="7209" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">snapshot、events、cards、trace、budgets、review_log：保留</tspan></text>
+<rect x="1466" y="7223" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-127" x="1480" y="7248" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report_review：auto_passed 或 escalated</tspan></text>
+<rect x="1466" y="7262" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-128" x="1480" y="7287" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report_structured：通过时为审查后的报告；升级时回退可信卡片投影</tspan></text>
+<rect x="1466" y="7301" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-129" x="1480" y="7326" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report：重新渲染 Markdown；升级时增加提示、问题及原因</tspan></text>
+<rect x="1466" y="7340" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-130" x="1480" y="7365" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report_review_issues：最终判决的问题列表</tspan></text>
+<rect x="1466" y="7379" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-131" x="1480" y="7404" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report_review_reason：最终升级原因；通过时为 None</tspan></text>
+<rect x="1466" y="7418" width="768" height="60" fill="white" stroke="#999"></rect>
+<text id="label-132" x="1480" y="7443" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report_review_log：各轮 before、review_verdict（若有）、guard、</tspan><tspan x="1480" dy="25">verdict、after、usage；失败候选稿留在日志中</tspan></text>
+</g>
+<path id="edge-28" data-from="ReportReviewLoopOperator" data-to="B5" d="M1850,6984 L1850,7134" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1567.6171875" y="7032.5" width="564.765625" height="53" fill="white"></rect><text id="label-133" x="1850" y="7053.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">更新 report_structured、report；新增报告审查状态、问题、原因、日志</tspan><tspan x="1850" dy="25">升级仍沿当前输出边进入 SaveRun</tspan></text>
+<g id="SaveRun" data-box="outer" data-kind="operator"><polygon points="1474,7686 2250,7686 2226,7821 1450,7821" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-134" x="1850" y="7717" text-anchor="middle" font-size="21" fill="#222"><tspan x="1850" dy="0">保存运行结果 · SaveRun</tspan></text>
+<text id="label-135" x="1850" y="7751" text-anchor="middle" font-size="18" fill="#222"><tspan x="1850" dy="0">execute(batch) → None；写文件是副作用</tspan><tspan x="1850" dy="25">先写 destination.pending，全部完成后改名为最终目录</tspan></text>
+</g>
+<path id="edge-29" data-from="B5" data-to="SaveRun" d="M1850,7496 L1850,7686" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1568.2890625" y="7539.5" width="563.5439453125" height="103" fill="white"></rect><text id="label-136" x="1850" y="7560.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">读取 events、cards、trace、report、report_structured</tspan><tspan x="1850" dy="25">review_log、report_review_log、report_review</tspan><tspan x="1850" dy="25">report_review_issues、report_review_reason</tspan><tspan x="1850" dy="25">snapshot.events 的长度、snapshot.collection_notes；不使用 budgets</tspan></text>
+<g id="param-SaveRun" data-box="outer" data-kind="data"><rect x="2330" y="7702" width="390" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-137" x="2525" y="7734" text-anchor="middle" font-size="20" fill="#222"><tspan x="2525" dy="0">构造参数</tspan></text>
+<rect x="2346" y="7752" width="358" height="35" fill="white" stroke="#999"></rect>
+<text id="label-138" x="2360" y="7777" text-anchor="start" font-size="18" fill="#222"><tspan x="2360" dy="0">destination、metadata</tspan></text>
+</g>
+<path id="edge-30" data-from="param-SaveRun" data-to="SaveRun" d="M2330,7753.5 L2250,7753.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2250" y="7697.5" width="80" height="28" fill="white"></rect><text id="label-139" x="2290" y="7718.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="2290" dy="0">构造参数</tspan></text>
+<g id="FILES" data-box="outer" data-kind="data"><rect x="1450" y="7951" width="800" height="401" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-140" x="1850" y="7983" text-anchor="middle" font-size="20" fill="#222"><tspan x="1850" dy="0">运行结果目录</tspan></text>
+<rect x="1466" y="8001" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-141" x="1480" y="8026" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">events.jsonl</tspan></text>
+<rect x="1466" y="8040" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-142" x="1480" y="8065" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">cards.jsonl</tspan></text>
+<rect x="1466" y="8079" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-143" x="1480" y="8104" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report.md</tspan></text>
+<rect x="1466" y="8118" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-144" x="1480" y="8143" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report.json</tspan></text>
+<rect x="1466" y="8157" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-145" x="1480" y="8182" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">review_log.jsonl</tspan></text>
+<rect x="1466" y="8196" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-146" x="1480" y="8221" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">report_review_log.jsonl</tspan></text>
+<rect x="1466" y="8235" width="768" height="35" fill="white" stroke="#999"></rect>
+<text id="label-147" x="1480" y="8260" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">trace.jsonl</tspan></text>
+<rect x="1466" y="8274" width="768" height="60" fill="white" stroke="#999"></rect>
+<text id="label-148" x="1480" y="8299" text-anchor="start" font-size="18" fill="#222"><tspan x="1480" dy="0">manifest.json：status=draft_ready；review_status=needs_review</tspan><tspan x="1480" dy="25">写入报告结果、数量、审查轮次、守卫触发统计及运行 metadata</tspan></text>
+</g>
+<path id="edge-31" data-from="SaveRun" data-to="FILES" d="M1850,7821 L1850,7951" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1715.4140625" y="7872" width="268.171875" height="28" fill="white"></rect><text id="label-149" x="1850" y="7893" text-anchor="middle" font-size="17" fill="#222"><tspan x="1850" dy="0">落盘 8 个文件；不继续传递 batch</tspan></text>
+<text id="label-150" x="3105" y="2013" text-anchor="middle" font-size="22" fill="#222"><tspan x="3105" dy="0">直接汇总旁路</tspan></text>
+<g id="EmptyBatch" data-box="outer" data-kind="data"><rect x="2780" y="2064" width="650" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-151" x="3105" y="2096" text-anchor="middle" font-size="20" fill="#222"><tspan x="3105" dy="0">EmptyBatch</tspan></text>
+<rect x="2796" y="2114" width="618" height="35" fill="white" stroke="#999"></rect>
+<text id="label-152" x="2810" y="2139" text-anchor="start" font-size="18" fill="#222"><tspan x="2810" dy="0">context：同一个 CardBatch</tspan></text>
+</g>
+<path id="edge-32" data-from="ExplodeCards" data-to="EmptyBatch" d="M2250,2115.5 L2780,2115.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2398.671875" y="2059.5" width="231.65625" height="28" fill="white"></rect><text id="label-153" x="2515" y="2080.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="2515" dy="0">零卡：生成一条 EmptyBatch</tspan></text>
+<g id="TerminalCards_1" data-box="outer" data-kind="operator"><polygon points="2804,2583 3430,2583 3406,2693 2780,2693" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-154" x="3105" y="2614" text-anchor="middle" font-size="21" fill="#222"><tspan x="3105" dy="0">旁路过滤 · TerminalCards_1</tspan></text>
+<text id="label-155" x="3105" y="2648" text-anchor="middle" font-size="18" fill="#222"><tspan x="3105" dy="0">execute → bool；filter 为真保留原消息</tspan></text>
+</g>
+<path id="edge-33" data-from="EmptyBatch" data-to="TerminalCards_1" d="M3105,2167 L3105,2583" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2954.671875" y="2361" width="299.65625" height="28" fill="white"></rect><text id="label-156" x="3105" y="2382" text-anchor="middle" font-size="17" fill="#222"><tspan x="3105" dy="0">读取消息类型；EmptyBatch 直接保留</tspan></text>
+<path id="edge-34" data-from="M0" data-to="TerminalCards_1" d="M2250,2638 L2780,2638" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2392.546875" y="2582" width="244.0341796875" height="53" fill="white"></rect><text id="label-157" x="2515" y="2603" text-anchor="middle" font-size="17" fill="#222"><tspan x="2515" dy="0">关闭审查或已终态</tspan><tspan x="2515" dy="25">读取 review_disabled、status</tspan></text>
+<g id="BYPASS" data-box="outer" data-kind="data"><rect x="2780" y="2828" width="650" height="181" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-158" x="3105" y="2860" text-anchor="middle" font-size="20" fill="#222"><tspan x="3105" dy="0">CardMessage / EmptyBatch</tspan></text>
+<rect x="2796" y="2878" width="618" height="35" fill="white" stroke="#999"></rect>
+<text id="label-159" x="2810" y="2903" text-anchor="start" font-size="18" fill="#222"><tspan x="2810" dy="0">保留原消息，不修改字段</tspan></text>
+<rect x="2796" y="2917" width="618" height="35" fill="white" stroke="#999"></rect>
+<text id="label-160" x="2810" y="2942" text-anchor="start" font-size="18" fill="#222"><tspan x="2810" dy="0">关闭审查：保留原卡状态；不代表通过</tspan></text>
+<rect x="2796" y="2956" width="618" height="35" fill="white" stroke="#999"></rect>
+<text id="label-161" x="2810" y="2981" text-anchor="start" font-size="18" fill="#222"><tspan x="2810" dy="0">初始化失败：escalated；空批次：只有 context</tspan></text>
+</g>
+<path id="edge-35" data-from="TerminalCards_1" data-to="BYPASS" d="M3105,2693 L3105,2828" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2975.984375" y="2746.5" width="258.02685546875" height="28" fill="white"></rect><text id="label-162" x="3105" y="2767.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="3105" dy="0">方法返回 bool；流上输出原消息</tspan></text>
+<path id="edge-36" data-from="BYPASS" data-to="CollectCards" d="M3105,3009 L3105,5587.5 L2250,5587.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="2929.5859375" y="5384" width="349.94384765625" height="53" fill="white"></rect><text id="label-163" x="3105" y="5405" text-anchor="middle" font-size="17" fill="#222"><tspan x="3105" dy="0">有卡读 card、review_log；共有 context</tspan><tspan x="3105" dy="25">读取 context.run_id / batch / expected_ids</tspan></text>
+<g id="RETRY" data-box="outer" data-kind="data"><rect x="330" y="4090.5" width="770" height="298" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-164" x="715" y="4122.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="715" dy="0">CardMessage：待返工</tspan></text>
+<rect x="346" y="4140.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-165" x="360" y="4165.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">card：原分析及全部证据；run_id / context / budget 保留</tspan></text>
+<rect x="346" y="4179.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-166" x="360" y="4204.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">verdict.decision=revise；包含 issues、claim_checks 等字段</tspan></text>
+<rect x="346" y="4218.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-167" x="360" y="4243.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">status=in_loop；round 为本轮；card.round / budget.round 已同步</tspan></text>
+<rect x="346" y="4257.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-168" x="360" y="4282.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">record：本轮已打开；写入 review_verdict，尚未提交</tspan></text>
+<rect x="346" y="4296.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-169" x="360" y="4321.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">fingerprint_history、unchanged 更新；seen_content 加入当前哈希</tspan></text>
+<rect x="346" y="4335.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-170" x="360" y="4360.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">review_log 保留已结束轮次；empty_searches 保留</tspan></text>
+</g>
+<text id="label-171" x="715" y="4055.5" text-anchor="middle" font-size="22" fill="#222"><tspan x="715" dy="0">补查、修订与反馈</tspan></text>
+<path id="edge-37" data-from="ReviewAgentNode" data-to="RETRY" d="M1450,4239.5 L1100,4239.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="1176.0546875" y="4178.5" width="198.88818359375" height="28" fill="white"></rect><text id="label-172" x="1275" y="4199.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="1275" dy="0">revise 且未触发停止条件</tspan></text>
+<g id="ReworkCards_1" data-box="outer" data-kind="operator"><polygon points="354,4508.5 1100,4508.5 1076,4618.5 330,4618.5" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-173" x="715" y="4539.5" text-anchor="middle" font-size="21" fill="#222"><tspan x="715" dy="0">保留待返工消息 · ReworkCards_1</tspan></text>
+<text id="label-174" x="715" y="4573.5" text-anchor="middle" font-size="18" fill="#222"><tspan x="715" dy="0">execute → bool；filter 保留原消息</tspan></text>
+</g>
+<path id="edge-38" data-from="RETRY" data-to="ReworkCards_1" d="M715,4388.5 L715,4508.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="501.5625" y="4434.5" width="425.875" height="28" fill="white"></rect><text id="label-175" x="715" y="4455.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="715" dy="0">读取消息类型、review_disabled、status；非终态为真</tspan></text>
+<g id="RETRY_KEEP" data-box="outer" data-kind="data"><rect x="330" y="4723.5" width="770" height="103" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-176" x="715" y="4755.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="715" dy="0">CardMessage</tspan></text>
+<rect x="346" y="4773.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-177" x="360" y="4798.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">内容不变</tspan></text>
+</g>
+<path id="edge-39" data-from="ReworkCards_1" data-to="RETRY_KEEP" d="M715,4618.5 L715,4723.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="581.5" y="4657" width="267" height="28" fill="white"></rect><text id="label-178" x="715" y="4678" text-anchor="middle" font-size="17" fill="#222"><tspan x="715" dy="0">条件满足保留原消息；不修改字段</tspan></text>
+<g id="SearchAgentNode" data-box="outer" data-kind="operator"><polygon points="354,4976.5 1100,4976.5 1076,5111.5 330,5111.5" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-179" x="715" y="5007.5" text-anchor="middle" font-size="21" fill="#222"><tspan x="715" dy="0">按审查问题补查 · SearchAgentNode</tspan></text>
+<text id="label-180" x="715" y="5041.5" text-anchor="middle" font-size="18" fill="#222"><tspan x="715" dy="0">只取 target=search 的 issues；没有则跳过补查</tspan><tspan x="715" dy="25">_search_round：校验结果、追加证据、更新进展；已终态直接透传</tspan></text>
+</g>
+<path id="edge-40" data-from="RETRY_KEEP" data-to="SearchAgentNode" d="M715,4826.5 L715,4976.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="505.1015625" y="4875" width="418.92333984375" height="53" fill="white"></rect><text id="label-181" x="715" y="4896" text-anchor="middle" font-size="17" fill="#222"><tspan x="715" dy="0">读取 card、round、budget、run_id、verdict.issues</tspan><tspan x="715" dy="25">record、empty_searches、context.batch.trace</tspan></text>
+<g id="param-SearchAgentNode" data-box="outer" data-kind="data"><rect x="20" y="4914.5" width="240" height="259" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-182" x="140" y="4946.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="140" dy="0">构造参数</tspan></text>
+<rect x="36" y="4964.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-183" x="50" y="4989.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">guard、demo=False</tspan></text>
+<rect x="36" y="5003.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-184" x="50" y="5028.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">config=None</tspan></text>
+<rect x="36" y="5042.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-185" x="50" y="5067.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">as_of=None</tspan></text>
+<rect x="36" y="5081.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-186" x="50" y="5106.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">resources=None</tspan></text>
+<rect x="36" y="5120.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-187" x="50" y="5145.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">agent=None</tspan></text>
+</g>
+<path id="edge-41" data-from="param-SearchAgentNode" data-to="SearchAgentNode" d="M260,5044 L330,5044" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<g id="SEARCHED" data-box="outer" data-kind="data"><rect x="330" y="5266.5" width="770" height="298" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-188" x="715" y="5298.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="715" dy="0">CardMessage：补查返回</tspan></text>
+<rect x="346" y="5316.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-189" x="360" y="5341.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">正常：card.evidence_items 追加真实新证据，按 locator 去重</tspan></text>
+<rect x="346" y="5355.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-190" x="360" y="5380.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">record.added_evidence / search_outcomes 更新；每个搜索问题一个结果</tspan></text>
+<rect x="346" y="5394.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-191" x="360" y="5419.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">仅 evidence_gap 更新 empty_searches[fingerprint]：有新增归零</tspan></text>
+<rect x="346" y="5433.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-192" x="360" y="5458.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">无新增则加一；累计两次无新增触发 search_exhausted 升级</tspan></text>
+<rect x="346" y="5472.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-193" x="360" y="5497.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">升级：status / card 两个状态 → escalated；提交轮次、record=None</tspan></text>
+<rect x="346" y="5511.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-194" x="360" y="5536.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">budget 用量累计；context.batch.trace 追加；身份字段保留</tspan></text>
+</g>
+<path id="edge-42" data-from="SearchAgentNode" data-to="SEARCHED" d="M715,5111.5 L715,5266.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="521.671875" y="5162.5" width="386.6474609375" height="53" fill="white"></rect><text id="label-195" x="715" y="5183.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="715" dy="0">正常更新证据；补查枯竭 / 预算 / 异常可提前升级</tspan><tspan x="715" dy="25">进展看实际新增 locator，不只看 found</tspan></text>
+<g id="ResearchAgentNode" data-box="outer" data-kind="operator"><polygon points="354,5739.5 1100,5739.5 1076,5874.5 330,5874.5" fill="#ececff" stroke="#9370db" stroke-width="1.5"></polygon>
+<text id="label-196" x="715" y="5770.5" text-anchor="middle" font-size="21" fill="#222"><tspan x="715" dy="0">根据问题与证据修订 · ResearchAgentNode</tspan></text>
+<text id="label-197" x="715" y="5804.5" text-anchor="middle" font-size="18" fill="#222"><tspan x="715" dy="0">_revise_round → 校验同类型 / 身份、v1 原 event 不变 → _finish_round</tspan><tspan x="715" dy="25">已终态直接透传；demo 还读取 review_log[0].before 或 record.before</tspan></text>
+</g>
+<path id="edge-43" data-from="SEARCHED" data-to="ResearchAgentNode" d="M715,5564.5 L715,5739.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="439.265625" y="5625.5" width="551.814453125" height="53" fill="white"></rect><text id="label-198" x="715" y="5646.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="715" dy="0">读取 card、全部 verdict.issues、全部 card.evidence_items、budget</tspan><tspan x="715" dy="25">record、review_log（demo）、round、run_id、context.batch.trace</tspan></text>
+<g id="param-ResearchAgentNode" data-box="outer" data-kind="data"><rect x="20" y="5677.5" width="240" height="259" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-199" x="140" y="5709.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="140" dy="0">构造参数</tspan></text>
+<rect x="36" y="5727.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-200" x="50" y="5752.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">guard、demo=False</tspan></text>
+<rect x="36" y="5766.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-201" x="50" y="5791.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">config=None</tspan></text>
+<rect x="36" y="5805.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-202" x="50" y="5830.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">as_of=None</tspan></text>
+<rect x="36" y="5844.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-203" x="50" y="5869.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">resources=None</tspan></text>
+<rect x="36" y="5883.5" width="208" height="35" fill="white" stroke="#999"></rect>
+<text id="label-204" x="50" y="5908.5" text-anchor="start" font-size="18" fill="#222"><tspan x="50" dy="0">agent=None</tspan></text>
+</g>
+<path id="edge-44" data-from="param-ResearchAgentNode" data-to="ResearchAgentNode" d="M260,5807 L330,5807" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<g id="REVISED" data-box="outer" data-kind="data"><rect x="330" y="6034.5" width="770" height="298" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-205" x="715" y="6066.5" text-anchor="middle" font-size="20" fill="#222"><tspan x="715" dy="0">CardMessage：修订返回或终态透传</tspan></text>
+<rect x="346" y="6084.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-206" x="360" y="6109.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">正常：card.analysis / revision_notes 更新；证据与循环状态由编排保留</tspan></text>
+<rect x="346" y="6123.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-207" x="360" y="6148.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">正常：追加 card.review_history、review_log；record=None</tspan></text>
+<rect x="346" y="6162.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-208" x="360" y="6187.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">正常：message.round 加一；status 仍 in_loop</tspan></text>
+<rect x="346" y="6201.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-209" x="360" y="6226.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">card.round / budget.round 暂为刚结束轮次；下次 Review 再同步</tspan></text>
+<rect x="346" y="6240.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-210" x="360" y="6265.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">异常：转 escalated 并提交记录；已终态：全部字段原样传递</tspan></text>
+<rect x="346" y="6279.5" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-211" x="360" y="6304.5" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">budget 继续累计；trace 追加；run_id、context、守卫历史保留</tspan></text>
+</g>
+<path id="edge-45" data-from="ResearchAgentNode" data-to="REVISED" d="M715,5874.5 L715,6034.5" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#arr)"></path>
+<rect x="548.5" y="5928" width="334" height="53" fill="white"></rect><text id="label-212" x="715" y="5949" text-anchor="middle" font-size="17" fill="#222"><tspan x="715" dy="0">正常修订、提交本轮并递增消息 round</tspan><tspan x="715" dy="25">已终态不修订、不递增；异常输出升级状态</tspan></text>
+<path id="edge-46" data-from="REVISED" data-to="MergeRework" d="M330,6183.5 L290,6183.5 L290,3633.5 L1450,3633.5" fill="none" stroke="#333" stroke-width="1.5" stroke-dasharray="7 5" marker-end="url(#arr)"></path>
+<rect x="487.6328125" y="3574.5" width="454.47509765625" height="28" fill="white"></rect><text id="label-213" x="715" y="3595.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="715" dy="0">反馈边 card_rework：同一张卡片逐条回到 MergeRework</tspan></text>
+<text id="label-214" x="715" y="6377.5" text-anchor="middle" font-size="17" fill="#222"><tspan x="715" dy="0">提前终态仍沿反馈边传递；Merge / Review 跳过业务处理，进入既有 TerminalCards。</tspan></text>
+<g id="RECORD_SCHEMA" data-box="outer" data-kind="data"><rect x="330" y="170" width="770" height="245" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-215" x="715" y="202" text-anchor="middle" font-size="20" fill="#222"><tspan x="715" dy="0">record：一轮审计记录（对应 CardMessage.record）</tspan></text>
+<rect x="346" y="220" width="738" height="60" fill="white" stroke="#999"></rect>
+<text id="label-216" x="360" y="245" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">开始：card_id、round、before、search_outcomes=[]、</tspan><tspan x="360" dy="25">added_evidence=[]、guard=None</tspan></text>
+<rect x="346" y="284" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-217" x="360" y="309" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">完成审查：review_verdict；补查：search_outcomes、added_evidence</tspan></text>
+<rect x="346" y="323" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-218" x="360" y="348" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">提交：verdict、after、usage；守卫停止时 guard 记原因类别</tspan></text>
+<rect x="346" y="362" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-219" x="360" y="387" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">提交后 record 移入 review_log，message.record=None</tspan></text>
+</g>
+<g id="SHARED_SCHEMA" data-box="outer" data-kind="data"><rect x="330" y="480" width="770" height="259" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-220" x="715" y="512" text-anchor="middle" font-size="20" fill="#222"><tspan x="715" dy="0">共享对象与正式签名</tspan></text>
+<rect x="346" y="530" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-221" x="360" y="555" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">budget：同卡跨阶段 / 跨轮累计 tokens、tool_calls、seconds；不重置</tspan></text>
+<rect x="346" y="569" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-222" x="360" y="594" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">trace：通过 context.batch 共享；记录节点、模型和工具调用元数据</tspan></text>
+<rect x="346" y="608" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-223" x="360" y="633" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">三个 Agent 构造均接收 guard、demo、config、as_of、resources、agent</tspan></text>
+<rect x="346" y="647" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-224" x="360" y="672" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">as_of 仅 Search 当前使用：补查截止时间；Review / Research 接收但不用</tspan></text>
+<rect x="346" y="686" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-225" x="360" y="711" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">resources 登记清理资源；agent 是可选角色注入；代理按 run_id / card_id 缓存</tspan></text>
+</g>
+<g id="VERDICT_SCHEMA" data-box="outer" data-kind="data"><rect x="330" y="860" width="770" height="284" fill="white" stroke="#666" stroke-width="2"></rect>
+<text id="label-226" x="715" y="892" text-anchor="middle" font-size="20" fill="#222"><tspan x="715" dy="0">ReviewVerdict：审查判决的内部结构</tspan></text>
+<rect x="346" y="910" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-227" x="360" y="935" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">card_id、round、decision（pass / revise / escalate）、issues、claim_checks</tspan></text>
+<rect x="346" y="949" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-228" x="360" y="974" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">escalate_reason：升级必填；pass 可含 minor，但不能含 major / blocker</tspan></text>
+<rect x="346" y="988" width="738" height="60" fill="white" stroke="#999"></rect>
+<text id="label-229" x="360" y="1013" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">issues 每项：issue_id、card_id、field、claim、issue_type、target、</tspan><tspan x="360" dy="25">search_hint、severity、source、fingerprint</tspan></text>
+<rect x="346" y="1052" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-230" x="360" y="1077" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">claim_checks 每项：claim、field、verdict、evidence_item_ids</tspan></text>
+<rect x="346" y="1091" width="738" height="35" fill="white" stroke="#999"></rect>
+<text id="label-231" x="360" y="1116" text-anchor="start" font-size="18" fill="#222"><tspan x="360" dy="0">判决是内部 Python 接口；不是整个 CardMessage 直接作为模型报文</tspan></text>
+</g>
+<text id="label-232" x="1760" y="8410" text-anchor="middle" font-size="17" fill="#222"><tspan x="1760" dy="0">未新增算子分支；审查升级不等于运行异常退出。参数 / 数据框内部的文字为接口说明。</tspan></text></svg>
