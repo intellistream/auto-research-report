@@ -1,4 +1,4 @@
-"""Private, offline adapter for explicitly selected archived PR comments.
+"""Private, offline adapter for explicitly selected archived PR materials.
 
 The caller retains the bundle: item_id points back to its Material and raw
 response. This prototype is not a stage handoff or a network retrieval API.
@@ -11,7 +11,7 @@ from sage_vllm_daily.schemas import EvidenceItem
 
 
 def initial_evidence(bundle, event_id, material_ids, *, as_of, max_chars):
-    """Map selected same-record comments without inventing historical content."""
+    """Map selected same-record materials without inventing historical content."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     if type(max_chars) is not int or max_chars < 1:
@@ -37,7 +37,7 @@ def initial_evidence(bundle, event_id, material_ids, *, as_of, max_chars):
             raise ValueError("Material is not attached to the event record")
         if material.record_id != event.record_id:
             raise ValueError("Material belongs to a different record")
-        if material.kind not in {"issue_comment", "review_comment"}:
+        if material.kind not in {"pr_body", "issue_comment", "review_comment"}:
             raise ValueError("Unsupported initial evidence type")
         if not material.content.strip():
             raise ValueError("Empty material cannot be evidence")
@@ -73,3 +73,27 @@ def initial_evidence_from_archive(archive, event_id, material_ids, *, as_of, max
         raise ValueError("Initial evidence requires a 1.1 archive with strict replay")
     evidence = initial_evidence(bundle, event_id, material_ids, as_of=as_of, max_chars=max_chars)
     return bundle, evidence
+
+
+def initial_evidence_batch_from_archive(archive, selections, *, as_of, max_chars, max_total_chars):
+    """Replay once and map each selected event; fail the batch on any gap."""
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
+    if type(max_chars) is not int or max_chars < 1:
+        raise ValueError("max_chars must be positive")
+    if type(max_total_chars) is not int or max_total_chars < 1:
+        raise ValueError("max_total_chars must be positive")
+    bundle = replay_collection(Path(archive))
+    if bundle.schema_version != "1.1":
+        raise ValueError("Initial evidence requires a 1.1 archive with strict replay")
+    if bundle.status != "complete":
+        raise ValueError("Incomplete collection cannot enter initial analysis")
+    selected = {}
+    total = 0
+    for event_id, material_ids in selections.items():
+        items = initial_evidence(bundle, event_id, material_ids, as_of=as_of, max_chars=max_chars)
+        total += sum(len(item.text) for item in items)
+        if total > max_total_chars:
+            raise ValueError("Initial evidence exceeds total character budget")
+        selected[event_id] = items
+    return bundle, selected

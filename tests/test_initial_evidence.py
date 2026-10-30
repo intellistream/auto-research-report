@@ -221,3 +221,143 @@ def test_archive_entry_rejects_legacy_without_strict_replay(tmp_path):
         initial_evidence_from_archive(
             archive, event.event_id, [comment.material_id], as_of=NOW, max_chars=500
         )
+
+
+def test_pr_body_maps_exact_archived_content_and_source(tmp_path):
+    import httpx
+    from test_github_retrieval import REPO, handler, pr
+
+    def responder(request):
+        if request.url.path == f"/repos/{REPO}/pulls/1":
+            data = pr()
+            data["body"] = "Avoid redundant kernel copies."
+            return httpx.Response(200, json=data)
+        return handler(request)
+
+    bundle = collect(tmp_path, responder)
+    event = next(e for e in bundle.events if e.event_type == "merged")
+    body = next(m for m in bundle.materials if m.kind == "pr_body")
+    item = initial_evidence(bundle, event.event_id, [body.material_id], as_of=NOW, max_chars=500)[0]
+    assert item.source_type == "pr_body"
+    assert (item.item_id, item.locator, item.text, item.retrieved_at) == (
+        body.material_id,
+        str(body.url),
+        body.content,
+        body.captured_at,
+    )
+    assert body.locator == "/body" and body.response_id
+
+
+def test_batch_replays_archive_once_and_enforces_total_budget(tmp_path, monkeypatch):
+    from sage_vllm_daily.operators.search import _initial_evidence as adapter
+    from sage_vllm_daily.retrieval.storage import save_collection
+
+    staging = tmp_path / "staging"
+    original = collect(staging)
+    events = [e for e in original.events if e.event_type in {"opened", "merged"}]
+    comment = next(m for m in original.materials if m.kind == "issue_comment")
+    archive = save_collection(original, staging, tmp_path / "archive")
+    selections = {event.event_id: [comment.material_id] for event in events}
+    calls = []
+    actual = adapter.replay_collection
+
+    def counted(path):
+        calls.append(path)
+        return actual(path)
+
+    monkeypatch.setattr(adapter, "replay_collection", counted)
+    bundle, selected = adapter.initial_evidence_batch_from_archive(
+        archive, selections, as_of=NOW, max_chars=500, max_total_chars=1000
+    )
+    assert len(calls) == 1 and bundle == original
+    assert list(selected) == list(selections)
+    assert all(items[0].item_id == comment.material_id for items in selected.values())
+    with pytest.raises(ValueError, match="total"):
+        adapter.initial_evidence_batch_from_archive(
+            archive, selections, as_of=NOW, max_chars=500, max_total_chars=len(comment.content)
+        )
+
+
+def test_batch_rejects_incomplete_archive_even_without_selected_events(tmp_path):
+    from test_github_retrieval import request
+
+    from sage_vllm_daily.operators.search._initial_evidence import (
+        initial_evidence_batch_from_archive,
+    )
+    from sage_vllm_daily.retrieval.storage import save_collection
+
+    staging = tmp_path / "staging"
+    incomplete = collect(staging, req=request(max_requests=1))
+    assert incomplete.status != "complete"
+    archive = save_collection(incomplete, staging, tmp_path / "archive")
+    with pytest.raises(ValueError, match="Incomplete"):
+        initial_evidence_batch_from_archive(
+            archive, {}, as_of=NOW, max_chars=500, max_total_chars=1000
+        )
+
+
+def test_empty_pr_body_and_unverified_diff_are_not_evidence(tmp_path):
+    bundle = collect(tmp_path)
+    event = next(e for e in bundle.events if e.event_type == "merged")
+    body = next(m for m in bundle.materials if m.kind == "pr_body")
+    with pytest.raises(ValueError, match="Empty"):
+        initial_evidence(bundle, event.event_id, [body.material_id], as_of=NOW, max_chars=500)
+    forged = body.model_copy(update={"kind": "code_diff", "content": "@@ -1 +1 @@"})
+    altered = bundle.model_copy(
+        update={"materials": [forged if m == body else m for m in bundle.materials]}
+    )
+    with pytest.raises(ValueError, match="Unsupported"):
+        initial_evidence(altered, event.event_id, [body.material_id], as_of=NOW, max_chars=500)
+
+
+def test_pr_body_updated_after_cutoff_is_rejected(tmp_path):
+    import httpx
+    from test_github_retrieval import REPO, handler, pr
+
+    def responder(request):
+        if request.url.path == f"/repos/{REPO}/pulls/1":
+            data = pr()
+            data["body"] = "Author description."
+            return httpx.Response(200, json=data)
+        return handler(request)
+
+    bundle = collect(tmp_path, responder)
+    event = next(e for e in bundle.events if e.event_type == "merged")
+    body = next(m for m in bundle.materials if m.kind == "pr_body")
+    with pytest.raises(ValueError, match="cutoff"):
+        initial_evidence(
+            bundle,
+            event.event_id,
+            [body.material_id],
+            as_of=body.updated_at - timedelta(seconds=1),
+            max_chars=500,
+        )
+
+
+def test_batch_validates_unknown_event_and_empty_selection_limits(tmp_path):
+    from datetime import datetime
+
+    from sage_vllm_daily.operators.search._initial_evidence import (
+        initial_evidence_batch_from_archive,
+    )
+    from sage_vllm_daily.retrieval.storage import save_collection
+
+    staging = tmp_path / "staging"
+    bundle = collect(staging)
+    archive = save_collection(bundle, staging, tmp_path / "archive")
+    with pytest.raises(ValueError, match="GitHub event"):
+        initial_evidence_batch_from_archive(
+            archive, {"unknown": []}, as_of=NOW, max_chars=500, max_total_chars=500
+        )
+    with pytest.raises(ValueError, match="timezone-aware"):
+        initial_evidence_batch_from_archive(
+            archive, {}, as_of=datetime(2026, 10, 26), max_chars=500, max_total_chars=500
+        )
+    with pytest.raises(ValueError, match="max_chars"):
+        initial_evidence_batch_from_archive(
+            archive, {}, as_of=NOW, max_chars=0, max_total_chars=500
+        )
+    _, result = initial_evidence_batch_from_archive(
+        archive, {}, as_of=NOW, max_chars=500, max_total_chars=500
+    )
+    assert result == {}
