@@ -17,10 +17,14 @@ from sage_vllm_daily.operators.report.save import SaveRun
 from sage_vllm_daily.orchestration.analysis import build_analysis_stage
 from sage_vllm_daily.orchestration.report import build_report_stage
 from sage_vllm_daily.orchestration.review import build_card_review_graph
-from sage_vllm_daily.orchestration.search import build_search_stage
+from sage_vllm_daily.orchestration.search import (
+    build_collection_search_stage,
+    build_search_stage,
+)
 from sage_vllm_daily.reporting import (
     ReportProfile,
 )
+from sage_vllm_daily.retrieval.storage import replay_collection, snapshot_v1
 from sage_vllm_daily.review.report_loop import (
     ReportComposer,
     ReportReviewer,
@@ -30,10 +34,11 @@ from sage_vllm_daily.schemas import LoopGuardConfig
 
 
 def run_pipeline(
-    snapshot_path: Path,
+    snapshot_path: Path | None,
     day: date,
     output_root: Path,
     *,
+    collection_path: Path | None = None,
     annotations_path: Path | None = None,
     synthetic: bool = False,
     backend: str | None = None,
@@ -55,7 +60,18 @@ def run_pipeline(
         max_tool_calls_per_card=max_tool_calls_per_card,
         max_seconds_per_card=max_seconds_per_card,
     )
-    snapshot = read_snapshot(snapshot_path)
+    if (snapshot_path is None) == (collection_path is None):
+        raise ValueError("Provide exactly one of a snapshot path or a verified collection")
+    collection = None
+    if collection_path is not None:
+        collection = replay_collection(collection_path)
+        if collection.status != "complete":
+            raise ValueError("Collection is incomplete; no normal draft will be generated")
+        snapshot = snapshot_v1(collection)
+        source_digest = hashlib.sha256((collection_path / "manifest.json").read_bytes()).hexdigest()
+    else:
+        snapshot = read_snapshot(snapshot_path)
+        source_digest = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
     if not snapshot.collection_complete:
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
     expected = "synthetic" if synthetic else "github"
@@ -82,7 +98,8 @@ def run_pipeline(
         "window_start": start.isoformat(),
         "window_end_exclusive": end.isoformat(),
         "mode": mode,
-        "source_sha256": hashlib.sha256(snapshot_path.read_bytes()).hexdigest(),
+        "source_sha256": source_digest,
+        "source_mode": "collection" if collection is not None else "snapshot",
         "sage_version": version("isage"),
         "model": config.model if config else None,
         "base_url": config.base_url if config else None,
@@ -98,7 +115,11 @@ def run_pipeline(
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     resources = CardGraphResources()
     try:
-        batches = build_search_stage(env, snapshot, day, max_events)
+        batches = (
+            build_collection_search_stage(env, collection, day, max_events)
+            if collection is not None
+            else build_search_stage(env, snapshot, day, max_events)
+        )
         analyzed = build_analysis_stage(
             batches,
             annotations,

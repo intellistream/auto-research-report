@@ -22,8 +22,10 @@ def main() -> int:
     demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
     demo.add_argument("--examples", type=Path, default=Path("examples"))
     demo.add_argument("--analyzer", choices=["fixture", "llm"], default="fixture")
-    live = commands.add_parser("run", help="Analyze a standardized GitHub snapshot")
-    live.add_argument("--input", type=Path, required=True)
+    live = commands.add_parser("run", help="Analyze a snapshot or a verified collection")
+    source = live.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path, help="Standardized snapshot JSON")
+    source.add_argument("--collection", type=Path, help="Verified 1.1 collection archive")
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
     )
@@ -63,6 +65,7 @@ def main() -> int:
         return 0
     synthetic = args.command == "demo"
     snapshot_path = args.examples / "events.json" if synthetic else args.input
+    collection_path = None if synthetic else getattr(args, "collection", None)
     annotations = (
         args.examples / "annotations.json" if synthetic and args.analyzer == "fixture" else None
     )
@@ -71,6 +74,7 @@ def main() -> int:
             snapshot_path,
             args.date,
             args.output,
+            collection_path=collection_path,
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,

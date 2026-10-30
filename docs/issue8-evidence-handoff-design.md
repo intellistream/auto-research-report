@@ -65,10 +65,14 @@ class PreparedInput(Handoff):
 4. **论文身份**：arXiv 材料的 `record_id` 已随 bundle 带入，但首次分析仍只接受 GitHub 事件。
 5. **共享预算**：证据字符预算在 `_initial_evidence` 内，token 预算在 `Budget`，两者尚未统一。
 
-## 6. 下一步：SearchEvents 最小实现
+## 6. SearchEvents（最小实现已落地）
 
-1. 复用 `initial_evidence_attachments`：按事件选择材料 → 生成 attachments → 组装 `PreparedInput`，不新增采集逻辑。
-2. 新增 `SearchEvents` 替换 `SnapshotSource + SelectDailyEvents` 中的"选事件 + 取材料"两步，保留旧入口作为兼容分支。
-3. 事件发现沿用 `CollectionBundle` 的 `events`；材料选择先用显式规则（PR 正文 + 窗口内评论），不做相关性筛选。
-4. 未取到任何材料的事件仍进入分析，但 `evidence` 为空 → 走兼容兜底，并在批次上记录缺失原因（待契约第 2 项确认后接入）。
-5. 测试沿用本轮 SAGE 算子级图，加"无材料事件"与"多事件共享材料"两类。
+已实现 `operators/search/events.py::SearchEvents`，接入 `run --collection`：
+
+1. 复用 `evidence_attachments`：按事件选择材料 → 生成 attachments → 组装 `PreparedInput`，不新增采集逻辑。
+2. 材料选择规则显式且与校验共用同一判定（`_material_problem`）：`pr_body`/`issue_comment`/`review_comment`、内容非空、`created_at`/`updated_at` 不晚于窗口结束、`captured_at` 不早于截止；同一事件内按 locator 去重。
+3. 默认快照链（`SnapshotSource → SelectDailyEvents`）保持不变；`build_search_stage` 未改，新增 `build_collection_search_stage`。
+4. 事件发现仍来自 `CollectionBundle.events`，不做候选发现与相关性筛选；`collect` 仍需先执行。
+5. 未取到材料的事件保留、`evidence` 为空，计数写入运行期 `batch["search"]`（非版本化字段）。
+
+仍待推进：一次命令完成检索→分析（需网络发现）、缺失原因进入契约、arXiv 事件进入首次分析。

@@ -19,6 +19,7 @@ from sage_vllm_daily.operators.review.research import ResearchAgentNode
 from sage_vllm_daily.operators.review.review import ReviewAgentNode
 from sage_vllm_daily.operators.review.routing import MergeRework, ReworkCards, TerminalCards
 from sage_vllm_daily.operators.review.search import SearchAgentNode
+from sage_vllm_daily.operators.search.events import SearchEvents
 from sage_vllm_daily.operators.search.input import SelectDailyEvents, SnapshotSource
 from sage_vllm_daily.retrieval.contracts import CollectionBundle
 from sage_vllm_daily.retrieval.pipeline import (
@@ -120,6 +121,20 @@ def snapshot_source():
     assert batch["snapshot"] is snapshot
     assert isinstance(source.execute(), StopSignal)
     return {"events_in_snapshot": len(snapshot.events), "second_call": "StopSignal"}
+
+
+def search_events():
+    complete = CollectionBundle.model_validate_json(
+        (EXAMPLES / "workflow/CollectionBundle.1.1-single.example.json").read_text(encoding="utf-8")
+    )
+    batch = SearchEvents(complete, DAY, 20).execute()
+    assert batch["events"] == [] and batch["evidence"] == []
+    guard = expect_error(ValueError, lambda: SearchEvents(example_bundle(), DAY, 20).execute())
+    return {
+        "events_in_1_1_example": 0,
+        "evidence_in_1_1_example": 0,
+        "failed_collection_guard": guard,
+    }
 
 
 def select_daily_events():
@@ -418,6 +433,7 @@ def require_complete():
 
 CASES = {
     "SnapshotSource": snapshot_source,
+    "SearchEvents": search_events,
     "SelectDailyEvents": select_daily_events,
     "AnalyzeEvents": analyze_events,
     "ExplodeCards": explode_cards,

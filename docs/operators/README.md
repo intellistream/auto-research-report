@@ -54,6 +54,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 | --- | --- | --- | --- |
 | [SnapshotSource](input/snapshot-source.md) | `SnapshotSource` | 读入快照 | 发送已解析的快照批次 |
 | [SelectDailyEvents](input/select-daily-events.md) | `SelectDailyEvents` | 筛选 · 去重 | 筛选当日事件、去重与数量检查 |
+| [SearchEvents](input/search-events.md) | `run --collection`，未入默认图 | 采集包 → 首次分析输入 | 按日筛事件、选合格材料并组装 `PreparedInput` |
 
 ## 事件分析与卡片生成
 

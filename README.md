@@ -2,7 +2,7 @@
 
 基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报工具。系统将采集到的 PR 事件逐条分析，整理优化方法、性能结果及适用条件，经过审查后生成日报草稿。
 
-有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。SearchEvents 正在接入，当前版本仍支持[旧采集入口](docs/compatibility/collect.md)；arXiv 批量采集尚未接入日报主链。
+有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。`run --collection` 已可用采集包直接进入首次分析（`SearchEvents`），默认 `run --input` 仍走快照链；arXiv 批量采集尚未接入日报主链，兼容边界见[旧采集入口](docs/compatibility/collect.md)。
 
 ## 接口文档与示例同步（强制）
 
@@ -94,7 +94,7 @@ flowchart LR
 - **汇总与报告审查**：`CollectCards` 收齐卡片并恢复原事件顺序，然后组稿。报告级审查在 `ReportReviewLoopOperator` 内部循环，CLI 默认只用规则审查；自动放行也不替代最终人工审核。
 - **保存产物**：输出 `report.md`、`report.json`，同时保留事件、卡片、两层审查日志、调用轨迹和运行清单。文件先写入 `.pending` 目录，完整写入后改名。详细字段及失败处理见[架构文档](docs/architecture.md#输出与失败语义)。
 
-SearchEvents 正在接入，当前版本仍支持旧采集入口；旧命令及迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
+`run --collection` 用 `SearchEvents` 取代上图前两个节点（快照读入与按日筛选），默认快照链不变，故图中未新增节点；旧命令与迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
 
 - **来源适配器在 `SourceRetrieval` 内部**，不是新算子：`collect_sources()` 按 `request.sources` 顺序串行调用 GitHub / arXiv 适配器，两者共用一个 `BudgetLedger`、一个 sha256 blob 库和一个 `raw/index.jsonl`。单个来源失败只产生该来源的 `Failure` 与 `SourceOutcome`，不吞掉另一来源的已得证据；聚合状态为全 complete → complete、全 failed → failed、其余 partial。
 - **标准产物差异**：GitHub 复用 `snapshot-v1.json`；arXiv 记录只写入 `collection.json`，不伪装成 `RawEvent`。`manifest.json` 的 `source_protocols` 记录每个来源的协议版本，`collection.json` 与 manifest 的 `schema_version` 必须一致，旧 1.0 归档仍可读取与回放。
