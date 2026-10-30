@@ -18,6 +18,7 @@ LIMITATIONS = [
     "PR body, comments, labels and status are captured state; historical text is not reconstructed.",
     "Commit dates are not PR push times; force-pushed-away commits may be absent.",
     "Latest updated/closed timestamps do not enumerate all earlier edits or close/reopen transitions.",
+    "Patch text is archived only when archive_pull_files is set; the recorded diff is a file summary bound to base/head, not a quoted patch.",
 ]
 
 
@@ -211,13 +212,16 @@ class GitHubCollector:
             except CollectionError as exc:
                 self.session.fail(scope, exc)
                 continue
-            for endpoint in (
+            endpoints = [
                 f"/repos/{repository}/issues/{number}/timeline",
                 f"/repos/{repository}/issues/{number}/comments",
                 path + "/reviews",
                 path + "/comments",
                 path + "/commits",
-            ):
+            ]
+            if self.session.source.archive_pull_files:
+                endpoints.append(path + "/files")
+            for endpoint in endpoints:
                 try:
                     self.lists(endpoint)
                 except CollectionError as exc:

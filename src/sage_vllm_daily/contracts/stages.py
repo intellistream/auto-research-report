@@ -42,6 +42,10 @@ class EvidenceAttachment(Handoff):
     response_id: str | None = None
     sha256: Digest
     item: EvidenceItem
+    # The retained prefix is the whole item: the flag records that the material was
+    # longer, so consumers never mistake a budget cut for the full text. It lives
+    # here rather than on EvidenceItem because Review shares that model.
+    truncated: bool = False
 
     @model_validator(mode="after")
     def identity(self):
@@ -134,12 +138,11 @@ class PreparedInput(Handoff):
             if gap.event_id in seen:
                 raise ValueError("One evidence gap per event")
             seen.add(gap.event_id)
-            if gap.reason == "material_excluded":
-                if not gap.excluded:
-                    raise ValueError("Excluded materials require at least one entry")
-            elif gap.excluded:
+            if gap.excluded and gap.reason not in ("material_excluded", "char_budget"):
                 raise ValueError("Only excluded materials may list material IDs")
-            elif gap.event_id in by_event:
+            if gap.reason in ("material_excluded", "char_budget") and not gap.excluded:
+                raise ValueError("Excluded materials require at least one entry")
+            if gap.event_id in by_event:
                 raise ValueError("An event with evidence cannot claim it is missing")
         return self
 

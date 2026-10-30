@@ -59,7 +59,7 @@ class SearchEvents(BatchFunction):
         # The cutoff is the end of the report window: a material captured later is a
         # fresh observation, and one last edited later cannot be attributed to the day.
         _, cutoff = daily_window(self.day)
-        selections, gaps = plan_evidence(
+        plan = plan_evidence(
             self.collection,
             [event.event_id for event in events],
             as_of=cutoff,
@@ -68,16 +68,17 @@ class SearchEvents(BatchFunction):
         )
         attachments = evidence_attachments(
             self.collection,
-            selections,
+            plan.selections,
             as_of=cutoff,
             max_chars=self.max_chars_per_event,
             max_total_chars=self.max_total_chars,
+            limits=plan.limits,
         )
         batch = PreparedInput(
             snapshot=snapshot,
             events=events,
             evidence=attachments,
-            evidence_gaps=gaps,
+            evidence_gaps=plan.gaps,
             # snapshot_v1 joins several materials into one body string; the agent
             # must not re-label that digest as the original PR body.
             body_semantics="flattened_summary",
@@ -86,7 +87,8 @@ class SearchEvents(BatchFunction):
         batch["search"] = {
             "events": len(events),
             "evidence": len(attachments),
-            "events_without_evidence": sorted(gap.event_id for gap in gaps),
-            "gap_reasons": {gap.event_id: gap.reason for gap in gaps},
+            "events_without_evidence": sorted(gap.event_id for gap in plan.gaps),
+            "gap_reasons": {gap.event_id: gap.reason for gap in plan.gaps},
+            "truncated_materials": sum(1 for attachment in attachments if attachment.truncated),
         }
         return batch

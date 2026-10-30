@@ -136,6 +136,7 @@ def test_selected_events_carry_only_eligible_materials(tmp_path):
         "evidence": len(prepared.evidence),
         "events_without_evidence": [],
         "gap_reasons": {},
+        "truncated_materials": 0,
     }
 
 
@@ -182,11 +183,9 @@ def test_planner_reports_each_missing_cause(tmp_path):
     orphan = bundle.model_copy(
         update={"events": [event.model_copy(update={"record_id": "github:pull:x:404"})]}
     )
-    selections, gaps = plan_evidence(
-        orphan, [event.event_id], as_of=cutoff, max_chars=500, max_total_chars=500
-    )
-    assert selections == {}
-    assert [(gap.reason, gap.record_id) for gap in gaps] == [
+    plan = plan_evidence(orphan, [event.event_id], as_of=cutoff, max_chars=500, max_total_chars=500)
+    assert plan.selections == {}
+    assert [(gap.reason, gap.record_id) for gap in plan.gaps] == [
         ("record_missing", "github:pull:x:404")
     ]
 
@@ -195,18 +194,16 @@ def test_planner_reports_each_missing_cause(tmp_path):
             "records": [record.model_copy(update={"material_ids": []}) for record in bundle.records]
         }
     )
-    _, gaps = plan_evidence(
-        bare, [event.event_id], as_of=cutoff, max_chars=500, max_total_chars=500
-    )
-    assert [gap.reason for gap in gaps] == ["no_materials"]
+    plan = plan_evidence(bare, [event.event_id], as_of=cutoff, max_chars=500, max_total_chars=500)
+    assert [gap.reason for gap in plan.gaps] == ["no_materials"]
 
     # A budget gap needs an admissible material to be missing *because of* the cap.
     eligible = collect(tmp_path / "eligible")
-    _, gaps = plan_evidence(
+    plan = plan_evidence(
         eligible, [eligible.events[0].event_id], as_of=cutoff, max_chars=500, max_total_chars=1
     )
-    assert [gap.reason for gap in gaps] == ["char_budget"]
-    assert "budget" in gaps[0].cause
+    assert [gap.reason for gap in plan.gaps] == ["char_budget"]
+    assert "budget" in plan.gaps[0].cause
 
 
 def test_char_budget_gap_does_not_fail_the_run(tmp_path):
@@ -238,6 +235,72 @@ def test_gap_event_enters_analysis_without_the_flattened_body(tmp_path):
     assert all(fallback is False for fallback in recorder.fallbacks)
     assert results[0]["body_semantics"] == "flattened_summary"
     assert results[0]["evidence_gaps"]
+
+
+def test_long_material_is_kept_as_a_flagged_prefix(tmp_path):
+    long_body = "kernel latency " * 400
+    bundle = collect(tmp_path, timed_handler(body=long_body))
+    batch = SearchEvents(bundle, DAY, 20, max_chars_per_event=500).execute()
+    prepared = PreparedInput.from_batch(batch)
+
+    by_material = {material.material_id: material for material in bundle.materials}
+    attached = [a for a in prepared.evidence if a.item.source_type == "pr_body"]
+    assert attached, "the PR body must still be usable"
+    for attachment in attached:
+        assert attachment.truncated is True
+        assert len(attachment.item.text) == 500
+        assert attachment.item.text == by_material[attachment.material_id].content[:500]
+    assert not prepared.evidence_gaps, "a prefix is evidence, not a gap"
+    assert batch["search"]["truncated_materials"] == len(attached)
+
+
+def test_short_material_is_attached_whole(tmp_path):
+    prepared = PreparedInput.from_batch(search(collect(tmp_path)))
+    assert prepared.evidence
+    assert all(attachment.truncated is False for attachment in prepared.evidence)
+
+
+def test_shared_material_keeps_one_prefix_across_events(tmp_path):
+    batch = SearchEvents(
+        collect(tmp_path, timed_handler(body="measured 12.5 tok/s " * 100)),
+        DAY,
+        20,
+        max_chars_per_event=400,
+    ).execute()
+    prepared = PreparedInput.from_batch(batch)
+    seen = {}
+    for attachment in prepared.evidence:
+        seen.setdefault(attachment.material_id, set()).add(attachment.item.text)
+    assert seen, "events share their record's materials"
+    assert all(len(texts) == 1 for texts in seen.values()), "one material, one text"
+
+
+def test_budget_too_small_for_a_prefix_becomes_a_gap(tmp_path):
+    batch = SearchEvents(collect(tmp_path), DAY, 20, max_chars_per_event=1).execute()
+    prepared = PreparedInput.from_batch(batch)
+
+    assert prepared.evidence == []
+    assert {gap.reason for gap in prepared.evidence_gaps} == {"char_budget"}
+    assert all(gap.excluded for gap in prepared.evidence_gaps)
+    assert not any(attachment.truncated for attachment in prepared.evidence)
+
+
+def test_archived_diff_is_never_initial_evidence(tmp_path):
+    """A code_diff has no creation time, so it stays archived but inadmissible."""
+    from test_github_retrieval import files_handler, files_request
+
+    bundle = collect(tmp_path, files_handler, req=files_request())
+    assert [material.kind for material in bundle.materials].count("code_diff") == 1
+
+    prepared = PreparedInput.from_batch(search(bundle))
+    assert all(attachment.item.source_type != "code_diff" for attachment in prepared.evidence)
+    excluded = {
+        entry.material_id: entry.cause for gap in prepared.evidence_gaps for entry in gap.excluded
+    }
+    diffs = [material.material_id for material in bundle.materials if material.kind == "code_diff"]
+    assert diffs and all(
+        excluded.get(material_id) == "Unsupported initial evidence type" for material_id in diffs
+    ), "the diff is archived, considered, and rejected for a stated reason"
 
 
 def test_partial_collection_is_refused(tmp_path):

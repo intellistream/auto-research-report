@@ -23,6 +23,7 @@ class EvidenceAttachment(Handoff):
     response_id: str | None
     sha256: str          # sha256(item.text)
     item: EvidenceItem   # 复用现有证据模型，item_id == material_id
+    truncated: bool      # 只保留了材料前缀；标记在交接层，不改共享 EvidenceItem
 
 class PreparedInput(Handoff):
     snapshot: Snapshot
@@ -51,6 +52,7 @@ class EvidenceGap(Handoff):
 | 缺口 | 每个事件至多一条；`material_excluded` 必须列出被排除材料；`record_missing`/`no_materials`/`char_budget` 不得与被排除列表混用 |
 | 一致 | 声明"没有证据"的事件不得同时存在附件 |
 | 正文语义 | `flattened_summary` 时无证据事件不回退到 `event.body` |
+| 截断 | 只保留前缀时置 `truncated`；同一 `material_id` 的前缀长度全局唯一，避免同一材料两种文本 |
 
 内部索引：`PreparedInput.evidence_index() -> dict[event_id, list[EvidenceItem]]`，只在算子内构造，不进入传输格式。
 
@@ -71,8 +73,9 @@ class EvidenceGap(Handoff):
 
 ## 5. 尚未解决
 
-1. **diff 版本绑定**：统一采集与严格回放仍未归档 `/files` patch；`lookup.github.pr_files` 不绑定可回放的 base/head SHA。单靠 `Material.temporality` 或 record 的 SHA 不能证明某个 patch 版本。因此本轮不映射 `source_type="diff"`。
-2. **缺失原因已进契约（截断仍未）**：`EvidenceGap` 覆盖记录缺失、无材料、材料不合格、字符预算四类，随阶段与失败检查点下传。**未做**：证据正文截断（`EvidenceItem` 没有截断标记，静默截断会让引文失真），以及 Review 规则对缺口的消费。
+1. **diff 版本绑定：归档已完成，映射未做**。`GitHubSource.archive_pull_files` 开启后归档 `/files` 响应，产出 `code_diff` 材料，其 `object_id` 以 head 提交为版本键、内容内含 `base_sha`/`head_sha`，回放能校验该 blob 与记录一致。
+   仍**不**映射为首次证据：`code_diff` 没有自身的创建/更新时间，`_material_problem` 会以"时间戳不足"拒绝；若要从摘要升级为可引用 patch，需要先决定 code_diff 的时间语义与 Review 引用规则（patch 片段能否作为引文被核对）。
+2. **缺失与截断都已进契约**：`EvidenceGap` 覆盖记录缺失、无材料、材料不合格、字符预算四类；截断不新增 `EvidenceItem` 字段，而是在 `EvidenceAttachment.truncated` 上标记，前缀即全部可用文本，Review 的引文仍只能来自这段前缀。**未做**：Review 规则对缺口/截断的消费。
 3. **同一 locator 多版本**：现规则是同一事件内 locator 唯一；若需要保留同一 URL 的多个历史版本，需要增加版本键（例如 `retrieved_at` 或 response_id）后再放开。
 4. **论文身份**：arXiv 材料的 `record_id` 已随 bundle 带入，但首次分析仍只接受 GitHub 事件。
 5. **共享预算**：证据字符预算在 `_initial_evidence` 内，token 预算在 `Budget`，两者尚未统一。
@@ -87,6 +90,6 @@ class EvidenceGap(Handoff):
 4. 事件发现仍来自 `CollectionBundle.events`，不做候选发现与相关性筛选；`collect` 仍需先执行。
 5. 未取到材料的事件保留，并写入 `evidence_gaps`（版本化）；运行期 `batch["search"]` 另留计数。
 
-已补：`run --collect` 把采集与分析串成一条命令（窗口取 `--date`，复用 `collect` 链与回放校验，缺模型配置时先失败）。
+已补：`run --collect` 把采集与分析串成一条命令（窗口取 `--date`，复用 `collect` 链与回放校验，缺模型配置时先失败）；截断以 `EvidenceAttachment.truncated` 记录；`archive_pull_files` 让 diff 可按 head 提交归档与回放。
 
-仍待推进：证据截断标记、Review 规则消费缺口、arXiv 事件进入首次分析、真实网络下一次完整的检索→分析运行。
+仍待推进：Review 规则消费缺口与截断（需接收方确认）、`code_diff` 的时间语义与引用规则、arXiv 事件进入首次分析、真实网络下一次完整的检索→分析运行。

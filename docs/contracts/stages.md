@@ -19,11 +19,13 @@
 
 | 字段 | 语义 |
 | --- | --- |
-| `evidence: list[EvidenceAttachment]` | 分析真正收到的材料。`item.item_id` 等于采集 `material_id`，另带 `record_id`/`response_id`/`sha256`，可回指归档 |
-| `evidence_gaps: list[EvidenceGap]` | 分析没收到什么、为什么。`reason` 为闭集：`record_missing`、`no_materials`、`material_excluded`、`char_budget`；`cause` 保留选择判定的原文；`material_excluded` 必须列出被排除的材料及各自原因 |
+| `evidence: list[EvidenceAttachment]` | 分析真正收到的材料。`item.item_id` 等于采集 `material_id`，另带 `record_id`/`response_id`/`sha256`，可回指归档；`truncated=true` 表示只保留了材料前缀，`item.text` 就是全部可用内容 |
+| `evidence_gaps: list[EvidenceGap]` | 分析没收到什么、为什么。`reason` 为闭集：`record_missing`、`no_materials`、`material_excluded`、`char_budget`；`cause` 保留选择判定的原文；`material_excluded` 与 `char_budget` 必须列出被排除的材料及各自原因 |
 | `body_semantics` | `single_material`（默认，`event.body` 是单一材料原文）或 `flattened_summary`（`event.body` 是多材料拼接摘要）。为 `flattened_summary` 时，无证据的事件不得回退到 `event.body` |
 
 约束：证据与缺口都只能指向被选事件；每个事件至多一条缺口；同一事件内 locator 唯一；同一 `material_id` 在多事件间出现时必须文本与摘要完全一致；缺口声明"没有证据"时该事件不得同时存在附件。
+
+截断只发生在字符预算不足时：材料按 `pr_body` 优先、其次按创建时间顺序尽量整份放入，放不下的那一份保留前缀并置 `truncated`；剩余预算不足 200 字符时整份丢弃并记入 `char_budget` 缺口，避免把噪声当证据。同一材料在多个事件间只算一次前缀，因此不会出现同一 `material_id` 两种文本。
 
 `evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
 

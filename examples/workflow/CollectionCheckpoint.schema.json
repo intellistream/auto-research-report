@@ -656,6 +656,11 @@
           "pattern": "^[A-Z][A-Z0-9_]*$",
           "title": "Credential Env",
           "type": "string"
+        },
+        "archive_pull_files": {
+          "default": false,
+          "title": "Archive Pull Files",
+          "type": "boolean"
         }
       },
       "title": "GitHubSource",

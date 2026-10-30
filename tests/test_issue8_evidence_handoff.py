@@ -229,6 +229,19 @@ def test_gap_contract_rejects_inconsistent_claims(snapshot):
             events=events,
             evidence_gaps=[missing.model_copy(update={"reason": "material_excluded"})],
         )
+    # A budget gap may list what it dropped; a "nothing archived" gap may not.
+    PreparedInput(
+        snapshot=snapshot,
+        events=events,
+        evidence_gaps=[
+            EvidenceGap(
+                event_id=event.event_id,
+                reason="char_budget",
+                cause="none",
+                excluded=[{"material_id": "m", "cause": "c"}],
+            )
+        ],
+    )
     with pytest.raises(ValueError, match="Only excluded materials"):
         PreparedInput(
             snapshot=snapshot,
@@ -236,7 +249,7 @@ def test_gap_contract_rejects_inconsistent_claims(snapshot):
             evidence_gaps=[
                 EvidenceGap(
                     event_id=event.event_id,
-                    reason="char_budget",
+                    reason="no_materials",
                     cause="none",
                     excluded=[{"material_id": "m", "cause": "c"}],
                 )

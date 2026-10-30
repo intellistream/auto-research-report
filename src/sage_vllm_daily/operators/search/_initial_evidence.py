@@ -5,6 +5,7 @@ response. This prototype is not a stage handoff or a network retrieval API.
 """
 
 import hashlib
+from dataclasses import dataclass
 from pathlib import Path
 
 from sage_vllm_daily.contracts.stages import EvidenceAttachment, EvidenceGap, ExcludedMaterial
@@ -13,6 +14,9 @@ from sage_vllm_daily.schemas import EvidenceItem
 
 # Only these material kinds carry text that initial analysis may quote.
 EVIDENCE_KINDS = ("pr_body", "issue_comment", "review_comment")
+
+# A prefix shorter than this is noise, not evidence: drop the material instead.
+MIN_PREFIX_CHARS = 200
 
 
 def _eligible_event(bundle, event_id, as_of):
@@ -90,12 +94,23 @@ def _dedupe_by_locator(materials):
     return selected
 
 
+@dataclass(frozen=True)
+class EvidencePlan:
+    """What the batch will attach, how much of it, and what it lost."""
+
+    selections: dict[str, list[str]]
+    limits: dict[str, int]
+    gaps: list[EvidenceGap]
+
+
 def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
     """Choose initial evidence for a whole batch and record what each event lost.
 
-    Unlike `initial_evidence_batch_from_archive`, a missing or oversized corpus is
-    reported as an `EvidenceGap` instead of failing the run: one empty PR body must
-    not block a day of events. Problems with the bundle itself still raise.
+    Materials are taken whole while they fit; only the last one that does not fit is
+    kept as a prefix, so a long PR body stays useful instead of disappearing. A
+    prefix shorter than `MIN_PREFIX_CHARS` is dropped rather than attached as a stub.
+    Unlike `initial_evidence_batch_from_archive`, neither a missing nor an oversized
+    corpus fails the run: one empty PR body must not block a day of events.
     """
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
@@ -104,6 +119,7 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
             raise ValueError(f"{name} must be positive")
     by_id = {material.material_id: material for material in bundle.materials}
     selections: dict[str, list[str]] = {}
+    limits: dict[str, int] = {}
     gaps: list[EvidenceGap] = []
     total = 0
     for event_id in event_ids:
@@ -146,38 +162,42 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
             )
             continue
         chosen = _dedupe_by_locator(eligible)
-        size = sum(len(material.content) for material in chosen)
-        if size > max_chars:
+        selected, dropped, used = [], [], 0
+        for material in chosen:
+            material_id = material.material_id
+            # A material stays identical across events once its usable length is fixed.
+            size = limits.get(material_id, len(material.content))
+            room = min(max_chars - used, max_total_chars - total)
+            if size > room:
+                if room < MIN_PREFIX_CHARS:
+                    dropped.append(
+                        (material_id, "Character budget left less than the minimum prefix")
+                    )
+                    continue
+                limits[material_id] = size = room
+            selected.append(material_id)
+            used += size
+            total += size
+        if not selected:
             gaps.append(
                 EvidenceGap(
                     event_id=event_id,
                     record_id=record.record_id,
                     reason="char_budget",
-                    cause="Event evidence exceeds the per-event character budget",
+                    cause="Character budget left no usable evidence for this event",
+                    excluded=[
+                        ExcludedMaterial(material_id=material_id, cause=cause)
+                        for material_id, cause in dropped
+                    ],
                 )
             )
             continue
-        if total + size > max_total_chars:
-            gaps.append(
-                EvidenceGap(
-                    event_id=event_id,
-                    record_id=record.record_id,
-                    reason="char_budget",
-                    cause="Run evidence budget was exhausted before this event",
-                )
-            )
-            continue
-        total += size
-        selections[event_id] = [material.material_id for material in chosen]
-    return selections, gaps
+        selections[event_id] = selected
+    return EvidencePlan(selections=selections, limits=limits, gaps=gaps)
 
 
-def initial_evidence(bundle, event_id, material_ids, *, as_of, max_chars):
-    """Map selected same-record materials without inventing historical content."""
-    if as_of.tzinfo is None or as_of.utcoffset() is None:
-        raise ValueError("as_of must be timezone-aware")
-    if type(max_chars) is not int or max_chars < 1:
-        raise ValueError("max_chars must be positive")
+def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
+    """Map selected same-record materials; `limits` caps a material's retained prefix."""
     event, record = _eligible_event_record(bundle, event_id, as_of)
     if len(set(material_ids)) != len(material_ids):
         raise ValueError("Duplicate material ID")
@@ -194,16 +214,30 @@ def initial_evidence(bundle, event_id, material_ids, *, as_of, max_chars):
         if locator in locators:
             raise ValueError("Duplicate evidence locator")
         locators.add(locator)
+        text = material.content
+        limit = (limits or {}).get(material_id)
+        if limit is not None and limit < len(text):
+            text = text[:limit]
         items.append(
             EvidenceItem(
                 item_id=material.material_id,
                 source_type=material.kind,
                 locator=locator,
-                text=material.content,
+                text=text,
                 retrieved_at=material.captured_at,
                 retrieved_round=0,
             )
         )
+    return items
+
+
+def initial_evidence(bundle, event_id, material_ids, *, as_of, max_chars):
+    """Map selected same-record materials without inventing historical content."""
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
+    if type(max_chars) is not int or max_chars < 1:
+        raise ValueError("max_chars must be positive")
+    items = _items_for(bundle, event_id, material_ids, as_of=as_of)
     if sum(len(item.text) for item in items) > max_chars:
         raise ValueError("Initial evidence exceeds character budget")
     return items
@@ -218,11 +252,12 @@ def initial_evidence_from_archive(archive, event_id, material_ids, *, as_of, max
     return bundle, evidence
 
 
-def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_chars):
+def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_chars, limits=None):
     """Build PreparedInput-ready attachments for an explicit batch selection.
 
     Each attachment keeps the material, record and response identity, so the
-    handoff never has to copy the collection or re-derive provenance later.
+    handoff never has to copy the collection or re-derive provenance later. A
+    material listed in `limits` is attached as its retained prefix and flagged.
     """
     if type(max_total_chars) is not int or max_total_chars < 1:
         raise ValueError("max_total_chars must be positive")
@@ -230,8 +265,11 @@ def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_char
     attachments, seen = [], set()
     total = 0
     for event_id, material_ids in selections.items():
-        items = initial_evidence(bundle, event_id, material_ids, as_of=as_of, max_chars=max_chars)
-        total += sum(len(item.text) for item in items)
+        items = _items_for(bundle, event_id, material_ids, as_of=as_of, limits=limits)
+        size = sum(len(item.text) for item in items)
+        if size > max_chars:
+            raise ValueError("Initial evidence exceeds character budget")
+        total += size
         if total > max_total_chars:
             raise ValueError("Initial evidence exceeds total character budget")
         for item in items:
@@ -248,6 +286,7 @@ def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_char
                     response_id=material.response_id,
                     sha256=hashlib.sha256(item.text.encode("utf-8")).hexdigest(),
                     item=item,
+                    truncated=len(item.text) < len(material.content),
                 )
             )
     return attachments

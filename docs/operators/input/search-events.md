@@ -55,17 +55,17 @@ def execute(self):
 | --- | --- |
 | `snapshot` | 由 `snapshot_v1(collection)` 导出的兼容快照 |
 | `events` | 当日事件，按发生时间排序 |
-| `evidence` | `EvidenceAttachment` 列表：携带 event/record/material/response 身份与 `sha256` |
+| `evidence` | `EvidenceAttachment` 列表：携带 event/record/material/response 身份与 `sha256`；`truncated` 标记是否只保留了前缀 |
 | `evidence_gaps` | `EvidenceGap` 列表：每个未获得证据的事件一条，说明原因（记录缺失 / 无材料 / 材料不合格 / 字符预算）与被排除的材料 |
 | `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
-| `search` | 运行期计数（`events`/`evidence`/`events_without_evidence`/`gap_reasons`），不属于版本化交接 |
+| `search` | 运行期计数（`events`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`），不属于版本化交接 |
 | 后续调用 | `StopSignal("search-events-complete")` |
 
 ## 异常与限制
 
 - 采集包不完整、或快照导出的 `collection_complete` 为假：直接失败，不生成草稿。
 - 事件数超过 `max_events`：失败，不静默截断。
-- 材料缺失或超字符预算**不再失败**：该事件保留，证据记为缺口（`evidence_gaps`），供 `AnalyzeEvents` 与 Review 读到。原先一处空 PR 正文会拖垮整批，这是本轮修正的行为。
+- 材料缺失或超字符预算**不再失败**：先按整份材料取舍，放不下的那一份保留前缀并置 `truncated`；连 200 字符前缀都放不下时整份丢弃并记为 `char_budget` 缺口。原先一处空 PR 正文会拖垮整批，这是本轮修正的行为。
 - 缺口事件进入分析时不再把拼接正文当 `pr_body`：`body_semantics=flattened_summary` 使 `ResearchAgent.analyze` 收到 `body_fallback=False`，`ExplodeCards` 也不再补 `#body` 条目。
 - 只投影 GitHub 事件；arXiv 论文未进入首次分析。
 
