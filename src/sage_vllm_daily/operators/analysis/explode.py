@@ -50,7 +50,11 @@ class ExplodeCards(FlatMapFunction):
                     budget.max_tool_calls, self.guard.max_tool_calls_per_card
                 )
                 budget.max_seconds = min(budget.max_seconds, self.guard.max_seconds_per_card)
-                if isinstance(card, EvidenceCard) and not card.evidence_items:
+                if (
+                    isinstance(card, EvidenceCard)
+                    and not card.evidence_items
+                    and batch.get("body_semantics", "single_material") == "single_material"
+                ):
                     card.evidence_items.append(
                         EvidenceItem(
                             item_id=f"{card.card_id}:body",

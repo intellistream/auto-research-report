@@ -11,7 +11,7 @@ import pytest
 from sage.foundation import BatchFunction, FlatMapFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
-from sage_vllm_daily.contracts.stages import EvidenceAttachment, PreparedInput
+from sage_vllm_daily.contracts.stages import EvidenceAttachment, EvidenceGap, PreparedInput
 from sage_vllm_daily.schemas import (
     Analysis,
     EvidenceCard,
@@ -52,8 +52,14 @@ def attachment(event, text, **kwargs):
     )
 
 
-def batch_for(snapshot, events, attachments=()):
-    prepared = PreparedInput(snapshot=snapshot, events=events, evidence=list(attachments))
+def batch_for(snapshot, events, attachments=(), *, gaps=(), body_semantics="single_material"):
+    prepared = PreparedInput(
+        snapshot=snapshot,
+        events=events,
+        evidence=list(attachments),
+        evidence_gaps=list(gaps),
+        body_semantics=body_semantics,
+    )
     return prepared.apply_to({})
 
 
@@ -81,9 +87,11 @@ class Recorder:
 
     def __init__(self, config, budget, trace):
         self.seen = []
+        self.fallbacks = []
 
-    def analyze(self, event, evidence=()):
+    def analyze(self, event, evidence=(), *, body_fallback=True):
         self.seen.append((event.event_id, [entry.item_id for entry in evidence]))
+        self.fallbacks.append(body_fallback)
         return EvidenceCard(
             event=event,
             analysis=Analysis(
@@ -176,6 +184,96 @@ def test_without_evidence_the_compatibility_body_item_is_kept(snapshot):
     assert card.evidence_items[0].locator.endswith("#body")
 
 
+def record_id(event):
+    return f"github:pull:{event.repository}:{event.pr_number}"
+
+
+def test_declared_gap_suppresses_the_flattened_body(snapshot):
+    """A gap event must reach Review empty, not carrying the compatibility digest."""
+    event = snapshot.events[0]
+    gap = EvidenceGap(
+        event_id=event.event_id,
+        record_id=record_id(event),
+        reason="no_materials",
+        cause="Record has no archived material",
+    )
+    recorder = Recorder(None, None, None)
+
+    messages = run_graph(
+        batch_for(snapshot, [event], gaps=[gap], body_semantics="flattened_summary"), recorder
+    )
+
+    assert recorder.seen == [(event.event_id, [])]
+    assert recorder.fallbacks == [False]
+    card = messages[0].card
+    assert card.evidence_items == [], "ExplodeCards must not re-fabricate #body"
+    assert messages[0].context.batch["evidence_gaps"][0].reason == "no_materials"
+
+
+def test_gap_contract_rejects_inconsistent_claims(snapshot):
+    events = snapshot.events[:2]
+    event = events[0]
+    missing = EvidenceGap(event_id=event.event_id, reason="no_materials", cause="none")
+
+    with pytest.raises(ValueError, match="unselected event"):
+        PreparedInput(
+            snapshot=snapshot,
+            events=events,
+            evidence_gaps=[missing.model_copy(update={"event_id": snapshot.events[-1].event_id})],
+        )
+    with pytest.raises(ValueError, match="One evidence gap per event"):
+        PreparedInput(snapshot=snapshot, events=events, evidence_gaps=[missing, missing])
+    with pytest.raises(ValueError, match="at least one entry"):
+        PreparedInput(
+            snapshot=snapshot,
+            events=events,
+            evidence_gaps=[missing.model_copy(update={"reason": "material_excluded"})],
+        )
+    with pytest.raises(ValueError, match="Only excluded materials"):
+        PreparedInput(
+            snapshot=snapshot,
+            events=events,
+            evidence_gaps=[
+                EvidenceGap(
+                    event_id=event.event_id,
+                    reason="char_budget",
+                    cause="none",
+                    excluded=[{"material_id": "m", "cause": "c"}],
+                )
+            ],
+        )
+    with pytest.raises(ValueError, match="cannot claim it is missing"):
+        PreparedInput(
+            snapshot=snapshot,
+            events=events,
+            evidence=[attachment(event, "text")],
+            evidence_gaps=[missing],
+        )
+
+
+def test_gap_survives_serialisation_and_the_failure_checkpoint(snapshot):
+    event = snapshot.events[0]
+    gap = EvidenceGap(
+        event_id=event.event_id,
+        record_id=record_id(event),
+        reason="material_excluded",
+        cause="No archived material is admissible as initial evidence",
+        excluded=[{"material_id": f"{record_id(event)}:pr_body:1", "cause": "Empty material"}],
+    )
+    prepared = PreparedInput(snapshot=snapshot, events=[event], evidence_gaps=[gap])
+    restored = PreparedInput.model_validate_json(prepared.model_dump_json())
+    assert restored.evidence_gaps == [gap]
+
+    from sage_vllm_daily.contracts.stages import AnalysisCheckpoint
+
+    checkpoint = AnalysisCheckpoint(
+        **restored.model_dump(),
+        cards=[],
+        failures=[{"event_id": event.event_id, "error_type": "RuntimeError"}],
+    )
+    assert checkpoint.evidence_gaps == [gap]
+
+
 def test_duplicate_locator_for_one_event_is_rejected(snapshot):
     event = snapshot.events[0]
     first = attachment(event, "same text")
@@ -235,7 +333,7 @@ def test_analysis_failure_checkpoint_keeps_evidence(snapshot, tmp_path):
     attachments = [attachment(events[0], "ok"), attachment(events[1], "boom")]
 
     class Failing(Recorder):
-        def analyze(self, event, evidence=()):
+        def analyze(self, event, evidence=(), *, body_fallback=True):
             if event.event_id == events[1].event_id:
                 raise RuntimeError("model failed")
             return super().analyze(event, evidence)

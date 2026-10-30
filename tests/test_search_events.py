@@ -132,6 +132,7 @@ def test_selected_events_carry_only_eligible_materials(tmp_path):
         "events": len(prepared.events),
         "evidence": len(prepared.evidence),
         "events_without_evidence": [],
+        "gap_reasons": {},
     }
 
 
@@ -155,6 +156,85 @@ def test_event_without_eligible_material_is_kept_and_reported(tmp_path):
     assert batch["search"]["events_without_evidence"] == sorted(
         event.event_id for event in prepared.events
     )
+    # The loss is structured, not just a log count: one gap per event with causes.
+    assert {gap.reason for gap in prepared.evidence_gaps} == {"material_excluded"}
+    assert all(gap.excluded for gap in prepared.evidence_gaps)
+    assert all(
+        gap.cause == "No archived material is admissible as initial evidence"
+        for gap in prepared.evidence_gaps
+    )
+    assert batch["search"]["gap_reasons"] == {
+        gap.event_id: "material_excluded" for gap in prepared.evidence_gaps
+    }
+
+
+def test_planner_reports_each_missing_cause(tmp_path):
+    from sage_vllm_daily.collectors.snapshot import daily_window
+    from sage_vllm_daily.operators.search._initial_evidence import plan_evidence
+
+    bundle = collect(tmp_path, timed_handler(comments=False, body=""))
+    event = bundle.events[0]
+    cutoff = daily_window(DAY)[1]
+
+    orphan = bundle.model_copy(
+        update={"events": [event.model_copy(update={"record_id": "github:pull:x:404"})]}
+    )
+    selections, gaps = plan_evidence(
+        orphan, [event.event_id], as_of=cutoff, max_chars=500, max_total_chars=500
+    )
+    assert selections == {}
+    assert [(gap.reason, gap.record_id) for gap in gaps] == [
+        ("record_missing", "github:pull:x:404")
+    ]
+
+    bare = bundle.model_copy(
+        update={
+            "records": [record.model_copy(update={"material_ids": []}) for record in bundle.records]
+        }
+    )
+    _, gaps = plan_evidence(
+        bare, [event.event_id], as_of=cutoff, max_chars=500, max_total_chars=500
+    )
+    assert [gap.reason for gap in gaps] == ["no_materials"]
+
+    # A budget gap needs an admissible material to be missing *because of* the cap.
+    eligible = collect(tmp_path / "eligible")
+    _, gaps = plan_evidence(
+        eligible, [eligible.events[0].event_id], as_of=cutoff, max_chars=500, max_total_chars=1
+    )
+    assert [gap.reason for gap in gaps] == ["char_budget"]
+    assert "budget" in gaps[0].cause
+
+
+def test_char_budget_gap_does_not_fail_the_run(tmp_path):
+    batch = SearchEvents(collect(tmp_path), DAY, 20, max_total_chars=5).execute()
+    prepared = PreparedInput.from_batch(batch)
+
+    assert prepared.events, "events stay in the batch so Review still sees them"
+    assert prepared.evidence == []
+    assert {gap.reason for gap in prepared.evidence_gaps} == {"char_budget"}
+    assert batch["search"]["events_without_evidence"] == sorted(
+        event.event_id for event in prepared.events
+    )
+
+
+def test_gap_event_enters_analysis_without_the_flattened_body(tmp_path):
+    recorder = Recorder()
+    results = []
+    env = LocalEnvironment("issue8-search-gap")
+    try:
+        bundle = collect(tmp_path, timed_handler(comments=False, body=""))
+        stream = build_collection_search_stage(env, bundle, DAY)
+        stream.map(_Analyze, recorder).sink(_Collect, results)
+        env.submit(autostop=True)
+    finally:
+        env.close()
+
+    assert recorder.seen and all(items == [] for _, items in recorder.seen)
+    # snapshot_v1 flattens materials into body; that digest is not a PR body.
+    assert all(fallback is False for fallback in recorder.fallbacks)
+    assert results[0]["body_semantics"] == "flattened_summary"
+    assert results[0]["evidence_gaps"]
 
 
 def test_partial_collection_is_refused(tmp_path):
@@ -197,11 +277,13 @@ class _Collect(SinkFunction):
 class Recorder:
     def __init__(self, config=None, budget=None, trace=None):
         self.seen = []
+        self.fallbacks = []
 
-    def analyze(self, event, evidence=()):
+    def analyze(self, event, evidence=(), *, body_fallback=True):
         from sage_vllm_daily.schemas import Analysis, EvidenceCard
 
         self.seen.append((event.event_id, [entry.item_id for entry in evidence]))
+        self.fallbacks.append(body_fallback)
         return EvidenceCard(
             event=event,
             analysis=Analysis(

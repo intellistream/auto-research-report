@@ -27,7 +27,16 @@ class EvidenceAttachment(Handoff):
 class PreparedInput(Handoff):
     snapshot: Snapshot
     events: list[RawEvent]
-    evidence: list[EvidenceAttachment] = []   # 新增，默认空
+    evidence: list[EvidenceAttachment] = []    # 默认空
+    evidence_gaps: list[EvidenceGap] = []      # 默认空：没收到什么、为什么
+    body_semantics: Literal["single_material", "flattened_summary"] = "single_material"
+
+class EvidenceGap(Handoff):
+    event_id: str
+    record_id: str | None
+    reason: Literal["record_missing", "no_materials", "material_excluded", "char_budget"]
+    cause: str                                   # 选择判定的原文
+    excluded: list[ExcludedMaterial] = []        # 仅 material_excluded 使用
 ```
 
 约束（由 Pydantic 校验，序列化后仍成立）：
@@ -39,6 +48,9 @@ class PreparedInput(Handoff):
 | 轮次 | 首次证据只允许 `retrieved_round == 0` |
 | 归属 | `event_id` 必须是被选事件之一 |
 | 去重 | 同一事件内 `locator` 唯一；不同事件可复用同一材料（身份一致时） |
+| 缺口 | 每个事件至多一条；`material_excluded` 必须列出被排除材料；`record_missing`/`no_materials`/`char_budget` 不得与被排除列表混用 |
+| 一致 | 声明"没有证据"的事件不得同时存在附件 |
+| 正文语义 | `flattened_summary` 时无证据事件不回退到 `event.body` |
 
 内部索引：`PreparedInput.evidence_index() -> dict[event_id, list[EvidenceItem]]`，只在算子内构造，不进入传输格式。
 
@@ -46,21 +58,21 @@ class PreparedInput(Handoff):
 
 ## 3. 接线
 
-- `AnalyzeEvents`：`agent.analyze(event, evidence_index.get(event.event_id, ()))`；证据在算子内建索引，不改变 batch 形状。
-- `ResearchAgent.analyze`：**有显式证据时只用证据**，不再合成 `pr_body`；无证据时保留原兜底路径（旧 Snapshot demo 依赖它）。这同时消除正文重复与"把展平文本标成原始 PR 正文"。
-- `ExplodeCards`：未改。它只在卡片没有证据时补 `#body`，有证据的卡片原样进入 Review。
+- `AnalyzeEvents`：`agent.analyze(event, evidence_index.get(event.event_id, ()), body_fallback=...)`；证据在算子内建索引，不改变 batch 形状。
+- `ResearchAgent.analyze`：**有显式证据时只用证据**，不再合成 `pr_body`；无证据且 `body_fallback=True` 时才用 `event.body`（旧 Snapshot demo 依赖它）。`body_semantics=flattened_summary` 的交接传 `False`，缺口事件因此以零证据进入分析。这同时消除正文重复与"把展平文本标成原始 PR 正文"。
+- `ExplodeCards`：只在卡片没有证据**且** `body_semantics=single_material` 时补 `#body`；`flattened_summary` 下不再凭空造出一条"原始 PR 正文"。有证据的卡片原样进入 Review。
 - `_initial_evidence.evidence_attachments()`：从完整 `CollectionBundle` 的显式选择生成 attachments，带上 `record_id`/`response_id`/`sha256`。
 
 ## 4. 对下游的影响
 
-- **Review**：不新增字段。卡片 `evidence_items` 仍是 `EvidenceItem`，`item_id` 现在等于 material ID，可回指归档；`ExplodeCards` 的按 locator 归并继续生效。
+- **Review**：不新增字段。卡片 `evidence_items` 仍是 `EvidenceItem`，`item_id` 现在等于 material ID，可回指归档；`ExplodeCards` 的按 locator 归并继续生效。缺口通过 `CardBatch.batch["evidence_gaps"]` 可读，但**尚无规则消费它**——加规则属于 Review 行为变更，需接收方确认后再做。
 - **Report**：无字段变化。报告只消费卡片与分析结论。
 - 因此本轮不需要 Review/Report 接收方改代码，但**交接字段的语义仍需他们确认**（尤其 `item_id` 从 `event_id:body` 变为 material ID）。
 
 ## 5. 尚未解决
 
 1. **diff 版本绑定**：统一采集与严格回放仍未归档 `/files` patch；`lookup.github.pr_files` 不绑定可回放的 base/head SHA。单靠 `Material.temporality` 或 record 的 SHA 不能证明某个 patch 版本。因此本轮不映射 `source_type="diff"`。
-2. **缺失/截断如何到 Review**：当前 `EvidenceAttachment` 只描述"有什么"，没有结构化的"缺什么、为什么缺"。采集侧已有 `Failure`/`coverage_limitations`，但未进入阶段契约。
+2. **缺失原因已进契约（截断仍未）**：`EvidenceGap` 覆盖记录缺失、无材料、材料不合格、字符预算四类，随阶段与失败检查点下传。**未做**：证据正文截断（`EvidenceItem` 没有截断标记，静默截断会让引文失真），以及 Review 规则对缺口的消费。
 3. **同一 locator 多版本**：现规则是同一事件内 locator 唯一；若需要保留同一 URL 的多个历史版本，需要增加版本键（例如 `retrieved_at` 或 response_id）后再放开。
 4. **论文身份**：arXiv 材料的 `record_id` 已随 bundle 带入，但首次分析仍只接受 GitHub 事件。
 5. **共享预算**：证据字符预算在 `_initial_evidence` 内，token 预算在 `Budget`，两者尚未统一。
@@ -73,6 +85,6 @@ class PreparedInput(Handoff):
 2. 材料选择规则显式且与校验共用同一判定（`_material_problem`）：`pr_body`/`issue_comment`/`review_comment`、内容非空、`created_at`/`updated_at` 不晚于窗口结束、`captured_at` 不早于截止；同一事件内按 locator 去重。
 3. 默认快照链（`SnapshotSource → SelectDailyEvents`）保持不变；`build_search_stage` 未改，新增 `build_collection_search_stage`。
 4. 事件发现仍来自 `CollectionBundle.events`，不做候选发现与相关性筛选；`collect` 仍需先执行。
-5. 未取到材料的事件保留、`evidence` 为空，计数写入运行期 `batch["search"]`（非版本化字段）。
+5. 未取到材料的事件保留，并写入 `evidence_gaps`（版本化）；运行期 `batch["search"]` 另留计数。
 
-仍待推进：一次命令完成检索→分析（需网络发现）、缺失原因进入契约、arXiv 事件进入首次分析。
+仍待推进：一次命令完成检索→分析（需网络发现）、证据截断标记、Review 规则消费缺口、arXiv 事件进入首次分析。

@@ -10,6 +10,10 @@ from sage_vllm_daily.schemas import EvidenceCard, EvidenceItem, RawEvent, Snapsh
 
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
+# Why one selected event has no usable initial evidence. Kept as a closed set so
+# Review can switch on it without parsing prose.
+GapReason = Literal["record_missing", "no_materials", "material_excluded", "char_budget"]
+
 
 class Handoff(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -50,11 +54,44 @@ class EvidenceAttachment(Handoff):
         return self
 
 
+class ExcludedMaterial(Handoff):
+    """A material that exists for the event but cannot be initial evidence."""
+
+    material_id: str = Field(min_length=1)
+    cause: str = Field(min_length=1)
+
+
+class EvidenceGap(Handoff):
+    """What one selected event lost before analysis, and why.
+
+    `EvidenceAttachment` says what analysis received; this says what it did not.
+    The reason set is closed so a consumer can branch on it, while `cause` keeps the
+    exact predicate message from the selection step for humans.
+    """
+
+    event_id: str = Field(min_length=1)
+    record_id: str | None = None
+    reason: GapReason
+    cause: str = Field(min_length=1)
+    excluded: list[ExcludedMaterial] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def excluded_unique(self):
+        ids = [entry.material_id for entry in self.excluded]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate excluded material ID")
+        return self
+
+
 class PreparedInput(Handoff):
     snapshot: Snapshot
     events: list[RawEvent]
     # Optional so old batches and checkpoints keep validating unchanged.
     evidence: list[EvidenceAttachment] = Field(default_factory=list)
+    evidence_gaps: list[EvidenceGap] = Field(default_factory=list)
+    # `event.body` is a verbatim single material only on the legacy snapshot path;
+    # `snapshot_v1` joins several materials into one string.
+    body_semantics: Literal["single_material", "flattened_summary"] = "single_material"
 
     @model_validator(mode="after")
     def complete_unique(self):
@@ -86,12 +123,36 @@ class PreparedInput(Handoff):
                 raise ValueError("Same material ID carries different evidence text")
         return self
 
+    @model_validator(mode="after")
+    def gaps_accounted(self):
+        selected = {event.event_id for event in self.events}
+        seen: set[str] = set()
+        by_event = {attachment.event_id for attachment in self.evidence}
+        for gap in self.evidence_gaps:
+            if gap.event_id not in selected:
+                raise ValueError("Evidence gap belongs to an unselected event")
+            if gap.event_id in seen:
+                raise ValueError("One evidence gap per event")
+            seen.add(gap.event_id)
+            if gap.reason == "material_excluded":
+                if not gap.excluded:
+                    raise ValueError("Excluded materials require at least one entry")
+            elif gap.excluded:
+                raise ValueError("Only excluded materials may list material IDs")
+            elif gap.event_id in by_event:
+                raise ValueError("An event with evidence cannot claim it is missing")
+        return self
+
     def evidence_index(self) -> dict[str, list[EvidenceItem]]:
         """Internal index: event -> its evidence items, in declared order."""
         index: dict[str, list[EvidenceItem]] = {}
         for attachment in self.evidence:
             index.setdefault(attachment.event_id, []).append(attachment.item)
         return index
+
+    def gap_index(self) -> dict[str, EvidenceGap]:
+        """Internal index: event -> why its evidence is incomplete."""
+        return {gap.event_id: gap for gap in self.evidence_gaps}
 
 
 class AnalyzedBatch(PreparedInput):

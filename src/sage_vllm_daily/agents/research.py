@@ -378,16 +378,20 @@ class ResearchAgent:
                 "research", system, json.dumps(payload, ensure_ascii=False), schema, budget
             )
 
-    def analyze(self, event: RawEvent, evidence: Sequence[EvidenceItem] = ()) -> EvidenceCard:
+    def analyze(
+        self, event: RawEvent, evidence: Sequence[EvidenceItem] = (), *, body_fallback: bool = True
+    ) -> EvidenceCard:
         """Extract a v1 Analysis from the event and its initial evidence.
 
         With explicit evidence the prompt uses only those items: the compatibility
         snapshot flattens several materials into `event.body`, so re-labelling that
         blob as the original PR body would both duplicate text and invent identity.
-        The synthesized body item remains only for callers that pass no evidence.
+        `body_fallback` keeps that synthesized body item for callers whose body is a
+        verbatim material; a handoff that declares a flattened body passes False, so
+        an event with no attached evidence is analyzed with no evidence at all.
         """
         items = [*evidence]
-        if not items:
+        if not items and body_fallback:
             items = [
                 EvidenceItem(
                     item_id=event.event_id + ":body",

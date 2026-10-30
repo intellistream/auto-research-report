@@ -54,6 +54,9 @@ class AnalyzeEvents(MapFunction):
         prepared = PreparedInput.from_batch(batch) if "snapshot" in batch else None
         # Internal index only: the handoff stays a flat, serializable list.
         evidence = prepared.evidence_index() if prepared else {}
+        # A handoff that flattened several materials into event.body must not have
+        # that digest re-labelled as the original PR body.
+        body_fallback = prepared is None or prepared.body_semantics == "single_material"
         cards, failures = [], []
         batch["trace"], batch["budgets"] = GraphTrace(), {}
         for event in batch["events"]:
@@ -67,7 +70,11 @@ class AnalyzeEvents(MapFunction):
                     with budget.processing():
                         agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
                         try:
-                            card = agent.analyze(event, evidence.get(event.event_id, ()))
+                            card = agent.analyze(
+                                event,
+                                evidence.get(event.event_id, ()),
+                                body_fallback=body_fallback,
+                            )
                             budget.check()
                         finally:
                             close = getattr(agent, "close", None)

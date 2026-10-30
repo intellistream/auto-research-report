@@ -7,7 +7,7 @@ response. This prototype is not a stage handoff or a network retrieval API.
 import hashlib
 from pathlib import Path
 
-from sage_vllm_daily.contracts.stages import EvidenceAttachment
+from sage_vllm_daily.contracts.stages import EvidenceAttachment, EvidenceGap, ExcludedMaterial
 from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.schemas import EvidenceItem
 
@@ -15,7 +15,8 @@ from sage_vllm_daily.schemas import EvidenceItem
 EVIDENCE_KINDS = ("pr_body", "issue_comment", "review_comment")
 
 
-def _eligible_event_record(bundle, event_id, as_of):
+def _eligible_event(bundle, event_id, as_of):
+    """Resolve one selected event that may enter initial analysis at the cutoff."""
     if bundle.status != "complete":
         raise ValueError("Incomplete collection cannot enter initial analysis")
     events = [event for event in bundle.events if event.event_id == event_id]
@@ -24,6 +25,11 @@ def _eligible_event_record(bundle, event_id, as_of):
     event = events[0]
     if event.date_membership != "in_window" or event.occurred_at > as_of:
         raise ValueError("Event is not eligible at the cutoff")
+    return event
+
+
+def _eligible_event_record(bundle, event_id, as_of):
+    event = _eligible_event(bundle, event_id, as_of)
     records = [record for record in bundle.records if record.record_id == event.record_id]
     if len(records) != 1:
         raise ValueError("Event record is missing or duplicated")
@@ -51,29 +57,119 @@ def _material_problem(material, record, as_of):
     return None
 
 
-def select_material_ids(bundle, event_id, *, as_of):
-    """Deterministically choose the eligible materials of one event's record."""
-    if as_of.tzinfo is None or as_of.utcoffset() is None:
-        raise ValueError("as_of must be timezone-aware")
-    _, record = _eligible_event_record(bundle, event_id, as_of)
-    by_id = {material.material_id: material for material in bundle.materials}
-    eligible = [
-        by_id[material_id]
-        for material_id in record.material_ids
-        if material_id in by_id and _material_problem(by_id[material_id], record, as_of) is None
-    ]
+def _split_materials(record, by_id, as_of):
+    """Split one record's materials into ranked eligible ones and explained rejects."""
+    eligible, excluded = [], []
+    for material_id in record.material_ids:
+        material = by_id.get(material_id)
+        if material is None:
+            excluded.append((material_id, "Material is not archived in the collection"))
+            continue
+        problem = _material_problem(material, record, as_of)
+        if problem is not None:
+            excluded.append((material_id, problem))
+            continue
+        eligible.append(material)
     eligible.sort(key=lambda m: (m.kind != "pr_body", m.created_at, m.material_id))
-    # One source location is one piece of evidence: the same comment can be mapped
-    # as both an issue_comment and a review_comment, and re-picking it would only
-    # duplicate the text under a second identity.
+    return eligible, excluded
+
+
+def _dedupe_by_locator(materials):
+    """One source location is one piece of evidence.
+
+    The same comment can be mapped as both an issue_comment and a review_comment;
+    re-picking it would only duplicate the text under a second identity.
+    """
     selected, seen_urls = [], set()
-    for material in eligible:
+    for material in materials:
         url = str(material.url)
         if url in seen_urls:
             continue
         seen_urls.add(url)
-        selected.append(material.material_id)
+        selected.append(material)
     return selected
+
+
+def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
+    """Choose initial evidence for a whole batch and record what each event lost.
+
+    Unlike `initial_evidence_batch_from_archive`, a missing or oversized corpus is
+    reported as an `EvidenceGap` instead of failing the run: one empty PR body must
+    not block a day of events. Problems with the bundle itself still raise.
+    """
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
+    for name, value in (("max_chars", max_chars), ("max_total_chars", max_total_chars)):
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name} must be positive")
+    by_id = {material.material_id: material for material in bundle.materials}
+    selections: dict[str, list[str]] = {}
+    gaps: list[EvidenceGap] = []
+    total = 0
+    for event_id in event_ids:
+        event = _eligible_event(bundle, event_id, as_of)
+        records = [record for record in bundle.records if record.record_id == event.record_id]
+        if len(records) != 1:
+            gaps.append(
+                EvidenceGap(
+                    event_id=event_id,
+                    record_id=event.record_id,
+                    reason="record_missing",
+                    cause="Event record is missing or duplicated in the collection",
+                )
+            )
+            continue
+        record = records[0]
+        if not record.material_ids:
+            gaps.append(
+                EvidenceGap(
+                    event_id=event_id,
+                    record_id=record.record_id,
+                    reason="no_materials",
+                    cause="Record has no archived material",
+                )
+            )
+            continue
+        eligible, excluded = _split_materials(record, by_id, as_of)
+        if not eligible:
+            gaps.append(
+                EvidenceGap(
+                    event_id=event_id,
+                    record_id=record.record_id,
+                    reason="material_excluded",
+                    cause="No archived material is admissible as initial evidence",
+                    excluded=[
+                        ExcludedMaterial(material_id=material_id, cause=cause)
+                        for material_id, cause in excluded
+                    ],
+                )
+            )
+            continue
+        chosen = _dedupe_by_locator(eligible)
+        size = sum(len(material.content) for material in chosen)
+        if size > max_chars:
+            gaps.append(
+                EvidenceGap(
+                    event_id=event_id,
+                    record_id=record.record_id,
+                    reason="char_budget",
+                    cause="Event evidence exceeds the per-event character budget",
+                )
+            )
+            continue
+        if total + size > max_total_chars:
+            gaps.append(
+                EvidenceGap(
+                    event_id=event_id,
+                    record_id=record.record_id,
+                    reason="char_budget",
+                    cause="Run evidence budget was exhausted before this event",
+                )
+            )
+            continue
+        total += size
+        selections[event_id] = [material.material_id for material in chosen]
+    return selections, gaps
 
 
 def initial_evidence(bundle, event_id, material_ids, *, as_of, max_chars):

@@ -45,6 +45,7 @@ def execute(self):
 | 无 execute 参数 | 采集包在构造时提供 |
 | 事件资格 | 属于报告日窗口；`occurred_at <= 窗口结束` |
 | 材料资格 | 仅 `pr_body`/`issue_comment`/`review_comment`；内容非空；`created_at`/`updated_at` 不晚于窗口结束；`captured_at` 不早于截止时间 |
+| 缺口判定 | 与材料资格共用同一判定函数，因此不会选出随后被校验拒绝的材料 |
 | 去重 | 同一事件内按 locator 去重（同一评论可能同时映射为 issue_comment 与 review_comment） |
 
 ## 运行输出
@@ -54,14 +55,17 @@ def execute(self):
 | `snapshot` | 由 `snapshot_v1(collection)` 导出的兼容快照 |
 | `events` | 当日事件，按发生时间排序 |
 | `evidence` | `EvidenceAttachment` 列表：携带 event/record/material/response 身份与 `sha256` |
-| `search` | 运行期计数（`events`/`evidence`/`events_without_evidence`），不属于版本化交接 |
+| `evidence_gaps` | `EvidenceGap` 列表：每个未获得证据的事件一条，说明原因（记录缺失 / 无材料 / 材料不合格 / 字符预算）与被排除的材料 |
+| `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
+| `search` | 运行期计数（`events`/`evidence`/`events_without_evidence`/`gap_reasons`），不属于版本化交接 |
 | 后续调用 | `StopSignal("search-events-complete")` |
 
 ## 异常与限制
 
 - 采集包不完整、或快照导出的 `collection_complete` 为假：直接失败，不生成草稿。
-- 事件数超过 `max_events`、证据超字符预算：失败，不静默截断。
-- 没有合格材料的事件仍保留，`evidence` 为空，由 `AnalyzeEvents` 走兼容路径；目前**不**结构化记录缺失原因（见[交接设计](../../issue8-evidence-handoff-design.md)第 5 节）。
+- 事件数超过 `max_events`：失败，不静默截断。
+- 材料缺失或超字符预算**不再失败**：该事件保留，证据记为缺口（`evidence_gaps`），供 `AnalyzeEvents` 与 Review 读到。原先一处空 PR 正文会拖垮整批，这是本轮修正的行为。
+- 缺口事件进入分析时不再把拼接正文当 `pr_body`：`body_semantics=flattened_summary` 使 `ResearchAgent.analyze` 收到 `body_fallback=False`，`ExplodeCards` 也不再补 `#body` 条目。
 - 只投影 GitHub 事件；arXiv 论文未进入首次分析。
 
 ## 状态与副作用
@@ -88,6 +92,6 @@ python examples/operators/run_examples.py --case SearchEvents
 
 ## 验证依据与维护
 
-测试：`tests/test_search_events.py`（选择、去重、空材料、预算、partial 拒绝、SAGE 图联调）与 `tests/test_issue8_evidence_handoff.py`（交接契约与 Review 边界）。
+测试：`tests/test_search_events.py`（选择、去重、空材料、四类缺口、字符预算不中断、partial 拒绝、SAGE 图联调）与 `tests/test_issue8_evidence_handoff.py`（交接契约、缺口校验、缺口事件的正文压制与 Review 边界）。
 
 每次修改都必须在同一 PR 同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响项也须列明核对依据。维护流程见[文档规范](../maintenance.md)。

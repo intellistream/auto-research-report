@@ -9,9 +9,23 @@
 | 审查与修订 | AnalyzedBatch、审查配置 | ReviewedBatch | 卡片终结或显式关闭审查；保留逐轮记录；关闭审查不代表通过 |
 | 报告 | ReviewedBatch、报告配置 | ReportBatch | 结构报告、Markdown、报告审查状态与日志齐全 |
 
-每个阶段输出继承前段必要的业务字段。PreparedInput 包含 snapshot/events；AnalyzedBatch 增加 cards；ReviewedBatch 增加 review_log/review_disabled；ReportBatch 增加 report_structured、report、report_review、report_review_issues、report_review_reason、report_review_log。
+每个阶段输出继承前段必要的业务字段。PreparedInput 包含 snapshot/events，以及可选的首轮证据 `evidence`、缺口 `evidence_gaps` 与正文语义 `body_semantics`；AnalyzedBatch 增加 cards；ReviewedBatch 增加 review_log/review_disabled；ReportBatch 增加 report_structured、report、report_review、report_review_issues、report_review_reason、report_review_log。
 
 报告阶段内部用 RenderedBatch 表示 ReviewedBatch 加 report_structured/report；它是 RenderDraft 的直接输出。ReportBatch 继承 RenderedBatch 并增加报告审查字段。RenderDraft 在组稿前校验 ReviewedBatch，非法未终结卡不能先触发报告工作、到保存时才被拒绝。
+
+## 首次证据与缺口
+
+`PreparedInput` 用两个并列列表描述首次分析的取数结果，二者都默认为空，因此旧批次与旧检查点继续成立：
+
+| 字段 | 语义 |
+| --- | --- |
+| `evidence: list[EvidenceAttachment]` | 分析真正收到的材料。`item.item_id` 等于采集 `material_id`，另带 `record_id`/`response_id`/`sha256`，可回指归档 |
+| `evidence_gaps: list[EvidenceGap]` | 分析没收到什么、为什么。`reason` 为闭集：`record_missing`、`no_materials`、`material_excluded`、`char_budget`；`cause` 保留选择判定的原文；`material_excluded` 必须列出被排除的材料及各自原因 |
+| `body_semantics` | `single_material`（默认，`event.body` 是单一材料原文）或 `flattened_summary`（`event.body` 是多材料拼接摘要）。为 `flattened_summary` 时，无证据的事件不得回退到 `event.body` |
+
+约束：证据与缺口都只能指向被选事件；每个事件至多一条缺口；同一事件内 locator 唯一；同一 `material_id` 在多事件间出现时必须文本与摘要完全一致；缺口声明"没有证据"时该事件不得同时存在附件。
+
+`evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
 
 ## 兼容适配与运行状态
 
@@ -37,4 +51,4 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 离线阶段只接受 synthetic provenance，日期必须与筛选事件一致。分析阶段必须提供 fixture annotations；报告阶段不能接受尚未终结且未显式关闭审查的卡片。阶段输出可按顺序作为下一阶段输入，具体命令见[离线调试](../offline-debugging.md)。
 
-本次 Search 交接边界仍使用 Snapshot/RawEvent；CollectionBundle 与论文材料的映射需要来源和分析维护者共同完成，不能把此页理解为已经完成多来源主链。
+搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认快照链不变。仍只投影 GitHub 事件，arXiv 材料尚未进入首次分析；论文与来源的映射需要来源和分析维护者共同完成，不能把此页理解为已经完成多来源主链。

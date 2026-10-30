@@ -129,7 +129,7 @@ def test_graph_analysis_three_cards_charge_only_active_time(snapshot, examples):
         def __init__(self, config, budget, trace):
             self.budget = budget
 
-        def analyze(self, event, evidence=()):
+        def analyze(self, event, evidence=(), *, body_fallback=True):
             clock[0] += 45
             self.budget.add_tokens(5)
             return EvidenceCard(
@@ -242,7 +242,7 @@ def test_composed_builders_accept_source_and_analysis_dependencies(snapshot, exa
         def __init__(self, config, budget, trace):
             pass
 
-        def analyze(self, event, evidence=()):
+        def analyze(self, event, evidence=(), *, body_fallback=True):
             calls.append(event.event_id)
             return EvidenceCard(
                 event=event,

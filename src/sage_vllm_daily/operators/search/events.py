@@ -15,7 +15,7 @@ from sage_vllm_daily.collectors.snapshot import daily_window, select_events
 from sage_vllm_daily.contracts.stages import PreparedInput
 from sage_vllm_daily.operators.search._initial_evidence import (
     evidence_attachments,
-    select_material_ids,
+    plan_evidence,
 )
 from sage_vllm_daily.retrieval.storage import snapshot_v1
 
@@ -59,10 +59,13 @@ class SearchEvents(BatchFunction):
         # The cutoff is the end of the report window: a material captured later is a
         # fresh observation, and one last edited later cannot be attributed to the day.
         _, cutoff = daily_window(self.day)
-        selections = {
-            event.event_id: select_material_ids(self.collection, event.event_id, as_of=cutoff)
-            for event in events
-        }
+        selections, gaps = plan_evidence(
+            self.collection,
+            [event.event_id for event in events],
+            as_of=cutoff,
+            max_chars=self.max_chars_per_event,
+            max_total_chars=self.max_total_chars,
+        )
         attachments = evidence_attachments(
             self.collection,
             selections,
@@ -70,13 +73,20 @@ class SearchEvents(BatchFunction):
             max_chars=self.max_chars_per_event,
             max_total_chars=self.max_total_chars,
         )
-        batch = PreparedInput(snapshot=snapshot, events=events, evidence=attachments).apply_to({})
+        batch = PreparedInput(
+            snapshot=snapshot,
+            events=events,
+            evidence=attachments,
+            evidence_gaps=gaps,
+            # snapshot_v1 joins several materials into one body string; the agent
+            # must not re-label that digest as the original PR body.
+            body_semantics="flattened_summary",
+        ).apply_to({})
         # Runtime note for operators/logs; not part of the versioned handoff.
         batch["search"] = {
             "events": len(events),
             "evidence": len(attachments),
-            "events_without_evidence": sorted(
-                event.event_id for event in events if not selections.get(event.event_id)
-            ),
+            "events_without_evidence": sorted(gap.event_id for gap in gaps),
+            "gap_reasons": {gap.event_id: gap.reason for gap in gaps},
         }
         return batch
