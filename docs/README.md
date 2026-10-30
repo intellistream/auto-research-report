@@ -1,0 +1,27 @@
+# 开发文档
+
+## 先看什么
+
+先用[项目目录与依赖边界](contributing/project-layout.md)定位代码、规范导入路径和兼容入口。
+
+新成员先看[四段工作流协作指南](contributing/workflows.md)、[职责与负责人](contributing/ownership.md)、[阶段交接契约](contracts/stages.md)和[离线全链/子流程调试](offline-debugging.md)。具体算子接口继续沿用下面的手册。
+
+1. [架构与当前数据流](architecture.md)：主流程、卡片反馈和失败语义；流程图见[项目README](../README.md#当前算子图)，可[打开横向高清图](images/current-operator-graph.svg)。
+2. [算子接口手册](operators/README.md)：按当前图的中文标签、实例名和上下游定位，按五类查18个公共算子类的职责、输入输出、调用与例子。
+3. [公共数据结构](contracts/README.md)：批次、单卡消息、证据/审查、报告产物、采集检查点。
+4. [离线算子示例](../examples/operators/README.md)：不联网、不用模型密钥的运行示例。
+5. [算子文档模板](templates/operator.md)、[维护规范](operators/maintenance.md)和[负责人表](contributing/ownership.md)：各成员维护自己部分的统一入口。
+
+## 现有专题资料
+
+| 内容 | 入口 |
+| --- | --- |
+| 统一工作流协议与示例 | [operator-contracts](operator-contracts.md)、[workflow索引](../examples/workflow/index.json)；适用阶段以原文为准 |
+| v2证据约束 | [evidence-contract-v2](evidence-contract-v2.md) |
+| 报告验收 | [report-acceptance](report-acceptance.md) |
+| 评估 | [examples/eval](../examples/eval/README.md) |
+| 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
+| 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |
+| 历史分工 | [student-tasks](student-tasks.md)；当前文档维护认领填负责人表 |
+
+现有专题保持原路径；按算子使用时从手册进入，共享字段引用公共结构说明。主链当前输入是快照，采集命令产出的snapshot-v1.json用于交接。

@@ -30,4 +30,5 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: python -m pytest
+      - run: python examples/operators/run_examples.py --all
       - run: sage-daily demo --date 2026-10-24

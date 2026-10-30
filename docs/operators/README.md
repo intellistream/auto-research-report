@@ -1,0 +1,72 @@
+# 算子接口手册
+
+协作开发按[四个子流程](../contributing/workflows.md)认领；本手册仍保留原有五类导航，避免改变既有文档入口。顶层构图在 orchestration/daily.py，节点实际实现在 operators/，旧 pipeline.py/review/graph.py 兼容导出。阶段业务契约见[交接模型](../contracts/stages.md)，人员均在[职责表](../contributing/ownership.md)登记。节点名称、数量和连接保持原图一致。
+
+本手册按仓库 [README 的当前算子图](../../README.md#当前算子图)定位，按职责分五类：采集与归档、输入与筛选、事件分析与卡片生成、卡片审查与修订、汇总与报告输出。
+
+[查看横向高清矢量图](../images/current-operator-graph.svg) · [架构与数据契约](../architecture.md) · [公共数据结构](../contracts/README.md) · [离线示例](../../examples/operators/README.md)
+
+## 先按图找到位置
+
+README 的日报主图从左向右展示日报流程，包含 **16 个执行实例、17 条连接**，当前并行度均为1：
+
+- **中间主线**：读入快照 → 筛选与去重 → 首次分析 → 拆成单卡 → 进入审查、汇合新卡与返工卡 → 规则与模型审查 → 放行或升级 → 收齐并恢复顺序 → 组稿 → 报告审查 → 保存待审草稿。
+- **下方返工路径**：`ReviewAgentNode → ReworkCards_1 → SearchAgentNode → ResearchAgentNode → MergeRework`。反馈边 `card_rework` 表示进入下一轮审查；修订本身不直接放行。
+- **上方旁路**：`ExplodeCards → TerminalCards_1 → CollectCards`。用于关闭审查、空批次等直接汇总消息；跳过审查不等于自动放行。不相关卡默认仍接受审查。
+
+`MergeRework` 汇合两路消息后逐条交给审查，不合并卡片内容、不等待两张卡配对；`CollectCards` 才按批次收齐并恢复顺序。升级（escalated）表示结束自动返工，保留问题供人工核实。报告审查在 `ReportReviewLoopOperator` 内部循环；自动放行仍需人工审核。
+
+`ReworkCards` 与 `ReworkCards_1`、`TerminalCards` 与 `TerminalCards_1` 分别是同一类的两处实例，所以日报主图的16个节点对应14个算子类页面。下面逐项保留当前图的实例名和中文标签。
+
+[旧 Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，`run_collection()` 当前调用3个类；`RequireComplete` 类另有实现，但该采集入口不调用它。采集包中的 `snapshot-v1.json` 交给日报 `run --input` 读取。加上这4个类，本手册共说明 **18个公共算子类**；内部基类、Agent服务和构图函数作为相关页的依赖说明。
+
+## 采集与归档
+
+| 算子详情 | 当前调用入口 | 接入情况 | 职责 |
+| --- | --- | --- | --- |
+| [SourceRetrieval](collection/source-retrieval.md) | `run_collection()` | 检索并逐请求归档 | 按请求采集来源材料 |
+| [PersistCollectionCheckpoint](collection/persist-collection-checkpoint.md) | `run_collection()` | 保存采集包 | 保存采集包并生成检查点 |
+| [CollectionReceipt](collection/collection-receipt.md) | `run_collection()` | 校验检查点 | 校验保存的manifest |
+| [RequireComplete](collection/require-complete.md) | 未接入 `run_collection()` | 可独立使用 | 继续处理前的采集完整性门控 |
+
+## 输入与筛选
+
+| 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
+| --- | --- | --- | --- |
+| [SnapshotSource](input/snapshot-source.md) | `SnapshotSource` | 读入快照 | 发送已解析的快照批次 |
+| [SelectDailyEvents](input/select-daily-events.md) | `SelectDailyEvents` | 筛选 · 去重 | 筛选当日事件、去重与数量检查 |
+
+## 事件分析与卡片生成
+
+| 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
+| --- | --- | --- | --- |
+| [AnalyzeEvents](analysis/analyze-events.md) | `AnalyzeEvents` | 首次分析 | 逐事件完成首次分析 |
+| [ExplodeCards](analysis/explode-cards.md) | `ExplodeCards` | 拆成单卡 | 拆为单卡消息，空批次也保留标记 |
+
+## 卡片审查与修订
+
+| 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
+| --- | --- | --- | --- |
+| [ReworkCards](card-review/rework-cards.md) | `ReworkCards`<br>`ReworkCards_1` | 进入审查<br>返工 | 两处实例分别筛选初始需审查消息和返工消息 |
+| [MergeRework](card-review/merge-rework.md) | `MergeRework` | 汇合新卡与返工卡 | 汇合首次进入与反馈消息，检查异常轮数 |
+| [ReviewAgentNode](card-review/review-agent-node.md) | `ReviewAgentNode` | 规则 + 模型审查 | 审查、放行判定与循环守卫 |
+| [TerminalCards](card-review/terminal-cards.md) | `TerminalCards`<br>`TerminalCards_1` | 放行 / 升级<br>审查关闭 / 空批次 | 两处实例分别选择审查终态和直接汇总消息 |
+| [SearchAgentNode](card-review/search-agent-node.md) | `SearchAgentNode` | 定向补查 | 根据问题定向补充证据 |
+| [ResearchAgentNode](card-review/research-agent-node.md) | `ResearchAgentNode` | 重写 / 重新分析 | 修订或重新分析后返回下一轮审查 |
+
+## 汇总与报告输出
+
+| 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
+| --- | --- | --- | --- |
+| [CollectCards](report/collect-cards.md) | `CollectCards` | 收齐 · 恢复顺序 | 收齐同批结果并恢复原事件顺序 |
+| [RenderDraft](report/render-draft.md) | `RenderDraft` | 组稿 | 组织并渲染报告草稿 |
+| [ReportReviewLoopOperator](report/report-review-loop.md) | `ReportReviewLoopOperator` | 报告审查 | 算子内部完成整篇报告的审查循环 |
+| [SaveRun](report/save-run.md) | `SaveRun` | 保存待审草稿 | 保存待人工审核草稿及审计文件 |
+
+## 使用与维护
+
+详情页给出构造/执行接口、参数、输入输出、异常、副作用、离线示例和源码位置。图中的中文标签用于定位，真实接口仍以对应类和方法为准。
+
+新增说明使用[算子模板](../templates/operator.md)，负责人和接收评审方登记在[负责人表](../contributing/ownership.md)。**每次修改都必须在同一PR完整核对并同步接口文档和示例**；逐项执行[新增与修改文件清单、完整性要求和提交前必查表](maintenance.md)，不得遗漏相关页面、公共字段、案例、输出或链接。
+
+图示与位置核对日期：2026-10-29；基线：[main ce7209f](https://github.com/intellistream/auto-research-report/blob/ce7209f480de4016631cf316abb130e2ccc61343/README.md#当前算子图)。这是图示核对记录，各详情页的接口源码基线另行保留；模型案例为fake/fixture，不代表真实服务质量。

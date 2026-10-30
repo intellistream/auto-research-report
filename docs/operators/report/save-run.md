@@ -1,0 +1,117 @@
+# SaveRun：保存报告、证据卡与运行记录
+
+当前实现：[operators/report/save.py](../../../src/sage_vllm_daily/operators/report/save.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+
+分类：汇总与报告输出。SAGE类型：SinkFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
+
+最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L159)。本文说明当前实现；示例使用合成输入和离线代理。
+
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `SaveRun` | 保存待审草稿 | `ReportReviewLoopOperator` | 草稿与审计文件 |
+
+## 职责与流程位置
+
+ReportReviewLoopOperator → SaveRun → 文件。先创建destination同名加.pending的临时目录，写完events/cards/report/review/trace/manifest后rename为最终目录。run_pipeline在SAGE执行结束后还会检查最终manifest存在。
+
+## 接口与初始化
+
+```python
+def __init__(self, destination: Path, metadata: dict):
+    ...
+
+def execute(self, batch):
+    # A unique staging directory prevents a failed run from looking complete.
+    ...
+```
+
+| 参数 | 类型/默认 | 用途 |
+| --- | --- | --- |
+| destination | Path；必填 | 本次运行的最终目录 |
+| metadata | dict；必填 | run_pipeline构造的运行身份、来源摘要、配置和版本 |
+
+## 运行输入
+
+| 字段/对象 | 要求与含义 |
+| --- | --- |
+| batch.snapshot / events / cards | 原快照与处理后的事件、卡片 |
+| batch.report / report_structured | Markdown和结构报告 |
+| batch.report_review* | 报告审查状态、问题、原因与逐轮记录 |
+| batch.review_log / trace | 卡片日志与追踪；有空默认 |
+
+## 运行输出
+
+| 字段/返回值 | 类型与语义 |
+| --- | --- |
+| Python返回值 | None，Sink不向下游输出业务消息 |
+| 目录产物 | 8个文件；manifest.review_status固定needs_review |
+
+批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
+
+## 异常与限制
+
+落盘前先校验ReportBatch，字段缺失、未终结卡片和身份不一致会在写文件前失败。路径冲突、序列化、写盘或rename错误直接传播，可能留下.pending。没有覆盖/回滚/断点恢复承诺；pending不是完整结果。首次分析失败审计由分析阶段保存，不经过SaveRun。
+
+## 状态与副作用
+
+磁盘写入和目录改名；不发布、不发送、不记录人工批准。输出清单见report-and-artifacts公共说明。
+
+## 输入输出示例
+
+在仓库根目录、已安装开发依赖的环境执行：
+
+```bash
+python examples/operators/run_examples.py --case SaveRun
+```
+
+下面函数来自[完整示例脚本](../../../examples/operators/run_examples.py)；导入、fixture构造和公共辅助函数都在该脚本中。输入沿用examples/events.json、annotations.json、review/correct.json或workflow/CollectionBundle.example.json，不需要密钥，不发真实HTTP请求。临时文件随示例结束清理。
+
+```python
+def save_run():
+    batch = RenderDraft(DAY, synthetic=True).execute(empty_report_batch())
+    batch = ReportReviewLoopOperator(guard()).execute(batch)
+    with TemporaryDirectory(prefix="operator-example-") as directory:
+        destination = Path(directory) / "run"
+        assert SaveRun(destination, {"run_id": "example"}).execute(batch) is None
+        manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["review_status"] == "needs_review"
+        assert len(list(destination.iterdir())) == 8
+        destination.with_name(destination.name + ".pending").mkdir()
+        error = expect_error(FileExistsError, lambda: SaveRun(destination, {}).execute(batch))
+        return {
+            "files": sorted(p.name for p in destination.iterdir()),
+            "review_status": manifest["review_status"],
+            "existing_staging": error,
+        }
+```
+
+本次离线执行的输出摘要：
+
+```json
+{
+  "files": [
+    "cards.jsonl",
+    "events.jsonl",
+    "manifest.json",
+    "report.json",
+    "report.md",
+    "report_review_log.jsonl",
+    "review_log.jsonl",
+    "trace.jsonl"
+  ],
+  "review_status": "needs_review",
+  "existing_staging": "FileExistsError"
+}
+```
+
+完整运行方式和边界见[示例说明](../../../examples/operators/README.md)。模型示例是固定fake输出，不代表真实服务质量。
+
+## 验证依据与维护
+
+相关既有测试：[tests/test_pipeline.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_pipeline.py), [tests/test_report_loop.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_report_loop.py), [tests/test_review_loop.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_loop.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
+
+每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。

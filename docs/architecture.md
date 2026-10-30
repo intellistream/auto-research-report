@@ -1,49 +1,75 @@
 # 架构与数据契约
 
+逐算子接口、输入输出与示例见[算子手册](operators/README.md)，公共对象见[数据结构索引](contracts/README.md)。
+
+## 协作实现布局
+
+目录与依赖规则见[项目结构](contributing/project-layout.md)。`workflow/` 仅保留旧协议导入兼容；协议模型在 `contracts/research.py` 与 `contracts/improvement.py`，调试和导出工具在 `devtools/`。
+
+顶层执行入口为 [orchestration/daily.py](../src/sage_vllm_daily/orchestration/daily.py)，按搜索/输入准备、首次分析、审查/修订、报告四段调用可组合子图；子图不创建、提交或关闭顶层环境。节点实现分别位于 operators/search、analysis、review、report，旧 pipeline.py 与 review/graph.py 保留兼容导出。当前节点数和连接不因文件拆分改变。
+
+四段业务交接使用 [contracts/stages.py](../src/sage_vllm_daily/contracts/stages.py) 中的模型校验，通过显式适配保留现有batch字典调用。运行时消息、trace和资源位于 runtime/，不包含在业务JSON中。详见[阶段契约](contracts/stages.md)、[协作指南](contributing/workflows.md)与[离线调试](offline-debugging.md)。
+
+图执行的单卡预算采用累计活动处理时间；等待其他卡不计入，token和工具调用跨轮累计。首次分析错误保存成功卡片、失败清单和trace到本次运行的.failed目录，不写正常草稿。离线阶段JSON重放会创建新预算，不是生产恢复能力。后文既有流程与产物说明在此基础上阅读。
+
 最近核对：**2026-10-29，T14 不相关判定审查**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
-`collect` 是另一条独立执行链：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集实现为 GitHub。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
+旧 `collect` 入口的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)，待 SearchEvents 接入后逐步迁移。当前兼容链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
+
+![当前算子图：主流程从左向右，旁路在上、返工循环在下](images/current-operator-graph.svg)
+
+[查看高清矢量图](images/current-operator-graph.svg)
+
+<details>
+<summary>展开 Mermaid 源码</summary>
 
 ```mermaid
-flowchart TB
-    SnapshotSource["SnapshotSource · BatchFunction"]
-    SelectDailyEvents["SelectDailyEvents · MapFunction"]
-    AnalyzeEvents["AnalyzeEvents · MapFunction"]
-    ExplodeCards["ExplodeCards · FlatMapFunction<br/>CardMessage / 零卡标记"]
-    ReworkCards["ReworkCards · FilterFunction<br/>启用审查，含不相关卡"]
-    TerminalCards_1["TerminalCards_1 · FilterFunction<br/>审查关闭 / 零卡"]
-    MergeRework["MergeRework · MapFunction<br/>合流与 guard_bug 兜底"]
-    ReviewAgentNode["ReviewAgentNode · MapFunction<br/>审查、门控、守卫"]
-    TerminalCards["TerminalCards · FilterFunction<br/>passed / escalated"]
-    ReworkCards_1["ReworkCards_1 · FilterFunction<br/>in_loop"]
-    SearchAgentNode["SearchAgentNode · MapFunction<br/>补查；无 search 问题则透传"]
-    ResearchAgentNode["ResearchAgentNode · MapFunction<br/>修订或重新分析、记日志、round + 1"]
-    CollectCards["CollectCards · MapFunction<br/>收齐终态，恢复原事件顺序"]
-    RenderDraft["RenderDraft · MapFunction"]
-    ReportReviewLoopOperator["ReportReviewLoopOperator · MapFunction<br/>报告级内部循环保持现状"]
-    SaveRun["SaveRun · SinkFunction"]
-
-    SnapshotSource -->|snapshot| SelectDailyEvents
-    SelectDailyEvents -->|snapshot + events| AnalyzeEvents
-    AnalyzeEvents -->|原批次 + cards + trace + budgets| ExplodeCards
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Segoe UI, Microsoft YaHei, sans-serif", "fontSize": "14px", "lineColor": "#94a3b8", "edgeLabelBackground": "#ffffff"}, "flowchart": {"curve": "linear", "nodeSpacing": 40, "rankSpacing": 28, "padding": 12}}}%%
+flowchart LR
+    subgraph arrMain[" "]
+        direction LR
+    SnapshotSource["<b>读入快照</b><br/>SnapshotSource"]
+    SelectDailyEvents["<b>筛选 · 去重</b><br/>SelectDailyEvents"]
+    AnalyzeEvents["<b>首次分析</b><br/>AnalyzeEvents"]
+    ExplodeCards["<b>拆成单卡</b><br/>ExplodeCards"]
+    ReworkCards{{"<b>进入审查</b><br/>ReworkCards"}}
+    MergeRework["<b>汇合新卡与返工卡</b><br/>MergeRework"]
+    ReviewAgentNode["<b>规则 + 模型审查</b><br/>ReviewAgentNode"]
+    TerminalCards{{"<b>放行 / 升级</b><br/>TerminalCards"}}
+    CollectCards["<b>收齐 · 恢复顺序</b><br/>CollectCards"]
+    RenderDraft["<b>组稿</b><br/>RenderDraft"]
+    ReportReviewLoopOperator["<b>报告审查</b><br/>ReportReview<br/>LoopOperator"]
+    SaveRun["<b>保存待审草稿</b><br/>SaveRun"]
+    SnapshotSource --> SelectDailyEvents --> AnalyzeEvents --> ExplodeCards
     ExplodeCards --> ReworkCards --> MergeRework --> ReviewAgentNode
-    ExplodeCards --> TerminalCards_1 --> CollectCards
     ReviewAgentNode --> TerminalCards --> CollectCards
-    ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
-    ResearchAgentNode -->|"fill_future / from_future: card_rework"| MergeRework
-    CollectCards -->|原批次 + review_log，更新 cards| RenderDraft
-    RenderDraft -->|原批次 + report_structured + report| ReportReviewLoopOperator
-    ReportReviewLoopOperator -->|原批次 + 报告审查字段| SaveRun
+    CollectCards --> RenderDraft --> ReportReviewLoopOperator --> SaveRun
+    end
+    ReworkCards_1{{"<b>返工</b><br/>ReworkCards_1"}}
+    SearchAgentNode["<b>定向补查</b><br/>SearchAgentNode"]
+    ResearchAgentNode["<b>重写 / 重新分析</b><br/>ResearchAgentNode"]
+    TerminalCards_1{{"<b>审查关闭 / 空批次</b><br/>TerminalCards_1"}}
 
-    classDef arrSource fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef arrMap fill:#eef2ff,stroke:#6366f1,color:#1e1b4b
-    classDef arrFilter fill:#fff7ed,stroke:#ea580c,color:#7c2d12
-    classDef arrSink fill:#dcfce7,stroke:#16a34a,color:#14532d
+    ReviewAgentNode --> ReworkCards_1 --> SearchAgentNode --> ResearchAgentNode
+    ResearchAgentNode -. "下一轮审查 · card_rework" .-> MergeRework
+    ExplodeCards --> TerminalCards_1 --> CollectCards
+
+    style arrMain fill:none,stroke:none
+    classDef arrSource fill:#eff6ff,stroke:#60a5fa,color:#1e3a8a,rx:8,ry:8
+    classDef arrMap fill:#f8fafc,stroke:#cbd5e1,color:#334155,rx:8,ry:8
+    classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e,rx:8,ry:8
+    classDef arrFilter fill:#fff7ed,stroke:#fdba74,color:#9a3412
+    classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46,rx:8,ry:8
     class SnapshotSource arrSource
-    class SelectDailyEvents,AnalyzeEvents,ExplodeCards,MergeRework,ReviewAgentNode,SearchAgentNode,ResearchAgentNode,CollectCards,RenderDraft,ReportReviewLoopOperator arrMap
-    class ReworkCards,TerminalCards_1,TerminalCards,ReworkCards_1 arrFilter
+    class SelectDailyEvents,ExplodeCards,MergeRework,CollectCards,RenderDraft arrMap
+    class AnalyzeEvents,ReviewAgentNode,SearchAgentNode,ResearchAgentNode,ReportReviewLoopOperator arrAgent
+    class ReworkCards,ReworkCards_1,TerminalCards,TerminalCards_1 arrFilter
     class SaveRun arrSink
+    linkStyle 11,12,13,14 stroke:#d97706,stroke-width:1.5px
+    linkStyle 15,16 stroke:#94a3b8,stroke-width:1px,stroke-dasharray:4 4
 ```
+
+</details>
 
 2026-10-29 对照 T14 demo 实际 `env.pipeline` 核对：16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal；ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。没有有界并发或分布式执行。
 
@@ -75,8 +101,8 @@ FutureTransformation 填充后重接真实边 `ResearchAgentNode → MergeRework
 
 ### 消息与汇总完成判定
 
-`review/graph.py::CardMessage` 复用 T1 Card、ReviewVerdict、Budget，新增运行时信封，
-不改 schemas.py、不替换 v2 证据或既有 workflow 契约。字段包括 run_id、card、round、
+`runtime/card.py::CardMessage` 复用 T1 Card、ReviewVerdict、Budget，新增运行时信封，
+不改 schemas.py、不替换 v2 证据或研究协议契约。字段包括 run_id、card、round、
 budget、fingerprint_history、unchanged、seen_content、empty_searches、verdict、status、
 当前 record、本卡 review_log 和共享 context。status 为 in_loop / passed / escalated /
 not_relevant；review_disabled 专门保持 --no-review 的 pending/needs_review 语义。
@@ -196,7 +222,7 @@ partial 的限制确实写入 limitations，并保证最终状态对应最后一
 编排层须按问题指纹跟踪无进展与补查枯竭、按内容哈希检测振荡，并计算实际资源用量。
 每轮审查使用新上下文，只读卡片内容与证据，不把 revision_notes 当作支持证据。
 
-与已有 workflow 契约的衔接：AnalysisRevision 仍是分析版本与 claim_id 路径的外层协议；
+与 `contracts/research.py` 的衔接：AnalysisRevision 仍是分析版本与 claim_id 路径的外层协议；
 VerificationResult / Finding 和 SupplementResult 仍服务于已有算子示例。
 本次按循环任务要求新增的 ReviewVerdict / ReviewIssue 是卡片轮次反馈，SearchOutcome
 是按问题汇总的检索结果，不替代原始 materials。旧 Finding 只有 blocking / warning，
@@ -276,8 +302,8 @@ SearchAgent 连接 GitHub PR 正文、评论、评审、diff 与 arXiv 指定版
 预算在各操作前后检查；通过审查优先于内容守卫，否则依次检查无进展、振荡、轮数上限。
 补查后立即检查枯竭。因此默认无进展阈值可能先于第二次补查触发；不能保证每种守卫都在同一运行中出现。
 已完成的调用恰好达到 token/工具额度可结束，下一次调用会被阻止；墙钟达到上限即超时。
-同步 Python 工具无法中途强制抢占，超时会在返回后检查。模型模式 Budget 从初次分析持续计时，
-也包含批内等待后续阶段的墙钟时间。
+同步 Python 工具无法中途强制抢占，超时会在返回后检查。日报图的单卡 Budget 从初次分析到后续审查累计活动处理时间，
+不计其他卡片处理期间的等待；独立 Agent 的默认 Budget 仍按墙钟计时。
 
 报告有独立 Budget，使用同一 LoopGuardConfig 的限额和轮数，不与某张卡的余额混用。
 卡片/报告审查直接要求人工升级时不必等待守卫。守卫停止的结果是 escalated，不是 pass。
@@ -329,11 +355,12 @@ review_log.before 与最终卡计算，不增添卡片身份字段。原 relevan
 | 卡片守卫触发或 reviewer 主动升级 | 保存 escalated 卡及未解决问题，相关卡只进“待核实”；其余步骤完成时 CLI 返回 0 |
 | 报告守卫触发或主动升级 | 保存安全回退草稿、问题和失败候选日志；manifest.report_review=escalated，完成写盘时 CLI 返回 0 |
 | 报告 reviewer/composer 的 HarnessError、ValueError、TypeError | 循环捕获并以 `agent_error` 升级；不持久化异常正文 |
-| 快照不完整、来源模式错误、事件超预算、初始分析错误 | 不伪装成空更新或放行；向上传播，CLI 返回非零 |
+| 快照不完整、来源模式错误、事件超预算 | 不伪装成空更新或放行；向上传播，CLI 返回非零 |
+| 初始分析错误 | 保存已完成卡片、失败列表、trace及status=failed清单到本次.failed目录；不写正常报告，CLI返回非零 |
 | 卡片审查、补查、修订与代理初始化异常 | 转 escalated；保留审计，node_error 仅记录节点与异常类型，不记录可能含密钥的异常原文 |
 | round 超过 max_rounds + 1 | MergeRework 转 escalated 并记录 guard_bug；不再调用代理 |
 | 重复终态、未知 card_id、冲突 run 上下文 | CollectCards 报错，不能静默计数或重复生成报告 |
-| 初次 AnalyzeEvents 预算耗尽 | 还未进入卡片循环，属于运行失败，不保证能产出 escalated 卡 |
+| 初次 AnalyzeEvents 预算耗尽 | 还未进入卡片循环，记录为分析失败并保存检查点；不伪造 escalated 卡 |
 | 写盘失败或 SAGE 结束但没有最终 manifest | 返回非零；可能保留 `.pending`，不得当作成功产物；完整性不能仅凭目录存在判断 |
 
 自动审查升级与运行失败是不同结果。退出 0 / draft_ready 都不代表事实审核通过；须同时查看卡片状态、

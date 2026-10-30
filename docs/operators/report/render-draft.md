@@ -1,0 +1,110 @@
+# RenderDraft：组织并渲染报告草稿
+
+当前实现：[operators/report/render.py](../../../src/sage_vllm_daily/operators/report/render.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+
+分类：汇总与报告输出。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
+
+最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L93)。本文说明当前实现；示例使用合成输入和离线代理。
+
+## 图中位置
+
+以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。
+
+| 图中实例 | 图中标签 | 上游 | 下游 |
+| --- | --- | --- | --- |
+| `RenderDraft` | 组稿 | `CollectCards` | `ReportReviewLoopOperator` |
+
+## 职责与流程位置
+
+CollectCards → RenderDraft → ReportReviewLoopOperator。compose_report按来源和状态组织五栏，render_structured_report只渲染。放行且相关的卡进入正文；升级或未获放行的相关卡列待核实；确认不相关的卡不进正文。重点排序依据profile，不添加新证据。
+
+## 接口与初始化
+
+```python
+def __init__(self, day: date, synthetic: bool, profile: ReportProfile | None = None):
+    ...
+
+def execute(self, batch):
+    ...
+```
+
+| 参数 | 类型/默认 | 用途 |
+| --- | --- | --- |
+| day | date；必填 | 报告日 |
+| synthetic | bool；必填 | 合成样例标记 |
+| profile | reporting.ReportProfile \| None=None | 默认五栏及排序策略 |
+
+## 运行输入
+
+| 字段/对象 | 要求与含义 |
+| --- | --- |
+| batch.cards | 已收齐的Card列表 |
+| batch.snapshot | 读取collection_complete和collection_notes |
+
+## 运行输出
+
+| 字段/返回值 | 类型与语义 |
+| --- | --- |
+| batch.report_structured | StructuredReport，确定性卡片投影 |
+| batch.report | Markdown字符串；其余字段透传 |
+
+批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
+
+## 异常与限制
+
+先校验ReviewedBatch，重复卡ID、身份不匹配或未终结且未关闭审查的卡片会在组稿前抛ValidationError（ValueError子类）。栏目配置缺失/重复等错误抛ValueError。零卡正常生成含范围说明的空报告；关闭卡片审查不等于卡片已获放行。输出经RenderedBatch校验。
+
+## 状态与副作用
+
+修改batch，默认确定性计算，无网络/模型/磁盘调用。
+
+## 输入输出示例
+
+在仓库根目录、已安装开发依赖的环境执行：
+
+```bash
+python examples/operators/run_examples.py --case RenderDraft
+```
+
+下面函数来自[完整示例脚本](../../../examples/operators/run_examples.py)；导入、fixture构造和公共辅助函数都在该脚本中。输入沿用examples/events.json、annotations.json、review/correct.json或workflow/CollectionBundle.example.json，不需要密钥，不发真实HTTP请求。临时文件随示例结束清理。
+
+```python
+def render_draft():
+    batch = RenderDraft(DAY, synthetic=True).execute(empty_report_batch())
+    report = batch["report_structured"]
+    assert len(report.sections) == 5 and report.total_cards == 0 and report.synthetic is True
+    duplicate = empty_report_batch()
+    duplicate["cards"] = [analyzed_batch()["cards"][0]] * 2
+    error = expect_error(ValueError, lambda: RenderDraft(DAY, True).execute(duplicate))
+    return {
+        "total_cards": report.total_cards,
+        "sections": [s.key for s in report.sections],
+        "markdown_type": type(batch["report"]).__name__,
+        "duplicate_card": error,
+    }
+```
+
+本次离线执行的输出摘要：
+
+```json
+{
+  "total_cards": 0,
+  "sections": [
+    "highlights",
+    "ascend",
+    "upstream",
+    "publications",
+    "pending"
+  ],
+  "markdown_type": "str",
+  "duplicate_card": "ValidationError"
+}
+```
+
+完整运行方式和边界见[示例说明](../../../examples/operators/README.md)。模型示例是固定fake输出，不代表真实服务质量。
+
+## 验证依据与维护
+
+相关既有测试：[tests/test_report_loop.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_report_loop.py), [tests/test_pipeline.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_pipeline.py), [tests/test_relevance_review.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_relevance_review.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
+
+每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。

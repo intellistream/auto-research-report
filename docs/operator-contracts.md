@@ -1,5 +1,7 @@
 # 自纠错工作流：固定算子输入输出协议 v1.0
 
+当前类型定义为 [contracts/research.py](../src/sage_vllm_daily/contracts/research.py)、[contracts/improvement.py](../src/sage_vllm_daily/contracts/improvement.py)；任务生成在 [retrieval/tasks.py](../src/sage_vllm_daily/retrieval/tasks.py)，决策参考实现在 [review/decision.py](../src/sage_vllm_daily/review/decision.py)，导出工具在 [devtools/export_contracts.py](../src/sage_vllm_daily/devtools/export_contracts.py)。旧 `workflow/` 只保留兼容导入；当前日报的实际阶段交接另见 [stages](contracts/stages.md)，不要将下表目标协议视作全部接入主链。
+
 本协议依据 2026-10-28 已确认的架构。类型定义是唯一可执行真值；下表区分已实现能力和已冻结接口。固定模板意味着字段、语义和引用关系固定，示例内容不是生产数据。模型输出必须经过类型校验后才能进入下一算子。
 
 项目实施顺序见 [项目计划](superpowers/plans/2026-10-28-self-correcting-workflow.md)。所有算子的输入/输出 JSON Schema 与可解析示例见 [模板索引](../examples/workflow/index.json)。可重新生成：
@@ -12,7 +14,7 @@ sage-daily export-workflow-contracts --output examples/workflow
 
 | 算子 | 固定输入 | 固定输出 | 本批次状态 |
 |---|---|---|---|
-| SourceRetrieval | RetrievalRequest | CollectionBundle | GitHub + SAGE 已实现；arXiv 为 #3 |
+| SourceRetrieval | RetrievalRequest | CollectionBundle | GitHub / arXiv 采集及 SAGE 独立链已实现；尚未接入日报主链 |
 | PersistCollectionCheckpoint | CollectionBundle | CollectionCheckpoint | SAGE Map 已实现，保存后继续传递 |
 | RequireComplete | CollectionCheckpoint | CollectionCheckpoint | SAGE Map 已实现；不完整时抛错，采集文件已保存 |
 | BuildResearchTasks | CollectionBundle | TaskBatch | 聚合函数已实现；P2 接入研究子图 |
@@ -32,7 +34,7 @@ CollectionReceipt 只结束 collect 模式、核对检查点哈希，没有业�
 ## 公共规则
 
 1. JSON 使用 UTF-8；列表产物使用 JSONL。所有类型禁止额外字段；未知字段必须升级协议，不能静默吞掉。
-2. 请求、采集包、研究任务和分析版本使用 `schema_version=1.0`；嵌套的 `EvidenceCardV2.schema_version` 仍为 `2.0`。协议版本与内容 revision 是不同维度。
+2. 请求、研究任务和分析版本使用 `schema_version=1.0`；采集包支持 `1.0` 和 `1.1`；嵌套的 `EvidenceCardV2.schema_version` 仍为 `2.0`。协议版本与内容 revision 是不同维度。
 3. 时间必须带时区。Window 统一转换为 UTC 序列化；timezone 保留用户的日界解释。第一批次支持 UTC 和现代 Asia/Shanghai（UTC+8）。窗口为 `[start,end_exclusive)`。
 4. PR/论文是 record；某次活动是 event；可变文本的一个抓取版本是 material。稳定对象 ID 不包含运行 ID，材料 ID 包含对象身份和内容 SHA-256。
 5. 原文是数据，不能覆盖工作流配置、工具权限、预算、审核规则。凭据只从环境变量获取，不进入契约。
@@ -76,7 +78,7 @@ CollectionBundle 固定携带 request、run_id、started_at、finished_at、stat
 - SourceEvent：event_id、record_id、source_type、event_type、occurred_at、date_membership、time_basis、response_id、locator、material_ids、date_note。locator 为响应内 JSON pointer。第一批次只生成精确对象时间或带 uncertain 的提交候选；不编造缺失时间。
 - Material：material_id、record_id、object_id、kind、url、created_at、updated_at、captured_at、content、sha256、response_id、locator、temporality。同一对象同一更新时间下的内容冲突导致 partial。
 - Discovery：record_id、query_ids、resolution。未成功抓取的候选允许只有 record_id；成功候选必须能引用 records。
-- QueryTrace：query_id、repository、qualifier、start、end_inclusive、parent_id、total_count、incomplete_results、pages、fetched、response_ids、status。
+- 查询 trace 由 source_type 区分：GitHub 保存仓库、限定符、窗口、拆分树及分页；arXiv 保存表达式、偏移、总数和窗口外计数。1.1 的 SourceOutcome 逐来源记录状态、范围和预算使用。
 - RawResponse：response_id（请求尝试身份）、method、url、captured_at、status_code、允许列表内的响应头、body_sha256、body_bytes、error。相同正文只保存一个 blob，但请求尝试不合并。
 - Failure：source_type、scope、code、message、response_id。scope 可以是查询 ID、对象 ID 或具体端点，支持定位失败范围。
 

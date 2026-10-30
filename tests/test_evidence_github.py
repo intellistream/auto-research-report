@@ -2,9 +2,11 @@
 
 import inspect
 import json
+import time
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -33,7 +35,14 @@ def offline(monkeypatch):
         raise AssertionError("Real HTTP transport is forbidden in evidence tests")
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", forbidden)
-    monkeypatch.setattr(gh.time, "sleep", forbidden)
+    # Patch only the lookup module; subprocess also uses the stdlib time module.
+    monkeypatch.setattr(gh, "time", SimpleNamespace(sleep=forbidden, monotonic=time.monotonic))
+
+
+def test_offline_fixture_leaves_standard_library_waits_available():
+    assert time.sleep(0) is None
+    with pytest.raises(AssertionError, match="Real HTTP transport"):
+        gh.time.sleep(0)
 
 
 class FakeGitHub:

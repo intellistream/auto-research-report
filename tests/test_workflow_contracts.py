@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 
 def test_analysis_revision_requires_binding_for_every_claim():
-    from sage_vllm_daily.workflow.contracts import AnalysisRevision
+    from sage_vllm_daily.contracts.research import AnalysisRevision
 
     card = json.loads(
         (Path(__file__).parents[1] / "examples/evidence/ascend-19409.json").read_text(
@@ -23,7 +23,7 @@ def test_analysis_revision_requires_binding_for_every_claim():
 
 
 def test_review_pass_cannot_hide_blocking_finding():
-    from sage_vllm_daily.workflow.contracts import VerificationResult
+    from sage_vllm_daily.contracts.research import VerificationResult
 
     with pytest.raises(ValidationError):
         VerificationResult(
@@ -45,8 +45,8 @@ def test_review_pass_cannot_hide_blocking_finding():
 
 
 def test_controller_stops_when_no_progress_and_never_passes_failed_review():
-    from sage_vllm_daily.workflow.contracts import DecisionInput, VerificationResult
-    from sage_vllm_daily.workflow.routing import decide
+    from sage_vllm_daily.contracts.research import DecisionInput, VerificationResult
+    from sage_vllm_daily.review.decision import decide
 
     review = VerificationResult(
         task_id="t",
@@ -81,7 +81,7 @@ def test_controller_stops_when_no_progress_and_never_passes_failed_review():
 
 
 def test_exported_templates_validate_against_their_operator_types(tmp_path):
-    from sage_vllm_daily.workflow.export import export_contracts, operator_contracts
+    from sage_vllm_daily.devtools.export_contracts import export_contracts, operator_contracts
 
     export_contracts(tmp_path)
     index = json.loads((tmp_path / "index.json").read_text(encoding="utf-8"))
@@ -97,8 +97,8 @@ def test_exported_templates_validate_against_their_operator_types(tmp_path):
 
 
 def test_promotion_requires_independent_holdout_and_matching_versions():
-    from sage_vllm_daily.workflow.export import examples_by_type
-    from sage_vllm_daily.workflow.improvement import PromotionInput
+    from sage_vllm_daily.contracts.improvement import PromotionInput
+    from sage_vllm_daily.devtools.export_contracts import examples_by_type
 
     valid = examples_by_type()[PromotionInput].model_dump(mode="json")
     valid["evaluation"]["dataset_role"] = "development"
@@ -107,13 +107,13 @@ def test_promotion_requires_independent_holdout_and_matching_versions():
 
 
 def test_review_cannot_reference_another_task_or_unknown_claim():
-    from sage_vllm_daily.workflow.contracts import (
+    from sage_vllm_daily.contracts.research import (
         AnalysisRevision,
         Decision,
         ReviewedAnalysis,
         VerificationResult,
     )
-    from sage_vllm_daily.workflow.export import examples_by_type
+    from sage_vllm_daily.devtools.export_contracts import examples_by_type
 
     examples = examples_by_type()
     review = examples[VerificationResult].model_dump(mode="json")
