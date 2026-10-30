@@ -1,0 +1,63 @@
+"""Private, offline adapter for explicitly selected archived PR comments.
+
+The caller retains the bundle: item_id points back to its Material and raw
+response. This prototype is not a stage handoff or a network retrieval API.
+"""
+
+from sage_vllm_daily.schemas import EvidenceItem
+
+
+def initial_evidence(bundle, event_id, material_ids, *, as_of, max_chars):
+    """Map selected same-record comments without inventing historical content."""
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
+    if type(max_chars) is not int or max_chars < 1:
+        raise ValueError("max_chars must be positive")
+    if bundle.status != "complete":
+        raise ValueError("Incomplete collection cannot enter initial analysis")
+    events = [event for event in bundle.events if event.event_id == event_id]
+    if len(events) != 1 or events[0].source_type != "github":
+        raise ValueError("Expected one GitHub event in the collection")
+    event = events[0]
+    if event.date_membership != "in_window" or event.occurred_at > as_of:
+        raise ValueError("Event is not eligible at the cutoff")
+    records = [record for record in bundle.records if record.record_id == event.record_id]
+    if len(records) != 1:
+        raise ValueError("Event record is missing or duplicated")
+    if len(set(material_ids)) != len(material_ids):
+        raise ValueError("Duplicate material ID")
+    by_id = {material.material_id: material for material in bundle.materials}
+    items, locators = [], set()
+    for material_id in material_ids:
+        material = by_id.get(material_id)
+        if material is None or material_id not in records[0].material_ids:
+            raise ValueError("Material is not attached to the event record")
+        if material.record_id != event.record_id:
+            raise ValueError("Material belongs to a different record")
+        if material.kind not in {"issue_comment", "review_comment"}:
+            raise ValueError("Unsupported initial evidence type")
+        if not material.content.strip():
+            raise ValueError("Empty material cannot be evidence")
+        if material.created_at is None or material.updated_at is None:
+            raise ValueError("Material timestamps are insufficient for cutoff")
+        if max(material.created_at, material.updated_at) > as_of:
+            raise ValueError("Material cannot be attributed to the cutoff")
+        if material.captured_at < as_of:
+            raise ValueError("Material was captured before the cutoff")
+        locator = str(material.url)
+        if locator in locators:
+            raise ValueError("Duplicate evidence locator")
+        locators.add(locator)
+        items.append(
+            EvidenceItem(
+                item_id=material.material_id,
+                source_type=material.kind,
+                locator=locator,
+                text=material.content,
+                retrieved_at=material.captured_at,
+                retrieved_round=0,
+            )
+        )
+    if sum(len(item.text) for item in items) > max_chars:
+        raise ValueError("Initial evidence exceeds character budget")
+    return items
