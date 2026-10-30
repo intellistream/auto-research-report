@@ -84,8 +84,8 @@ def _compare(saved, rebuilt):
     rebuilt_fields.pop("response_ids")
     if saved_fields != rebuilt_fields:
         raise ValueError(f"arXiv query trace does not match archived evidence: {saved.query_id}")
-    if not set(saved.response_ids) <= set(rebuilt.response_ids):
-        raise ValueError(f"arXiv query references unarchived responses: {saved.query_id}")
+    if saved.response_ids != rebuilt.response_ids:
+        raise ValueError(f"arXiv query references unexpected responses: {saved.query_id}")
 
 
 def _validate_plan(bundle, source, saved_queries):
@@ -182,16 +182,19 @@ def replay_arxiv(bundle, root, context=None) -> ReconstructedSource:
             _compare(saved, rebuilt)
             continue
         if not query_raws:
-            # Nothing was requested: legitimate only as pending or as a partial scope
-            # backed by its own archived failure row.
-            if saved.status == "pending" and not saved.response_ids:
-                rebuilt.status = "pending"
-            elif saved.status == "partial" and not saved.response_ids:
-                if not failures_by_scope.get(saved.query_id):
-                    raise ValueError(f"arXiv query has no archived response: {saved.query_id}")
-                rebuilt.status = "partial"
-            else:
+            # Before a source-level stop, every planned query must either have an
+            # attempt or a terminal failure raised before the request was sent.
+            # Pending traces are created only for queries after such a stop and
+            # are handled by the `stopped` branch above.
+            codes = failures_by_scope.get(saved.query_id, [])
+            if saved.status != "partial" or saved.response_ids or not codes:
                 raise ValueError(f"arXiv query has no archived response: {saved.query_id}")
+            if not any(code in SOURCE_TERMINAL_CODES for code in codes):
+                raise ValueError(
+                    f"arXiv query has no attempt or terminal failure: {saved.query_id}"
+                )
+            rebuilt.status = "partial"
+            stopped = True
             _compare(saved, rebuilt)
             continue
 

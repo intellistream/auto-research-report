@@ -75,6 +75,66 @@ def test_query_local_failure_does_not_stop_replay(tmp_path):
     assert replay_collection(archive_of(tmp_path / "run", bundle)).status == "partial"
 
 
+def test_arxiv_replay_rejects_missing_consumed_response_reference(tmp_path):
+    bundle = arxiv_collect(tmp_path / "run", request(), paged({0: feed(entry(), 1, 0)}))
+    data = bundle.model_dump()
+    data["queries"][0]["response_ids"] = []
+    forged = CollectionBundle.model_validate(data)
+
+    with pytest.raises(ValueError, match="unexpected responses"):
+        verify_reconstruction(forged, tmp_path / "run", adapters=REPLAY_ADAPTERS)
+
+
+def test_arxiv_terminal_failure_stops_later_queries_during_replay(tmp_path):
+    queries = ('all:"first"', 'all:"second"')
+    bundle = arxiv_collect(
+        tmp_path / "run",
+        request(queries=queries),
+        paged({0: feed(entry(), 1, 0)}),
+    )
+    data = bundle.model_dump()
+    first, second = data["queries"]
+    first_response = first["response_ids"][0]
+    second_response = second["response_ids"][0]
+
+    first.update(
+        status="partial",
+        total_count=None,
+        pages=0,
+        fetched=0,
+        outside_window=0,
+        response_ids=[],
+    )
+    data["raw_responses"] = [
+        raw for raw in data["raw_responses"] if raw["response_id"] != first_response
+    ]
+    for row in [*data["events"], *data["materials"]]:
+        if row["response_id"] == first_response:
+            row["response_id"] = second_response
+    data["discoveries"][0]["query_ids"] = [second["query_id"]]
+    data["failures"] = [
+        {
+            "source_type": "arxiv",
+            "scope": first["query_id"],
+            "code": "cache_miss",
+            "message": "cache miss",
+            "response_id": None,
+        }
+    ]
+    data["source_outcomes"][0].update(
+        status="partial",
+        completed_scopes=1,
+        requests=1,
+        pages=1,
+        raw_bytes=data["raw_responses"][0]["body_bytes"],
+    )
+    data["status"] = "partial"
+    forged = CollectionBundle.model_validate(data)
+
+    with pytest.raises(ValueError, match="stopped source"):
+        verify_reconstruction(forged, tmp_path / "run", adapters=REPLAY_ADAPTERS)
+
+
 # F2 · GitHub split/terminal decisions must be replayed, not inferred
 
 

@@ -29,10 +29,10 @@ sage-daily replay-collection --input collections/<date>/collect-<run_id>
 - 原始响应统一经 `RawRecorder` 落盘：`raw/sha256/<sha256>.{json,atom.xml}` + 追加式 `raw/index.jsonl`，响应 ID 带来源前缀。失败与截断响应同样归档并校验哈希。
 - arXiv 缓存只存成功且可解析的 Atom；命中保留原始 `captured_at`、另记 `reused_at`，不计网络请求但计页数与字节；`--offline-cache` 未命中即失败。
 - 回放分来源重建：`replay_github` 从归档搜索 URL 与响应体重建查询树与覆盖，`replay_arxiv` 重新解析 Atom 并重算页状态、时窗与冲突；`SourceOutcome` 必须由重建得出，不接受保存值。
-- 重试语义：失败的 attempt 会归档，但不被查询引用；回放按页偏移取最终 attempt，因此「429 后重试成功」不会把完成的查询降级为 `partial`。
-- 预算语义：单来源运行按 `max_records` 复现记录预算的停止位置（停止的查询为 `partial`，其后查询保持 `pending`）；混合来源共享预算时，用归档记录前缀判定停止点，停止点之后的查询无响应时须由该查询自己的 `Failure` 行支撑。
+- 重试语义：失败的 attempt 会归档，但不被查询引用；回放按页偏移取最终 attempt，并要求查询的 `response_ids` 与实际消费的成功响应按顺序完全一致，因此「429 后重试成功」不会把完成的查询降级为 `partial`，也不能删减或重排已消费响应引用。
+- 预算与停止语义：单来源运行按 `max_records` 复现记录预算的停止位置（停止的查询为 `partial`，其后查询保持 `pending`）；混合来源共享预算时，用归档记录前缀判定停止点。无网络 attempt 的 `partial` 查询必须由自身的终止型 `Failure` 行支撑，且该失败之后的查询不得再出现响应。
 
-## 严格复审的修复（2026-10-29）
+## 严格复审的修复（2026-10-29 至 2026-10-30）
 
 对 PR #7 的第一版提交做了逐条反例复现，以下问题已修复并固化为断言式回归（`tests/test_replay_strictness.py`）：
 
@@ -48,6 +48,8 @@ sage-daily replay-collection --input collections/<date>/collect-<run_id>
 | F8 | `--page-size` 被静默忽略 | 从 CLI 传到 adapter 并校验 1–2000，测试断言实际 `max_results` |
 | F9 | 被分页校验拒绝的响应仍进入成功 cache | 缓存提升推迟到 `PageState.accept` 通过之后，拒绝时显式失效 |
 | F10 | 提交的公开 schema 仍是 1.0、且无 `source_outcomes` | 重新导出 schema；新增 1.1 单源/混合示例与 `protocol-examples.json`，并加「提交物 == 当前导出」测试 |
+| F15 | arXiv 回放只校验保存的 `response_ids` 是重建结果的子集，删除已消费响应引用仍可通过 | 改为按顺序完全相等；新增删除响应引用的篡改反例 |
+| F16 | arXiv 无 attempt 的终止型失败没有真正关闭来源，后续查询仍可带响应并通过回放 | 终止失败立即进入 stopped 状态；仅允许其后保留无响应的 `pending` 查询 |
 
 `index.json` 的键集仍严格等于算子名，1.1 示例索引单独放在 `examples/workflow/protocol-examples.json`。
 

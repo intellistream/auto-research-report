@@ -54,7 +54,7 @@ statistics: dict[str, int] = Field(default_factory=dict)
 authentication_mode: Literal["anonymous", "token", "not_applicable"] = "not_applicable"
 collector_version: Literal["1.0"] = "1.0"
 ```
-1.1 对每个请求来源要求一份 SourceOutcome，记录状态、计划/完成范围、记录数及请求/页/字节使用量；全部 complete 才是 complete，全部 failed 为 failed，其余为 partial。1.0 仍可读取，旧 GitHub 查询会补来源判别字段。失败范围、覆盖限制与 raw 响应索引保留在包中。完整 Schema 和 1.0、1.1 合成示例见 `examples/workflow/`；回放从归档重新构建，不以保存的 outcome 代替校验。
+1.1 对每个请求来源要求一份 SourceOutcome，记录状态、计划/完成范围、记录数及请求/页/字节使用量；全部 complete 才是 complete，全部 failed 为 failed，其余为 partial。1.0 仍可读取，旧 GitHub 查询会补来源判别字段。失败范围、覆盖限制与 raw 响应索引保留在包中。完整 Schema 和 1.0、1.1 合成示例见 `examples/workflow/`；回放从归档重新构建，不以保存的 outcome 代替校验。arXiv 查询的 `response_ids` 必须与回放实际消费的成功响应按顺序完全一致；无 attempt 的终止型失败关闭该来源，其后只能保留无响应的 `pending` 查询。
 
 ### CollectionCheckpoint
 
