@@ -5,7 +5,7 @@
 | 阶段 | 输入 | 输出 | 关键约束 |
 | --- | --- | --- | --- |
 | 搜索与输入准备 | Snapshot 或已验证采集包、日期、事件上限 | PreparedInput | 采集完整；事件唯一且与原快照一致；筛日、选材料与字符预算由输入准备节点执行，缺失原因记入 `evidence_gaps` |
-| 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 每个事件有一张卡，卡片身份与原事件相符，顺序与输入一致 |
+| 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 每个事件有一张卡，卡片身份与原事件相符，顺序与输入一致；已交接首轮证据原样进入卡片 |
 | 审查与修订 | AnalyzedBatch、审查配置 | ReviewedBatch | 卡片终结或显式关闭审查；保留逐轮记录；关闭审查不代表通过 |
 | 报告 | ReviewedBatch、报告配置 | ReportBatch | 结构报告、Markdown、报告审查状态与日志齐全 |
 
@@ -30,6 +30,8 @@
 缺口会阻止卡片自动通过：审查节点在本事件存在缺口时把 `pass` 改为 `escalate`，并在该轮 review_log 写入 `evidence_completeness`（`gap` 与 `truncated`）。截断本身不阻止通过。
 
 `evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
+
+`AnalyzeEvents` 在 fixture 与模型路径都把当前事件的附件写入卡片。模型代理收到的是附件副本；若返回的卡片改写、删去或增加了已交接的首轮证据，该事件分析失败。`flattened_summary` 且无附件时，卡片必须保持零证据。模型提示只携带事件元数据和所选 `EvidenceItem.text`，不再额外传入 `event.body`。
 
 ## 兼容适配与运行状态
 

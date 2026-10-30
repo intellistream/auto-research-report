@@ -419,6 +419,46 @@ def _analysis():
     )
 
 
+def test_fixture_analysis_retains_handed_off_evidence(snapshot):
+    from sage_vllm_daily.contracts.stages import AnalyzedBatch
+    from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
+
+    event = snapshot.events[0]
+    source = attachment(event, "verified source text")
+    batch = batch_for(snapshot, [event], [source], body_semantics="flattened_summary")
+    result = AnalyzeEvents({event.event_id: _analysis().model_dump()}, None, guard()).execute(batch)
+
+    analyzed = AnalyzedBatch.from_batch(result)
+    assert analyzed.cards[0].evidence_items == [source.item]
+    assert analyzed.evidence == [source]
+
+
+def test_analysis_rejects_agent_changes_to_initial_evidence(snapshot):
+    from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents, InitialAnalysisFailed
+
+    event = snapshot.events[0]
+    source = attachment(event, "verified source text")
+    batch = batch_for(snapshot, [event], [source])
+
+    class Altering(Recorder):
+        def analyze(self, event, evidence=(), *, body_fallback=True):
+            card = super().analyze(event, evidence, body_fallback=body_fallback)
+            card.evidence_items[0].text = "changed by agent"
+            return card
+
+    node = AnalyzeEvents(
+        None,
+        None,
+        guard(),
+        agent_factory=lambda config, budget, trace: Altering(config, budget, trace),
+    )
+    with pytest.raises(InitialAnalysisFailed) as raised:
+        node.execute(batch)
+
+    assert raised.value.checkpoint.failures[0].error_type == "ValueError"
+    assert raised.value.checkpoint.evidence == [source]
+
+
 def test_research_agent_uses_supplied_evidence_without_duplicating_body(snapshot):
     from types import SimpleNamespace
 
@@ -430,6 +470,7 @@ def test_research_agent_uses_supplied_evidence_without_duplicating_body(snapshot
     seen = []
 
     def fake_run(card_id, round, system, payload, schema):
+        assert "body" not in payload["event"]
         seen.extend(entry["item_id"] for entry in payload["evidence"])
         return _analysis()
 
@@ -439,6 +480,23 @@ def test_research_agent_uses_supplied_evidence_without_duplicating_body(snapshot
     assert seen == [supplied.item_id]
     assert [entry.item_id for entry in card.evidence_items] == [supplied.item_id]
     assert all(entry.locator != event.url for entry in card.evidence_items)
+
+
+def test_flattened_body_does_not_bypass_empty_evidence(snapshot):
+    from types import SimpleNamespace
+
+    from sage_vllm_daily.agents.research import ResearchAgent
+
+    event = snapshot.events[0]
+    agent = ResearchAgent(SimpleNamespace(model="fixture"))
+
+    def fake_run(card_id, round, system, payload, schema):
+        assert "body" not in payload["event"]
+        assert payload["evidence"] == []
+        return _analysis()
+
+    agent._run = fake_run
+    assert agent.analyze(event, body_fallback=False).evidence_items == []
 
 
 def test_research_agent_keeps_body_fallback_for_legacy_callers(snapshot):

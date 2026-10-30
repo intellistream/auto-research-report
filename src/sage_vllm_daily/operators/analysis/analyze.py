@@ -61,9 +61,15 @@ class AnalyzeEvents(MapFunction):
         batch["trace"], batch["budgets"] = GraphTrace(), {}
         for event in batch["events"]:
             try:
+                initial_items = evidence.get(event.event_id, ())
                 if self.annotations is not None:
                     analysis = Analysis.model_validate(self.annotations[event.event_id])
-                    card = EvidenceCard(event=event, analysis=analysis, analysis_source="fixture")
+                    card = EvidenceCard(
+                        event=event,
+                        analysis=analysis,
+                        analysis_source="fixture",
+                        evidence_items=[item.model_copy(deep=True) for item in initial_items],
+                    )
                 else:
                     budget = self.budget_factory(event.event_id, self.guard, timing="active")
                     batch["budgets"][event.event_id] = budget
@@ -72,7 +78,7 @@ class AnalyzeEvents(MapFunction):
                         try:
                             card = agent.analyze(
                                 event,
-                                evidence.get(event.event_id, ()),
+                                [item.model_copy(deep=True) for item in initial_items],
                                 body_fallback=body_fallback,
                             )
                             budget.check()
@@ -83,6 +89,9 @@ class AnalyzeEvents(MapFunction):
                 card = EvidenceCard.model_validate(card.model_dump())
                 if card.event != event or card.card_id != event.event_id:
                     raise ValueError("Analysis result belongs to another event")
+                if prepared and (initial_items or not body_fallback):
+                    if card.evidence_items != list(initial_items):
+                        raise ValueError("Analysis changed the handed-off initial evidence")
                 cards.append(card)
             except Exception as error:
                 failures.append(

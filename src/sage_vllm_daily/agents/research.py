@@ -412,7 +412,9 @@ class ResearchAgent:
             round,
             SYSTEM_PROMPT,
             {
-                "event": event.model_dump(mode="json"),
+                # The body is already represented by an evidence item when usable.
+                # A flattened body must not bypass the evidence selection boundary.
+                "event": event.model_dump(mode="json", exclude={"body"}),
                 "evidence": [item.model_dump(mode="json") for item in items.values()],
             },
             Analysis,

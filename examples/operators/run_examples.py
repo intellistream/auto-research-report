@@ -1,6 +1,7 @@
 """Offline operator examples. Run from any directory after installing the project."""
 
 import argparse
+import hashlib
 import json
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -9,6 +10,7 @@ from tempfile import TemporaryDirectory
 from sage.runtime import StopSignal
 
 from sage_vllm_daily.collectors.snapshot import read_snapshot
+from sage_vllm_daily.contracts.stages import EvidenceAttachment, PreparedInput
 from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
 from sage_vllm_daily.operators.analysis.explode import ExplodeCards
 from sage_vllm_daily.operators.report.collect import CollectCards
@@ -157,6 +159,27 @@ def analyze_events():
     batch = analyzed_batch()
     assert len(batch["cards"]) == 3 and batch["budgets"] == {}
     assert {card.analysis_source for card in batch["cards"]} == {"fixture"}
+    event = batch["events"][0]
+    text = "Synthetic verified initial evidence."
+    item = EvidenceItem(
+        item_id="synthetic-material-1",
+        source_type="pr_body",
+        locator=str(event.url),
+        text=text,
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+    attachment = EvidenceAttachment(
+        event_id=event.event_id,
+        record_id="synthetic-record-1",
+        material_id=item.item_id,
+        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        item=item,
+    )
+    prepared = PreparedInput(snapshot=batch["snapshot"], events=[event], evidence=[attachment])
+    annotations = json.loads((EXAMPLES / "annotations.json").read_text(encoding="utf-8"))
+    with_evidence = AnalyzeEvents(annotations, None, guard()).execute(prepared.apply_to())
+    assert with_evidence["cards"][0].evidence_items == [item]
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
@@ -164,6 +187,7 @@ def analyze_events():
         "cards": 3,
         "analysis_source": "fixture",
         "budget_entries": 0,
+        "handed_off_evidence_items": len(with_evidence["cards"][0].evidence_items),
         "missing_annotation": error,
     }
 
