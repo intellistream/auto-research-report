@@ -6,6 +6,25 @@
 
 [查看横向高清矢量图](../images/current-operator-graph.svg) · [架构与数据契约](../architecture.md) · [公共数据结构](../contracts/README.md) · [离线示例](../../examples/operators/README.md)
 
+## 日报主链输入输出详图（固定版本）
+
+这张 v7 详图展示日报主链的输入输出、构造参数、字段变化、审查终态、直接汇总旁路和补查返工路径。矩形表示数据，斜框表示算子；它在算子之间展开数据对象及参数输入，因此图中的47条箭头不等于上方当前算子图的17条算子连接。
+
+**适用仓库版本：** [`intellistream/auto-research-report`](https://github.com/intellistream/auto-research-report)，分支 `feat/review-loop`，源码提交 [`f291c07f08cdcc7b909a8873d2cda3b749faf083`](https://github.com/intellistream/auto-research-report/commit/f291c07f08cdcc7b909a8873d2cda3b749faf083)；静态源码核对及制图日期为 **2026-10-30**，图版本为 **v7**。
+
+**版本边界：** 本图只描述上述提交，不会随分支自动更新。当前 main 已将实现拆分到 `orchestration/`、`operators/` 等目录，并将图执行中的单卡时间预算改为累计活动处理时间；本图对应旧实现从预算创建起累计经过时间的语义。查看当前行为请使用本页上方的当前算子图及下方算子详情；不要把本图的旧源码位置或时间预算说明直接套用于后续版本。
+
+固定源码依据：[pipeline.py](https://github.com/intellistream/auto-research-report/blob/f291c07f08cdcc7b909a8873d2cda3b749faf083/src/sage_vllm_daily/pipeline.py) · [review/graph.py](https://github.com/intellistream/auto-research-report/blob/f291c07f08cdcc7b909a8873d2cda3b749faf083/src/sage_vllm_daily/review/graph.py) · [review/loop.py](https://github.com/intellistream/auto-research-report/blob/f291c07f08cdcc7b909a8873d2cda3b749faf083/src/sage_vllm_daily/review/loop.py) · [报告审查](https://github.com/intellistream/auto-research-report/blob/f291c07f08cdcc7b909a8873d2cda3b749faf083/src/sage_vllm_daily/review/report_loop.py)。本图为静态代码讲解，不表示已运行真实模型，也不覆盖旧 Collect 采集入口。
+
+[打开原尺寸 PNG](../images/daily-dataflow-f291c07-v7.png) · [打开可缩放 SVG](../images/daily-dataflow-f291c07-v7.svg)
+
+<details>
+<summary>展开固定版本的日报主链输入输出详图（v7）</summary>
+
+![日报主链输入输出详图 v7，对应 feat/review-loop 提交 f291c07](../images/daily-dataflow-f291c07-v7.png)
+
+</details>
+
 ## 先按图找到位置
 
 README 的日报主图从左向右展示日报流程，包含 **16 个执行实例、17 条连接**，当前并行度均为1：
