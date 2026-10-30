@@ -1,11 +1,14 @@
 """Versioned business handoffs. Runtime traces, clients and budgets stay in memory."""
 
-from typing import Literal
+import hashlib
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from sage_vllm_daily.reporting import StructuredReport
-from sage_vllm_daily.schemas import EvidenceCard, RawEvent, Snapshot
+from sage_vllm_daily.schemas import EvidenceCard, EvidenceItem, RawEvent, Snapshot
+
+Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
 class Handoff(BaseModel):
@@ -22,9 +25,36 @@ class Handoff(BaseModel):
         return result
 
 
+class EvidenceAttachment(Handoff):
+    """One initial-round evidence item plus the identity it came from.
+
+    `item.item_id` is the collection material ID, so the attachment stays traceable
+    to `Material -> RawResponse` without copying the collection into the handoff.
+    """
+
+    event_id: str = Field(min_length=1)
+    record_id: str = Field(min_length=1)
+    material_id: str = Field(min_length=1)
+    response_id: str | None = None
+    sha256: Digest
+    item: EvidenceItem
+
+    @model_validator(mode="after")
+    def identity(self):
+        if self.item.item_id != self.material_id:
+            raise ValueError("Evidence item ID must be the source material ID")
+        if hashlib.sha256(self.item.text.encode("utf-8")).hexdigest() != self.sha256:
+            raise ValueError("Evidence text does not match its digest")
+        if self.item.retrieved_round != 0:
+            raise ValueError("Initial evidence must be retrieved in round 0")
+        return self
+
+
 class PreparedInput(Handoff):
     snapshot: Snapshot
     events: list[RawEvent]
+    # Optional so old batches and checkpoints keep validating unchanged.
+    evidence: list[EvidenceAttachment] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def complete_unique(self):
@@ -37,6 +67,31 @@ class PreparedInput(Handoff):
         if any(known.get(event.event_id) != event for event in self.events):
             raise ValueError("Selected event does not match snapshot")
         return self
+
+    @model_validator(mode="after")
+    def evidence_attached(self):
+        selected = {event.event_id for event in self.events}
+        by_material: dict[str, tuple[str, str]] = {}
+        locators: set[tuple[str, str]] = set()
+        for attachment in self.evidence:
+            if attachment.event_id not in selected:
+                raise ValueError("Evidence belongs to an unselected event")
+            key = (attachment.event_id, attachment.item.locator)
+            if key in locators:
+                raise ValueError("Duplicate evidence locator for one event")
+            locators.add(key)
+            fingerprint = (attachment.sha256, attachment.item.text)
+            previous = by_material.setdefault(attachment.material_id, fingerprint)
+            if previous != fingerprint:
+                raise ValueError("Same material ID carries different evidence text")
+        return self
+
+    def evidence_index(self) -> dict[str, list[EvidenceItem]]:
+        """Internal index: event -> its evidence items, in declared order."""
+        index: dict[str, list[EvidenceItem]] = {}
+        for attachment in self.evidence:
+            index.setdefault(attachment.event_id, []).append(attachment.item)
+        return index
 
 
 class AnalyzedBatch(PreparedInput):

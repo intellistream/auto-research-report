@@ -1,0 +1,350 @@
+"""Issue #8: initial-evidence handoff and the AnalyzeEvents → Review boundary.
+
+The graphs here use the production operators (`AnalyzeEvents`, `ExplodeCards`) in
+a real `LocalEnvironment`; only the model agent is injected.
+"""
+
+import hashlib
+import json
+
+import pytest
+from sage.foundation import BatchFunction, FlatMapFunction, MapFunction, SinkFunction
+from sage.runtime import LocalEnvironment, StopSignal
+
+from sage_vllm_daily.contracts.stages import EvidenceAttachment, PreparedInput
+from sage_vllm_daily.schemas import (
+    Analysis,
+    EvidenceCard,
+    EvidenceItem,
+    LoopGuardConfig,
+)
+
+
+def guard():
+    return LoopGuardConfig(
+        max_tokens_per_card=16384,
+        max_tool_calls_per_card=16,
+        max_seconds_per_card=120,
+    )
+
+
+def item(event, text, *, kind="issue_comment", suffix="1"):
+    material_id = f"github:pull:{event.repository}:{event.pr_number}:{kind}:{suffix}"
+    return EvidenceItem(
+        item_id=material_id,
+        source_type=kind,
+        locator=f"https://github.com/{event.repository}/pull/{event.pr_number}#{kind}-{suffix}",
+        text=text,
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+
+
+def attachment(event, text, **kwargs):
+    evidence = item(event, text, **kwargs)
+    return EvidenceAttachment(
+        event_id=event.event_id,
+        record_id=f"github:pull:{event.repository}:{event.pr_number}",
+        material_id=evidence.item_id,
+        response_id="github:response:000001",
+        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        item=evidence,
+    )
+
+
+def batch_for(snapshot, events, attachments=()):
+    prepared = PreparedInput(snapshot=snapshot, events=events, evidence=list(attachments))
+    return prepared.apply_to({})
+
+
+class Source(BatchFunction):
+    def __init__(self, batch):
+        super().__init__()
+        self.batch = batch
+
+    def execute(self):
+        batch, self.batch = self.batch, None
+        return batch if batch is not None else StopSignal("done")
+
+
+class Collect(SinkFunction):
+    def __init__(self, results):
+        super().__init__()
+        self.results = results
+
+    def execute(self, value):
+        self.results.append(value)
+
+
+class Recorder:
+    """Stands in for ResearchAgent: records what the operator actually handed over."""
+
+    def __init__(self, config, budget, trace):
+        self.seen = []
+
+    def analyze(self, event, evidence=()):
+        self.seen.append((event.event_id, [entry.item_id for entry in evidence]))
+        return EvidenceCard(
+            event=event,
+            analysis=Analysis(
+                relevant=True,
+                category="kernel",
+                problem="p",
+                mechanism="m",
+                evidence_level="proposal",
+                performance_summary=None,
+                limitations=[],
+                evidence_quotes=["m"],
+                relevance_reason="r",
+            ),
+            analysis_source="fixture",
+            evidence_items=[entry.model_copy(deep=True) for entry in evidence],
+        )
+
+
+def run_graph(batch, recorder):
+    results = []
+    env = LocalEnvironment("issue8-evidence")
+    try:
+        env.from_batch(Source, batch).map(_Analyze, recorder).map(_Explode).sink(Collect, results)
+        env.submit(autostop=True)
+    finally:
+        env.close()
+    # FlatMapFunction emits a list per batch; the sink sees that list.
+    return [message for group in results for message in group]
+
+
+class _Analyze(MapFunction):
+    def __init__(self, recorder):
+        super().__init__()
+        self.recorder = recorder
+
+    def execute(self, batch):
+        from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
+
+        recorder = self.recorder
+        return AnalyzeEvents(
+            None,
+            None,
+            guard(),
+            agent_factory=lambda config, budget, trace: recorder,
+        ).execute(batch)
+
+
+class _Explode(FlatMapFunction):
+    def execute(self, batch):
+        from sage_vllm_daily.operators.analysis.explode import ExplodeCards
+
+        return ExplodeCards("run", guard()).execute(batch)
+
+
+def test_selected_evidence_reaches_analysis_and_survives_review_handoff(snapshot):
+    events = snapshot.events[:2]
+    attachments = [attachment(events[0], "measured 12.5 tok/s"), attachment(events[1], "note")]
+    batch = batch_for(snapshot, events, attachments)
+    recorder = Recorder(None, None, None)
+
+    messages = run_graph(batch, recorder)
+
+    assert recorder.seen == [
+        (events[0].event_id, [attachments[0].material_id]),
+        (events[1].event_id, [attachments[1].material_id]),
+    ]
+    cards = [message.card for message in messages]
+    assert [card.evidence_items[0].item_id for card in cards] == [
+        attachments[0].material_id,
+        attachments[1].material_id,
+    ]
+    # Review receives exactly the validated material: no synthesized body item.
+    assert all(len(card.evidence_items) == 1 for card in cards)
+    assert all(card.evidence_items[0].text != card.event.body for card in cards)
+    # Cards reach Review unreviewed (round 0) with their evidence intact.
+    assert all(message.card.round == 0 for message in messages)
+    assert all(message.card.final_status == "pending" for message in messages)
+
+
+def test_without_evidence_the_compatibility_body_item_is_kept(snapshot):
+    """Old snapshots keep working; this path is explicitly a compatibility fallback."""
+    events = snapshot.events[:1]
+    recorder = Recorder(None, None, None)
+
+    messages = run_graph(batch_for(snapshot, events), recorder)
+
+    assert recorder.seen == [(events[0].event_id, [])]
+    card = messages[0].card
+    assert [entry.item_id for entry in card.evidence_items] == [f"{card.card_id}:body"]
+    assert card.evidence_items[0].locator.endswith("#body")
+
+
+def test_duplicate_locator_for_one_event_is_rejected(snapshot):
+    event = snapshot.events[0]
+    first = attachment(event, "same text")
+    second = first.model_copy(
+        update={"material_id": "other", "item": first.item.model_copy(update={"item_id": "other"})}
+    )
+    with pytest.raises(ValueError, match="Duplicate evidence locator"):
+        PreparedInput(snapshot=snapshot, events=[event], evidence=[first, second])
+
+
+def test_cross_event_and_conflicting_identity_are_rejected(snapshot):
+    events = snapshot.events[:2]
+    stray = attachment(snapshot.events[-1], "not selected")
+    with pytest.raises(ValueError, match="unselected event"):
+        PreparedInput(snapshot=snapshot, events=events, evidence=[stray])
+
+    first = attachment(events[0], "alpha")
+    conflicting = first.model_copy(
+        update={
+            "event_id": events[1].event_id,
+            "sha256": hashlib.sha256(b"beta").hexdigest(),
+            "item": first.item.model_copy(update={"text": "beta"}),
+        }
+    )
+    with pytest.raises(ValueError, match="different evidence text"):
+        PreparedInput(snapshot=snapshot, events=events, evidence=[first, conflicting])
+
+
+def test_attachment_digest_and_round_are_enforced(snapshot):
+    event = snapshot.events[0]
+    good = attachment(event, "text")
+    with pytest.raises(ValueError, match="digest"):
+        EvidenceAttachment(**{**good.model_dump(), "sha256": "0" * 64})
+    with pytest.raises(ValueError, match="round 0"):
+        EvidenceAttachment(
+            **{
+                **good.model_dump(),
+                "item": good.item.model_copy(update={"retrieved_round": 1}).model_dump(),
+            }
+        )
+
+
+def test_partial_collection_cannot_enter_analysis(snapshot):
+    event = snapshot.events[0]
+    with pytest.raises(ValueError, match="incomplete"):
+        PreparedInput(
+            snapshot=snapshot.model_copy(update={"collection_complete": False}),
+            events=[event],
+            evidence=[attachment(event, "text")],
+        )
+
+
+def test_analysis_failure_checkpoint_keeps_evidence(snapshot, tmp_path):
+    from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
+
+    events = snapshot.events[:2]
+    attachments = [attachment(events[0], "ok"), attachment(events[1], "boom")]
+
+    class Failing(Recorder):
+        def analyze(self, event, evidence=()):
+            if event.event_id == events[1].event_id:
+                raise RuntimeError("model failed")
+            return super().analyze(event, evidence)
+
+    path = tmp_path / "analysis-checkpoint.json"
+    node = AnalyzeEvents(
+        None,
+        None,
+        guard(),
+        checkpoint_path=path,
+        agent_factory=lambda config, budget, trace: Failing(config, budget, trace),
+    )
+    with pytest.raises(RuntimeError, match="checkpoint"):
+        node.execute(batch_for(snapshot, events, attachments))
+
+    checkpoint = json.loads(path.read_text(encoding="utf-8"))
+    assert checkpoint["status"] == "failed"
+    assert [failure["event_id"] for failure in checkpoint["failures"]] == [events[1].event_id]
+    assert [entry["material_id"] for entry in checkpoint["evidence"]] == [
+        attachments[0].material_id,
+        attachments[1].material_id,
+    ]
+
+
+def test_archived_material_keeps_identity_through_the_handoff(tmp_path):
+    from test_github_retrieval import NOW, collect
+
+    from sage_vllm_daily.operators.search._initial_evidence import evidence_attachments
+    from sage_vllm_daily.retrieval.storage import snapshot_v1
+
+    bundle = collect(tmp_path)
+    event = next(entry for entry in bundle.events if entry.event_type == "merged")
+    comment = next(entry for entry in bundle.materials if entry.kind == "issue_comment")
+    attachments = evidence_attachments(
+        bundle,
+        {event.event_id: [comment.material_id]},
+        as_of=NOW,
+        max_chars=500,
+        max_total_chars=5000,
+    )
+    assert len(attachments) == 1
+    attachment_ = attachments[0]
+    assert attachment_.material_id == comment.material_id
+    assert attachment_.record_id == comment.record_id
+    assert attachment_.response_id == comment.response_id
+    assert attachment_.item.text == comment.content
+
+    snapshot = snapshot_v1(bundle)
+    selected = next(entry for entry in snapshot.events if entry.event_id == event.event_id)
+    prepared = PreparedInput(snapshot=snapshot, events=[selected], evidence=attachments)
+    index = prepared.evidence_index()
+    assert [entry.item_id for entry in index[event.event_id]] == [comment.material_id]
+
+    recorder = Recorder(None, None, None)
+    messages = run_graph(prepared.apply_to({}), recorder)
+    assert messages[0].card.evidence_items[0].locator == str(comment.url)
+
+
+def _analysis():
+    return Analysis(
+        relevant=True,
+        category="kernel",
+        problem="p",
+        mechanism="m",
+        evidence_level="proposal",
+        performance_summary=None,
+        limitations=[],
+        evidence_quotes=["m"],
+        relevance_reason="r",
+    )
+
+
+def test_research_agent_uses_supplied_evidence_without_duplicating_body(snapshot):
+    from types import SimpleNamespace
+
+    from sage_vllm_daily.agents.research import ResearchAgent
+
+    event = snapshot.events[0]
+    supplied = item(event, "measured 12.5 tok/s")
+    agent = ResearchAgent(SimpleNamespace(model="fixture"))
+    seen = []
+
+    def fake_run(card_id, round, system, payload, schema):
+        seen.extend(entry["item_id"] for entry in payload["evidence"])
+        return _analysis()
+
+    agent._run = fake_run
+    card = agent.analyze(event, [supplied])
+
+    assert seen == [supplied.item_id]
+    assert [entry.item_id for entry in card.evidence_items] == [supplied.item_id]
+    assert all(entry.locator != event.url for entry in card.evidence_items)
+
+
+def test_research_agent_keeps_body_fallback_for_legacy_callers(snapshot):
+    from types import SimpleNamespace
+
+    from sage_vllm_daily.agents.research import ResearchAgent
+
+    event = snapshot.events[0]
+    agent = ResearchAgent(SimpleNamespace(model="fixture"))
+    seen = []
+
+    def fake_run(card_id, round, system, payload, schema):
+        seen.extend(entry["item_id"] for entry in payload["evidence"])
+        return _analysis()
+
+    agent._run = fake_run
+    card = agent.analyze(event)
+
+    assert seen == [f"{event.event_id}:body"]
+    assert card.evidence_items[0].item_id == f"{event.event_id}:body"

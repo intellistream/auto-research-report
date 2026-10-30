@@ -379,17 +379,27 @@ class ResearchAgent:
             )
 
     def analyze(self, event: RawEvent, evidence: Sequence[EvidenceItem] = ()) -> EvidenceCard:
-        """Extract a v1 Analysis, retaining event identity and initial evidence."""
-        body = EvidenceItem(
-            item_id=event.event_id + ":body",
-            source_type="pr_body",
-            locator=str(event.url),
-            text=event.body,
-            retrieved_at=event.observed_at,
-            retrieved_round=0,
-        )
-        items = _evidence([body, *evidence], 0)
-        return self._analyze(event, items, 0)
+        """Extract a v1 Analysis from the event and its initial evidence.
+
+        With explicit evidence the prompt uses only those items: the compatibility
+        snapshot flattens several materials into `event.body`, so re-labelling that
+        blob as the original PR body would both duplicate text and invent identity.
+        The synthesized body item remains only for callers that pass no evidence.
+        """
+        items = [*evidence]
+        if not items:
+            items = [
+                EvidenceItem(
+                    item_id=event.event_id + ":body",
+                    source_type="pr_body",
+                    locator=str(event.url),
+                    text=event.body,
+                    retrieved_at=event.observed_at,
+                    retrieved_round=0,
+                )
+            ]
+        resolved = _evidence(items, 0)
+        return self._analyze(event, resolved, 0)
 
     def _analyze(self, event, items, round):
         """Shared complete analysis prompt, numeric checks and quote validation."""

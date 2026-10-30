@@ -52,6 +52,8 @@ class AnalyzeEvents(MapFunction):
 
     def execute(self, batch):
         prepared = PreparedInput.from_batch(batch) if "snapshot" in batch else None
+        # Internal index only: the handoff stays a flat, serializable list.
+        evidence = prepared.evidence_index() if prepared else {}
         cards, failures = [], []
         batch["trace"], batch["budgets"] = GraphTrace(), {}
         for event in batch["events"]:
@@ -65,7 +67,7 @@ class AnalyzeEvents(MapFunction):
                     with budget.processing():
                         agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
                         try:
-                            card = agent.analyze(event)
+                            card = agent.analyze(event, evidence.get(event.event_id, ()))
                             budget.check()
                         finally:
                             close = getattr(agent, "close", None)

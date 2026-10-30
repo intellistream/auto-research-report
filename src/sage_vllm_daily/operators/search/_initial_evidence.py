@@ -4,8 +4,10 @@ The caller retains the bundle: item_id points back to its Material and raw
 response. This prototype is not a stage handoff or a network retrieval API.
 """
 
+import hashlib
 from pathlib import Path
 
+from sage_vllm_daily.contracts.stages import EvidenceAttachment
 from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.schemas import EvidenceItem
 
@@ -73,6 +75,41 @@ def initial_evidence_from_archive(archive, event_id, material_ids, *, as_of, max
         raise ValueError("Initial evidence requires a 1.1 archive with strict replay")
     evidence = initial_evidence(bundle, event_id, material_ids, as_of=as_of, max_chars=max_chars)
     return bundle, evidence
+
+
+def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_chars):
+    """Build PreparedInput-ready attachments for an explicit batch selection.
+
+    Each attachment keeps the material, record and response identity, so the
+    handoff never has to copy the collection or re-derive provenance later.
+    """
+    if type(max_total_chars) is not int or max_total_chars < 1:
+        raise ValueError("max_total_chars must be positive")
+    by_id = {material.material_id: material for material in bundle.materials}
+    attachments, seen = [], set()
+    total = 0
+    for event_id, material_ids in selections.items():
+        items = initial_evidence(bundle, event_id, material_ids, as_of=as_of, max_chars=max_chars)
+        total += sum(len(item.text) for item in items)
+        if total > max_total_chars:
+            raise ValueError("Initial evidence exceeds total character budget")
+        for item in items:
+            key = (event_id, item.locator)
+            if key in seen:
+                raise ValueError("Duplicate evidence locator")
+            seen.add(key)
+            material = by_id[item.item_id]
+            attachments.append(
+                EvidenceAttachment(
+                    event_id=event_id,
+                    record_id=material.record_id,
+                    material_id=material.material_id,
+                    response_id=material.response_id,
+                    sha256=hashlib.sha256(item.text.encode("utf-8")).hexdigest(),
+                    item=item,
+                )
+            )
+    return attachments
 
 
 def initial_evidence_batch_from_archive(archive, selections, *, as_of, max_chars, max_total_chars):
