@@ -4,6 +4,9 @@ The caller retains the bundle: item_id points back to its Material and raw
 response. This prototype is not a stage handoff or a network retrieval API.
 """
 
+from pathlib import Path
+
+from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.schemas import EvidenceItem
 
 
@@ -61,3 +64,12 @@ def initial_evidence(bundle, event_id, material_ids, *, as_of, max_chars):
     if sum(len(item.text) for item in items) > max_chars:
         raise ValueError("Initial evidence exceeds character budget")
     return items
+
+
+def initial_evidence_from_archive(archive, event_id, material_ids, *, as_of, max_chars):
+    """Verify the archive before selection and retain it for provenance lookup."""
+    bundle = replay_collection(Path(archive))
+    if bundle.schema_version != "1.1":
+        raise ValueError("Initial evidence requires a 1.1 archive with strict replay")
+    evidence = initial_evidence(bundle, event_id, material_ids, as_of=as_of, max_chars=max_chars)
+    return bundle, evidence
