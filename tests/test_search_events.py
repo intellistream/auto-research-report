@@ -285,22 +285,87 @@ def test_budget_too_small_for_a_prefix_becomes_a_gap(tmp_path):
     assert not any(attachment.truncated for attachment in prepared.evidence)
 
 
-def test_archived_diff_is_never_initial_evidence(tmp_path):
-    """A code_diff has no creation time, so it stays archived but inadmissible."""
+def test_diff_needs_its_head_commit_archived_in_the_window(tmp_path):
     from test_github_retrieval import files_handler, files_request
 
-    bundle = collect(tmp_path, files_handler, req=files_request())
-    assert [material.kind for material in bundle.materials].count("code_diff") == 1
+    from sage_vllm_daily.collectors.snapshot import daily_window
+    from sage_vllm_daily.operators.search._initial_evidence import _material_problem
 
+    bundle = collect(tmp_path, files_handler, req=files_request())
+    diff = next(material for material in bundle.materials if material.kind == "code_diff")
+    record = next(item for item in bundle.records if item.record_id == diff.record_id)
+    by_id = {material.material_id: material for material in bundle.materials}
+    cutoff = daily_window(DAY)[1]
+
+    # The fixture's head commit is not among the archived commits, so the diff has no
+    # honest date and is refused with a stated reason instead of being attributed.
+    assert (
+        _material_problem(diff, record, cutoff, by_id)
+        == "Diff head commit is not archived at or before the cutoff"
+    )
     prepared = PreparedInput.from_batch(search(bundle))
-    assert all(attachment.item.source_type != "code_diff" for attachment in prepared.evidence)
-    excluded = {
-        entry.material_id: entry.cause for gap in prepared.evidence_gaps for entry in gap.excluded
-    }
-    diffs = [material.material_id for material in bundle.materials if material.kind == "code_diff"]
-    assert diffs and all(
-        excluded.get(material_id) == "Unsupported initial evidence type" for material_id in diffs
-    ), "the diff is archived, considered, and rejected for a stated reason"
+    assert all(item.item.source_type != "diff" for item in prepared.evidence)
+
+
+def head_matching_files_handler():
+    """A PR whose head equals an archived commit, so its diff can be dated."""
+    import httpx
+
+    def respond(req):
+        path = req.url.path
+        data = timed_pr(1)
+        data["head"] = {"sha": "c" * 40}
+        if path == "/search/issues":
+            return httpx.Response(
+                200, json={"total_count": 1, "incomplete_results": False, "items": [data]}
+            )
+        if path == f"/repos/{REPO}/pulls/1":
+            return httpx.Response(200, json=data)
+        if path.endswith("/pulls/1/files"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "filename": "csrc/attention.cpp",
+                        "status": "modified",
+                        "additions": 12,
+                        "deletions": 3,
+                    }
+                ],
+            )
+        if path.endswith("/commits"):
+            return httpx.Response(
+                200,
+                json=[
+                    dict(
+                        sha="c" * 40,
+                        html_url=f"https://github.com/{REPO}/commit/" + "c" * 40,
+                        commit={
+                            "message": "optimize",
+                            "author": {"date": "2026-10-24T02:00:00Z"},
+                            "committer": {"date": "2026-10-24T03:00:00Z"},
+                        },
+                    )
+                ],
+            )
+        return timed_handler()(req)
+
+    return respond
+
+
+def test_diff_is_evidence_when_its_head_commit_is_archived_in_window(tmp_path):
+    from test_github_retrieval import files_request
+
+    bundle = collect(tmp_path, head_matching_files_handler(), req=files_request())
+    prepared = PreparedInput.from_batch(search(bundle))
+
+    diffs = [item for item in prepared.evidence if item.item.source_type == "diff"]
+    assert diffs, "a diff bound to an in-window head commit is usable evidence"
+    assert '"filename": "csrc/attention.cpp"' in diffs[0].item.text
+    assert not prepared.evidence_gaps
+    # Prose stays ahead of the file list in the prompt.
+    kinds = [item.item.source_type for item in prepared.evidence]
+    assert kinds.index("diff") > 0
 
 
 def test_partial_collection_is_refused(tmp_path):

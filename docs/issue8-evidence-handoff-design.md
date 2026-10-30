@@ -67,15 +67,15 @@ class EvidenceGap(Handoff):
 
 ## 4. 对下游的影响
 
-- **Review**：不新增字段。卡片 `evidence_items` 仍是 `EvidenceItem`，`item_id` 现在等于 material ID，可回指归档；`ExplodeCards` 的按 locator 归并继续生效。缺口通过 `CardBatch.batch["evidence_gaps"]` 可读，但**尚无规则消费它**——加规则属于 Review 行为变更，需接收方确认后再做。
+- **Review**：不新增字段。卡片 `evidence_items` 仍是 `EvidenceItem`，`item_id` 现在等于 material ID，可回指归档；`ExplodeCards` 的按 locator 归并继续生效。缺口已被消费：`ReviewAgentNode` 在判定为 `pass` 时检查本事件的缺口，若有缺口则改为 `escalate`（`guard=evidence`，原因形如 `evidence:no_materials`），卡片进入人工核实；截断不拦通过，但会写入该轮 review_log 的 `evidence_completeness`。这属于 Review 行为变更，**需接收方确认**后才应视为定稿。
 - **Report**：无字段变化。报告只消费卡片与分析结论。
 - 因此本轮不需要 Review/Report 接收方改代码，但**交接字段的语义仍需他们确认**（尤其 `item_id` 从 `event_id:body` 变为 material ID）。
 
 ## 5. 尚未解决
 
-1. **diff 版本绑定：归档已完成，映射未做**。`GitHubSource.archive_pull_files` 开启后归档 `/files` 响应，产出 `code_diff` 材料，其 `object_id` 以 head 提交为版本键、内容内含 `base_sha`/`head_sha`，回放能校验该 blob 与记录一致。
-   仍**不**映射为首次证据：`code_diff` 没有自身的创建/更新时间，`_material_problem` 会以"时间戳不足"拒绝；若要从摘要升级为可引用 patch，需要先决定 code_diff 的时间语义与 Review 引用规则（patch 片段能否作为引文被核对）。
-2. **缺失与截断都已进契约**：`EvidenceGap` 覆盖记录缺失、无材料、材料不合格、字符预算四类；截断不新增 `EvidenceItem` 字段，而是在 `EvidenceAttachment.truncated` 上标记，前缀即全部可用文本，Review 的引文仍只能来自这段前缀。**未做**：Review 规则对缺口/截断的消费。
+1. **diff 版本绑定：已可按 head 提交取证**。`GitHubSource.archive_pull_files` 开启后归档 `/files` 响应，产出 `code_diff` 材料，`object_id` 以 head 提交为版本键、内容内含 `base_sha`/`head_sha`，回放能校验该 blob 与记录一致。
+   时间语义取**已归档的 head 提交**：只有当同一归档里存在 `commit:<head_sha>` 且其时间不晚于截止时间，该 diff 才能作为首次证据（`EvidenceItem.source_type="diff"`）；head 提交未归档或晚于截止时以明确原因拒绝，不猜时间。仍是文件清单摘要而非 patch 全文，patch 正文留在 raw blob 里，引用规则未定。
+2. **缺失与截断都已进契约并被审查使用**：`EvidenceGap` 覆盖记录缺失、无材料、材料不合格、字符预算四类；截断不新增 `EvidenceItem` 字段，而是在 `EvidenceAttachment.truncated` 上标记。缺口阻止自动通过，截断只记录——两者的取舍都写在 `review/evidence_completeness.py` 里。
 3. **同一 locator 多版本**：现规则是同一事件内 locator 唯一；若需要保留同一 URL 的多个历史版本，需要增加版本键（例如 `retrieved_at` 或 response_id）后再放开。
 4. **论文身份**：arXiv 材料的 `record_id` 已随 bundle 带入，但首次分析仍只接受 GitHub 事件。
 5. **共享预算**：证据字符预算在 `_initial_evidence` 内，token 预算在 `Budget`，两者尚未统一。
@@ -92,4 +92,4 @@ class EvidenceGap(Handoff):
 
 已补：`run --collect` 把采集与分析串成一条命令（窗口取 `--date`，复用 `collect` 链与回放校验，缺模型配置时先失败）；截断以 `EvidenceAttachment.truncated` 记录；`archive_pull_files` 让 diff 可按 head 提交归档与回放。
 
-仍待推进：Review 规则消费缺口与截断（需接收方确认）、`code_diff` 的时间语义与引用规则、arXiv 事件进入首次分析、真实网络下一次完整的检索→分析运行。
+仍待推进：Review 侧改动的接收方确认、patch 全文的引用规则（目前只有文件清单摘要）、arXiv 事件进入首次分析、真实网络下一次完整的检索→分析运行。

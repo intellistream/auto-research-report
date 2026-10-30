@@ -1,4 +1,5 @@
 from sage_vllm_daily.agents import LLMClient
+from sage_vllm_daily.review.evidence_completeness import completeness
 from sage_vllm_daily.review.llm_reviewer import LLMReviewer
 from sage_vllm_daily.review.loop import (
     CompositeReviewer,
@@ -56,6 +57,13 @@ class ReviewAgentNode(_AgentNode):
             message.round,
             message.empty_searches,
         )
+        blocked, note = completeness(message.context.batch, message.card.card_id)
+        if note is not None:
+            message.record["evidence_completeness"] = note
+        # A card whose event received no admissible evidence is not grounded, so it
+        # may not pass automatically; anything that cannot pass lands in human review.
+        if reason is None and blocked is not None and message.verdict.decision == "pass":
+            reason = blocked
         if reason is not None or message.verdict.decision in {"pass", "escalate"}:
             return _finish_round(message, reason)
         message.seen_content.add(content)

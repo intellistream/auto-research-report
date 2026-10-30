@@ -5,6 +5,7 @@ response. This prototype is not a stage handoff or a network retrieval API.
 """
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,7 +41,39 @@ def _eligible_event_record(bundle, event_id, as_of):
     return event, records[0]
 
 
-def _material_problem(material, record, as_of):
+def _diff_head(material):
+    """The head commit a code_diff was observed at, or None when unreadable."""
+    try:
+        payload = json.loads(material.content)
+    except ValueError:
+        return None
+    return payload.get("head_sha") if isinstance(payload, dict) else None
+
+
+def _diff_problem(material, by_id, as_of):
+    """A diff is timed by its head commit, and only while that commit is archived.
+
+    The file list itself carries no time; taking the head commit's date is the only
+    honest source. A commit pushed after the cutoff means the diff describes a later
+    state, so it is refused rather than attributed to the reporting day.
+    """
+    head = _diff_head(material)
+    if not head:
+        return "Diff content does not name its head commit"
+    if by_id is None:
+        return "Diff admissibility requires the archived materials"
+    for other in by_id.values():
+        if other.kind != "commit" or other.object_id != f"commit:{head}":
+            continue
+        if other.created_at is None:
+            return "Diff head commit has no recorded date"
+        if other.created_at > as_of:
+            return "Diff head commit is later than the cutoff"
+        return None
+    return "Diff head commit is not archived at or before the cutoff"
+
+
+def _material_problem(material, record, as_of, by_id=None):
     """Return why a material cannot be initial evidence, or None when it can.
 
     Selection and validation share this predicate, so SearchEvents can never pick
@@ -48,6 +81,8 @@ def _material_problem(material, record, as_of):
     """
     if material.record_id != record.record_id:
         return "Material belongs to a different record"
+    if material.kind == "code_diff":
+        return _diff_problem(material, by_id, as_of)
     if material.kind not in EVIDENCE_KINDS:
         return "Unsupported initial evidence type"
     if not material.content.strip():
@@ -69,13 +104,22 @@ def _split_materials(record, by_id, as_of):
         if material is None:
             excluded.append((material_id, "Material is not archived in the collection"))
             continue
-        problem = _material_problem(material, record, as_of)
+        problem = _material_problem(material, record, as_of, by_id)
         if problem is not None:
             excluded.append((material_id, problem))
             continue
         eligible.append(material)
-    eligible.sort(key=lambda m: (m.kind != "pr_body", m.created_at, m.material_id))
+    # Prose first, then other prose by time, then the diff summary: the body explains
+    # intent, and a file list is the least quotable of the three. A diff has no time
+    # of its own, so its key must stay comparable with the others.
+    eligible.sort(key=_sort_key)
     return eligible, excluded
+
+
+def _sort_key(material):
+    group = 0 if material.kind == "pr_body" else 2 if material.kind == "code_diff" else 1
+    stamp = material.created_at.timestamp() if material.created_at else 0.0
+    return (group, stamp, material.material_id)
 
 
 def _dedupe_by_locator(materials):
@@ -207,7 +251,7 @@ def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
         material = by_id.get(material_id)
         if material is None or material_id not in record.material_ids:
             raise ValueError("Material is not attached to the event record")
-        problem = _material_problem(material, record, as_of)
+        problem = _material_problem(material, record, as_of, by_id)
         if problem is not None:
             raise ValueError(problem)
         locator = str(material.url)
@@ -221,7 +265,8 @@ def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
         items.append(
             EvidenceItem(
                 item_id=material.material_id,
-                source_type=material.kind,
+                # EvidenceItem calls a patch "diff"; the material calls it code_diff.
+                source_type="diff" if material.kind == "code_diff" else material.kind,
                 locator=locator,
                 text=text,
                 retrieved_at=material.captured_at,

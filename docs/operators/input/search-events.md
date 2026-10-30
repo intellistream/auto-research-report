@@ -47,6 +47,7 @@ def execute(self):
 | 事件资格 | 属于报告日窗口；`occurred_at <= 窗口结束` |
 | 材料资格 | 仅 `pr_body`/`issue_comment`/`review_comment`；内容非空；`created_at`/`updated_at` 不晚于窗口结束；`captured_at` 不早于截止时间 |
 | 缺口判定 | 与材料资格共用同一判定函数，因此不会选出随后被校验拒绝的材料 |
+| diff 资格 | `code_diff` 只在归档内存在同 head 的 `commit` 且其时间不晚于截止时才算证据；否则按原因拒绝 |
 | 去重 | 同一事件内按 locator 去重（同一评论可能同时映射为 issue_comment 与 review_comment） |
 
 ## 运行输出

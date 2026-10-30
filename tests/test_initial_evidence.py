@@ -306,7 +306,7 @@ def test_empty_pr_body_and_unverified_diff_are_not_evidence(tmp_path):
     altered = bundle.model_copy(
         update={"materials": [forged if m == body else m for m in bundle.materials]}
     )
-    with pytest.raises(ValueError, match="Unsupported"):
+    with pytest.raises(ValueError, match="Diff content does not name its head commit"):
         initial_evidence(altered, event.event_id, [body.material_id], as_of=NOW, max_chars=500)
 
 

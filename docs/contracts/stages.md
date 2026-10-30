@@ -27,6 +27,8 @@
 
 截断只发生在字符预算不足时：材料按 `pr_body` 优先、其次按创建时间顺序尽量整份放入，放不下的那一份保留前缀并置 `truncated`；剩余预算不足 200 字符时整份丢弃并记入 `char_budget` 缺口，避免把噪声当证据。同一材料在多个事件间只算一次前缀，因此不会出现同一 `material_id` 两种文本。
 
+缺口会阻止卡片自动通过：审查节点在本事件存在缺口时把 `pass` 改为 `escalate`，并在该轮 review_log 写入 `evidence_completeness`（`gap` 与 `truncated`）。截断本身不阻止通过。
+
 `evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
 
 ## 兼容适配与运行状态

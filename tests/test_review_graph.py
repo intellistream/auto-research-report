@@ -362,3 +362,75 @@ def test_resources_close_all_nodes_even_if_one_close_fails():
     with pytest.raises(RuntimeError, match="cleanup"):
         resources.close()
     assert closed == [True, False] and resources.nodes == []
+
+
+def attachment_marked(card, *, truncated):
+    """One handoff attachment carrying the truncation flag the operator reads."""
+    import hashlib
+    from datetime import datetime, timezone
+
+    from sage_vllm_daily.contracts.stages import EvidenceAttachment
+    from sage_vllm_daily.schemas import EvidenceItem
+
+    text = "measured 12.5 tok/s"
+    return EvidenceAttachment(
+        event_id=card.card_id,
+        record_id="github:pull:example:1",
+        material_id="material-1",
+        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        item=EvidenceItem(
+            item_id="material-1",
+            source_type="pr_body",
+            locator="https://example.invalid/1",
+            text=text,
+            retrieved_at=datetime(2026, 10, 24, tzinfo=timezone.utc),
+            retrieved_round=0,
+        ),
+        truncated=truncated,
+    )
+
+
+def test_missing_initial_evidence_blocks_an_automatic_pass(card_graph_runner, card, guard):
+    from sage_vllm_daily.contracts.stages import EvidenceGap
+
+    gap = EvidenceGap(
+        event_id=card.card_id,
+        record_id="github:pull:example:1",
+        reason="no_materials",
+        cause="Record has no archived material",
+    )
+    batch = card_graph_runner(
+        {
+            "cards": [card],
+            "budgets": {card.card_id: frozen_budget(card, guard)},
+            "evidence": [],
+            "evidence_gaps": [gap],
+        },
+        guard,
+        reviewer=RoundsReviewer(rounds=1),
+    )
+
+    final = batch["cards"][0]
+    assert final.final_status == "escalated", "an ungrounded card must reach human review"
+    assert batch["review_log"][-1]["guard"] == "evidence"
+    assert "no_materials" in batch["review_log"][-1]["verdict"]["escalate_reason"]
+    assert batch["review_log"][-1]["evidence_completeness"] == {
+        "gap": "no_materials",
+        "truncated": 0,
+    }
+
+
+def test_truncated_evidence_is_recorded_without_blocking(card_graph_runner, card, guard):
+    batch = card_graph_runner(
+        {
+            "cards": [card],
+            "budgets": {card.card_id: frozen_budget(card, guard)},
+            "evidence": [attachment_marked(card, truncated=True)],
+            "evidence_gaps": [],
+        },
+        guard,
+        reviewer=RoundsReviewer(rounds=1),
+    )
+
+    assert batch["cards"][0].final_status == "passed", "a usable prefix may still pass"
+    assert batch["review_log"][-1]["evidence_completeness"] == {"gap": None, "truncated": 1}
