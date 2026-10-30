@@ -93,3 +93,48 @@ def test_selected_evidence_reaches_research_and_card(tmp_path, monkeypatch):
     assert any(item["item_id"] == comment.material_id for item in seen)
     assert card.evidence_items[-1] == evidence[0]
     assert card.analysis.evidence_quotes == [comment.content]
+
+
+def test_archived_comments_pass_through_sage_runtime(tmp_path):
+    from sage.foundation import BatchFunction, MapFunction, SinkFunction
+    from sage.runtime import LocalEnvironment, StopSignal
+
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+
+    staging = tmp_path / "staging"
+    bundle = collect(staging)
+    archive = save_collection(bundle, staging, tmp_path / "archive")
+    replayed = replay_collection(archive)
+    event = next(e for e in replayed.events if e.event_type == "merged")
+    comment = next(m for m in replayed.materials if m.kind == "issue_comment")
+    results = []
+
+    class Source(BatchFunction):
+        def __init__(self):
+            super().__init__()
+            self.done = False
+
+        def execute(self):
+            if self.done:
+                return StopSignal("done")
+            self.done = True
+            return replayed
+
+    class Attach(MapFunction):
+        def execute(self, incoming):
+            return initial_evidence(
+                incoming, event.event_id, [comment.material_id], as_of=NOW, max_chars=500
+            )
+
+    class Sink(SinkFunction):
+        def execute(self, items):
+            results.extend(items)
+
+    env = LocalEnvironment("initial-evidence-test")
+    try:
+        env.from_batch(Source).map(Attach).sink(Sink)
+        env.submit(autostop=True)
+    finally:
+        env.close()
+    assert [item.item_id for item in results] == [comment.material_id]
+    assert results[0].text == comment.content
