@@ -9,12 +9,34 @@ from sage.foundation import BatchFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
 from sage_vllm_daily.contracts.research import CollectionCheckpoint
-from sage_vllm_daily.retrieval.github import collect_github
+from sage_vllm_daily.retrieval.arxiv import make_arxiv_adapter
+from sage_vllm_daily.retrieval.dispatch import collect_sources
+from sage_vllm_daily.retrieval.github import make_github_adapter
 from sage_vllm_daily.retrieval.storage import save_collection
 
 
+def make_default_collector(
+    *, cache_dir=None, cache_ttl_seconds=3600.0, offline=False, page_size=100
+):
+    """Bind both source adapters to one shared ledger and blob store."""
+
+    def collect(request, root):
+        adapters = {
+            "github": make_github_adapter(),
+            "arxiv": make_arxiv_adapter(
+                cache_dir=cache_dir,
+                cache_ttl_seconds=cache_ttl_seconds,
+                offline=offline,
+                page_size=page_size,
+            ),
+        }
+        return collect_sources(request, root, adapters=adapters)
+
+    return collect
+
+
 class SourceRetrieval(BatchFunction):
-    def __init__(self, request, staging: Path, collector=collect_github, run_id=None):
+    def __init__(self, request, staging: Path, collector=None, run_id=None):
         super().__init__()
         self.request, self.staging, self.collector = request, staging, collector
         self.done = False
@@ -24,7 +46,8 @@ class SourceRetrieval(BatchFunction):
         if self.done:
             return StopSignal("retrieval-complete")
         self.done = True
-        bundle = self.collector(self.request, self.staging)
+        collector = self.collector or make_default_collector()
+        bundle = collector(self.request, self.staging)
         return bundle.model_copy(update={"run_id": self.run_id}) if self.run_id else bundle
 
 
@@ -57,7 +80,28 @@ class RequireComplete(MapFunction):
         return checkpoint
 
 
-def run_collection(request, output_root: Path, *, collector=collect_github) -> Path:
+def run_collection(
+    request,
+    output_root: Path,
+    *,
+    collector=None,
+    cache_dir=None,
+    cache_ttl_seconds: float = 3600.0,
+    offline: bool = False,
+    page_size: int = 100,
+) -> Path:
+    """Run the three-node graph; `collector=None` binds the default adapters.
+
+    An injected collector is used as-is: the CLI must not silently replace it,
+    otherwise offline tests would exercise the live transport.
+    """
+    if collector is None:
+        collector = make_default_collector(
+            cache_dir=cache_dir,
+            cache_ttl_seconds=cache_ttl_seconds,
+            offline=offline,
+            page_size=page_size,
+        )
     job_id = uuid4().hex[:12]
     zone = timezone.utc if request.window.timezone == "UTC" else timezone(timedelta(hours=8))
     destination = (

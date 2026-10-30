@@ -14,12 +14,12 @@
 
 ## 职责与流程位置
 
-run_collection请求 → SourceRetrieval → PersistCollectionCheckpoint。done在调用collector前置True，本节点仅调用一次collector；HTTP重试属于采集器。当前默认采GitHub PR；不按性能相关性先筛标题。与日报通过snapshot-v1.json文件交接。
+run_collection请求 → SourceRetrieval → PersistCollectionCheckpoint。done在调用collector前置True，本节点仅调用一次collector；HTTP重试属于采集器。默认适配器按请求依次采集 GitHub 和 arXiv，共享预算；GitHub 不按性能相关性先筛标题。日报仅可使用有损的 GitHub snapshot-v1.json 投影，论文不会进入该投影。
 
 ## 接口与初始化
 
 ```python
-def __init__(self, request, staging: Path, collector=collect_github, run_id=None):
+def __init__(self, request, staging: Path, collector=None, run_id=None):
     ...
 
 def execute(self):
@@ -30,7 +30,7 @@ def execute(self):
 | --- | --- | --- |
 | request | RetrievalRequest；必填 | 时间窗、来源、采集预算与重试策略 |
 | staging | Path；必填 | 原始响应等临时写入目录 |
-| collector | callable=collect_github | 可注入离线采集器 |
+| collector | callable 或 None；默认 None | None 时绑定双来源适配器；可注入离线采集器 |
 | run_id | str \| None=None | 非空时覆盖包的运行ID |
 
 ## 运行输入

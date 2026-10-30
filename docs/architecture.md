@@ -14,7 +14,7 @@
 
 最近核对：**2026-10-29，T14 不相关判定审查**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
-旧 `collect` 入口的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)，待 SearchEvents 接入后逐步迁移。当前兼容链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集实现为 GitHub。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
+旧 `collect` 入口的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)，待 SearchEvents 接入后逐步迁移。当前兼容链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。采集检查点尚未直接连接日报主链，也没有统一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
 
 ![当前算子图：主流程从左向右，旁路在上、返工循环在下](images/current-operator-graph.svg)
 
@@ -136,6 +136,19 @@ GraphTrace 是同一 run 的 Trace 子类，给嵌套模型、工具与 graph_no
 统计窗口为北京时间 `[当日00:00, 次日00:00)`；当前实现采用现代北京时间 UTC+8。先过滤，再以 `event_id` 去重。冲突重复、无时区时间和错误 URL 会失败。
 
 `collection_complete=false` 会阻止正常草稿生成。已有 GitHub 采集器检查分页、限流、搜索截断与预算，归档原始响应，并对超过单查询 1000 条的搜索尝试拆分时间窗。无法完成时保存 partial/failed 审计包并返回非零；`complete` 仅代表指定采集计划完成，不保证历史事件全量。不能把请求失败等同于没有更新。
+
+## 采集：CollectionBundle 1.1 与来源适配器
+
+采集链为 `SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`，算子未变；变化在 `SourceRetrieval` 内部。
+
+- `collect_sources(request, root, adapters=...)` 按 `request.sources` 顺序串行分派，每个来源一个 `SourceSession`。适配器只在 `session.source` 上工作，不自行循环混合请求，也不私建预算。
+- 一次运行共享一个 `BudgetLedger`：请求数、逻辑页数、唯一记录数、归档字节与总耗时。重试计入请求但不增加逻辑页；`pages_reserved`（含 PR detail）与 `outcome.pages`（查询 trace 页数）不是同一指标，不能互相替代。
+- 原始响应统一经 `RawRecorder` 落盘：`raw/sha256/<sha256>.{json,atom.xml}` 内容寻址，`raw/index.jsonl` 追加写入，`response_id` 由 ledger 生成并带来源前缀（`github:response:` / `arxiv:response:`）。失败与截断响应同样归档并校验哈希。
+- `CollectionBundle` 1.1 新增 `source_outcomes`：每个请求来源恰好一份，`complete` 必须 `completed_scopes == planned_scopes`；聚合状态为全 complete → complete、全 failed → failed、其余 partial。`queries` 使用 `source_type` 判别：GitHub 保留 `repository/qualifier`，arXiv 用 `expression/offset/total/outside_window`，不伪造仓库字段。
+- 预算耗尽、未安装适配器、429、解析或分页异常都会留下 `Failure`；成功但零候选仍可为 complete。失败不会被当作"没有数据"。
+- arXiv 传输单独保留 3 秒最小间隔、`Retry-After` 语义与可选持久缓存；缓存只存成功且可解析的 Atom，命中保留原始 `captured_at` 并另记 `reused_at`，不计网络请求。
+
+离线回放分来源重建：`replay_github` 从归档的搜索 URL 与响应体重建查询树与覆盖率，`replay_arxiv` 重新解析 Atom 并重算页状态、时窗过滤与冲突；`verify_reconstruction` 先校验每个 blob 的 SHA-256，再比较记录/事件/材料/发现与 `SourceOutcome`，最后重新做 Pydantic 校验。回放通过只证明归档自洽，不证明采集完整。
 
 ## 分析：Analysis / EvidenceCard
 

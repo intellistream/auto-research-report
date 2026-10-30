@@ -105,3 +105,39 @@ def test_complete_gate_rejects_partial_after_checkpoint_exists(tmp_path):
     with pytest.raises(ValueError, match="incomplete"):
         RequireComplete().execute(checkpoint)
     assert (path / "manifest.json").exists()
+
+
+def test_partial_archive_without_any_attempt_still_replays(tmp_path):
+    from sage_vllm_daily.retrieval.pipeline import run_collection
+    from sage_vllm_daily.retrieval.storage import replay_collection
+
+    path = run_collection(request(max_pages=1), tmp_path, collector=local_collect)
+    bundle = replay_collection(path)
+    assert bundle.status == "partial"
+    assert any(query.status == "partial" and not query.response_ids for query in bundle.queries)
+
+
+def test_retry_then_success_replays_for_github(tmp_path):
+    import httpx
+
+    from sage_vllm_daily.retrieval.github import collect_github
+    from sage_vllm_daily.retrieval.pipeline import run_collection
+    from sage_vllm_daily.retrieval.storage import replay_collection
+
+    calls = []
+
+    def responder(req):
+        if req.url.path == "/search/issues":
+            calls.append(1)
+            if sum(1 for c in calls if c) == 1:
+                return httpx.Response(429, headers={"retry-after": "1"}, content=b"slow down")
+        return handler(req)
+
+    def collector(request, root):
+        with httpx.Client(transport=httpx.MockTransport(responder)) as client:
+            return collect_github(
+                request, root, client=client, now=lambda: NOW, sleep=lambda _: None
+            )
+
+    path = run_collection(request(), tmp_path, collector=collector)
+    assert replay_collection(path).status == "complete"

@@ -1,4 +1,4 @@
-"""Collection protocol 1.0; independent of analysis/evidence-card versions."""
+"""Collection 1.0 reader and opt-in 1.1 mixed-source protocol."""
 
 import hashlib
 from datetime import date, datetime, time, timedelta, timezone
@@ -55,7 +55,8 @@ class Window(Contract):
 class GitHubSource(Contract):
     source_type: Literal["github"] = "github"
     repositories: list[Repository] = Field(
-        default_factory=lambda: ["vllm-project/vllm", "vllm-project/vllm-ascend"], min_length=1
+        default_factory=lambda: ["vllm-project/vllm", "vllm-project/vllm-ascend"],
+        min_length=1,
     )
     credential_env: str = Field(default="GITHUB_TOKEN", pattern=r"^[A-Z][A-Z0-9_]*$")
 
@@ -124,12 +125,14 @@ class GitHubMetadata(Contract):
 class ArxivMetadata(Contract):
     kind: Literal["arxiv_paper"] = "arxiv_paper"
     identifier: Text
-    version: Text
+    version: Text | None
+    atom_id: HttpUrl | None = None
+    primary_category: str | None = None
     authors: list[Text]
     categories: list[Text]
     published: AwareDatetime
     updated: AwareDatetime
-    pdf_url: HttpUrl
+    pdf_url: HttpUrl | None
 
 
 class SourceRecord(Contract):
@@ -158,6 +161,16 @@ class SourceRecord(Contract):
                 raise ValueError("record_id must match metadata")
         elif not isinstance(self.metadata, ArxivMetadata):
             raise ValueError("arXiv record requires arXiv metadata")
+        else:
+            expected = f"arxiv:{self.metadata.identifier}"
+            if self.record_id != expected:
+                raise ValueError("arXiv record_id must match metadata")
+            if str(self.canonical_url).rstrip("/") != (
+                f"https://arxiv.org/abs/{self.metadata.identifier}"
+            ):
+                raise ValueError("arXiv canonical URL must match metadata")
+            if self.content_temporality == "versioned_record" and not self.metadata.version:
+                raise ValueError("Pinned arXiv record requires an observed version")
         return self
 
 
@@ -222,6 +235,7 @@ class Discovery(Contract):
 
 
 class QueryTrace(Contract):
+    source_type: Literal["github"] = "github"
     query_id: Text
     repository: Repository
     qualifier: Literal["created", "merged", "closed", "updated"]
@@ -236,6 +250,43 @@ class QueryTrace(Contract):
     status: Literal["pending", "complete", "split", "partial"] = "pending"
 
 
+class ArxivQueryTrace(Contract):
+    source_type: Literal["arxiv"] = "arxiv"
+    query_id: Text
+    expression: Text
+    start: AwareDatetime
+    end_exclusive: AwareDatetime
+    page_size: int = Field(default=100, ge=1, le=2000)
+    total_count: int | None = Field(default=None, ge=0)
+    pages: int = Field(default=0, ge=0)
+    fetched: int = Field(default=0, ge=0)
+    outside_window: int = Field(default=0, ge=0)
+    response_ids: list[Text] = Field(default_factory=list)
+    status: Literal["pending", "complete", "partial"] = "pending"
+
+
+SourceQueryTrace = Annotated[QueryTrace | ArxivQueryTrace, Field(discriminator="source_type")]
+
+
+class SourceOutcome(Contract):
+    source_type: SourceType
+    status: Literal["complete", "partial", "failed"]
+    planned_scopes: int = Field(ge=1)
+    completed_scopes: int = Field(ge=0)
+    useful_records: int = Field(ge=0)
+    requests: int = Field(ge=0)
+    pages: int = Field(ge=0)
+    raw_bytes: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def complete_means_all_scopes(self):
+        if self.completed_scopes > self.planned_scopes:
+            raise ValueError("completed scopes exceed plan")
+        if self.status == "complete" and self.completed_scopes != self.planned_scopes:
+            raise ValueError("complete source has unfinished scopes")
+        return self
+
+
 class Failure(Contract):
     source_type: SourceType
     scope: Text
@@ -245,6 +296,13 @@ class Failure(Contract):
 
 
 class RawResponse(Contract):
+    source_type: SourceType = "github"
+    origin: Literal["network", "cache"] = "network"
+    reused_at: AwareDatetime | None = None
+    body_format: Literal["json", "atom", "binary"] = "json"
+    query_id: str | None = None
+    page_offset: int | None = Field(default=None, ge=0)
+    retry_index: int = Field(default=0, ge=0)
     response_id: Text
     method: Literal["GET"] = "GET"
     url: HttpUrl
@@ -255,9 +313,15 @@ class RawResponse(Contract):
     body_bytes: int = Field(default=0, ge=0)
     error: str | None = None
 
+    @model_validator(mode="after")
+    def cache_time_is_separate(self):
+        if self.origin == "cache" and (self.reused_at is None or self.reused_at < self.captured_at):
+            raise ValueError("Cached observation requires reuse time after original capture")
+        return self
+
 
 class CollectionBundle(Contract):
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "1.1"] = "1.0"
     run_id: Text
     request: RetrievalRequest
     started_at: AwareDatetime
@@ -267,13 +331,26 @@ class CollectionBundle(Contract):
     events: list[SourceEvent] = Field(default_factory=list)
     materials: list[Material] = Field(default_factory=list)
     discoveries: list[Discovery] = Field(default_factory=list)
-    queries: list[QueryTrace] = Field(default_factory=list)
+    queries: list[SourceQueryTrace] = Field(default_factory=list)
+    source_outcomes: list[SourceOutcome] = Field(default_factory=list)
     raw_responses: list[RawResponse] = Field(default_factory=list)
     failures: list[Failure] = Field(default_factory=list)
     coverage_limitations: list[str] = Field(default_factory=list)
     statistics: dict[str, int] = Field(default_factory=dict)
     authentication_mode: Literal["anonymous", "token", "not_applicable"] = "not_applicable"
     collector_version: Literal["1.0"] = "1.0"
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_queries(cls, value):
+        # 1.0 queries were GitHub-only and had no discriminator.
+        if isinstance(value, dict) and value.get("schema_version", "1.0") == "1.0":
+            value = dict(value)
+            value["queries"] = [
+                {"source_type": "github", **q} if isinstance(q, dict) else q
+                for q in value.get("queries", [])
+            ]
+        return value
 
     @model_validator(mode="after")
     def validate_graph(self):
@@ -299,7 +376,11 @@ class CollectionBundle(Contract):
         for query in self.queries:
             if not set(query.response_ids) <= indexes["raw_responses"]:
                 raise ValueError("Query has a dangling response reference")
-            if query.parent_id is not None and query.parent_id not in indexes["queries"]:
+            if (
+                isinstance(query, QueryTrace)
+                and query.parent_id is not None
+                and query.parent_id not in indexes["queries"]
+            ):
                 raise ValueError("Query has a dangling parent reference")
         for discovery in self.discoveries:
             if not set(discovery.query_ids) <= indexes["queries"]:
@@ -325,4 +406,49 @@ class CollectionBundle(Contract):
                 event.occurred_at is None or not self.request.window.contains(event.occurred_at)
             ):
                 raise ValueError("Event incorrectly marked in_window")
+
+        records = {r.record_id: r for r in self.records}
+        raws = {r.response_id: r for r in self.raw_responses}
+        queries = {q.query_id: q for q in self.queries}
+        for item in self.events:
+            if records[item.record_id].source_type != item.source_type:
+                raise ValueError("Cross-source event reference")
+        for item in [*self.events, *self.materials]:
+            if records[item.record_id].source_type != raws[item.response_id].source_type:
+                raise ValueError("Cross-source material/response reference")
+        for query in self.queries:
+            if any(raws[rid].source_type != query.source_type for rid in query.response_ids):
+                raise ValueError("Cross-source query response")
+        for raw in self.raw_responses:
+            if raw.query_id is not None and (
+                raw.query_id not in queries or queries[raw.query_id].source_type != raw.source_type
+            ):
+                raise ValueError("Raw response references an unknown/cross-source query")
+        configured = {s.source_type for s in self.request.sources}
+        for item in [
+            *self.records,
+            *self.events,
+            *self.raw_responses,
+            *self.queries,
+            *self.failures,
+        ]:
+            if item.source_type not in configured:
+                raise ValueError("Artifact source was not requested")
+        if self.schema_version == "1.1":
+            by_source = {o.source_type: o for o in self.source_outcomes}
+            if len(by_source) != len(self.source_outcomes) or set(by_source) != configured:
+                raise ValueError("1.1 requires exactly one outcome per requested source")
+            values = [o.status for o in self.source_outcomes]
+            expected = (
+                "complete"
+                if all(s == "complete" for s in values)
+                else "failed"
+                if all(s == "failed" for s in values)
+                else "partial"
+            )
+            if self.status != expected:
+                raise ValueError("Aggregate status disagrees with source outcomes")
+            for failure in self.failures:
+                if by_source[failure.source_type].status == "complete":
+                    raise ValueError("Complete source contains a failure")
         return self

@@ -14,6 +14,9 @@ SearchEvents 将接管主流程的事件发现与首次取材，开发任务见 
 # 采集不调用模型；GITHUB_TOKEN 可提高 GitHub API 额度
 sage-daily collect --date 2026-10-27 --output collections
 
+# arXiv 单来源，或使用 config/retrieval-both.example.json 配置双来源
+sage-daily collect --date 2026-10-21 --source arxiv --keyword "KV cache" --category cs.DC --output collections
+
 # 将 collect-RUN_ID 替换为本次实际输出目录
 sage-daily replay-collection --input collections/2026-10-27/collect-RUN_ID
 
@@ -21,7 +24,7 @@ sage-daily replay-collection --input collections/2026-10-27/collect-RUN_ID
 sage-daily run --input collections/2026-10-27/collect-RUN_ID/snapshot-v1.json --date 2026-10-27 --output outputs
 ```
 
-模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照对材料类型与元数据有信息损失，完整原始材料仍需从采集包核对。
+模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
 
 ## SearchEvents 接入与旧入口退出条件
 

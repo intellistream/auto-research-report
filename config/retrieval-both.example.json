@@ -1,0 +1,32 @@
+{
+  "window": {
+    "start": "2026-10-20T00:00:00+08:00",
+    "end_exclusive": "2026-10-21T00:00:00+08:00",
+    "timezone": "Asia/Shanghai"
+  },
+  "sources": [
+    {
+      "source_type": "github",
+      "repositories": ["vllm-project/vllm", "vllm-project/vllm-ascend"]
+    },
+    {
+      "source_type": "arxiv",
+      "queries": ["all:\"vLLM\"", "all:\"LLM serving\"", "all:\"KV cache\""],
+      "categories": ["cs.DC", "cs.LG"]
+    }
+  ],
+  "budget": {
+    "max_requests": 60,
+    "max_pages": 40,
+    "max_records": 120,
+    "max_raw_bytes": 20000000,
+    "max_query_splits": 8,
+    "max_elapsed_seconds": 600
+  },
+  "retry": {
+    "max_attempts": 3,
+    "timeout_seconds": 20,
+    "base_delay_seconds": 3,
+    "max_delay_seconds": 60
+  }
+}
