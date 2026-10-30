@@ -67,3 +67,5 @@ manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 ```
 
 完整来源/事件/材料及预算约束见[src/sage_vllm_daily/retrieval/contracts.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/retrieval/contracts.py)；已有[采集协议说明](../operator-contracts.md)可查阅细节。
+
+GitHub 1.1 离线回放支持历史仓库优先和当前限定符优先两种完整根计划；均从请求重建，并校验窗口、拆分树、预算及归档 URL。顺序无法单独证明采集器版本或归档真实性。

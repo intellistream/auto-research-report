@@ -58,7 +58,7 @@ sage-daily replay-collection --input collections/<date>/collect-<run_id>
 | #2.1 | 单次覆盖两个仓库 | PASS | `collections/2026-10-26/collect-44d7e3f44764`：一次运行内 `vllm` 149 条 + `vllm-ascend` 149 条记录，同一 manifest、一份 source outcome |
 | #2.2 | 双仓真实有界样例 | PASS | 同上：每仓均有可核验 PR（含 opened/merged/review/commit 事件），如 `vllm-ascend:18431`、`vllm-ascend:16881` |
 | #2.3 | 日期与历史限制 | PASS | 每个事件带 `time_basis`/`locator`；commit 时间标 uncertain；正文标记 captured_state |
-| #2.4 | 离线重放/稳定身份 | PASS | 1.1 合成及部分真实归档校验 blob 并重建；1.0 无真实存量验证；旧查询排序归档存在兼容缺口 |
+| #2.4 | 离线重放/稳定身份 | PASS | 1.1 合成及五份真实归档校验 blob 并重建，包含旧查询顺序；1.0 无真实存量验证 |
 | #2.5 | 异常与边界 | PASS | `tests/test_github_retrieval.py`：拆分、1000 上限、count 漂移、`incomplete_results`、429/403、超时、字节上限、空结果 |
 | #2.6 | SAGE 实际执行 | PASS | `sage-daily collect` 在真实 `isage` 运行时执行三算子作业并落盘（见上表归档） |
 | #2.7 | 共同契约 | PASS | 混合来源、来源隔离、ID 冲突与悬空引用均有测试；schema/示例/README 已同步 |
@@ -98,4 +98,4 @@ sage-daily replay-collection --input collections/<date>/collect-<run_id>
 | 总览和上下游 | `README.md`、`docs/architecture.md`、`docs/compatibility/collect.md`、`docs/operators/README.md`、`docs/operators/input/snapshot-source.md`、`docs/operators/input/select-daily-events.md` | 已更新来源说明；日报输入及图未变 |
 | 职责 | `docs/contributing/ownership.md` | 已核对无变化；接口仍需共同负责人评审 |
 
-离线回放本机五份历史采集：四份通过重建（1 complete，3 partial）；`collections/2026-10-26/collect-a83338f58fc8` 使用旧仓库优先根查询顺序，当前严格的限定符优先计划校验拒绝该归档。它不是成功回放；需要版本化历史计划的后续设计，不应放宽现有防篡改校验。
+离线回放本机五份历史采集均通过重建（1 complete，4 partial）；其中 `collections/2026-10-26/collect-a83338f58fc8` 使用历史仓库优先根查询顺序。回放从请求构造仓库优先和限定符优先两种完整计划，并校验根、窗口、深度优先拆分、预算及原始 URL；顺序本身不能证明采集器来源。合成归档回归覆盖两仓历史顺序与篡改反例；真实原始材料未提交。

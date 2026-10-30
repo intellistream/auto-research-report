@@ -514,3 +514,63 @@ def test_deadline_keeps_raw_byte_ledger_consistent(tmp_path, kind):
     assert sum(raw.body_bytes for raw in bundle.raw_responses) == 55
     assert [r.error for r in bundle.raw_responses] == ["elapsed_budget"]
     assert read_blob(tmp_path / kind, bundle.raw_responses[0]) == b"x" * 55
+
+
+def test_legacy_repository_major_archive_replays_and_rejects_forgery(tmp_path, monkeypatch):
+    """Exercise the historical root order observed in the real 2026-10-26 archive."""
+    from datetime import timedelta
+
+    from sage_vllm_daily.retrieval.github import GitHubCollector
+
+    repos = ["vllm-project/vllm", "vllm-project/vllm-ascend"]
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=repos)],
+        budget=Budget(max_query_splits=1),
+    )
+
+    def legacy_run(self):
+        start = self.request.window.start.astimezone(timezone.utc).replace(microsecond=0)
+        end = self.request.window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
+        for repo in self.session.source.repositories:
+            for qualifier in ("created", "merged", "closed", "updated"):
+                upper = self.started.replace(microsecond=0) if qualifier == "updated" else end
+                self.search(repo, qualifier, start, upper)
+        self.session.raw_responses = self.http.responses
+        self.session.completed_scopes = self._completed_roots()
+
+    def handler(request):
+        query = request.url.params["q"]
+        root_start = req.window.start.strftime("%Y-%m-%dT%H:%M:%SZ")
+        root_end = req.window.end_exclusive.strftime("%Y-%m-%dT%H:%M:%SZ")
+        split = "created:" + root_start + ".." + root_end in query
+        return httpx.Response(
+            200,
+            json={"total_count": 1001 if split else 0, "incomplete_results": split, "items": []},
+        )
+
+    monkeypatch.setattr(GitHubCollector, "run", legacy_run)
+    bundle = github_collect(tmp_path / "run", req, handler)
+    assert bundle.queries[0].status == "split"
+    assert replay_collection(archive_of(tmp_path / "run", bundle)).status == bundle.status
+    root = tmp_path / "archive"
+    for mutation in ("repository", "window", "child", "budget", "order", "url"):
+        data = bundle.model_dump()
+        if mutation == "repository":
+            data["request"]["sources"][0]["repositories"] = list(reversed(repos))
+        elif mutation == "window":
+            data["request"]["window"]["start"] -= timedelta(seconds=1)
+        elif mutation == "child":
+            data["queries"][1]["start"] += timedelta(seconds=1)
+        elif mutation == "budget":
+            data["request"]["budget"]["max_query_splits"] = 0
+        elif mutation == "order":
+            data["queries"][3], data["queries"][4] = data["queries"][4], data["queries"][3]
+        else:
+            data["raw_responses"][0]["url"] = "https://api.github.com/search/issues?q=bad"
+        forged = CollectionBundle.model_validate(data)
+        reason = {"budget": "split budget", "url": "Archived search URL"}.get(
+            mutation, "Request/split plan"
+        )
+        with pytest.raises(ValueError, match=reason):
+            verify_reconstruction(forged, root, adapters=REPLAY_ADAPTERS)

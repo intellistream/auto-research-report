@@ -116,14 +116,25 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
                 query.query_id,
             )
 
-    for qualifier in ("created", "merged", "closed", "updated"):
-        for repository in source.repositories:
-            consume(
-                repository,
-                qualifier,
-                start,
-                updated_end if qualifier == "updated" else end,
-            )
+    qualifiers = ("created", "merged", "closed", "updated")
+    current = [(repo, qualifier) for qualifier in qualifiers for repo in source.repositories]
+    legacy = [(repo, qualifier) for repo in source.repositories for qualifier in qualifiers]
+    roots = [(q.repository, q.qualifier) for q in saved_queries if q.parent_id is None]
+    if roots == current:
+        plan = current
+    elif roots == legacy:
+        # Early collectors used repository-major traversal. Both plans are
+        # reconstructed from the request; ordering alone is not provenance.
+        plan = legacy
+    else:
+        raise ValueError("GitHub query differs from Request/split plan: invalid root order")
+    for repository, qualifier in plan:
+        consume(
+            repository,
+            qualifier,
+            start,
+            updated_end if qualifier == "updated" else end,
+        )
     if index != len(saved_queries):
         raise ValueError("GitHub query plan has extra or detached split children")
     if sum(q.status == "split" for q in saved_queries) > bundle.request.budget.max_query_splits:
