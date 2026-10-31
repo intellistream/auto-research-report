@@ -25,3 +25,9 @@
 | 历史分工 | [student-tasks](student-tasks.md)；当前文档维护认领填负责人表 |
 
 现有专题保持原路径；按算子使用时从手册进入，共享字段引用公共结构说明。主链当前输入是快照，采集命令产出的snapshot-v1.json用于交接。
+
+## 技术参考
+
+| 材料 | 分享人 | 日期 | 参考用途 |
+| --- | --- | --- | --- |
+| [AscendNPU IR 分享材料](references/2026-10-30-AscendNPU_IR.pptx) | yanbo | 2026-10-30 | 昇腾 NPU 编程与编译优化背景，涉及 Triton、Cube/Vector 协同、Tile 与多 NPU 编译。 |
