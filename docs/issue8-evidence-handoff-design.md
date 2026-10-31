@@ -1,10 +1,10 @@
 # Issue #8：首次分析材料交接设计（草案，待共同负责人确认）
 
-状态：实现已落地在 `feat/issue8-evidence-handoff`，但**公共契约仍需两位共同负责人确认**；Review/Report 接收方目前不受影响（未改它们的模型）。
+状态：实现已纳入 Issue #8 统一 Draft PR，但**公共契约仍需两位共同负责人确认**。Review 已消费缺口与截断信息，相关接收方也需评审；Report 模型未改。
 
 ## 1. 问题
 
-现网首次分析链是 `SnapshotSource → SelectDailyEvents → AnalyzeEvents → ExplodeCards → Review`。四处真实问题：
+以下是改造前快照链暴露的四处问题；当前 `run --collection` 和 `run --collect` 已接入 `SearchEvents → AnalyzeEvents → ExplodeCards → Review`，默认快照链仍保留：
 
 1. `snapshot_v1` 把一条记录的多份材料拼成 `<Source>/<Captured>/<Temporality>/正文` 的大字符串写入 `RawEvent.body`，多材料被压平成不可区分文本。
 2. `ResearchAgent.analyze` 无条件把 `event.body` 再包成 `pr_body` 证据项；`ExplodeCards` 在卡片无证据时又补一条 `#body` 项，两条 locator 不同，**正文重复**。
@@ -74,7 +74,7 @@ class EvidenceGap(Handoff):
 ## 5. 尚未解决
 
 1. **diff 版本绑定：已可按 head 提交取证**。`GitHubSource.archive_pull_files` 开启后归档 `/files` 响应，产出 `code_diff` 材料，`object_id` 以 head 提交为版本键、内容内含 `base_sha`/`head_sha`，回放能校验该 blob 与记录一致。
-   时间语义取**已归档的 head 提交**：只有当同一归档里存在 `commit:<head_sha>` 且其时间不晚于截止时间，该 diff 才能作为首次证据（`EvidenceItem.source_type="diff"`）；head 提交未归档或晚于截止时以明确原因拒绝，不猜时间。仍是文件清单摘要而非 patch 全文，patch 正文留在 raw blob 里，引用规则未定。
+   时间语义取**同一 PR 记录中已归档的 head 提交**：只有该记录存在 `commit:<head_sha>` 且其时间不晚于截止时间，该 diff 才能作为首次证据（`EvidenceItem.source_type="diff"`）；head 提交未归档或晚于截止时以明确原因拒绝，不借用其他记录的提交时间。仍是文件清单摘要而非 patch 全文，patch 正文留在 raw blob 里，引用规则未定。
 2. **缺失与截断都已进契约并被审查使用**：`EvidenceGap` 覆盖记录缺失、无材料、材料不合格、字符预算四类；截断不新增 `EvidenceItem` 字段，而是在 `EvidenceAttachment.truncated` 上标记。缺口阻止自动通过，截断只记录——两者的取舍都写在 `review/evidence_completeness.py` 里。
 3. **同一 locator 多版本**：现规则是同一事件内 locator 唯一；若需要保留同一 URL 的多个历史版本，需要增加版本键（例如 `retrieved_at` 或 response_id）后再放开。
 4. **论文身份**：arXiv 材料的 `record_id` 已随 bundle 带入，但首次分析仍只接受 GitHub 事件。

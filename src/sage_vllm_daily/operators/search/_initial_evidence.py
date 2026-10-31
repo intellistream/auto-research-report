@@ -63,7 +63,11 @@ def _diff_problem(material, by_id, as_of):
     if by_id is None:
         return "Diff admissibility requires the archived materials"
     for other in by_id.values():
-        if other.kind != "commit" or other.object_id != f"commit:{head}":
+        if (
+            other.record_id != material.record_id
+            or other.kind != "commit"
+            or other.object_id != f"commit:{head}"
+        ):
             continue
         if other.created_at is None:
             return "Diff head commit has no recorded date"

@@ -368,6 +368,28 @@ def test_diff_is_evidence_when_its_head_commit_is_archived_in_window(tmp_path):
     assert kinds.index("diff") > 0
 
 
+def test_diff_cannot_borrow_a_head_commit_from_another_record(tmp_path):
+    from test_github_retrieval import files_request
+
+    from sage_vllm_daily.collectors.snapshot import daily_window
+    from sage_vllm_daily.operators.search._initial_evidence import _material_problem
+
+    bundle = collect(tmp_path, head_matching_files_handler(), req=files_request())
+    diff = next(material for material in bundle.materials if material.kind == "code_diff")
+    record = next(entry for entry in bundle.records if entry.record_id == diff.record_id)
+    by_id = {
+        material.material_id: material.model_copy(update={"record_id": "other-record"})
+        if material.kind == "commit"
+        else material
+        for material in bundle.materials
+    }
+
+    assert (
+        _material_problem(diff, record, daily_window(DAY)[1], by_id)
+        == "Diff head commit is not archived at or before the cutoff"
+    )
+
+
 def test_partial_collection_is_refused(tmp_path):
     partial = collect(tmp_path).model_copy(update={"status": "partial"})
     with pytest.raises(ValueError, match="incomplete"):
