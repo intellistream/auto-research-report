@@ -163,8 +163,8 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
     Materials are taken whole while they fit; only the last one that does not fit is
     kept as a prefix, so a long PR body stays useful instead of disappearing. A
     prefix shorter than `MIN_PREFIX_CHARS` is dropped rather than attached as a stub.
-    Unlike `initial_evidence_batch_from_archive`, neither a missing nor an oversized
-    corpus fails the run: one empty PR body must not block a day of events.
+    Neither a missing nor an oversized corpus fails the run: one empty PR body must
+    not block a day of events.
     """
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
@@ -356,7 +356,15 @@ def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_char
 
 
 def initial_evidence_batch_from_archive(archive, selections, *, as_of, max_chars, max_total_chars):
-    """Replay once and map each selected event; fail the batch on any gap."""
+    """Replay once and map each selected event; fail the batch on any gap.
+
+    This is the strict policy: a caller that must have complete evidence gets an
+    error instead of a partial result. `SearchEvents` uses the lenient
+    `plan_evidence` + `evidence_attachments` pair, where the same losses become
+    `EvidenceGap`/`OmittedMaterial` so one empty PR body cannot block a day of
+    reports. Both exist on purpose: they encode different policies, not two copies
+    of one.
+    """
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     if type(max_chars) is not int or max_chars < 1:

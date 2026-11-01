@@ -52,7 +52,7 @@ def execute(self, batch):
 | 非空批次 | list[CardMessage]，每卡深复制；共享一个CardBatch上下文 |
 | 空批次 | [EmptyBatch(context)]，仍产生一条用于收齐的消息 |
 | batch.review_log | 初始化为空列表 |
-| 卡内证据 | 按 locator 归并：前缀可被更长的同源文本补齐，内容冲突时保留已交付项 |
+| 卡内证据 | 按 locator 归并：仅当补查内容能证明与归档版本一致（sha256 相同）时才补齐前缀，否则视为冲突并保留已交付项 |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
 

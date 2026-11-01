@@ -35,6 +35,7 @@ from sage_vllm_daily.schemas import (
     EvidenceItem,
     ReviewIssue,
     SearchOutcome,
+    card_pull_request,
 )
 
 Card = EvidenceCard | EvidenceCardV2
@@ -73,10 +74,12 @@ class _Registry(ToolRegistry):
 
 
 def _origin(card: Card) -> tuple[str, dict]:
+    pull = card_pull_request(card)
+    if pull is not None:
+        repository, number = pull
+        return "pr", {"repo": repository, "number": number}
     if isinstance(card, EvidenceCard):
-        return "pr", {"repo": card.event.repository, "number": card.event.pr_number}
-    if card.origin.kind == "github_pr":
-        return "pr", {"repo": card.origin.repository, "number": card.origin.pr_number}
+        return "unsupported", {}
     if card.origin.kind == "paper":
         # Do not infer an identity/version from untrusted source links or hints.
         identifier = card.origin.identifier.removeprefix("arXiv:").strip()
