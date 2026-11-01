@@ -63,7 +63,7 @@ def step(self, message):
 
 ## 异常与限制
 
-预算、连续相同问题、振荡、轮数或证据耗尽可升级。本事件有缺口且卡上没有任何补查证据（`retrieved_round>0`）时，`pass` 改判 `escalate`（`guard=evidence`，原因 `evidence:<reason>`）；补查后解除，仍记录在 `evidence_completeness`。截断与被舍弃材料只记录，不阻止放行。共享_AgentNode捕获代理初始化/执行异常，必要时回退无效卡并记录脱敏node_error，尽量转为终态；不保存异常正文。
+预算、连续相同问题、振荡、轮数或证据耗尽可升级。本事件有缺口、且卡上没有**属于同一 PR** 的补查证据（`retrieved_round>0` 且 locator 指向本事件的仓库与编号）时，`pass` 改判 `escalate`（`guard=evidence`，原因 `evidence:<reason>`）；满足条件才解除，仍记录在 `evidence_completeness`。别处的、其他 PR 的或无法归属的材料都不解除缺口。截断与被舍弃材料只记录，不阻止放行。共享_AgentNode捕获代理初始化/执行异常，必要时回退无效卡并记录脱敏node_error，尽量转为终态；不保存异常正文。
 
 ## 状态与副作用
 

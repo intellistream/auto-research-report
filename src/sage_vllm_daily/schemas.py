@@ -253,6 +253,23 @@ class EvidenceCardV2(BaseEvidenceCardV2, ReviewState):
         return self
 
 
+def card_pull_request(card) -> tuple[str, int] | None:
+    """The pull request a card belongs to, from its origin (v2) or event (v1).
+
+    Both live here because search and review must agree on what "this card's PR"
+    means: an item found at another PR is another event's evidence.
+    """
+    origin = getattr(card, "origin", None)
+    if getattr(origin, "kind", None) == "github_pr":
+        return origin.repository, origin.pr_number
+    event = getattr(card, "event", None)
+    repository = getattr(event, "repository", None)
+    number = getattr(event, "pr_number", None)
+    if not repository or number is None:
+        return None
+    return repository, number
+
+
 def card_content_hash(card: EvidenceCard | BaseEvidenceCardV2) -> str:
     """Hash analysis only, excluding identity, citations, evidence and loop bookkeeping."""
     if isinstance(card, EvidenceCard):

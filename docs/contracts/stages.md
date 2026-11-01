@@ -29,7 +29,7 @@
 
 `evidence_gaps` 只表示**该事件没有任何可用首轮证据**；事件已有证据、但部分材料因预算、截止时间或资格规则没有交付时，记入 `omitted`（`OmittedMaterial`：event_id、material_id、cause）。两者互斥，避免把“有一些证据”读成“证据已经完整”。
 
-缺口会阻止卡片自动通过：审查节点在本事件存在缺口、且卡上没有补查证据（`retrieved_round>0`）时把 `pass` 改为 `escalate`；补查成功后解除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
+缺口会阻止卡片自动通过：审查节点在本事件存在缺口、且卡上没有属于同一 PR 的补查证据（`retrieved_round>0` 且 locator 与事件仓库/编号一致）时把 `pass` 改为 `escalate`；补查成功后才解除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
 
 卡片仍是**事件级**：同一 PR 的多个事件共享同一批材料，卡片描述的是该事件（`occurred_at`），材料本身是捕获状态（`temporality`），不是该事件发生时的历史文本。分析、审查与报告都不得把整个 PR 的改动表述为当天事件的改动。
 
