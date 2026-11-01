@@ -1,5 +1,6 @@
 """Offline SearchAgent and live wiring tests; no environment key or real HTTP."""
 
+import hashlib
 import html
 import json
 from datetime import date, datetime, timedelta, timezone
@@ -160,63 +161,67 @@ def test_dedup_existing_and_within_round_and_share_issue_results(card, monkeypat
     assert outcomes[0].new_item_ids == []
 
 
-def test_truncated_prefix_is_completed_by_a_full_observation(card, monkeypatch):
-    """A shorter prefix may grow into the full text at the same locator."""
-    prefix = item(
-        "github:pull:vllm-project/vllm:1:issue_comment:8", text="Kernel measured "
-    ).model_copy(update={"truncated": True})
-    card.evidence_items = [prefix]
-    full = prefix.model_copy(
-        update={"text": "Kernel measured 12.5 tok/s at 32 concurrent requests.", "truncated": False}
+LOCATOR = "https://github.com/vllm-project/vllm/pull/1#issuecomment-8"
+FULL_COMMENT = "Kernel measured 12.5 tok/s at 32 concurrent requests on 4 cards."
+
+
+def archived_item(full_text, *, prefix=None):
+    """The shape SearchEvents hands over: ID = material identity (whole text)."""
+    digest = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
+    return EvidenceItem(
+        item_id=f"github:pull:vllm-project:vllm:1:issue_comment:8:{digest}",
+        source_type="issue_comment",
+        locator=LOCATOR,
+        text=full_text if prefix is None else prefix,
+        retrieved_at=CUTOFF,
+        retrieved_round=0,
+        truncated=prefix is not None,
     )
-    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [full])
+
+
+def lookup_item(text):
+    """The shape lookup.github returns: ID = this observation."""
+    payload = json.dumps(
+        ["issue_comment", LOCATOR, text], ensure_ascii=False, separators=(",", ":")
+    )
+    return EvidenceItem(
+        item_id="github:" + hashlib.sha256(payload.encode()).hexdigest(),
+        source_type="issue_comment",
+        locator=LOCATOR,
+        text=text,
+        retrieved_at=CUTOFF,
+        retrieved_round=1,
+    )
+
+
+def test_truncated_prefix_is_completed_by_a_full_observation(card, monkeypatch):
+    """The archive ID survives; the text grows to the version it names."""
+    prefix = archived_item(FULL_COMMENT, prefix="Kernel measured 12.5 ")
+    card.evidence_items = [prefix]
+    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [lookup_item(FULL_COMMENT)])
     search = agent(card)
 
     items, outcomes = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
 
     assert [i.item_id for i in items] == [prefix.item_id], "the completion must be handed over"
-    assert items[0].text == full.text
+    assert items[0].text == FULL_COMMENT
     assert items[0].truncated is False
     assert outcomes[0].found and outcomes[0].new_item_ids == [prefix.item_id]
 
 
-def test_a_longer_but_still_cut_observation_stays_marked(card, monkeypatch):
-    """Growing is not proving: a second truncated fetch must not claim completeness."""
-    prefix = item(
-        "github:pull:vllm-project/vllm:1:issue_comment:8", text="Kernel measured "
-    ).model_copy(update={"truncated": True})
+def test_an_observation_of_another_version_is_refused(card, monkeypatch):
+    """A longer fetch that hashes differently proves no version, so it is dropped."""
+    prefix = archived_item(FULL_COMMENT, prefix="Kernel measured 12.5 ")
     card.evidence_items = [prefix]
-    longer = prefix.model_copy(
-        update={
-            "text": "Kernel measured 12.5 tok/s at 32 concurrent requests, and",
-            "truncated": True,
-        }
-    )
-    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [longer])
-    search = agent(card)
-
-    items, _ = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
-
-    assert items[0].text == longer.text
-    assert items[0].truncated is True
-
-
-def test_conflicting_text_at_the_same_locator_is_refused(card, monkeypatch):
-    """Different content is never merged into a delivered item."""
-    delivered = item(
-        "github:pull:vllm-project/vllm:1:issue_comment:8", text="Kernel measured "
-    ).model_copy(update={"truncated": True})
-    card.evidence_items = [delivered]
-    rewritten = delivered.model_copy(
-        update={"text": "Something else entirely.", "truncated": False}
-    )
-    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [rewritten])
+    other = FULL_COMMENT + " EDIT: figures retracted."
+    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [lookup_item(other)])
     search = agent(card)
 
     items, outcomes = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
 
-    assert items == [], "a rewrite must not replace observed evidence"
+    assert items == [], "a different version must not overwrite archived text"
     assert not outcomes[0].found
+    assert any(entry.get("event") == "evidence_conflict" for entry in search.trace.records)
 
 
 def test_empty_search_falls_back_then_not_found(card, monkeypatch):
