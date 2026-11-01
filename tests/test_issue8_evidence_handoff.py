@@ -529,7 +529,10 @@ def test_prefix_is_completed_through_the_review_graph(snapshot, card_graph_runne
     event = snapshot.events[0]
     full = "measured 12.5 tok/s at 32 concurrent requests"
     prefix = EvidenceItem(
-        item_id=f"github:pull:{event.repository}:{event.pr_number}:issue_comment:8",
+        item_id=(
+            f"github:pull:{event.repository}:{event.pr_number}:issue_comment:8:"
+            + hashlib.sha256(full.encode("utf-8")).hexdigest()
+        ),
         source_type="issue_comment",
         locator=f"https://github.com/{event.repository}/pull/{event.pr_number}#issuecomment-8",
         text="measured 12.5 ",

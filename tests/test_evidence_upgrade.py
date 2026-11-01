@@ -136,3 +136,20 @@ def test_an_identity_that_disagrees_with_its_text_is_a_conflict():
 
     assert action == CONFLICT
     assert "same identity" in reason
+
+
+def test_matching_digest_cannot_replace_a_mismatched_delivered_prefix():
+    delivered = archived(FULL, prefix="unrelated archived prefix")
+    action, merged, reason = merge_same_locator(delivered, observed(FULL))
+
+    assert action == CONFLICT and merged is delivered
+    assert "does not extend" in reason
+
+
+def test_same_identity_cannot_skip_the_full_version_proof():
+    delivered = archived(FULL, prefix=PREFIX)
+    unproved = delivered.model_copy(update={"text": PREFIX + " unverified extension"})
+    action, merged, reason = merge_same_locator(delivered, unproved)
+
+    assert action == CONFLICT and merged is delivered
+    assert "same identity" in reason

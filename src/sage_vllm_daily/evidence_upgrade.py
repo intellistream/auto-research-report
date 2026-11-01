@@ -69,7 +69,11 @@ def merge_same_locator(
     if delivered.item_id == observed.item_id:
         if delivered.text == observed.text:
             return KEEP, delivered, None
-        if delivered.truncated and observed.text.startswith(delivered.text):
+        if (
+            delivered.truncated
+            and observed.text.startswith(delivered.text)
+            and archived_digest(delivered) == _digest(observed.text)
+        ):
             # One archived version can be observed with different amounts of its
             # text: the search agent completes the prefix, then the loop sees the
             # already-complete item against the prefix still on the card.
@@ -92,6 +96,8 @@ def merge_same_locator(
         return CONFLICT, delivered, "no archived version digest to prove a completion"
     if _digest(observed.text) != digest:
         return CONFLICT, delivered, "observation is a different version of the source"
+    if not observed.text.startswith(delivered.text):
+        return CONFLICT, delivered, "observation does not extend the delivered prefix"
     if delivered.text == observed.text and not delivered.truncated:
         return KEEP, delivered, None
     # Same version, and the observation carries more of it. Keeping the archived ID
