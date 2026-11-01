@@ -33,8 +33,6 @@
 
 卡片仍是**事件级**：同一 PR 的多个事件共享同一批材料，卡片描述的是该事件（`occurred_at`），材料本身是捕获状态（`temporality`），不是该事件发生时的历史文本。分析、审查与报告都不得把整个 PR 的改动表述为当天事件的改动。
 
-卡片仍是**事件级**：同一 PR 的多个事件共享同一批材料，卡片描述的是该事件（`occurred_at`），材料本身是捕获状态（`temporality`），不是该事件发生时的历史文本。分析、审查与报告都不得把整个 PR 的改动表述为当天事件的改动。
-
 `evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
 
 `AnalyzeEvents` 在 fixture 与模型路径都把当前事件的附件写入卡片。模型代理收到的是附件副本；若返回的卡片改写、删去或增加了已交接的首轮证据，该事件分析失败。`flattened_summary` 且无附件时，卡片必须保持零证据。模型提示只携带事件元数据和所选 `EvidenceItem.text`，不再额外传入 `event.body`。
