@@ -86,7 +86,7 @@ def github_api(row):
 
 
 def first_round_card(bundle, *, max_chars):
-    """Run the production SearchEvents and hand its items to a card."""
+    """Run the production SearchEvents and hand this event's items to a card."""
     batch = SearchEvents(bundle, DAY, 20, max_chars_per_event=max_chars).execute()
     prepared = PreparedInput.from_batch(batch)
     event = prepared.events[0]
@@ -111,7 +111,7 @@ def first_round_card(bundle, *, max_chars):
             if attachment.event_id == event.event_id
         ],
     )
-    return prepared, card
+    return card
 
 
 def search_issue(card):
@@ -160,7 +160,7 @@ def test_the_budget_really_keeps_only_a_prefix(tmp_path):
     """Guard the fixture itself: without a prefix there is nothing to complete."""
     bundle = collection_with_long_comment(tmp_path)
     material = archive_comment(bundle)
-    prepared, card = first_round_card(bundle, max_chars=800)
+    card = first_round_card(bundle, max_chars=800)
 
     truncated = [item for item in card.evidence_items if item.locator == COMMENT_URL]
     assert truncated, "the archived comment must be handed to analysis"
@@ -176,7 +176,7 @@ def test_a_lookup_observation_of_the_same_version_completes_the_prefix(tmp_path)
     """The core P0 regression: production lookup must be able to finish the item."""
     bundle = collection_with_long_comment(tmp_path)
     material = archive_comment(bundle)
-    prepared, card = first_round_card(bundle, max_chars=800)
+    card = first_round_card(bundle, max_chars=800)
     prefix = next(item for item in card.evidence_items if item.locator == COMMENT_URL)
 
     items, outcomes = searcher_for(card, comment_row()).search(card, [search_issue(card)], 1)
@@ -196,7 +196,7 @@ def test_a_lookup_observation_of_the_same_version_completes_the_prefix(tmp_path)
 def test_an_edited_comment_is_refused_not_merged(tmp_path):
     """A later version is a different material, never a completion of this one."""
     bundle = collection_with_long_comment(tmp_path)
-    prepared, card = first_round_card(bundle, max_chars=800)
+    card = first_round_card(bundle, max_chars=800)
     prefix = next(item for item in card.evidence_items if item.locator == COMMENT_URL)
     edited = FULL_COMMENT + " EDIT: the 1.7x figure was retracted."
 
@@ -273,7 +273,7 @@ def test_the_graph_backfill_then_the_real_researcher_sees_the_full_text(
 
     bundle = collection_with_long_comment(tmp_path)
     material = archive_comment(bundle)
-    _, card = first_round_card(bundle, max_chars=800)
+    card = first_round_card(bundle, max_chars=800)
     quote = "Kernel latency measured 12.5 tok/s"
     card = card.model_copy(
         update={"analysis": card.analysis.model_copy(update={"evidence_quotes": [quote]})}
@@ -346,7 +346,7 @@ def test_the_graph_backfill_then_the_real_researcher_sees_the_full_text(
 def test_an_observation_after_the_cutoff_is_not_used(tmp_path):
     """A comment updated after the report cutoff describes a later state."""
     bundle = collection_with_long_comment(tmp_path)
-    _, card = first_round_card(bundle, max_chars=800)
+    card = first_round_card(bundle, max_chars=800)
     late = comment_row(updated="2026-10-26T07:30:00Z")
 
     items, outcomes = searcher_for(card, late).search(card, [search_issue(card)], 1)

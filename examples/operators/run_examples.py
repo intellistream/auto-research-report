@@ -371,11 +371,17 @@ def explode_cards():
         {"cards": [card.model_copy(update={"evidence_items": []})]}
     )
 
-    # A prefix may be completed by a longer observation at the same locator.
-    prefix = truncated_item(card.card_id)
-    completed = prefix.model_copy(update={"text": prefix.text + " extended", "truncated": False})
+    # Same locator, two observations. Only the version-proved one may complete the
+    # prefix: the archived ID names the whole material, the lookup ID names a fetch.
+    full = "measured 12.5 tok/s at 32 concurrent requests"
+    archived = archived_comment(full, prefix="measured 12.5 ")
+    same_version = observed_comment(full)
     merged = ExplodeCards("merge", guard()).execute(
-        {"cards": [card.model_copy(update={"evidence_items": [prefix, completed]})]}
+        {"cards": [card.model_copy(update={"evidence_items": [archived, same_version]})]}
+    )
+    edited = observed_comment(full + " (edited)")
+    refused = ExplodeCards("conflict", guard()).execute(
+        {"cards": [card.model_copy(update={"evidence_items": [archived, edited]})]}
     )
     return {
         "messages": 3,
@@ -385,18 +391,41 @@ def explode_cards():
         "legacy_body_evidence": len(legacy_messages[0].card.evidence_items),
         "merged_len": len(merged[0].card.evidence_items),
         "merged_text": merged[0].card.evidence_items[0].text,
+        "merged_keeps_archive_id": merged[0].card.evidence_items[0].item_id == archived.item_id,
+        "conflict_keeps_prefix": refused[0].card.evidence_items[0].truncated,
+        "conflict_text": refused[0].card.evidence_items[0].text,
     }
 
 
-def truncated_item(card_id):
+COMMENT_LOCATOR = "https://github.com/vllm-project/vllm/pull/1#issuecomment-8"
+
+
+def archived_comment(full_text, *, prefix=None):
+    """An item as SearchEvents builds it: the ID ends with the whole-material digest."""
+    digest = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
     return EvidenceItem(
-        item_id=f"{card_id}:prefix",
+        item_id=f"github:pull:vllm-project:vllm:1:issue_comment:8:{digest}",
         source_type="issue_comment",
-        locator="https://example.invalid/comment/8",
-        text="measured 12.5 ",
+        locator=COMMENT_LOCATOR,
+        text=full_text if prefix is None else prefix,
         retrieved_at=datetime(2026, 10, 25, tzinfo=timezone.utc),
         retrieved_round=0,
-        truncated=True,
+        truncated=prefix is not None,
+    )
+
+
+def observed_comment(text):
+    """An item as lookup.github builds it: the ID names this observation."""
+    payload = json.dumps(
+        ["issue_comment", COMMENT_LOCATOR, text], ensure_ascii=False, separators=(",", ":")
+    )
+    return EvidenceItem(
+        item_id="github:" + hashlib.sha256(payload.encode()).hexdigest(),
+        source_type="issue_comment",
+        locator=COMMENT_LOCATOR,
+        text=text,
+        retrieved_at=datetime(2026, 10, 25, tzinfo=timezone.utc),
+        retrieved_round=1,
     )
 
 
