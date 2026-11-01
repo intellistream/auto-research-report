@@ -341,3 +341,15 @@ def test_the_graph_backfill_then_the_real_researcher_sees_the_full_text(
     assert any(FULL_COMMENT in body for body in payloads), (
         "the complete material reaches the revision input"
     )
+
+
+def test_an_observation_after_the_cutoff_is_not_used(tmp_path):
+    """A comment updated after the report cutoff describes a later state."""
+    bundle = collection_with_long_comment(tmp_path)
+    _, card = first_round_card(bundle, max_chars=800)
+    late = comment_row(updated="2026-10-26T07:30:00Z")
+
+    items, outcomes = searcher_for(card, late).search(card, [search_issue(card)], 1)
+
+    assert items == [], "an observation past the cutoff must not complete the prefix"
+    assert outcomes[0].new_item_ids == []
