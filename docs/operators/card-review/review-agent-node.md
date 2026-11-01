@@ -4,7 +4,7 @@
 
 分类：卡片审查与修订。SAGE类型：_AgentNode（继承MapFunction）。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-31；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L308)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-01；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L308)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
