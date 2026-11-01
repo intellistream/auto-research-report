@@ -27,7 +27,7 @@ SearchEvents 负责主流程入口的事件发现与取材；SearchAgent 负责�
 
 SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards 属于分析；六种审查节点属于审查；CollectCards/RenderDraft/ReportReviewLoopOperator/SaveRun 属于报告。反馈子图负责连接拆卡与汇总节点，节点实现仍由对应主责维护，构图调用不改变代码所有权。
 
-当前搜索阶段接收标准快照，未来 SearchEvents 接入由 MingXuan、shiwen 共同负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由 Ruicheng 牵头的审查组评审。另一开发线的采集能力不在本次重构中重复实现或删除。
+搜索阶段接受标准快照或已验证采集包：`SearchEvents` 已接入 `run --collection` / `run --collect`，仍由 MingXuan、shiwen 共同负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由 Ruicheng 牵头的审查组评审。另一开发线的采集能力不在本次重构中重复实现或删除。
 
 ## 共享部分
 

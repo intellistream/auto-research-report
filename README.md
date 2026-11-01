@@ -100,6 +100,19 @@ flowchart LR
 - **标准产物差异**：GitHub 复用 `snapshot-v1.json`；arXiv 记录只写入 `collection.json`，不伪装成 `RawEvent`。`manifest.json` 的 `source_protocols` 记录每个来源的协议版本，`collection.json` 与 manifest 的 `schema_version` 必须一致，旧 1.0 归档仍可读取与回放。
 - **arXiv 缓存**：`--cache-dir`（默认 `<output>/.cache/arxiv`）保存成功且可解析的 Atom；命中时沿用原始 `captured_at`、另记 `reused_at`，不计网络请求但仍计页数与字节；`--offline-cache` 下未命中即失败。
 
+### 采集入口（可选，不在上图中）
+
+`run --collection` 与 `run --collect` 用 `SearchEvents` 替换上图的**读入快照 → 筛选·去重**两个节点，其余分析、审查、出稿完全复用。采集链是独立入口，按 [CONTRIBUTING](CONTRIBUTING.md) 第 8 条只画已实现并接入的执行链，故不并入日报主图；本图最近核对 **2026-10-31**。
+
+```mermaid
+flowchart LR
+    SourceRetrieval["<b>采集</b><br/>SourceRetrieval"] --> PersistCollectionCheckpoint["<b>保存归档</b><br/>PersistCollectionCheckpoint"] --> CollectionReceipt["<b>回执</b><br/>CollectionReceipt"]
+    Bundle["已验证采集包<br/>CollectionBundle"] --> SearchEvents["<b>筛事件 · 选材料</b><br/>SearchEvents"] --> AnalyzeEvents["<b>首次分析</b><br/>AnalyzeEvents"]
+```
+
+- `run --collect` 先跑上排采集链，再回放归档交给 `SearchEvents`；`run --collection` 直接复用已有归档。
+- 归档不是 `complete` 时入口拒绝出稿，不会静默生成草稿。
+
 **维护约定**：修改算子、连接、输入输出、并行度或产物时，在同一个 PR 中更新上图、说明和核对日期，并在 Markdown 预览中确认图没有重叠或裁切。样式类统一用 `arr` 前缀。详见 [协作规则](CONTRIBUTING.md)。
 
 ## 快速开始
@@ -163,7 +176,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 代码入口与迁移说明见[项目目录与依赖边界](docs/contributing/project-layout.md)：`orchestration/` 组装生产流程，`operators/` 实现各段算子，`contracts/` 定义交接数据，`devtools/` 提供离线调试与协议导出。旧 `workflow/` 仅保留兼容导出。
 
-协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段目前仍以标准快照作为接入点，SearchEvents 的开发继续由独立工作承接。
+协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段有两条入口：`run --input` 走标准快照（`SnapshotSource → SelectDailyEvents`），`run --collection` / `run --collect` 走 `SearchEvents`（采集包 → 筛选事件与材料）。arXiv 论文尚未进入首次分析。
 
 新增[离线调试入口](docs/offline-debugging.md)：`sage-daily debug --stage search|analysis|review|report|all` 可按标准 JSON 独立运行子流程；`sage-daily debug --node AnalyzeEvents` 调用已有节点案例。默认不联网，各阶段 JSON 不含运行时预算和连接，重放不能当作生产断点恢复。
 

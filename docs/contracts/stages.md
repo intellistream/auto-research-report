@@ -25,9 +25,13 @@
 
 约束：证据与缺口都只能指向被选事件；每个事件至多一条缺口；同一事件内 locator 唯一；同一 `material_id` 在多事件间出现时必须文本与摘要完全一致；缺口声明"没有证据"时该事件不得同时存在附件。
 
-截断只发生在字符预算不足时：材料按 `pr_body` 优先、其次按创建时间顺序尽量整份放入，放不下的那一份保留前缀并置 `truncated`；剩余预算不足 200 字符时整份丢弃并记入 `char_budget` 缺口，避免把噪声当证据。同一材料在多个事件间只算一次前缀，因此不会出现同一 `material_id` 两种文本。
+截断只发生在预算不足时：材料按 `pr_body` 优先、其次按创建时间顺序尽量整份放入，放不下的那一份保留前缀并置 `truncated`（`EvidenceItem.truncated` 为真，`EvidenceAttachment.truncated` 是它的校验别名）；剩余预算不足 200 字符时整份丢弃。同一材料在多个事件间只算一次前缀，因此不会出现同一 `material_id` 两种文本。
 
-缺口会阻止卡片自动通过：审查节点在本事件存在缺口时把 `pass` 改为 `escalate`，并在该轮 review_log 写入 `evidence_completeness`（`gap` 与 `truncated`）。截断本身不阻止通过。
+`evidence_gaps` 只表示**该事件没有任何可用首轮证据**；事件已有证据、但部分材料因预算、截止时间或资格规则没有交付时，记入 `omitted`（`OmittedMaterial`：event_id、material_id、cause）。两者互斥，避免把“有一些证据”读成“证据已经完整”。
+
+缺口会阻止卡片自动通过：审查节点在本事件存在缺口、且卡上没有补查证据（`retrieved_round>0`）时把 `pass` 改为 `escalate`；补查成功后解除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
+
+卡片仍是**事件级**：同一 PR 的多个事件共享同一批材料，卡片描述的是该事件（`occurred_at`），材料本身是捕获状态（`temporality`），不是该事件发生时的历史文本。分析、审查与报告都不得把整个 PR 的改动表述为当天事件的改动。
 
 `evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
 

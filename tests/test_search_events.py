@@ -137,6 +137,7 @@ def test_selected_events_carry_only_eligible_materials(tmp_path):
         "events_without_evidence": [],
         "gap_reasons": {},
         "truncated_materials": 0,
+        "omitted_materials": 0,
     }
 
 
@@ -388,6 +389,22 @@ def test_diff_cannot_borrow_a_head_commit_from_another_record(tmp_path):
         _material_problem(diff, record, daily_window(DAY)[1], by_id)
         == "Diff head commit is not archived at or before the cutoff"
     )
+
+
+def test_material_dropped_by_budget_is_recorded_as_omitted(tmp_path):
+    """Some evidence is not complete evidence: the dropped comment must be named."""
+    bundle = collect(tmp_path, timed_handler(body="k" * 900))
+    batch = SearchEvents(bundle, DAY, 20, max_chars_per_event=910).execute()
+    prepared = PreparedInput.from_batch(batch)
+
+    assert prepared.evidence, "the PR body still fits"
+    assert not prepared.evidence_gaps, "this is a partial loss, not a missing event"
+    assert prepared.omitted, "the dropped comment must be accounted for"
+    assert all(entry.event_id and entry.material_id for entry in prepared.omitted)
+    assert any("budget" in entry.cause.lower() for entry in prepared.omitted)
+    attached = {(item.event_id, item.material_id) for item in prepared.evidence}
+    assert all((entry.event_id, entry.material_id) not in attached for entry in prepared.omitted)
+    assert batch["search"]["omitted_materials"] == len(prepared.omitted)
 
 
 def test_partial_collection_is_refused(tmp_path):

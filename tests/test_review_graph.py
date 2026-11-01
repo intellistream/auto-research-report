@@ -385,6 +385,7 @@ def attachment_marked(card, *, truncated):
             text=text,
             retrieved_at=datetime(2026, 10, 24, tzinfo=timezone.utc),
             retrieved_round=0,
+            truncated=truncated,
         ),
         truncated=truncated,
     )
@@ -417,6 +418,8 @@ def test_missing_initial_evidence_blocks_an_automatic_pass(card_graph_runner, ca
     assert batch["review_log"][-1]["evidence_completeness"] == {
         "gap": "no_materials",
         "truncated": 0,
+        "omitted": 0,
+        "backfilled": 0,
     }
 
 
@@ -433,4 +436,68 @@ def test_truncated_evidence_is_recorded_without_blocking(card_graph_runner, card
     )
 
     assert batch["cards"][0].final_status == "passed", "a usable prefix may still pass"
-    assert batch["review_log"][-1]["evidence_completeness"] == {"gap": None, "truncated": 1}
+    assert batch["review_log"][-1]["evidence_completeness"] == {
+        "gap": None,
+        "truncated": 1,
+        "omitted": 0,
+        "backfilled": 0,
+    }
+
+
+def test_backfilled_evidence_clears_the_initial_gap(card_graph_runner, card, guard):
+    """A gap is about the handoff; evidence found during review grounds the card."""
+    from sage_vllm_daily.contracts.stages import EvidenceGap
+
+    gap = EvidenceGap(
+        event_id=card.card_id,
+        record_id="github:pull:example:1",
+        reason="no_materials",
+        cause="Record has no archived material",
+    )
+    backfilled = card.evidence_items[0].model_copy(
+        update={
+            "item_id": "review-added",
+            "locator": "https://example.invalid/review/added",
+            "retrieved_round": 1,
+        }
+    )
+    raised = card.model_copy(update={"evidence_items": [*card.evidence_items, backfilled]})
+    batch = card_graph_runner(
+        {
+            "cards": [raised],
+            "budgets": {raised.card_id: frozen_budget(raised, guard)},
+            "evidence": [],
+            "evidence_gaps": [gap],
+        },
+        guard,
+        reviewer=RoundsReviewer(rounds=1),
+    )
+
+    assert batch["cards"][0].final_status == "passed", "backfilled evidence grounds the card"
+    note = batch["review_log"][-1]["evidence_completeness"]
+    assert note["gap"] == "no_materials" and note["backfilled"] == 1
+
+
+def test_omitted_materials_are_logged_without_blocking(card_graph_runner, card, guard):
+    from sage_vllm_daily.contracts.stages import OmittedMaterial
+
+    batch = card_graph_runner(
+        {
+            "cards": [card],
+            "budgets": {card.card_id: frozen_budget(card, guard)},
+            "evidence": [],
+            "evidence_gaps": [],
+            "omitted": [
+                OmittedMaterial(
+                    event_id=card.card_id,
+                    material_id="material-2",
+                    cause="Character budget left less than the minimum prefix",
+                )
+            ],
+        },
+        guard,
+        reviewer=RoundsReviewer(rounds=1),
+    )
+
+    assert batch["cards"][0].final_status == "passed"
+    assert batch["review_log"][-1]["evidence_completeness"]["omitted"] == 1

@@ -79,6 +79,7 @@ class SearchEvents(BatchFunction):
             events=events,
             evidence=attachments,
             evidence_gaps=plan.gaps,
+            omitted=plan.omitted,
             # snapshot_v1 joins several materials into one body string; the agent
             # must not re-label that digest as the original PR body.
             body_semantics="flattened_summary",
@@ -90,5 +91,6 @@ class SearchEvents(BatchFunction):
             "events_without_evidence": sorted(gap.event_id for gap in plan.gaps),
             "gap_reasons": {gap.event_id: gap.reason for gap in plan.gaps},
             "truncated_materials": sum(1 for attachment in attachments if attachment.truncated),
+            "omitted_materials": len(plan.omitted),
         }
         return batch

@@ -39,6 +39,9 @@ class EvidenceItem(Contract):
     text: NonEmptyText
     retrieved_at: AwareDatetime
     retrieved_round: int = Field(ge=0, strict=True)
+    # The text is a prefix of the material at `locator`, not the whole of it. A
+    # later observation may extend it in place; see evidence_upgrade.
+    truncated: bool = Field(default=False, strict=True)
 
 
 class ReviewIssue(Contract):
