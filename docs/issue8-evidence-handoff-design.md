@@ -23,7 +23,7 @@ class EvidenceAttachment(Handoff):
     response_id: str | None
     sha256: str          # sha256(item.text)
     item: EvidenceItem   # 复用现有证据模型，item_id == material_id
-    truncated: bool      # 只保留了材料前缀；标记在交接层，不改共享 EvidenceItem
+    truncated: bool      # 只保留了材料前缀；与 item.truncated 校验一致（序列化需要两处都有）
 
 class PreparedInput(Handoff):
     snapshot: Snapshot
@@ -53,6 +53,8 @@ class EvidenceGap(Handoff):
 | 一致 | 声明"没有证据"的事件不得同时存在附件 |
 | 正文语义 | `flattened_summary` 时无证据事件不回退到 `event.body` |
 | 截断 | 只保留前缀时置 `truncated`；同一 `material_id` 的前缀长度全局唯一，避免同一材料两种文本 |
+| 补齐 | 只有补查文本的 sha256 等于归档 `item_id` 末尾摘要（同版本）才补齐并保留归档 ID；被编辑过的评论是另一版本，拒绝覆盖 |
+| 解除缺口 | 补查项必须 `retrieved_round>0` 且 locator 指向本事件的仓库与 PR 编号，否则缺口继续阻止 |
 
 内部索引：`PreparedInput.evidence_index() -> dict[event_id, list[EvidenceItem]]`，只在算子内构造，不进入传输格式。
 
