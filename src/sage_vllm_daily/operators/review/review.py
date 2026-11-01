@@ -57,7 +57,7 @@ class ReviewAgentNode(_AgentNode):
             message.round,
             message.empty_searches,
         )
-        blocked, note = completeness(message.context.batch, message.card.card_id)
+        blocked, note = completeness(message.context.batch, message.card)
         if note is not None:
             message.record["evidence_completeness"] = note
         # A card whose event received no admissible evidence is not grounded, so it

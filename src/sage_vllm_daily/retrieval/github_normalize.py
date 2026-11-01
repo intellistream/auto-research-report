@@ -347,39 +347,6 @@ def normalize_pr(window, root, repository, number, raw, by_path):
             versioned=True,
         )
 
-    # The file list is content, not an event: it is versioned by the head commit it
-    # was observed at, so the same PR can carry several diffs without overwriting.
-    files_path = f"/repos/{repository}/pulls/{number}/files"
-    pages = by_path.get(files_path, [])
-    if pages:
-        summary, named = [], set()
-        for response in pages:
-            for obj in read_body(root, response):
-                name = obj.get("filename")
-                if not name or name in named:
-                    continue
-                named.add(name)
-                summary.append(
-                    {key: obj.get(key) for key in ("filename", "status", "additions", "deletions")}
-                )
-        material(
-            None,
-            pages[0],
-            "/",
-            "code_diff",
-            f"files:{data['head']['sha']}",
-            json.dumps(
-                {
-                    "base_sha": data["base"]["sha"],
-                    "head_sha": data["head"]["sha"],
-                    "files": sorted(summary, key=lambda entry: entry["filename"]),
-                },
-                sort_keys=True,
-            ),
-            link=url + "/files",
-            versioned=True,
-        )
-
     metadata = GitHubMetadata(
         repository=repository,
         pr_number=number,

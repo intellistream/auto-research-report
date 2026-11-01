@@ -10,7 +10,12 @@ from tempfile import TemporaryDirectory
 from sage.runtime import StopSignal
 
 from sage_vllm_daily.collectors.snapshot import read_snapshot
-from sage_vllm_daily.contracts.stages import EvidenceAttachment, PreparedInput
+from sage_vllm_daily.contracts.stages import (
+    EvidenceAttachment,
+    EvidenceGap,
+    OmittedMaterial,
+    PreparedInput,
+)
 from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
 from sage_vllm_daily.operators.analysis.explode import ExplodeCards
 from sage_vllm_daily.operators.report.collect import CollectCards
@@ -125,16 +130,171 @@ def snapshot_source():
     return {"events_in_snapshot": len(snapshot.events), "second_call": "StopSignal"}
 
 
+def synthetic_collection():
+    """A complete 1.1 bundle with one in-window event and two usable materials."""
+    from sage_vllm_daily.retrieval.contracts import (
+        Budget,
+        CollectionBundle,
+        GitHubMetadata,
+        GitHubSource,
+        Material,
+        QueryTrace,
+        RawResponse,
+        RetrievalRequest,
+        SourceEvent,
+        SourceOutcome,
+        SourceRecord,
+        Window,
+    )
+
+    repository, number = "vllm-project/vllm", 1
+    record_id = f"github:pull:{repository}:{number}"
+    url = f"https://github.com/{repository}/pull/{number}"
+    captured = datetime(2026, 10, 25, 1, tzinfo=timezone.utc)
+    materials = [
+        Material.create(
+            record_id=record_id,
+            object_id="body",
+            kind="pr_body",
+            url=url,
+            created_at=datetime(2026, 10, 24, 1, tzinfo=timezone.utc),
+            updated_at=datetime(2026, 10, 24, 2, tzinfo=timezone.utc),
+            captured_at=captured,
+            content="Synthetic kernel improvement body.",
+            response_id="example:response:1",
+            locator="/body",
+            temporality="captured_state_only",
+        ),
+        Material.create(
+            record_id=record_id,
+            object_id="issue_comment:8",
+            kind="issue_comment",
+            url=url + "#issuecomment-8",
+            created_at=datetime(2026, 10, 24, 7, tzinfo=timezone.utc),
+            updated_at=datetime(2026, 10, 24, 7, 30, tzinfo=timezone.utc),
+            captured_at=captured,
+            content="Synthetic measured 12.5 tok/s at 32 concurrent requests.",
+            response_id="example:response:2",
+            locator="/comment/8/body",
+            temporality="captured_state_only",
+        ),
+    ]
+    record = SourceRecord(
+        record_id=record_id,
+        source_type="github",
+        canonical_url=url,
+        title="Synthetic kernel improvement",
+        content="Synthetic kernel improvement body.",
+        observed_at=captured,
+        material_ids=[material.material_id for material in materials],
+        metadata=GitHubMetadata(
+            repository=repository,
+            pr_number=number,
+            node_id="PR_example",
+            author="example",
+            draft=False,
+            status_observed="merged",
+            head_sha="a" * 40,
+            base_sha="b" * 40,
+            created_at=datetime(2026, 10, 24, 1, tzinfo=timezone.utc),
+            updated_at=datetime(2026, 10, 24, 8, tzinfo=timezone.utc),
+            merged_at=datetime(2026, 10, 24, 8, tzinfo=timezone.utc),
+            closed_at=datetime(2026, 10, 24, 8, tzinfo=timezone.utc),
+            labels=[],
+        ),
+    )
+    event = SourceEvent(
+        event_id=f"{record_id}:merged:2026-10-24T08:00:00+00:00",
+        record_id=record_id,
+        event_type="merged",
+        occurred_at=datetime(2026, 10, 24, 8, tzinfo=timezone.utc),
+        date_membership="in_window",
+        time_basis="merged_at",
+        response_id="example:response:1",
+        locator="/merged_at",
+        material_ids=[material.material_id for material in materials],
+        date_note="Synthetic example event.",
+    )
+    request = RetrievalRequest(
+        window=Window.for_day(DAY),
+        sources=[GitHubSource(repositories=[repository])],
+        budget=Budget(),
+    )
+    return CollectionBundle(
+        schema_version="1.1",
+        run_id="example-collection",
+        request=request,
+        started_at=captured,
+        finished_at=captured,
+        status="complete",
+        records=[record],
+        events=[event],
+        materials=materials,
+        raw_responses=[
+            RawResponse(
+                response_id="example:response:1",
+                url=url,
+                captured_at=captured,
+                status_code=200,
+                body_sha256=hashlib.sha256(b"{}").hexdigest(),
+                body_bytes=2,
+            ),
+            RawResponse(
+                response_id="example:response:2",
+                url=url + "#issuecomment-8",
+                captured_at=captured,
+                status_code=200,
+                body_sha256=hashlib.sha256(b"{}").hexdigest(),
+                body_bytes=2,
+            ),
+        ],
+        queries=[
+            QueryTrace(
+                query_id="example-query",
+                repository=repository,
+                qualifier="merged",
+                start=request.window.start,
+                end_inclusive=request.window.end_exclusive,
+                total_count=1,
+                pages=1,
+                fetched=1,
+                response_ids=["example:response:1"],
+                status="complete",
+            )
+        ],
+        source_outcomes=[
+            SourceOutcome(
+                source_type="github",
+                status="complete",
+                planned_scopes=1,
+                completed_scopes=1,
+                useful_records=1,
+                requests=2,
+                pages=1,
+                raw_bytes=2,
+            )
+        ],
+    )
+
+
 def search_events():
-    complete = CollectionBundle.model_validate_json(
+    empty = CollectionBundle.model_validate_json(
         (EXAMPLES / "workflow/CollectionBundle.1.1-single.example.json").read_text(encoding="utf-8")
     )
-    batch = SearchEvents(complete, DAY, 20).execute()
-    assert batch["events"] == [] and batch["evidence"] == []
+    empty_batch = SearchEvents(empty, DAY, 20).execute()
+    assert empty_batch["events"] == [] and empty_batch["evidence"] == []
+
+    batch = SearchEvents(synthetic_collection(), DAY, 20).execute()
+    kinds = sorted(attachment.item.source_type for attachment in batch["evidence"])
+    assert len(batch["events"]) == 1 and kinds == ["issue_comment", "pr_body"]
+    assert batch["evidence_gaps"] == [] and batch["omitted"] == []
     guard = expect_error(ValueError, lambda: SearchEvents(example_bundle(), DAY, 20).execute())
     return {
         "events_in_1_1_example": 0,
         "evidence_in_1_1_example": 0,
+        "events_with_evidence": len(batch["events"]),
+        "evidence_items": len(batch["evidence"]),
+        "evidence_kinds": kinds,
         "failed_collection_guard": guard,
     }
 
@@ -201,7 +361,43 @@ def explode_cards():
     error = expect_error(
         ValueError, lambda: ExplodeCards("duplicate", guard()).execute({"cards": [card, card]})
     )
-    return {"messages": 3, "zero_cards": "EmptyBatch", "duplicate_id": error}
+
+    # A flattened handoff must not rebuild evidence from the joined body.
+    flattened = card.model_copy(update={"evidence_items": []})
+    flattened_messages = ExplodeCards("flattened", guard()).execute(
+        {"cards": [flattened], "body_semantics": "flattened_summary"}
+    )
+    legacy_messages = ExplodeCards("legacy", guard()).execute(
+        {"cards": [card.model_copy(update={"evidence_items": []})]}
+    )
+
+    # A prefix may be completed by a longer observation at the same locator.
+    prefix = truncated_item(card.card_id)
+    completed = prefix.model_copy(update={"text": prefix.text + " extended", "truncated": False})
+    merged = ExplodeCards("merge", guard()).execute(
+        {"cards": [card.model_copy(update={"evidence_items": [prefix, completed]})]}
+    )
+    return {
+        "messages": 3,
+        "zero_cards": "EmptyBatch",
+        "duplicate_id": error,
+        "flattened_evidence": len(flattened_messages[0].card.evidence_items),
+        "legacy_body_evidence": len(legacy_messages[0].card.evidence_items),
+        "merged_len": len(merged[0].card.evidence_items),
+        "merged_text": merged[0].card.evidence_items[0].text,
+    }
+
+
+def truncated_item(card_id):
+    return EvidenceItem(
+        item_id=f"{card_id}:prefix",
+        source_type="issue_comment",
+        locator="https://example.invalid/comment/8",
+        text="measured 12.5 ",
+        retrieved_at=datetime(2026, 10, 25, tzinfo=timezone.utc),
+        retrieved_round=0,
+        truncated=True,
+    )
 
 
 def rework_cards():
@@ -241,12 +437,80 @@ def review_agent_node():
             assert failed.status == "escalated"
         finally:
             broken.close()
+        gap_message = fresh_message()
+        gap_message.context.batch["evidence"] = []
+        gap_message.context.batch["evidence_gaps"] = [
+            EvidenceGap(
+                event_id=gap_message.card.card_id,
+                record_id="github:pull:example:1",
+                reason="no_materials",
+                cause="Record has no archived material",
+            )
+        ]
+        gap_message = node.execute(gap_message)
+
+        truncated_message = fresh_message()
+        truncated_item = truncated_message.card.evidence_items[0].model_copy(
+            update={"truncated": True}
+        )
+        truncated_message.context.batch["evidence"] = [
+            EvidenceAttachment(
+                event_id=truncated_message.card.card_id,
+                record_id="github:pull:example:1",
+                material_id=truncated_item.item_id,
+                sha256=hashlib.sha256(truncated_item.text.encode("utf-8")).hexdigest(),
+                item=truncated_item,
+                truncated=True,
+            )
+        ]
+        truncated_message.context.batch["evidence_gaps"] = []
+        truncated_message = node.execute(truncated_message)
+
+        backfilled_message = fresh_message()
+        backfilled_message.context.batch["evidence"] = []
+        backfilled_message.context.batch["evidence_gaps"] = [
+            EvidenceGap(
+                event_id=backfilled_message.card.card_id,
+                record_id="github:pull:example:1",
+                reason="no_materials",
+                cause="Record has no archived material",
+            )
+        ]
+        backfilled_message.card.evidence_items.append(
+            truncated_item.model_copy(update={"item_id": "example-backfill", "retrieved_round": 1})
+        )
+        backfilled_message = node.execute(backfilled_message)
+
+        omitted_message = fresh_message()
+        omitted_message.context.batch["evidence"] = []
+        omitted_message.context.batch["evidence_gaps"] = []
+        omitted_message.context.batch["omitted"] = [
+            OmittedMaterial(
+                event_id=omitted_message.card.card_id,
+                material_id="example-omitted-comment",
+                cause="Character budget left less than the minimum prefix",
+            )
+        ]
+        omitted_message = node.execute(omitted_message)
+
         return {
             "status": message.status,
             "review_status": message.card.review_status,
             "card_round": message.card.round,
             "relevant": message.card.analysis.relevant,
             "missing_live_config": failed.status,
+            "gap_blocks_pass": gap_message.status,
+            "gap_note": gap_message.review_log[-1]["evidence_completeness"]["gap"],
+            "truncated_still_passes": truncated_message.status,
+            "truncated_count": truncated_message.review_log[-1]["evidence_completeness"][
+                "truncated"
+            ],
+            "backfilled_passes": backfilled_message.status,
+            "backfilled_count": backfilled_message.review_log[-1]["evidence_completeness"][
+                "backfilled"
+            ],
+            "omitted_still_passes": omitted_message.status,
+            "omitted_count": omitted_message.review_log[-1]["evidence_completeness"]["omitted"],
         }
     finally:
         node.close()

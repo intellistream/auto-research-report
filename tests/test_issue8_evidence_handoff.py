@@ -517,3 +517,57 @@ def test_research_agent_keeps_body_fallback_for_legacy_callers(snapshot):
 
     assert seen == [f"{event.event_id}:body"]
     assert card.evidence_items[0].item_id == f"{event.event_id}:body"
+
+
+def test_prefix_is_completed_through_the_review_graph(snapshot, card_graph_runner):
+    """Cross-operator: the review loop replaces a prefix with the full observation."""
+    from test_review_graph import RoundsReviewer, ScriptedResearcher
+
+    from sage_vllm_daily.agents import Budget
+    from sage_vllm_daily.schemas import EvidenceCard, SearchOutcome
+
+    event = snapshot.events[0]
+    full = "measured 12.5 tok/s at 32 concurrent requests"
+    prefix = EvidenceItem(
+        item_id=f"github:pull:{event.repository}:{event.pr_number}:issue_comment:8",
+        source_type="issue_comment",
+        locator=f"https://github.com/{event.repository}/pull/{event.pr_number}#issuecomment-8",
+        text="measured 12.5 ",
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+        truncated=True,
+    )
+    card = EvidenceCard(
+        event=event,
+        analysis=_analysis(),
+        analysis_source="fixture",
+        evidence_items=[prefix],
+    )
+
+    class CompletingSearcher:
+        def search(self, card, issues, round):
+            item = prefix.model_copy(
+                update={"text": full, "truncated": False, "retrieved_round": round}
+            )
+            outcomes = [
+                SearchOutcome(issue_id=issue.issue_id, found=True, new_item_ids=[item.item_id])
+                for issue in issues
+            ]
+            return [item], outcomes
+
+    batch = card_graph_runner(
+        {
+            "cards": [card],
+            "budgets": {card.card_id: Budget.from_config(card.card_id, guard(), clock=lambda: 0.0)},
+        },
+        guard(),
+        reviewer=RoundsReviewer(rounds=2, search=True),
+        searcher=CompletingSearcher(),
+        researcher=ScriptedResearcher(),
+    )
+
+    kept = batch["cards"][0].evidence_items
+    assert [item.item_id for item in kept] == [prefix.item_id], "identity survives the upgrade"
+    assert kept[0].text == full
+    assert kept[0].truncated is False
+    assert batch["review_log"][0]["added_evidence"][0]["text"] == full

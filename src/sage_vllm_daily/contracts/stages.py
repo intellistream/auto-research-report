@@ -55,6 +55,8 @@ class EvidenceAttachment(Handoff):
             raise ValueError("Evidence text does not match its digest")
         if self.item.retrieved_round != 0:
             raise ValueError("Initial evidence must be retrieved in round 0")
+        if self.truncated != self.item.truncated:
+            raise ValueError("Attachment and item must agree on whether text is a prefix")
         return self
 
 
@@ -87,12 +89,27 @@ class EvidenceGap(Handoff):
         return self
 
 
+class OmittedMaterial(Handoff):
+    """A material of a selected event that analysis did not receive.
+
+    `EvidenceGap` means the event reached analysis with no evidence at all. This is
+    the partial case: the event has evidence, and these materials were left out by
+    the character budget, the eligibility rules or the cutoff. Keeping them in one
+    list is what stops "some evidence" from being read as "complete evidence".
+    """
+
+    event_id: str = Field(min_length=1)
+    material_id: str = Field(min_length=1)
+    cause: str = Field(min_length=1)
+
+
 class PreparedInput(Handoff):
     snapshot: Snapshot
     events: list[RawEvent]
     # Optional so old batches and checkpoints keep validating unchanged.
     evidence: list[EvidenceAttachment] = Field(default_factory=list)
     evidence_gaps: list[EvidenceGap] = Field(default_factory=list)
+    omitted: list[OmittedMaterial] = Field(default_factory=list)
     # `event.body` is a verbatim single material only on the legacy snapshot path;
     # `snapshot_v1` joins several materials into one string.
     body_semantics: Literal["single_material", "flattened_summary"] = "single_material"
@@ -144,6 +161,25 @@ class PreparedInput(Handoff):
                 raise ValueError("Excluded materials require at least one entry")
             if gap.event_id in by_event:
                 raise ValueError("An event with evidence cannot claim it is missing")
+        return self
+
+    @model_validator(mode="after")
+    def omitted_accounted(self):
+        selected = {event.event_id for event in self.events}
+        attached = {(item.event_id, item.material_id) for item in self.evidence}
+        gapped = {gap.event_id for gap in self.evidence_gaps}
+        seen: set[tuple[str, str]] = set()
+        for entry in self.omitted:
+            if entry.event_id not in selected:
+                raise ValueError("Omitted material belongs to an unselected event")
+            key = (entry.event_id, entry.material_id)
+            if key in seen:
+                raise ValueError("Duplicate omitted material for one event")
+            seen.add(key)
+            if key in attached:
+                raise ValueError("An attached material cannot also be omitted")
+            if entry.event_id in gapped:
+                raise ValueError("An event with a gap already lists what it lacks")
         return self
 
     def evidence_index(self) -> dict[str, list[EvidenceItem]]:

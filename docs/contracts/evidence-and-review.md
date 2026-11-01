@@ -79,7 +79,10 @@ locator: NonEmptyText
 text: NonEmptyText
 retrieved_at: AwareDatetime
 retrieved_round: int = Field(ge=0, strict=True)
+truncated: bool = Field(default=False, strict=True)
 ```
+
+`truncated` 表示 `text` 只是 `locator` 处材料的前缀。后续补查得到同一地址的更长文本时，按 `evidence_upgrade.merge_same_locator` 就地补齐（保留 `item_id` 与 `locator`，引文继续有效）；内容不是前缀延伸或来源身份不同则拒绝，不覆盖已观测证据。
 
 ### ReviewIssue
 

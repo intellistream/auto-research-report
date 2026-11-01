@@ -160,6 +160,44 @@ def test_dedup_existing_and_within_round_and_share_issue_results(card, monkeypat
     assert outcomes[0].new_item_ids == []
 
 
+def test_truncated_prefix_is_completed_by_a_full_observation(card, monkeypatch):
+    """A shorter prefix may grow into the full text at the same locator."""
+    prefix = item(
+        "github:pull:vllm-project/vllm:1:issue_comment:8", text="Kernel measured "
+    ).model_copy(update={"truncated": True})
+    card.evidence_items = [prefix]
+    full = prefix.model_copy(
+        update={"text": "Kernel measured 12.5 tok/s at 32 concurrent requests.", "truncated": False}
+    )
+    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [full])
+    search = agent(card)
+
+    items, outcomes = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
+
+    assert [i.item_id for i in items] == [prefix.item_id], "the completion must be handed over"
+    assert items[0].text == full.text
+    assert items[0].truncated is False
+    assert outcomes[0].found and outcomes[0].new_item_ids == [prefix.item_id]
+
+
+def test_conflicting_text_at_the_same_locator_is_refused(card, monkeypatch):
+    """Different content is never merged into a delivered item."""
+    delivered = item(
+        "github:pull:vllm-project/vllm:1:issue_comment:8", text="Kernel measured "
+    ).model_copy(update={"truncated": True})
+    card.evidence_items = [delivered]
+    rewritten = delivered.model_copy(
+        update={"text": "Something else entirely.", "truncated": False}
+    )
+    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [rewritten])
+    search = agent(card)
+
+    items, outcomes = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
+
+    assert items == [], "a rewrite must not replace observed evidence"
+    assert not outcomes[0].found
+
+
 def test_empty_search_falls_back_then_not_found(card, monkeypatch):
     monkeypatch.setattr(github, "pr_files", lambda **kwargs: [])
     search = agent(card)

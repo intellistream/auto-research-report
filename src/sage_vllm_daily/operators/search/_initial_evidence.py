@@ -9,7 +9,12 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from sage_vllm_daily.contracts.stages import EvidenceAttachment, EvidenceGap, ExcludedMaterial
+from sage_vllm_daily.contracts.stages import (
+    EvidenceAttachment,
+    EvidenceGap,
+    ExcludedMaterial,
+    OmittedMaterial,
+)
 from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.schemas import EvidenceItem
 
@@ -149,6 +154,7 @@ class EvidencePlan:
     selections: dict[str, list[str]]
     limits: dict[str, int]
     gaps: list[EvidenceGap]
+    omitted: list[OmittedMaterial]
 
 
 def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
@@ -169,6 +175,7 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
     selections: dict[str, list[str]] = {}
     limits: dict[str, int] = {}
     gaps: list[EvidenceGap] = []
+    omitted: list[OmittedMaterial] = []
     total = 0
     for event_id in event_ids:
         event = _eligible_event(bundle, event_id, as_of)
@@ -241,7 +248,11 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
             )
             continue
         selections[event_id] = selected
-    return EvidencePlan(selections=selections, limits=limits, gaps=gaps)
+        # The event has evidence, so the loss is partial: say exactly what it missed
+        # instead of leaving "some evidence" to be read as "complete evidence".
+        for material_id, cause in [*excluded, *dropped]:
+            omitted.append(OmittedMaterial(event_id=event_id, material_id=material_id, cause=cause))
+    return EvidencePlan(selections=selections, limits=limits, gaps=gaps, omitted=omitted)
 
 
 def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
@@ -275,6 +286,9 @@ def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
                 text=text,
                 retrieved_at=material.captured_at,
                 retrieved_round=0,
+                # The item is what later rounds compare against, so the prefix flag
+                # belongs on it; the attachment mirrors it.
+                truncated=limit is not None and limit < len(material.content),
             )
         )
     return items
@@ -335,7 +349,7 @@ def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_char
                     response_id=material.response_id,
                     sha256=hashlib.sha256(item.text.encode("utf-8")).hexdigest(),
                     item=item,
-                    truncated=len(item.text) < len(material.content),
+                    truncated=item.truncated,
                 )
             )
     return attachments
