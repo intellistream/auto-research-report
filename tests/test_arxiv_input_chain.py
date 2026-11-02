@@ -590,3 +590,47 @@ def test_the_report_renders_a_paper_from_the_archived_chain(tmp_path):
     assert "first_submission" in published
     assert "GitHub PR" not in published
     assert "KV cache study" in rendered["report"]
+
+
+# --- boundaries ------------------------------------------------------------
+
+
+def test_two_papers_stay_two_units(tmp_path):
+    bundle = collect(
+        tmp_path / "collection",
+        arxiv_pages={
+            0: feed(entry("2610.00001v1"), 2, 0),
+            1: feed(entry("2610.00002v1", title="Another study"), 2, 1),
+        },
+    )
+    batch = search(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
+
+    assert len(batch["events"]) == 2
+    assert [unit.source_identity for unit in batch["units"]] == ["2610.00001", "2610.00002"]
+    assert {unit.unit_id for unit in batch["units"]} == {
+        "arxiv:2610.00001@v1",
+        "arxiv:2610.00002@v1",
+    }
+
+
+def test_a_paper_outside_the_window_is_not_selected(tmp_path):
+    bundle = collect(
+        tmp_path / "collection",
+        arxiv_pages={0: feed(entry(published="2026-10-22T02:00:00Z"), 1, 0)},
+    )
+    assert bundle.status == "complete"
+    assert bundle.queries[0].outside_window == 1
+
+    snapshot = project_events(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
+
+    assert snapshot.events == []
+
+
+def test_a_github_only_collection_keeps_the_legacy_one_card_per_event_mapping(tmp_path):
+    """The typed projection must not change what a GitHub-only run produces."""
+    bundle = collect(tmp_path / "collection", github=True)
+    batch = search(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
+
+    assert batch["events"], "the PR contributes events"
+    assert batch["units"] == [], "no papers means no units; the legacy mapping stays"
+    assert {event.source_type for event in batch["events"]} == {"github"}

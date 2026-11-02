@@ -267,3 +267,77 @@ class PreparedInput(Handoff):
    补"归档 head commit 且不晚于截止"的见证并放开这条校验，否则 PR 级聚合无法启用。
 6. `code_diff` 的 base/head 联合标识尚未落地（当前材料身份只含 head），Stage 4 需按
    §4.2.2 的约束在 locator 上带 `@base..head`。
+
+## 9. Stage 2：论文进入主链（已实现）
+
+### 9.1 接入方式
+
+`snapshot_v1` 仍是 GitHub-only 的兼容导出，旧 `run --input` 与既有归档不受影响。新增
+`retrieval/projection.py::project_events`：GitHub 事件复用 `snapshot_v1` 的结果，arXiv 记录
+逐条转成 `PaperEvent`。`SearchEvents` 与 `run --collection` 都改用该投影，避免"用于 provenance
+检查的快照"和"交给分析的快照"各说一套。
+
+`PaperEvent` 的每个字段都来自归档：`event_id` 取 `SourceEvent.event_id`，`version` 取归档
+Atom 条目版本，`url` 优先取 archive 的 `atom_id`（所以 v2 不会被无版本后缀的 `abs` 地址冒充），
+时间为 published 与记录观察时间，正文为归档摘要。`map_paper` 目前只产出 `first_submission`，
+因此**观测到 v2 仍记为 first_submission**，不编造 `version_update`。
+
+### 9.2 证据
+
+`_initial_evidence` 去掉两处来源限制而不是分叉：允许 `paper_abstract` 材料，事件资格不再要求
+`source_type=="github"`。一个小映射表把材料 kind 变成证据类型（`paper_abstract → arxiv_abstract`，
+`code_diff → diff`），证据身份、response ID、locator、sha256、截断与时间语义全部沿用。
+
+论文的损失都是显式的：摘要晚于截止 → `EvidenceGap(material_excluded)` 并列出材料与原因；
+摘要超预算 → 置 `truncated` 的前缀；连最小前缀都放不下 → `char_budget`；归档没有正文 →
+投影直接报错（采集器已拒绝空 Atom summary，这条只在损坏归档上触发）。
+
+### 9.3 分析
+
+`research_paper.md` 只对论文单位生效，规则包括：摘要未写实验不等于论文没有实验；设计目标
+不等于实测结果；摘要级结论不得写成已验证的硬件性能。`ResearchAgent.analyze_unit` 复用同一个
+`Analysis` schema、同一套数字校验与逐字引用规则，只切换主题提示词与元数据；运行身份用
+`unit.unit_id`，所以预算与 trace 仍与循环使用的卡片 ID 一致。
+
+`AnalyzeEvents` 不再拒绝单位输入：有 annotations 走 fixture，否则逐单位调用 `analyze_unit`。
+GitHub-only 批次仍然不产生单位（`units_for` 只在批次含论文时生效），因此旧链路逐位不变。
+
+### 9.4 下游
+
+- `completeness()` 原本按 `card_id` 找缺口，单位卡的 `card_id` 是单位 ID，会把缺口全部漏掉；
+  现在先解析卡片覆盖的事件集合。
+- reviewer 上下文与相关性重分析改用单位主题，不再读 `card.event`。
+- 报告已把单位卡路由到 `publications`；端到端测试从归档链路证明论文标题、事件与 arXiv 身份
+  出现在报告里。
+
+### 9.5 有界真实样本
+
+2026-10-30、查询 `all:"KV cache"`、分类 `cs.LG`、单次请求、`max_records=5`：
+
+| 项 | 值 |
+| --- | --- |
+| 采集状态 | `complete`，`useful_records=3`，`requests=1` |
+| 回放 | `complete`，事件 3、材料 3 |
+| 投影出的单位 | `arxiv:2610.40943@v1`、`arxiv:2610.41291@v1`、`arxiv:2610.41480@v1` |
+| 首轮证据 | 3 条 `arxiv_abstract`，0 缺口 |
+| 报告 | `publications` 栏 3 条 |
+
+结论仅限"链路可运行且证据可追溯"，不构成模型质量验收（本阶段未调用真实模型）。
+
+## 10. Stage 3 继承项（吸收 2026-11-02 PR #22 评论）
+
+该评论补充了原第 2 点的预期，**改变的是 Stage 3 的目标，不改本阶段实现**：
+
+1. **单位是 PR，不是 (PR, 版本)**。同一批次内一个 PR 一张卡；当天的更新、评论、合并都汇总到
+   这张卡。`unit_id` 里的版本因此要从身份中移出，改成卡片上"声明的被分析版本"。
+2. **必须有"采用哪个版本"的显式声明**，结论对应该版本；版本更新时更新该 PR 的分析，而不是
+   按版本拆卡。
+3. **本文档 §4.2 的"未证明版本只允许一个事件"必须被替换**。它的动机是防止两个未证明单位撞号；
+   在"一个 PR 一张卡"下，正确约束是**每个 `源+标识` 每批次至多一个单位**，撞号问题由这条消除，
+   未知版本就可以合法覆盖当天多个事件，并把版本声明为未知。
+4. 待确认：评论说"版本更新后更新该 PR 的分析"。若指同批次内选最新版本、一张卡，与本设计一致；
+   若指跨批次增量更新同一张卡，则与"每次运行产出独立卡片、审查历史不回溯修改"冲突，需要
+   Report/Review 明确后再定，不在 Stage 3 擅自实现。
+
+Stage 3 落地时，`units_for` 是唯一需要改分组逻辑的地方；`AnalyzeEvents`、报告与审查已经按
+单位工作。

@@ -51,7 +51,7 @@
 | `event_ids` | 按入选顺序列出的事件 ID；至少一个。`version_identity` 为 `None` 时必须恰好一个——未经版本证明的多个事件不得共享分析单位 |
 | `title` / `url` | 被分析对象自身的标题与链接，不从某条事件里挑代表 |
 
-`PreparedInput.units` 默认为空，表示旧的逐事件映射；非空时必须**恰好分区** `events`：没有事件被两个单位认领、没有一个入选事件漏掉、单位内每个事件与单位的来源与版本一致、单位 URL 就是其事件上报的 URL。这条校验是"同一 PR 同一版本聚合、不同版本隔离、版本未知不伪造成已知"的唯一落点。
+`PreparedInput.units` 默认为空，表示旧的逐事件映射；当前由 `SearchEvents` 在**批次含论文**时生成（论文没有 PR 身份，不能是事件级卡片）。非空时必须**恰好分区** `events`：没有事件被两个单位认领、没有一个入选事件漏掉、单位内每个事件与单位的来源与版本一致、单位 URL 就是其事件上报的 URL。这条校验是"同一 PR 同一版本聚合、不同版本隔离、版本未知不伪造成已知"的唯一落点。
 
 `AnalyzedBatch` 与 `AnalysisCheckpoint` 在 `units` 非空时按单位序对齐，并检查卡片重述的事件与交接的 `events` 逐字段相等。卡片可以携带事件副本，但不能改写它——同 ID 事件被改了时间、标题、正文或状态，在交接处即被拒绝，下游无需重复判断。
 
@@ -87,4 +87,4 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 离线阶段只接受 synthetic provenance，日期必须与筛选事件一致。分析阶段必须提供 fixture annotations；报告阶段不能接受尚未终结且未显式关闭审查的卡片。阶段输出可按顺序作为下一阶段输入，具体命令见[离线调试](../offline-debugging.md)。
 
-搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认快照链不变。仍只投影 GitHub 事件，arXiv 材料尚未进入首次分析；本页的单位与论文事件契约只说明**分析侧已能承载**它们，采集侧的生产接线属后续阶段，不能把此页理解为已经完成多来源主链。
+搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`）。arXiv 论文现已由 typed projection 转为 `PaperEvent` 并进入首次分析，摘要作为 `arxiv_abstract` 证据；GitHub-only 采集仍走旧的逐事件映射，输出不变。**单位粒度仍是临时的**：每个事件一个单位，PR 级聚合属 Stage 3。

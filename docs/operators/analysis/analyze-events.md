@@ -4,7 +4,7 @@
 
 分类：事件分析与卡片生成。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-02；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-02（Stage 2）；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
@@ -16,7 +16,7 @@
 
 ## 职责与流程位置
 
-SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。默认按事件顺序各生成一张卡；当上游交接声明了 `units` 时，改为按分析单位生成一张卡，卡片携带该单位覆盖的全部事件。单位只在版本可证明时才聚合多个事件：论文用 Atom 版本，GitHub 目前无法证明事件属于哪个 commit，因此一个 GitHub 单位只含一个事件、`version_identity` 必须为空。两条作用域都只使用交接的首轮证据，并拒绝代理改写或遗漏证据。annotations 存在则校验 Analysis 并构造 fixture 卡，否则为每卡创建共享 Budget 并调用 ResearchAgent.analyze；模型模式的单位分析尚未接线，遇到 `units` 会明确报错而不是降级为逐事件分析。后续审查、补查、修订继续使用该预算。提示词为 agents/prompts/research_system.md；修订不是在本节点完成。
+SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。默认按事件顺序各生成一张卡；当上游交接声明了 `units` 时，改为按分析单位生成一张卡，卡片携带该单位覆盖的全部事件。单位只在版本可证明时才聚合多个事件：论文用 Atom 版本，GitHub 目前无法证明事件属于哪个 commit，因此一个 GitHub 单位只含一个事件、`version_identity` 必须为空。两条作用域都只使用交接的首轮证据，并拒绝代理改写或遗漏证据。annotations 存在则校验 Analysis 并构造 fixture 卡，否则为每卡创建共享 Budget 并调用 ResearchAgent：单事件卡走 `analyze`，单位卡走 `analyze_unit`——论文单位使用 `research_paper.md` 提示词，GitHub 单位沿用 `research_system.md`。同一批次可同时包含两类单位。后续审查、补查、修订继续使用该预算。提示词为 agents/prompts/research_system.md；修订不是在本节点完成。
 
 ## 接口与初始化
 
@@ -64,7 +64,7 @@ def execute(self, batch):
 
 ## 异常与限制
 
-配置错误在运行前拒绝；每个作用域（事件或单位）的annotation、结构、引用、模型或预算错误收集为AnalysisFailure，其中 `event_id` 记录失败作用域的卡片身份。处理完本批后，如有失败则保存AnalysisCheckpoint并抛InitialAnalysisFailed；已成功卡片保留，不生成正常报告。空events生成空cards。单位卡只能从 `evidence_items` 逐字引用，不能用某条事件的正文代替单位正文；因此没有证据的单位分析会以引用校验失败。卡片携带的事件必须与交接 `events` 逐字段相等——改了时间、标题或正文会在交接校验处被拒绝，而不是在下游。
+配置错误在运行前拒绝；每个作用域（事件或单位）的annotation、结构、引用、模型或预算错误收集为AnalysisFailure，其中 `event_id` 记录失败作用域的卡片身份。处理完本批后，如有失败则保存AnalysisCheckpoint并抛InitialAnalysisFailed；已成功卡片保留，不生成正常报告。空events生成空cards。单位卡只能从 `evidence_items` 逐字引用，不能用某条事件的正文代替单位正文；因此没有证据的单位分析会以引用校验失败。`PaperEvent` 不允许进入单事件卡路径，遇到时会明确报错（论文没有 PR 正文与状态），而不是在 PR 提示词里失败。卡片携带的事件必须与交接 `events` 逐字段相等——改了时间、标题或正文会在交接校验处被拒绝，而不是在下游。
 
 ## 状态与副作用
 

@@ -4,7 +4,7 @@
 
 分类：输入与筛选。SAGE类型：BatchFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-31。本文说明当前实现；示例使用已提交的合成采集包，不发真实 HTTP 请求。
+最近核对：2026-11-02。本文说明当前实现；示例使用已提交的合成采集包，不发真实 HTTP 请求。
 
 ## 图中位置
 
@@ -45,7 +45,7 @@ def execute(self):
 | --- | --- |
 | 无 execute 参数 | 采集包在构造时提供 |
 | 事件资格 | 属于报告日窗口；`occurred_at <= 窗口结束` |
-| 材料资格 | 仅 `pr_body`/`issue_comment`/`review_comment`；内容非空；`created_at`/`updated_at` 不晚于窗口结束；`captured_at` 不早于截止时间 |
+| 材料资格 | 仅 `pr_body`/`issue_comment`/`review_comment`/`paper_abstract`；内容非空；`created_at`/`updated_at` 不晚于窗口结束；`captured_at` 不早于截止时间 |
 | 缺口判定 | 与材料资格共用同一判定函数，因此不会选出随后被校验拒绝的材料 |
 | diff 资格 | `code_diff` 只在归档内存在同 head 的 `commit` 且其时间不晚于截止时才算证据；否则按原因拒绝 |
 | 去重 | 同一事件内按 locator 去重（同一评论可能同时映射为 issue_comment 与 review_comment） |
@@ -54,9 +54,10 @@ def execute(self):
 
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
-| `snapshot` | 由 `snapshot_v1(collection)` 导出的兼容快照 |
-| `events` | 当日事件，按发生时间排序 |
-| `evidence` | `EvidenceAttachment` 列表：携带 event/record/material/response 身份与 `sha256`；`truncated` 标记是否只保留了前缀 |
+| `snapshot` | typed projection：GitHub 事件沿用 `snapshot_v1`，arXiv 记录转为 `PaperEvent`（`retrieval/projection.py`）|
+| `events` | 当日事件，按发生时间排序；含 `RawEvent` 与 `PaperEvent` |
+| `units` | 仅当批次含论文时非空：每个事件一个 `AnalysisUnit`（论文用 arXiv 版本，GitHub 暂为 `@unknown:{event_id}`）；GitHub-only 批次为空，保持逐事件旧映射 |
+| `evidence` | `EvidenceAttachment` 列表：携带 event/record/material/response 身份与 `sha256`；`truncated` 标记是否只保留了前缀。`paper_abstract` 映射为 `EvidenceItem(source_type="arxiv_abstract")` |
 | `evidence_gaps` | `EvidenceGap` 列表：**零可用首轮证据**的事件一条，说明原因（记录缺失 / 无材料 / 材料不合格 / 字符预算）与被排除的材料 |
 | `omitted` | `OmittedMaterial` 列表：已有证据的事件里，因预算、截止时间或资格规则没有交付的材料；与 `evidence_gaps` 互斥 |
 | `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
@@ -69,7 +70,8 @@ def execute(self):
 - 事件数超过 `max_events`：失败，不静默截断。
 - 材料缺失或超字符预算**不再失败**：先按整份材料取舍，放不下的那一份保留前缀并置 `truncated`；连 200 字符前缀都放不下时整份丢弃。丢弃后该事件若仍有证据则记入 `omitted`，只有完全没有证据才生成 `evidence_gaps`（`char_budget`）。原先一处空 PR 正文拖垮整批的问题已修正。
 - 缺口事件进入分析时不再把拼接正文当 `pr_body`：`body_semantics=flattened_summary` 使 `ResearchAgent.analyze` 收到 `body_fallback=False`，`ExplodeCards` 也不再补 `#body` 条目。
-- 只投影 GitHub 事件；arXiv 论文未进入首次分析。
+- arXiv 论文以 `PaperEvent` 进入本算子：版本取自归档 Atom 条目，摘要缺失/晚于截止会转为缺口而不是静默丢弃；`PaperEvent` 不携带 repository/pr_number。
+- 论文不能是事件级卡片（没有 PR 正文与状态），因此含论文的批次统一用 `units` 表达。
 
 ## 状态与副作用
 
