@@ -109,3 +109,5 @@ flowchart LR
 下一步优先交付：按上面实验冻结人工标签，运行 C 对 B；再把编辑模板接到版本化 EditorialEntry/ApprovedEntry，先做单条离线闭环。接着实现补证后先重审、字段 patch 接纳与回退；最后由组稿组接十章结构与汇总。不要同时重做来源采集、整个 SAGE 图和文档渲染。
 
 接口同步：AnalyzeEvents、ReviewAgentNode、SearchAgentNode、ResearchAgentNode 页面已更新行为说明；公共业务 schema、18 个算子计数、SAGE 接线、负责人、fixture 输入均不变。`examples/operators/run_examples.py --all` 验证原接口；新增测试验证长限制上下文和修订 Prompt 隔离。编辑模板的字段形状是提案，不能冒充已发布公共契约。
+
+后续已完成 36 次输出的逐项模型辅助评阅，并整合 PR #22 进行真实 GitHub/Qwen 联调。实现、结果与未完成验收见[2026-11-02 联调记录](agent-loop-assisted-review-20261102.md)。不将开发集重跑通过率当作文案质量结论。

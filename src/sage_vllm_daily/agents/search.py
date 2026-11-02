@@ -9,6 +9,7 @@ fixed-version metadata before reading historical HTML and fails closed on dates.
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -26,6 +27,7 @@ from sage_vllm_daily.agents import (
     run_tool_loop,
 )
 from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.evidence_upgrade import CONFLICT, UPGRADE, merge_same_locator
 from sage_vllm_daily.lookup import arxiv, github
 from sage_vllm_daily.schemas import (
     Contract,
@@ -34,11 +36,12 @@ from sage_vllm_daily.schemas import (
     EvidenceItem,
     ReviewIssue,
     SearchOutcome,
+    card_pull_request,
 )
 
 Card = EvidenceCard | EvidenceCardV2
 SYSTEM_PROMPT = (Path(__file__).with_name("prompts") / "search_system.md").read_text("utf-8")
-_PR_TOOLS = ("pr_files", "pr_review_comments", "pr_issue_comments", "linked_issues")
+_PR_TOOLS = ("pr_body", "pr_files", "pr_review_comments", "pr_issue_comments", "linked_issues")
 _PAPER_TOOLS = ("paper_meta", "paper_tables", "paper_sections", "search_in_paper")
 
 
@@ -72,10 +75,12 @@ class _Registry(ToolRegistry):
 
 
 def _origin(card: Card) -> tuple[str, dict]:
+    pull = card_pull_request(card)
+    if pull is not None:
+        repository, number = pull
+        return "pr", {"repo": repository, "number": number}
     if isinstance(card, EvidenceCard):
-        return "pr", {"repo": card.event.repository, "number": card.event.pr_number}
-    if card.origin.kind == "github_pr":
-        return "pr", {"repo": card.origin.repository, "number": card.origin.pr_number}
+        return "unsupported", {}
     if card.origin.kind == "paper":
         # Do not infer an identity/version from untrusted source links or hints.
         identifier = card.origin.identifier.removeprefix("arXiv:").strip()
@@ -93,6 +98,12 @@ def _route(kind: str, hint: str) -> list[str]:
     hint = hint.casefold()
     routes = []
     if kind == "pr":
+        # An explicit source name outranks words in the question: "pr_body,
+        # recover the benchmark table" is not a request to inspect all code.
+        if re.search(r"\bpr_body\b", hint):
+            return ["pr_body"]
+        if any(word in hint for word in ("pr_body", "正文", "opening body")):
+            routes.append("pr_body")
         if any(word in hint for word in ("diff", "benchmark", "基准", "补丁")):
             routes.append("pr_files")
         if "review_comment" in hint:
@@ -127,6 +138,7 @@ class SearchAgent:
         trace: Trace | None = None,
         as_of: datetime | None = None,
         max_tool_calls_per_round: int = 3,
+        max_evidence_chars_per_round: int = 24000,
         client: httpx.Client | None = None,
         transport: httpx.BaseTransport | None = None,
         api_key: str | None = None,
@@ -135,16 +147,24 @@ class SearchAgent:
     ):
         if type(max_tool_calls_per_round) is not int or max_tool_calls_per_round < 1:
             raise ValueError("max_tool_calls_per_round must be positive")
+        if type(max_evidence_chars_per_round) is not int or max_evidence_chars_per_round < 1:
+            raise ValueError("max_evidence_chars_per_round must be positive")
         if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
             raise ValueError("as_of must be timezone-aware")
         self.config, self.budget = config, budget
         self.trace = trace if trace is not None else Trace()
         self.as_of, self.max_tool_calls_per_round = as_of, max_tool_calls_per_round
+        self.max_evidence_chars_per_round = max_evidence_chars_per_round
         self.client, self.transport, self.api_key = client, transport, api_key
         self.github_client, self.arxiv_client = github_client, arxiv_client
         self._owns_arxiv = arxiv_client is None
         self._round_calls: dict[int, int] = {}
+        self._round_material_chars: dict[int, dict[str, int]] = {}
         self._paper_dates: dict[tuple, bool] = {}
+        # One agent belongs to one card run. Cache successful observations, including
+        # empty/filtered reads, so another review round cannot pay for the same read.
+        self._lookup_cache: dict[tuple, tuple[list[EvidenceItem], dict]] = {}
+        self._last_coverage: dict = {}
 
     def __enter__(self):
         return self
@@ -161,16 +181,20 @@ class SearchAgent:
         if kind == "pr":
             remaining = self.budget.remaining_seconds
             self.budget.check()
-            return getattr(github, name)(
+            report = github.RetrievalReport()
+            items = getattr(github, name)(
                 **identity,
-                **({"max_patch_chars": 6000} if name == "pr_files" else {}),
+                **({"max_patch_chars": 6000, "path_filter": query} if name == "pr_files" else {}),
                 retrieved_round=round,
                 as_of=self.as_of,
                 client=self.github_client,
+                report=report,
                 budget=github.GitHubBudget(
                     max_elapsed_seconds=remaining, timeout_seconds=min(10, remaining)
                 ),
             )
+            self._last_coverage = asdict(report)
+            return items
         return self._read_paper(identity, name, round, query=query, as_of=self.as_of)
 
     def _read_paper(self, identity, name, round, *, query, as_of):
@@ -224,37 +248,106 @@ class SearchAgent:
         self.budget.check()
         kind, identity = _origin(card)
         new: dict[str, EvidenceItem] = {}
-        known = {item.locator for item in card.evidence_items}
+        by_locator = {item.locator: item for item in card.evidence_items}
         ids = {item.item_id: item.locator for item in card.evidence_items}
         matches = {issue.issue_id: [] for issue in issues}
         cache = {}
+        observations = []
 
         def remaining():
             return self.max_tool_calls_per_round - self._round_calls.get(round, 0)
 
         registry = _Registry(remaining)
+        round_sizes = self._round_material_chars.setdefault(round, {})
 
         def invoke(name, issue_ids, query=None):
             self._round_calls[round] = self._round_calls.get(round, 0) + 1
+            if (name, query) in cache:
+                accepted = cache[name, query]
+                for issue_id in issue_ids:
+                    matches[issue_id] = list(dict.fromkeys([*matches[issue_id], *accepted]))
+                return {"already_inspected": True, "item_ids": accepted}
+            key = (kind, tuple(sorted(identity.items())), self.as_of, name, query)
             try:
-                items = self._read(kind, identity, name, round, query)
+                if key in self._lookup_cache:
+                    items, coverage = self._lookup_cache[key]
+                    route = "cached"
+                else:
+                    self._last_coverage = {}
+                    items = self._read(kind, identity, name, round, query)
+                    coverage = self._last_coverage
+                    self._lookup_cache[key] = (items, coverage)
+                    route = "network"
             except (github.EvidenceBudgetExceeded, arxiv.ArxivBudgetExceeded):
                 registry.budget_error = BudgetExceeded("lookup", self.budget.used)
                 raise registry.budget_error from None
             except BudgetExceeded as error:
                 registry.budget_error = error
                 raise
+            self.trace.record(
+                kind="search_coverage",
+                role="search",
+                card_id=card.card_id,
+                round=round,
+                tool=name,
+                route=route,
+                issue_ids=issue_ids,
+                returned_items=len(items),
+                coverage=coverage,
+            )
+            observations.append(
+                {"tool": name, "coverage": coverage, "returned_items": len(items), "route": route}
+            )
             accepted = []
+            omitted = 0
             for item in items:
                 item = EvidenceItem.model_validate(item.model_dump())
-                if arxiv.is_unavailable(item) or item.locator in known:
+                if arxiv.is_unavailable(item):
+                    continue
+                current = by_locator.get(item.locator)
+                if current is not None and current == item:
+                    continue
+                used_chars = sum(round_sizes.values())
+                previous_chars = round_sizes.get(item.locator, 0)
+                if used_chars - previous_chars + len(item.text) > self.max_evidence_chars_per_round:
+                    omitted += 1
+                    continue  # Keep whole tables/notes; never create a misleading cut row.
+                if current is not None:
+                    action, merged, conflict = merge_same_locator(current, item)
+                    if action == UPGRADE:
+                        # The delivered prefix can be completed in place; the identity
+                        # and locator stay, so quotes written against it remain valid.
+                        merged = merged.model_copy(update={"retrieved_round": round})
+                        by_locator[item.locator] = new[item.locator] = merged
+                        round_sizes[item.locator] = len(merged.text)
+                        accepted.append(merged.item_id)
+                    elif action == CONFLICT:
+                        self.trace.record(
+                            node="SearchAgent",
+                            event="evidence_conflict",
+                            locator=item.locator,
+                            reason=conflict,
+                        )
                     continue
                 if item.item_id in ids and ids[item.item_id] != item.locator:
                     raise ValueError("Evidence ID reused for another locator")
                 ids[item.item_id] = item.locator
-                new.setdefault(item.locator, item.model_copy(update={"retrieved_round": round}))
-                accepted.append(new[item.locator].item_id)
+                stored = item.model_copy(update={"retrieved_round": round})
+                new[item.locator] = by_locator[item.locator] = stored
+                round_sizes[item.locator] = len(stored.text)
+                accepted.append(stored.item_id)
             accepted = list(dict.fromkeys(accepted))
+            if omitted:
+                observations[-1]["omitted_by_context_budget"] = omitted
+                self.trace.record(
+                    kind="search_context_limit",
+                    role="search",
+                    card_id=card.card_id,
+                    round=round,
+                    tool=name,
+                    omitted_items=omitted,
+                    max_chars=self.max_evidence_chars_per_round,
+                )
             for issue_id in issue_ids:
                 matches[issue_id] = list(dict.fromkeys([*matches[issue_id], *accepted]))
             cache[(name, query)] = accepted
@@ -276,6 +369,8 @@ class SearchAgent:
             if name == "search_in_paper":
                 properties["query"] = {"type": "string", "minLength": 1, "maxLength": 200}
                 required.append("query")
+            if name == "pr_files":
+                properties["path_filter"] = {"type": "string", "minLength": 1, "maxLength": 200}
             registry.register(
                 name,
                 {
@@ -284,7 +379,9 @@ class SearchAgent:
                     "required": required,
                     "additionalProperties": False,
                 },
-                lambda issue_ids, query=None, name=name: invoke(name, issue_ids, query),
+                lambda issue_ids, query=None, path_filter=None, name=name: invoke(
+                    name, issue_ids, path_filter if name == "pr_files" else query
+                ),
                 allowed_domains=("github.com", "api.github.com")
                 if kind == "pr"
                 else arxiv.ALLOWED_DOMAINS,
@@ -319,6 +416,10 @@ class SearchAgent:
                 )
 
         if issues and names:
+            if kind == "pr" and any(
+                item.source_type == "pr_body" and item.truncated for item in card.evidence_items
+            ):
+                deterministic("pr_body", list(matches))
             # This preflight is an explicitly charged tool call, not a hidden fourth call.
             if kind == "paper" and self.as_of is not None:
                 key = (identity["arxiv_id"], identity["version"], self.as_of)
@@ -327,7 +428,35 @@ class SearchAgent:
             for issue in issues:
                 for name in _route(kind, issue.search_hint or ""):
                     deterministic(name, [issue.issue_id])
-            pending = [issue for issue in issues if not matches[issue.issue_id]]
+            # A nonempty file list/comment is not an answer to an experiment gap.
+            # Let the planner inspect what was returned before deciding to stop.
+            # A verified prefix->full-body upgrade completes an explicit body-read
+            # task mechanically. It does not settle the claim: Review still does.
+            body_completed = any(
+                previous.source_type == "pr_body"
+                and previous.truncated
+                and previous.locator in new
+                and not new[previous.locator].truncated
+                for previous in card.evidence_items
+            )
+            pending = [
+                i
+                for i in issues
+                if not (
+                    body_completed
+                    and matches[i.issue_id]
+                    and i.issue_type == "evidence_gap"
+                    and _route(kind, i.search_hint or "") == ["pr_body"]
+                )
+            ]
+            if len(pending) != len(issues):
+                self.trace.record(
+                    kind="search_plan",
+                    role="search",
+                    card_id=card.card_id,
+                    round=round,
+                    status="requested_body_completed",
+                )
             historical_paper_blocked = (
                 kind == "paper"
                 and self.as_of is not None
@@ -351,9 +480,23 @@ class SearchAgent:
                             json.dumps(
                                 {
                                     "card": card.model_dump(
-                                        mode="json", exclude={"review_history", "revision_notes"}
+                                        mode="json",
+                                        exclude={
+                                            "review_history": True,
+                                            "revision_notes": True,
+                                            "event": {"body"},
+                                            "analysis": {"evidence_quotes"},
+                                            "sources": True,
+                                            "evidence": True,
+                                            "evidence_items": True,
+                                        },
                                     ),
                                     "issues": [i.model_dump(mode="json") for i in pending],
+                                    "evidence_items": [
+                                        i.model_dump(mode="json") for i in by_locator.values()
+                                    ],
+                                    "attempted_tools": [name for name, _ in cache],
+                                    "lookup_coverage": observations,
                                     "remaining_tool_calls": remaining(),
                                 },
                                 ensure_ascii=False,

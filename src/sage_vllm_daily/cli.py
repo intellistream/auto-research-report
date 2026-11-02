@@ -10,7 +10,43 @@ from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_comm
 from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
 from sage_vllm_daily.orchestration.daily import run_pipeline
+from sage_vllm_daily.retrieval.arxiv_mapping import keyword_expression
 from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
+from sage_vllm_daily.retrieval.contracts import (
+    ArxivSource,
+    Budget,
+    GitHubSource,
+    RetrievalRequest,
+    Window,
+)
+
+
+def collection_request_for_run(args):
+    """Build the collection request behind `run --collect`.
+
+    The window comes from `--date`, so the command has one source of truth for the
+    reporting day; everything else reuses the shared retrieval contracts and the
+    default budget of `collect`.
+    """
+    if not getattr(args, "collect", False):
+        if args.repository or args.keyword or args.category:
+            raise ValueError("--repository, --keyword and --category require --collect")
+        return None
+    sources = []
+    if args.repository:
+        sources.append(GitHubSource(repositories=list(args.repository)))
+    if args.category and not args.keyword:
+        raise ValueError("--category requires --keyword")
+    if args.keyword:
+        sources.append(
+            ArxivSource(
+                queries=[keyword_expression(keyword) for keyword in args.keyword],
+                categories=list(args.category or []),
+            )
+        )
+    if not sources:
+        raise ValueError("--collect requires --repository, --keyword or --category")
+    return RetrievalRequest(window=Window.for_day(args.date), sources=sources, budget=Budget())
 
 
 def main() -> int:
@@ -22,8 +58,21 @@ def main() -> int:
     demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
     demo.add_argument("--examples", type=Path, default=Path("examples"))
     demo.add_argument("--analyzer", choices=["fixture", "llm"], default="fixture")
-    live = commands.add_parser("run", help="Analyze a standardized GitHub snapshot")
-    live.add_argument("--input", type=Path, required=True)
+    live = commands.add_parser("run", help="Analyze a snapshot, a collection, or fresh collection")
+    source = live.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path, help="Standardized snapshot JSON")
+    source.add_argument("--collection", type=Path, help="Verified 1.1 collection archive")
+    source.add_argument(
+        "--collect",
+        action="store_true",
+        help="Collect this day's sources first, then analyze them in one command",
+    )
+    live.add_argument(
+        "--repository", action="append", choices=["vllm-project/vllm", "vllm-project/vllm-ascend"]
+    )
+    live.add_argument("--keyword", action="append", help='arXiv phrase; encoded as all:"..."')
+    live.add_argument("--category", action="append", help="arXiv category, repeatable")
+    live.add_argument("--collection-root", type=Path, default=Path("collections"))
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
     )
@@ -63,6 +112,7 @@ def main() -> int:
         return 0
     synthetic = args.command == "demo"
     snapshot_path = args.examples / "events.json" if synthetic else args.input
+    collection_path = None if synthetic else getattr(args, "collection", None)
     annotations = (
         args.examples / "annotations.json" if synthetic and args.analyzer == "fixture" else None
     )
@@ -71,6 +121,9 @@ def main() -> int:
             snapshot_path,
             args.date,
             args.output,
+            collection_path=collection_path,
+            collection_request=None if synthetic else collection_request_for_run(args),
+            collection_root=getattr(args, "collection_root", Path("collections")),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,

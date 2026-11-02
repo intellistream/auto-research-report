@@ -59,6 +59,8 @@ class GitHubSource(Contract):
         min_length=1,
     )
     credential_env: str = Field(default="GITHUB_TOKEN", pattern=r"^[A-Z][A-Z0-9_]*$")
+    # Off by default: one extra request per PR, and the payload can be large.
+    archive_pull_files: bool = False
 
     @model_validator(mode="after")
     def unique(self):

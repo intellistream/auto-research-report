@@ -2,7 +2,7 @@
 
 基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报工具。系统将采集到的 PR 事件逐条分析，整理优化方法、性能结果及适用条件，经过审查后生成日报草稿。
 
-有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。SearchEvents 正在接入，当前版本仍支持[旧采集入口](docs/compatibility/collect.md)；arXiv 批量采集尚未接入日报主链。
+有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。`run --collect` 一条命令完成采集与首次分析（`SearchEvents`），`run --collection` 可复用已有采集包，默认 `run --input` 仍走快照链；旧 `collect` 命令与迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
 
 ## 接口文档与示例同步（强制）
 
@@ -15,7 +15,7 @@
 - **SAGE 数据流**：用 `LocalEnvironment` 执行从快照输入到草稿保存的流程；审查、补查、重写是三个独立算子，通过反馈边进入下一轮审查。
 - **自动审查与放行**：规则审查（零 token）+ LLM 审查；两层都没有 blocker / major 才放行。五种守卫防止死循环：连续相同问题、内容振荡、补查无新证据、单卡预算、轮数上限。未放行的卡进入日报“待核实”栏，不进入结论。
 - **定向补查**：按审查问题读取 GitHub PR 的 diff、评论、关联 issue，以及 arXiv 论文的章节和表格。
-- **兼容采集入口**：`collect` 可采集 GitHub PR 与 arXiv 论文，共享预算、归档和离线回放；尚未接入日报主链。使用方式见[兼容说明](docs/compatibility/collect.md)。
+- **兼容采集入口**：`collect` 可采集 GitHub PR 与 arXiv 论文，共享预算、归档和离线回放；`run --collect` 已可采集并分析 GitHub 事件，arXiv 论文尚未进入日报主链。使用方式见[兼容说明](docs/compatibility/collect.md)。
 - **可追溯**：每次运行保存证据卡、结构化报告、逐轮审查日志和模型调用 trace。
 - **评估**：`sage-daily eval` 用开发对照样本和埋错变体，统计检出率、误报率和错误放行率；对照样本仍待课题组审定。
 
@@ -94,11 +94,24 @@ flowchart LR
 - **汇总与报告审查**：`CollectCards` 收齐卡片并恢复原事件顺序，然后组稿。报告级审查在 `ReportReviewLoopOperator` 内部循环，CLI 默认只用规则审查；自动放行也不替代最终人工审核。
 - **保存产物**：输出 `report.md`、`report.json`，同时保留事件、卡片、两层审查日志、调用轨迹和运行清单。文件先写入 `.pending` 目录，完整写入后改名。详细字段及失败处理见[架构文档](docs/architecture.md#输出与失败语义)。
 
-SearchEvents 正在接入，当前版本仍支持旧采集入口；旧命令及迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
+`run --collection` 与 `run --collect` 都用 `SearchEvents` 取代上图前两个节点（快照读入与按日筛选）：前者复用已有归档，后者先跑一次 `collect` 链再回放。默认快照链不变，故图中未新增节点；旧命令与迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
 
 - **来源适配器在 `SourceRetrieval` 内部**，不是新算子：`collect_sources()` 按 `request.sources` 顺序串行调用 GitHub / arXiv 适配器，两者共用一个 `BudgetLedger`、一个 sha256 blob 库和一个 `raw/index.jsonl`。单个来源失败只产生该来源的 `Failure` 与 `SourceOutcome`，不吞掉另一来源的已得证据；聚合状态为全 complete → complete、全 failed → failed、其余 partial。
 - **标准产物差异**：GitHub 复用 `snapshot-v1.json`；arXiv 记录只写入 `collection.json`，不伪装成 `RawEvent`。`manifest.json` 的 `source_protocols` 记录每个来源的协议版本，`collection.json` 与 manifest 的 `schema_version` 必须一致，旧 1.0 归档仍可读取与回放。
 - **arXiv 缓存**：`--cache-dir`（默认 `<output>/.cache/arxiv`）保存成功且可解析的 Atom；命中时沿用原始 `captured_at`、另记 `reused_at`，不计网络请求但仍计页数与字节；`--offline-cache` 下未命中即失败。
+
+### 采集入口（可选，不在上图中）
+
+`run --collection` 与 `run --collect` 用 `SearchEvents` 替换上图的**读入快照 → 筛选·去重**两个节点，其余分析、审查、出稿完全复用。采集链是独立入口，按 [CONTRIBUTING](CONTRIBUTING.md) 第 8 条只画已实现并接入的执行链，故不并入日报主图；本图最近核对 **2026-10-31**。
+
+```mermaid
+flowchart LR
+    SourceRetrieval["<b>采集</b><br/>SourceRetrieval"] --> PersistCollectionCheckpoint["<b>保存归档</b><br/>PersistCollectionCheckpoint"] --> CollectionReceipt["<b>回执</b><br/>CollectionReceipt"]
+    Bundle["已验证采集包<br/>CollectionBundle"] --> SearchEvents["<b>筛事件 · 选材料</b><br/>SearchEvents"] --> AnalyzeEvents["<b>首次分析</b><br/>AnalyzeEvents"]
+```
+
+- `run --collect` 先跑上排采集链，再回放归档交给 `SearchEvents`；`run --collection` 直接复用已有归档。
+- 归档不是 `complete` 时入口拒绝出稿，不会静默生成草稿。
 
 **维护约定**：修改算子、连接、输入输出、并行度或产物时，在同一个 PR 中更新上图、说明和核对日期，并在 Markdown 预览中确认图没有重叠或裁切。样式类统一用 `arr` 前缀。详见 [协作规则](CONTRIBUTING.md)。
 
@@ -163,7 +176,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 代码入口与迁移说明见[项目目录与依赖边界](docs/contributing/project-layout.md)：`orchestration/` 组装生产流程，`operators/` 实现各段算子，`contracts/` 定义交接数据，`devtools/` 提供离线调试与协议导出。旧 `workflow/` 仅保留兼容导出。
 
-协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段目前仍以标准快照作为接入点，SearchEvents 的开发继续由独立工作承接。
+协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段有两条入口：`run --input` 走标准快照（`SnapshotSource → SelectDailyEvents`），`run --collection` / `run --collect` 走 `SearchEvents`（采集包 → 筛选事件与材料）。arXiv 论文尚未进入首次分析。
 
 新增[离线调试入口](docs/offline-debugging.md)：`sage-daily debug --stage search|analysis|review|report|all` 可按标准 JSON 独立运行子流程；`sage-daily debug --node AnalyzeEvents` 调用已有节点案例。默认不联网，各阶段 JSON 不含运行时预算和连接，重放不能当作生产断点恢复。
 
@@ -173,7 +186,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 | 方向 | 当前欠缺 | 完成标志 |
 | --- | --- | --- |
-| **采集（A）** | ① 没有采集→日报的一体化命令：`collect` 与 `run` 只能手动串联，且尚未在一次完整的真实采集上端到端跑通。② arXiv 已能按日批量发现并与 GitHub 共用一份 `CollectionBundle`，但双来源的完整真实运行仍受匿名 GitHub 额度与 arXiv 限流制约，尚无一次双来源全 complete 的实跑记录。③ 同一 PR 的跨日进展没有合并。 | 一条命令从采集到日报草稿；论文进入每日来源；采集缺口有明确记录 |
+| **采集（A）** | ① `run --collect` 已串联采集、回放与日报，但尚无一次完整真实采集到日报的端到端验证。② arXiv 已能按日批量发现并与 GitHub 共用一份 `CollectionBundle`，但论文尚未进入日报首次分析；双来源的完整真实运行仍受匿名 GitHub 额度与 arXiv 限流制约，尚无一次双来源全 complete 的实跑记录。③ 同一 PR 的跨日进展没有合并。 | 验证一次真实采集到日报草稿；论文进入每日来源；采集缺口有明确记录 |
 | **分析与评估（B）** | ① 重写成功率低：最近一次 119 次修订中 86 次失败（模型给出与原文相同的文本 28 次；条件其实在证据里，却试图记为“来源未说明” 17 次；记录“来源未说明”时漏写条件名 14 次）。② 正确卡误报 2–3/5，且同一张卡在不同运行中结果会翻转，目前只有单次运行数据。③ 只有 5 张 gold 卡，尚未经课题组审定；vllm-62850 的 gold 卡 `model` 应标注“不适用”。④ 日报主链仍用 v1 证据卡，v2 只用于评估；v2 卡被判“误判为不相关”时生产 Research 还不能重新分析，只能升级到“待核实”（离线评估中这一路径由脚本化 fake 完成，真实能力未验证）。⑤ “不相关”审查尚未用真实模型评估过，会给每张不相关卡增加一次审查调用。 | 修复后放行率明显提高且错误放行保持 0；约 30 张经审定的样本、多次运行的指标区间；主链切换到 v2 |
 | **集成与交付（C）** | ① 真实运行偏慢偏贵（约 50–80k token、30–40 秒/卡），全部串行，没有有界并发；默认预算偏小。② 节点异常仍会导致少量漏检（本次 1 例）。③ 没有持久化恢复、备用后端自动切换、定时调度。④ 报告级 LLM 审查 CLI 未接入；重点排序只按证据等级；Word 导出和发布未做。 | 一份真实日报在可接受时间内完成；中断可恢复；每日定时产出草稿 |
 | **负责人** | 人工审核入口仍只是 `needs_review` 标记：没有“谁审核、改了什么、发布哪一版”的记录；日报验收口径与模型调用预算待定。 | 审核记录可追溯；每周统计漏报、误报与人工修改时间 |

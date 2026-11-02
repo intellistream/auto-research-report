@@ -69,3 +69,5 @@ manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 完整来源/事件/材料及预算约束见[src/sage_vllm_daily/retrieval/contracts.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/retrieval/contracts.py)；已有[采集协议说明](../operator-contracts.md)可查阅细节。
 
 GitHub 1.1 离线回放支持历史仓库优先和当前限定符优先两种完整根计划；均从请求重建，并校验窗口、拆分树、预算及归档 URL。顺序无法单独证明采集器版本或归档真实性。
+
+`GitHubSource.archive_pull_files`（默认 `false`）会在每个 PR 上额外请求一次 `/files`，并归档该响应。归档结果是一条 `Material(kind="code_diff")`：内容为文件清单摘要与 `base_sha`/`head_sha`，`object_id` 以 head 提交为版本键，因此同一 PR 换 head 会得到新材料而不是覆盖旧材料；它不产生生命周期事件，自身也没有创建时间，因此只有归档内存在同一 head 的 commit 时才能被判定为某日证据。开启后每个 PR 多一次请求，`pages`/`requests` 统计与回放校验随之变化；不开启时归档与旧版本完全一致。

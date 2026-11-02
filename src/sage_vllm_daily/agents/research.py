@@ -15,7 +15,15 @@ from pathlib import Path
 from typing import Annotated, Literal, TypeVar
 
 import httpx
-from pydantic import Field, JsonValue, SkipValidation, StrictInt, ValidationError, field_serializer
+from pydantic import (
+    Field,
+    JsonValue,
+    SkipValidation,
+    StrictInt,
+    ValidationError,
+    create_model,
+    field_serializer,
+)
 
 from sage_vllm_daily.agents import (
     AgentHarness,
@@ -28,7 +36,12 @@ from sage_vllm_daily.agents import (
 )
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.review.llm_reviewer import _claim_text, _input
-from sage_vllm_daily.review.rules import _CONDITIONS, _has_condition, condition_names
+from sage_vllm_daily.review.rules import (
+    _CONDITIONS,
+    _has_condition,
+    condition_absence_confirmed,
+    condition_names,
+)
 from sage_vllm_daily.schemas import (
     Analysis,
     Contract,
@@ -55,6 +68,31 @@ _CHINESE_QUANTITY = re.compile(
 class _Citation(Contract):
     evidence_item_id: NonEmptyText
     quote: NonEmptyText
+
+
+# Delay Analysis's quote-required validator until span IDs have been resolved.
+# The business contract remains unchanged and is validated immediately afterwards.
+_Extraction = create_model(
+    "_Extraction",
+    __base__=Contract,
+    **{name: (field.annotation, deepcopy(field)) for name, field in Analysis.model_fields.items()},
+    evidence_span_ids=(list[NonEmptyText], Field(default_factory=list)),
+)
+
+
+def _initial_spans(items):
+    spans = {}
+    evidence = []
+    for item in items.values():
+        blocks = []
+        for text in re.split(r"(?:\r*\n[ \t]*){2,}", item.text):
+            if not text.strip():
+                continue
+            key = f"s{len(spans) + 1}"
+            spans[key] = text
+            blocks.append({"span_id": key, "text": text})
+        evidence.append({**item.model_dump(mode="json", exclude={"text"}), "spans": blocks})
+    return evidence, spans
 
 
 class _Values(Contract):
@@ -107,8 +145,25 @@ def _numbers(value: JsonValue) -> set[str]:
         return set().union(*(_numbers(item) for item in value))
     if value is None or isinstance(value, bool):
         return set()
-    text = unicodedata.normalize("NFKC", str(value))
-    return set(_NUMBER.findall(text)) | set(_CHINESE_QUANTITY.findall(text))
+    text = unicodedata.normalize("NFKC", str(value)).replace("−", "-")
+    # A compact count range (1-3) does not introduce a negative count. Standalone
+    # signed changes and scientific exponents retain their signs.
+    text = re.sub(r"(?<=\d)[-–—](?=\d)", " ", text)
+    cardinals = dict(zip("零一二三四五六七八九十", range(11), strict=True))
+    english = dict(
+        zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
+    )
+    words = {
+        str(english[w.lower()])
+        for w in re.findall(
+            r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
+        )
+    }
+    return (
+        {str(Decimal(token.replace(",", "")).normalize()) for token in _NUMBER.findall(text)}
+        | {str(cardinals.get(token, token)) for token in _CHINESE_QUANTITY.findall(text)}
+        | words
+    )
 
 
 def _revision_numbers(value):
@@ -378,31 +433,55 @@ class ResearchAgent:
                 "research", system, json.dumps(payload, ensure_ascii=False), schema, budget
             )
 
-    def analyze(self, event: RawEvent, evidence: Sequence[EvidenceItem] = ()) -> EvidenceCard:
-        """Extract a v1 Analysis, retaining event identity and initial evidence."""
-        body = EvidenceItem(
-            item_id=event.event_id + ":body",
-            source_type="pr_body",
-            locator=str(event.url),
-            text=event.body,
-            retrieved_at=event.observed_at,
-            retrieved_round=0,
-        )
-        items = _evidence([body, *evidence], 0)
-        return self._analyze(event, items, 0)
+    def analyze(
+        self, event: RawEvent, evidence: Sequence[EvidenceItem] = (), *, body_fallback: bool = True
+    ) -> EvidenceCard:
+        """Extract a v1 Analysis from the event and its initial evidence.
+
+        With explicit evidence the prompt uses only those items: the compatibility
+        snapshot flattens several materials into `event.body`, so re-labelling that
+        blob as the original PR body would both duplicate text and invent identity.
+        `body_fallback` keeps that synthesized body item for callers whose body is a
+        verbatim material; a handoff that declares a flattened body passes False, so
+        an event with no attached evidence is analyzed with no evidence at all.
+        """
+        items = [*evidence]
+        if not items and body_fallback:
+            items = [
+                EvidenceItem(
+                    item_id=event.event_id + ":body",
+                    source_type="pr_body",
+                    locator=str(event.url),
+                    text=event.body,
+                    retrieved_at=event.observed_at,
+                    retrieved_round=0,
+                )
+            ]
+        resolved = _evidence(items, 0)
+        return self._analyze(event, resolved, 0)
 
     def _analyze(self, event, items, round):
         """Shared complete analysis prompt, numeric checks and quote validation."""
+        evidence, spans = _initial_spans(items)
         analysis = self._run(
             event.event_id,
             round,
             SYSTEM_PROMPT,
             {
-                "event": event.model_dump(mode="json"),
-                "evidence": [item.model_dump(mode="json") for item in items.values()],
+                # The body is already represented by an evidence item when usable.
+                # A flattened body must not bypass the evidence selection boundary.
+                "event": event.model_dump(mode="json", exclude={"body"}),
+                "evidence": evidence,
             },
-            Analysis,
+            _Extraction,
         )
+        selected = getattr(analysis, "evidence_span_ids", [])
+        if any(key not in spans for key in selected):
+            raise ValueError("Unknown initial evidence span")
+        data = analysis.model_dump(mode="json", exclude={"evidence_span_ids"})
+        if selected:
+            data["evidence_quotes"] = list(dict.fromkeys(spans[key] for key in selected))
+        analysis = Analysis.model_validate(data)
         # Event metadata (title, PR number, timestamps) is also source material the
         # model may restate; performance numbers can still only come from evidence.
         metadata = [event.title, str(event.pr_number), event.repository]
@@ -472,44 +551,54 @@ class ResearchAgent:
         candidates = _candidates(card, issues)
         budget = self.budget or Budget(card.card_id, max_seconds=self.config.timeout_seconds)
         payload = {
-            "card": card.model_dump(mode="json", exclude={"revision_notes", "review_history"}),
+            "card": card.model_dump(
+                mode="json",
+                exclude={
+                    "revision_notes": True,
+                    "review_history": True,
+                    "evidence_items": True,
+                    "event": {"body"},
+                    "analysis": {"evidence_quotes"},
+                    "sources": True,
+                    "evidence": True,
+                },
+            ),
             "issues": [issue.model_dump(mode="json") for issue in issues],
             "candidate_units": candidates,
             "evidence": [item.model_dump(mode="json") for item in items.values()],
         }
-        proposal = self._run(
-            card.card_id,
-            card.round,
-            REVISE_PROMPT,
-            payload,
-            _Proposal,
-            budget=budget,
-        )
-        state, failures = {}, {}
-        result = self._apply(card, issues, items, proposal, candidates, state, failures)
-        retry = [issue for issue in issues if issue.issue_id in failures]
-        if retry:
-            payload = {
+        state = {}
+        result = card.model_copy(deep=True)
+        # Bound output size, while keeping original anchors and a shared conflict
+        # ledger across batches. A later issue cannot silently overwrite an edit.
+        for offset in range(0, len(issues), 2):
+            group = list(issues[offset : offset + 2])
+            request = {
                 **payload,
-                "issues": [issue.model_dump(mode="json") for issue in retry],
-                "candidate_units": {i.issue_id: candidates[i.issue_id] for i in retry},
-                "retry_errors": failures,
-                "instruction": "只修复 retry_errors 中的问题；其他问题的成功修订已保留。此为唯一一次补问。",
+                "issues": [i.model_dump(mode="json") for i in group],
+                "candidate_units": {i.issue_id: candidates[i.issue_id] for i in group},
             }
+            proposal = self._run(
+                card.card_id, card.round, REVISE_PROMPT, request, _Proposal, budget=budget
+            )
+            failures = {}
+            result = self._apply(card, group, items, proposal, candidates, state, failures)
+            retry = [issue for issue in group if issue.issue_id in failures]
+            if not retry:
+                continue
+            request.update(
+                issues=[i.model_dump(mode="json") for i in retry],
+                candidate_units={i.issue_id: candidates[i.issue_id] for i in retry},
+                retry_errors=failures,
+                instruction="只修复 retry_errors 中的问题；成功修订已保留。此为本组唯一一次补问。",
+            )
             try:
                 proposal = self._run(
-                    card.card_id,
-                    card.round,
-                    REVISE_PROMPT,
-                    payload,
-                    _Proposal,
-                    budget=budget,
+                    card.card_id, card.round, REVISE_PROMPT, request, _Proposal, budget=budget
                 )
             except BudgetExceeded:
                 raise
             except HarnessError:
-                # The bounded follow-up failed; keep the accepted first-pass
-                # edits and the static cannot_fix notes for the failed issues.
                 self.trace.record(
                     kind="research_retry",
                     role="research",
@@ -519,7 +608,7 @@ class ResearchAgent:
                     reason="Follow-up request failed",
                     issue_ids=[i.issue_id for i in retry],
                 )
-                return result
+                continue
             result = self._apply(card, retry, items, proposal, candidates, state, {})
         return result
 
@@ -801,6 +890,8 @@ class ResearchAgent:
             )
         ):
             raise _Rejected("条件在证据中可找到")
+        if not condition_absence_confirmed(card, name):
+            raise _Rejected("Evidence does not explicitly establish this condition as undisclosed")
         trial = card.model_dump(mode="json")
         content = trial["analysis"] if isinstance(card, EvidenceCard) else trial
         limitation = f"来源未说明 {name}"

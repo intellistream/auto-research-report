@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from typing import Protocol
 
 from sage_vllm_daily.agents.harness import Budget, BudgetExceeded
+from sage_vllm_daily.evidence_upgrade import UPGRADE, merge_same_locator
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.review.rules import rule_review
 from sage_vllm_daily.schemas import (
@@ -185,8 +186,16 @@ def _append_evidence(card: Card, items: list[EvidenceItem]) -> list[str]:
     added = []
     for item in items:
         item = EvidenceItem.model_validate(item.model_dump())
-        if item.locator in by_locator:
-            continue  # Keep the first observed contents, ID and retrieval time.
+        current = by_locator.get(item.locator)
+        if current is not None:
+            action, merged, _ = merge_same_locator(current, item)
+            if action != UPGRADE:
+                continue  # Keep the first observed contents, ID and retrieval time.
+            merged = merged.model_copy(update={"retrieved_round": card.round}, deep=True)
+            card.evidence_items[card.evidence_items.index(current)] = merged
+            by_locator[item.locator] = by_id[merged.item_id] = merged
+            added.append(merged.item_id)
+            continue
         if item.item_id in by_id:
             raise ValueError("Evidence ID reused for a different locator")
         item = item.model_copy(update={"retrieved_round": card.round}, deep=True)
@@ -236,7 +245,9 @@ def _search_round(card, search_issues, searcher, budget, round, empty_searches, 
         # Count actual new locators, never the searcher's found flag.
         new_ids = [key for key in outcome.new_item_ids if key in added]
         record["search_outcomes"].append(
-            outcome.model_copy(update={"new_item_ids": new_ids}).model_dump(mode="json")
+            outcome.model_copy(update={"new_item_ids": new_ids, "found": bool(new_ids)}).model_dump(
+                mode="json"
+            )
         )
         if issue.issue_type == "evidence_gap":
             empty_searches[issue.fingerprint] = (

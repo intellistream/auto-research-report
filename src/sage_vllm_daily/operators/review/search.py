@@ -10,11 +10,13 @@ class SearchAgentNode(_AgentNode):
     def make_agent(self, message):
         if self.demo:
             return demo_agents(message.card, message.budget)[1]
+        handoff_cutoff = message.context.batch.get("evidence_as_of")
+        cutoffs = [cutoff for cutoff in (self.as_of, handoff_cutoff) if cutoff is not None]
         return SearchAgent(
             self.config,
             budget=message.budget,
             trace=message.context.batch["trace"],
-            as_of=self.as_of,
+            as_of=min(cutoffs) if cutoffs else None,
         )
 
     def step(self, message):

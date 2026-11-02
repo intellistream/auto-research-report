@@ -1138,7 +1138,7 @@ def undisclosed_issue(card, name="model", **kwargs):
 def test_record_undisclosed_minimal_action_v1(card, name):
     from sage_vllm_daily.review.rules import condition_is_undisclosed
 
-    card.evidence_items[0].text = "Latency improved."
+    card.evidence_items[0].text = f"Latency improved. {name} is undisclosed."
     response = {"issue_id": "issue", "action": "record_undisclosed", "condition": name}
     result, _, requests = run(card, [response], [undisclosed_issue(card, name)])
     assert result.revision_notes["issue"].status == "fixed"
@@ -1151,7 +1151,7 @@ def test_record_undisclosed_minimal_action_v1(card, name):
 @pytest.mark.parametrize("v2_card", [True, False])
 def test_record_undisclosed_rejects_condition_in_any_evidence(v2, card, v2_card):
     card = v2 if v2_card else card
-    card.evidence_items[0].text = "Latency improved."
+    card.evidence_items[0].text = "Latency improved. Model is undisclosed."
     card.evidence_items.append(
         card.evidence_items[0].model_copy(update={"item_id": "uncited", "text": "Model: Qwen."})
     )
@@ -1165,7 +1165,7 @@ def test_record_undisclosed_rejects_condition_in_any_evidence(v2, card, v2_card)
 
 @pytest.mark.parametrize("bad", ["wrong_name", "wrong_type", "wrong_field", "human", "extra_text"])
 def test_record_undisclosed_is_scoped_to_issue(card, bad):
-    card.evidence_items[0].text = "Latency improved."
+    card.evidence_items[0].text = "Latency improved. Model is undisclosed."
     response = {
         "issue_id": "issue",
         "action": "record_undisclosed",
@@ -1252,7 +1252,7 @@ def test_normalized_quotes_reject_absent_ambiguous_and_partial_matches(v2, raw, 
 def without_model(v2):
     import hashlib
 
-    text = v2.evidence_items[0].text.replace("synthetic model; ", "")
+    text = v2.evidence_items[0].text.replace("synthetic model; ", "") + " Model is undisclosed."
     v2.evidence_items[0].text = v2.evidence[0].quote = v2.sources[0].content = text
     v2.sources[0].sha256 = hashlib.sha256(text.encode()).hexdigest()
     v2.sources[0].scope = "full_text"
@@ -1306,13 +1306,13 @@ def test_legacy_pr_body_completeness_and_limitation_rule(card, complete):
         "Hardware: synthetic accelerator. Workload: 1024 elements. Baseline: old.",
         "来源未说明 model",
     ]
-    assert condition_absence_confirmed(card, "model") is complete
+    assert not condition_absence_confirmed(card, "model")
     issues = [
         i for i in rule_review(card, profile=ReportProfile()) if i.issue_type == "condition_missing"
     ]
     assert len(issues) == 1
-    assert issues[0].severity == ("minor" if complete else "major")
-    assert issues[0].target == ("research" if complete else "search")
+    assert issues[0].severity == "major"
+    assert issues[0].target == "search"
     card.evidence_items[0].locator = "https://example.invalid/unrelated"
     assert not condition_absence_confirmed(card, "model")
 
@@ -1403,3 +1403,60 @@ def test_revision_does_not_receive_initial_analysis_task(card):
     assert REVISE_PROMPT in system
     assert SYSTEM_PROMPT not in system
     assert_unchanged_except(card, result)
+
+
+def test_initial_short_span_ids_are_resolved_to_exact_original_quotes(snapshot, annotation):
+    response = {**annotation, "evidence_quotes": [], "evidence_span_ids": ["s1"]}
+    agent, _ = agent_for(response)
+    result = agent.analyze(snapshot.events[0])
+    assert result.analysis.evidence_quotes
+    assert result.analysis.evidence_quotes[0] in snapshot.events[0].body
+    assert "evidence_span_ids" not in result.analysis.model_dump()
+
+
+def test_unrecognized_model_is_not_evidence_of_absence(card):
+    card.evidence_items[0].text = "Model-level A/B with `novel/Unknown-Checkpoint` on 8 devices."
+    response = {"issue_id": "issue", "action": "record_undisclosed", "condition": "model"}
+    result, _, _ = run(card, [response], [undisclosed_issue(card)])
+    assert result.revision_notes["issue"].status == "cannot_fix"
+    assert "来源未说明 model" not in result.analysis.limitations
+
+
+def test_full_source_without_known_model_never_authorizes_absence(card):
+    card.evidence_items[0].text = card.event.body = "A new named architecture was used."
+    card.analysis.evidence_quotes = [card.event.body]
+    result, _, _ = run(
+        card,
+        [{"issue_id": "issue", "action": "record_undisclosed", "condition": "model"}],
+        [undisclosed_issue(card)],
+    )
+    assert result.revision_notes["issue"].status == "cannot_fix"
+
+
+def test_numeric_spellings_keep_signed_changes_distinct():
+    from sage_vllm_daily.agents.research import _numbers
+
+    assert _numbers("−10.3%") == _numbers("-10.3%")
+    assert _numbers("-10.3%") != _numbers("+10.3%")
+    assert _numbers("1-3次") == _numbers("1–3次") == {"1", "3"}
+    assert _numbers("三次") == _numbers("three runs") == {"3"}
+
+
+def test_revision_batches_keep_one_conflict_ledger(card):
+    problems = [issue(card, issue_id=f"i{x}") for x in range(3)]
+    agent, requests = agent_for(
+        None,
+        sequence=[
+            {
+                "rewrites": [
+                    rewrite(card, "Consistent revision.", issue_id="i0"),
+                    rewrite(card, "Consistent revision.", issue_id="i1"),
+                ]
+            },
+            {"rewrites": [rewrite(card, "Conflicting revision.", issue_id="i2")]},
+        ],
+    )
+    result = agent.revise(card, problems, card.evidence_items)
+    assert result.analysis.performance_summary == "Consistent revision."
+    assert result.revision_notes["i2"].status == "cannot_fix"
+    assert all(len(request_payload(r)["issues"]) <= 2 for r in requests)

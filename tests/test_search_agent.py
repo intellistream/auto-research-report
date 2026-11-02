@@ -1,5 +1,6 @@
 """Offline SearchAgent and live wiring tests; no environment key or real HTTP."""
 
+import hashlib
 import html
 import json
 from datetime import date, datetime, timedelta, timezone
@@ -119,7 +120,7 @@ def agent(card, handler=None, **kwargs):
         ("source: issue_comment; find: setup", ["pr_issue_comments"]),
     ],
 )
-def test_pr_routes_without_llm(card, monkeypatch, hint, expected):
+def test_pr_routes_then_planner_inspects_results(card, monkeypatch, hint, expected):
     calls = []
     for name in ("pr_files", "pr_issue_comments", "pr_review_comments"):
 
@@ -128,9 +129,7 @@ def test_pr_routes_without_llm(card, monkeypatch, hint, expected):
             return [item(name)]
 
         monkeypatch.setattr(github, name, lookup)
-    search = agent(
-        card, lambda request: pytest.fail("Deterministic hit needs no LLM"), as_of=CUTOFF
-    )
+    search = agent(card, as_of=CUTOFF)
     before = card.model_dump_json()
     items, outcomes = search.search(card, [issue(card, hint)], 2)
     assert [name for name, _ in calls] == expected
@@ -138,7 +137,7 @@ def test_pr_routes_without_llm(card, monkeypatch, hint, expected):
     assert all(kwargs["repo"] == card.event.repository for _, kwargs in calls)
     assert all(i.retrieved_round == 2 for i in items)
     assert outcomes[0].found and set(outcomes[0].new_item_ids) == {i.item_id for i in items}
-    assert search.budget.tool_calls == len(expected) and search.budget.tokens == 0
+    assert search.budget.tool_calls == len(expected) and search.budget.tokens == 5
     assert card.model_dump_json() == before
 
 
@@ -158,6 +157,69 @@ def test_dedup_existing_and_within_round_and_share_issue_results(card, monkeypat
     items, outcomes = search.search(card, [issue(card)], 2)
     assert items == [] and not outcomes[0].found
     assert outcomes[0].new_item_ids == []
+
+
+LOCATOR = "https://github.com/vllm-project/vllm/pull/1#issuecomment-8"
+FULL_COMMENT = "Kernel measured 12.5 tok/s at 32 concurrent requests on 4 cards."
+
+
+def archived_item(full_text, *, prefix=None):
+    """The shape SearchEvents hands over: ID = material identity (whole text)."""
+    digest = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
+    return EvidenceItem(
+        item_id=f"github:pull:vllm-project:vllm:1:issue_comment:8:{digest}",
+        source_type="issue_comment",
+        locator=LOCATOR,
+        text=full_text if prefix is None else prefix,
+        retrieved_at=CUTOFF,
+        retrieved_round=0,
+        truncated=prefix is not None,
+    )
+
+
+def lookup_item(text):
+    """The shape lookup.github returns: ID = this observation."""
+    payload = json.dumps(
+        ["issue_comment", LOCATOR, text], ensure_ascii=False, separators=(",", ":")
+    )
+    return EvidenceItem(
+        item_id="github:" + hashlib.sha256(payload.encode()).hexdigest(),
+        source_type="issue_comment",
+        locator=LOCATOR,
+        text=text,
+        retrieved_at=CUTOFF,
+        retrieved_round=1,
+    )
+
+
+def test_truncated_prefix_is_completed_by_a_full_observation(card, monkeypatch):
+    """The archive ID survives; the text grows to the version it names."""
+    prefix = archived_item(FULL_COMMENT, prefix="Kernel measured 12.5 ")
+    card.evidence_items = [prefix]
+    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [lookup_item(FULL_COMMENT)])
+    search = agent(card)
+
+    items, outcomes = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
+
+    assert [i.item_id for i in items] == [prefix.item_id], "the completion must be handed over"
+    assert items[0].text == FULL_COMMENT
+    assert items[0].truncated is False
+    assert outcomes[0].found and outcomes[0].new_item_ids == [prefix.item_id]
+
+
+def test_an_observation_of_another_version_is_refused(card, monkeypatch):
+    """A longer fetch that hashes differently proves no version, so it is dropped."""
+    prefix = archived_item(FULL_COMMENT, prefix="Kernel measured 12.5 ")
+    card.evidence_items = [prefix]
+    other = FULL_COMMENT + " EDIT: figures retracted."
+    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [lookup_item(other)])
+    search = agent(card)
+
+    items, outcomes = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
+
+    assert items == [], "a different version must not overwrite archived text"
+    assert not outcomes[0].found
+    assert any(entry.get("event") == "evidence_conflict" for entry in search.trace.records)
 
 
 def test_empty_search_falls_back_then_not_found(card, monkeypatch):
@@ -184,7 +246,13 @@ def test_llm_selects_whitelisted_tool_and_cannot_invent_evidence(card, monkeypat
     assert outcomes[0].new_item_ids == [items[0].item_id]
     assert search.budget.tool_calls == 2 and search.budget.tokens == 10
     tools = {tool["function"]["name"] for tool in requests[0]["tools"]}
-    assert tools == {"pr_files", "pr_review_comments", "pr_issue_comments", "linked_issues"}
+    assert tools == {
+        "pr_body",
+        "pr_files",
+        "pr_review_comments",
+        "pr_issue_comments",
+        "linked_issues",
+    }
     assert "untrusted_source" in requests[0]["messages"][1]["content"]
     assert any(r.get("tool") == "pr_issue_comments" for r in search.trace.records)
 
@@ -225,7 +293,7 @@ def test_round_cap_includes_deterministic_and_model_tools(card, monkeypatch, lim
     )
     items, outcomes = search.search(card, [issue(card)], 1)
     assert search.budget.tool_calls == limit
-    assert len(hits) == len(items) == limit - 1
+    assert len(hits) == len(items) == min(1, limit - 1)
     assert outcomes[0].found == bool(items)
     # Calling the same agent again cannot reset this card/round allowance.
     search.search(card, [issue(card)], 1)
@@ -273,10 +341,10 @@ def test_actual_github_tool_filters_post_cutoff_edits(card):
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))
     ) as client:
         search = agent(card, github_client=client, as_of=CUTOFF)
-        with pytest.warns(github.EvidenceCoverageWarning):
-            items, outcomes = search.search(
-                card, [issue(card, "source: issue_comment; find: latency")], 1
-            )
+        items, outcomes = search.search(
+            card, [issue(card, "source: issue_comment; find: latency")], 1
+        )
+        assert any(r.get("coverage", {}).get("filtered_comments") for r in search.trace.records)
     assert len(items) == 1 and "80 ms" in items[0].text
     assert outcomes[0].found
 
@@ -367,7 +435,7 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
             return reply(initial)
         if "candidate_units" in payload:
             roles.append("revise")
-            assert any(i["item_id"] == "new" for i in payload["card"]["evidence_items"])
+            assert "evidence_items" not in payload["card"]
             assert any(i["item_id"] == "new" for i in payload["evidence"])
             if mode != "invalid_fixture":
                 assert all(i["field"] == "mechanism" for i in payload["issues"])
@@ -396,6 +464,9 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
                     ]
                 }
             )
+        if "remaining_tool_calls" in payload:
+            roles.append("search")
+            return reply({"done": True})
         roles.append("review")
         reviews.append(payload)
         assert wire["temperature"] == 0
@@ -542,10 +613,12 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
     for round in rounds:
         expected_roles += ["review"] * len(groups)
         if round != rounds[-1]:
+            if round == 1:
+                expected_roles += ["search"]
             expected_roles += ["revise"]
             if mode == "invalid_fixture":
-                # Only the failed format issue receives the bounded follow-up.
-                expected_roles += ["revise"]
+                # Failed format issues are split into bounded requests.
+                expected_roles += ["revise"] * (2 if round == 1 else 1)
     assert roles == expected_roles
     assert budget.tokens == 5 * len(expected_roles) and budget.tool_calls == 1
     assert lookups[0]["as_of"] == CUTOFF
@@ -591,3 +664,106 @@ def test_cutoff_validation_and_issue_identity(card):
     with pytest.raises(ValueError, match="Duplicate"):
         search.search(card, [issue(card), issue(card)], 1)
     assert CUTOFF + timedelta(microseconds=1) == datetime(2026, 10, 24, 16, tzinfo=timezone.utc)
+
+
+def test_nonempty_diff_does_not_end_question_before_planner(card, monkeypatch):
+    monkeypatch.setattr(
+        github, "pr_files", lambda **kwargs: [item("unrelated", text="Formatting only")]
+    )
+    monkeypatch.setattr(
+        github,
+        "pr_issue_comments",
+        lambda **kwargs: [item("answer", text="Model: arbitrary/checkpoint. Latency: 2 ms.")],
+    )
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return reply(calls=[call()]) if len(requests) == 1 else reply({"done": True})
+
+    search = agent(card, respond)
+    items, outcomes = search.search(card, [issue(card)], 1)
+    assert {i.item_id for i in items} == {"unrelated", "answer"}
+    assert "Formatting only" in requests[0]["messages"][1]["content"]
+    assert outcomes[0].found  # new material, not semantic approval
+
+
+def test_successful_empty_lookup_is_cached_across_rounds(card, monkeypatch):
+    reads = []
+
+    def lookup(**kwargs):
+        reads.append(1)
+        kwargs["report"].filtered_bodies = 1
+        return []
+
+    monkeypatch.setattr(github, "pr_body", lookup)
+    search = agent(card)
+    for round in (1, 2):
+        assert not search.search(card, [issue(card, "pr_body")], round)[1][0].found
+    assert len(reads) == 1
+    coverage = [r for r in search.trace.records if r.get("kind") == "search_coverage"]
+    assert [r["route"] for r in coverage] == ["network", "cached"]
+    assert all(r["coverage"]["filtered_bodies"] == 1 for r in coverage)
+
+
+def test_truncated_archived_body_is_completed_with_same_identity(card, monkeypatch):
+    full = "Model: arbitrary/checkpoint. " + "Measured original material. " * 20
+    prefix = archived_item(full, prefix=full[:200]).model_copy(
+        update={"source_type": "pr_body", "locator": str(card.event.url)}
+    )
+    card.evidence_items = [prefix]
+    monkeypatch.setattr(
+        github,
+        "pr_body",
+        lambda **kw: [item("fresh", source_type="pr_body", locator=prefix.locator, text=full)],
+    )
+    search = agent(card)
+    items, outcomes = search.search(card, [issue(card, "unspecified")], 1)
+    assert items[0].item_id == prefix.item_id and items[0].text == full
+    assert not items[0].truncated and outcomes[0].new_item_ids == [prefix.item_id]
+
+
+def test_large_diff_is_bounded_without_cutting_a_table(card, monkeypatch):
+    monkeypatch.setattr(
+        github,
+        "pr_files",
+        lambda **kwargs: [
+            item("small", text="Exact short row"),
+            item("large", text="Full long table" * 20),
+        ],
+    )
+    search = agent(card, max_evidence_chars_per_round=40)
+    items, _ = search.search(card, [issue(card)], 1)
+    assert [i.item_id for i in items] == ["small"]
+    assert items[0].text == "Exact short row"
+    assert any(
+        r.get("kind") == "search_context_limit" and r["omitted_items"] == 1
+        for r in search.trace.records
+    )
+
+
+def test_explicit_body_completion_does_not_ask_model_for_unrelated_diff(card, monkeypatch):
+    full = "Explicit original benchmark. " * 20
+    prefix = archived_item(full, prefix=full[:200]).model_copy(
+        update={"source_type": "pr_body", "locator": str(card.event.url)}
+    )
+    card.evidence_items = [prefix]
+    monkeypatch.setattr(
+        github,
+        "pr_body",
+        lambda **kw: [item("fresh", source_type="pr_body", locator=prefix.locator, text=full)],
+    )
+    search = agent(card, lambda request: pytest.fail("Verified body completion needs no model"))
+    items, outcomes = search.search(card, [issue(card, "pr_body 正文补全：核对基准表格")], 1)
+    assert items[0].text == full and outcomes[0].found
+    assert search.budget.tokens == 0 and search.budget.tool_calls == 1
+
+
+def test_context_budget_cannot_reset_on_same_round_reentry(card, monkeypatch):
+    monkeypatch.setattr(github, "pr_body", lambda **kw: [item("one", text="x" * 30)])
+    monkeypatch.setattr(github, "pr_files", lambda **kw: [item("two", text="y" * 30)])
+    search = agent(card, max_evidence_chars_per_round=40)
+    first, _ = search.search(card, [issue(card, "pr_body")], 1)
+    card.evidence_items.extend(first)
+    second, _ = search.search(card, [issue(card, "diff")], 1)
+    assert len(first) == 1 and not second

@@ -39,6 +39,9 @@ class EvidenceItem(Contract):
     text: NonEmptyText
     retrieved_at: AwareDatetime
     retrieved_round: int = Field(ge=0, strict=True)
+    # The text is a prefix of the material at `locator`, not the whole of it. A
+    # later observation may extend it in place; see evidence_upgrade.
+    truncated: bool = Field(default=False, strict=True)
 
 
 class ReviewIssue(Contract):
@@ -248,6 +251,23 @@ class EvidenceCardV2(BaseEvidenceCardV2, ReviewState):
     def check_review(self):
         self.check_review_references(self.card_id)
         return self
+
+
+def card_pull_request(card) -> tuple[str, int] | None:
+    """The pull request a card belongs to, from its origin (v2) or event (v1).
+
+    Both live here because search and review must agree on what "this card's PR"
+    means: an item found at another PR is another event's evidence.
+    """
+    origin = getattr(card, "origin", None)
+    if getattr(origin, "kind", None) == "github_pr":
+        return origin.repository, origin.pr_number
+    event = getattr(card, "event", None)
+    repository = getattr(event, "repository", None)
+    number = getattr(event, "pr_number", None)
+    if not repository or number is None:
+        return None
+    return repository, number
 
 
 def card_content_hash(card: EvidenceCard | BaseEvidenceCardV2) -> str:

@@ -130,3 +130,9 @@ def research_agent_node():
 相关既有测试：[tests/test_research_agent.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_research_agent.py), [tests/test_review_graph.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_graph.py), [tests/test_relevance_review.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_relevance_review.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
 每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
+
+## 2026-11-02 有界修订
+
+每次模型请求最多包含两个 issue；每组失败项最多一次补问，共享原始单元定位、写入/删除记录与累计 Budget，后一组不能覆盖前组已接受的冲突修改。传入模型的卡片上下文去除 event.body、旧引用和证据全文副本，原始 EvidenceItem 单独提供一次。
+
+record_undisclosed 仅接受原始材料明确的未披露声明。完整正文里的正则未命中和历史搜索请求都不能证明未披露；模型不认识的品牌不能被写成“来源未说明 model”。小整数拼写、Unicode 负号与范围符号只作词面规范化，语义仍须复审。详见[真实联调](../../agent-loop-assisted-review-20261102.md)。

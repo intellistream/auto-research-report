@@ -15,12 +15,13 @@ measurement 单元：仅 number_mismatch 可给 new_values，按需提供 baseli
 和 unit 字符串；不提供的键保持原值。new_text=null，不得更改条件、方向、层级、比较方式或比例区间。
 conditions 单元：给 new_conditions，只列需改的键，值为字符串或 null（原文未说明）；
 repetitions 也用数字字符串。new_text=null，不得顺带改测量值。
-condition_missing 问题：检查全部证据。如果来源未给出该条件，不要以“PR 未提及”为由报 cannot_fix，
-使用 {"issue_id":"给定 ID","action":"record_undisclosed","condition":"model"}。
-condition 必须对应该 issue 的具体缺失条件：hardware / model / workload / baseline。
-此动作无需 citations、new_text、limitation、explanation；可省略这些字段，代码生成“来源未说明 model”
-这样的中文 limitation。不要填写其他改写内容。若任一证据给出了该条件，此动作会被拒绝，
-应引用该证据按普通 rewrite 补回条件。追加 limitation 不保证放行：没有完整原文或此前补查记录时仍须搜索。
+condition_missing 问题：先检查全部证据，包括正文中的模型标识、表头和实验设置。
+只有原始证据明确声明该条件未披露时，才使用
+{"issue_id":"给定 ID","action":"record_undisclosed","condition":"model"}。
+condition 对应该 issue 的 hardware / model / workload / baseline。代码核验来源后追加 limitation。
+检索没有结果、截断材料中没有看到、正则没有识别，都不能证明来源未说明。
+条件已披露则引用原文补回；问题本身错误则 cannot_fix，不制造新的缺失条件。
+纯 CPU 微基准未运行模型不等于缺少一项必须补齐的实验，应保留其测量层级。
 remove / cannot_fix：new_text=null，不给 new_values / new_conditions。
 必填 problem、v1 mechanism、no_measurement_reason、conditions 不能删除；
 删除最后一项 mechanism、最后一项 measurement 等违反卡片契约的操作会被拒绝。

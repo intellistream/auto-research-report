@@ -452,3 +452,89 @@ def test_exhausted_record_budget_emits_one_range_failure(tmp_path):
     assert len(budget) == 1
     assert budget[0].scope.startswith("github:pulls:remaining:")
     assert len(result.records) == 1
+
+
+def files_handler(req):
+    if req.url.path.endswith("/pulls/1/files"):
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "filename": "csrc/attention.cpp",
+                    "status": "modified",
+                    "additions": 12,
+                    "deletions": 3,
+                    "patch": "@@ -1 +1 @@",
+                },
+                {
+                    "filename": "csrc/kernel.cu",
+                    "status": "added",
+                    "additions": 40,
+                    "deletions": 0,
+                    "patch": "@@ -0,0 +1 @@",
+                },
+            ],
+        )
+    return handler(req)
+
+
+def files_request(**budget):
+    req = request(**budget)
+    return req.model_copy(
+        update={"sources": [req.sources[0].model_copy(update={"archive_pull_files": True})]}
+    )
+
+
+def test_pull_files_are_archived_and_versioned_by_head(tmp_path):
+    import json
+
+    result = collect(tmp_path, files_handler, files_request())
+    diffs = [material for material in result.materials if material.kind == "code_diff"]
+    assert len(diffs) == 1, "one diff per observed head, not one per file"
+    payload = json.loads(diffs[0].content)
+    assert payload["head_sha"] == "a" * 40
+    assert payload["base_sha"] == "b" * 40
+    assert [entry["filename"] for entry in payload["files"]] == [
+        "csrc/attention.cpp",
+        "csrc/kernel.cu",
+    ]
+    assert f":files:{'a' * 40}:" in diffs[0].material_id
+    assert diffs[0].temporality == "versioned_record"
+    # A diff shows content; it must not be invented into a lifecycle event.
+    assert all(diffs[0].material_id not in event.material_ids for event in result.events)
+
+
+def test_pull_files_are_not_requested_by_default(tmp_path):
+    seen = []
+
+    def tracking(req):
+        seen.append(req.url.path)
+        return handler(req)
+
+    result = collect(tmp_path, tracking)
+    assert not any(path.endswith("/files") for path in seen)
+    assert not [material for material in result.materials if material.kind == "code_diff"]
+
+
+def test_archive_with_pull_files_replays(tmp_path):
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+
+    staging = tmp_path / "run"
+    bundle = collect(staging, files_handler, files_request())
+    archive = save_collection(bundle, staging, tmp_path / "archive")
+    replayed = replay_collection(archive)
+    assert replayed.status == bundle.status
+    assert [material.kind for material in replayed.materials].count("code_diff") == 1
+
+
+def test_tampered_pull_files_blob_is_rejected_by_replay(tmp_path):
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+
+    staging = tmp_path / "run"
+    bundle = collect(staging, files_handler, files_request())
+    archive = save_collection(bundle, staging, tmp_path / "archive")
+    blob = archive / "raw" / "sha256"
+    target = sorted(blob.glob("*.json"))[0]
+    target.write_bytes(target.read_bytes() + b" ")
+    with pytest.raises((ValueError, OSError)):
+        replay_collection(archive)

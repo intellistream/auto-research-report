@@ -37,7 +37,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 `ReworkCards` 与 `ReworkCards_1`、`TerminalCards` 与 `TerminalCards_1` 分别是同一类的两处实例，所以日报主图的16个节点对应14个算子类页面。下面逐项保留当前图的实例名和中文标签。
 
-[旧 Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，`run_collection()` 当前调用3个类；`RequireComplete` 类另有实现，但该采集入口不调用它。采集包中的 `snapshot-v1.json` 交给日报 `run --input` 读取。加上这4个类，本手册共说明 **18个公共算子类**；内部基类、Agent服务和构图函数作为相关页的依赖说明。
+[旧 Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，`run_collection()` 当前调用3个类；`RequireComplete` 类另有实现，但该采集入口不调用它。采集包中的 `snapshot-v1.json` 交给日报 `run --input` 读取。加上这4个类和独立入口的 `SearchEvents`，本手册共说明 **19个公共算子类**；内部基类、Agent服务和构图函数作为相关页的依赖说明。
 
 ## 采集与归档
 
@@ -54,6 +54,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 | --- | --- | --- | --- |
 | [SnapshotSource](input/snapshot-source.md) | `SnapshotSource` | 读入快照 | 发送已解析的快照批次 |
 | [SelectDailyEvents](input/select-daily-events.md) | `SelectDailyEvents` | 筛选 · 去重 | 筛选当日事件、去重与数量检查 |
+| [SearchEvents](input/search-events.md) | `run --collection`，未入默认图 | 采集包 → 首次分析输入 | 按日筛事件、选合格材料并组装 `PreparedInput` |
 
 ## 事件分析与卡片生成
 

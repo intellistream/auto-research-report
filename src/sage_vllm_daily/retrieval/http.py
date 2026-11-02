@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 
+from sage_vllm_daily.github_urls import pagination_url
 from sage_vllm_daily.retrieval.budget import BudgetLedger
 from sage_vllm_daily.retrieval.contracts import GitHubSource, RawResponse, RetrievalRequest
 from sage_vllm_daily.retrieval.errors import CollectionError
@@ -211,15 +212,14 @@ class ArchivedHTTP:
         raise AssertionError("unreachable")
 
 
-def next_link(raw: RawResponse, endpoint: str) -> str | None:
+def next_link(raw: RawResponse, endpoint: str, *, repository_id: int | None = None) -> str | None:
     link = raw.headers.get("link", "")
     response = httpx.Response(200, headers={"link": link})
     target = response.links.get("next", {}).get("url")
     if target:
         check_url(target)
-        if (
-            httpx.URL(target).path
-            != httpx.URL(endpoint if endpoint.startswith("https://") else API_ROOT + endpoint).path
-        ):
-            raise CollectionError("unsafe_pagination", raw.response_id)
+        try:
+            target = pagination_url(target, endpoint, repository_id)
+        except ValueError:
+            raise CollectionError("unsafe_pagination", raw.response_id) from None
     return target

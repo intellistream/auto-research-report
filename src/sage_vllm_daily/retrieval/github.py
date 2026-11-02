@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 
+from sage_vllm_daily.github_urls import base_repository_id
 from sage_vllm_daily.retrieval.contracts import QueryTrace
 from sage_vllm_daily.retrieval.dispatch import collect_sources
 from sage_vllm_daily.retrieval.github_normalize import candidate_queries, normalize
@@ -18,6 +19,7 @@ LIMITATIONS = [
     "PR body, comments, labels and status are captured state; historical text is not reconstructed.",
     "Commit dates are not PR push times; force-pushed-away commits may be absent.",
     "Latest updated/closed timestamps do not enumerate all earlier edits or close/reopen transitions.",
+    "Patch text is archived only when archive_pull_files is set; the recorded diff is a file summary bound to base/head, not a quoted patch.",
 ]
 
 
@@ -125,7 +127,7 @@ class GitHubCollector:
             trace.status = "partial"
             self.session.fail(trace.query_id, exc)
 
-    def lists(self, path, *, query_id=None):
+    def lists(self, path, *, query_id=None, repository_id=None):
         target, params, seen = path, {"per_page": 100}, set()
         count = 0
         index = 0
@@ -140,7 +142,7 @@ class GitHubCollector:
             index += 1
             if path.endswith("/commits") and count >= 250:
                 raise CollectionError("commit_history_limit", raw.response_id)
-            target, params = next_link(raw, path), None
+            target, params = next_link(raw, path, repository_id=repository_id), None
 
     def _completed_roots(self):
         """A search root counts only when its whole split tree completed."""
@@ -211,15 +213,18 @@ class GitHubCollector:
             except CollectionError as exc:
                 self.session.fail(scope, exc)
                 continue
-            for endpoint in (
+            endpoints = [
                 f"/repos/{repository}/issues/{number}/timeline",
                 f"/repos/{repository}/issues/{number}/comments",
                 path + "/reviews",
                 path + "/comments",
                 path + "/commits",
-            ):
+            ]
+            if self.session.source.archive_pull_files:
+                endpoints.append(path + "/files")
+            for endpoint in endpoints:
                 try:
-                    self.lists(endpoint)
+                    self.lists(endpoint, repository_id=base_repository_id(payload, repository))
                 except CollectionError as exc:
                     self.session.fail(scope + ":" + endpoint.rsplit("/", 1)[-1], exc)
 

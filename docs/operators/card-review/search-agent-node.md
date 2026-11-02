@@ -8,7 +8,7 @@
 
 ## 2026-11-02 Prompt 校准
 
-补证 Prompt 明确单个可回答缺口、反向证据及版本范围；未找到不等于事实不存在。工具、SearchOutcome 和调用预算均不变。 设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。本次离线回归不代表已验证真实模型质量提升。
+补证 Prompt 明确单个可回答缺口、反向证据及版本范围；未找到不等于事实不存在。SearchOutcome 与工具次数预算保持兼容；新增 pr_body 与 pr_files.path_filter，并保存检索覆盖记录。 设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。本次离线回归不代表已验证真实模型质量提升。
 
 ## 图中位置
 
@@ -131,3 +131,13 @@ def search_agent_node():
 相关既有测试：[tests/test_search_agent.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_search_agent.py), [tests/test_review_graph.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_graph.py), [tests/test_review_loop.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_loop.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
 每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
+
+## 2026-11-02 真实检索调整
+
+先读取交接证据；正文有截断标记时先用 `pr_body` 补全，沿用归档摘要验证与原 item ID。后续模型调用只接收一次合并后的证据，不重复发送 event.body 或旧引用。非空 diff 不能直接判定缺口解决；模型可继续定向读评论或按 `pr_files.path_filter` 限制文件路径。
+
+每轮新增材料默认最多 24000 字符，按完整 EvidenceItem 取舍，超出部分记为 `search_context_limit`，不截断表格行冒充完整数据。单次 pr_files 仍有每文件 6000 字符的原有限制，两种预算不同。上下文省略必须作为覆盖不足解释。
+
+同一卡片运行缓存成功读取（包括空/受过滤结果）；失败继续作为异常。重复工具调用仍占工具次数预算，但缓存命中不重复 HTTP；同轮重复调用返回已读 ID，避免把全文再送一次。`search_coverage` 保留请求数、过滤、缺失 patch 与截断统计。found 仅表示实际新增/升级证据，不是支持关系，也不是缺口自动解决。
+
+SearchAgentNode 采用 `PreparedInput.evidence_as_of` 与实例 as_of 中较早的值。无首轮证据导致的相关性问题先送 Search，再让 Research 重新分析，避免空材料循环重写。真实成绩和剩余问题见[联调记录](../../agent-loop-assisted-review-20261102.md)。

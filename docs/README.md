@@ -7,7 +7,7 @@
 新成员先看[四段工作流协作指南](contributing/workflows.md)、[职责与负责人](contributing/ownership.md)、[阶段交接契约](contracts/stages.md)和[离线全链/子流程调试](offline-debugging.md)。具体算子接口继续沿用下面的手册。
 
 1. [架构与当前数据流](architecture.md)：主流程、卡片反馈和失败语义；流程图见[项目README](../README.md#当前算子图)，可[打开横向高清图](images/current-operator-graph.svg)。
-2. [算子接口手册](operators/README.md)：按当前图的中文标签、实例名和上下游定位，按五类查18个公共算子类的职责、输入输出、调用与例子。
+2. [算子接口手册](operators/README.md)：按当前图的中文标签、实例名和上下游定位，按五类查19个公共算子类的职责、输入输出、调用与例子。
 3. [公共数据结构](contracts/README.md)：批次、单卡消息、证据/审查、报告产物、采集检查点。
 4. [离线算子示例](../examples/operators/README.md)：不联网、不用模型密钥的运行示例。
 5. [算子文档模板](templates/operator.md)、[维护规范](operators/maintenance.md)和[负责人表](contributing/ownership.md)：各成员维护自己部分的统一入口。
@@ -32,3 +32,5 @@
 | 材料 | 分享人 | 日期 | 参考用途 |
 | --- | --- | --- | --- |
 | [AscendNPU IR 分享材料](references/2026-10-30-AscendNPU_IR.pptx) | yanbo | 2026-10-30 | 昇腾 NPU 编程与编译优化背景，涉及 Triton、Cube/Vector 协同、Tile 与多 NPU 编译。 |
+
+- [逐项评测、PR #22 接收与真实 Search 联调](agent-loop-assisted-review-20261102.md)
