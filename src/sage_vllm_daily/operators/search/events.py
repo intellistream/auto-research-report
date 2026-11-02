@@ -19,6 +19,47 @@ from sage_vllm_daily.operators.search._initial_evidence import (
     plan_evidence,
 )
 from sage_vllm_daily.retrieval.projection import project_events
+from sage_vllm_daily.schemas import AnalysisUnit, PaperEvent
+
+
+def units_for(events):
+    """One analysis unit per event, but only when the batch needs units.
+
+    A paper cannot be an event-scoped card: `EvidenceCard.event` is a GitHub event,
+    and a paper has no PR body, status or number. So a batch containing a paper is
+    expressed as units, and every event in it needs one to satisfy the partition rule.
+
+    A GitHub-only batch keeps the legacy one-event-one-card mapping, so its cards,
+    report and review keys stay exactly as they were. Stage 3 replaces this interim
+    grouping with one unit per pull request; nothing else here should have to change.
+    """
+    if not any(isinstance(event, PaperEvent) for event in events):
+        return []
+    units = []
+    for event in events:
+        if isinstance(event, PaperEvent):
+            units.append(
+                AnalysisUnit.create(
+                    source_type="arxiv",
+                    source_identity=event.arxiv_id,
+                    version_identity=event.version,
+                    event_ids=[event.event_id],
+                    title=event.title,
+                    url=str(event.url),
+                )
+            )
+        else:
+            units.append(
+                AnalysisUnit.create(
+                    source_type="github",
+                    source_identity=f"{event.repository}#{event.pr_number}",
+                    version_identity=None,
+                    event_ids=[event.event_id],
+                    title=event.title,
+                    url=str(event.url),
+                )
+            )
+    return units
 
 
 class SearchEvents(BatchFunction):
@@ -78,6 +119,7 @@ class SearchEvents(BatchFunction):
         batch = PreparedInput(
             snapshot=snapshot,
             events=events,
+            units=units_for(events),
             evidence=attachments,
             evidence_gaps=plan.gaps,
             omitted=plan.omitted,

@@ -14,7 +14,7 @@ from sage_vllm_daily.contracts.stages import (
     PreparedInput,
 )
 from sage_vllm_daily.runtime.card import GraphTrace
-from sage_vllm_daily.schemas import Analysis, AnalysisUnit, EvidenceCard
+from sage_vllm_daily.schemas import Analysis, AnalysisUnit, EvidenceCard, PaperEvent
 
 
 class InitialAnalysisFailed(RuntimeError):
@@ -58,15 +58,6 @@ class AnalyzeEvents(MapFunction):
         # that digest re-labelled as the original PR body.
         body_fallback = prepared is None or prepared.body_semantics == "single_material"
         units = prepared.units if prepared else []
-        if units and self.annotations is None:
-            # Analysing a source version needs a prompt that states what it is looking
-            # at; that belongs to the arXiv/unit work, not to this contract change.
-            # Refusing is the honest option: a per-event prompt on a unit would
-            # silently attribute a whole pull request to one of its events.
-            raise ValueError(
-                "Model analysis of an analysis unit is not wired yet; "
-                "unit batches require fixture annotations"
-            )
         by_id = {event.event_id: event for event in batch["events"]}
         targets = list(units) if units else list(batch["events"])
         cards, failures = [], []
@@ -76,7 +67,7 @@ class AnalyzeEvents(MapFunction):
             identity = unit.unit_id if unit else target.event_id
             try:
                 if unit is not None:
-                    card = self._unit_card(unit, by_id, evidence)
+                    card = self._unit_card(batch, unit, by_id, evidence)
                 else:
                     card = self._event_card(batch, target, evidence, body_fallback)
                 if card.card_id != identity:
@@ -116,6 +107,10 @@ class AnalyzeEvents(MapFunction):
 
     def _event_card(self, batch, event, evidence, body_fallback):
         """One analysis for one event: the legacy mapping, unchanged."""
+        if isinstance(event, PaperEvent):
+            # A paper has no PR body or status, so it is never an event-scoped card.
+            # Say so instead of failing later inside the PR prompt.
+            raise ValueError("A paper requires an analysis unit, not a single-event card")
         initial_items = evidence.get(event.event_id, ())
         if self.annotations is not None:
             card = EvidenceCard(
@@ -148,7 +143,7 @@ class AnalyzeEvents(MapFunction):
                 raise ValueError("Analysis changed the handed-off initial evidence")
         return card
 
-    def _unit_card(self, unit, events, evidence):
+    def _unit_card(self, batch, unit, events, evidence):
         """One analysis for one source version, carrying every event that selected it."""
         selected = [events[event_id] for event_id in unit.event_ids]
         # The same material can back several events of one pull request; a card holds
@@ -157,10 +152,34 @@ class AnalyzeEvents(MapFunction):
         for event_id in unit.event_ids:
             for item in evidence.get(event_id, ()):
                 items.setdefault(item.item_id, item)
-        return EvidenceCard(
+        handed = [item.model_copy(deep=True) for item in items.values()]
+        if self.annotations is not None:
+            analysis, source, model = (
+                Analysis.model_validate(self.annotations[unit.unit_id]),
+                "fixture",
+                None,
+            )
+        else:
+            budget = self.budget_factory(unit.unit_id, self.guard, timing="active")
+            batch["budgets"][unit.unit_id] = budget
+            with budget.processing():
+                agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
+                try:
+                    analysis = agent.analyze_unit(unit, selected, handed)
+                    budget.check()
+                    source, model = "llm", self.config.model
+                finally:
+                    close = getattr(agent, "close", None)
+                    if close:
+                        close()
+        card = EvidenceCard(
             unit=unit,
             events=selected,
-            analysis=Analysis.model_validate(self.annotations[unit.unit_id]),
-            analysis_source="fixture",
-            evidence_items=[item.model_copy(deep=True) for item in items.values()],
+            analysis=analysis,
+            analysis_source=source,
+            model=model,
+            evidence_items=handed,
         )
+        if card.evidence_items != handed:
+            raise ValueError("Analysis changed the handed-off initial evidence")
+        return card

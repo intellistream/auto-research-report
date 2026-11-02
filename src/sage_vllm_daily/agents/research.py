@@ -36,6 +36,7 @@ from sage_vllm_daily.schemas import (
     EvidenceCardV2,
     EvidenceItem,
     NonEmptyText,
+    PaperEvent,
     RawEvent,
     ReviewIssue,
     RevisionNote,
@@ -44,6 +45,7 @@ from sage_vllm_daily.schemas import (
 Card = TypeVar("Card", EvidenceCard, EvidenceCardV2)
 _PROMPTS = Path(__file__).with_name("prompts")
 SYSTEM_PROMPT = (_PROMPTS / "research_system.md").read_text(encoding="utf-8")
+PAPER_PROMPT = (_PROMPTS / "research_paper.md").read_text(encoding="utf-8")
 REVISE_PROMPT = (_PROMPTS / "research_revise.md").read_text(encoding="utf-8")
 _NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
 # A lone 一 before a classifier is usually the article "a" (一个问题), not a quantity.
@@ -405,10 +407,16 @@ class ResearchAgent:
         resolved = _evidence(items, 0)
         return self._analyze(event, resolved, 0)
 
-    def _analyze(self, event, items, round):
-        """Shared complete analysis prompt, numeric checks and quote validation."""
+    def _check_numbers(self, analysis, items, metadata):
+        """Every number must be verbatim in the evidence or in the subject metadata."""
+        if not _numbers(analysis.model_dump(mode="json")) <= _numbers(
+            [item.text for item in items.values()] + metadata
+        ):
+            raise ValueError("Analysis introduced numbers absent from evidence")
+
+    def _event_analysis(self, subject_id, event, items, round):
         analysis = self._run(
-            event.event_id,
+            subject_id,
             round,
             SYSTEM_PROMPT,
             {
@@ -427,10 +435,46 @@ class ResearchAgent:
             moment.strftime("%Y-%m-%dT%H:%M:%SZ")
             for moment in (event.occurred_at, event.observed_at)
         ]
-        if not _numbers(analysis.model_dump(mode="json")) <= _numbers(
-            [item.text for item in items.values()] + metadata
-        ):
-            raise ValueError("Analysis introduced numbers absent from evidence")
+        self._check_numbers(analysis, items, metadata)
+        return analysis
+
+    def _paper_analysis(self, subject_id, paper, items, round):
+        analysis = self._run(
+            subject_id,
+            round,
+            PAPER_PROMPT,
+            {
+                "paper": paper.model_dump(mode="json", exclude={"abstract"}),
+                "evidence": [item.model_dump(mode="json") for item in items.values()],
+            },
+            Analysis,
+        )
+        metadata = [paper.title, paper.arxiv_id, paper.version or ""]
+        metadata += [paper.occurred_at.isoformat(), paper.observed_at.isoformat()]
+        metadata += [
+            moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+            for moment in (paper.occurred_at, paper.observed_at)
+        ]
+        self._check_numbers(analysis, items, metadata)
+        return analysis
+
+    def analyze_unit(self, unit, events, evidence=(), *, round=0) -> Analysis:
+        """One analysis for one source version; the caller owns the card.
+
+        A paper and a pull request at one commit are different sorts of subject, so
+        they get different prompts and different metadata, but the same `Analysis`
+        schema, numeric check and quote rules. `subject_id` is the unit's ID because
+        that is the identity the budget and trace are keyed by.
+        """
+        items = _evidence([*evidence], round)
+        subject = events[0]
+        if isinstance(subject, PaperEvent):
+            return self._paper_analysis(unit.unit_id, subject, items, round)
+        return self._event_analysis(unit.unit_id, subject, items, round)
+
+    def _analyze(self, event, items, round):
+        """Complete analysis for one event, wrapped as a single-event card."""
+        analysis = self._event_analysis(event.event_id, event, items, round)
         return EvidenceCard(
             event=event.model_copy(deep=True),
             analysis=analysis,

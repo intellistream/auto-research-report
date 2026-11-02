@@ -5,12 +5,15 @@ then replayed through `save_collection` / `replay_collection`, so the events und
 come from archived Atom bytes rather than hand-written `PaperEvent` objects.
 """
 
+import json
 from datetime import date, datetime, timezone
 
 import httpx
 import pytest
 
 from sage_vllm_daily.collectors.snapshot import select_events
+from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents, InitialAnalysisFailed
 from sage_vllm_daily.retrieval.arxiv import make_arxiv_adapter
 from sage_vllm_daily.retrieval.contracts import (
     ArxivSource,
@@ -279,3 +282,166 @@ def test_a_paper_that_cannot_fit_the_budget_is_an_explicit_gap(tmp_path):
     (gap,) = batch["evidence_gaps"]
     assert gap.reason == "char_budget"
     assert batch["evidence"] == []
+
+
+# --- model analysis --------------------------------------------------------
+
+
+def analyzing_agent(answer, seen):
+    """A real ResearchAgent behind an offline transport; returns its factory.
+
+    `answer` is called with the parsed payload, so a mixed batch can be answered by
+    subject rather than by call order.
+    """
+    from sage_vllm_daily.agents.research import ResearchAgent
+    from sage_vllm_daily.config import ModelConfig
+
+    config = ModelConfig(base_url="https://model.example.invalid/v1", model="test-model")
+
+    def handle(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        output = answer(payload_of(body))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": output if isinstance(output, str) else json.dumps(output)
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+            },
+        )
+
+    def factory(_config, **kwargs):
+        return ResearchAgent(
+            config,
+            transport=httpx.MockTransport(handle),
+            api_key="offline-placeholder",
+            max_retries=0,
+            **kwargs,
+        )
+
+    return factory
+
+
+def payload_of(request_body):
+    """The structured payload the harness wrapped in <untrusted_source id="...">."""
+    content = request_body["messages"][1]["content"]
+    start = content.index(">", content.index("<untrusted_source")) + 1
+    return json.loads(content[start : content.rindex("</untrusted_source>")].strip())
+
+
+def analysis_payload(quote="Abstract text", **changes):
+    payload = {
+        "relevant": True,
+        "relevance_reason": "研究 KV cache 的组织方式。",
+        "category": "kv_cache",
+        "problem": "摘要提出的分页缓存问题。",
+        "mechanism": "摘要描述的机制。",
+        "evidence_level": "proposal",
+        "performance_summary": None,
+        "limitations": ["摘要未给出实验条件"],
+        "evidence_quotes": [quote],
+    }
+    payload.update(changes)
+    return payload
+
+
+def analyze(batch, agent_factory, tmp_path=None):
+    from sage_vllm_daily.schemas import LoopGuardConfig
+
+    node = AnalyzeEvents(
+        None,
+        ModelConfig(base_url="https://model.example.invalid/v1", model="test-model"),
+        LoopGuardConfig(
+            max_tokens_per_card=16384, max_tool_calls_per_card=16, max_seconds_per_card=120
+        ),
+        checkpoint_path=tmp_path,
+        agent_factory=agent_factory,
+    )
+    try:
+        return node.execute(batch)
+    except InitialAnalysisFailed as failed:
+        return failed
+
+
+def paper_batch(tmp_path, *, github=False):
+    bundle = collect(tmp_path / "collection", arxiv_pages={0: feed(entry(), 1, 0)}, github=github)
+    return search(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
+
+
+def test_a_paper_unit_is_analysed_with_the_paper_prompt(tmp_path):
+    batch = paper_batch(tmp_path)
+    seen = []
+
+    result = analyze(batch, analyzing_agent(lambda _payload: analysis_payload(), seen))
+
+    assert len(seen) == 1
+    payload = payload_of(seen[0])
+    assert payload["paper"]["arxiv_id"] == "2610.00001"
+    assert "abstract" not in payload["paper"], "the abstract is evidence, not body metadata"
+    assert payload["evidence"][0]["source_type"] == "arxiv_abstract"
+    assert "论文" in seen[0]["messages"][0]["content"]
+    card = result["cards"][0]
+    assert card.analysis_source == "llm"
+    assert card.unit.source_type == "arxiv"
+    assert card.unit.version_identity == "v1"
+    assert card.card_id == card.unit.unit_id
+    assert [item.source_type for item in card.evidence_items] == ["arxiv_abstract"]
+
+
+def test_a_mixed_batch_analyses_both_units(tmp_path):
+    batch = paper_batch(tmp_path, github=True)
+    # Stage 3 will group one PR into one unit; assert the sources, not the count.
+    assert {unit.source_type for unit in batch["units"]} == {"github", "arxiv"}
+    seen = []
+
+    def answer(payload):
+        return (
+            analysis_payload()
+            if "paper" in payload
+            else analysis_payload("Fused the attention kernel.")
+        )
+
+    result = analyze(batch, analyzing_agent(answer, seen))
+
+    # The PR contributes one unit per event until Stage 3 groups it by pull request.
+    kinds = [payload_of(item).keys() for item in seen]
+    assert len(seen) == len(batch["units"])
+    assert any("event" in keys for keys in kinds)
+    assert any("paper" in keys for keys in kinds)
+    assert {card.unit.source_type for card in result["cards"]} == {"github", "arxiv"}
+    assert {card.analysis_source for card in result["cards"]} == {"llm"}
+
+
+def test_a_number_the_abstract_does_not_contain_fails_the_unit(tmp_path):
+    batch = paper_batch(tmp_path)
+
+    def answer(_payload):
+        return analysis_payload(
+            performance_summary="吞吐提升 42 tokens/s", evidence_level="microbenchmark"
+        )
+
+    failed = analyze(batch, analyzing_agent(answer, []), tmp_path / "failed" / "analysis.json")
+
+    (failure,) = failed.checkpoint.failures
+    assert failure.event_id == batch["units"][0].unit_id
+    assert failure.error_type == "ValueError"
+
+
+def test_an_invalid_paper_analysis_is_a_failure_not_an_empty_card(tmp_path):
+    batch = paper_batch(tmp_path)
+    failed = analyze(
+        batch,
+        analyzing_agent(lambda _payload: {"relevant": "maybe"}, []),
+        tmp_path / "f" / "a.json",
+    )
+
+    assert failed.checkpoint.cards == []
+    (failure,) = failed.checkpoint.failures
+    assert failure.error_type in {"HarnessError", "ValidationError"}

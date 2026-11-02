@@ -488,16 +488,6 @@ def test_legacy_snapshot_input_is_unchanged(examples, snapshot):
     assert result["cards"][0].unit is None
 
 
-def test_model_analysis_of_a_unit_is_refused_not_silently_degraded():
-    event = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
-    merged = unit([event])
-    batch = prepared([event], units=[merged])
-
-    node = AnalyzeEvents(None, object(), GUARD)
-    with pytest.raises(ValueError, match="unit"):
-        node.execute(batch)
-
-
 def test_review_accepts_a_unit_card():
     paper = paper_event("paper:v2", at(1))
     papers = unit([paper], version="v2", source_type="arxiv")
