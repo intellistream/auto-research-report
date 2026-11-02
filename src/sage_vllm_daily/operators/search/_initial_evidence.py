@@ -18,8 +18,19 @@ from sage_vllm_daily.contracts.stages import (
 from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.schemas import EvidenceItem
 
-# Only these material kinds carry text that initial analysis may quote.
-EVIDENCE_KINDS = ("pr_body", "issue_comment", "review_comment")
+# Only these material kinds carry text that initial analysis may quote. A paper's
+# archived text is its abstract; there is no full-text material yet, so a paper
+# analysis can only be as strong as its abstract.
+EVIDENCE_KINDS = ("pr_body", "issue_comment", "review_comment", "paper_abstract")
+
+# A material kind and the evidence source type it becomes.
+EVIDENCE_SOURCE_TYPES = {
+    "pr_body": "pr_body",
+    "issue_comment": "issue_comment",
+    "review_comment": "review_comment",
+    "paper_abstract": "arxiv_abstract",
+    "code_diff": "diff",
+}
 
 # A prefix shorter than this is noise, not evidence: drop the material instead.
 MIN_PREFIX_CHARS = 200
@@ -30,8 +41,8 @@ def _eligible_event(bundle, event_id, as_of):
     if bundle.status != "complete":
         raise ValueError("Incomplete collection cannot enter initial analysis")
     events = [event for event in bundle.events if event.event_id == event_id]
-    if len(events) != 1 or events[0].source_type != "github":
-        raise ValueError("Expected one GitHub event in the collection")
+    if len(events) != 1:
+        raise ValueError("Expected exactly one event in the collection for this ID")
     event = events[0]
     if event.date_membership != "in_window" or event.occurred_at > as_of:
         raise ValueError("Event is not eligible at the cutoff")
@@ -280,8 +291,9 @@ def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
         items.append(
             EvidenceItem(
                 item_id=material.material_id,
-                # EvidenceItem calls a patch "diff"; the material calls it code_diff.
-                source_type="diff" if material.kind == "code_diff" else material.kind,
+                # EvidenceItem names a patch "diff" and a paper text "arxiv_abstract";
+                # the materials call them code_diff and paper_abstract.
+                source_type=EVIDENCE_SOURCE_TYPES[material.kind],
                 locator=locator,
                 text=text,
                 retrieved_at=material.captured_at,

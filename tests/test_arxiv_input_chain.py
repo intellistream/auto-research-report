@@ -207,3 +207,75 @@ def test_a_paper_without_archived_text_fails_loudly(tmp_path):
 
     with pytest.raises(ValueError, match="2610.00001"):
         project_events(damaged)
+
+
+# --- first-round evidence --------------------------------------------------
+
+
+def search(bundle, **options):
+    from sage_vllm_daily.operators.search.events import SearchEvents
+
+    return SearchEvents(bundle, DAY, **options).execute()
+
+
+def test_a_paper_abstract_arrives_as_arxiv_abstract_evidence(tmp_path):
+    bundle = collect(tmp_path / "collection", arxiv_pages={0: feed(entry(), 1, 0)})
+    batch = search(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
+
+    (attachment,) = batch["evidence"]
+    item = attachment.item
+    material = next(m for m in bundle.materials if m.material_id == item.item_id)
+    assert item.source_type == "arxiv_abstract"
+    assert item.locator == str(material.url)
+    assert item.text == "Abstract text"
+    assert item.retrieved_at == material.captured_at
+    assert item.retrieved_round == 0
+    assert attachment.response_id == material.response_id
+    assert attachment.sha256 == material.sha256
+    assert not attachment.truncated
+    assert batch["evidence_gaps"] == []
+
+
+def test_a_paper_updated_after_the_cutoff_is_a_gap_not_a_disappearance(tmp_path):
+    """The archived abstract describes a later version, so it cannot be quoted for this day."""
+    bundle = collect(
+        tmp_path / "collection",
+        arxiv_pages={0: feed(entry(updated="2026-10-25T00:00:00Z"), 1, 0)},
+    )
+    batch = search(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
+
+    assert batch["events"], "the paper must still be selected"
+    (gap,) = batch["evidence_gaps"]
+    assert gap.reason == "material_excluded"
+    assert [entry.material_id for entry in gap.excluded] == [bundle.materials[0].material_id]
+    assert gap.excluded[0].cause == "Material cannot be attributed to the cutoff"
+    assert batch["evidence"] == []
+
+
+def test_a_long_abstract_is_kept_as_a_flagged_prefix(tmp_path):
+    long_summary = "x" * 600
+    bundle = collect(
+        tmp_path / "collection", arxiv_pages={0: feed(entry(summary=long_summary), 1, 0)}
+    )
+    batch = search(
+        archived(bundle, tmp_path / "collection", tmp_path / "archive"),
+        max_chars_per_event=250,
+    )
+
+    (attachment,) = batch["evidence"]
+    assert attachment.truncated is True
+    assert len(attachment.item.text) == 250
+    assert attachment.item.text == long_summary[:250]
+    assert batch["omitted"] == []
+
+
+def test_a_paper_that_cannot_fit_the_budget_is_an_explicit_gap(tmp_path):
+    bundle = collect(tmp_path / "collection", arxiv_pages={0: feed(entry(summary="y" * 400), 1, 0)})
+    batch = search(
+        archived(bundle, tmp_path / "collection", tmp_path / "archive"),
+        max_chars_per_event=100,
+    )
+
+    (gap,) = batch["evidence_gaps"]
+    assert gap.reason == "char_budget"
+    assert batch["evidence"] == []
