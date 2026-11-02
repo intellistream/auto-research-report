@@ -3,7 +3,8 @@
 This is the minimal seam for Issue #8: it does not fetch, filter by relevance or
 classify. It selects the day's events from the collection, keeps the compatibility
 snapshot for old consumers, and attaches only materials that pass the shared
-eligibility predicate.
+eligibility predicate. The snapshot it hands on is the typed projection, so papers
+are selected alongside GitHub events instead of disappearing at the export step.
 """
 
 from datetime import date
@@ -17,7 +18,7 @@ from sage_vllm_daily.operators.search._initial_evidence import (
     evidence_attachments,
     plan_evidence,
 )
-from sage_vllm_daily.retrieval.storage import snapshot_v1
+from sage_vllm_daily.retrieval.projection import project_events
 
 
 class SearchEvents(BatchFunction):
@@ -50,7 +51,7 @@ class SearchEvents(BatchFunction):
         self.done = True
         if self.collection.status != "complete":
             raise ValueError("Collection is incomplete; initial analysis is blocked")
-        snapshot = snapshot_v1(self.collection)
+        snapshot = project_events(self.collection)
         if not snapshot.collection_complete:
             raise ValueError("Snapshot export is incomplete; initial analysis is blocked")
         events = select_events(snapshot.events, self.day)

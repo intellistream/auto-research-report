@@ -24,7 +24,8 @@ from sage_vllm_daily.orchestration.search import (
 from sage_vllm_daily.reporting import (
     ReportProfile,
 )
-from sage_vllm_daily.retrieval.storage import replay_collection, snapshot_v1
+from sage_vllm_daily.retrieval.projection import project_events
+from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.review.report_loop import (
     ReportComposer,
     ReportReviewer,
@@ -88,16 +89,18 @@ def run_pipeline(
                 "Collection is incomplete; no normal draft will be generated. "
                 f"Inspect the archive at {collection_path}"
             )
-        snapshot = snapshot_v1(collection)
+        snapshot = project_events(collection)
         source_digest = hashlib.sha256((collection_path / "manifest.json").read_bytes()).hexdigest()
     else:
         snapshot = read_snapshot(snapshot_path)
         source_digest = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
     if not snapshot.collection_complete:
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
-    expected = "synthetic" if synthetic else "github"
-    if any(event.provenance != expected for event in snapshot.events):
-        raise ValueError("Snapshot provenance does not match demo/run mode")
+    if synthetic:
+        if any(event.provenance != "synthetic" for event in snapshot.events):
+            raise ValueError("Snapshot provenance does not match demo/run mode")
+    elif any(event.provenance == "synthetic" for event in snapshot.events):
+        raise ValueError("Synthetic provenance cannot be reported as a live run")
     if annotations_path and not synthetic:
         raise ValueError("Fixture annotations are permitted only for synthetic demos")
     annotations = (
