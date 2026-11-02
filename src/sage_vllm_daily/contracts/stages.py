@@ -6,7 +6,13 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from sage_vllm_daily.reporting import StructuredReport
-from sage_vllm_daily.schemas import EvidenceCard, EvidenceItem, RawEvent, Snapshot
+from sage_vllm_daily.schemas import (
+    AnalysisUnit,
+    EvidenceCard,
+    EvidenceItem,
+    InputEvent,
+    Snapshot,
+)
 
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
@@ -106,7 +112,10 @@ class OmittedMaterial(Handoff):
 
 class PreparedInput(Handoff):
     snapshot: Snapshot
-    events: list[RawEvent]
+    events: list[InputEvent]
+    # Empty means the legacy one-event-one-analysis mapping. Non-empty means these
+    # units are the analysis targets and must partition `events` exactly.
+    units: list[AnalysisUnit] = Field(default_factory=list)
     # Optional so old batches and checkpoints keep validating unchanged.
     evidence: list[EvidenceAttachment] = Field(default_factory=list)
     evidence_gaps: list[EvidenceGap] = Field(default_factory=list)
@@ -183,6 +192,35 @@ class PreparedInput(Handoff):
                 raise ValueError("An event with a gap already lists what it lacks")
         return self
 
+    @model_validator(mode="after")
+    def units_partition_events(self):
+        """Every selected event belongs to exactly one unit, and to no other.
+
+        This is the only place that can prove an aggregation did not drop an event
+        and did not merge two code versions, so it is checked on the handoff itself
+        rather than left to the operator that built it.
+        """
+        if not self.units:
+            return self
+        if len({unit.unit_id for unit in self.units}) != len(self.units):
+            raise ValueError("Duplicate analysis unit")
+        claimed = [event_id for unit in self.units for event_id in unit.event_ids]
+        if len(set(claimed)) != len(claimed):
+            raise ValueError("One event is claimed by more than one unit")
+        selected = {event.event_id for event in self.events}
+        if set(claimed) != selected:
+            raise ValueError("Units must cover every selected event and nothing else")
+        events = {event.event_id: event for event in self.events}
+        for unit in self.units:
+            for event_id in unit.event_ids:
+                event = events[event_id]
+                if not unit.accepts(event):
+                    raise ValueError(
+                        f"{unit.source_type} unit {unit.unit_id} cannot cover "
+                        f"{event.source_type} event {event_id}"
+                    )
+        return self
+
     def evidence_index(self) -> dict[str, list[EvidenceItem]]:
         """Internal index: event -> its evidence items, in declared order."""
         index: dict[str, list[EvidenceItem]] = {}
@@ -200,6 +238,12 @@ class AnalyzedBatch(PreparedInput):
 
     @model_validator(mode="after")
     def cards_match(self):
+        if self.units:
+            if [card.unit for card in self.cards] != self.units:
+                raise ValueError("Cards must match the declared analysis units in order")
+            return self
+        if any(card.unit is not None for card in self.cards):
+            raise ValueError("A batch without units cannot carry unit cards")
         if [card.card_id for card in self.cards] != [event.event_id for event in self.events]:
             raise ValueError("Card IDs must match selected events in order")
         if any(card.event != event for card, event in zip(self.cards, self.events, strict=True)):
@@ -231,6 +275,9 @@ class ReportBatch(RenderedBatch):
 
 
 class AnalysisFailure(Handoff):
+    # The identity of the analysis that failed: an event ID for single-event cards,
+    # a unit ID for unit cards. Failure is reported per analysis, not per event,
+    # because that is the granularity a rerun would address.
     event_id: str
     stage: Literal["analysis"] = "analysis"
     error_type: str
@@ -247,6 +294,10 @@ class AnalysisCheckpoint(PreparedInput):
         failed = [failure.event_id for failure in self.failures]
         if not failed or len(set(success + failed)) != len(success + failed):
             raise ValueError("Failure checkpoint requires unique disjoint results and failures")
+        if self.units:
+            if sorted(success + failed) != sorted(unit.unit_id for unit in self.units):
+                raise ValueError("Failure checkpoint must account for every analysis unit")
+            return self
         if set(success + failed) != {event.event_id for event in self.events}:
             raise ValueError("Failure checkpoint must account for every selected event")
         events = {event.event_id: event for event in self.events}

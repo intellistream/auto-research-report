@@ -384,6 +384,11 @@ def _has_complete_sources(card: EvidenceCard | EvidenceCardV2) -> bool:
     qualify by themselves; a section may itself be a selected excerpt.
     """
     if isinstance(card, EvidenceCard):
+        if card.event is None:
+            # A unit card has no single verbatim body, so v1 cannot certify that the
+            # attached evidence covers the whole analysed version. Stay conservative:
+            # an unproven corpus must not waive a "condition not reported" claim.
+            return False
         return any(
             item.source_type == "pr_body"
             and item.text == card.event.body

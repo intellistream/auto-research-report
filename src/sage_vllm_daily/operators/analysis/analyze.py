@@ -14,7 +14,7 @@ from sage_vllm_daily.contracts.stages import (
     PreparedInput,
 )
 from sage_vllm_daily.runtime.card import GraphTrace
-from sage_vllm_daily.schemas import Analysis, EvidenceCard
+from sage_vllm_daily.schemas import Analysis, AnalysisUnit, EvidenceCard
 
 
 class InitialAnalysisFailed(RuntimeError):
@@ -57,46 +57,33 @@ class AnalyzeEvents(MapFunction):
         # A handoff that flattened several materials into event.body must not have
         # that digest re-labelled as the original PR body.
         body_fallback = prepared is None or prepared.body_semantics == "single_material"
+        units = prepared.units if prepared else []
+        if units and self.annotations is None:
+            # Analysing a source version needs a prompt that states what it is looking
+            # at; that belongs to the arXiv/unit work, not to this contract change.
+            # Refusing is the honest option: a per-event prompt on a unit would
+            # silently attribute a whole pull request to one of its events.
+            raise ValueError(
+                "Model analysis of an analysis unit is not wired yet; "
+                "unit batches require fixture annotations"
+            )
+        by_id = {event.event_id: event for event in batch["events"]}
+        targets = list(units) if units else list(batch["events"])
         cards, failures = [], []
         batch["trace"], batch["budgets"] = GraphTrace(), {}
-        for event in batch["events"]:
+        for target in targets:
+            unit = target if isinstance(target, AnalysisUnit) else None
+            identity = unit.unit_id if unit else target.event_id
             try:
-                initial_items = evidence.get(event.event_id, ())
-                if self.annotations is not None:
-                    analysis = Analysis.model_validate(self.annotations[event.event_id])
-                    card = EvidenceCard(
-                        event=event,
-                        analysis=analysis,
-                        analysis_source="fixture",
-                        evidence_items=[item.model_copy(deep=True) for item in initial_items],
-                    )
+                if unit is not None:
+                    card = self._unit_card(unit, by_id, evidence)
                 else:
-                    budget = self.budget_factory(event.event_id, self.guard, timing="active")
-                    batch["budgets"][event.event_id] = budget
-                    with budget.processing():
-                        agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
-                        try:
-                            card = agent.analyze(
-                                event,
-                                [item.model_copy(deep=True) for item in initial_items],
-                                body_fallback=body_fallback,
-                            )
-                            budget.check()
-                        finally:
-                            close = getattr(agent, "close", None)
-                            if close:
-                                close()
-                card = EvidenceCard.model_validate(card.model_dump())
-                if card.event != event or card.card_id != event.event_id:
-                    raise ValueError("Analysis result belongs to another event")
-                if prepared and (initial_items or not body_fallback):
-                    if card.evidence_items != list(initial_items):
-                        raise ValueError("Analysis changed the handed-off initial evidence")
+                    card = self._event_card(batch, target, evidence, body_fallback)
+                if card.card_id != identity:
+                    raise ValueError("Analysis result belongs to another analysis identity")
                 cards.append(card)
             except Exception as error:
-                failures.append(
-                    AnalysisFailure(event_id=event.event_id, error_type=type(error).__name__)
-                )
+                failures.append(AnalysisFailure(event_id=identity, error_type=type(error).__name__))
         batch["cards"] = cards
         if failures:
             checkpoint = (
@@ -126,3 +113,54 @@ class AnalyzeEvents(MapFunction):
         if prepared:
             AnalyzedBatch.from_batch(batch).apply_to(batch)
         return batch
+
+    def _event_card(self, batch, event, evidence, body_fallback):
+        """One analysis for one event: the legacy mapping, unchanged."""
+        initial_items = evidence.get(event.event_id, ())
+        if self.annotations is not None:
+            card = EvidenceCard(
+                event=event,
+                analysis=Analysis.model_validate(self.annotations[event.event_id]),
+                analysis_source="fixture",
+                evidence_items=[item.model_copy(deep=True) for item in initial_items],
+            )
+        else:
+            budget = self.budget_factory(event.event_id, self.guard, timing="active")
+            batch["budgets"][event.event_id] = budget
+            with budget.processing():
+                agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
+                try:
+                    card = agent.analyze(
+                        event,
+                        [item.model_copy(deep=True) for item in initial_items],
+                        body_fallback=body_fallback,
+                    )
+                    budget.check()
+                finally:
+                    close = getattr(agent, "close", None)
+                    if close:
+                        close()
+        card = EvidenceCard.model_validate(card.model_dump())
+        if card.event != event or card.card_id != event.event_id:
+            raise ValueError("Analysis result belongs to another event")
+        if initial_items or not body_fallback:
+            if card.evidence_items != list(initial_items):
+                raise ValueError("Analysis changed the handed-off initial evidence")
+        return card
+
+    def _unit_card(self, unit, events, evidence):
+        """One analysis for one source version, carrying every event that selected it."""
+        selected = [events[event_id] for event_id in unit.event_ids]
+        # The same material can back several events of one pull request; a card holds
+        # one copy per material identity, not one per event.
+        items = {}
+        for event_id in unit.event_ids:
+            for item in evidence.get(event_id, ()):
+                items.setdefault(item.item_id, item)
+        return EvidenceCard(
+            unit=unit,
+            events=selected,
+            analysis=Analysis.model_validate(self.annotations[unit.unit_id]),
+            analysis_source="fixture",
+            evidence_items=[item.model_copy(deep=True) for item in items.values()],
+        )

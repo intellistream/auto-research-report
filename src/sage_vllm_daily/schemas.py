@@ -169,6 +169,7 @@ class ReviewState(Contract):
 
 class RawEvent(Contract):
     schema_version: Literal["1.0"] = "1.0"
+    source_type: Literal["github"] = "github"
     event_id: str = Field(min_length=1)
     repository: Repository
     pr_number: int = Field(gt=0)
@@ -192,11 +193,133 @@ class RawEvent(Contract):
         return self
 
 
+class PaperEvent(Contract):
+    """A paper submission observed at one arXiv version.
+
+    It is a separate type rather than a `RawEvent` with empty PR fields: a paper has
+    no repository, no pull request and no status, so expressing it as a GitHub event
+    with blanks would make every consumer carry a "maybe missing" branch on the
+    majority path. `abstract` is deliberately not called `body`: the archived text of
+    a paper is its abstract, and treating it as full text is the overclaim this
+    project keeps having to correct.
+    """
+
+    schema_version: Literal["1.0"] = "1.0"
+    source_type: Literal["arxiv"] = "arxiv"
+    event_id: str = Field(min_length=1)
+    arxiv_id: str = Field(min_length=1)
+    # None means "observed without a pinned version". Never filled from `updated_at`.
+    version: str | None = None
+    title: str = Field(min_length=1)
+    url: HttpUrl
+    event_type: Literal["first_submission", "version_update"]
+    occurred_at: AwareDatetime
+    observed_at: AwareDatetime
+    abstract: str = Field(min_length=1)
+    provenance: Literal["arxiv", "synthetic"]
+
+    @model_validator(mode="after")
+    def check_identity(self):
+        if self.observed_at < self.occurred_at:
+            raise ValueError("observed_at must not precede occurred_at")
+        if self.version is not None and not (
+            self.version.startswith("v") and self.version[1:].isdigit()
+        ):
+            raise ValueError("arXiv version must look like v1, v2, ...")
+        expected = f"https://arxiv.org/abs/{self.arxiv_id}"
+        if self.version is not None:
+            expected = f"{expected}{self.version}"
+        normalized = str(self.url).rstrip("/").replace("http://", "https://", 1)
+        if normalized != expected:
+            raise ValueError("Paper URL must name the same identifier and version")
+        return self
+
+
+# A plain union, not a discriminated one: archives written before `source_type`
+# existed have no discriminator value, and the two models forbid extra fields with
+# mutually required keys, so the choice is still unambiguous.
+InputEvent = RawEvent | PaperEvent
+
+
 class Snapshot(Contract):
     schema_version: Literal["1.0"] = "1.0"
     collection_complete: bool
     collection_notes: list[str] = Field(default_factory=list)
-    events: list[RawEvent]
+    events: list[InputEvent]
+
+
+class AnalysisUnit(Contract):
+    """What one structured analysis is about: a source identity at one version.
+
+    Events decide which candidates are interesting today; the unit decides what gets
+    analysed. One pull request at one head commit, or one paper at one arXiv version,
+    is one unit no matter how many events pointed at it.
+    """
+
+    unit_id: str = Field(min_length=1)
+    source_type: Literal["github", "arxiv"]
+    # "vllm-project/vllm#12345" or "2407.08608" -- the type lives in source_type.
+    source_identity: str = Field(min_length=1)
+    # head commit or "v2". None means the version could not be proven; it is never
+    # replaced by a guess, and it never compares equal to a proven version.
+    version_identity: str | None = None
+    event_ids: list[str] = Field(min_length=1)
+    # The subject's title and URL, because they belong to the analysed thing rather
+    # than to any one of the events that reported it.
+    title: str = Field(min_length=1)
+    url: HttpUrl
+
+    @classmethod
+    def create(cls, *, source_type, source_identity, version_identity, event_ids, title, url):
+        return cls(
+            unit_id=cls.canonical_id(source_type, source_identity, version_identity),
+            source_type=source_type,
+            source_identity=source_identity,
+            version_identity=version_identity,
+            event_ids=list(event_ids),
+            title=title,
+            url=url,
+        )
+
+    @staticmethod
+    def canonical_id(source_type, source_identity, version_identity):
+        return f"{source_type}:{source_identity}@{version_identity or 'unknown'}"
+
+    @model_validator(mode="after")
+    def check_identity(self):
+        if len(set(self.event_ids)) != len(self.event_ids):
+            raise ValueError("A unit cannot list the same event twice")
+        expected = self.canonical_id(self.source_type, self.source_identity, self.version_identity)
+        if self.unit_id != expected:
+            raise ValueError("unit_id must be derived from the source identity and version")
+        if self.version_identity is not None:
+            if self.source_type == "github" and not (
+                len(self.version_identity) == 40
+                and all(c in "0123456789abcdef" for c in self.version_identity)
+            ):
+                raise ValueError("GitHub version identity must be a lowercase commit SHA")
+            if self.source_type == "arxiv" and not (
+                self.version_identity.startswith("v") and self.version_identity[1:].isdigit()
+            ):
+                raise ValueError("arXiv version identity must look like v1, v2, ...")
+        return self
+
+    def pull_request(self) -> tuple[str, int] | None:
+        """The PR this unit analyses, or None for a paper."""
+        if self.source_type != "github":
+            return None
+        repository, _, number = self.source_identity.partition("#")
+        return (repository, int(number)) if number.isdigit() else None
+
+    def accepts(self, event: InputEvent) -> bool:
+        """Whether this unit may cover the event: same source, identity and version."""
+        if isinstance(event, PaperEvent):
+            return (
+                self.source_type == "arxiv"
+                and self.source_identity == event.arxiv_id
+                and self.version_identity == event.version
+            )
+        return self.pull_request() == (event.repository, event.pr_number)
 
 
 class Analysis(Contract):
@@ -220,20 +343,46 @@ class Analysis(Contract):
 
 
 class EvidenceCard(ReviewState):
-    event: RawEvent
+    # Exactly one scope is set: a single event (legacy shape, unchanged) or a unit
+    # plus the events that selected it. Both are optional so archives written before
+    # units existed keep validating byte-for-byte.
+    event: RawEvent | None = None
+    unit: AnalysisUnit | None = None
+    events: list[InputEvent] = Field(default_factory=list)
     analysis: Analysis
     analysis_source: Literal["fixture", "llm"]
     model: str | None = None
 
     @property
     def card_id(self) -> str:
-        """Legacy cards use the stable event ID; no invented v2 identity."""
-        return self.event.event_id
+        """Legacy cards keep the event ID; unit cards take the versioned unit ID."""
+        return self.unit.unit_id if self.unit is not None else self.event.event_id
+
+    @model_validator(mode="after")
+    def scoped(self):
+        if self.unit is None:
+            if self.event is None:
+                raise ValueError("A card needs exactly one scope: an event or a unit")
+            if self.events:
+                raise ValueError("A single-event card must not also list unit events")
+            return self
+        if self.event is not None:
+            raise ValueError("A card needs exactly one scope: an event or a unit")
+        if [item.event_id for item in self.events] != self.unit.event_ids:
+            raise ValueError("Card events must match unit.event_ids in order")
+        if not all(self.unit.accepts(item) for item in self.events):
+            raise ValueError("Card event does not belong to the unit's source version")
+        return self
 
     @model_validator(mode="after")
     def check_quotes(self):
         self.check_review_references(self.card_id)
-        sources = [self.event.body, *(item.text for item in self.evidence_items)]
+        # A unit card may only quote archived evidence: there is no single "original
+        # body" to fall back on, and picking one event's text would attribute the
+        # whole change to that moment.
+        sources = [item.text for item in self.evidence_items]
+        if self.event is not None:
+            sources.append(self.event.body)
         for quote in self.analysis.evidence_quotes:
             if not quote.strip() or not any(quote in text for text in sources):
                 raise ValueError(
@@ -254,7 +403,7 @@ class EvidenceCardV2(BaseEvidenceCardV2, ReviewState):
 
 
 def card_pull_request(card) -> tuple[str, int] | None:
-    """The pull request a card belongs to, from its origin (v2) or event (v1).
+    """The pull request a card belongs to, from its origin (v2), unit or event (v1).
 
     Both live here because search and review must agree on what "this card's PR"
     means: an item found at another PR is another event's evidence.
@@ -262,6 +411,9 @@ def card_pull_request(card) -> tuple[str, int] | None:
     origin = getattr(card, "origin", None)
     if getattr(origin, "kind", None) == "github_pr":
         return origin.repository, origin.pr_number
+    unit = getattr(card, "unit", None)
+    if unit is not None:
+        return unit.pull_request()
     event = getattr(card, "event", None)
     repository = getattr(event, "repository", None)
     number = getattr(event, "pr_number", None)

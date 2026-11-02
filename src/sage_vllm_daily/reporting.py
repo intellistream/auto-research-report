@@ -133,7 +133,13 @@ def relevance_counts(cards: list[Card], review_log: list[dict]) -> dict[str, int
 
 def card_section(card: Card) -> SectionKey:
     if isinstance(card, EvidenceCard):
-        repository = card.event.repository
+        if card.unit is not None:
+            pull_request = card.unit.pull_request()
+            if pull_request is None:
+                return "publications"
+            repository = pull_request[0]
+        else:
+            repository = card.event.repository
     elif card.origin.kind == "github_pr":
         repository = card.origin.repository
     else:
@@ -172,13 +178,31 @@ def _pending_reasons(card: Card) -> list[str]:
     return reasons
 
 
+def _analysis_facts(card: EvidenceCard) -> dict[str, str]:
+    """The analysis half of the fact block, shared by event- and unit-scoped cards."""
+    analysis = card.analysis
+    return {
+        "问题": analysis.problem,
+        "机制": analysis.mechanism,
+        "证据等级": analysis.evidence_level,
+        "性能证据": analysis.performance_summary or "未提供可引用的性能数据",
+        "限制": "；".join(analysis.limitations) or "未记录；请人工检查",
+        "分析方式": card.analysis_source,
+    }
+
+
 def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> ReportEntry:
     """Verbatim projection; full limitations prevent selective overclaim."""
     legacy = isinstance(card, EvidenceCard)
+    if legacy:
+        title = card.unit.title if card.unit is not None else card.event.title
+        url = str(card.unit.url if card.unit is not None else card.event.url)
+    else:
+        title, url = card.title, str(card.origin.url)
     entry = ReportEntry(
         card_id=card.card_id,
-        title=card.event.title if legacy else card.title,
-        source_url=str(card.event.url if legacy else card.origin.url),
+        title=title,
+        source_url=url,
         status=card.review_status,
     )
     if card.review_status != "auto_passed":
@@ -187,7 +211,22 @@ def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> R
         if not legacy:
             entry.unresolved.extend(card.unknowns)
         return entry
-    if legacy:
+    if legacy and card.unit is not None:
+        # The events say what happened in the window; the unit says which version was
+        # analysed. Keeping both is what stops a whole pull request being attributed
+        # to the timestamp of one of its events.
+        entry.facts = {
+            "来源": "论文" if card.unit.source_type == "arxiv" else "GitHub PR",
+            "标识": card.unit.source_identity,
+            "版本": card.unit.version_identity or "未确定",
+            "事件": "；".join(
+                f"{event.event_type} {event.occurred_at.isoformat()}" for event in card.events
+            ),
+            "抓取时间": max(event.observed_at for event in card.events).isoformat(),
+            **_analysis_facts(card),
+        }
+        entry.quotes = list(card.analysis.evidence_quotes)
+    elif legacy:
         event, analysis = card.event, card.analysis
         entry.facts = {
             "仓库": event.repository,
@@ -196,12 +235,7 @@ def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> R
             "发生时间": event.occurred_at.isoformat(),
             "抓取时状态": event.status,
             "抓取时间": event.observed_at.isoformat(),
-            "问题": analysis.problem,
-            "机制": analysis.mechanism,
-            "证据等级": analysis.evidence_level,
-            "性能证据": analysis.performance_summary or "未提供可引用的性能数据",
-            "限制": "；".join(analysis.limitations) or "未记录；请人工检查",
-            "分析方式": card.analysis_source,
+            **_analysis_facts(card),
         }
         entry.quotes = list(analysis.evidence_quotes)
     else:
