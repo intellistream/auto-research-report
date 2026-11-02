@@ -193,7 +193,7 @@ def _group_payload(payload: dict, group: str, units: list[dict]) -> dict:
         "read_only_limitations": [
             {"unit_id": unit["unit_id"], "text": _claim_text(unit["content"])}
             for unit in payload["units"]
-            if unit["field"] == "limitations"
+            if unit["field"] == "limitations" and unit["unit_id"] not in ids
         ],
         "read_only_context": [
             {

@@ -1080,7 +1080,12 @@ def test_full_qualification_available_across_groups_without_expanding_review_sco
     assert verdict.decision == "pass"
     for request in requests:
         payload = request_payload(request)
-        assert qualification in [x["text"] for x in payload["read_only_limitations"]]
+        visible = [x["text"] for x in payload["read_only_limitations"]]
+        visible += [x["content"] for x in payload["units"] if x["field"] == "limitations"]
+        assert qualification in visible
+        assert not {x["unit_id"] for x in payload["units"]} & {
+            x["unit_id"] for x in payload["read_only_limitations"]
+        }
         if payload["group"].startswith("A"):
             assert all(x["field"] != "limitations" for x in payload["units"])
     assert card.model_dump(mode="json") == original

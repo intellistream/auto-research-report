@@ -8,7 +8,7 @@
 
 ## 2026-11-02 Prompt 校准
 
-每个审查组新增只读 read_only_limitations（unit_id、text），提供完整限制文字而非仅 160 字摘要；限制仍为待核对声明，不作独立证据。units 审查范围及输出协议不变。 设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。本次离线回归不代表已验证真实模型质量提升。
+每个审查组新增只读 read_only_limitations（unit_id、text），仅包含当前 units 之外的限制，提供完整文字而非仅 160 字摘要，避免同一单元同时出现在待审与只读区域；限制仍为待核对声明，不作独立证据。units 审查范围及输出协议不变。 设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。真实模型开发集实验见[实测记录](../../agent-loop-experiment-20261102.md)；不能据此宣称质量已提高。
 
 ## 图中位置
 
