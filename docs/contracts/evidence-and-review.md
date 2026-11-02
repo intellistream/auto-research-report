@@ -86,6 +86,8 @@ truncated: bool = Field(default=False, strict=True)
 
 ### ReviewIssue
 
+`reason: NonEmptyText | None = None` 保留评审对具体错误的解释，旧记录缺省为 null。`claim` 仍是原句；fingerprint 仍只依赖 field、issue_type、claim，不因理由改写而重置无进展检测。Research 读取 reason 定位问题，但必须以原始证据核验，不能把 reason 当作证据。
+
 定义：[ReviewIssue(Contract)](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/schemas.py#L44)。以下保留源码字段、默认值和Field约束；继承字段参照基类。
 
 ```python

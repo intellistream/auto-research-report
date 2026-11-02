@@ -85,7 +85,17 @@ def _initial_spans(items):
     evidence = []
     for item in items.values():
         blocks = []
-        for text in re.split(r"(?:\r*\n[ \t]*){2,}", item.text):
+        # Keep a measurement section intact: captions, settings, tables and
+        # caveats must remain in the same verbatim quote. Never synthesize a
+        # quote by concatenating disjoint paragraphs from different sections.
+        sections = re.split(r"(?m)(?=^#{1,6} )", item.text)
+        chunks = []
+        for section in sections:
+            if re.search(r"(?m)^\s*\|?.*\|.*$", section):
+                chunks.append(section)
+            else:
+                chunks.extend(re.split(r"(?:\r*\n[ \t]*){2,}", section))
+        for text in chunks:
             if not text.strip():
                 continue
             key = f"s{len(spans) + 1}"
@@ -191,6 +201,14 @@ def _candidates(card, issues):
     result = {}
     for issue in issues:
         units = [u for u in payload["units"] if u["field"] == issue.field]
+        # Legacy Analysis has no conditions unit. Its measurement conditions
+        # belong to performance_summary; otherwise repairs have no valid target.
+        if (
+            isinstance(card, EvidenceCard)
+            and issue.field == "conditions"
+            and issue.issue_type == "condition_missing"
+        ):
+            units = [u for u in payload["units"] if u["field"] == "performance"]
         exact = [u for u in units if _claim_text(u["content"]) == issue.claim]
         result[issue.issue_id] = (
             [] if issue.target == "human" else exact if len(exact) == 1 else units
@@ -743,6 +761,12 @@ class ResearchAgent:
                     path = anchors[unit_id]
                     old = _at(original_content, path)
                     value = self._replacement(card, issue, revision, path, old)
+                    if (
+                        issue.issue_type == "condition_missing"
+                        and isinstance(old, str)
+                        and (not isinstance(value, str) or not _numbers(old) <= _numbers(value))
+                    ):
+                        raise _Rejected("Condition repair must retain existing numerical results")
                     if isinstance(value, dict) and path[0] == "measurements":
                         model = card.measurements[path[1]]
                         if path[-1] == "conditions":

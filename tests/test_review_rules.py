@@ -911,3 +911,32 @@ def test_table_caption_unit_does_not_leak_into_compile_counts():
         assert (
             _number_supported(extract_numbers(text)[0], text, [source], ReportProfile()) is expected
         )
+
+
+def test_table_caption_is_measurement_data_but_not_an_unrelated_metric():
+    from sage_vllm_daily.review.rules import _has_data
+
+    source = "TTFT in seconds.\n\n|arm|p99|compiles|\n|---|---|---|\n|base|3.15|2|\n|fix|1.68|0|"
+    assert _has_data(source, ReportProfile(), "ttft")
+    assert not _has_data(source, ReportProfile(), "tpot")
+    assert not _has_data(source, ReportProfile(), "throughput")
+
+
+def test_untyped_version_numbers_are_not_measurement_pairs():
+    from sage_vllm_daily.review.rules import _pairs
+
+    assert not _pairs("before version 3 to 1.5", ReportProfile())
+    assert _pairs("latency from 3 to 1.5 ms", ReportProfile())
+
+
+def test_latency_label_gap_does_not_become_false_number_mismatch(card):
+    evidence(card, "TTFT in seconds.\n\n|arm|p99|\n|---|---|\n|base|3.15|\n|fix|1.68|")
+    no_measurements(card)
+    effect(card, "p99 latency from 3.15 s to 1.68 s.")
+    found = rule_review(card, profile=ReportProfile())
+    assert not any(i.issue_type == "number_mismatch" for i in found)
+    assert any(i.issue_type == "condition_missing" and "TTFT" in i.claim for i in found)
+    effect(card, "p99 latency from 3.15 s to 1.69 s.")
+    assert any(
+        i.issue_type == "number_mismatch" for i in rule_review(card, profile=ReportProfile())
+    )

@@ -290,6 +290,8 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
                 after = replace(after, unit=before.unit)
             if _canonical(before)[0] != _canonical(after)[0] or before.unit in {"%", "x"}:
                 continue
+            if not before.unit and _metric(prefix, profile) is None:
+                continue
             pairs.append(
                 _Pair(before, after, _metric(prefix, profile) or _metric(sentence, profile))
             )
@@ -527,13 +529,22 @@ def condition_absence_confirmed(card: EvidenceCard | EvidenceCardV2, name: str) 
 
 
 def _has_data(text: str, profile: ReportProfile, metric: str | None = None) -> bool:
-    return any(
-        not _negated(s)
-        and any(
-            n.unit and _compatible(metric, _metric_at(s, n, profile)) for n in extract_numbers(s)
+    return (
+        any(
+            not _negated(s)
+            and any(
+                n.unit and _compatible(metric, _metric_at(s, n, profile))
+                for n in extract_numbers(s)
+            )
+            for s in _assertions(text, profile)
         )
-        for s in _assertions(text, profile)
-    ) or any(_compatible(metric, pair.metric) for pair in _pairs(text, profile))
+        or any(_compatible(metric, pair.metric) for pair in _pairs(text, profile))
+        or any(
+            _compatible(metric, cell_metric)
+            for row in _table_cells(text, profile)
+            for _, _, cell_metric in row
+        )
+    )
 
 
 def _low_level_evidence(text: str, profile: ReportProfile) -> bool:
@@ -974,6 +985,42 @@ def rule_review(
         for sentence in _assertions(text, profile):
             if _negated(sentence):
                 continue
+            # A generic latency label is underspecified when the cited table
+            # identifies one particular latency metric. Ask for that label,
+            # rather than falsely telling Research to delete supported values.
+            table_metrics = {
+                m
+                for t in texts
+                for row in _table_cells(t, profile)
+                for _, _, m in row
+                if m in {"ttft", "tpot"}
+            }
+            if (
+                field == "performance"
+                and _metric(sentence, profile) == "latency"
+                and len(table_metrics) == 1
+            ):
+                specific = next(iter(table_metrics))
+                values = [n for n in extract_numbers(sentence) if _canonical(n)[0] == "time"]
+                if values and all(
+                    any(
+                        _equal(n, cell) and m == specific
+                        for t in texts
+                        for row in _table_cells(t, profile)
+                        for _, cell, m in row
+                    )
+                    for n in values
+                ):
+                    add(
+                        "performance",
+                        f"指标名称不完整：原表为 {specific.upper()}，请保留数值并明确指标：{sentence}",
+                        "condition_missing",
+                        "major",
+                        "research",
+                    )
+                    sentence = re.sub(
+                        r"latency|latencies|时延|延迟|耗时", specific, sentence, flags=re.I
+                    )
             numbers = _context_numbers(sentence, profile)
             if field == "performance":
                 for number in numbers:

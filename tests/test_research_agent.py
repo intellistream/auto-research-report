@@ -1442,6 +1442,32 @@ def test_numeric_spellings_keep_signed_changes_distinct():
     assert _numbers("三次") == _numbers("three runs") == {"3"}
 
 
+def test_table_span_keeps_settings_units_and_caveat_without_crossing_section(card):
+    from sage_vllm_daily.agents.research import _initial_spans
+
+    item = card.evidence_items[0].model_copy(deep=True)
+    section = "## Serving\r\n\r\nCPU, concurrency 2. TTFT in seconds.\r\n\r\n|arm|p99|\r\n|---|---|\r\n|base|3.15|\r\n|fix|1.68|\r\n\r\nOnly the previous revision was measured.\r\n\r\n"
+    item.text = "Intro.\r\n\r\n" + section + "## Accuracy\r\nNot measured."
+    _, spans = _initial_spans({item.item_id: item})
+    tables = [text for text in spans.values() if "|base|" in text]
+    assert tables == [section]
+    assert all(text in item.text for text in spans.values())
+
+
+@pytest.mark.parametrize("drop_result", [False, True])
+def test_legacy_condition_repair_has_target_and_preserves_result(card, drop_result):
+    card.analysis.performance_summary = "Latency 80 us."
+    card.evidence_items[0].text = "Hardware: CPU. Latency 80 us."
+    text = "Hardware: CPU." if drop_result else "Hardware: CPU. Latency 80 us."
+    result, _, _ = run(
+        card,
+        [rewrite(card, text)],
+        [issue(card, field="conditions", issue_type="condition_missing")],
+    )
+    assert result.revision_notes["issue"].status == ("cannot_fix" if drop_result else "fixed")
+    assert "80 us" in result.analysis.performance_summary
+
+
 def test_revision_batches_keep_one_conflict_ledger(card):
     problems = [issue(card, issue_id=f"i{x}") for x in range(3)]
     agent, requests = agent_for(

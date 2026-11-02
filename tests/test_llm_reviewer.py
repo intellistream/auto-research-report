@@ -283,6 +283,7 @@ def test_issues_routing_and_derived_fields(card, issue_type, target):
     assert (issue.issue_type, issue.target, issue.source) == (issue_type, target, "llm")
     assert (issue.card_id, issue.field, issue.claim) == (card.card_id, "problem", card.problem.text)
     assert issue.issue_id == "A1:problem"
+    assert issue.reason == bad["problem"]["reason"]
     assert issue.fingerprint == issue.make_fingerprint(issue.field, issue.issue_type, issue.claim)
     assert verdict.decision == ("escalate" if target == "human" else "revise")
     assert verdict.escalate_reason == (bad["problem"]["reason"] if target == "human" else None)

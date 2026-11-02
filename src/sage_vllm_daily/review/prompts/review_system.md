@@ -92,3 +92,13 @@ operator time vs service latency, counts vs speed, author result vs reproduction
 old revision vs current revision, supported workload vs universal improvement.
 Mixed results are legitimate: kernel improvement and service regression can both
 be supported. Do not reject a card simply because it honestly reports both.
+
+Mechanism audit: compare each action AND its object against the source. Removing
+specialization is not warming that specialization; registering a kernel is not
+executing warmup; reserving buffers earlier is not reducing their memory cost.
+When several independent fixes are listed, a summary must not assign one action
+to all of them. Shared function names alone do not prove the mechanism.
+Measurement audit: bind each value to its table heading, column, row conditions,
+baseline, unit and tested revision. A p99 TTFT is not a generic service latency.
+If the excerpt omits settings, inspect the supplied evidence item before raising
+a search request. If the source already resolves the question, target research.

@@ -49,6 +49,7 @@ class ReviewIssue(Contract):
     card_id: NonEmptyText
     field: ReviewField
     claim: NonEmptyText
+    reason: NonEmptyText | None = None
     issue_type: IssueType
     target: Literal["search", "research", "human"]
     search_hint: NonEmptyText | None = None

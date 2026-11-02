@@ -495,6 +495,7 @@ class LLMReviewer:
                             card_id=card.card_id,
                             field=field,
                             claim=claim,
+                            reason=problem.reason,
                             issue_type=problem.issue_type,
                             target=problem.target,
                             severity=problem.severity,
