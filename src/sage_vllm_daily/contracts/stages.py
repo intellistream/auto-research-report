@@ -219,7 +219,26 @@ class PreparedInput(Handoff):
                         f"{unit.source_type} unit {unit.unit_id} cannot cover "
                         f"{event.source_type} event {event_id}"
                     )
+                # The unit describes the subject its events reported. Checking here,
+                # not in the model, because only the handoff can tell a real source
+                # URL from the deliberately synthetic ones fixtures use.
+                if str(unit.url).rstrip("/") != str(event.url).rstrip("/"):
+                    raise ValueError(
+                        f"Unit URL {unit.url} does not match event {event_id} ({event.url})"
+                    )
         return self
+
+    def _cards_track_events(self, cards):
+        """A unit card may only restate the events this handoff handed it.
+
+        The card carries its own copy of the events so downstream does not need the
+        batch; this is the only object that holds both sides, so the identity check
+        belongs here rather than repeated in every consumer.
+        """
+        by_id = {event.event_id: event for event in self.events}
+        for card in cards:
+            if card.events != [by_id[event_id] for event_id in card.unit.event_ids]:
+                raise ValueError("Card event does not match the handoff input")
 
     def evidence_index(self) -> dict[str, list[EvidenceItem]]:
         """Internal index: event -> its evidence items, in declared order."""
@@ -241,6 +260,7 @@ class AnalyzedBatch(PreparedInput):
         if self.units:
             if [card.unit for card in self.cards] != self.units:
                 raise ValueError("Cards must match the declared analysis units in order")
+            self._cards_track_events(self.cards)
             return self
         if any(card.unit is not None for card in self.cards):
             raise ValueError("A batch without units cannot carry unit cards")
@@ -297,6 +317,7 @@ class AnalysisCheckpoint(PreparedInput):
         if self.units:
             if sorted(success + failed) != sorted(unit.unit_id for unit in self.units):
                 raise ValueError("Failure checkpoint must account for every analysis unit")
+            self._cards_track_events(self.cards)
             return self
         if set(success + failed) != {event.event_id for event in self.events}:
             raise ValueError("Failure checkpoint must account for every selected event")

@@ -251,17 +251,20 @@ class Snapshot(Contract):
 class AnalysisUnit(Contract):
     """What one structured analysis is about: a source identity at one version.
 
-    Events decide which candidates are interesting today; the unit decides what gets
-    analysed. One pull request at one head commit, or one paper at one arXiv version,
-    is one unit no matter how many events pointed at it.
+    A version may only be claimed when the handoff can prove which version the events
+    belong to. Only arXiv can: `PaperEvent.version` is the archived Atom version and
+    every event of the unit must carry it. No GitHub event reaching this handoff
+    carries a version at all -- `RawEvent` has no such field, and the archived
+    `code_revision` events are dropped upstream because their date membership is
+    `uncertain` -- so a GitHub unit stays unversioned and covers exactly one event.
+    Stage 3 owns the witness (an archived head commit) and the grouping that uses it.
     """
 
     unit_id: str = Field(min_length=1)
     source_type: Literal["github", "arxiv"]
     # "vllm-project/vllm#12345" or "2407.08608" -- the type lives in source_type.
     source_identity: str = Field(min_length=1)
-    # head commit or "v2". None means the version could not be proven; it is never
-    # replaced by a guess, and it never compares equal to a proven version.
+    # "v2" when the source proves it; None otherwise. Never filled from a guess.
     version_identity: str | None = None
     event_ids: list[str] = Field(min_length=1)
     # The subject's title and URL, because they belong to the analysed thing rather
@@ -272,7 +275,9 @@ class AnalysisUnit(Contract):
     @classmethod
     def create(cls, *, source_type, source_identity, version_identity, event_ids, title, url):
         return cls(
-            unit_id=cls.canonical_id(source_type, source_identity, version_identity),
+            unit_id=cls.canonical_id(
+                source_type, source_identity, version_identity, event_ids=event_ids
+            ),
             source_type=source_type,
             source_identity=source_identity,
             version_identity=version_identity,
@@ -282,26 +287,42 @@ class AnalysisUnit(Contract):
         )
 
     @staticmethod
-    def canonical_id(source_type, source_identity, version_identity):
-        return f"{source_type}:{source_identity}@{version_identity or 'unknown'}"
+    def canonical_id(source_type, source_identity, version_identity, *, event_ids):
+        """Stable identity. An unversioned unit is identified by its single event.
+
+        Two unproven analyses of one pull request are two different analyses, so they
+        must not share an ID; and they may not be merged into one, because nothing
+        proves they saw the same code.
+        """
+        if version_identity is not None:
+            return f"{source_type}:{source_identity}@{version_identity}"
+        return f"{source_type}:{source_identity}@unknown:{event_ids[0]}"
 
     @model_validator(mode="after")
     def check_identity(self):
         if len(set(self.event_ids)) != len(self.event_ids):
             raise ValueError("A unit cannot list the same event twice")
-        expected = self.canonical_id(self.source_type, self.source_identity, self.version_identity)
+        if self.version_identity is None:
+            if len(self.event_ids) != 1:
+                raise ValueError(
+                    "A unit without a proven version covers exactly one event: "
+                    "merging events requires a version witness (Stage 3)"
+                )
+        elif self.source_type == "github":
+            raise ValueError(
+                "A GitHub unit cannot claim a version: no event arriving here proves "
+                "which commit it belongs to; add the archived head witness (Stage 3)"
+            )
+        elif not (self.version_identity.startswith("v") and self.version_identity[1:].isdigit()):
+            raise ValueError("arXiv version identity must look like v1, v2, ...")
+        expected = self.canonical_id(
+            self.source_type,
+            self.source_identity,
+            self.version_identity,
+            event_ids=self.event_ids,
+        )
         if self.unit_id != expected:
             raise ValueError("unit_id must be derived from the source identity and version")
-        if self.version_identity is not None:
-            if self.source_type == "github" and not (
-                len(self.version_identity) == 40
-                and all(c in "0123456789abcdef" for c in self.version_identity)
-            ):
-                raise ValueError("GitHub version identity must be a lowercase commit SHA")
-            if self.source_type == "arxiv" and not (
-                self.version_identity.startswith("v") and self.version_identity[1:].isdigit()
-            ):
-                raise ValueError("arXiv version identity must look like v1, v2, ...")
         return self
 
     def pull_request(self) -> tuple[str, int] | None:

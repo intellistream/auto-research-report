@@ -1,8 +1,20 @@
-"""Stage 1: one analysis identity per source version, and paper events without PR fields.
+"""Stage 1.1: the analysis-unit contract must not claim what the handoff cannot prove.
 
-These tests drive the production operators offline. They assert the handoff contract
-itself -- what a unit is, which events it covers, what a paper card may claim -- not
-the aggregation policy (Stage 3) or the arXiv prompt (Stage 2).
+Three questions are separated on purpose:
+
+* a legal version ID (a commit SHA, an arXiv ``vN``);
+* proven membership of an event in that version;
+* a guess that two events are the same version.
+
+Only the second may justify merging events into one analysis, and Stage 1 can only
+prove it for arXiv: a ``PaperEvent`` carries its version, and the URL must agree.
+No GitHub event that reaches this handoff carries a version at all -- ``RawEvent``
+has no such field, and the archived ``code_revision`` events (which do carry the
+commit SHA in their ID) are dropped upstream because their date membership is
+``uncertain``. So a GitHub unit may not claim a version here; the witness (the
+archived head commit) belongs to the Stage 3 grouping boundary.
+
+These tests drive the production operators offline.
 """
 
 import json
@@ -12,13 +24,14 @@ from hashlib import sha256
 import pytest
 
 from sage_vllm_daily.contracts.stages import (
+    AnalysisCheckpoint,
     AnalyzedBatch,
     EvidenceAttachment,
     PreparedInput,
 )
 from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents, InitialAnalysisFailed
 from sage_vllm_daily.operators.analysis.explode import ExplodeCards
-from sage_vllm_daily.reporting import ReportProfile, compose_report
+from sage_vllm_daily.reporting import ReportProfile, card_section, compose_report, entry_from_card
 from sage_vllm_daily.schemas import (
     Analysis,
     AnalysisUnit,
@@ -57,15 +70,14 @@ def pr_event(event_id, event_type, when, *, pr=1, body="Fused the attention kern
     )
 
 
-def paper_event(event_id, when, *, identifier="2407.08608", version="v2"):
-    suffix = version or ""
+def paper_event(event_id, when, *, identifier="2407.08608", version="v2", kind="first_submission"):
     return PaperEvent(
         event_id=event_id,
         arxiv_id=identifier,
         version=version,
         title="Paged KV cache for serving",
-        url=f"https://arxiv.org/abs/{identifier}{suffix}",
-        event_type="first_submission",
+        url=f"https://arxiv.org/abs/{identifier}{version or ''}",
+        event_type=kind,
         occurred_at=when,
         observed_at=when + timedelta(minutes=30),
         abstract="We present a paged KV cache that raises serving throughput.",
@@ -73,7 +85,7 @@ def paper_event(event_id, when, *, identifier="2407.08608", version="v2"):
     )
 
 
-def unit(events, *, version, source_type="github", identity=None):
+def unit(events, *, version=None, source_type="github", identity=None):
     first = events[0]
     if identity is None:
         identity = (
@@ -94,7 +106,7 @@ def unit(events, *, version, source_type="github", identity=None):
 def attachment(event, *, material_id="mat-1", text="Fused the attention kernel."):
     item = EvidenceItem(
         item_id=material_id,
-        source_type="pr_body",
+        source_type="arxiv_abstract" if isinstance(event, PaperEvent) else "pr_body",
         locator=str(event.url),
         text=text,
         retrieved_at=event.observed_at,
@@ -132,10 +144,10 @@ def prepared(events, units=(), evidence=()):
     ).apply_to({})
 
 
-def item(event, text="Fused the attention kernel.", material_id="mat-1"):
+def item(event, text, material_id="mat-1"):
     return EvidenceItem(
         item_id=material_id,
-        source_type="pr_body",
+        source_type="arxiv_abstract" if isinstance(event, PaperEvent) else "pr_body",
         locator=str(event.url),
         text=text,
         retrieved_at=event.observed_at,
@@ -159,86 +171,213 @@ def run_analysis(batch, annotations, checkpoint_path=None):
     return node.execute(batch)
 
 
-# --- aggregation identity ---------------------------------------------------
+# --- Task 1: what a GitHub unit may claim ---------------------------------
 
 
-def test_one_unit_keeps_every_event_of_the_same_pr_version():
-    events = [
-        pr_event("e-opened", "opened", at(1)),
-        pr_event("e-updated", "updated", at(5)),
-        pr_event("e-merged", "merged", at(9)),
-    ]
-    merged = unit(events, version="a" * 40)
-    batch = prepared(events, units=[merged], evidence=[attachment(events[0])])
+def test_a_github_unit_cannot_claim_a_version_the_handoff_cannot_prove():
+    """No GitHub event reaching analysis carries a version, so a unit may not assert one."""
+    event = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
 
-    result = run_analysis(batch, {merged.unit_id: analysis()})
-
-    cards = result["cards"]
-    assert len(cards) == 1, "one version of one PR is one analysis"
-    card = cards[0]
-    assert card.card_id == merged.unit_id
-    assert [event.event_id for event in card.events] == [
-        "e-opened",
-        "e-updated",
-        "e-merged",
-    ], "no event may be dropped by aggregation"
-    assert [event.event_type for event in card.events] == ["opened", "updated", "merged"]
-    AnalyzedBatch.from_batch(result)
+    with pytest.raises(ValueError, match="version"):
+        AnalysisUnit.create(
+            source_type="github",
+            source_identity=f"{REPO}#1",
+            version_identity="a" * 40,
+            event_ids=[event.event_id],
+            title=event.title,
+            url=str(event.url),
+        )
 
 
-def test_two_code_versions_of_one_pr_stay_separate():
-    first = [pr_event("e-v1", "updated", at(3))]
-    second = [pr_event("e-v2", "updated", at(7))]
-    v1, v2 = unit(first, version="a" * 40), unit(second, version="b" * 40)
-    assert v1.unit_id != v2.unit_id
+def test_a_github_unit_without_a_version_names_its_single_event():
+    """Without a proof, one event is one analysis -- and the id says which event."""
+    first = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    second = pr_event("github:pull:vllm-project/vllm:1:merged", "merged", at(9))
+
+    opened, merged = unit([first]), unit([second])
+
+    assert opened.unit_id.endswith(f"@unknown:{first.event_id}")
+    assert opened.unit_id != merged.unit_id, "two unproven analyses must not collide"
+    assert opened.version_identity is None and merged.version_identity is None
+
+
+def test_unproven_events_of_one_pull_request_do_not_share_a_unit():
+    first = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    second = pr_event("github:pull:vllm-project/vllm:1:merged", "merged", at(9))
+
+    with pytest.raises(ValueError, match="version"):
+        unit([first, second])
+
+
+def test_two_unproven_analyses_of_one_pull_request_are_both_representable():
+    """The old shape produced one colliding unit id, so the second could not exist."""
+    first = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    second = pr_event("github:pull:vllm-project/vllm:1:merged", "merged", at(9))
+    first_unit, second_unit = unit([first]), unit([second])
 
     batch = prepared(
-        first + second, units=[v1, v2], evidence=[attachment(first[0]), attachment(second[0])]
+        [first, second],
+        units=[first_unit, second_unit],
+        evidence=[attachment(first), attachment(second)],
     )
-    result = run_analysis(
-        batch,
-        {
-            v1.unit_id: analysis(),
-            v2.unit_id: analysis("Fused the attention kernel."),
-        },
+    result = run_analysis(batch, {first_unit.unit_id: analysis(), second_unit.unit_id: analysis()})
+
+    assert [card.card_id for card in result["cards"]] == [
+        first_unit.unit_id,
+        second_unit.unit_id,
+    ]
+    assert [[event.event_id for event in card.events] for card in result["cards"]] == [
+        [first.event_id],
+        [second.event_id],
+    ]
+
+
+# --- versions that a source can actually prove ----------------------------
+
+
+def test_an_arxiv_version_must_match_every_event_in_the_unit():
+    first = paper_event("paper:v2:submitted", at(1))
+    second = paper_event("paper:v2:updated", at(3), kind="version_update")
+    same = unit([first, second], version="v2", source_type="arxiv")
+
+    batch = prepared([first, second], units=[same])
+    assert batch["units"][0].event_ids == [first.event_id, second.event_id]
+
+    other = paper_event("paper:v3:updated", at(5), version="v3", kind="version_update")
+    with pytest.raises(ValueError, match="v3"):
+        prepared([first, other], units=[unit([first, other], version="v2", source_type="arxiv")])
+
+
+def test_two_arxiv_versions_of_one_paper_stay_separate():
+    v2 = paper_event("paper:v2", at(1))
+    v3 = paper_event("paper:v3", at(5), version="v3", kind="version_update")
+    u2 = unit([v2], version="v2", source_type="arxiv")
+    u3 = unit([v3], version="v3", source_type="arxiv")
+
+    assert u2.unit_id != u3.unit_id
+    assert u2.unit_id.endswith("@v2") and u3.unit_id.endswith("@v3")
+
+
+# --- Task 3: handoff consistency -----------------------------------------
+
+
+def test_a_unit_url_must_be_the_url_its_events_reported():
+    event = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    elsewhere = AnalysisUnit.create(
+        source_type="github",
+        source_identity=f"{REPO}#1",
+        version_identity=None,
+        event_ids=[event.event_id],
+        title=event.title,
+        url=f"https://github.com/{REPO}/pull/2",
     )
 
-    cards = result["cards"]
-    assert [card.card_id for card in cards] == [v1.unit_id, v2.unit_id]
-    assert [event.event_id for event in cards[0].events] == ["e-v1"]
-    assert [event.event_id for event in cards[1].events] == ["e-v2"]
+    with pytest.raises(ValueError, match="URL"):
+        prepared([event], units=[elsewhere])
 
 
-def test_unknown_version_is_never_equated_with_a_known_one():
-    event = pr_event("e-1", "updated", at(3))
-    known = unit([event], version="a" * 40)
-    unknown = unit([event], version=None)
+def test_a_card_cannot_resend_an_event_with_a_modified_time():
+    event = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    merged = unit([event])
+    # Still a legal RawEvent (it precedes observation); only the handoff disagrees.
+    card = unit_card(
+        merged,
+        [event.model_copy(update={"occurred_at": at(0)})],
+        items=[item(event, event.body)],
+    )
+    batch = prepared([event], units=[merged], evidence=[attachment(event)])
+    batch["cards"] = [card]
 
-    assert unknown.unit_id.endswith("@unknown")
-    assert unknown.version_identity is None
-    assert unknown.unit_id != known.unit_id, "an unpinned version must not borrow a pinned id"
+    with pytest.raises(ValueError, match="event"):
+        AnalyzedBatch.from_batch(batch)
+
+
+def test_a_card_cannot_change_the_title_or_body_of_a_handed_off_event():
+    event = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    merged = unit([event])
+    tampered = event.model_copy(update={"title": "Something else", "body": "Other text."})
+    card = unit_card(merged, [tampered], items=[item(tampered, "Other text.")], quote="Other text.")
+    batch = prepared([event], units=[merged], evidence=[attachment(event)])
+    batch["cards"] = [card]
+
+    with pytest.raises(ValueError, match="event"):
+        AnalyzedBatch.from_batch(batch)
+
+
+def test_a_checkpoint_cannot_carry_a_card_whose_events_differ_from_the_handoff():
+    first = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    second = pr_event("github:pull:vllm-project/vllm:2:opened", "opened", at(2), pr=2)
+    u1, u2 = unit([first]), unit([second])
+    batch = prepared([first, second], units=[u1, u2], evidence=[attachment(first)])
+    # Fail the second unit; the checkpoint keeps the first card and must still
+    # agree with the input it was built from.
+    with pytest.raises(InitialAnalysisFailed) as failure:
+        run_analysis(batch, {u1.unit_id: analysis()})
+    checkpoint = failure.value.checkpoint
+
+    tampered = unit_card(
+        u1,
+        [first.model_copy(update={"status": "merged"})],
+        items=[item(first, first.body)],
+    )
+    with pytest.raises(ValueError, match="event"):
+        AnalysisCheckpoint(
+            **{key: getattr(checkpoint, key) for key in PreparedInput.model_fields},
+            cards=[tampered],
+            failures=checkpoint.failures,
+        )
+
+
+# --- remaining contract behaviour ----------------------------------------
+
+
+def test_the_fixture_path_builds_one_card_per_unit():
+    paper = paper_event("paper:v2:submitted", at(1))
+    second = paper_event("paper:v2:updated", at(3), kind="version_update")
+    papers = unit([paper, second], version="v2", source_type="arxiv")
+    batch = prepared(
+        [paper, second],
+        units=[papers],
+        evidence=[attachment(paper, material_id="mat-paper", text=str(paper.abstract))],
+    )
+
+    result = run_analysis(batch, {papers.unit_id: analysis(str(paper.abstract))})
+
+    card = result["cards"][0]
+    assert card.card_id == papers.unit_id
+    assert [event.event_id for event in card.events] == [paper.event_id, second.event_id]
 
 
 def test_units_must_partition_the_selected_events():
-    a = pr_event("e-a", "opened", at(1))
-    b = pr_event("e-b", "updated", at(2), pr=2)
-    merged = unit([a], version="a" * 40)
+    first = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    other = pr_event("github:pull:vllm-project/vllm:2:opened", "opened", at(2), pr=2)
 
     with pytest.raises(ValueError, match="every selected event"):
-        prepared([a, b], units=[merged])
+        prepared([first, other], units=[unit([first])])
 
-    # The same event claimed by two versions is how a wrong merge would look.
+    paper = paper_event("paper:v2", at(3))
+    two_versions = [
+        unit([paper], version="v2", source_type="arxiv"),
+        AnalysisUnit.create(
+            source_type="arxiv",
+            source_identity="2407.08608",
+            version_identity="v3",
+            event_ids=[paper.event_id],
+            title=paper.title,
+            url="https://arxiv.org/abs/2407.08608v3",
+        ),
+    ]
     with pytest.raises(ValueError, match="more than one unit"):
-        prepared([a], units=[merged, unit([a], version="b" * 40)])
+        prepared([paper], units=two_versions)
 
 
 def test_a_unit_cannot_claim_an_event_from_another_source():
-    paper = paper_event("e-paper", at(2))
+    paper = paper_event("paper:v2", at(2))
     forged = AnalysisUnit(
-        unit_id=f"github:{REPO}#1@{'a' * 40}",
+        unit_id=f"github:{REPO}#1@unknown:{paper.event_id}",
         source_type="github",
         source_identity=f"{REPO}#1",
-        version_identity="a" * 40,
+        version_identity=None,
         event_ids=[paper.event_id],
         title="Fuse attention kernel",
         url=f"https://github.com/{REPO}/pull/1",
@@ -247,12 +386,9 @@ def test_a_unit_cannot_claim_an_event_from_another_source():
         prepared([paper], units=[forged])
 
 
-# --- papers ----------------------------------------------------------------
-
-
 def test_a_paper_unit_carries_no_pull_request_fields():
-    paper = paper_event("e-paper", at(2))
-    papers = unit([paper], version="v2", source_type="arxiv", identity="2407.08608")
+    paper = paper_event("paper:v2", at(2))
+    papers = unit([paper], version="v2", source_type="arxiv")
     batch = prepared(
         [paper],
         units=[papers],
@@ -269,14 +405,12 @@ def test_a_paper_unit_carries_no_pull_request_fields():
 
 
 def test_paper_only_and_mixed_batches_are_legal():
-    paper = paper_event("e-paper", at(2))
-    gh = pr_event("e-gh", "opened", at(4))
-    papers = unit([paper], version="v2", source_type="arxiv", identity="2407.08608")
-    pulls = unit([gh], version="a" * 40)
+    paper = paper_event("paper:v2", at(2))
+    gh = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(4))
+    papers = unit([paper], version="v2", source_type="arxiv")
+    pulls = unit([gh])
 
-    paper_only = prepared([paper], units=[papers])
-    assert len(paper_only["events"]) == 1
-
+    assert len(prepared([paper], units=[papers])["events"]) == 1
     mixed = prepared([paper, gh], units=[papers, pulls])
     assert [event.source_type for event in mixed["events"]] == ["arxiv", "github"]
 
@@ -297,14 +431,11 @@ def test_a_paper_event_must_name_the_version_it_was_observed_at():
         )
 
 
-# --- failure, serialization, legacy ---------------------------------------
-
-
 def test_analysis_failure_is_accounted_per_unit(tmp_path):
-    first = [pr_event("e-1", "opened", at(1))]
-    second = [pr_event("e-2", "updated", at(2), pr=2)]
-    u1, u2 = unit(first, version="a" * 40), unit(second, version="b" * 40)
-    batch = prepared(first + second, units=[u1, u2], evidence=[attachment(first[0])])
+    first = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    second = pr_event("github:pull:vllm-project/vllm:2:opened", "opened", at(2), pr=2)
+    u1, u2 = unit([first]), unit([second])
+    batch = prepared([first, second], units=[u1, u2], evidence=[attachment(first)])
     path = tmp_path / "analysis.json"
 
     with pytest.raises(InitialAnalysisFailed) as failure:
@@ -321,18 +452,21 @@ def test_analysis_failure_is_accounted_per_unit(tmp_path):
 
 
 def test_a_unit_card_round_trips_through_json():
-    events = [pr_event("e-1", "opened", at(1)), pr_event("e-2", "merged", at(9))]
-    merged = unit(events, version="a" * 40)
-    card = unit_card(merged, events, items=[item(events[0])])
+    paper = paper_event("paper:v2", at(1))
+    papers = unit([paper], version="v2", source_type="arxiv")
+    card = unit_card(
+        papers, [paper], items=[item(paper, str(paper.abstract))], quote=paper.abstract
+    )
 
     restored = EvidenceCard.model_validate_json(card.model_dump_json())
+
     assert restored == card
-    assert restored.card_id == merged.unit_id
+    assert restored.card_id == papers.unit_id
 
 
 def test_a_card_is_either_event_scoped_or_unit_scoped():
-    event = pr_event("e-1", "opened", at(1))
-    merged = unit([event], version="a" * 40)
+    event = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    merged = unit([event])
 
     with pytest.raises(ValueError, match="exactly one"):
         EvidenceCard(analysis=analysis(), analysis_source="fixture")
@@ -345,26 +479,18 @@ def test_a_card_is_either_event_scoped_or_unit_scoped():
 def test_legacy_snapshot_input_is_unchanged(examples, snapshot):
     annotations = json.loads((examples / "annotations.json").read_text(encoding="utf-8"))
     events = [event for event in snapshot.events if event.event_id in annotations][:1]
-    batch = {
-        "snapshot": snapshot,
-        "events": events,
-    }
+    batch = {"snapshot": snapshot, "events": events}
     PreparedInput.from_batch(batch).apply_to(batch)
 
     result = run_analysis(batch, annotations)
 
-    # One event, one card, and the card still names the event itself.
     assert result["cards"][0].card_id == events[0].event_id
     assert result["cards"][0].unit is None
-    assert "units" not in batch or batch["units"] == []
-
-
-# --- downstream ------------------------------------------------------------
 
 
 def test_model_analysis_of_a_unit_is_refused_not_silently_degraded():
-    event = pr_event("e-1", "opened", at(1))
-    merged = unit([event], version="a" * 40)
+    event = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    merged = unit([event])
     batch = prepared([event], units=[merged])
 
     node = AnalyzeEvents(None, object(), GUARD)
@@ -373,43 +499,51 @@ def test_model_analysis_of_a_unit_is_refused_not_silently_degraded():
 
 
 def test_review_accepts_a_unit_card():
-    events = [pr_event("e-1", "opened", at(1)), pr_event("e-2", "merged", at(9))]
-    merged = unit(events, version="a" * 40)
-    card = unit_card(merged, events, items=[item(events[0])])
+    paper = paper_event("paper:v2", at(1))
+    papers = unit([paper], version="v2", source_type="arxiv")
+    card = unit_card(
+        papers, [paper], items=[item(paper, str(paper.abstract))], quote=paper.abstract
+    )
 
     from sage_vllm_daily.review.rules import rule_review
 
     issues = rule_review(card, profile=ReportProfile())
 
-    assert card.card_id == merged.unit_id
-    assert all(issue.card_id == merged.unit_id for issue in issues)
+    assert card.card_id == papers.unit_id
+    assert all(issue.card_id == papers.unit_id for issue in issues)
 
 
 def test_explode_keeps_a_unit_card_without_inventing_a_body_item():
-    events = [pr_event("e-1", "opened", at(1)), pr_event("e-2", "merged", at(9))]
-    merged = unit(events, version="a" * 40)
-    card = unit_card(merged, events, items=[item(events[0])])
+    paper = paper_event("paper:v2", at(1))
+    papers = unit([paper], version="v2", source_type="arxiv")
+    card = unit_card(
+        papers, [paper], items=[item(paper, str(paper.abstract))], quote=paper.abstract
+    )
     batch = {
         "cards": [card],
-        "events": events,
-        "snapshot": Snapshot(collection_complete=True, events=events),
-        "units": [merged],
+        "events": [paper],
+        "snapshot": Snapshot(collection_complete=True, events=[paper]),
+        "units": [papers],
         "body_semantics": "single_material",
     }
 
     message = ExplodeCards("run", GUARD).execute(batch)[0]
 
-    # The card keeps exactly what it was handed: no synthesized "#body" item, because
-    # a unit has no single verbatim body to fall back on.
     assert [entry.item_id for entry in message.card.evidence_items] == ["mat-1"]
-    assert message.card.card_id == merged.unit_id
+    assert message.card.card_id == papers.unit_id
 
 
 def test_report_lists_every_event_of_a_unit():
-    events = [pr_event("e-1", "opened", at(1)), pr_event("e-2", "merged", at(9))]
-    merged = unit(events, version="a" * 40)
+    paper = paper_event("paper:v2:submitted", at(1))
+    updated = paper_event("paper:v2:updated", at(3), kind="version_update")
+    papers = unit([paper, updated], version="v2", source_type="arxiv")
     card = unit_card(
-        merged, events, items=[item(events[0])], review_status="auto_passed", final_status="passed"
+        papers,
+        [paper, updated],
+        items=[item(paper, str(paper.abstract))],
+        quote=paper.abstract,
+        review_status="auto_passed",
+        final_status="passed",
     )
 
     report = compose_report(
@@ -422,22 +556,27 @@ def test_report_lists_every_event_of_a_unit():
     )
 
     rendered = json.dumps(report.model_dump(mode="json"), ensure_ascii=False)
-    assert "opened" in rendered and "merged" in rendered, "the day's events must survive"
-    assert merged.source_identity in rendered
+    assert "first_submission" in rendered and "version_update" in rendered
+    assert papers.source_identity in rendered
 
 
-def test_a_paper_card_reaches_the_publications_section():
-    paper = paper_event("e-paper", at(2))
-    papers = unit([paper], version="v2", source_type="arxiv", identity="2407.08608")
+def test_an_escalated_unit_card_keeps_its_source_version_and_events():
+    """The card keeps identity; only the report projection drops detail (Report's call)."""
+    paper = paper_event("paper:v2", at(1))
+    papers = unit([paper], version="v2", source_type="arxiv")
     card = unit_card(
         papers,
         [paper],
-        items=[item(paper, text=str(paper.abstract), material_id="mat-paper")],
-        quote=str(paper.abstract),
-        review_status="auto_passed",
-        final_status="passed",
+        items=[item(paper, str(paper.abstract))],
+        quote=paper.abstract,
+        review_status="escalated",
+        final_status="escalated",
     )
 
-    from sage_vllm_daily.reporting import card_section
+    entry = entry_from_card(card, highlight=False, profile=ReportProfile())
 
+    assert card.unit.version_identity == "v2"
+    assert [event.event_id for event in card.events] == [paper.event_id]
+    assert entry.card_id == papers.unit_id
+    assert entry.source_url == str(paper.url)
     assert card_section(card) == "publications"

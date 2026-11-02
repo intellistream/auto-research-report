@@ -351,12 +351,9 @@ def analyze_events():
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
-    # Two scopes at once: a pull request whose day produced two events, and a paper.
-    # The PR becomes one analysis with an unknown code version; the paper carries no
-    # repository or PR number anywhere in the batch.
-    merged = event.model_copy(
-        update={"event_id": f"{event.event_id}:merged", "event_type": "merged"}
-    )
+    # Two scopes at once. The pull request has no provable code version, so its
+    # single event is its own unit; the paper's two events share the version its
+    # Atom entry names, which is the only version this contract can prove.
     paper = PaperEvent(
         event_id="synthetic-paper-1:first_submission",
         arxiv_id="2407.00001",
@@ -369,15 +366,26 @@ def analyze_events():
         abstract="Synthetic abstract about paged caches.",
         provenance="synthetic",
     )
+    paper_update = paper.model_copy(
+        update={"event_id": "synthetic-paper-1:version_update", "event_type": "version_update"}
+    )
+    paper_material = EvidenceItem(
+        item_id="synthetic-paper-material",
+        source_type="arxiv_abstract",
+        locator=str(paper.url),
+        text=paper.abstract,
+        retrieved_at=paper.observed_at,
+        retrieved_round=0,
+    )
     unit_batch = PreparedInput(
-        snapshot=Snapshot(collection_complete=True, events=[event, merged, paper]),
-        events=[event, merged, paper],
+        snapshot=Snapshot(collection_complete=True, events=[event, paper, paper_update]),
+        events=[event, paper, paper_update],
         units=[
             AnalysisUnit.create(
                 source_type="github",
                 source_identity=f"{event.repository}#{event.pr_number}",
                 version_identity=None,
-                event_ids=[event.event_id, merged.event_id],
+                event_ids=[event.event_id],
                 title=event.title,
                 url=str(event.url),
             ),
@@ -385,27 +393,19 @@ def analyze_events():
                 source_type="arxiv",
                 source_identity=paper.arxiv_id,
                 version_identity=paper.version,
-                event_ids=[paper.event_id],
+                event_ids=[paper.event_id, paper_update.event_id],
                 title=paper.title,
                 url=str(paper.url),
             ),
         ],
         evidence=[
             attachment,
-            attachment.model_copy(update={"event_id": merged.event_id}),
             EvidenceAttachment(
                 event_id=paper.event_id,
                 record_id="synthetic-paper-record",
-                material_id="synthetic-paper-material",
+                material_id=paper_material.item_id,
                 sha256=hashlib.sha256(paper.abstract.encode("utf-8")).hexdigest(),
-                item=EvidenceItem(
-                    item_id="synthetic-paper-material",
-                    source_type="arxiv_abstract",
-                    locator=str(paper.url),
-                    text=paper.abstract,
-                    retrieved_at=paper.observed_at,
-                    retrieved_round=0,
-                ),
+                item=paper_material,
             ),
         ],
     ).apply_to()
@@ -434,8 +434,8 @@ def analyze_events():
         guard(),
     ).execute(unit_batch)
     assert len(units["cards"]) == 2
-    assert [len(card.events) for card in units["cards"]] == [2, 1]
-    assert units["cards"][0].card_id.endswith("@unknown")
+    assert [len(card.events) for card in units["cards"]] == [1, 2]
+    assert units["cards"][0].card_id.endswith(f"@unknown:{event.event_id}")
     return {
         "cards": 3,
         "analysis_source": "fixture",
