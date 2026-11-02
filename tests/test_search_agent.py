@@ -1,5 +1,6 @@
 """Offline SearchAgent and live wiring tests; no environment key or real HTTP."""
 
+import hashlib
 import html
 import json
 from datetime import date, datetime, timedelta, timezone
@@ -158,6 +159,69 @@ def test_dedup_existing_and_within_round_and_share_issue_results(card, monkeypat
     items, outcomes = search.search(card, [issue(card)], 2)
     assert items == [] and not outcomes[0].found
     assert outcomes[0].new_item_ids == []
+
+
+LOCATOR = "https://github.com/vllm-project/vllm/pull/1#issuecomment-8"
+FULL_COMMENT = "Kernel measured 12.5 tok/s at 32 concurrent requests on 4 cards."
+
+
+def archived_item(full_text, *, prefix=None):
+    """The shape SearchEvents hands over: ID = material identity (whole text)."""
+    digest = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
+    return EvidenceItem(
+        item_id=f"github:pull:vllm-project:vllm:1:issue_comment:8:{digest}",
+        source_type="issue_comment",
+        locator=LOCATOR,
+        text=full_text if prefix is None else prefix,
+        retrieved_at=CUTOFF,
+        retrieved_round=0,
+        truncated=prefix is not None,
+    )
+
+
+def lookup_item(text):
+    """The shape lookup.github returns: ID = this observation."""
+    payload = json.dumps(
+        ["issue_comment", LOCATOR, text], ensure_ascii=False, separators=(",", ":")
+    )
+    return EvidenceItem(
+        item_id="github:" + hashlib.sha256(payload.encode()).hexdigest(),
+        source_type="issue_comment",
+        locator=LOCATOR,
+        text=text,
+        retrieved_at=CUTOFF,
+        retrieved_round=1,
+    )
+
+
+def test_truncated_prefix_is_completed_by_a_full_observation(card, monkeypatch):
+    """The archive ID survives; the text grows to the version it names."""
+    prefix = archived_item(FULL_COMMENT, prefix="Kernel measured 12.5 ")
+    card.evidence_items = [prefix]
+    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [lookup_item(FULL_COMMENT)])
+    search = agent(card)
+
+    items, outcomes = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
+
+    assert [i.item_id for i in items] == [prefix.item_id], "the completion must be handed over"
+    assert items[0].text == FULL_COMMENT
+    assert items[0].truncated is False
+    assert outcomes[0].found and outcomes[0].new_item_ids == [prefix.item_id]
+
+
+def test_an_observation_of_another_version_is_refused(card, monkeypatch):
+    """A longer fetch that hashes differently proves no version, so it is dropped."""
+    prefix = archived_item(FULL_COMMENT, prefix="Kernel measured 12.5 ")
+    card.evidence_items = [prefix]
+    other = FULL_COMMENT + " EDIT: figures retracted."
+    monkeypatch.setattr(github, "pr_issue_comments", lambda **kwargs: [lookup_item(other)])
+    search = agent(card)
+
+    items, outcomes = search.search(card, [issue(card, "source: issue_comment; find: setup")], 1)
+
+    assert items == [], "a different version must not overwrite archived text"
+    assert not outcomes[0].found
+    assert any(entry.get("event") == "evidence_conflict" for entry in search.trace.records)
 
 
 def test_empty_search_falls_back_then_not_found(card, monkeypatch):

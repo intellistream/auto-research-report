@@ -36,6 +36,7 @@ from sage_vllm_daily.schemas import (
     EvidenceCardV2,
     EvidenceItem,
     NonEmptyText,
+    PullRequestSubject,
     RawEvent,
     ReviewIssue,
     RevisionNote,
@@ -109,6 +110,28 @@ def _numbers(value: JsonValue) -> set[str]:
         return set()
     text = unicodedata.normalize("NFKC", str(value))
     return set(_NUMBER.findall(text)) | set(_CHINESE_QUANTITY.findall(text))
+
+
+def _number_source(item: EvidenceItem) -> str:
+    """Exclude version identifiers from the numeric evidence surface."""
+    if item.source_type != "diff":
+        return item.text
+    try:
+        payload = json.loads(item.text)
+    except (TypeError, ValueError):
+        # Budget prefixes can cut the JSON mid-field. Strip complete or partial
+        # version-string values before numeric comparison in that case too.
+        return re.sub(
+            r'("(?:base_sha|head_sha)"\s*:\s*")[^"]*(?:"|$)',
+            r"\1<version>",
+            item.text,
+        )
+    if not isinstance(payload, dict):
+        return item.text
+    payload = dict(payload)
+    payload.pop("base_sha", None)
+    payload.pop("head_sha", None)
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
 def _revision_numbers(value):
@@ -378,18 +401,36 @@ class ResearchAgent:
                 "research", system, json.dumps(payload, ensure_ascii=False), schema, budget
             )
 
-    def analyze(self, event: RawEvent, evidence: Sequence[EvidenceItem] = ()) -> EvidenceCard:
-        """Extract a v1 Analysis, retaining event identity and initial evidence."""
-        body = EvidenceItem(
-            item_id=event.event_id + ":body",
-            source_type="pr_body",
-            locator=str(event.url),
-            text=event.body,
-            retrieved_at=event.observed_at,
-            retrieved_round=0,
-        )
-        items = _evidence([body, *evidence], 0)
-        return self._analyze(event, items, 0)
+    def analyze(
+        self,
+        event: RawEvent | PullRequestSubject,
+        evidence: Sequence[EvidenceItem] = (),
+        *,
+        body_fallback: bool = True,
+    ) -> EvidenceCard:
+        """Extract a v1 Analysis from the event and its initial evidence.
+
+        With explicit evidence the prompt uses only those items: the compatibility
+        snapshot flattens several materials into `event.body`, so re-labelling that
+        blob as the original PR body would both duplicate text and invent identity.
+        `body_fallback` keeps that synthesized body item for callers whose body is a
+        verbatim material; a handoff that declares a flattened body passes False, so
+        an event with no attached evidence is analyzed with no evidence at all.
+        """
+        items = [*evidence]
+        if not items and body_fallback:
+            items = [
+                EvidenceItem(
+                    item_id=event.event_id + ":body",
+                    source_type="pr_body",
+                    locator=str(event.url),
+                    text=event.body,
+                    retrieved_at=event.observed_at,
+                    retrieved_round=0,
+                )
+            ]
+        resolved = _evidence(items, 0)
+        return self._analyze(event, resolved, 0)
 
     def _analyze(self, event, items, round):
         """Shared complete analysis prompt, numeric checks and quote validation."""
@@ -398,7 +439,9 @@ class ResearchAgent:
             round,
             SYSTEM_PROMPT,
             {
-                "event": event.model_dump(mode="json"),
+                # The body is already represented by an evidence item when usable.
+                # A flattened body must not bypass the evidence selection boundary.
+                "event": event.model_dump(mode="json", exclude={"body"}),
                 "evidence": [item.model_dump(mode="json") for item in items.values()],
             },
             Analysis,
@@ -412,7 +455,7 @@ class ResearchAgent:
             for moment in (event.occurred_at, event.observed_at)
         ]
         if not _numbers(analysis.model_dump(mode="json")) <= _numbers(
-            [item.text for item in items.values()] + metadata
+            [_number_source(item) for item in items.values()] + metadata
         ):
             raise ValueError("Analysis introduced numbers absent from evidence")
         return EvidenceCard(

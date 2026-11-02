@@ -79,7 +79,10 @@ locator: NonEmptyText
 text: NonEmptyText
 retrieved_at: AwareDatetime
 retrieved_round: int = Field(ge=0, strict=True)
+truncated: bool = Field(default=False, strict=True)
 ```
+
+`truncated` 表示 `text` 只是 `locator` 处材料的前缀。两个标识不能互换：归档项的 `item_id` 以 `{record}:{object}:sha256(全文)` 结尾，标识材料**版本**；在线补查的 `item_id` 是 `github:sha256([kind,locator,text])`，标识**这次观测**。二者永不相等，因此 `merge_same_locator` 不以 ID 相等为前提，而以版本证明为前提：只有补查文本的 sha256 等于归档 ID 末尾的摘要（与归档版本逐字节一致）时，才就地补齐文本并保留归档 `item_id`——补齐后 ID 与文本重新一致，历史引文（前缀片段）仍在全文内可核对。评论被编辑过则摘要不同，判为另一版本并拒绝，绝不覆盖已观测证据；没有归档摘要的观测项无法证明版本，同样不得覆盖。
 
 ### ReviewIssue
 

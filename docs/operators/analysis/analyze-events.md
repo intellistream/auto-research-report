@@ -1,10 +1,10 @@
-# AnalyzeEvents：逐事件完成首次分析
+# AnalyzeEvents：按准备好的事件或 PR 单元完成首次分析
 
 当前实现：[operators/analysis/analyze.py](../../../src/sage_vllm_daily/operators/analysis/analyze.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：事件分析与卡片生成。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-02；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
@@ -12,11 +12,11 @@
 
 | 图中实例 | 图中标签 | 上游 | 下游 |
 | --- | --- | --- | --- |
-| `AnalyzeEvents` | 首次分析 | `SelectDailyEvents` | `ExplodeCards` |
+| `AnalyzeEvents` | 首次分析 | `SelectDailyEvents` 或 `SearchEvents` | `ExplodeCards` |
 
 ## 职责与流程位置
 
-SelectDailyEvents → AnalyzeEvents → ExplodeCards。按事件顺序分析；annotations存在则校验Analysis并构造fixture卡，否则为每卡创建共享Budget，调用 ResearchAgent.analyze。后续审查、补查、修订继续使用该预算。提示词为 agents/prompts/research_system.md；修订不是在本节点完成。
+SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次；否则保持旧快照的逐事件行为。annotations存在则按分析单元 ID 校验 Analysis 并构造 fixture 卡，否则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把交接的首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。提示词明确：patch 可支持机制解释，不能单独证明性能收益；事件列表不能把整份 PR 改动归因到某个时刻。
 
 ## 接口与初始化
 
@@ -32,7 +32,7 @@ def execute(self, batch):
 
 | 参数 | 类型/默认 | 用途 |
 | --- | --- | --- |
-| annotations | dict \| None；必填 | 非None时按event_id读取预制Analysis |
+| annotations | dict \| None；必填 | 非None时按分析单元 ID 读取预制Analysis；PR入口使用subject_id，旧快照使用event_id |
 | config | ModelConfig \| None；必填 | 真实模型配置；fixture示例传None |
 | guard | LoopGuardConfig；必填 | 每卡预算与轮数配置 |
 | checkpoint_path | Path \| None；None | 失败检查点路径；生产入口提供本次运行专属.failed目录 |
@@ -44,21 +44,26 @@ def execute(self, batch):
 | 字段/对象 | 要求与含义 |
 | --- | --- |
 | batch.events | list[RawEvent]；已由上游筛选 |
+| batch.subjects | list[PullRequestSubject]；SearchEvents 提供。非空时是唯一分析单元，每项含当日活动事件和明确 base/head/patch coverage |
+| batch.evidence / evidence_gaps | `PreparedInput` 可选字段；按当前分析单元 ID 取材，PR入口的历史字段 `EvidenceAttachment.event_id` 承载subject_id |
+| batch.body_semantics | `single_material` 或 `flattened_summary`；后者无附件时不合成正文证据，也不向模型传 event.body |
 
 ## 运行输出
 
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
-| batch.cards | list[EvidenceCard]；当前日报主链为v1卡 |
+| batch.cards | list[EvidenceCard]；有subjects时每个PR一张，否则每事件一张 |
+| cards[*].event | 兼容字段名；值可为RawEvent或PullRequestSubject，卡片ID分别为event_id或subject_id |
+| cards[*].evidence_items | 该分析单元收到的首轮 EvidenceItem；fixture 和模型路径一致，保留材料 ID 与文本 |
 | batch.trace | GraphTrace，共享运行追踪器 |
-| batch.budgets | dict[event_id,Budget]；fixture模式为空 |
+| batch.budgets | dict[card_id,Budget]；fixture模式为空 |
 | 返回值 | 原 batch，透传其余字段 |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
 
 ## 异常与限制
 
-配置错误在运行前拒绝；每事件的annotation、结构、引用、模型或预算错误收集为AnalysisFailure。处理完本批后，如有失败则保存AnalysisCheckpoint并抛InitialAnalysisFailed；已成功卡片保留，不生成正常报告。空events生成空cards。
+配置错误在运行前拒绝；每分析单元的annotation、结构、引用、模型或预算错误收集为AnalysisFailure。处理完本批后，如有失败则保存AnalysisCheckpoint并抛InitialAnalysisFailed；已成功卡片保留，不生成正常报告。空输入生成空cards。
 
 ## 状态与副作用
 
@@ -79,6 +84,27 @@ def analyze_events():
     batch = analyzed_batch()
     assert len(batch["cards"]) == 3 and batch["budgets"] == {}
     assert {card.analysis_source for card in batch["cards"]} == {"fixture"}
+    event = batch["events"][0]
+    text = "Synthetic verified initial evidence."
+    item = EvidenceItem(
+        item_id="synthetic-material-1",
+        source_type="pr_body",
+        locator=str(event.url),
+        text=text,
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+    attachment = EvidenceAttachment(
+        event_id=event.event_id,
+        record_id="synthetic-record-1",
+        material_id=item.item_id,
+        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        item=item,
+    )
+    prepared = PreparedInput(snapshot=batch["snapshot"], events=[event], evidence=[attachment])
+    annotations = json.loads((EXAMPLES / "annotations.json").read_text(encoding="utf-8"))
+    with_evidence = AnalyzeEvents(annotations, None, guard()).execute(prepared.apply_to())
+    assert with_evidence["cards"][0].evidence_items == [item]
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
@@ -86,9 +112,12 @@ def analyze_events():
         "cards": 3,
         "analysis_source": "fixture",
         "budget_entries": 0,
+        "handed_off_evidence_items": len(with_evidence["cards"][0].evidence_items),
         "missing_annotation": error,
     }
 ```
+
+同一案例随后把 `synthetic_collection()` 交给 `SearchEvents`，以 `subject_id` 提供 fixture annotation，并断言两条 `activity_events` 只产生一张卡；完整构造（含版本绑定 patch）以脚本为准，避免在本页复制第二份可能漂移的采集包。
 
 本次离线执行的输出摘要：
 
@@ -97,6 +126,9 @@ def analyze_events():
   "cards": 3,
   "analysis_source": "fixture",
   "budget_entries": 0,
+  "handed_off_evidence_items": 1,
+  "events_grouped_into_pr_card": 2,
+  "pr_cards": 1,
   "missing_annotation": "InitialAnalysisFailed"
 }
 ```

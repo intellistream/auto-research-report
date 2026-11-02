@@ -1,11 +1,24 @@
 """Versioned business handoffs. Runtime traces, clients and budgets stay in memory."""
 
-from typing import Literal
+import hashlib
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from sage_vllm_daily.reporting import StructuredReport
-from sage_vllm_daily.schemas import EvidenceCard, RawEvent, Snapshot
+from sage_vllm_daily.schemas import (
+    EvidenceCard,
+    EvidenceItem,
+    PullRequestSubject,
+    RawEvent,
+    Snapshot,
+)
+
+Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+# Why one selected event has no usable initial evidence. Kept as a closed set so
+# Review can switch on it without parsing prose.
+GapReason = Literal["record_missing", "no_materials", "material_excluded", "char_budget"]
 
 
 class Handoff(BaseModel):
@@ -22,9 +35,98 @@ class Handoff(BaseModel):
         return result
 
 
+class EvidenceAttachment(Handoff):
+    """One initial-round evidence item plus the identity it came from.
+
+    `item.item_id` is the collection material ID, so the attachment stays traceable
+    to `Material -> RawResponse` without copying the collection into the handoff.
+    """
+
+    # Compatibility field name: SearchEvents stores a PR subject_id here; the old
+    # snapshot path stores an event_id.
+    event_id: str = Field(min_length=1)
+    record_id: str = Field(min_length=1)
+    material_id: str = Field(min_length=1)
+    response_id: str | None = None
+    sha256: Digest
+    item: EvidenceItem
+    # The retained prefix is the whole item: the flag records that the material was
+    # longer, so consumers never mistake a budget cut for the full text. The same
+    # flag lives on EvidenceItem, which is what later rounds compare against; this
+    # copy is validated against it so the two can never drift.
+    truncated: bool = False
+
+    @model_validator(mode="after")
+    def identity(self):
+        if self.item.item_id != self.material_id:
+            raise ValueError("Evidence item ID must be the source material ID")
+        if hashlib.sha256(self.item.text.encode("utf-8")).hexdigest() != self.sha256:
+            raise ValueError("Evidence text does not match its digest")
+        if self.item.retrieved_round != 0:
+            raise ValueError("Initial evidence must be retrieved in round 0")
+        if self.truncated != self.item.truncated:
+            raise ValueError("Attachment and item must agree on whether text is a prefix")
+        return self
+
+
+class ExcludedMaterial(Handoff):
+    """A material that exists for the event but cannot be initial evidence."""
+
+    material_id: str = Field(min_length=1)
+    cause: str = Field(min_length=1)
+
+
+class EvidenceGap(Handoff):
+    """What one selected event lost before analysis, and why.
+
+    `EvidenceAttachment` says what analysis received; this says what it did not.
+    The reason set is closed so a consumer can branch on it, while `cause` keeps the
+    exact predicate message from the selection step for humans.
+    """
+
+    # Analysis-unit ID (PR subject_id for collection input, event_id otherwise).
+    event_id: str = Field(min_length=1)
+    record_id: str | None = None
+    reason: GapReason
+    cause: str = Field(min_length=1)
+    excluded: list[ExcludedMaterial] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def excluded_unique(self):
+        ids = [entry.material_id for entry in self.excluded]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate excluded material ID")
+        return self
+
+
+class OmittedMaterial(Handoff):
+    """A material of a selected event that analysis did not receive.
+
+    `EvidenceGap` means the event reached analysis with no evidence at all. This is
+    the partial case: the event has evidence, and these materials were left out by
+    the character budget, the eligibility rules or the cutoff. Keeping them in one
+    list is what stops "some evidence" from being read as "complete evidence".
+    """
+
+    # Analysis-unit ID; name retained for serialized checkpoint compatibility.
+    event_id: str = Field(min_length=1)
+    material_id: str = Field(min_length=1)
+    cause: str = Field(min_length=1)
+
+
 class PreparedInput(Handoff):
     snapshot: Snapshot
+    # Compatibility event projection. Collection-backed analysis uses `subjects`
+    # as the card units while retaining these dated events for older consumers.
     events: list[RawEvent]
+    subjects: list[PullRequestSubject] = Field(default_factory=list)
+    # Optional so old batches and checkpoints keep validating unchanged.
+    evidence: list[EvidenceAttachment] = Field(default_factory=list)
+    evidence_gaps: list[EvidenceGap] = Field(default_factory=list)
+    omitted: list[OmittedMaterial] = Field(default_factory=list)
+    # `event.body` is a verbatim single material only on the legacy snapshot path;
+    # `snapshot_v1` joins several materials into one string.
+    body_semantics: Literal["single_material", "flattened_summary"] = "single_material"
 
     @model_validator(mode="after")
     def complete_unique(self):
@@ -36,7 +138,103 @@ class PreparedInput(Handoff):
         known = {event.event_id: event for event in self.snapshot.events}
         if any(known.get(event.event_id) != event for event in self.events):
             raise ValueError("Selected event does not match snapshot")
+        subject_ids = [subject.subject_id for subject in self.subjects]
+        if len(subject_ids) != len(set(subject_ids)):
+            raise ValueError("Duplicate PR analysis subject")
+        if self.subjects:
+            selected_events = {event.event_id: event for event in self.events}
+            activity_ids = [
+                event.event_id for subject in self.subjects for event in subject.activity_events
+            ]
+            if len(activity_ids) != len(set(activity_ids)):
+                raise ValueError("One source event cannot belong to multiple PR subjects")
+            if set(activity_ids) != set(ids):
+                raise ValueError("PR subjects must account for every selected event")
+            for subject in self.subjects:
+                for activity in subject.activity_events:
+                    event = selected_events[activity.event_id]
+                    if (event.repository, event.pr_number) != (
+                        subject.repository,
+                        subject.pr_number,
+                    ):
+                        raise ValueError("PR subject contains an event from another pull request")
+                    if event.occurred_at != activity.occurred_at:
+                        raise ValueError("PR activity timestamp does not match the selected event")
         return self
+
+    def analysis_inputs(self) -> list[RawEvent | PullRequestSubject]:
+        """Return the card units: PR subjects for collection input, events otherwise."""
+        return list(self.subjects or self.events)
+
+    def analysis_ids(self) -> set[str]:
+        return {item.event_id for item in self.analysis_inputs()}
+
+    @model_validator(mode="after")
+    def evidence_attached(self):
+        selected = self.analysis_ids()
+        by_material: dict[str, tuple[str, str]] = {}
+        locators: set[tuple[str, str]] = set()
+        for attachment in self.evidence:
+            if attachment.event_id not in selected:
+                raise ValueError("Evidence belongs to an unselected event")
+            key = (attachment.event_id, attachment.item.locator)
+            if key in locators:
+                raise ValueError("Duplicate evidence locator for one event")
+            locators.add(key)
+            fingerprint = (attachment.sha256, attachment.item.text)
+            previous = by_material.setdefault(attachment.material_id, fingerprint)
+            if previous != fingerprint:
+                raise ValueError("Same material ID carries different evidence text")
+        return self
+
+    @model_validator(mode="after")
+    def gaps_accounted(self):
+        selected = self.analysis_ids()
+        seen: set[str] = set()
+        by_event = {attachment.event_id for attachment in self.evidence}
+        for gap in self.evidence_gaps:
+            if gap.event_id not in selected:
+                raise ValueError("Evidence gap belongs to an unselected event")
+            if gap.event_id in seen:
+                raise ValueError("One evidence gap per event")
+            seen.add(gap.event_id)
+            if gap.excluded and gap.reason not in ("material_excluded", "char_budget"):
+                raise ValueError("Only excluded materials may list material IDs")
+            if gap.reason in ("material_excluded", "char_budget") and not gap.excluded:
+                raise ValueError("Excluded materials require at least one entry")
+            if gap.event_id in by_event:
+                raise ValueError("An event with evidence cannot claim it is missing")
+        return self
+
+    @model_validator(mode="after")
+    def omitted_accounted(self):
+        selected = self.analysis_ids()
+        attached = {(item.event_id, item.material_id) for item in self.evidence}
+        gapped = {gap.event_id for gap in self.evidence_gaps}
+        seen: set[tuple[str, str]] = set()
+        for entry in self.omitted:
+            if entry.event_id not in selected:
+                raise ValueError("Omitted material belongs to an unselected event")
+            key = (entry.event_id, entry.material_id)
+            if key in seen:
+                raise ValueError("Duplicate omitted material for one event")
+            seen.add(key)
+            if key in attached:
+                raise ValueError("An attached material cannot also be omitted")
+            if entry.event_id in gapped:
+                raise ValueError("An event with a gap already lists what it lacks")
+        return self
+
+    def evidence_index(self) -> dict[str, list[EvidenceItem]]:
+        """Internal index: event -> its evidence items, in declared order."""
+        index: dict[str, list[EvidenceItem]] = {}
+        for attachment in self.evidence:
+            index.setdefault(attachment.event_id, []).append(attachment.item)
+        return index
+
+    def gap_index(self) -> dict[str, EvidenceGap]:
+        """Internal index: event -> why its evidence is incomplete."""
+        return {gap.event_id: gap for gap in self.evidence_gaps}
 
 
 class AnalyzedBatch(PreparedInput):
@@ -44,10 +242,11 @@ class AnalyzedBatch(PreparedInput):
 
     @model_validator(mode="after")
     def cards_match(self):
-        if [card.card_id for card in self.cards] != [event.event_id for event in self.events]:
-            raise ValueError("Card IDs must match selected events in order")
-        if any(card.event != event for card, event in zip(self.cards, self.events, strict=True)):
-            raise ValueError("Card event does not match input")
+        inputs = self.analysis_inputs()
+        if [card.card_id for card in self.cards] != [item.event_id for item in inputs]:
+            raise ValueError("Card IDs must match analysis inputs in order")
+        if any(card.event != item for card, item in zip(self.cards, inputs, strict=True)):
+            raise ValueError("Card input does not match prepared input")
         return self
 
 
@@ -91,9 +290,9 @@ class AnalysisCheckpoint(PreparedInput):
         failed = [failure.event_id for failure in self.failures]
         if not failed or len(set(success + failed)) != len(success + failed):
             raise ValueError("Failure checkpoint requires unique disjoint results and failures")
-        if set(success + failed) != {event.event_id for event in self.events}:
-            raise ValueError("Failure checkpoint must account for every selected event")
-        events = {event.event_id: event for event in self.events}
-        if any(card.event != events[card.card_id] for card in self.cards):
-            raise ValueError("Checkpoint card does not match input event")
+        inputs = {item.event_id: item for item in self.analysis_inputs()}
+        if set(success + failed) != set(inputs):
+            raise ValueError("Failure checkpoint must account for every analysis input")
+        if any(card.event != inputs[card.card_id] for card in self.cards):
+            raise ValueError("Checkpoint card does not match analysis input")
         return self

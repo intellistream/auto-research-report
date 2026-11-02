@@ -1,0 +1,218 @@
+"""SearchEvents: turn a verified collection into prepared initial-analysis input.
+
+This is the minimal seam for Issue #8: it does not fetch, filter by relevance or
+classify. It selects the day's events from the collection, keeps the compatibility
+snapshot for old consumers, and attaches only materials that pass the shared
+eligibility predicate.
+"""
+
+from datetime import date
+
+from sage.foundation import BatchFunction
+from sage.runtime import StopSignal
+
+from sage_vllm_daily.collectors.snapshot import daily_window, select_events
+from sage_vllm_daily.contracts.stages import PreparedInput
+from sage_vllm_daily.operators.search._initial_evidence import (
+    diff_payload,
+    latest_admissible_diff,
+    plan_subject_evidence,
+    subject_evidence_attachments,
+)
+from sage_vllm_daily.retrieval.storage import snapshot_v1
+from sage_vllm_daily.schemas import (
+    PatchCoverage,
+    PullRequestActivity,
+    PullRequestSubject,
+    PullRequestVersion,
+)
+
+
+def _activity(event, material_by_id, selected_head):
+    version_sha = None
+    if event.event_type == "code_revision":
+        commits = [
+            material_by_id.get(material_id)
+            for material_id in event.material_ids
+            if material_by_id.get(material_id) is not None
+            and material_by_id[material_id].kind == "commit"
+        ]
+        if commits:
+            version_sha = commits[0].object_id.removeprefix("commit:")
+    material = next((material_by_id.get(material_id) for material_id in event.material_ids), None)
+    locator = str(material.url) if material is not None else event.locator
+    relation = "pr_activity"
+    if version_sha is not None:
+        relation = "selected_head" if version_sha == selected_head else "earlier_revision"
+    return PullRequestActivity(
+        event_id=event.event_id,
+        event_type=event.event_type,
+        occurred_at=event.occurred_at,
+        response_id=event.response_id,
+        locator=locator,
+        time_basis=event.time_basis,
+        version_sha=version_sha,
+        version_relation=relation,
+    )
+
+
+def _version(bundle, record, cutoff):
+    diff = latest_admissible_diff(bundle, record, cutoff)
+    if diff is None:
+        return PullRequestVersion(
+            base_sha=record.metadata.base_sha,
+            head_sha=record.metadata.head_sha,
+            selection="observed_record_without_patch",
+        )
+    payload = diff_payload(diff)
+    unavailable = {}
+    with_patch = 0
+    for file in payload["files"]:
+        name = file.get("filename")
+        if not isinstance(name, str) or not name:
+            raise ValueError("Archived diff contains a file without a path")
+        status = file.get("patch_status")
+        if status == "available_fragment" and isinstance(file.get("patch"), str):
+            with_patch += 1
+        elif status == "empty_patch":
+            unavailable[name] = "empty_patch"
+        else:
+            unavailable[name] = "binary_or_unavailable"
+    return PullRequestVersion(
+        base_sha=payload["base_sha"],
+        head_sha=payload["head_sha"],
+        selection="latest_admissible_archived_diff",
+        patch=PatchCoverage(
+            material_id=diff.material_id,
+            total_files=len(payload["files"]),
+            files_with_patch=with_patch,
+            unavailable=unavailable,
+        ),
+    )
+
+
+def _subjects(collection, events, cutoff):
+    records = {record.record_id: record for record in collection.records}
+    source_events = {event.event_id: event for event in collection.events}
+    material_by_id = {material.material_id: material for material in collection.materials}
+    grouped = {}
+    for event in events:
+        source = source_events.get(event.event_id)
+        if source is None:
+            raise ValueError("Selected snapshot event is missing from the collection")
+        grouped.setdefault(source.record_id, []).append(source)
+    subjects = []
+    for record_id, activities in grouped.items():
+        record = records.get(record_id)
+        if record is None or record.source_type != "github":
+            raise ValueError("Selected GitHub event has no GitHub record")
+        version = _version(collection, record, cutoff)
+        observed_at = max(
+            record.observed_at,
+            *(
+                material_by_id[material_id].captured_at
+                for material_id in record.material_ids
+                if material_id in material_by_id
+            ),
+        )
+        subjects.append(
+            PullRequestSubject(
+                subject_id=record.record_id,
+                repository=record.metadata.repository,
+                pr_number=record.metadata.pr_number,
+                title=record.title,
+                url=record.canonical_url,
+                status=record.metadata.status_observed,
+                observed_at=observed_at,
+                body=record.content,
+                provenance="github",
+                version=version,
+                activity_events=[
+                    _activity(event, material_by_id, version.head_sha)
+                    for event in sorted(
+                        activities, key=lambda item: (item.occurred_at, item.event_id)
+                    )
+                ],
+            )
+        )
+    return sorted(subjects, key=lambda subject: (subject.occurred_at, subject.subject_id))
+
+
+class SearchEvents(BatchFunction):
+    """Emit one `PreparedInput` batch; the collection must already be verified."""
+
+    def __init__(
+        self,
+        collection,
+        day: date,
+        max_events: int = 20,
+        *,
+        max_chars_per_event: int = 8000,
+        max_total_chars: int = 60000,
+    ):
+        super().__init__()
+        if max_events < 1:
+            raise ValueError("max_events must be positive")
+        if max_chars_per_event < 1 or max_total_chars < 1:
+            raise ValueError("Evidence character budgets must be positive")
+        self.collection = collection
+        self.day = day
+        self.max_events = max_events
+        self.max_chars_per_event = max_chars_per_event
+        self.max_total_chars = max_total_chars
+        self.done = False
+
+    def execute(self):
+        if self.done:
+            return StopSignal("search-events-complete")
+        self.done = True
+        if self.collection.status != "complete":
+            raise ValueError("Collection is incomplete; initial analysis is blocked")
+        snapshot = snapshot_v1(self.collection)
+        if not snapshot.collection_complete:
+            raise ValueError("Snapshot export is incomplete; initial analysis is blocked")
+        events = select_events(snapshot.events, self.day)
+        if len(events) > self.max_events:
+            raise ValueError("Event budget exceeded; narrow the window or raise --max-events")
+        # The cutoff is the end of the report window: a material captured later is a
+        # fresh observation, and one last edited later cannot be attributed to the day.
+        _, cutoff = daily_window(self.day)
+        subjects = _subjects(self.collection, events, cutoff)
+        plan = plan_subject_evidence(
+            self.collection,
+            subjects,
+            as_of=cutoff,
+            max_chars=self.max_chars_per_event,
+            max_total_chars=self.max_total_chars,
+        )
+        attachments = subject_evidence_attachments(
+            self.collection,
+            subjects,
+            plan.selections,
+            as_of=cutoff,
+            max_chars=self.max_chars_per_event,
+            max_total_chars=self.max_total_chars,
+            limits=plan.limits,
+        )
+        batch = PreparedInput(
+            snapshot=snapshot,
+            events=events,
+            subjects=subjects,
+            evidence=attachments,
+            evidence_gaps=plan.gaps,
+            omitted=plan.omitted,
+            # snapshot_v1 joins several materials into one body string; the agent
+            # must not re-label that digest as the original PR body.
+            body_semantics="flattened_summary",
+        ).apply_to({})
+        # Runtime note for operators/logs; not part of the versioned handoff.
+        batch["search"] = {
+            "events": len(events),
+            "pull_requests": len(subjects),
+            "evidence": len(attachments),
+            "events_without_evidence": sorted(gap.event_id for gap in plan.gaps),
+            "gap_reasons": {gap.event_id: gap.reason for gap in plan.gaps},
+            "truncated_materials": sum(1 for attachment in attachments if attachment.truncated),
+            "omitted_materials": len(plan.omitted),
+        }
+        return batch

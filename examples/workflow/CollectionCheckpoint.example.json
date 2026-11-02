@@ -16,7 +16,8 @@
             "vllm-project/vllm",
             "vllm-project/vllm-ascend"
           ],
-          "credential_env": "GITHUB_TOKEN"
+          "credential_env": "GITHUB_TOKEN",
+          "archive_pull_files": false
         }
       ],
       "budget": {

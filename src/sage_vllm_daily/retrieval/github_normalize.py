@@ -250,8 +250,9 @@ def normalize_pr(window, root, repository, number, raw, by_path):
                 elif kind == "commit":
                     commit = obj["commit"]
                     value = commit["committer"]["date"]
-                    if not window.contains(timestamp(value)):
-                        continue
+                    # Keep the archived commit even when it predates the report day:
+                    # an opened/commented/merged PR may legitimately be analyzed at
+                    # that head. Only an in-window commit becomes a dated activity.
                     m = material(
                         obj,
                         response,
@@ -314,6 +315,48 @@ def normalize_pr(window, root, repository, number, raw, by_path):
                             m,
                             object_id=str(obj["id"]),
                         )
+    # The file list is content, not an event: it is versioned by the head commit it
+    # was observed at, so the same PR can carry several diffs without overwriting.
+    files_path = f"/repos/{repository}/pulls/{number}/files"
+    pages = by_path.get(files_path, [])
+    if pages:
+        summary, named = [], set()
+        for response in pages:
+            for obj in read_body(root, response):
+                name = obj.get("filename")
+                if not name or name in named:
+                    continue
+                named.add(name)
+                entry = {
+                    key: obj.get(key) for key in ("filename", "status", "additions", "deletions")
+                }
+                patch = obj.get("patch")
+                if isinstance(patch, str) and patch:
+                    entry.update(patch_status="available_fragment", patch=patch)
+                elif patch == "":
+                    entry.update(patch_status="empty_patch")
+                else:
+                    entry.update(patch_status="binary_or_unavailable")
+                summary.append(entry)
+        material(
+            None,
+            pages[0],
+            "/",
+            "code_diff",
+            f"files:{data['head']['sha']}",
+            json.dumps(
+                {
+                    "base_sha": data["base"]["sha"],
+                    "head_sha": data["head"]["sha"],
+                    "patch_scope": "github_files_api_fragments_may_be_truncated",
+                    "files": sorted(summary, key=lambda entry: entry["filename"]),
+                },
+                sort_keys=True,
+            ),
+            link=url + "/files",
+            versioned=True,
+        )
+
     metadata = GitHubMetadata(
         repository=repository,
         pr_number=number,

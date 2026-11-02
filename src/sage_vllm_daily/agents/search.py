@@ -26,6 +26,7 @@ from sage_vllm_daily.agents import (
     run_tool_loop,
 )
 from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.evidence_upgrade import CONFLICT, UPGRADE, merge_same_locator
 from sage_vllm_daily.lookup import arxiv, github
 from sage_vllm_daily.schemas import (
     Contract,
@@ -34,6 +35,7 @@ from sage_vllm_daily.schemas import (
     EvidenceItem,
     ReviewIssue,
     SearchOutcome,
+    card_pull_request,
 )
 
 Card = EvidenceCard | EvidenceCardV2
@@ -72,10 +74,12 @@ class _Registry(ToolRegistry):
 
 
 def _origin(card: Card) -> tuple[str, dict]:
+    pull = card_pull_request(card)
+    if pull is not None:
+        repository, number = pull
+        return "pr", {"repo": repository, "number": number}
     if isinstance(card, EvidenceCard):
-        return "pr", {"repo": card.event.repository, "number": card.event.pr_number}
-    if card.origin.kind == "github_pr":
-        return "pr", {"repo": card.origin.repository, "number": card.origin.pr_number}
+        return "unsupported", {}
     if card.origin.kind == "paper":
         # Do not infer an identity/version from untrusted source links or hints.
         identifier = card.origin.identifier.removeprefix("arXiv:").strip()
@@ -224,7 +228,7 @@ class SearchAgent:
         self.budget.check()
         kind, identity = _origin(card)
         new: dict[str, EvidenceItem] = {}
-        known = {item.locator for item in card.evidence_items}
+        by_locator = {item.locator: item for item in card.evidence_items}
         ids = {item.item_id: item.locator for item in card.evidence_items}
         matches = {issue.issue_id: [] for issue in issues}
         cache = {}
@@ -247,13 +251,31 @@ class SearchAgent:
             accepted = []
             for item in items:
                 item = EvidenceItem.model_validate(item.model_dump())
-                if arxiv.is_unavailable(item) or item.locator in known:
+                if arxiv.is_unavailable(item):
+                    continue
+                current = by_locator.get(item.locator)
+                if current is not None:
+                    action, merged, conflict = merge_same_locator(current, item)
+                    if action == UPGRADE:
+                        # The delivered prefix can be completed in place; the identity
+                        # and locator stay, so quotes written against it remain valid.
+                        merged = merged.model_copy(update={"retrieved_round": round})
+                        by_locator[item.locator] = new[item.locator] = merged
+                        accepted.append(merged.item_id)
+                    elif action == CONFLICT:
+                        self.trace.record(
+                            node="SearchAgent",
+                            event="evidence_conflict",
+                            locator=item.locator,
+                            reason=conflict,
+                        )
                     continue
                 if item.item_id in ids and ids[item.item_id] != item.locator:
                     raise ValueError("Evidence ID reused for another locator")
                 ids[item.item_id] = item.locator
-                new.setdefault(item.locator, item.model_copy(update={"retrieved_round": round}))
-                accepted.append(new[item.locator].item_id)
+                stored = item.model_copy(update={"retrieved_round": round})
+                new[item.locator] = by_locator[item.locator] = stored
+                accepted.append(stored.item_id)
             accepted = list(dict.fromkeys(accepted))
             for issue_id in issue_ids:
                 matches[issue_id] = list(dict.fromkeys([*matches[issue_id], *accepted]))
