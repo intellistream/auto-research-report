@@ -228,15 +228,18 @@ class PreparedInput(Handoff):
                     )
         return self
 
-    def _cards_track_events(self, cards):
-        """A unit card may only restate the events this handoff handed it.
+    def _cards_match_handoff(self, cards):
+        """A unit card may restate a declared unit and its events, never edit them.
 
-        The card carries its own copy of the events so downstream does not need the
-        batch; this is the only object that holds both sides, so the identity check
-        belongs here rather than repeated in every consumer.
+        The card carries its own copies so downstream does not need the batch; this is
+        the only object that holds both sides, so these checks belong here rather than
+        repeated in every consumer. `unit_id` alone is not enough: title, URL and event
+        order are part of what the handoff declared.
         """
         by_id = {event.event_id: event for event in self.events}
         for card in cards:
+            if card.unit not in self.units:
+                raise ValueError("Card unit is not a declared analysis unit")
             if card.events != [by_id[event_id] for event_id in card.unit.event_ids]:
                 raise ValueError("Card event does not match the handoff input")
 
@@ -260,7 +263,7 @@ class AnalyzedBatch(PreparedInput):
         if self.units:
             if [card.unit for card in self.cards] != self.units:
                 raise ValueError("Cards must match the declared analysis units in order")
-            self._cards_track_events(self.cards)
+            self._cards_match_handoff(self.cards)
             return self
         if any(card.unit is not None for card in self.cards):
             raise ValueError("A batch without units cannot carry unit cards")
@@ -317,7 +320,7 @@ class AnalysisCheckpoint(PreparedInput):
         if self.units:
             if sorted(success + failed) != sorted(unit.unit_id for unit in self.units):
                 raise ValueError("Failure checkpoint must account for every analysis unit")
-            self._cards_track_events(self.cards)
+            self._cards_match_handoff(self.cards)
             return self
         if set(success + failed) != {event.event_id for event in self.events}:
             raise ValueError("Failure checkpoint must account for every selected event")

@@ -580,3 +580,26 @@ def test_an_escalated_unit_card_keeps_its_source_version_and_events():
     assert entry.card_id == papers.unit_id
     assert entry.source_url == str(paper.url)
     assert card_section(card) == "publications"
+
+
+def test_a_checkpoint_card_must_match_the_declared_unit_exactly():
+    """Same unit_id is not enough: a card may not restate a unit with another title."""
+    first = pr_event("github:pull:vllm-project/vllm:1:opened", "opened", at(1))
+    second = pr_event("github:pull:vllm-project/vllm:2:opened", "opened", at(2), pr=2)
+    u1, u2 = unit([first]), unit([second])
+    batch = prepared([first, second], units=[u1, u2], evidence=[attachment(first)])
+    with pytest.raises(InitialAnalysisFailed) as failure:
+        run_analysis(batch, {u1.unit_id: analysis()})
+    checkpoint = failure.value.checkpoint
+
+    restated = unit_card(
+        u1.model_copy(update={"title": "Another title"}),
+        [first],
+        items=[item(first, first.body)],
+    )
+    with pytest.raises(ValueError, match="unit"):
+        AnalysisCheckpoint(
+            **{key: getattr(checkpoint, key) for key in PreparedInput.model_fields},
+            cards=[restated],
+            failures=checkpoint.failures,
+        )
