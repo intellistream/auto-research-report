@@ -59,7 +59,8 @@ class AnalyzeEvents(MapFunction):
         body_fallback = prepared is None or prepared.body_semantics == "single_material"
         cards, failures = [], []
         batch["trace"], batch["budgets"] = GraphTrace(), {}
-        for event in batch["events"]:
+        inputs = prepared.analysis_inputs() if prepared else batch["events"]
+        for event in inputs:
             try:
                 initial_items = evidence.get(event.event_id, ())
                 if self.annotations is not None:

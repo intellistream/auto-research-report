@@ -14,7 +14,7 @@ sage-daily export-workflow-contracts --output examples/workflow
 
 | 算子 | 固定输入 | 固定输出 | 本批次状态 |
 |---|---|---|---|
-| SourceRetrieval | RetrievalRequest | CollectionBundle | GitHub / arXiv 采集及 SAGE 独立链已实现；尚未接入日报主链 |
+| SourceRetrieval | RetrievalRequest | CollectionBundle | GitHub / arXiv采集及SAGE独立链已实现；`run --collect` 已把GitHub结果接入日报，arXiv尚未进入首次分析 |
 | PersistCollectionCheckpoint | CollectionBundle | CollectionCheckpoint | SAGE Map 已实现，保存后继续传递 |
 | RequireComplete | CollectionCheckpoint | CollectionCheckpoint | SAGE Map 已实现；不完整时抛错，采集文件已保存 |
 | BuildResearchTasks | CollectionBundle | TaskBatch | 聚合函数已实现；P2 接入研究子图 |
@@ -93,6 +93,8 @@ CollectionBundle 固定携带 request、run_id、started_at、finished_at、stat
 CollectionCheckpoint = collection + artifact_directory + manifest_sha256。归档按 `.pending` 写入，完成后改名；业务 partial 也形成完整审计包。磁盘错误或进程被中断可能留下 `.pending`，不能视作完成。
 
 TaskBatch = collection_run_id + tasks + excluded_record_ids。ResearchTask = task_id + record_id + event_ids + material_ids + window + questions + max_rounds。task_id 由 record_id 和规范化窗口生成，同一 PR 的多项活动聚合成一项任务。只有 uncertain 活动的实体保留在采集包，不进入当天正常研究任务。
+
+当前日报没有接入上述 `BuildResearchTasks` 协议，而是在 [stages](contracts/stages.md) 中由 `SearchEvents` 生成等价粒度的 `PullRequestSubject`：同批次同PR一张卡，保留event_ids并明确base/head与patch覆盖。两套结构不得互称已经完全替换。
 
 P2 将通过 `RequireComplete → BuildResearchTasks` 接线。不完整采集的材料可人工排查，但不直接生成正常日报。
 

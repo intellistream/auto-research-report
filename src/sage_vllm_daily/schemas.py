@@ -192,6 +192,121 @@ class RawEvent(Contract):
         return self
 
 
+class PullRequestActivity(Contract):
+    """One dated source event retained on a PR-level analysis subject."""
+
+    event_id: NonEmptyText
+    event_type: Literal[
+        "opened",
+        "merged",
+        "closed",
+        "reopened",
+        "issue_comment",
+        "issue_comment_edited",
+        "review",
+        "review_comment",
+        "review_comment_edited",
+        "code_revision",
+    ]
+    occurred_at: AwareDatetime
+    response_id: NonEmptyText
+    locator: NonEmptyText
+    time_basis: NonEmptyText
+    version_sha: NonEmptyText | None = None
+    version_relation: Literal[
+        "selected_head",
+        "earlier_revision",
+        "pr_activity",
+    ] = "pr_activity"
+
+
+class PatchCoverage(Contract):
+    """What the archived GitHub files response exposes for the selected version."""
+
+    material_id: NonEmptyText
+    total_files: int = Field(ge=0, strict=True)
+    files_with_patch: int = Field(ge=0, strict=True)
+    unavailable: dict[NonEmptyText, Literal["binary_or_unavailable", "empty_patch"]] = Field(
+        default_factory=dict
+    )
+
+    @model_validator(mode="after")
+    def counts_match(self):
+        if self.files_with_patch + len(self.unavailable) != self.total_files:
+            raise ValueError("Patch coverage must account for every changed file")
+        return self
+
+
+class PullRequestVersion(Contract):
+    """Stable code version selected for one PR card in this report batch."""
+
+    base_sha: NonEmptyText
+    head_sha: NonEmptyText
+    selection: Literal[
+        "latest_admissible_archived_diff",
+        "observed_record_without_patch",
+    ]
+    patch: PatchCoverage | None = None
+
+    @model_validator(mode="after")
+    def patch_matches_selection(self):
+        if self.selection == "latest_admissible_archived_diff" and self.patch is None:
+            raise ValueError("Archived diff selection requires patch coverage")
+        if self.selection == "observed_record_without_patch" and self.patch is not None:
+            raise ValueError("A version without an archived patch cannot claim patch coverage")
+        return self
+
+
+class PullRequestSubject(Contract):
+    """One PR-level initial-analysis unit with its report-window activity."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    subject_type: Literal["github_pull_request"] = "github_pull_request"
+    subject_id: NonEmptyText
+    repository: Repository
+    pr_number: int = Field(gt=0)
+    title: NonEmptyText
+    url: HttpUrl
+    status: Literal["open", "merged", "closed"]
+    observed_at: AwareDatetime
+    body: str
+    provenance: Literal["github", "synthetic"]
+    version: PullRequestVersion
+    activity_events: list[PullRequestActivity] = Field(min_length=1)
+
+    @property
+    def event_id(self) -> str:
+        """Compatibility accessor for agents and budgets that consume an input ID."""
+        return self.subject_id
+
+    @property
+    def occurred_at(self):
+        """Earliest included activity; the full list remains authoritative."""
+        return min(event.occurred_at for event in self.activity_events)
+
+    @model_validator(mode="after")
+    def identity_and_activity(self):
+        expected_id = f"github:pull:{self.repository}:{self.pr_number}"
+        if self.subject_id != expected_id:
+            raise ValueError("PR subject_id must match repository and pr_number")
+        expected_url = f"https://github.com/{self.repository}/pull/{self.pr_number}"
+        if str(self.url).rstrip("/") != expected_url:
+            raise ValueError("PR subject URL must match repository and pr_number")
+        ids = [event.event_id for event in self.activity_events]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate activity event ID")
+        if any(event.occurred_at > self.observed_at for event in self.activity_events):
+            raise ValueError("PR activity cannot follow the selected observation")
+        selected_heads = [
+            event.version_sha
+            for event in self.activity_events
+            if event.version_relation == "selected_head"
+        ]
+        if any(sha != self.version.head_sha for sha in selected_heads):
+            raise ValueError("Selected-head activity must match the analyzed version")
+        return self
+
+
 class Snapshot(Contract):
     schema_version: Literal["1.0"] = "1.0"
     collection_complete: bool
@@ -220,20 +335,24 @@ class Analysis(Contract):
 
 
 class EvidenceCard(ReviewState):
-    event: RawEvent
+    event: RawEvent | PullRequestSubject
     analysis: Analysis
     analysis_source: Literal["fixture", "llm"]
     model: str | None = None
 
     @property
     def card_id(self) -> str:
-        """Legacy cards use the stable event ID; no invented v2 identity."""
+        """Legacy cards use an event ID; PR-level cards use the PR subject ID."""
         return self.event.event_id
 
     @model_validator(mode="after")
     def check_quotes(self):
         self.check_review_references(self.card_id)
-        sources = [self.event.body, *(item.text for item in self.evidence_items)]
+        # A collection PR subject's body is metadata retained for compatibility;
+        # only explicitly handed-off items crossed the evidence budget boundary.
+        sources = [item.text for item in self.evidence_items]
+        if isinstance(self.event, RawEvent):
+            sources.insert(0, self.event.body)
         for quote in self.analysis.evidence_quotes:
             if not quote.strip() or not any(quote in text for text in sources):
                 raise ValueError(
