@@ -104,7 +104,10 @@ def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
         ):
             if analysis[name] and analysis[name].strip():
                 add(name, field, analysis[name])
-        context = {"title": card.event.title, "origin": str(card.event.url)}
+        if card.unit is not None:
+            context = {"title": card.unit.title, "origin": str(card.unit.url)}
+        else:
+            context = {"title": card.event.title, "origin": str(card.event.url)}
         limitations = set(card.analysis.limitations)
     else:
         context = card.model_dump(mode="json", include={"title", "origin", "category"})

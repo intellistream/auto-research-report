@@ -21,7 +21,7 @@ back to, and what the code does whenever attribution is uncertain.
 
 import re
 
-from sage_vllm_daily.schemas import card_pull_request
+from sage_vllm_daily.schemas import EvidenceCard, card_pull_request
 
 _PR_LOCATOR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/(?:pull|issues)/(\d+)")
 
@@ -37,18 +37,30 @@ def _belongs_to_event(item, card) -> bool:
     return bool(match) and match.group(1) == repository and int(match.group(2)) == number
 
 
+def _covered_events(card) -> set[str]:
+    """The events a card speaks for: a unit may cover several, a legacy card one.
+
+    Gaps, truncation and omissions are recorded per event, so looking them up by the
+    card ID alone would miss every loss behind a unit card — including a paper whose
+    abstract arrived without usable text.
+    """
+    if isinstance(card, EvidenceCard) and card.unit is not None:
+        return set(card.unit.event_ids)
+    return {card.card_id}
+
+
 def completeness(batch, card):
     """Return `(blocking_reason, record_note)` for one card, both optional."""
-    card_id = card.card_id
-    gaps = batch.get("evidence_gaps") or []
+    covered = _covered_events(card)
+    gaps = [item for item in (batch.get("evidence_gaps") or []) if item.event_id in covered]
     attachments = batch.get("evidence") or []
     omitted = batch.get("omitted") or []
 
-    gap = next((item for item in gaps if item.event_id == card_id), None)
+    gap = gaps[0] if gaps else None
     truncated = sum(
-        1 for attachment in attachments if attachment.event_id == card_id and attachment.truncated
+        1 for attachment in attachments if attachment.event_id in covered and attachment.truncated
     )
-    omitted_here = sum(1 for entry in omitted if entry.event_id == card_id)
+    omitted_here = sum(1 for entry in omitted if entry.event_id in covered)
     backfilled = sum(
         1
         for item in card.evidence_items

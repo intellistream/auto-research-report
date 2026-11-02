@@ -491,10 +491,15 @@ class ResearchAgent:
         if isinstance(card, EvidenceCard):
             # Use ALL attached evidence, including additions from later rounds.
             # Never feed the rejected analysis or its defense into initial analysis.
-            fresh = self._analyze(card.event, items, card.round)
-            if fresh.analysis.relevant:
-                result.analysis = fresh.analysis
-                result.analysis_source, result.model = fresh.analysis_source, fresh.model
+            if card.unit is not None:
+                fresh = self.analyze_unit(
+                    card.unit, card.events, list(items.values()), round=card.round
+                )
+            else:
+                fresh = self._analyze(card.event, items, card.round).analysis
+            if fresh.relevant:
+                result.analysis = fresh
+                result.analysis_source, result.model = "llm", self.config.model
                 status, explanation = "fixed", "重新分析：判定为性能相关"
             else:
                 explanation = "重新分析仍判定为不相关"

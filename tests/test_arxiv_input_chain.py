@@ -26,7 +26,13 @@ from sage_vllm_daily.retrieval.dispatch import collect_sources
 from sage_vllm_daily.retrieval.github import make_github_adapter
 from sage_vllm_daily.retrieval.projection import project_events
 from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
-from sage_vllm_daily.schemas import PaperEvent
+from sage_vllm_daily.schemas import (
+    Analysis,
+    AnalysisUnit,
+    EvidenceCard,
+    LoopGuardConfig,
+    PaperEvent,
+)
 
 DAY = date(2026, 10, 21)
 WINDOW = Window.for_day(DAY)
@@ -213,6 +219,45 @@ def test_a_paper_without_archived_text_fails_loudly(tmp_path):
 
 
 # --- first-round evidence --------------------------------------------------
+
+
+def guard():
+    return LoopGuardConfig(
+        max_tokens_per_card=16384, max_tool_calls_per_card=16, max_seconds_per_card=120
+    )
+
+
+def at(hour):
+    return datetime(2026, 10, 21, hour, tzinfo=timezone.utc)
+
+
+def paper_event(event_id, when):
+    return PaperEvent(
+        event_id=event_id,
+        arxiv_id="2610.00001",
+        version="v1",
+        title="KV cache study",
+        url="https://arxiv.org/abs/2610.00001v1",
+        event_type="first_submission",
+        occurred_at=when,
+        observed_at=when,
+        abstract="Abstract text",
+        provenance="arxiv",
+    )
+
+
+def analysis(quote):
+    return Analysis(
+        relevant=True,
+        relevance_reason="研究 KV cache 的组织方式。",
+        category="kv_cache",
+        problem="摘要提出的分页缓存问题。",
+        mechanism="摘要描述的机制。",
+        evidence_level="proposal",
+        performance_summary=None,
+        limitations=["摘要未给出实验条件"],
+        evidence_quotes=[quote],
+    )
 
 
 def search(bundle, **options):
@@ -445,3 +490,103 @@ def test_an_invalid_paper_analysis_is_a_failure_not_an_empty_card(tmp_path):
     assert failed.checkpoint.cards == []
     (failure,) = failed.checkpoint.failures
     assert failure.error_type in {"HarnessError", "ValidationError"}
+
+
+# --- review and report on real paper cards ---------------------------------
+
+
+def paper_cards(tmp_path, *, passed=False):
+    """The archived chain up to fixture-analysed cards.
+
+    `passed=True` records the review outcome a passing review would leave, so the
+    report-body path can be checked without a model.
+    """
+    batch = paper_batch(tmp_path)
+    (unit,) = batch["units"]
+    result = AnalyzeEvents({unit.unit_id: analysis_payload()}, None, guard()).execute(batch)
+    if passed:
+        card = result["cards"][0]
+        result["cards"] = [
+            card.model_copy(update={"review_status": "auto_passed", "final_status": "passed"})
+        ]
+    return result, unit
+
+
+def inert_analysis():
+    """A card with no quotes, for structural tests that are not about evidence."""
+    return Analysis(
+        relevant=False,
+        relevance_reason="结构测试",
+        category="other",
+        problem="",
+        mechanism="",
+        evidence_level="none",
+        performance_summary=None,
+        limitations=[],
+        evidence_quotes=[],
+    )
+
+
+def test_the_reviewer_reads_the_unit_subject_instead_of_a_missing_event(tmp_path):
+    from sage_vllm_daily.review.llm_reviewer import _input
+
+    result, unit = paper_cards(tmp_path)
+    card = result["cards"][0]
+
+    _payload, _fields, limitations = _input(card)
+
+    assert _payload["card"]["title"] == "KV cache study"
+    assert _payload["card"]["origin"] == "https://arxiv.org/abs/2610.00001v1"
+    assert limitations == {"摘要未给出实验条件"}
+
+
+def test_a_gap_behind_a_unit_is_not_missed_by_review():
+    """Gaps are recorded per event; a unit card must look them up through its events."""
+    from sage_vllm_daily.contracts.stages import EvidenceGap
+    from sage_vllm_daily.review.evidence_completeness import completeness
+
+    unit = AnalysisUnit.create(
+        source_type="arxiv",
+        source_identity="2610.00001",
+        version_identity="v1",
+        event_ids=["paper-a", "paper-b"],
+        title="KV cache study",
+        url="https://arxiv.org/abs/2610.00001v1",
+    )
+    card = EvidenceCard(
+        unit=unit,
+        events=[
+            paper_event("paper-a", at(1)),
+            paper_event("paper-b", at(2)),
+        ],
+        analysis=inert_analysis(),
+        analysis_source="fixture",
+    )
+    batch = {
+        "evidence_gaps": [
+            EvidenceGap(event_id="paper-b", reason="no_materials", cause="No material")
+        ]
+    }
+
+    blocking, note = completeness(batch, card)
+
+    assert blocking == "evidence:no_materials"
+    assert note["gap"] == "no_materials"
+
+
+def test_the_report_renders_a_paper_from_the_archived_chain(tmp_path):
+    from sage_vllm_daily.operators.analysis.explode import ExplodeCards
+    from sage_vllm_daily.operators.report.render import RenderDraft
+
+    result, unit = paper_cards(tmp_path, passed=True)
+
+    ExplodeCards("paper-run", guard(), no_review=True).execute(result)
+    rendered = RenderDraft(DAY, synthetic=False).execute(result)
+
+    sections = {section.key: section for section in rendered["report_structured"].sections}
+    assert "publications" in sections
+    published = json.dumps(sections["publications"].model_dump(mode="json"), ensure_ascii=False)
+    assert "KV cache study" in published
+    assert "first_submission" in published
+    assert "GitHub PR" not in published
+    assert "KV cache study" in rendered["report"]
