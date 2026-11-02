@@ -1,0 +1,27 @@
+{
+  "assembled_at": "2026-11-02T06:26:03.620500+00:00",
+  "cutoff": "2026-10-30T15:59:59Z",
+  "repo_head_at_capture": "b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166",
+  "commit_created_at": "2026-10-30T10:15:42Z",
+  "current_pr_commit_count": 1,
+  "body_matches_archive": true,
+  "inputs": [
+    {
+      "path": "2026-10-30\\selected-asof-20261030.json",
+      "sha256": "aa391bf77e0408cb3ae19413245699ebbdb1d33732da131961c5f7b8e13e7d25"
+    },
+    {
+      "path": "2026-11-02-report-design\\corpus.json",
+      "sha256": "36c80a9a26eb841ac43d9b106d502c77713e7435196bf7e0c428ac8ed40e6bfb"
+    },
+    {
+      "path": "2026-11-02-a7-pilot\\source\\current-pr-20370.json",
+      "sha256": "9c7b0e2b5bf9b8b7672f7c8c7983e7652b0c2ba705abdbb016f8dc6b18a8fadc"
+    },
+    {
+      "path": "2026-11-02-a7-pilot\\source\\commit-b5a8a181.json",
+      "sha256": "44f2e6604a5d6ea11c47470a57a8e8d1a27907b4f66e8a85c700dad703130d03"
+    }
+  ],
+  "note": "No claim that Nov 2 retrieval itself is an Oct 30 snapshot. Source timestamps and retained historical archive support the reconstruction; benchmark head remains unknown."
+}

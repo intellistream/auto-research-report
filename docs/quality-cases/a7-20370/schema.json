@@ -1,0 +1,142 @@
+{
+  "$defs": {
+    "Parts": {
+      "additionalProperties": false,
+      "properties": {
+        "measurement": {
+          "items": {
+            "$ref": "#/$defs/Sentence"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "title": "Measurement",
+          "type": "array"
+        },
+        "scope": {
+          "items": {
+            "$ref": "#/$defs/Sentence"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Scope",
+          "type": "array"
+        },
+        "delivery": {
+          "items": {
+            "$ref": "#/$defs/Sentence"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Delivery",
+          "type": "array"
+        },
+        "attribution": {
+          "items": {
+            "$ref": "#/$defs/Sentence"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Attribution",
+          "type": "array"
+        },
+        "validation": {
+          "items": {
+            "$ref": "#/$defs/Sentence"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Validation",
+          "type": "array"
+        }
+      },
+      "required": [
+        "measurement",
+        "scope",
+        "delivery",
+        "attribution",
+        "validation"
+      ],
+      "title": "Parts",
+      "type": "object"
+    },
+    "Sentence": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "text",
+        "evidence_ids"
+      ],
+      "title": "Sentence",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "location": {
+      "items": {
+        "$ref": "#/$defs/Sentence"
+      },
+      "maxItems": 1,
+      "minItems": 1,
+      "title": "Location",
+      "type": "array"
+    },
+    "problem": {
+      "items": {
+        "$ref": "#/$defs/Sentence"
+      },
+      "maxItems": 1,
+      "minItems": 1,
+      "title": "Problem",
+      "type": "array"
+    },
+    "method": {
+      "items": {
+        "$ref": "#/$defs/Sentence"
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "title": "Method",
+      "type": "array"
+    },
+    "effect_parts": {
+      "$ref": "#/$defs/Parts"
+    },
+    "gaps": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Gaps",
+      "type": "array"
+    }
+  },
+  "required": [
+    "title",
+    "location",
+    "problem",
+    "method",
+    "effect_parts",
+    "gaps"
+  ],
+  "title": "PlannedEntry",
+  "type": "object"
+}

@@ -1,0 +1,152 @@
+{
+  "case_id": "20261030-A7-ascend-20370",
+  "cutoff": "2026-10-30T15:59:59Z",
+  "sources": [
+    {
+      "id": "S01",
+      "kind": "author_report",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "version": "2026-10-30T10:19:01Z",
+      "text": "  What this PR does / why we need it?\n\n  Add opt-in BF16 PLE/ngram embedding host offload for Qwen3.8-Next (Qwen4Exp) on Ascend, plus Engram Tensor Parallel   (ETP) sharding.\n\n  PLE host offload: PLE tables stay in CANN-registered host memory (DDR); the NPU gathers selected rows directly via a   masked Triton kernel. Preserves checkpoint loading and TP reduction. Retains host owners across graph teardown.\n\n  ETP sharding: Engram Tensor Parallel group construction for sharding the PLE embedding table across TP ranks, with EDP   member-ordering tests that lock the Ascend permute invariant ensuring collision-free shard assignments.\n\n  Enable offload with:\n  --engram-config '{\"cpu_offload\":true,\"dp_shared_memory\":false}'\n\n  Offload remains disabled by default. Requires Model Runner V2, BF16 PLE tables, PCP=DCP=1, ETP=TP. Shared tables, THP,   elastic EP, and ubatching are rejected.\n\n  Does this PR introduce any user-facing change?\n\n  Yes. New opt-in cpu_offload engram config option. Disabled by default. Release note fragment included.\n\n  How was this patch tested?\n\n  Ascend 910 (A3), TP8, BF16:\n  - UT: 126 passed (test_engram.py + test_ple_offload.py)\n  - E2E: BF16 TP8 correct output, 3 prompts verified\n  - Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state):\n    - Weight NPU memory/card: 43.37 GiB → 31.45 GiB, -11.92 GiB\n    - KV cache/card: 9.88 GiB → 21.81 GiB, 2.2x\n    - Steady-state latency: 2.48s → 2.55s, +2.8%\n    - Throughput: 111.8 tok/s → 108.5 tok/s, -3.0%\n\n  Ascend 950 (A5), TP4:\n  23.84 GiB/card released from NPU to host\n  Host lookup, FULL graph replay, owner cleanup: 3 passed\n  4-rank PLE all-reduce: all passed\n  vLLM version: 0.32.0\n  vLLM main: 82fa35709\n\n- vLLM main: https://github.com/vllm-project/vllm/commit/544f182d9f0c9bfe8bd7645525951d5e3692a542\n",
+      "time_note": "Historical local body equals the body retrieved on Nov 2. Author-reported results, not independently reproduced.",
+      "sha256": "fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "line_count": 36
+    },
+    {
+      "id": "S02",
+      "kind": "reviewer_statement",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+      "version": "2026-10-30T13:09:39Z",
+      "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+      "author": "QwertyJack",
+      "path": "vllm_ascend/patch/platform/patch_engram_config.py",
+      "sha256": "80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "line_count": 3
+    },
+    {
+      "id": "S03",
+      "kind": "reviewer_statement",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+      "version": "2026-10-30T13:09:39Z",
+      "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared_memory` to `true` without revalidating the Engram invariants.\n\nPlease reject `DP != 1` and `PP != 1` for the current scope, and clear `engram_config` for the Qwen resident configuration to avoid unrelated Engram group initialization.",
+      "author": "QwertyJack",
+      "path": "vllm_ascend/platform.py",
+      "sha256": "8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "line_count": 3
+    },
+    {
+      "id": "S04",
+      "kind": "reviewer_statement",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950474",
+      "version": "2026-10-30T13:09:39Z",
+      "text": "[P2] For the validated Qwen PLE configuration, `ETP == TP`, so this branch is never exercised. The added tests reconstruct the permutation independently rather than invoking `init_ascend_model_parallel()`.\n\nPlease either split the generic Engram ETP/EDP fix into a separate PR, or add a direct test that covers this production group-construction branch and identify the model/topology that uses it.",
+      "author": "QwertyJack",
+      "path": "vllm_ascend/distributed/parallel_state.py",
+      "sha256": "d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "line_count": 3
+    },
+    {
+      "id": "S05",
+      "kind": "reviewer_statement",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370#pullrequestreview-5712705365",
+      "version": "2026-10-30T13:09:39Z",
+      "text": "Request changes.\n\nThe PLE host lookup path itself looks good, and the focused UT plus latest-main merge tests pass. I recommend scoping this PR to PLE offload with `DP=PP=PCP=DCP=1` and addressing the configuration/runtime mismatches inline.",
+      "author": "QwertyJack",
+      "path": null,
+      "sha256": "ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "line_count": 3
+    },
+    {
+      "id": "S06",
+      "kind": "commit_patch",
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166/docs/source/tutorials/models/qwen38_ple_offload.md",
+      "version": "b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166",
+      "commit_created_at": "2026-10-30T10:15:42Z",
+      "text": "@@ -0,0 +1,60 @@\n+# Qwen3.8-Next PLE CPU offload\n+\n+本功能用于Qwen4Exp架构的BF16 ngram表，权重常驻CANN注册的CPU内存，NPU在第二层按索引读取。投影和卷积状态继续驻留NPU。默认关闭，不改变checkpoint格式。\n+\n+## 启用\n+\n+在原有MRV2启动命令中增加：\n+\n+```bash\n+--engram-config '{\"cpu_offload\":true,\"dp_shared_memory\":false}'\n+```\n+\n+关闭并建立对照：\n+\n+```bash\n+--engram-config '{\"cpu_offload\":false}'\n+```\n+\n+当前限定DP=PP=PCP=DCP=1，不支持共享表、THP、elastic EP和ubatching。需要支持host注册映射的CANN运行时及充足CPU内存。TP4每rank表约23.84 GiB，具体以启动日志为准。\n+\n+## 实现与释放\n+\n+保留上游PLE词表行分片、权重加载、ngram上下文与SP通信语义。160维kernel使用256宽masked向量。CPU表在构造失败时清理；正常MRV2 shutdown先同步并释放图，再调用host owner关闭。注销失败保留所有者与参数供重试；注销成功但释放失败时不会重复注销；runner保留待释放owner直到成功。成功后移除参数别名。进程被强制终止时由操作系统回收资源，不能等同于测试过优雅退出。\n+\n+## 验证\n+\n+```bash\n+pytest -q tests/ut/models/test_ple_offload.py\n+pytest -q tests/e2e/pull_request/one_card/test_ple_host_lookup.py\n+```\n+\n+NPU测试覆盖160维、无效索引、分片及分段边界、多次修改输入的FULL graph replay。模型级MTP/SP、真实显存与性能结果以独立验证报告为准，不能只凭小表测试宣称通过。\n+\n+## 性能比较\n+\n+显存收益应比较model loading和KV可用预算；服务通常会把释放空间重新分给KV，因此npu-smi总占用不一定下降。固定相同实际batch比较延迟，再扩大并发比较容量收益。随机host读取可能增加延迟，不能按连续H2D带宽预测TPOT。\n+\n+## 实测结果（2026-10-29）\n+\n+Ascend 950、TP4/EP、真实Qwen3.8-Flash-Next-w8a8-mxfp8权重、MRV2、MTP3、FULL_DECODE_ONLY：\n+\n+| 每卡预算 | 驻留表 | CPU offload |\n+| --- | ---: | ---: |\n+| 模型加载NPU占用 | 58.07 GiB | 34.22 GiB |\n+| 可用KV预算 | 20.36 GiB | 44.20 GiB |\n+| CPU表 | 0 | 23.842 GiB |\n+\n+4K输入/256输出/并发16两轮端到端吞吐约下降1.8%；128K输入/128输出/并发16单轮下降0.45%。三条自然语言请求和66条合成请求的输出与驻留表逐条一致。这是功能与性能回归，不是正式数据集精度评分。测试包含prefill和排队，不能当作PD纯D稳态结果。\n+\n+这些A/B数据关闭FlashComm1。FlashComm1在驻留基线也出现HC形状错误，当前不支持以该组合交付。DP/PP/PCP/DCP扩展与CPU共享表需另行验证。\n+\n+## 原生HC SP\n+\n+在上述配置上追加 `--enable-hc-sp`。已验证TP4/EP、MTP3、FULL_DECODE_ONLY组合的文本、图片及并发8请求；目标与MTP图均捕获成功。PLE和MTP的分片使用动态补齐算子，Ascend MoE的已归约输出由HC直接分片，避免重复求和。该验证不包含FlashComm1或MoE SP。\n+\n+SP自然语言输出语义正确，但可能因归约顺序而与非SP措辞不同；本次未进行SP驻留/offload的匹配性能A/B。四卡查表通信可通过以下命令回归：\n+\n+```bash\n+torchrun --nnodes=1 --nproc-per-node=4 --master-addr=127.0.0.1 --master-port=29628 tests/e2e/ple_host_sp.py\n+```",
+      "path": "docs/source/tutorials/models/qwen38_ple_offload.md",
+      "time_note": "Immutable commit created before cutoff and current PR has one commit. Exact PR head at cutoff was not independently recovered. Supplemental code inspection; not proof of benchmark commit.",
+      "sha256": "8a033b9f3c55308efd4d8c6f6598ab37da7d1f71c13450ba94b4db76fc334e20",
+      "line_count": 61
+    },
+    {
+      "id": "S07",
+      "kind": "commit_patch",
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166/vllm_ascend/models/qwen4_exp/ple_embedding.py",
+      "version": "b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166",
+      "commit_created_at": "2026-10-30T10:15:42Z",
+      "text": "@@ -0,0 +1,75 @@\n+# SPDX-License-Identifier: Apache-2.0\n+\"\"\"BF16 PLE tables in CANN-registered host memory.\"\"\"\n+\n+import torch\n+from vllm.logger import init_logger\n+from vllm.models.qwen4_exp.common.ngram_embedding import Qwen4ExpPLEEmbedding\n+\n+from vllm_ascend.models.deepseek_v41.engram.npu import CHUNK_ROWS, HostUvaBuffer\n+\n+logger = init_logger(__name__)\n+\n+\n+class AscendPLEHostEmbedding(Qwen4ExpPLEEmbedding):\n+    supports_prefetch = False\n+\n+    def __init__(self, *args, **kwargs):\n+        self._host_table = None\n+        try:\n+            super().__init__(*args, **kwargs)\n+        except Exception:\n+            self.close_host_offload()\n+            raise\n+\n+    def close_host_offload(self) -> None:\n+        \"\"\"Release after graph teardown; failed unregister remains retryable.\"\"\"\n+        table = self._host_table\n+        if table is None:\n+            return\n+        table.close()\n+        # Parameters alias the allocation: never expose an unmapped tensor.\n+        if hasattr(self, \"_parameters\"):\n+            self.register_parameter(\"weight\", None)\n+        self._host_table = None\n+        logger.info(\"PLE registered host table released\")\n+\n+    def allocate_embedding_weight(self, num_embeddings: int, embedding_dim: int, dtype: torch.dtype) -> torch.Tensor:\n+        if dtype != torch.bfloat16:\n+            raise ValueError(\"Ascend PLE offload requires BF16 weights\")\n+        self._host_table = HostUvaBuffer(\n+            (num_embeddings, embedding_dim), dtype, torch.device(\"npu\", torch.npu.current_device())\n+        )\n+        self._host_table.tensor.zero_()\n+        logger.info(\n+            \"PLE host offload: %d rows x %d, %.3f GiB per rank, BF16\",\n+            num_embeddings,\n+            embedding_dim,\n+            self._host_table.tensor.numel() * self._host_table.tensor.element_size() / 1024**3,\n+        )\n+        return self._host_table.tensor\n+\n+    def start_prefetch(self, ngram_ids: torch.Tensor) -> None:\n+        raise NotImplementedError(\"PLE asynchronous prefetch is not enabled\")\n+\n+    def finalize_prefetch(self, total_tokens: int) -> torch.Tensor:\n+        raise NotImplementedError(\"PLE asynchronous prefetch is not enabled\")\n+\n+    def forward(self, ngram_ids: torch.Tensor) -> torch.Tensor:\n+        from vllm_ascend.ops.triton.qwen4_exp.ple_lookup import lookup\n+\n+        if self._host_table is None:\n+            raise RuntimeError(\"PLE host table has been closed\")\n+        if self.etp_data_parallel_size != 1:\n+            raise ValueError(\"PLE host lookup requires ETP=TP\")\n+        output = torch.empty((*ngram_ids.shape, self.embedding_dim), dtype=torch.bfloat16, device=ngram_ids.device)\n+        lookup(\n+            self._host_table.ptrs,\n+            ngram_ids,\n+            output,\n+            self.shard_indices.org_vocab_start_index,\n+            self.shard_indices.org_vocab_end_index,\n+            CHUNK_ROWS,\n+        )\n+        if self.reduce_results and self.tp_size > 1:\n+            output = self.parallel_group.all_reduce(output)\n+        return output",
+      "path": "vllm_ascend/models/qwen4_exp/ple_embedding.py",
+      "time_note": "Immutable commit created before cutoff and current PR has one commit. Exact PR head at cutoff was not independently recovered. Supplemental code inspection; not proof of benchmark commit.",
+      "sha256": "17b455fb005c8e018363d1b09f70b4d3d58088c0df6510f36d9d708e6bec7b10",
+      "line_count": 76
+    },
+    {
+      "id": "S08",
+      "kind": "commit_patch",
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166/vllm_ascend/ops/triton/qwen4_exp/ple_lookup.py",
+      "version": "b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166",
+      "commit_created_at": "2026-10-30T10:15:42Z",
+      "text": "@@ -0,0 +1,33 @@\n+# SPDX-License-Identifier: Apache-2.0\n+\"\"\"Gather BF16 PLE rows from registered host memory.\"\"\"\n+\n+from vllm.triton_utils import tl, triton\n+\n+\n+@triton.jit\n+def _lookup(\n+    ptrs,\n+    ids,\n+    out,\n+    START: tl.constexpr,\n+    END: tl.constexpr,\n+    WIDTH: tl.constexpr,\n+    CHUNK: tl.constexpr,\n+    BLOCK: tl.constexpr,\n+):\n+    row = tl.program_id(0)\n+    index = tl.load(ids + row).to(tl.int64)\n+    owned = (index >= START) & (index < END)\n+    local = tl.where(owned, index - START, 0)\n+    base = tl.load(ptrs + local // CHUNK).to(tl.pointer_type(tl.bfloat16))\n+    col = tl.arange(0, BLOCK)\n+    value = tl.load(base + (local % CHUNK) * WIDTH + col, mask=owned & (col < WIDTH), other=0)\n+    tl.store(out + row * WIDTH + col, value, mask=col < WIDTH)\n+\n+\n+def lookup(ptrs, ids, output, start, end, chunk):\n+    if ids.numel() == 0:\n+        return\n+    ids = ids.contiguous()\n+    width = output.shape[-1]\n+    _lookup[(ids.numel(),)](ptrs, ids, output, start, end, width, chunk, triton.next_power_of_2(width))",
+      "path": "vllm_ascend/ops/triton/qwen4_exp/ple_lookup.py",
+      "time_note": "Immutable commit created before cutoff and current PR has one commit. Exact PR head at cutoff was not independently recovered. Supplemental code inspection; not proof of benchmark commit.",
+      "sha256": "60f4b0315684232957585f79682020ed291f730382c35ca71a5a342b79c9135e",
+      "line_count": 34
+    },
+    {
+      "id": "S09",
+      "kind": "commit_patch",
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166/vllm_ascend/distributed/parallel_state.py",
+      "version": "b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166",
+      "commit_created_at": "2026-10-30T10:15:42Z",
+      "text": "@@ -84,6 +84,20 @@ def init_ascend_model_parallel(\n         global_tp_size,\n     )\n \n+    # Engram Tensor Parallel (ETP) group shards the PLE/Engram embedding table.\n+    get_etp_size = getattr(engram_config, \"get_parallel_size\", None) if engram_config is not None else None\n+    etp_size = get_etp_size(parallel_config) if get_etp_size is not None else global_tp_size\n+    if etp_size != global_tp_size and (\n+        vllm_parallel_state._ETP is None or vllm_parallel_state._ETP is vllm_parallel_state.get_tp_group()\n+    ):\n+        etp_ranks = all_ranks.permute(0, 2, 3, 1, 4).reshape(-1, etp_size).unbind(0)\n+        vllm_parallel_state._ETP = init_model_parallel_group(\n+            [ranks.tolist() for ranks in etp_ranks],\n+            get_world_group().local_rank,\n+            backend,\n+            group_name=\"etp\",\n+        )\n+\n     if engram_config is not None and global_pcp_size > 1:\n         # Worker initialization defers the upstream DP-only group so the final\n         # DP x PCP group is created once. Upstream owns its getter and teardown.",
+      "path": "vllm_ascend/distributed/parallel_state.py",
+      "time_note": "Immutable commit created before cutoff and current PR has one commit. Exact PR head at cutoff was not independently recovered. Supplemental code inspection; not proof of benchmark commit.",
+      "sha256": "54e640cec56e352a12a9eea021e662fbfe860d0c34c3d948dd4903157f61d5b1",
+      "line_count": 21
+    },
+    {
+      "id": "S10",
+      "kind": "commit_patch",
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166/vllm_ascend/platform.py",
+      "version": "b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166",
+      "commit_created_at": "2026-10-30T10:15:42Z",
+      "text": "@@ -1834,7 +1834,23 @@ def _validate_engram_config(vllm_config: VllmConfig) -> None:\n     ):\n         # Qwen4Exp PLE is managed by its model-specific implementation, not\n         # the DeepSeek V4.1 Engram runtime.\n-        vllm_config.engram_config = None\n+        if engram_config is not None and engram_config.cpu_offload:\n+            parallel = vllm_config.parallel_config\n+            if (\n+                parallel.prefill_context_parallel_size != 1\n+                or parallel.decode_context_parallel_size != 1\n+                or engram_config.embedding_across_dp\n+                or engram_config.dp_shared_memory\n+                or engram_config.use_thp\n+                or parallel.enable_elastic_ep\n+                or parallel.use_ubatching\n+            ):\n+                raise ValueError(\n+                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n+                    \"THP, elastic EP or ubatching\"\n+                )\n+            if not vllm_config.use_v2_model_runner:\n+                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n         return\n     if engram_config is None:\n         if (",
+      "path": "vllm_ascend/platform.py",
+      "time_note": "Immutable commit created before cutoff and current PR has one commit. Exact PR head at cutoff was not independently recovered. Supplemental code inspection; not proof of benchmark commit.",
+      "sha256": "b5d6529bc2edddf670b50c02368eb5332b2db3843f968553135d57020098128d",
+      "line_count": 25
+    },
+    {
+      "id": "S11",
+      "kind": "commit_patch",
+      "url": "https://github.com/vllm-project/vllm-ascend/blob/b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166/vllm_ascend/patch/platform/patch_engram_config.py",
+      "version": "b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166",
+      "commit_created_at": "2026-10-30T10:15:42Z",
+      "text": "@@ -17,9 +17,11 @@\n \"\"\"Allow Engram on Ascend and host table sharing across PCP replicas.\"\"\"\n \n import importlib.util\n+from copy import copy\n \n # Older vLLM builds have no Engram config to patch.\n if importlib.util.find_spec(\"vllm.config.engram\") is not None:\n+    from vllm.config import ModelConfig, VllmConfig\n     from vllm.config.engram import EngramConfig, model_has_engram_layers\n \n     def verify_model_config(self, model_config) -> None:\n@@ -43,3 +45,42 @@ def verify_parallel_config(self, parallel_config) -> None:\n \n     EngramConfig.verify_model_config = verify_model_config\n     EngramConfig.verify_parallel_config = verify_parallel_config\n+\n+    _original_resolve_engram = VllmConfig._resolve_and_verify_engram_config\n+\n+    def resolve_engram_config(self) -> None:\n+        \"\"\"Keep Qwen host offload opt-in before upstream creates defaults.\"\"\"\n+        model = self.model_config\n+        spec = self.speculative_config\n+        if spec is not None and model is spec.draft_model_config:\n+            model = spec.target_model_config\n+        if (\n+            self.engram_config is None\n+            and model is not None\n+            and model.architecture in (\"Qwen4ExpForCausalLM\", \"Qwen4ExpForConditionalGeneration\")\n+        ):\n+            self.engram_config = EngramConfig(cpu_offload=False)\n+        _original_resolve_engram(self)\n+\n+    VllmConfig._resolve_and_verify_engram_config = resolve_engram_config\n+\n+    _original_verify_parallel = ModelConfig.verify_with_parallel_config\n+\n+    def verify_qwen_hc_parallel(self, parallel_config) -> None:\n+        \"\"\"Validate Ascend Qwen HC SP without impersonating a CUDA platform.\"\"\"\n+        if parallel_config.enable_hc_sp and self.architecture in (\n+            \"Qwen4ExpForCausalLM\",\n+            \"Qwen4ExpForConditionalGeneration\",\n+            \"Qwen4ExpMTP\",\n+        ):\n+            if parallel_config.pipeline_parallel_size != 1:\n+                raise ValueError(\"Ascend Qwen HC SP requires PP=1\")\n+            if not self.registry.is_hc_sp_supported_model(self.architectures, self):\n+                raise ValueError(\"HC SP is not supported by this Qwen implementation\")\n+            checked_parallel = copy(parallel_config)\n+            checked_parallel.enable_hc_sp = False\n+            _original_verify_parallel(self, checked_parallel)\n+            return\n+        _original_verify_parallel(self, parallel_config)\n+\n+    ModelConfig.verify_with_parallel_config = verify_qwen_hc_parallel",
+      "path": "vllm_ascend/patch/platform/patch_engram_config.py",
+      "time_note": "Immutable commit created before cutoff and current PR has one commit. Exact PR head at cutoff was not independently recovered. Supplemental code inspection; not proof of benchmark commit.",
+      "sha256": "95386135c309669ed99756dd8577ced309504cd06bac39aceb5eee102748a014",
+      "line_count": 55
+    },
+    {
+      "id": "S12",
+      "kind": "archive_metadata",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "version": "2026-10-30T10:19:01Z",
+      "text": "{\n  \"title\": \"[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding\",\n  \"created_at\": \"2026-10-30T10:17:38Z\",\n  \"merged_at\": null,\n  \"closed_at\": null,\n  \"current_state\": \"OPEN\"\n}",
+      "time_note": "Local historical archive; no merge recorded, current response also unmerged.",
+      "sha256": "f5b958a87a5057ea43c895c589b2d2910d00871e83fca005843aa48dc57b85a7",
+      "line_count": 7
+    }
+  ],
+  "exclusions": [
+    "Oct 31 merge-conflict comment is after cutoff",
+    "Bot comments not used as verified findings",
+    "A5 tables in S06 must not be merged with A3 in S01"
+  ],
+  "known_unknowns": [
+    "A3 exact tested PR head and full workload are not provided in the collected evidence",
+    "No raw benchmark logs or independent hardware reproduction",
+    "Current commit timestamp is not alone proof of historical PR head"
+  ]
+}

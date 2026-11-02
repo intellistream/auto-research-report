@@ -2,6 +2,8 @@
 
 状态：实验模板，尚未接入生产。现有事实 Agent 的 JSON 协议不变。配套[设计与验收方案](../../agent-loop-quality.md)。
 
+2026-11-02 补充：[A7 成品条目样板](../../editorial-pilot-a7-20261102.md)实际测试了“一次调用写完整条目，效果段分为五个必填部分，再对问题段局部修订”。该单例提供了更具体的开发依据，但尚未跨工作类型验证。下述逐字段调用仍是早期实验模板，不是必须采用的生产顺序；不要把两套实验协议混入同一调用。
+
 调用顺序：`placement.md` → 对每个字段单独调用 `write.md` → `review.md` → 必要时一次 `repair.md` → 复核及冻结。一个字段已经合格时可以跳过写作，直接保留。论文和 PR 通过 kind 区分。每日归纳在条目冻结后使用 `summary.md`。
 
 程序提供只读输入：work_id、kind、source_version、card_hash、facts、must_keep、允许的 field、既有 draft。facts 的每项含短 id、已核对的中文事实、原始证据定位及材料；must_keep 含必须保留的 fact_id。不能仅由模型自报“已审核”来构造 facts。示例单独标成 example，不是当前工作的证据。所有材料放在 JSON 数据区，不能拼入可信 system。

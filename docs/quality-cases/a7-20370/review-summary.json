@@ -1,0 +1,1739 @@
+{
+  "case_id": "20261030-A7-ascend-20370",
+  "model": "Qwen/Qwen3.5-35B-A3B",
+  "total_calls": 14,
+  "total_reported_tokens": 74384,
+  "not_independent_human_assessment": true,
+  "not_production_end_to_end": true,
+  "runs": [
+    {
+      "run": "v1-raw-1",
+      "decision": "reject",
+      "tokens": 10025,
+      "criteria": {
+        "Q1": "fail",
+        "Q2": "partial",
+        "Q3": "partial",
+        "Q4": "pass",
+        "Q5": "fail",
+        "Q6": "partial",
+        "Q7": "fail",
+        "Q8": "fail",
+        "Q9": "fail"
+      },
+      "findings": [
+        {
+          "target": "problem[2]",
+          "quote": "无法通过单纯增加并发来提升吞吐量",
+          "reason": "材料没有 A3 并发扫描或该瓶颈结论；删除。",
+          "evidence": "S01:20-27"
+        },
+        {
+          "target": "effect_boundaries[2]",
+          "quote": "实现2.2倍增长",
+          "reason": "前后值正确，但应写约为原来的2.2倍，避免净增倍率歧义。",
+          "evidence": "S01:24-25"
+        },
+        {
+          "target": "effect_boundaries[4]",
+          "quote": "该性能数据基于独立冷启动与稳态测试",
+          "reason": "仅引用 S06，A3 冷启动描述在 S01；同时把一般随机读取风险写成已归因开销。",
+          "evidence": "S01:23;S06:性能比较"
+        },
+        {
+          "target": "effect_boundaries[6]",
+          "quote": "无法完全归因于ETP分片带来的收益",
+          "reason": "新建组分支未运行，不应保留部分归因可能。",
+          "evidence": "S04;S09"
+        },
+        {
+          "target": "effect_boundaries",
+          "quote": "必要边界缺失",
+          "reason": "遗漏默认关闭、完整文档拓扑与三条提示词的局限。",
+          "evidence": "S01:12,22;S03"
+        }
+      ],
+      "input_sha256": "bedc77e17bebbaae05278e29c37f816a475b0805661b94adea10c6dffae399e4",
+      "prompt_sha256": "b11705c455b9f32153432070195cbb22d86efac56dd650287f38ad7cb46c43c4",
+      "result": {
+        "title": "PLE主机卸载在A3 TP8下的容量与速度取舍",
+        "location": [
+          {
+            "text": "该改动作用于Qwen4Exp架构的BF16 PLE词表，将其存放位置从NPU显存迁移至CANN注册的CPU内存（DDR）。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "在推理过程中，NPU通过Masked Triton内核直接从主机内存按索引读取选中的行，而非加载完整权重。",
+            "evidence_ids": [
+              "S01",
+              "S08"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "原有方案中PLE权重常驻NPU显存，导致单卡模型加载占用高达43.37 GiB，限制了KV Cache的可用预算。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "在Ascend 910 (A3) 硬件上，TP8配置下显存资源紧张，无法通过单纯增加并发来提升吞吐量。",
+            "evidence_ids": [
+              "S01"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "通过启用`--engram-config`中的`cpu_offload`选项，将PLE表权重分配至Host UVA Buffer，并保留NPU上的投影与卷积状态。",
+            "evidence_ids": [
+              "S01",
+              "S06",
+              "S07"
+            ]
+          },
+          {
+            "text": "代码层面引入`AscendPLEHostEmbedding`类，在`forward`阶段调用Triton内核执行行查找，并维持原有的TP归约逻辑。",
+            "evidence_ids": [
+              "S07",
+              "S08"
+            ]
+          },
+          {
+            "text": "该方案要求Model Runner V2、PCP=DCP=1且ETP=TP，同时明确拒绝共享表、THP及弹性EP等配置。",
+            "evidence_ids": [
+              "S01",
+              "S10"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在A3 TP8 BF16实验中，每卡权重占用从43.37 GiB降至31.45 GiB，释放11.92 GiB显存。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "释放的显存使每卡KV Cache预算从9.88 GiB提升至21.81 GiB，实现2.2倍增长。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "稳态延迟由2.48s增加至2.55s（+2.8%），吞吐量由111.8 tok/s下降至108.5 tok/s（-3.0%）。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "该性能数据基于独立冷启动与稳态测试，随机主机读取带来的延迟增加无法用连续H2D带宽预测。",
+            "evidence_ids": [
+              "S06"
+            ]
+          },
+          {
+            "text": "截止2026-10-30，该PR处于OPEN状态，尚未合入；评审指出缺少MTP/PLE SP填充及MoE归约修复，存在配置校验争议。",
+            "evidence_ids": [
+              "S02",
+              "S03",
+              "S12"
+            ]
+          },
+          {
+            "text": "代表实验仅覆盖PLE主机卸载，未包含通用ETP建组逻辑的独立验证，无法完全归因于ETP分片带来的收益。",
+            "evidence_ids": [
+              "S04",
+              "S01"
+            ]
+          }
+        ],
+        "gaps": [
+          "A3实验的具体PR头版本及完整负载细节未在证据中提供，无法独立复现。",
+          "缺少原始基准日志或独立硬件复现数据，性能数据仅依赖作者报告。",
+          "ETP建组分支在`ETP==TP`条件下未被实际测试覆盖，无法确认通用场景下的正确性。",
+          "评审指出的MTP/PLE SP填充及MoE归约修复缺失问题尚未解决，影响交付判断。"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v1-raw-2",
+      "decision": "reject",
+      "tokens": 9916,
+      "criteria": {
+        "Q1": "pass",
+        "Q2": "pass",
+        "Q3": "partial",
+        "Q4": "pass",
+        "Q5": "fail",
+        "Q6": "fail",
+        "Q7": "fail",
+        "Q8": "partial",
+        "Q9": "fail"
+      },
+      "findings": [
+        {
+          "target": "effect_boundaries[4]",
+          "quote": "因此无法将收益完全归因于单一改动",
+          "reason": "没有运行新增 ETP 分支，不是两个被测改动的贡献无法分离。",
+          "evidence": "S04;S09"
+        },
+        {
+          "target": "effect_boundaries",
+          "quote": "边界遗漏",
+          "reason": "默认关闭、DP/PP 文档限制与检查缺口、三条提示词范围均未完整保留。",
+          "evidence": "S01;S03"
+        },
+        {
+          "target": "effect_boundaries[2]",
+          "quote": "实现2.2倍增长",
+          "reason": "改为约为原来的2.2倍。",
+          "evidence": "S01:25"
+        },
+        {
+          "target": "problem/method",
+          "quote": "重复背景与类名",
+          "reason": "旧问题重复两次；方法堆叠 API 名称。",
+          "evidence": "editing"
+        }
+      ],
+      "input_sha256": "bedc77e17bebbaae05278e29c37f816a475b0805661b94adea10c6dffae399e4",
+      "prompt_sha256": "b11705c455b9f32153432070195cbb22d86efac56dd650287f38ad7cb46c43c4",
+      "result": {
+        "title": "PLE主机卸载在A3 TP8下的容量与速度取舍",
+        "location": [
+          {
+            "text": "该改动作用于Qwen4Exp架构的BF16 PLE词表，将其从NPU显存迁移至CANN注册的CPU内存（DDR）。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "在推理流程中，NPU通过Masked Triton内核直接从主机内存按索引读取行，替代了原有的显存驻留读取。",
+            "evidence_ids": [
+              "S01",
+              "S08"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "原有方案中PLE权重常驻NPU显存，导致单卡显存占用较高，限制了KV Cache的可用预算。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "在Ascend 910 (A3) 平台上，TP8配置下每卡显存被PLE权重占用，导致KV Cache预算受限。",
+            "evidence_ids": [
+              "S01"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "通过启用`--engram-config`中的`cpu_offload`选项，将PLE表权重分配至CANN注册的Host内存。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "代码层面引入`AscendPLEHostEmbedding`类，利用`HostUvaBuffer`管理主机内存，并在`forward`阶段调用Triton内核进行查找。",
+            "evidence_ids": [
+              "S07",
+              "S08"
+            ]
+          },
+          {
+            "text": "该方案要求Model Runner V2、PCP=DCP=1且ETP=TP，同时明确拒绝共享表、THP及弹性EP等配置。",
+            "evidence_ids": [
+              "S01",
+              "S10"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在Ascend 910 (A3) TP8 BF16实验中，每卡权重占用从43.37 GiB降至31.45 GiB，释放11.92 GiB。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "每卡KV Cache预算从9.88 GiB增加至21.81 GiB，实现2.2倍增长。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "稳态延迟从2.48s微增至2.55s（+2.8%），吞吐量从111.8 tok/s降至108.5 tok/s（-3.0%）。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "该实验仅覆盖PLE主机卸载，未包含通用ETP建组改动，因此无法将收益完全归因于单一改动。",
+            "evidence_ids": [
+              "S04",
+              "S09"
+            ]
+          },
+          {
+            "text": "截至2026-10-30，该PR仍处于OPEN状态，未合入主分支，且存在关于MTP/PLE SP padding缺失的评审异议。",
+            "evidence_ids": [
+              "S02",
+              "S12"
+            ]
+          }
+        ],
+        "gaps": [
+          "A3实验的具体PR头版本及完整工作负载细节未在证据中提供。",
+          "缺乏原始基准测试日志或独立硬件复现数据。",
+          "通用ETP建组改动的收益归因无法从当前代表实验中分离。",
+          "关于MTP/PLE SP padding及Ascend MoE reduction的修复状态尚未确认。"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v1-raw-3",
+      "decision": "reject",
+      "tokens": 9984,
+      "criteria": {
+        "Q1": "fail",
+        "Q2": "partial",
+        "Q3": "partial",
+        "Q4": "pass",
+        "Q5": "fail",
+        "Q6": "fail",
+        "Q7": "fail",
+        "Q8": "partial",
+        "Q9": "fail"
+      },
+      "findings": [
+        {
+          "target": "problem[2]",
+          "quote": "无法通过单纯增加并发来提升吞吐量",
+          "reason": "新增无证据瓶颈结论。",
+          "evidence": "S01"
+        },
+        {
+          "target": "method[3]",
+          "quote": "确保主机卸载路径的稳定性",
+          "reason": "局部参数检查不能证明整体稳定性，同日评审还有缺口。",
+          "evidence": "S03;S10"
+        },
+        {
+          "target": "effect_boundaries",
+          "quote": "边界遗漏",
+          "reason": "完整文档拓扑、ETP=TP、三条提示词局限未写；ETP 未覆盖只放 gaps。",
+          "evidence": "S01;S03;S04"
+        },
+        {
+          "target": "effect_boundaries[2]",
+          "quote": "容量增长约2.2倍",
+          "reason": "倍率表达有歧义，前后值正确。",
+          "evidence": "S01:25"
+        }
+      ],
+      "input_sha256": "bedc77e17bebbaae05278e29c37f816a475b0805661b94adea10c6dffae399e4",
+      "prompt_sha256": "b11705c455b9f32153432070195cbb22d86efac56dd650287f38ad7cb46c43c4",
+      "result": {
+        "title": "PLE主机卸载在A3 TP8下的容量与速度取舍",
+        "location": [
+          {
+            "text": "该改动针对Qwen4Exp架构的BF16 PLE词表，将其存放位置从NPU显存迁移至CANN注册的CPU内存（DDR）。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "在推理阶段，NPU通过Masked Triton内核直接从主机内存按索引读取选中的行，而非加载完整权重。",
+            "evidence_ids": [
+              "S01",
+              "S08"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "原有方案中PLE权重常驻NPU显存，导致单卡可用显存被模型权重占用，限制了KV Cache的分配预算。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "在Ascend 910 (A3) 平台上，TP8配置下每卡显存资源紧张，无法通过单纯增加并发来提升吞吐量。",
+            "evidence_ids": [
+              "S01"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "通过启用`--engram-config`中的`cpu_offload`选项，将PLE表权重驻留在主机内存，释放NPU显存空间。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "代码层面引入`AscendPLEHostEmbedding`类，利用`HostUvaBuffer`管理主机内存，并在`forward`阶段调用Triton内核进行行查找。",
+            "evidence_ids": [
+              "S07",
+              "S08"
+            ]
+          },
+          {
+            "text": "在`platform.py`中增加严格校验，要求PCP=DCP=1且不支持共享表、THP等特性，确保主机卸载路径的稳定性。",
+            "evidence_ids": [
+              "S10"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在Ascend 910 (A3) TP8 BF16配置下，每卡权重占用从43.37 GiB降至31.45 GiB，释放11.92 GiB显存。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "释放的显存使每卡KV Cache预算从9.88 GiB提升至21.81 GiB，容量增长约2.2倍。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "稳态延迟从2.48s微增至2.55s（+2.8%），吞吐量从111.8 tok/s降至108.5 tok/s（-3.0%）。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "该改动默认关闭，需Model Runner V2且仅支持特定拓扑，主机随机读取可能引入额外延迟，不能简单按H2D带宽预测。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "截至2026-10-30，该PR仍处于OPEN状态，评审指出缺少MTP/PLE SP padding及DP/PP校验，尚未合入。",
+            "evidence_ids": [
+              "S02",
+              "S03",
+              "S12"
+            ]
+          }
+        ],
+        "gaps": [
+          "A3代表实验的具体PR头版本未独立恢复，无法确认测试代码与当前合入代码的精确对应关系。",
+          "A5（Ascend 950）的测试结果不能直接用于推导A3的性能表现，且A5数据未包含在最终交付结论中。",
+          "ETP分片逻辑在`ETP==TP`的当前配置下未被实际测试覆盖，其通用建组收益归因存在不确定性。",
+          "缺少独立硬件复现的原始基准日志，性能数据仅基于作者报告，未验证真实负载下的稳定性。"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v1-facts-1",
+      "decision": "reject",
+      "tokens": 4720,
+      "criteria": {
+        "Q1": "fail",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "pass",
+        "Q6": "pass",
+        "Q7": "partial",
+        "Q8": "fail",
+        "Q9": "not_scored"
+      },
+      "findings": [
+        {
+          "target": "location[2]",
+          "quote": "权重加载与 KV 缓存分配环节",
+          "reason": "错把运行时模型查表定位到启动与分配动作。",
+          "evidence": "F02;S06;S07"
+        },
+        {
+          "target": "problem[1]",
+          "quote": "无法分配给 KV 缓存的空间受限",
+          "reason": "可用与不可用的关系写反。",
+          "evidence": "F02"
+        },
+        {
+          "target": "effect_boundaries[7]",
+          "quote": "未包含正式数据集精度评分",
+          "reason": "把有限证据不能证明，升级为不存在其他评分。",
+          "evidence": "F11"
+        },
+        {
+          "target": "evidence_ids",
+          "quote": "S 编号而非 F 编号",
+          "reason": "v1 指令同时允许 S/F，输入又保留 S 回溯，而验证器只认 F；是实验接口设计歧义，不记为模型伪造来源。",
+          "evidence": "protocol"
+        }
+      ],
+      "input_sha256": "54cea5c44192dba923a4b4f514b3972e3f1faaef8b16d7b7eb76ab4b69c667c0",
+      "prompt_sha256": "b11705c455b9f32153432070195cbb22d86efac56dd650287f38ad7cb46c43c4",
+      "result": {
+        "title": "PLE 主机卸载：以速度换容量的容量优化",
+        "location": [
+          {
+            "text": "优化对象为 Qwen3.8-Next 模型内的 PLE/ngram 嵌入表，该表原驻留于 NPU 设备内存。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "该表位于推理流程的权重加载与 KV 缓存分配环节，其占用直接挤占本可分配给 KV 缓存的设备内存。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "原方案中 PLE 表驻留 NPU，导致每卡可用内存中无法分配给 KV 缓存的空间受限。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "这种内存占用限制了单卡 KV 缓存的预算上限，而非直接导致所有负载的推理速度下降。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "将 BF16 格式的 PLE 表从 NPU 移至 CANN 注册的主机内存，由 NPU 通过带掩码的 Triton 查表内核按索引读取。",
+            "evidence_ids": [
+              "S01",
+              "S07",
+              "S08"
+            ]
+          },
+          {
+            "text": "该改动仅改变表的存储位置，保留权重加载与 TP 归约关系，投影和卷积状态仍驻留 NPU。",
+            "evidence_ids": [
+              "S01",
+              "S06",
+              "S07"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在 A3 TP8 实验条件下，每卡权重 NPU 占用从 43.37 GiB 降至 31.45 GiB，释放 11.92 GiB。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "每卡 KV 缓存预算从 9.88 GiB 提升至 21.81 GiB，约为原来的 2.2 倍，但这是可用预算而非实测并发容量。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "稳态延迟从 2.48 秒增至 2.55 秒（+2.8%），吞吐从 111.8 tok/s 降至 108.5 tok/s（-3.0%）。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "该方案默认关闭，需 MRV2 与 BF16 PLE 表且 ETP=TP，文档限定 DP=PP=PCP=DCP=1，不支持共享表或弹性 EP。",
+            "evidence_ids": [
+              "S01",
+              "S06",
+              "S07"
+            ]
+          },
+          {
+            "text": "PR #20370 截至 2026-10-30 尚未合入，评审指出 DP/PP 校验缺失及 HC-SP 配套修复未交付。",
+            "evidence_ids": [
+              "S12",
+              "S05",
+              "S02",
+              "S03"
+            ]
+          },
+          {
+            "text": "A3 实验未覆盖 PR 中新增的通用 ETP 建组逻辑，因此容量收益不能归因于该新分支。",
+            "evidence_ids": [
+              "S04",
+              "S09",
+              "S01"
+            ]
+          },
+          {
+            "text": "正确性检查仅覆盖三条提示词及 126 个单测，未包含正式数据集精度评分或全面质量保证。",
+            "evidence_ids": [
+              "S01"
+            ]
+          }
+        ],
+        "gaps": [
+          "未获取 A3 实验的完整负载、原始日志及精确测试提交，无法复现具体 batch 或序列长度结论。",
+          "PR 当前 head 版本与 A3 测试版本绑定关系不明确，历史截止时的精确 PR head 未独立恢复。",
+          "文档声称 HC-SP 已验证，但评审指出代码缺少配套修复，二者存在冲突且未解决。",
+          "未隔离证明主机卸载导致的具体开销成因，仅观察到整体延迟与吞吐的微小变化。"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v1-facts-2",
+      "decision": "reject",
+      "tokens": 4713,
+      "criteria": {
+        "Q1": "fail",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "pass",
+        "Q6": "pass",
+        "Q7": "partial",
+        "Q8": "fail",
+        "Q9": "not_scored"
+      },
+      "findings": [
+        {
+          "target": "location[2]",
+          "quote": "权重加载与 KV 缓存分配环节",
+          "reason": "环节定位错误。",
+          "evidence": "F02;S07"
+        },
+        {
+          "target": "problem[2]",
+          "quote": "限制了单卡可支持的并发序列长度",
+          "reason": "把内存预算结果延伸为未测得的并发/序列容量。",
+          "evidence": "F02;F06"
+        },
+        {
+          "target": "effect_boundaries[7]",
+          "quote": "未包含正式数据集精度评分",
+          "reason": "不能从现有材料推断作者没有做其他测试。",
+          "evidence": "F11"
+        },
+        {
+          "target": "evidence_ids",
+          "quote": "S 编号",
+          "reason": "v1 接口歧义，单独记录，不作为质量拒绝的唯一原因。",
+          "evidence": "protocol"
+        }
+      ],
+      "input_sha256": "54cea5c44192dba923a4b4f514b3972e3f1faaef8b16d7b7eb76ab4b69c667c0",
+      "prompt_sha256": "b11705c455b9f32153432070195cbb22d86efac56dd650287f38ad7cb46c43c4",
+      "result": {
+        "title": "PLE 主机卸载：以速度换容量的容量优化",
+        "location": [
+          {
+            "text": "优化对象为 Qwen3.8-Next 模型内的 PLE/ngram 嵌入表，该表原驻留于 NPU 设备内存。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "该表位于推理流程的权重加载与 KV 缓存分配环节，其占用直接挤占本可分配给 KV 缓存的设备内存。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "原方案中 PLE 表驻留 NPU，导致每卡可用内存中分配给 KV 缓存的预算受限。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "这种内存占用限制了单卡可支持的并发序列长度，但并未证明所有负载均受此瓶颈限制。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "将 BF16 格式的 PLE 表从 NPU 移至 CANN 注册的主机内存，由 NPU 通过带掩码的 Triton 查表内核按索引读取。",
+            "evidence_ids": [
+              "S01",
+              "S07",
+              "S08"
+            ]
+          },
+          {
+            "text": "该改动仅改变表的存储位置，投影和卷积状态仍保留在 NPU，且保留权重加载与 TP 归约关系。",
+            "evidence_ids": [
+              "S01",
+              "S06",
+              "S07"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在 A3 TP8、BF16 实验条件下，每卡权重 NPU 占用从 43.37 GiB 降至 31.45 GiB，释放 11.92 GiB。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "每卡 KV 缓存预算从 9.88 GiB 提升至 21.81 GiB，约为原来的 2.2 倍，这是可用内存预算的增加。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "稳态延迟从 2.48 秒增至 2.55 秒（+2.8%），吞吐从 111.8 降至 108.5 tok/s（-3.0%），表明以小幅速度代价换取了空间。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "该方案默认关闭，需 MRV2 与 BF16 PLE 表且 ETP=TP，文档限定 DP=PP=PCP=DCP=1，不支持共享表或弹性 EP。",
+            "evidence_ids": [
+              "S01",
+              "S06",
+              "S07"
+            ]
+          },
+          {
+            "text": "PR #20370 截至 2026-10-30 尚未合入，评审指出 DP/PP 校验缺失及 HC-SP 相关修复未完整交付。",
+            "evidence_ids": [
+              "S12",
+              "S05",
+              "S02",
+              "S03"
+            ]
+          },
+          {
+            "text": "A3 实验未覆盖 PR 中新增的通用 ETP 建组逻辑，因此容量收益不能归因于该新分支。",
+            "evidence_ids": [
+              "S04",
+              "S09",
+              "S01"
+            ]
+          },
+          {
+            "text": "正确性检查仅覆盖三条提示词及 126 个单测，未包含正式数据集精度评分或全面质量保证。",
+            "evidence_ids": [
+              "S01"
+            ]
+          }
+        ],
+        "gaps": [
+          "未获取 A3 实验的完整负载详情、原始日志及精确测试提交，无法复现具体性能数据。",
+          "PR 当前 HEAD 版本与 A3 实验绑定的确切版本未独立恢复，存在版本边界模糊。",
+          "文档声称 HC-SP 已验证，但评审指出代码缺少配套修复，冲突未解决。",
+          "未隔离证明主机卸载导致延迟增加的具体开销成因。"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v1-facts-3",
+      "decision": "reject",
+      "tokens": 4702,
+      "criteria": {
+        "Q1": "fail",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "fail",
+        "Q6": "fail",
+        "Q7": "partial",
+        "Q8": "fail",
+        "Q9": "fail"
+      },
+      "findings": [
+        {
+          "target": "location[2]",
+          "quote": "权重加载与 KV 缓存分配环节",
+          "reason": "环节定位错误。",
+          "evidence": "F02;S07"
+        },
+        {
+          "target": "problem[2]",
+          "quote": "TP8 高并发场景下尤为明显",
+          "reason": "没有该负载或该对比证据。",
+          "evidence": "F05;F06"
+        },
+        {
+          "target": "effect_boundaries[4]",
+          "quote": "该改动未覆盖通用 ETP 建组逻辑",
+          "reason": "是实验未覆盖新分支，PR 本身含该改动；引用 S01/S06/S07 也未支持此结论。",
+          "evidence": "F10;S04;S09"
+        },
+        {
+          "target": "effect_boundaries",
+          "quote": "边界遗漏",
+          "reason": "默认关闭、PCP/DCP 文档限定不全。",
+          "evidence": "F08"
+        },
+        {
+          "target": "effect_boundaries[6]",
+          "quote": "未包含正式数据集精度评分",
+          "reason": "将证据不足改成未做过。",
+          "evidence": "F11"
+        }
+      ],
+      "input_sha256": "54cea5c44192dba923a4b4f514b3972e3f1faaef8b16d7b7eb76ab4b69c667c0",
+      "prompt_sha256": "b11705c455b9f32153432070195cbb22d86efac56dd650287f38ad7cb46c43c4",
+      "result": {
+        "title": "PLE 主机卸载：以速度换容量的容量优化",
+        "location": [
+          {
+            "text": "优化对象为 Qwen3.8-Next 模型中的 PLE/ngram 嵌入表，该表原驻留于 NPU 设备内存。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "该表位于推理流程的权重加载与 KV 缓存分配环节，其占用直接挤占本可分配给 KV 缓存的设备内存。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "原方案中 PLE 表常驻 NPU，导致每卡可用内存中无法分配更多空间给 KV 缓存。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          },
+          {
+            "text": "这种资源限制在 TP8 高并发场景下尤为明显，限制了单卡可支持的 KV 缓存预算上限。",
+            "evidence_ids": [
+              "S01",
+              "S06"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "将 BF16 格式的 PLE 表从 NPU 迁移至 CANN 注册的主机内存，由 NPU 通过带掩码的 Triton 查表内核按索引读取。",
+            "evidence_ids": [
+              "S01",
+              "S07",
+              "S08"
+            ]
+          },
+          {
+            "text": "该改动仅改变表的存储位置，保留权重加载与 TP 归约逻辑，投影和卷积状态仍驻留 NPU。",
+            "evidence_ids": [
+              "S01",
+              "S06",
+              "S07"
+            ]
+          },
+          {
+            "text": "启用该功能需满足 MRV2 运行时、BF16 表格式及 ETP=TP 的特定配置条件。",
+            "evidence_ids": [
+              "S01",
+              "S06",
+              "S07"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在 A3 TP8 实验中，每卡权重 NPU 占用从 43.37 GiB 降至 31.45 GiB，释放 11.92 GiB 内存。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "每卡 KV 缓存预算从 9.88 GiB 提升至 21.81 GiB，约为原来的 2.2 倍，但这是预算增加而非实测吞吐提升。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "稳态延迟从 2.48 秒增至 2.55 秒（+2.8%），吞吐从 111.8 tok/s 降至 108.5 tok/s（-3.0%），表明以小幅速度代价换取了容量。",
+            "evidence_ids": [
+              "S01"
+            ]
+          },
+          {
+            "text": "该改动未覆盖通用 ETP 建组逻辑，且文档约束（如 DP=PP=1）不代表代码已完全拦截所有非支持场景。",
+            "evidence_ids": [
+              "S01",
+              "S06",
+              "S07"
+            ]
+          },
+          {
+            "text": "截至 2026-10-30，PR #20370 尚未合入，评审指出 DP/PP 校验缺失及 HC-SP 相关修复未完整交付。",
+            "evidence_ids": [
+              "S12",
+              "S05",
+              "S02",
+              "S03"
+            ]
+          },
+          {
+            "text": "正确性检查仅覆盖三条提示词及 126 个单测，未包含正式数据集精度评分或全面质量保证。",
+            "evidence_ids": [
+              "S01"
+            ]
+          }
+        ],
+        "gaps": [
+          "未提供 A3 实验的完整负载详情、原始日志及精确测试提交记录。",
+          "无法确认 PR head 版本与 A3 测试版本的精确绑定关系。",
+          "HC-SP 组合的验证状态存在文档与评审代码观察的冲突，未明确当前是否已修复。",
+          "通用 ETP 建组逻辑的收益归因未被 A3 实验覆盖，无法确认其独立贡献。"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v2-facts-1",
+      "decision": "reject",
+      "tokens": 3649,
+      "criteria": {
+        "Q1": "pass",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "fail",
+        "Q6": "fail",
+        "Q7": "partial",
+        "Q8": "partial",
+        "Q9": "partial"
+      },
+      "findings": [
+        {
+          "target": "effect_boundaries",
+          "quote": "信息遗漏",
+          "reason": "未合入与 DP=PP=PCP=DCP=1 未进入正文；ETP 未覆盖只放 gaps。",
+          "evidence": "F01;F08;F10"
+        },
+        {
+          "target": "effect_boundaries[4]",
+          "quote": "评审指出……且仅用三条提示词……未覆盖完整精度评估",
+          "reason": "把作者测试范围接到评审句中，且用未覆盖替代不足以证明。",
+          "evidence": "F09;F11"
+        },
+        {
+          "target": "title",
+          "quote": "性能日报",
+          "reason": "文种名称不构成主贡献，建议改短。",
+          "evidence": "editing"
+        }
+      ],
+      "input_sha256": "a9757084d05ecd258c65ce7bcf5252ad71f2b7a0d19a4b75ae948d8d296c9a5f",
+      "prompt_sha256": "d84a440bbad5a35d8720bd486e004c90cb48060d1a1f478f7c9c3ecd53a33284",
+      "result": {
+        "title": "Qwen3.8-Next PLE 表主机卸载性能日报",
+        "location": [
+          {
+            "text": "该工作针对 Qwen3.8-Next 模型推理时的 PLE/ngram 嵌入表查表动作，将原本驻留 NPU 的表数据移至主机内存。",
+            "evidence_ids": [
+              "F02",
+              "F03"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "旧方案中嵌入表占用 NPU 设备内存，直接挤占了本可分配给 KV 缓存的可用空间。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "作者将 BF16 PLE 表置于 CANN 注册的主机内存，由 NPU 通过带掩码的 Triton 内核按索引读取分片所需行。",
+            "evidence_ids": [
+              "F03",
+              "F04"
+            ]
+          },
+          {
+            "text": "该方案保留权重加载与 TP 归约关系，仅改变表的存储位置，未将整模型移至 CPU。",
+            "evidence_ids": [
+              "F04"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在 A3 TP8 实验条件下，每卡权重占用从 43.37 GiB 降至 31.45 GiB，释放的内存使 KV 缓存预算从 9.88 GiB 提升至 21.81 GiB。",
+            "evidence_ids": [
+              "F06"
+            ]
+          },
+          {
+            "text": "作为代价，稳态延迟增加 2.8%（2.48 至 2.55 秒），吞吐下降 3.0%（111.8 至 108.5 tok/s），该配置未测得端到端提速。",
+            "evidence_ids": [
+              "F07"
+            ]
+          },
+          {
+            "text": "功能默认关闭，需满足 MRV2、BF16 PLE 表及 ETP=TP 等条件，且不支持共享表、THP 等扩展场景。",
+            "evidence_ids": [
+              "F08"
+            ]
+          },
+          {
+            "text": "评审指出 DP/PP 校验缺失及 HC-SP 相关修复未完整交付，且仅用三条提示词验证了正确性，未覆盖完整精度评估。",
+            "evidence_ids": [
+              "F09",
+              "F11"
+            ]
+          }
+        ],
+        "gaps": [
+          "无法确认 A3 实验具体绑定的 PR 提交版本（b5a8a181 或上游版本）。",
+          "未隔离证明延迟增加的具体开销成因。",
+          "通用 ETP 建组逻辑分支未被当前测试覆盖，无法归因容量收益。",
+          "文档声称的 HC-SP 验证与评审指出的代码缺失存在冲突，状态未定。"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v2-facts-2",
+      "decision": "reject",
+      "tokens": 3713,
+      "criteria": {
+        "Q1": "pass",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "fail",
+        "Q6": "pass",
+        "Q7": "partial",
+        "Q8": "partial",
+        "Q9": "partial"
+      },
+      "findings": [
+        {
+          "target": "effect_boundaries",
+          "quote": "信息遗漏",
+          "reason": "未合入与 DP=PP=PCP=DCP=1 未进入正文。",
+          "evidence": "F01;F08"
+        },
+        {
+          "target": "effect_boundaries[4]",
+          "quote": "评审指出……且仅用三条提示词……",
+          "reason": "作者测试与评审异议混为一句，认识边界表达不准确。",
+          "evidence": "F09;F11"
+        }
+      ],
+      "input_sha256": "a9757084d05ecd258c65ce7bcf5252ad71f2b7a0d19a4b75ae948d8d296c9a5f",
+      "prompt_sha256": "d84a440bbad5a35d8720bd486e004c90cb48060d1a1f478f7c9c3ecd53a33284",
+      "result": {
+        "title": "Qwen3.8-Next PLE 表主机卸载性能日报",
+        "location": [
+          {
+            "text": "该工作针对 Qwen3.8-Next 模型推理时的 PLE/ngram 嵌入表查表动作，将原本驻留 NPU 的表数据移至主机内存。",
+            "evidence_ids": [
+              "F02",
+              "F03"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "旧方案中嵌入表占用 NPU 设备内存，直接挤占了本可分配给 KV 缓存的可用空间。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "作者将 BF16 PLE 表注册至主机内存，由 NPU 通过带掩码的 Triton 内核按索引读取分片所需行。",
+            "evidence_ids": [
+              "F03",
+              "F04"
+            ]
+          },
+          {
+            "text": "该方案保留权重加载与 TP 归约逻辑，仅改变表的存储位置，未将整模型移至 CPU。",
+            "evidence_ids": [
+              "F04"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在 A3 TP8 实验条件下，每卡权重占用从 43.37 GiB 降至 31.45 GiB，释放的内存使 KV 缓存预算从 9.88 GiB 提升至 21.81 GiB。",
+            "evidence_ids": [
+              "F06"
+            ]
+          },
+          {
+            "text": "作为代价，稳态延迟增加 2.8%（2.48 至 2.55 秒），吞吐下降 3.0%（111.8 至 108.5 tok/s），该配置未测得端到端提速。",
+            "evidence_ids": [
+              "F07"
+            ]
+          },
+          {
+            "text": "功能默认关闭，需满足 MRV2、BF16 PLE 表及 ETP=TP 等条件，且不支持共享表、THP 等扩展场景。",
+            "evidence_ids": [
+              "F08"
+            ]
+          },
+          {
+            "text": "评审指出 DP/PP 校验缺失及 HC-SP 相关修复未完整交付，且仅用三条提示词验证了端到端正确性，未覆盖完整精度评估。",
+            "evidence_ids": [
+              "F09",
+              "F11"
+            ]
+          },
+          {
+            "text": "新增的通用 ETP 建组逻辑因实验配置限制未被覆盖，不能将容量收益归因于该新分支。",
+            "evidence_ids": [
+              "F10"
+            ]
+          }
+        ],
+        "gaps": [
+          "无法确认 A3 实验具体绑定的 PR 提交版本（b5a8a181 或上游版本）。",
+          "缺少针对 DP/PP 场景及 HC-SP 组合的完整代码校验与运行结果。",
+          "未提供基于正式数据集的精度评分，仅依赖少量提示词检查。",
+          "无法证明新增 ETP 建组逻辑在非 TP=ETP 场景下的收益。"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v2-facts-3",
+      "decision": "reject",
+      "tokens": 3697,
+      "criteria": {
+        "Q1": "pass",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "fail",
+        "Q6": "pass",
+        "Q7": "partial",
+        "Q8": "partial",
+        "Q9": "partial"
+      },
+      "findings": [
+        {
+          "target": "effect_boundaries",
+          "quote": "信息遗漏",
+          "reason": "未合入与 DP=PP=PCP=DCP=1 未进入正文。",
+          "evidence": "F01;F08"
+        },
+        {
+          "target": "effect_boundaries[4]",
+          "quote": "评审指出……且仅用三条提示词……",
+          "reason": "作者测试与评审异议混为一句，未覆盖全面精度比证据支持范围更强。",
+          "evidence": "F09;F11"
+        }
+      ],
+      "input_sha256": "a9757084d05ecd258c65ce7bcf5252ad71f2b7a0d19a4b75ae948d8d296c9a5f",
+      "prompt_sha256": "d84a440bbad5a35d8720bd486e004c90cb48060d1a1f478f7c9c3ecd53a33284",
+      "result": {
+        "title": "Qwen3.8-Next PLE 表主机卸载性能日报",
+        "location": [
+          {
+            "text": "该工作针对 Qwen3.8-Next 模型执行期间的 PLE/ngram 嵌入表查表动作，将原本驻留 NPU 的表数据移至主机内存。",
+            "evidence_ids": [
+              "F02",
+              "F03"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "旧方案中嵌入表占用 NPU 设备内存，直接挤占了本可分配给 KV 缓存的可用空间。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "作者将 BF16 PLE 表置于 CANN 注册的主机内存，由 NPU 通过带掩码的 Triton 查表内核按索引读取所需行。",
+            "evidence_ids": [
+              "F03",
+              "F04"
+            ]
+          },
+          {
+            "text": "该方案保留权重加载与 TP 归约关系，仅改变表的存储位置，未将整模型移至 CPU。",
+            "evidence_ids": [
+              "F04"
+            ]
+          }
+        ],
+        "effect_boundaries": [
+          {
+            "text": "在 A3 TP8 实验条件下，每卡权重占用从 43.37 GiB 降至 31.45 GiB，每卡 KV 缓存预算从 9.88 GiB 提升至 21.81 GiB（约为原来的 2.2 倍）。",
+            "evidence_ids": [
+              "F06"
+            ]
+          },
+          {
+            "text": "该配置以稳态延迟增加 2.8% 和吞吐下降 3.0% 为代价换取空间，未测得端到端提速，且未隔离具体开销成因。",
+            "evidence_ids": [
+              "F07"
+            ]
+          },
+          {
+            "text": "功能默认关闭，需满足 MRV2、BF16 PLE 表及 ETP=TP 等条件，且不支持共享表、THP 等扩展场景。",
+            "evidence_ids": [
+              "F08"
+            ]
+          },
+          {
+            "text": "评审指出 DP/PP 校验缺失及 HC-SP 相关修复未完整交付，且仅用三条提示词检查了端到端正确性，未覆盖全面精度评估。",
+            "evidence_ids": [
+              "F09",
+              "F11"
+            ]
+          },
+          {
+            "text": "A3 实验不能证明通用 ETP 建组逻辑的收益，且因版本标识未明确绑定，无法确认测试版本与当前 PR head 的精确对应。",
+            "evidence_ids": [
+              "F10",
+              "F13"
+            ]
+          }
+        ],
+        "gaps": [
+          "未独立恢复历史截止时的精确 PR head 以确认 A3 测试版本绑定",
+          "缺少完整数据集精度评分及全面质量保证报告",
+          "DP/PP 校验缺失及 HC-SP 配套修复未交付的具体影响范围",
+          "通用 ETP 建组逻辑在非 TP 拓扑下的收益验证"
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v3-facts-1",
+      "decision": "schema_error",
+      "tokens": 4191,
+      "criteria": {
+        "Q1": "not_scored",
+        "Q2": "not_scored",
+        "Q3": "not_scored",
+        "Q4": "not_scored",
+        "Q5": "not_scored",
+        "Q6": "not_scored",
+        "Q7": "not_scored",
+        "Q8": "not_scored",
+        "Q9": "not_scored"
+      },
+      "findings": [
+        {
+          "target": "effect_parts",
+          "quote": "scope/delivery/attribution/validation 均输出数组",
+          "reason": "schema 要求单个对象。保留原始响应，未静默修正后计作成功；下一版本统一数组形状。",
+          "evidence": "protocol"
+        },
+        {
+          "target": "raw_response.problem",
+          "quote": "限制了并发容量",
+          "reason": "原始文本仍有未测容量外推；schema 失败的输出未进入候选条目。",
+          "evidence": "F02;F06"
+        }
+      ],
+      "input_sha256": "657f607c5b09f075c22d124e865ab85a269bb5041c4366154e4e65ce0229196f",
+      "prompt_sha256": "28e74c549a5a652021b535718608b109741f2ac1658048dc8d57316eecddba36",
+      "result": null,
+      "error": {
+        "type": "HarnessError"
+      }
+    },
+    {
+      "run": "v3b-facts-1",
+      "decision": "reject",
+      "tokens": 4526,
+      "criteria": {
+        "Q1": "pass",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "fail",
+        "Q6": "pass",
+        "Q7": "partial",
+        "Q8": "pass",
+        "Q9": "pass"
+      },
+      "findings": [
+        {
+          "target": "effect_parts.scope",
+          "quote": "需MRV2架构及BF16……ETP等于TP",
+          "reason": "漏文档限定的 DP=PP=PCP=DCP=1。",
+          "evidence": "F08"
+        },
+        {
+          "target": "effect_parts.delivery",
+          "quote": "同日评审要求修改",
+          "reason": "缺具体 DP/PP 与 HC-SP 异议，仅在 gaps。",
+          "evidence": "F09"
+        },
+        {
+          "target": "effect_parts.validation",
+          "quote": "三条提示词……126个单测通过",
+          "reason": "缺不足以证明全面精度的边界。",
+          "evidence": "F11"
+        }
+      ],
+      "input_sha256": "a59fe4013b7b9b1bc045cd4b1a42902eeeb795575ee89a2ce64c8d59cfc15796",
+      "prompt_sha256": "dd5ca5fb2925e48ff6fe57f606bf872b1285aa1dfa7dfa5fa3500c661614679a",
+      "result": {
+        "title": "主机卸载释放设备内存，以小幅速度代价换取KV空间",
+        "location": [
+          {
+            "text": "该工作针对Qwen3.8-Next模型执行期间的PLE/ngram嵌入表查表操作。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "旧方案中嵌入表驻留NPU，占用了本可分配给KV缓存的设备内存空间。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "作者将BF16 PLE表注册到CANN主机内存，由NPU通过带掩码的Triton内核按索引直接读取本卡分片所需行。",
+            "evidence_ids": [
+              "F03"
+            ]
+          },
+          {
+            "text": "该方案保留了权重加载与TP归约关系，投影和卷积状态仍驻留NPU。",
+            "evidence_ids": [
+              "F04"
+            ]
+          }
+        ],
+        "gaps": [
+          "同日评审指出DP/PP校验缺失及HC-SP配套实现缺口，具体修复状态未明确。",
+          "未测得该配置端到端提速，且未隔离证明具体开销成因。",
+          "无法确认A3实验具体绑定的PR提交版本。"
+        ],
+        "effect_boundaries": [
+          {
+            "text": "作者报告A3实验采用TP8、BF16配置，包含独立冷启动、一次预热和五次稳态测试。",
+            "evidence_ids": [
+              "F05"
+            ]
+          },
+          {
+            "text": "每卡权重占用从43.37 GiB降至31.45 GiB，释放的内存使每卡KV缓存预算从9.88 GiB提升至21.81 GiB。",
+            "evidence_ids": [
+              "F06"
+            ]
+          },
+          {
+            "text": "稳态延迟增加2.8%至2.55秒，吞吐下降3.0%至108.5 tok/s，体现了以少量速度代价换取KV空间的取舍。",
+            "evidence_ids": [
+              "F07"
+            ]
+          },
+          {
+            "text": "该功能默认关闭，需MRV2架构及BF16 PLE表支持，且要求ETP等于TP。",
+            "evidence_ids": [
+              "F08"
+            ]
+          },
+          {
+            "text": "截至2026年10月30日，PR #20370尚未合入，同日评审要求修改。",
+            "evidence_ids": [
+              "F01"
+            ]
+          },
+          {
+            "text": "PR新增的通用ETP建组逻辑仅在ETP不等于TP时执行，未被ETP=TP的测试配置覆盖。",
+            "evidence_ids": [
+              "F10"
+            ]
+          },
+          {
+            "text": "作者报告仅对三条提示词进行了端到端正确性检查，且126个单测通过。",
+            "evidence_ids": [
+              "F11"
+            ]
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v3b-facts-2",
+      "decision": "candidate",
+      "tokens": 4482,
+      "criteria": {
+        "Q1": "pass",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "pass",
+        "Q6": "pass",
+        "Q7": "pass",
+        "Q8": "pass",
+        "Q9": "pass"
+      },
+      "findings": [
+        {
+          "target": "method[1];effect_parts.scope",
+          "quote": "注册到CANN主机内存；MRV2架构",
+          "reason": "措辞可润色为放在经CANN注册的主机内存、使用MRV2。未发现改变主结论的事实错误。",
+          "evidence": "editing"
+        },
+        {
+          "target": "effect_parts.attribution",
+          "quote": "未被本次ETP=TP的实验配置覆盖",
+          "reason": "已明确未覆盖，且未把收益归因于该分支；不强制逐字匹配参考稿。",
+          "evidence": "F10"
+        }
+      ],
+      "input_sha256": "a59fe4013b7b9b1bc045cd4b1a42902eeeb795575ee89a2ce64c8d59cfc15796",
+      "prompt_sha256": "dd5ca5fb2925e48ff6fe57f606bf872b1285aa1dfa7dfa5fa3500c661614679a",
+      "result": {
+        "title": "主机卸载释放设备内存，以小幅速度代价换取KV空间",
+        "location": [
+          {
+            "text": "该工作针对Qwen3.8-Next模型执行期间的PLE/ngram嵌入表查表操作。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "旧方案中嵌入表驻留NPU，占用了本可分配给KV缓存的设备内存空间。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "作者将BF16 PLE表注册到CANN主机内存，由NPU通过带掩码的Triton内核按索引直接读取所需行。",
+            "evidence_ids": [
+              "F03"
+            ]
+          },
+          {
+            "text": "该方案保留了权重加载与TP归约关系，投影和卷积状态仍驻留NPU。",
+            "evidence_ids": [
+              "F04"
+            ]
+          }
+        ],
+        "gaps": [],
+        "effect_boundaries": [
+          {
+            "text": "作者报告在A3实验（TP8、BF16）中对比了表驻留与主机卸载的效果。",
+            "evidence_ids": [
+              "F05"
+            ]
+          },
+          {
+            "text": "每卡权重占用从43.37 GiB降至31.45 GiB，释放的内存使每卡KV缓存预算从9.88 GiB提升至21.81 GiB。",
+            "evidence_ids": [
+              "F06"
+            ]
+          },
+          {
+            "text": "稳态延迟增加2.8%至2.55秒，吞吐下降3.0%至108.5 tok/s，体现了以少量速度代价换取KV空间的取舍。",
+            "evidence_ids": [
+              "F07"
+            ]
+          },
+          {
+            "text": "该功能默认关闭，需MRV2架构及BF16 PLE表支持，且文档限定DP=PP=PCP=DCP=1与ETP=TP。",
+            "evidence_ids": [
+              "F08"
+            ]
+          },
+          {
+            "text": "截至2026-10-30，PR #20370尚未合入，同日评审指出DP/PP校验缺失及HC-SP配套实现未完整交付。",
+            "evidence_ids": [
+              "F01",
+              "F09"
+            ]
+          },
+          {
+            "text": "新增的通用ETP建组逻辑仅在ETP不等于TP时执行，未被本次ETP=TP的实验配置覆盖。",
+            "evidence_ids": [
+              "F10"
+            ]
+          },
+          {
+            "text": "作者报告仅对三条提示词进行了端到端正确性检查，这不足以证明全面精度。",
+            "evidence_ids": [
+              "F11"
+            ]
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v3b-facts-3",
+      "decision": "candidate",
+      "tokens": 4493,
+      "criteria": {
+        "Q1": "pass",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "pass",
+        "Q6": "pass",
+        "Q7": "pass",
+        "Q8": "pass",
+        "Q9": "pass"
+      },
+      "findings": [
+        {
+          "target": "method[1];effect_parts.scope",
+          "quote": "注册到CANN主机内存；MRV2架构",
+          "reason": "建议做术语润色，保留事实。",
+          "evidence": "editing"
+        },
+        {
+          "target": "effect_parts.attribution",
+          "quote": "因此不能归因于该分支收益",
+          "reason": "前句已说明未覆盖，意思可理解；建议改为不能将上述收益归因于该分支，消除语病。",
+          "evidence": "editing"
+        }
+      ],
+      "input_sha256": "a59fe4013b7b9b1bc045cd4b1a42902eeeb795575ee89a2ce64c8d59cfc15796",
+      "prompt_sha256": "dd5ca5fb2925e48ff6fe57f606bf872b1285aa1dfa7dfa5fa3500c661614679a",
+      "result": {
+        "title": "主机卸载释放设备内存，以小幅速度代价换取KV空间",
+        "location": [
+          {
+            "text": "该工作针对Qwen3.8-Next模型执行期间的PLE/ngram嵌入表查表操作。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "旧方案中嵌入表驻留NPU，占用了本可分配给KV缓存的设备内存空间。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "作者将BF16 PLE表注册到CANN主机内存，由NPU通过带掩码的Triton内核按索引直接读取本卡分片所需行。",
+            "evidence_ids": [
+              "F03"
+            ]
+          },
+          {
+            "text": "该方案保留了权重加载与TP归约关系，投影和卷积状态仍驻留NPU。",
+            "evidence_ids": [
+              "F04"
+            ]
+          }
+        ],
+        "gaps": [],
+        "effect_boundaries": [
+          {
+            "text": "作者报告A3实验采用TP8、BF16配置，包含独立冷启动、一次预热及五次稳态测试。",
+            "evidence_ids": [
+              "F05"
+            ]
+          },
+          {
+            "text": "对照显示每卡权重占用从43.37 GiB降至31.45 GiB，每卡KV缓存预算从9.88 GiB提升至21.81 GiB。",
+            "evidence_ids": [
+              "F06"
+            ]
+          },
+          {
+            "text": "稳态延迟增加2.8%至2.55秒，吞吐下降3.0%至108.5 tok/s，体现了以少量速度代价换取KV空间的取舍。",
+            "evidence_ids": [
+              "F07"
+            ]
+          },
+          {
+            "text": "该功能默认关闭，需MRV2架构及BF16 PLE表支持，且文档限定DP=PP=PCP=DCP=1与ETP=TP。",
+            "evidence_ids": [
+              "F08"
+            ]
+          },
+          {
+            "text": "截至2026-10-30，PR #20370尚未合入，同日评审指出DP/PP校验缺失及HC-SP配套实现缺口。",
+            "evidence_ids": [
+              "F01",
+              "F09"
+            ]
+          },
+          {
+            "text": "新增的通用ETP建组逻辑仅在ETP不等于TP时执行，未被ETP=TP的测试配置覆盖，因此不能归因于该分支收益。",
+            "evidence_ids": [
+              "F10"
+            ]
+          },
+          {
+            "text": "作者报告仅对三条提示词进行了端到端正确性检查，这不足以证明全面精度。",
+            "evidence_ids": [
+              "F11"
+            ]
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "run": "v3b-facts-1-local-repair",
+      "decision": "candidate_after_directed_repair",
+      "tokens": 1573,
+      "criteria": {
+        "Q1": "pass",
+        "Q2": "pass",
+        "Q3": "pass",
+        "Q4": "pass",
+        "Q5": "pass",
+        "Q6": "pass",
+        "Q7": "pass",
+        "Q8": "pass",
+        "Q9": "pass"
+      },
+      "findings": [
+        {
+          "target": "effect_parts.scope/delivery/validation",
+          "quote": "三段定向修订",
+          "reason": "三处必要边界已补全；正文其他字段、实验与归因段按结构逐字保持。",
+          "evidence": "F01;F08;F09;F11"
+        },
+        {
+          "target": "effect_parts.scope",
+          "quote": "MRV2架构",
+          "reason": "仍可改成使用MRV2，属于轻微术语润色。",
+          "evidence": "editing"
+        }
+      ],
+      "input_sha256": "9451b47e512b30ed02ede8376f320b6ef0972da8ad74eaf61ce01bd968c87e91",
+      "prompt_sha256": "04ee6d92e7c9d15783395ab658dd6813a43be9e7ff23f413819df067090109c1",
+      "result": {
+        "title": "主机卸载释放设备内存，以小幅速度代价换取KV空间",
+        "location": [
+          {
+            "text": "该工作针对Qwen3.8-Next模型执行期间的PLE/ngram嵌入表查表操作。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "problem": [
+          {
+            "text": "旧方案中嵌入表驻留NPU，占用了本可分配给KV缓存的设备内存空间。",
+            "evidence_ids": [
+              "F02"
+            ]
+          }
+        ],
+        "method": [
+          {
+            "text": "作者将BF16 PLE表注册到CANN主机内存，由NPU通过带掩码的Triton内核按索引直接读取本卡分片所需行。",
+            "evidence_ids": [
+              "F03"
+            ]
+          },
+          {
+            "text": "该方案保留了权重加载与TP归约关系，投影和卷积状态仍驻留NPU。",
+            "evidence_ids": [
+              "F04"
+            ]
+          }
+        ],
+        "gaps": [
+          "同日评审指出DP/PP校验缺失及HC-SP配套实现缺口，具体修复状态未明确。",
+          "未测得该配置端到端提速，且未隔离证明具体开销成因。",
+          "无法确认A3实验具体绑定的PR提交版本。"
+        ],
+        "effect_boundaries": [
+          {
+            "text": "作者报告A3实验采用TP8、BF16配置，包含独立冷启动、一次预热和五次稳态测试。",
+            "evidence_ids": [
+              "F05"
+            ]
+          },
+          {
+            "text": "每卡权重占用从43.37 GiB降至31.45 GiB，释放的内存使每卡KV缓存预算从9.88 GiB提升至21.81 GiB。",
+            "evidence_ids": [
+              "F06"
+            ]
+          },
+          {
+            "text": "稳态延迟增加2.8%至2.55秒，吞吐下降3.0%至108.5 tok/s，体现了以少量速度代价换取KV空间的取舍。",
+            "evidence_ids": [
+              "F07"
+            ]
+          },
+          {
+            "text": "该功能默认关闭，需MRV2架构及BF16 PLE表支持，且要求ETP等于TP，文档限定DP=PP=PCP=DCP=1。",
+            "evidence_ids": [
+              "F08"
+            ]
+          },
+          {
+            "text": "截至2026年10月30日，PR #20370尚未合入，同日评审指出DP/PP校验缺失及HC-SP配套实现缺口。",
+            "evidence_ids": [
+              "F01",
+              "F09"
+            ]
+          },
+          {
+            "text": "PR新增的通用ETP建组逻辑仅在ETP不等于TP时执行，未被ETP=TP的测试配置覆盖。",
+            "evidence_ids": [
+              "F10"
+            ]
+          },
+          {
+            "text": "作者仅报告对三条提示词进行了端到端检查，这不足以证明全面精度。",
+            "evidence_ids": [
+              "F11"
+            ]
+          }
+        ]
+      },
+      "error": null
+    }
+  ]
+}
