@@ -1,4 +1,4 @@
-# Issue #8：分析单位与来源无关事件的交接契约（Stage 1）
+# Issue #8：分析单位与来源无关事件的交接契约（Stage 1 / 1.1）
 
 状态：**Draft，待 Review / Report 接收方确认**。本文只冻结首次分析的输入与卡片身份，
 不包含 arXiv 正式提示词、不包含 PR 版本聚合策略、不包含代码 diff 取材。
@@ -16,6 +16,7 @@ Stage 1 只回答一个问题：**首次分析的身份模型能否在不伪造 
 | SearchEvents 按 PR + 代码版本聚合事件、预算复用 | Stage 3 |
 | `code_diff` 从文件清单升级为可引用 patch | Stage 4 |
 | 模型模式的单位级分析（含 agent 提示词） | Stage 2/3 |
+| GitHub 事件的版本归属证明（归档 head commit 作为见证） | Stage 3 |
 
 因此本阶段 `AnalyzeEvents` 在**模型模式**下拒绝单位输入（明确报错，不静默降级），
 单位路径只由 fixture 标注驱动。这是刻意的边界，不是遗漏。
@@ -44,6 +45,8 @@ Stage 1 只回答一个问题：**首次分析的身份模型能否在不伪造 
 | `AnalyzedBatch.cards_match` 要求 `cards[i] == events[i]` | `contracts/stages.py:203` | 上述一对一被写死进位序校验 |
 | `AnalysisCheckpoint` 用 `events[card.card_id]` 回查 | `contracts/stages.py:253` | 卡片 ID 必须是事件 ID |
 | `snapshot_v1` 过滤 `source_type != "github"` | `retrieval/storage.py:24` | 论文在输入转换中消失（Stage 2 修复） |
+| `RawEvent` 完全没有版本字段 | `schemas.py` | 任何 GitHub 单位声称版本都无法由事件验证 |
+| `code_revision` 事件的 `date_membership` 恒为 `uncertain` | `retrieval/github_normalize.py:265` | 唯一带 commit SHA 的事件被 `snapshot_v1` 过滤，进不到交接层 |
 
 ## 3. 方案对比
 
@@ -104,22 +107,63 @@ class AnalysisUnit(Contract):
     unit_id: str                   # 由 create() 生成，模型层校验不可伪造
     source_type: Literal["github", "arxiv"]
     source_identity: str           # "vllm-project/vllm#12345" | "2407.08608"
-    version_identity: str | None   # head SHA | "v7" | None
+    version_identity: str | None   # "v7" | None（GitHub 当前只允许 None）
     event_ids: list[str]           # 按入选顺序，1..N
     title: str
     url: HttpUrl
 ```
 
-`unit_id = f"{source_type}:{source_identity}@{version_identity or 'unknown'}"`。
-同 PR 不同 head SHA 必然不同 ID；版本未知时 ID 以 `@unknown` 结尾，**不会与任何已知版本相等**。
+`unit_id` 有两种规范形式：
 
-`title` / `url` 放在单位而不是卡片，因为它们是「被分析对象」的属性；同一个 PR 的三个事件
+| 情况 | 形式 | 例子 |
+| --- | --- | --- |
+| 版本已证明 | `{源}:{标识}@{版本}` | `arxiv:2407.08608@v2` |
+| 版本未证明 | `{源}:{标识}@unknown:{event_id}` | `github:vllm-project/vllm#1@unknown:github:pull:…:opened` |
+
+**版本未证明时必须恰好只有一个事件**，且 ID 带该事件。原因有两个：多个未证明版本若共享
+`@unknown` 会产生相同 ID，第二个分析无法表示；而把它们合并成一个单位，等于断言"这些事件
+看到的是同一份代码"，这恰恰是没有证据的那句话。
+
+`title` / `url` 放在单位而不是卡片，因为它们是「被分析对象」的属性；同一个 PR 的多个事件
 共享标题与 URL，论文同理。这样 Report 不需要从事件里挑一个当代表。
 
 **不设 `as_of`**：截止时间是批次级属性（`SearchEvents` 的 `cutoff`，PR #25 的
 `evidence_as_of`），放到单位会与批次级字段形成第二真相源。**不设 `evidence_ids`**：
 初始证据的真值仍是 `EvidenceAttachment`（按事件、带 material_id 与 sha256），
 单位只需要声明事件分区，不复制证据列表。
+
+### 4.2.1 版本证明的三个层次（Stage 1.1）
+
+必须区分，代码与测试据此分档：
+
+| 层次 | 含义 | Stage 1 可证明吗 | 依据 |
+| --- | --- | --- | --- |
+| 合法版本 ID | 字符串形状合法（40 位小写 SHA / `vN`） | 能，但**只是形状** | 格式校验 |
+| 事件与版本存在已验证归属 | 该事件确实发生在该版本上 | **仅 arXiv 能** | `PaperEvent.version` 来自 Atom 条目，且 `url` 的 `vN` 必须与之一致 |
+| 仅推测可能属于该版本 | 由时间、标题或直觉推断 | 不能当作归属 | 不采纳 |
+
+GitHub 之所以不能：`RawEvent` 没有版本字段；`GitHubMetadata.head_sha` 是**抓取时**的 head，
+`snapshot_v1` 并不把它投影给事件；唯一带 commit SHA 的 `code_revision` 事件因
+`date_membership="uncertain"` 被 `snapshot_v1` 过滤。因此任何"这条 opened 事件属于 head X"
+的说法都无法从当前交接字段证实。
+
+**因此 `AnalysisUnit` 拒绝 GitHub 版本**：`source_type="github"` 且 `version_identity` 非空会直接
+报错，提示需要 Stage 3 的见证。这是刻意的接口约束——Stage 3 必须显式补上"归档 head commit
+且其时间不晚于截止"的见证（复用 `_initial_evidence._diff_problem` 已有的判定），而不是把一个
+SHA 字符串透传进来。
+
+这也意味着 Stage 1 **不能**声称已证明"同一 PR 同一版本多事件聚合"。该能力由规则允许，
+但需要 Stage 3 的见证才能行使；测试里不再用手工构造的不同 head SHA 冒充这条证明。
+
+### 4.2.2 代码 diff 的版本标识
+
+`code_diff` 材料的 `object_id` 目前是 `files:{head_sha}`，内容里含 `base_sha` 与 `head_sha`。
+patch 是 `base...head` 的差分，同一个 head 配不同 base 会得到不同 patch（例如 rebase 后），
+所以**引用 patch 时必须同时给出 base 与 head**。Stage 4 的接口约束：
+
+- 材料身份保持 `files:{head_sha}`（改动会让既有归档的 `material_id` 失效，破坏回放）；
+- 证据定位写成 `path:line@base..head`，让被引用的 hunk 自带两个 SHA；
+- 分析结论只能引用与 diff 材料同 `record_id`、且 head commit 已归档不晚于截止的片段。
 
 ### 4.3 卡片（`schemas.py`）
 
@@ -146,44 +190,67 @@ class PreparedInput(Handoff):
     units: list[AnalysisUnit] = []      # 默认空 = 旧的一事件一分析
 ```
 
-`units` 非空时必须**恰好分区** `events`：每个入选事件属于且仅属于一个单位，
-单位内事件的 `source_type` / 身份 / 版本必须一致。这条校验是聚合正确性的唯一保证，
-也是「不同版本不会被错误合并」的落点。
+`units` 非空时必须**恰好分区** `events`，且每条都要成立：
 
-`AnalyzedBatch.cards_match` 与 `AnalysisCheckpoint.accounted_results` 按同样规则对齐：
-`units` 存在时按单位序比对，否则保持旧的事件序比对。两者都拒绝混用。
+| 校验 | 拒绝的情形 |
+| --- | --- |
+| 分区 | 有入选事件没被任何单位覆盖，或一个事件被两个单位认领 |
+| 身份 | 单位声称的 `source_identity` 与其事件的仓库/编号或 arXiv ID 不一致 |
+| 版本 | 事件版本与单位版本不一致（arXiv） |
+| URL | 单位 URL 不是其事件上报的 URL |
+| 唯一 | 两个单位 `unit_id` 相同 |
+
+`AnalyzedBatch.cards_match` 与 `AnalysisCheckpoint.accounted_results` 在 `units` 存在时按单位序
+对齐，并复用同一个 `_cards_track_events`：**卡片可以重述事件，但不能改写它**。同 ID 事件被改了
+时间、标题、正文或状态，在交接处即被拒绝。放在这里而不是 Review/Report 的理由是：只有交接对象
+同时持有 `events` 与 `cards` 两侧，下游再判一次就是重复防御。
+
+### 4.5 escalated 单位卡的信息保留
+
+结论：**卡片本身不丢信息**（`unit`、`events`、`evidence_items` 原样保留，`review_log` 的
+`before`/`after` 也在）。丢信息的是报告投影：`entry_from_card` 对未放行条目只输出
+`审查轮数`，不列来源与版本。
+
+该投影属 Report 的业务决定，本阶段不擅自改。兼容提案：未放行条目沿用与放行条目相同的
+`来源/标识/版本/事件` 四个事实键，只是 `status` 保持 `needs_review`/`escalated`
+——这只是补字段，不改既有键，也不影响任何已放行条目的输出。测试
+`test_an_escalated_unit_card_keeps_its_source_version_and_events` 固定当前保留事实（`card_id`
+即单位 ID、`source_url` 为论文 URL、`card_section=publications`），供 Report 组决定是否补齐。
 
 ## 5. 字段产生与消费表
 
 | 字段 | 产生位置 | 消费位置 | 校验 |
 | --- | --- | --- | --- |
 | `PaperEvent.*` | Stage 2 `snapshot_v1`；本阶段由测试/示例构造 | `AnalyzeEvents`、`EvidenceCard.events`、SaveRun `events.jsonl` | URL↔id↔version 一致；`observed_at ≥ occurred_at` |
-| `AnalysisUnit.unit_id` | `AnalysisUnit.create` | `EvidenceCard.card_id`、`AnalyzedBatch`、`AnalysisCheckpoint`、review_log、manifest | 必须等于规范形式 |
+| `AnalysisUnit.unit_id` | `AnalysisUnit.create` | `EvidenceCard.card_id`、`AnalyzedBatch`、`AnalysisCheckpoint`、review_log、manifest | 必须等于规范形式（未知版本带事件 ID） |
 | `AnalysisUnit.event_ids` | SearchEvents（Stage 3）；本阶段由测试构造 | `PreparedInput` 分区校验、`EvidenceCard.events` 一致性 | 无重复、覆盖全部入选事件 |
-| `AnalysisUnit.version_identity` | 采集记录的 head SHA / arXiv 版本 | Report 事实栏、审查「同版本」判定 | GitHub 为 40 位十六进制或 `None` |
+| `AnalysisUnit.version_identity` | arXiv Atom 版本（`PaperEvent.version`）；GitHub 待 Stage 3 见证 | Report 事实栏、审查「同版本」判定 | arXiv 必须为 `vN`；GitHub 当前必须为 `None` |
 | `PreparedInput.units` | SearchEvents（Stage 3） | `AnalyzeEvents`、`AnalyzedBatch`、检查点 | 分区；同一 `unit_id` 唯一 |
-| `EvidenceCard.unit/events` | `AnalyzeEvents` | `ExplodeCards`、Review 规则、`RenderDraft` | 互斥、事件序一致 |
+| `EvidenceCard.unit/events` | `AnalyzeEvents` | `ExplodeCards`、Review 规则、`RenderDraft` | 互斥、事件序一致、与交接事件逐字段相等 |
 
 ## 6. 消费链证据（离线，无模型）
 
-`tests/test_analysis_unit_contract.py` 覆盖：
+`tests/test_analysis_unit_contract.py` 共 25 项，覆盖：
 
-1. 同 PR 同版本 opened+updated+merged → 一个单位、一张卡、三个事件全部保留。
-2. 同 PR 两个 head SHA → 两个单位，互不合并。
-3. 版本未知 → `unit_id` 以 `@unknown` 结尾，不与任何已知版本相等。
-4. 论文单位 → 无 `repository` / `pr_number`，`Report` 落 `publications` 栏。
-5. 纯论文、GitHub+论文混合批次可构造并被 `AnalyzeEvents`（fixture）接受。
-6. 分析失败 → `AnalysisCheckpoint` 按单位记账，未失败单位保留卡片。
-7. 序列化 → `model_dump_json` → `model_validate` 往返一致。
-8. Review 最小消费：`ExplodeCards` → 规则审查 → `CollectCards`。
-9. Report 最小消费：`RenderDraft` 输出含事件列表。
-10. 旧 `run --input` 快照路径行为不变。
+1. GitHub 单位不能声称版本（Stage 1 的接口约束）。
+2. 未证明版本的同一 PR 两个事件各成一个单位，`@unknown:{event_id}` 不会撞号，两张卡都能表示。
+3. 未证明版本的多个事件不能共享单位。
+4. arXiv 单位版本必须与每个事件的版本一致；两个版本互不合并。
+5. 单位 URL 必须是其事件上报的 URL。
+6. 卡片不能改写交接事件的 `occurred_at` / 标题 / 正文 / 状态（`AnalyzedBatch`）。
+7. 失败检查点里的成功卡片同样不能改写事件（`AnalysisCheckpoint`）。
+8. 论文单位无 PR 字段；纯论文与混合批次合法；论文 URL 版本与 `version` 必须一致。
+9. 单位分区、跨来源认领、`unit_id` 唯一。
+10. 分析失败按单位记账并落盘 manifest；单位卡 JSON 往返一致；卡片作用域互斥。
+11. 模型模式的单位输入明确报错；旧快照路径 `card_id == event_id` 且 `unit is None`。
+12. Review 规则、`ExplodeCards`、`RenderDraft` 最小消费；escalated 单位卡仍保留来源/版本/事件。
 
 ## 7. 待接收方确认（Pending Approval）
 
 | 事项 | 影响方 | 现状 |
 | --- | --- | --- |
 | `card_id` 从「事件 ID」扩展为「单位 ID」 | Review（review_log / manifest 键）、Report | 旧路径不变；单位路径待签收 |
+| 未放行条目的报告事实是否补 `来源/标识/版本/事件` | Report | 只提兼容提案，未改格式 |
 | 单位卡不再允许用 `event.body` 作逐字引用来源 | Review 规则 | 单位卡只能引用归档证据 |
 | `_has_complete_sources` 对单位卡返回 False | Review 的 conditions 豁免 | 保守：论文只有摘要时不放开「未报告」判定 |
 | Report 出现 `publications` 栏与事件列表事实 | Report | 复用 v2 已有栏位名，待确认字段文案 |
@@ -196,3 +263,7 @@ class PreparedInput(Handoff):
 3. 模型模式的单位级分析未接线，`AnalyzeEvents` 明确报错——属 Stage 2/3。
 4. v2 `PaperOrigin` 仍未与该契约连接；本阶段只在 v1 链路上冻结身份，
    避免同时维护两套论文表达。
+5. **GitHub 版本归属尚不可证明**：`AnalysisUnit` 现在直接拒绝 GitHub 版本。Stage 3 必须
+   补"归档 head commit 且不晚于截止"的见证并放开这条校验，否则 PR 级聚合无法启用。
+6. `code_diff` 的 base/head 联合标识尚未落地（当前材料身份只含 head），Stage 4 需按
+   §4.2.2 的约束在 locator 上带 `@base..head`。

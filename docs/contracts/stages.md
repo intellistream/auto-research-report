@@ -44,14 +44,16 @@
 
 | 字段 | 语义 |
 | --- | --- |
-| `unit_id` | `源:标识@版本`；版本未证实时以 `@unknown` 结尾，永不与已知版本相等 |
+| `unit_id` | 版本已证明为 `源:标识@版本`；未证明为 `源:标识@unknown:{event_id}`，既不会与已知版本相等，也不会让同一 PR 的两个未证明分析撞号 |
 | `source_type` | `github` 或 `arxiv` |
 | `source_identity` | `vllm-project/vllm#12345` 或 `2407.08608`（类型不重复出现在标识里） |
-| `version_identity` | 40 位 head commit SHA、`v2` 形式的 arXiv 版本，或 `None` |
-| `event_ids` | 按入选顺序列出的事件 ID；至少一个 |
+| `version_identity` | `v2` 形式的 arXiv 版本，或 `None`。GitHub 目前必须是 `None`：没有任何到达此处的 GitHub 事件携带版本，声称版本会被模型直接拒绝 |
+| `event_ids` | 按入选顺序列出的事件 ID；至少一个。`version_identity` 为 `None` 时必须恰好一个——未经版本证明的多个事件不得共享分析单位 |
 | `title` / `url` | 被分析对象自身的标题与链接，不从某条事件里挑代表 |
 
-`PreparedInput.units` 默认为空，表示旧的逐事件映射；非空时必须**恰好分区** `events`：没有事件被两个单位认领、没有一个入选事件漏掉、单位内每个事件与单位的来源与版本一致。这条校验是"同一 PR 同一版本聚合、不同版本隔离、版本未知不伪造成已知"的唯一落点。
+`PreparedInput.units` 默认为空，表示旧的逐事件映射；非空时必须**恰好分区** `events`：没有事件被两个单位认领、没有一个入选事件漏掉、单位内每个事件与单位的来源与版本一致、单位 URL 就是其事件上报的 URL。这条校验是"同一 PR 同一版本聚合、不同版本隔离、版本未知不伪造成已知"的唯一落点。
+
+`AnalyzedBatch` 与 `AnalysisCheckpoint` 在 `units` 非空时按单位序对齐，并检查卡片重述的事件与交接的 `events` 逐字段相等。卡片可以携带事件副本，但不能改写它——同 ID 事件被改了时间、标题、正文或状态，在交接处即被拒绝，下游无需重复判断。
 
 论文事件是独立类型 `PaperEvent`，不是填了空值的 `RawEvent`：它有 `arxiv_id`、`version`、`abstract`、`first_submission`/`version_update`，没有 `repository`、`pr_number` 或 `status`。`url` 的 `vN` 后缀必须与 `version` 一致，不允许用未固定版本的地址冒充已固定版本。`InputEvent = RawEvent | PaperEvent` 是普通联合而非判别联合：旧归档没有 `source_type` 判别值，而两个模型的必填字段互斥，选择仍然唯一。
 

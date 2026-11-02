@@ -16,7 +16,7 @@
 
 ## 职责与流程位置
 
-SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。默认按事件顺序各生成一张卡；当上游交接声明了 `units` 时，改为按分析单位（同一 PR 的同一代码版本，或同一篇论文的同一 arXiv 版本）生成一张卡，卡片携带该单位覆盖的全部事件。两条作用域都只使用交接的首轮证据，并拒绝代理改写或遗漏证据。annotations 存在则校验 Analysis 并构造 fixture 卡，否则为每卡创建共享 Budget 并调用 ResearchAgent.analyze；模型模式的单位分析尚未接线，遇到 `units` 会明确报错而不是降级为逐事件分析。后续审查、补查、修订继续使用该预算。提示词为 agents/prompts/research_system.md；修订不是在本节点完成。
+SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。默认按事件顺序各生成一张卡；当上游交接声明了 `units` 时，改为按分析单位生成一张卡，卡片携带该单位覆盖的全部事件。单位只在版本可证明时才聚合多个事件：论文用 Atom 版本，GitHub 目前无法证明事件属于哪个 commit，因此一个 GitHub 单位只含一个事件、`version_identity` 必须为空。两条作用域都只使用交接的首轮证据，并拒绝代理改写或遗漏证据。annotations 存在则校验 Analysis 并构造 fixture 卡，否则为每卡创建共享 Budget 并调用 ResearchAgent.analyze；模型模式的单位分析尚未接线，遇到 `units` 会明确报错而不是降级为逐事件分析。后续审查、补查、修订继续使用该预算。提示词为 agents/prompts/research_system.md；修订不是在本节点完成。
 
 ## 接口与初始化
 
@@ -44,7 +44,7 @@ def execute(self, batch):
 | 字段/对象 | 要求与含义 |
 | --- | --- |
 | batch.events | list[RawEvent \| PaperEvent]；已由上游筛选。论文事件是独立类型，不含 repository/pr_number |
-| batch.units | list[AnalysisUnit]；默认为空。非空时必须恰好分区 batch.events，每个入选事件属于且仅属于一个单位 |
+| batch.units | list[AnalysisUnit]；默认为空。非空时必须恰好分区 batch.events，每个入选事件属于且仅属于一个单位；单位 URL 必须与其事件一致 |
 | batch.evidence / evidence_gaps | `PreparedInput` 可选字段；SearchEvents 交接已选材料及缺口，分析保留它们并按 event_id 取材 |
 | batch.body_semantics | `single_material` 或 `flattened_summary`；后者无附件时不合成正文证据，也不向模型传 event.body |
 
@@ -53,7 +53,7 @@ def execute(self, batch):
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
 | batch.cards | list[EvidenceCard]；当前日报主链为v1卡；卡的作用域与 targets 一致 |
-| cards[*].card_id | 单事件卡为 event_id；单位卡为 unit_id（`源:标识@版本`，版本未知时为 `@unknown`） |
+| cards[*].card_id | 单事件卡为 event_id；单位卡为 unit_id（`源:标识@版本`，版本未证明时为 `@unknown:{event_id}`） |
 | cards[*].unit / cards[*].events | 单位卡的来源版本身份与当天全部事件；单事件卡两者为空 |
 | cards[*].evidence_items | 该作用域收到的首轮 EvidenceItem；fixture 和模型路径一致，保留材料 ID 与文本。单位卡按 material_id 去重 |
 | batch.trace | GraphTrace，共享运行追踪器 |
@@ -64,7 +64,7 @@ def execute(self, batch):
 
 ## 异常与限制
 
-配置错误在运行前拒绝；每个作用域（事件或单位）的annotation、结构、引用、模型或预算错误收集为AnalysisFailure，其中 `event_id` 记录失败作用域的卡片身份。处理完本批后，如有失败则保存AnalysisCheckpoint并抛InitialAnalysisFailed；已成功卡片保留，不生成正常报告。空events生成空cards。单位卡只能从 `evidence_items` 逐字引用，不能用某条事件的正文代替单位正文；因此没有证据的单位分析会以引用校验失败。
+配置错误在运行前拒绝；每个作用域（事件或单位）的annotation、结构、引用、模型或预算错误收集为AnalysisFailure，其中 `event_id` 记录失败作用域的卡片身份。处理完本批后，如有失败则保存AnalysisCheckpoint并抛InitialAnalysisFailed；已成功卡片保留，不生成正常报告。空events生成空cards。单位卡只能从 `evidence_items` 逐字引用，不能用某条事件的正文代替单位正文；因此没有证据的单位分析会以引用校验失败。卡片携带的事件必须与交接 `events` 逐字段相等——改了时间、标题或正文会在交接校验处被拒绝，而不是在下游。
 
 ## 状态与副作用
 
@@ -109,12 +109,9 @@ def analyze_events():
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
-    # Two scopes at once: a pull request whose day produced two events, and a paper.
-    # The PR becomes one analysis with an unknown code version; the paper carries no
-    # repository or PR number anywhere in the batch.
-    merged = event.model_copy(
-        update={"event_id": f"{event.event_id}:merged", "event_type": "merged"}
-    )
+    # Two scopes at once. The pull request has no provable code version, so its
+    # single event is its own unit; the paper's two events share the version its
+    # Atom entry names, which is the only version this contract can prove.
     paper = PaperEvent(
         event_id="synthetic-paper-1:first_submission",
         arxiv_id="2407.00001",
@@ -127,15 +124,26 @@ def analyze_events():
         abstract="Synthetic abstract about paged caches.",
         provenance="synthetic",
     )
+    paper_update = paper.model_copy(
+        update={"event_id": "synthetic-paper-1:version_update", "event_type": "version_update"}
+    )
+    paper_material = EvidenceItem(
+        item_id="synthetic-paper-material",
+        source_type="arxiv_abstract",
+        locator=str(paper.url),
+        text=paper.abstract,
+        retrieved_at=paper.observed_at,
+        retrieved_round=0,
+    )
     unit_batch = PreparedInput(
-        snapshot=Snapshot(collection_complete=True, events=[event, merged, paper]),
-        events=[event, merged, paper],
+        snapshot=Snapshot(collection_complete=True, events=[event, paper, paper_update]),
+        events=[event, paper, paper_update],
         units=[
             AnalysisUnit.create(
                 source_type="github",
                 source_identity=f"{event.repository}#{event.pr_number}",
                 version_identity=None,
-                event_ids=[event.event_id, merged.event_id],
+                event_ids=[event.event_id],
                 title=event.title,
                 url=str(event.url),
             ),
@@ -143,27 +151,19 @@ def analyze_events():
                 source_type="arxiv",
                 source_identity=paper.arxiv_id,
                 version_identity=paper.version,
-                event_ids=[paper.event_id],
+                event_ids=[paper.event_id, paper_update.event_id],
                 title=paper.title,
                 url=str(paper.url),
             ),
         ],
         evidence=[
             attachment,
-            attachment.model_copy(update={"event_id": merged.event_id}),
             EvidenceAttachment(
                 event_id=paper.event_id,
                 record_id="synthetic-paper-record",
-                material_id="synthetic-paper-material",
+                material_id=paper_material.item_id,
                 sha256=hashlib.sha256(paper.abstract.encode("utf-8")).hexdigest(),
-                item=EvidenceItem(
-                    item_id="synthetic-paper-material",
-                    source_type="arxiv_abstract",
-                    locator=str(paper.url),
-                    text=paper.abstract,
-                    retrieved_at=paper.observed_at,
-                    retrieved_round=0,
-                ),
+                item=paper_material,
             ),
         ],
     ).apply_to()
@@ -192,8 +192,8 @@ def analyze_events():
         guard(),
     ).execute(unit_batch)
     assert len(units["cards"]) == 2
-    assert [len(card.events) for card in units["cards"]] == [2, 1]
-    assert units["cards"][0].card_id.endswith("@unknown")
+    assert [len(card.events) for card in units["cards"]] == [1, 2]
+    assert units["cards"][0].card_id.endswith(f"@unknown:{event.event_id}")
     return {
         "cards": 3,
         "analysis_source": "fixture",
@@ -217,11 +217,11 @@ def analyze_events():
   "missing_annotation": "InitialAnalysisFailed",
   "unit_cards": 2,
   "unit_event_counts": [
-    2,
-    1
+    1,
+    2
   ],
   "unit_ids": [
-    "github:vllm-project/vllm#1@unknown",
+    "github:vllm-project/vllm#1@unknown:synthetic-kernel-1",
     "arxiv:2407.00001@v1"
   ]
 }
