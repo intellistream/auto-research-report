@@ -480,7 +480,7 @@ class ResearchAgent:
         proposal = self._run(
             card.card_id,
             card.round,
-            SYSTEM_PROMPT + "\n" + REVISE_PROMPT,
+            REVISE_PROMPT,
             payload,
             _Proposal,
             budget=budget,
@@ -500,7 +500,7 @@ class ResearchAgent:
                 proposal = self._run(
                     card.card_id,
                     card.round,
-                    SYSTEM_PROMPT + "\n" + REVISE_PROMPT,
+                    REVISE_PROMPT,
                     payload,
                     _Proposal,
                     budget=budget,

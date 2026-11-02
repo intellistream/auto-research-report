@@ -187,6 +187,14 @@ def _group_payload(payload: dict, group: str, units: list[dict]) -> dict:
         **payload,
         "group": group,
         "units": units,
+        # Exact qualifications must remain visible to every group: the response
+        # validator requires a verbatim limitation_quote, not a truncated summary.
+        # These are card assertions to verify, never independent evidence.
+        "read_only_limitations": [
+            {"unit_id": unit["unit_id"], "text": _claim_text(unit["content"])}
+            for unit in payload["units"]
+            if unit["field"] == "limitations"
+        ],
         "read_only_context": [
             {
                 "unit_id": unit["unit_id"],

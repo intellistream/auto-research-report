@@ -1070,3 +1070,17 @@ def test_alias_does_not_validate_a_mistyped_long_id(card):
     card.evidence_items.append(card.evidence_items[0].model_copy(update={"item_id": long_id}))
     with pytest.raises(HarnessError):
         run(card, [mistyped] * 4, max_retries=0)
+
+
+def test_full_qualification_available_across_groups_without_expanding_review_scope(card):
+    qualification = "Only this workload was tested. " * 12 + "No service speedup established."
+    card.limitations.append(qualification)
+    original = card.model_dump(mode="json")
+    verdict, requests = run(card, [supported] * 4)
+    assert verdict.decision == "pass"
+    for request in requests:
+        payload = request_payload(request)
+        assert qualification in [x["text"] for x in payload["read_only_limitations"]]
+        if payload["group"].startswith("A"):
+            assert all(x["field"] != "limitations" for x in payload["units"])
+    assert card.model_dump(mode="json") == original

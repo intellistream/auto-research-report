@@ -6,6 +6,10 @@
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
 
+## 2026-11-02 Prompt 校准
+
+首次分析 Prompt 现明确问题、机制、测量与边界的表达职责，保留正反结果；模型任务和 Analysis schema 不变。 设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。本次离线回归不代表已验证真实模型质量提升。
+
 ## 图中位置
 
 以下位置与中文标签对应 [README 当前算子图](../../../README.md#当前算子图)。

@@ -1382,3 +1382,24 @@ def test_production_gate_releases_recorded_undisclosed_condition(v2):
     verdict = CompositeReviewer().review(v2, 1)
     assert verdict.decision == "pass"
     assert [i.severity for i in verdict.issues] == ["minor"]
+
+
+def test_revision_does_not_receive_initial_analysis_task(card):
+    from sage_vllm_daily.agents.research import REVISE_PROMPT, SYSTEM_PROMPT
+
+    result, _, requests = run(
+        card,
+        [
+            rewrite(
+                card,
+                action="cannot_fix",
+                new_text=None,
+                citations=[],
+                explanation="Original needs human review.",
+            )
+        ],
+    )
+    system = requests[0]["messages"][0]["content"]
+    assert REVISE_PROMPT in system
+    assert SYSTEM_PROMPT not in system
+    assert_unchanged_except(card, result)
