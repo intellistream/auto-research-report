@@ -40,6 +40,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 import httpx
 
 from sage_vllm_daily.github_urls import base_repository_id, pagination_url
+from sage_vllm_daily.lookup.body_observation import PRBodyObservation as PRBodyObservation
 from sage_vllm_daily.schemas import EvidenceItem, Repository
 
 API = "https://api.github.com"

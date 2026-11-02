@@ -1,0 +1,177 @@
+{
+  "case_id": "20261030-A7-automatic-sources",
+  "production_base": "9a2a916580a62bcfe4944e4570c5eca1c2dc74b5",
+  "model": "Qwen/Qwen3.5-35B-A3B",
+  "trials": [
+    {
+      "file": "records/assisted-repair-measurement.json",
+      "usage": {
+        "tokens": 1436,
+        "tool_calls": 0,
+        "seconds": 2.967809199999465
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/assisted-repair-opening.json",
+      "usage": {
+        "tokens": 1943,
+        "tool_calls": 0,
+        "seconds": 3.7790206000026956
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/assisted-repair-scope.json",
+      "usage": {
+        "tokens": 1046,
+        "tool_calls": 0,
+        "seconds": 2.2510178000011365
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/assisted-repair-validation.json",
+      "usage": {
+        "tokens": 1375,
+        "tool_calls": 0,
+        "seconds": 1.9223267000015767
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/baseline.json",
+      "usage": {
+        "tokens": 17704,
+        "tool_calls": 3,
+        "seconds": 17.691849799999545
+      },
+      "model_calls": 3
+    },
+    {
+      "file": "records/bounded-1-boundaries.json",
+      "usage": {
+        "tokens": 1374,
+        "tool_calls": 0,
+        "seconds": 3.384829599999648
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/bounded-1-measurement.json",
+      "usage": {
+        "tokens": 1358,
+        "tool_calls": 0,
+        "seconds": 2.5165274999999383
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/bounded-1-opening.json",
+      "usage": {
+        "tokens": 2110,
+        "tool_calls": 0,
+        "seconds": 3.3201351999996405
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/bounded-1-validation.json",
+      "usage": {
+        "tokens": 1378,
+        "tool_calls": 0,
+        "seconds": 2.33292849999998
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/brief-1.json",
+      "usage": {
+        "tokens": 8438,
+        "tool_calls": 0,
+        "seconds": 12.23540999999932
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/brief-v2-1.json",
+      "usage": {
+        "tokens": 9460,
+        "tool_calls": 0,
+        "seconds": 19.998337300001367
+      },
+      "model_calls": 3
+    },
+    {
+      "file": "records/brief-v2-2.json",
+      "usage": {
+        "tokens": 9323,
+        "tool_calls": 0,
+        "seconds": 18.02098719999958
+      },
+      "model_calls": 3
+    },
+    {
+      "file": "records/brief-v3-1.json",
+      "usage": {
+        "tokens": 8915,
+        "tool_calls": 0,
+        "seconds": 20.249782799999593
+      },
+      "model_calls": 3
+    },
+    {
+      "file": "records/improved-source.json",
+      "usage": {
+        "tokens": 12820,
+        "tool_calls": 2,
+        "seconds": 10.894302999999127
+      },
+      "model_calls": 2
+    },
+    {
+      "file": "records/source-selection-1.json",
+      "usage": {
+        "tokens": 10473,
+        "tool_calls": 0,
+        "seconds": 4.943594200000007
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/source-selection-2.json",
+      "usage": {
+        "tokens": 3201,
+        "tool_calls": 0,
+        "seconds": 3.3455990999991627
+      },
+      "model_calls": 1
+    },
+    {
+      "file": "records/writer-selected-1.json",
+      "usage": {
+        "tokens": 7269,
+        "tool_calls": 0,
+        "seconds": 9.821333800000502
+      },
+      "model_calls": 1
+    }
+  ],
+  "model_calls": 26,
+  "reported_tokens": 99623,
+  "eligible_for_report": false,
+  "independent_human_edit_seconds": null,
+  "reviewer": "Codex, aware of prompts and previous A7 case; not blind or independent",
+  "scope": "one development sample, targeted capture; production SearchEvents/AnalyzeEvents/SearchAgent followed by local research/writing prototypes; no full Report pipeline",
+  "source_capture": {
+    "rest_requests": 7,
+    "raw_hashes_verified": true,
+    "graphql_capture": "capture/body-history.json",
+    "capture_has_replay_collection_manifest": false
+  },
+  "assisted_repair": {
+    "feedback": "Codex, not production ReviewAgent",
+    "measurement_changed": false,
+    "title_method_delivery_attribution_preserved": true
+  }
+}

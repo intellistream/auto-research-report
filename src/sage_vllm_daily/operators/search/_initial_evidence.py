@@ -118,15 +118,20 @@ def _split_materials(record, by_id, as_of):
             excluded.append((material_id, problem))
             continue
         eligible.append(material)
-    # Prose first, then other prose by time, then the diff summary: the body explains
-    # intent, and a file list is the least quotable of the three. A diff has no time
-    # of its own, so its key must stay comparable with the others.
+    # Keep the proposal and inline review before general discussion: a long early
+    # summary must not consume the entire budget before implementation objections.
+    # The diff here is only a file list, not a patch, so it remains last.
     eligible.sort(key=_sort_key)
     return eligible, excluded
 
 
 def _sort_key(material):
-    group = 0 if material.kind == "pr_body" else 2 if material.kind == "code_diff" else 1
+    kind = material.kind
+    # Some legacy archives map a conversation comment into both comment kinds.
+    # Do not promote that duplicate merely because it was called a review.
+    if kind == "review_comment" and "#issuecomment-" in str(material.url):
+        kind = "issue_comment"
+    group = {"pr_body": 0, "review_comment": 1, "issue_comment": 2, "code_diff": 3}[kind]
     stamp = material.created_at.timestamp() if material.created_at else 0.0
     return (group, stamp, material.material_id)
 

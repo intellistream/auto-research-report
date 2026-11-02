@@ -150,6 +150,36 @@ def test_events_sharing_one_record_reuse_the_same_material_identity(tmp_path):
     assert set.intersection(*identities), "the same PR reuses its materials"
 
 
+def test_inline_review_survives_long_earlier_discussion(tmp_path):
+    base = timed_handler(comments=False)
+
+    def respond(req):
+        if req.url.path.endswith("/comments"):
+            inline = "/pulls/" in req.url.path
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": 91 if inline else 90,
+                        "body": "Reviewer: tested topology does not cover the new branch."
+                        if inline
+                        else "Automated summary. " * 300,
+                        "html_url": f"https://github.com/{REPO}/pull/1#"
+                        + ("discussion_r91" if inline else "issuecomment-90"),
+                        "created_at": "2026-10-24T08:00:00Z" if inline else "2026-10-24T06:00:00Z",
+                        "updated_at": "2026-10-24T08:00:00Z" if inline else "2026-10-24T06:00:00Z",
+                    }
+                ],
+            )
+        return base(req)
+
+    batch = SearchEvents(collect(tmp_path, respond), DAY, 100, max_chars_per_event=1200).execute()
+    prepared = PreparedInput.from_batch(batch)
+    first = prepared.evidence_index()[prepared.events[0].event_id]
+    assert any(i.source_type == "review_comment" and "new branch" in i.text for i in first)
+    assert any(i.source_type == "issue_comment" and i.truncated for i in first)
+
+
 def test_event_without_eligible_material_is_kept_and_reported(tmp_path):
     # No comments, and commits are never initial evidence; an empty body is not either.
     bundle = collect(tmp_path, timed_handler(comments=False, body=""))

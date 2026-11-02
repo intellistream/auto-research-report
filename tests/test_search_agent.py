@@ -110,6 +110,52 @@ def agent(card, handler=None, **kwargs):
     )
 
 
+def test_search_uses_explicit_body_version_without_relaxing_rest_cutoff(card):
+    observation = github.PRBodyObservation(
+        url=f"https://github.com/{card.event.repository}/pull/{card.event.pr_number}",
+        body="Author reports a bounded memory comparison.",
+        created_at=CUTOFF - timedelta(days=1),
+        last_edited_at=CUTOFF - timedelta(hours=1),
+        captured_at=CUTOFF + timedelta(days=1),
+    )
+    search = agent(
+        card, as_of=CUTOFF, github_body_observation=observation, max_tool_calls_per_round=1
+    )
+    before = card.model_dump_json()
+    items, outcomes = search.search(card, [issue(card, "pr_body")], 1)
+    assert [i.text for i in items] == [observation.body]
+    assert outcomes[0].found and search.budget.tool_calls == 1
+    assert search.budget.tokens == 0 and card.model_dump_json() == before
+    coverage = next(
+        r["coverage"] for r in search.trace.records if r.get("kind") == "search_coverage"
+    )
+    assert coverage["observation_sha256"] == observation.fingerprint
+    assert coverage["requests"] == 0
+    assert (
+        next(r["route"] for r in search.trace.records if r.get("kind") == "search_coverage")
+        == "observation"
+    )
+
+
+def test_search_cannot_use_later_body_observation(card):
+    observation = github.PRBodyObservation(
+        url=f"https://github.com/{card.event.repository}/pull/{card.event.pr_number}",
+        body="Later author result.",
+        created_at=CUTOFF - timedelta(days=1),
+        last_edited_at=CUTOFF + timedelta(hours=1),
+        captured_at=CUTOFF + timedelta(days=1),
+    )
+    search = agent(
+        card, as_of=CUTOFF, github_body_observation=observation, max_tool_calls_per_round=1
+    )
+    items, outcomes = search.search(card, [issue(card, "pr_body")], 1)
+    assert not items and not outcomes[0].found
+    coverage = next(
+        r["coverage"] for r in search.trace.records if r.get("kind") == "search_coverage"
+    )
+    assert coverage["filtered_bodies"] == 1
+
+
 @pytest.mark.parametrize(
     "hint,expected",
     [

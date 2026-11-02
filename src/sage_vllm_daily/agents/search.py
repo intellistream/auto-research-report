@@ -143,6 +143,7 @@ class SearchAgent:
         transport: httpx.BaseTransport | None = None,
         api_key: str | None = None,
         github_client: httpx.Client | None = None,
+        github_body_observation: github.PRBodyObservation | None = None,
         arxiv_client: arxiv.ArxivClient | None = None,
     ):
         if type(max_tool_calls_per_round) is not int or max_tool_calls_per_round < 1:
@@ -157,6 +158,7 @@ class SearchAgent:
         self.max_evidence_chars_per_round = max_evidence_chars_per_round
         self.client, self.transport, self.api_key = client, transport, api_key
         self.github_client, self.arxiv_client = github_client, arxiv_client
+        self.github_body_observation = github_body_observation
         self._owns_arxiv = arxiv_client is None
         self._round_calls: dict[int, int] = {}
         self._round_material_chars: dict[int, dict[str, int]] = {}
@@ -179,6 +181,23 @@ class SearchAgent:
 
     def _read(self, kind, identity, name, round, query=None):
         if kind == "pr":
+            if name == "pr_body" and self.github_body_observation is not None:
+                observation = self.github_body_observation
+                item = observation.item_for(**identity, as_of=self.as_of, retrieved_round=round)
+                self._last_coverage = {
+                    "requests": 0,
+                    "source": "supplied_graphql_body_observation",
+                    "observation_sha256": observation.fingerprint,
+                    "body_last_edited_at": observation.last_edited_at.isoformat()
+                    if observation.last_edited_at
+                    else None,
+                    "captured_at": observation.captured_at.isoformat(),
+                    "filtered_bodies": int(item is None),
+                    "notes": [
+                        "Body-specific edit time; does not establish PR head or benchmark revision."
+                    ],
+                }
+                return [item] if item is not None else []
             remaining = self.budget.remaining_seconds
             self.budget.check()
             report = github.RetrievalReport()
@@ -277,7 +296,11 @@ class SearchAgent:
                     items = self._read(kind, identity, name, round, query)
                     coverage = self._last_coverage
                     self._lookup_cache[key] = (items, coverage)
-                    route = "network"
+                    route = (
+                        "observation"
+                        if coverage.get("source") == "supplied_graphql_body_observation"
+                        else "network"
+                    )
             except (github.EvidenceBudgetExceeded, arxiv.ArxivBudgetExceeded):
                 registry.budget_error = BudgetExceeded("lookup", self.budget.used)
                 raise registry.budget_error from None

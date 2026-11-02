@@ -38,7 +38,7 @@ def capture(args):
         window=Window.for_day(args.day),
         sources=[
             GitHubSource(
-                repositories=["vllm-project/vllm"],
+                repositories=[args.repo],
                 archive_pull_files=True,
             )
         ],
@@ -49,8 +49,8 @@ def capture(args):
     with httpx.Client(trust_env=False, follow_redirects=False) as client:
         archive = ArchivedHTTP(request, args.output, client=client)
         for number in args.prs:
-            pull = f"/repos/vllm-project/vllm/pulls/{number}"
-            issue = f"/repos/vllm-project/vllm/issues/{number}"
+            pull = f"/repos/{args.repo}/pulls/{number}"
+            issue = f"/repos/{args.repo}/issues/{number}"
             payload, detail = archive.get(pull)
             paths = {pull: [detail]}
             for endpoint in (
@@ -70,7 +70,7 @@ def capture(args):
                         next_link(
                             raw,
                             endpoint,
-                            repository_id=base_repository_id(payload, "vllm-project/vllm"),
+                            repository_id=base_repository_id(payload, args.repo),
                         ),
                         None,
                     )
@@ -78,7 +78,7 @@ def capture(args):
                         raise ValueError("Pilot pagination bound reached; capture incomplete")
                 paths[endpoint] = pages
             record, mats, evs = normalize_pr(
-                request.window, args.output, "vllm-project/vllm", number, detail, paths
+                request.window, args.output, args.repo, number, detail, paths
             )
             records.append(record)
             materials.extend(mats)
@@ -258,6 +258,11 @@ if __name__ == "__main__":
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--day", type=date.fromisoformat, required=True)
     parser.add_argument("--prs", nargs="+", type=int, default=[61025, 63440, 64522])
+    parser.add_argument(
+        "--repo",
+        choices=("vllm-project/vllm", "vllm-project/vllm-ascend"),
+        default="vllm-project/vllm",
+    )
     parser.add_argument("--collection", type=Path)
     parser.add_argument("--prepared", type=Path)
     parser.add_argument("--initial-chars", type=int, default=8000)

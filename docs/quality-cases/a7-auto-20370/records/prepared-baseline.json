@@ -1,0 +1,1584 @@
+{
+  "schema_version": "1.0",
+  "snapshot": {
+    "schema_version": "1.0",
+    "collection_complete": true,
+    "collection_notes": [
+      "Only the explicitly selected PRs and endpoints were fetched; no exhaustive discovery claim.",
+      "v1 compatibility export loses typed event metadata; use collection.json for research.",
+      "Only GitHub records are exported; arXiv papers are not represented as RawEvent.",
+      "Current source text must not be represented as historical cutoff text."
+    ],
+    "events": [
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "opened",
+        "occurred_at": "2026-10-30T10:17:38Z",
+        "observed_at": "2026-11-02T06:59:20.698890Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370\nCaptured: 2026-11-02T06:59:20.698890+00:00\nTemporality: captured_state_only\n  What this PR does / why we need it?\n\n  Add opt-in BF16 PLE/ngram embedding host offload for Qwen3.8-Next (Qwen4Exp) on Ascend, plus Engram Tensor Parallel   (ETP) sharding.\n\n  PLE host offload: PLE tables stay in CANN-registered host memory (DDR); the NPU gathers selected rows directly via a   masked Triton kernel. Preserves checkpoint loading and TP reduction. Retains host owners across graph teardown.\n\n  ETP sharding: Engram Tensor Parallel group construction for sharding the PLE embedding table across TP ranks, with EDP   member-ordering tests that lock the Ascend permute invariant ensuring collision-free shard assignments.\n\n  Enable offload with:\n  --engram-config '{\"cpu_offload\":true,\"dp_shared_memory\":false}'\n\n  Offload remains disabled by default. Requires Model Runner V2, BF16 PLE tables, PCP=DCP=1, ETP=TP. Shared tables, THP,   elastic EP, and ubatching are rejected.\n\n  Does this PR introduce any user-facing change?\n\n  Yes. New opt-in cpu_offload engram config option. Disabled by default. Release note fragment included.\n\n  How was this patch tested?\n\n  Ascend 910 (A3), TP8, BF16:\n  - UT: 126 passed (test_engram.py + test_ple_offload.py)\n  - E2E: BF16 TP8 correct output, 3 prompts verified\n  - Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state):\n    - Weight NPU memory/card: 43.37 GiB → 31.45 GiB, -11.92 GiB\n    - KV cache/card: 9.88 GiB → 21.81 GiB, 2.2x\n    - Steady-state latency: 2.48s → 2.55s, +2.8%\n    - Throughput: 111.8 tok/s → 108.5 tok/s, -3.0%\n\n  Ascend 950 (A5), TP4:\n  23.84 GiB/card released from NPU to host\n  Host lookup, FULL graph replay, owner cleanup: 3 passed\n  4-rank PLE all-reduce: all passed\n  vLLM version: 0.32.0\n  vLLM main: 82fa35709\n\n- vLLM main: https://github.com/vllm-project/vllm/commit/544f182d9f0c9bfe8bd7645525951d5e3692a542\n",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T10:19:09Z",
+        "observed_at": "2026-11-02T06:59:22.095613Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185\nCaptured: 2026-11-02T06:59:22.095613+00:00\nTemporality: captured_state_only\n👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T10:20:36Z",
+        "observed_at": "2026-11-02T06:59:22.095613Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084\nCaptured: 2026-11-02T06:59:22.095613+00:00\nTemporality: captured_state_only\n## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands.\n\n<b>Customization</b>\n\nTo customize the Gemini Code Assist for GitHub experience, repository maintainers can create a configuration file and/or provide a custom code review style guide (such as PEP-8 for Python) by creating and adding files to a `.gemini/` folder in the base of the repository. Detailed instructions can be found [here](https://developers.google.com/gemini-code-assist/docs/customize-gemini-behavior-github).\n\n<b>Limitations & Feedback</b>\n\nGemini Code Assist may make mistakes. Please leave feedback on any instances where its feedback is incorrect or counterproductive. You can react with :thumbsup: and :thumbsdown: on @gemini-code-assist comments. If you're interested in giving your feedback about your experience with Gemini Code Assist for GitHub and other Google products, sign up [here](https://google.qualtrics.com/jfe/form/SV_2cyuGuTWsEw84yG).\n</details>\n\n\n[^1]: Review the [Privacy Notices](https://policies.google.com/privacy), [Generative AI Prohibited Use Policy](https://policies.google.com/terms/generative-ai/use-policy), [Terms of Service](https://policies.google.com/terms), and learn how to configure Gemini Code Assist in GitHub [here](https://developers.google.com/gemini-code-assist/docs/customize-gemini-behavior-github). Gemini can make mistakes, so double check it and [use code with caution](https://support.google.com/legal/answer/13505487).\n",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T10:23:30Z",
+        "observed_at": "2026-11-02T06:59:22.792056Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#pullrequestreview-5710936250\nCaptured: 2026-11-02T06:59:22.792056+00:00\nTemporality: captured_state_only\n## Code Review\n\nThis pull request introduces opt-in BF16 PLE/ngram embedding host offload and Engram Tensor Parallel (ETP) sharding for Qwen3.8-Next on Ascend. Key changes include keeping PLE tables in CANN-registered host memory, gathering rows via a Triton kernel, and implementing ETP group construction. Feedback on these changes highlights a potential AttributeError in patch_engram_config.py due to accessing undefined attributes on ModelConfig, and suggests explicitly setting vllm_config.engram_config to None when cpu_offload is disabled to prevent incorrect initialization of Engram structures.",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T13:09:39Z",
+        "observed_at": "2026-11-02T06:59:22.792056Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#pullrequestreview-5712705365\nCaptured: 2026-11-02T06:59:22.792056+00:00\nTemporality: captured_state_only\nRequest changes.\n\nThe PLE host lookup path itself looks good, and the focused UT plus latest-main merge tests pass. I recommend scoping this PR to PLE offload with `DP=PP=PCP=DCP=1` and addressing the configuration/runtime mismatches inline.",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T10:23:30Z",
+        "observed_at": "2026-11-02T06:59:21.536190Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T10:23:30Z",
+        "observed_at": "2026-11-02T06:59:21.536190Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T13:09:38Z",
+        "observed_at": "2026-11-02T06:59:21.536190Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment_edited:4423950453:2026-10-30T13:09:39+00:00",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T13:09:39Z",
+        "observed_at": "2026-11-02T06:59:21.536190Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T13:09:39Z",
+        "observed_at": "2026-11-02T06:59:21.536190Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared_memory` to `true` without revalidating the Engram invariants.\n\nPlease reject `DP != 1` and `PP != 1` for the current scope, and clear `engram_config` for the Qwen resident configuration to avoid unrelated Engram group initialization.",
+        "provenance": "github"
+      },
+      {
+        "schema_version": "1.0",
+        "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 20370,
+        "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+        "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "event_type": "updated",
+        "occurred_at": "2026-10-30T13:09:39Z",
+        "observed_at": "2026-11-02T06:59:21.536190Z",
+        "status": "open",
+        "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950474\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n[P2] For the validated Qwen PLE configuration, `ETP == TP`, so this branch is never exercised. The added tests reconstruct the permutation independently rather than invoking `init_ascend_model_parallel()`.\n\nPlease either split the generic Engram ETP/EDP fix into a separate PR, or add a direct test that covers this production group-construction branch and identify the model/topology that uses it.",
+        "provenance": "github"
+      }
+    ]
+  },
+  "events": [
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "opened",
+      "occurred_at": "2026-10-30T10:17:38Z",
+      "observed_at": "2026-11-02T06:59:20.698890Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370\nCaptured: 2026-11-02T06:59:20.698890+00:00\nTemporality: captured_state_only\n  What this PR does / why we need it?\n\n  Add opt-in BF16 PLE/ngram embedding host offload for Qwen3.8-Next (Qwen4Exp) on Ascend, plus Engram Tensor Parallel   (ETP) sharding.\n\n  PLE host offload: PLE tables stay in CANN-registered host memory (DDR); the NPU gathers selected rows directly via a   masked Triton kernel. Preserves checkpoint loading and TP reduction. Retains host owners across graph teardown.\n\n  ETP sharding: Engram Tensor Parallel group construction for sharding the PLE embedding table across TP ranks, with EDP   member-ordering tests that lock the Ascend permute invariant ensuring collision-free shard assignments.\n\n  Enable offload with:\n  --engram-config '{\"cpu_offload\":true,\"dp_shared_memory\":false}'\n\n  Offload remains disabled by default. Requires Model Runner V2, BF16 PLE tables, PCP=DCP=1, ETP=TP. Shared tables, THP,   elastic EP, and ubatching are rejected.\n\n  Does this PR introduce any user-facing change?\n\n  Yes. New opt-in cpu_offload engram config option. Disabled by default. Release note fragment included.\n\n  How was this patch tested?\n\n  Ascend 910 (A3), TP8, BF16:\n  - UT: 126 passed (test_engram.py + test_ple_offload.py)\n  - E2E: BF16 TP8 correct output, 3 prompts verified\n  - Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state):\n    - Weight NPU memory/card: 43.37 GiB → 31.45 GiB, -11.92 GiB\n    - KV cache/card: 9.88 GiB → 21.81 GiB, 2.2x\n    - Steady-state latency: 2.48s → 2.55s, +2.8%\n    - Throughput: 111.8 tok/s → 108.5 tok/s, -3.0%\n\n  Ascend 950 (A5), TP4:\n  23.84 GiB/card released from NPU to host\n  Host lookup, FULL graph replay, owner cleanup: 3 passed\n  4-rank PLE all-reduce: all passed\n  vLLM version: 0.32.0\n  vLLM main: 82fa35709\n\n- vLLM main: https://github.com/vllm-project/vllm/commit/544f182d9f0c9bfe8bd7645525951d5e3692a542\n",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T10:19:09Z",
+      "observed_at": "2026-11-02T06:59:22.095613Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185\nCaptured: 2026-11-02T06:59:22.095613+00:00\nTemporality: captured_state_only\n👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T10:20:36Z",
+      "observed_at": "2026-11-02T06:59:22.095613Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084\nCaptured: 2026-11-02T06:59:22.095613+00:00\nTemporality: captured_state_only\n## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands.\n\n<b>Customization</b>\n\nTo customize the Gemini Code Assist for GitHub experience, repository maintainers can create a configuration file and/or provide a custom code review style guide (such as PEP-8 for Python) by creating and adding files to a `.gemini/` folder in the base of the repository. Detailed instructions can be found [here](https://developers.google.com/gemini-code-assist/docs/customize-gemini-behavior-github).\n\n<b>Limitations & Feedback</b>\n\nGemini Code Assist may make mistakes. Please leave feedback on any instances where its feedback is incorrect or counterproductive. You can react with :thumbsup: and :thumbsdown: on @gemini-code-assist comments. If you're interested in giving your feedback about your experience with Gemini Code Assist for GitHub and other Google products, sign up [here](https://google.qualtrics.com/jfe/form/SV_2cyuGuTWsEw84yG).\n</details>\n\n\n[^1]: Review the [Privacy Notices](https://policies.google.com/privacy), [Generative AI Prohibited Use Policy](https://policies.google.com/terms/generative-ai/use-policy), [Terms of Service](https://policies.google.com/terms), and learn how to configure Gemini Code Assist in GitHub [here](https://developers.google.com/gemini-code-assist/docs/customize-gemini-behavior-github). Gemini can make mistakes, so double check it and [use code with caution](https://support.google.com/legal/answer/13505487).\n",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T10:23:30Z",
+      "observed_at": "2026-11-02T06:59:22.792056Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#pullrequestreview-5710936250\nCaptured: 2026-11-02T06:59:22.792056+00:00\nTemporality: captured_state_only\n## Code Review\n\nThis pull request introduces opt-in BF16 PLE/ngram embedding host offload and Engram Tensor Parallel (ETP) sharding for Qwen3.8-Next on Ascend. Key changes include keeping PLE tables in CANN-registered host memory, gathering rows via a Triton kernel, and implementing ETP group construction. Feedback on these changes highlights a potential AttributeError in patch_engram_config.py due to accessing undefined attributes on ModelConfig, and suggests explicitly setting vllm_config.engram_config to None when cpu_offload is disabled to prevent incorrect initialization of Engram structures.",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T10:23:30Z",
+      "observed_at": "2026-11-02T06:59:21.536190Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T10:23:30Z",
+      "observed_at": "2026-11-02T06:59:21.536190Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T13:09:38Z",
+      "observed_at": "2026-11-02T06:59:21.536190Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T13:09:39Z",
+      "observed_at": "2026-11-02T06:59:22.792056Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#pullrequestreview-5712705365\nCaptured: 2026-11-02T06:59:22.792056+00:00\nTemporality: captured_state_only\nRequest changes.\n\nThe PLE host lookup path itself looks good, and the focused UT plus latest-main merge tests pass. I recommend scoping this PR to PLE offload with `DP=PP=PCP=DCP=1` and addressing the configuration/runtime mismatches inline.",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T13:09:39Z",
+      "observed_at": "2026-11-02T06:59:21.536190Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared_memory` to `true` without revalidating the Engram invariants.\n\nPlease reject `DP != 1` and `PP != 1` for the current scope, and clear `engram_config` for the Qwen resident configuration to avoid unrelated Engram group initialization.",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T13:09:39Z",
+      "observed_at": "2026-11-02T06:59:21.536190Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950474\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n[P2] For the validated Qwen PLE configuration, `ETP == TP`, so this branch is never exercised. The added tests reconstruct the permutation independently rather than invoking `init_ascend_model_parallel()`.\n\nPlease either split the generic Engram ETP/EDP fix into a separate PR, or add a direct test that covers this production group-construction branch and identify the model/topology that uses it.",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment_edited:4423950453:2026-10-30T13:09:39+00:00",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20370,
+      "title": "[Feature] Add Qwen3.8-Next PLE host offload and ETP sharding",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+      "event_type": "updated",
+      "occurred_at": "2026-10-30T13:09:39Z",
+      "observed_at": "2026-11-02T06:59:21.536190Z",
+      "status": "open",
+      "body": "Source: https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453\nCaptured: 2026-11-02T06:59:21.536190+00:00\nTemporality: captured_state_only\n[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+      "provenance": "github"
+    }
+  ],
+  "evidence_as_of": "2026-10-31T00:00:00+08:00",
+  "evidence": [
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "response_id": "github:response:000003",
+      "sha256": "51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185",
+        "text": "👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+      "response_id": "github:response:000003",
+      "sha256": "547527149fa2008ccfc03e177fab23655c5e576e543a4db47bacce96faf0b25e",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084",
+        "text": "## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "response_id": "github:response:000002",
+      "sha256": "747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903",
+        "text": "![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "response_id": "github:response:000002",
+      "sha256": "eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934",
+        "text": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "response_id": "github:response:000002",
+      "sha256": "80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "response_id": "github:response:000002",
+      "sha256": "50fd6f04b5cbdcee41e70c45f4c050b4203d0b99286c571c2e4e52ec6ba0b001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "response_id": "github:response:000003",
+      "sha256": "51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185",
+        "text": "👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+      "response_id": "github:response:000003",
+      "sha256": "547527149fa2008ccfc03e177fab23655c5e576e543a4db47bacce96faf0b25e",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084",
+        "text": "## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "response_id": "github:response:000002",
+      "sha256": "747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903",
+        "text": "![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "response_id": "github:response:000002",
+      "sha256": "eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934",
+        "text": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "response_id": "github:response:000002",
+      "sha256": "80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "response_id": "github:response:000002",
+      "sha256": "50fd6f04b5cbdcee41e70c45f4c050b4203d0b99286c571c2e4e52ec6ba0b001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "response_id": "github:response:000003",
+      "sha256": "51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185",
+        "text": "👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+      "response_id": "github:response:000003",
+      "sha256": "547527149fa2008ccfc03e177fab23655c5e576e543a4db47bacce96faf0b25e",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084",
+        "text": "## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "response_id": "github:response:000002",
+      "sha256": "747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903",
+        "text": "![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "response_id": "github:response:000002",
+      "sha256": "eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934",
+        "text": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "response_id": "github:response:000002",
+      "sha256": "80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "response_id": "github:response:000002",
+      "sha256": "50fd6f04b5cbdcee41e70c45f4c050b4203d0b99286c571c2e4e52ec6ba0b001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "response_id": "github:response:000003",
+      "sha256": "51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185",
+        "text": "👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+      "response_id": "github:response:000003",
+      "sha256": "547527149fa2008ccfc03e177fab23655c5e576e543a4db47bacce96faf0b25e",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084",
+        "text": "## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "response_id": "github:response:000002",
+      "sha256": "747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903",
+        "text": "![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "response_id": "github:response:000002",
+      "sha256": "eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934",
+        "text": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "response_id": "github:response:000002",
+      "sha256": "80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "response_id": "github:response:000002",
+      "sha256": "50fd6f04b5cbdcee41e70c45f4c050b4203d0b99286c571c2e4e52ec6ba0b001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "response_id": "github:response:000003",
+      "sha256": "51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185",
+        "text": "👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+      "response_id": "github:response:000003",
+      "sha256": "547527149fa2008ccfc03e177fab23655c5e576e543a4db47bacce96faf0b25e",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084",
+        "text": "## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "response_id": "github:response:000002",
+      "sha256": "747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903",
+        "text": "![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "response_id": "github:response:000002",
+      "sha256": "eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934",
+        "text": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "response_id": "github:response:000002",
+      "sha256": "80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "response_id": "github:response:000002",
+      "sha256": "50fd6f04b5cbdcee41e70c45f4c050b4203d0b99286c571c2e4e52ec6ba0b001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "response_id": "github:response:000003",
+      "sha256": "51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185",
+        "text": "👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+      "response_id": "github:response:000003",
+      "sha256": "547527149fa2008ccfc03e177fab23655c5e576e543a4db47bacce96faf0b25e",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084",
+        "text": "## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "response_id": "github:response:000002",
+      "sha256": "747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903",
+        "text": "![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "response_id": "github:response:000002",
+      "sha256": "eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934",
+        "text": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "response_id": "github:response:000002",
+      "sha256": "80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "response_id": "github:response:000002",
+      "sha256": "50fd6f04b5cbdcee41e70c45f4c050b4203d0b99286c571c2e4e52ec6ba0b001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "response_id": "github:response:000003",
+      "sha256": "51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185",
+        "text": "👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+      "response_id": "github:response:000003",
+      "sha256": "547527149fa2008ccfc03e177fab23655c5e576e543a4db47bacce96faf0b25e",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084",
+        "text": "## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "response_id": "github:response:000002",
+      "sha256": "747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628903",
+        "text": "![critical](https://www.gstatic.com/codereviewagent/critical.svg)\n\nThe attributes `self.registry` and `self.architectures` are accessed on `self` (which is an instance of `ModelConfig`), but `ModelConfig` does not define these attributes. This will raise an `AttributeError` at runtime. You should import `ModelRegistry` from `vllm.model_executor.models` and use `self.hf_config.architectures` instead.\n\n```suggestion\n            from vllm.model_executor.models import ModelRegistry\n            if not ModelRegistry.is_hc_sp_supported_model(self.hf_config.architectures, self):\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "response_id": "github:response:000002",
+      "sha256": "eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934",
+        "text": "![high](https://www.gstatic.com/codereviewagent/high-priority.svg)\n\nWhen `cpu_offload` is False, `vllm_config.engram_config` is not set to `None`. This leaves the `engram_config` active for Qwen4Exp, which can cause subsequent initialization steps (like `init_ascend_model_parallel`) to incorrectly attempt to set up Engram DP groups or other Engram-specific structures. It is safer to explicitly set `vllm_config.engram_config = None` in the `else` branch.\n\n```python\n        if engram_config is not None and engram_config.cpu_offload:\n            parallel = vllm_config.parallel_config\n            if (\n                parallel.prefill_context_parallel_size != 1\n                or parallel.decode_context_parallel_size != 1\n                or engram_config.embedding_across_dp\n                or engram_config.dp_shared_memory\n                or engram_config.use_thp\n                or parallel.enable_elastic_ep\n                or parallel.use_ubatching\n            ):\n                raise ValueError(\n                    \"Qwen PLE offload requires PCP=DCP=1 without shared tables, \"\n                    \"THP, elastic EP or ubatching\"\n                )\n            if not vllm_config.use_v2_model_runner:\n                raise ValueError(\"Qwen PLE offload requires model runner v2\")\n        else:\n            vllm_config.engram_config = None\n        return\n```",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "response_id": "github:response:000002",
+      "sha256": "80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.\n\nPlease either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "response_id": "github:response:000002",
+      "sha256": "50fd6f04b5cbdcee41e70c45f4c050b4203d0b99286c571c2e4e52ec6ba0b001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "source_type": "review_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared",
+        "retrieved_at": "2026-11-02T06:59:21.536190Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "response_id": "github:response:000003",
+      "sha256": "51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520351185",
+        "text": "👋 Hi! Thank you for contributing to the vLLM Ascend project. The following points will speed up your PR merge:‌‌\n\n- A PR should do only one thing, smaller PRs enable faster reviews.\n- Every PR should include unit tests and end-to-end tests ‌to ensure it works and is not broken by other future PRs.\n- Write the commit message by fulfilling the PR description to help reviewer and future developers understand.\n\nIf CI fails, you can run linting and testing checks locally according [Contributing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/index.html) and [Testing](https://docs.vllm.ai/projects/ascend/zh-cn/latest/developer_guide/contribution/testing.html).\n\n---\n\n> [!TIP]\n> ## :bulb: Consider Linking a Related Issue or RFC\n>\n> Your PR title contains the **[Feature]** tag, indicating a bug fix or new feature.\n>\n> Linking a related issue or RFC in the PR description is **strongly encouraged** — it gives reviewers helpful context and speeds up the review. You can use any of these keywords:\n>\n> - `Fixes #<issue_number>`\n> - `Closes #<issue_number>`\n> - `Resolves #<issue_number>`\n> - `Refs #<rfc_or_issue_number>` (for RFCs)\n>\n> :pray: Thanks for helping us keep the project well-organized!\n",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": false
+      },
+      "truncated": false
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+      "response_id": "github:response:000003",
+      "sha256": "547527149fa2008ccfc03e177fab23655c5e576e543a4db47bacce96faf0b25e",
+      "item": {
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+        "source_type": "issue_comment",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#issuecomment-6520376084",
+        "text": "## Summary of Changes\n\nHello, I'm Gemini Code Assist[^1]! I'm currently reviewing this pull request and will post my feedback shortly. In the meantime, here's a summary to help you and other reviewers quickly get up to speed!\n\nThis pull request introduces an opt-in CPU offload mechanism for Qwen3.8-Next PLE embedding tables on Ascend, allowing these tables to reside in host memory while being accessed by the NPU via a custom Triton kernel. It also implements Engram Tensor Parallel (ETP) sharding to distribute these tables across TP ranks. These changes significantly reduce NPU memory usage, enabling larger KV caches and better model scalability, while maintaining correctness through rigorous resource management and validation.\n\n### Highlights\n\n* **PLE Host Offload**: Added support for offloading Qwen3.8-Next PLE embedding tables to CANN-registered host memory, reducing NPU memory pressure.\n* **ETP Sharding**: Implemented Engram Tensor Parallel (ETP) group construction to shard PLE embedding tables across TP ranks.\n* **Triton Kernel Integration**: Introduced a masked Triton kernel to efficiently gather selected rows from host memory directly to the NPU.\n* **Resource Management**: Added robust cleanup logic for host-registered memory, including retry mechanisms for unregistration and free operations.\n* **Validation and Docs**: Included comprehensive unit and end-to-end regression tests, along with detailed documentation for the new feature.\n\n<details>\n<summary><b>New Features</b></summary>\n\n🧠 You can now enable **Memory** (public preview) to help **Gemini Code Assist** learn from your team's feedback. This makes future code reviews more consistent and personalized to your project's style. **Click [here](https://codeassist.google/code-review/login) to enable Memory in your admin console.**\n</details>\n\n<details>\n<summary><b>Using Gemini Code Assist</b></summary>\n<br>\n\nThe full guide for Gemini Code Assist can be found on our [documentation page](https://developers.google.com/gemini-code-assist/docs/review-github-code), here are some quick tips.\n\n<b>Invoking Gemini</b>\n\nYou can request assistance from Gemini at any point by creating a comment using either `/gemini <command>` or `@gemini-code-assist <command>`. Below is a summary of the supported commands on the current page.\n\nFeature | Command | Description\n--- | --- | ---\nCode Review | `/gemini review` | Performs a code review for the current pull request in its current state.\nPull Request Summary | `/gemini summary` | Provides a summary of the current pull request in its current state.\nComment | @gemini-code-assist | Responds in comments when explicitly tagged, both in pull request comments and review comments.\nHelp | `/gemini help` | Displays a list of available commands",
+        "retrieved_at": "2026-11-02T06:59:22.095613Z",
+        "retrieved_round": 0,
+        "truncated": true
+      },
+      "truncated": true
+    }
+  ],
+  "evidence_gaps": [
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "reason": "char_budget",
+      "cause": "Character budget left no usable evidence for this event",
+      "excluded": [
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+          "cause": "Character budget left less than the minimum prefix"
+        }
+      ]
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "reason": "char_budget",
+      "cause": "Character budget left no usable evidence for this event",
+      "excluded": [
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+          "cause": "Character budget left less than the minimum prefix"
+        }
+      ]
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment_edited:4423950453:2026-10-30T13:09:39+00:00",
+      "record_id": "github:pull:vllm-project/vllm-ascend:20370",
+      "reason": "char_budget",
+      "cause": "Character budget left no usable evidence for this event",
+      "excluded": [
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185:51149ef1c85167c4f77b5a01b50939c967240431e3cec93fce58276882dc4001",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084:69e3f5c634c55c5cc46a1977dc6a9054ec82b783e78b0f57427ebe7fd07e6194",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+          "cause": "Character budget left less than the minimum prefix"
+        },
+        {
+          "schema_version": "1.0",
+          "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+          "cause": "Character budget left less than the minimum prefix"
+        }
+      ]
+    }
+  ],
+  "omitted": [
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:body:fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "cause": "Material cannot be attributed to the cutoff"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:commit:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:ce74e637330061be72ee576b7079bf965cb4a20314fa4c0352b815f78b3f1c36",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250:dcafd61d03e3f5ebf67782132f58efa6a0fd5ff5dfef6fdcaca5887921ca6e00",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365:ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:opened:2026-10-30T10:17:38+00:00",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:body:fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "cause": "Material cannot be attributed to the cutoff"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:commit:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:ce74e637330061be72ee576b7079bf965cb4a20314fa4c0352b815f78b3f1c36",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250:dcafd61d03e3f5ebf67782132f58efa6a0fd5ff5dfef6fdcaca5887921ca6e00",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365:ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520351185",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:body:fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "cause": "Material cannot be attributed to the cutoff"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:commit:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:ce74e637330061be72ee576b7079bf965cb4a20314fa4c0352b815f78b3f1c36",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250:dcafd61d03e3f5ebf67782132f58efa6a0fd5ff5dfef6fdcaca5887921ca6e00",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365:ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:issue_comment:6520376084",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:body:fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "cause": "Material cannot be attributed to the cutoff"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:commit:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:ce74e637330061be72ee576b7079bf965cb4a20314fa4c0352b815f78b3f1c36",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250:dcafd61d03e3f5ebf67782132f58efa6a0fd5ff5dfef6fdcaca5887921ca6e00",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365:ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:body:fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "cause": "Material cannot be attributed to the cutoff"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:commit:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:ce74e637330061be72ee576b7079bf965cb4a20314fa4c0352b815f78b3f1c36",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250:dcafd61d03e3f5ebf67782132f58efa6a0fd5ff5dfef6fdcaca5887921ca6e00",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365:ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:body:fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "cause": "Material cannot be attributed to the cutoff"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:commit:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:ce74e637330061be72ee576b7079bf965cb4a20314fa4c0352b815f78b3f1c36",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250:dcafd61d03e3f5ebf67782132f58efa6a0fd5ff5dfef6fdcaca5887921ca6e00",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365:ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:body:fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "cause": "Material cannot be attributed to the cutoff"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:commit:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:ce74e637330061be72ee576b7079bf965cb4a20314fa4c0352b815f78b3f1c36",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250:dcafd61d03e3f5ebf67782132f58efa6a0fd5ff5dfef6fdcaca5887921ca6e00",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365:ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:body:fb68b02bc09b37fe47aa0f79527d96fc889d1226c90717755481dc90a5e49e5c",
+      "cause": "Material cannot be attributed to the cutoff"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:commit:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:ce74e637330061be72ee576b7079bf965cb4a20314fa4c0352b815f78b3f1c36",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5710936250:dcafd61d03e3f5ebf67782132f58efa6a0fd5ff5dfef6fdcaca5887921ca6e00",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365:ee4795364abf265eb7119a82f5a00354238f9d47175961c54ea078d3b9482777",
+      "cause": "Unsupported initial evidence type"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628903:747f024617dc7ca2e99bb905296d1716165401887b3c521410ed762c9c409700",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+      "cause": "Character budget left less than the minimum prefix"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20370:review:5712705365",
+      "material_id": "github:pull:vllm-project/vllm-ascend:20370:files:b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166:f29e261428b33ebbab1ade7a6c053ce0da3912eafcb6932047a6bc56fd223655",
+      "cause": "Character budget left less than the minimum prefix"
+    }
+  ],
+  "body_semantics": "flattened_summary"
+}

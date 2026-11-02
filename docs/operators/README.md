@@ -6,6 +6,8 @@
 
 [查看横向高清矢量图](../images/current-operator-graph.svg) · [架构与数据契约](../architecture.md) · [公共数据结构](../contracts/README.md) · [离线示例](../../examples/operators/README.md)
 
+2026-11-02 取材核对：[SearchEvents 材料优先级](input/search-events.md)、[SearchAgent 可选正文版本观测](card-review/search-agent-node.md)及 [A7 自动来源实验](../agent-loop-auto-research-20261102.md)。公共节点接口与图连接未改；新增底层可选观测不表示默认 CLI 已接通 GraphQL。
+
 ## 日报主链输入输出详图（固定版本）
 
 这张详图展示日报主链的输入输出、构造参数、字段变化、审查终态、直接汇总旁路和补查返工路径。矩形表示数据，斜框表示算子；它在算子之间展开数据对象及参数输入，因此图中的47条箭头不等于上方当前算子图的17条算子连接。
