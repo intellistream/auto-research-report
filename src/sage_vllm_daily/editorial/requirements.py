@@ -6,6 +6,58 @@ from sage_vllm_daily.contracts.editorial import BoundText, CoverageRequirement, 
 
 PRECISION = r"\b(?:BF16|FP16|FP32|FP8|INT8|INT4)\b"
 PARALLEL = r"\b(?:TP|DP|PP|EP|CP)[= ]?\d+\b"
+# A deliberately closed grammar: uppercase configuration symbols, nonnegative
+# integers, and equality/chained equality only. This is not general entailment.
+EQUALITY = re.compile(
+    r"(?<![A-Za-z0-9_!<>=])(?:[A-Z][A-Z0-9_]*|\d+)(?:\s*={1,2}\s*(?:[A-Z][A-Z0-9_]*|\d+))+(?![A-Za-z0-9_=]|\.\d)"
+)
+NEGATION = re.compile(
+    r"不(?:要求|支持|需要|适用)|无需|禁止|不能|\b(?:not\s+(?:required|supported|allowed|necessary)|does\s+not\s+require|do\s+not\s+require|unsupported|without)\b",
+    re.I,
+)
+
+
+def conditions_cover(text, required):
+    """True/False for an equality requirement; None for ordinary literal text."""
+    if not EQUALITY.fullmatch(required.strip()):
+        return None
+    parent = {}
+
+    def root(value):
+        parent.setdefault(value, value)
+        if parent[value] != value:
+            parent[value] = root(parent[value])
+        return parent[value]
+
+    negative = []
+    for sentence in re.split(r"[。;；\n]|\.(?!\d)", text):
+        for match in re.finditer(
+            r"\b([A-Z][A-Z0-9_]*)\s*(?:!=|≠|<>)\s*([A-Z][A-Z0-9_]*|\d+)\b", sentence
+        ):
+            negative.append(set(match.groups()))
+        for match in EQUALITY.finditer(sentence):
+            members = re.split(r"\s*={1,2}\s*", match.group())
+            if (
+                NEGATION.search(sentence)
+                or re.search(r"\bnot\s*$", sentence[: match.start()], re.I)
+                or re.search(r"\bor\b|或者|或", sentence, re.I)
+            ):
+                negative.append(set(members))
+                continue
+            for member in members[1:]:
+                parent[root(member)] = root(members[0])
+    wanted = re.split(r"\s*={1,2}\s*", required.strip())
+    symbols = {w for w in wanted if not w.isdigit()}
+    if any(symbols.intersection(members) for members in negative):
+        return False
+    if any(w not in parent for w in wanted) or len({root(w) for w in wanted}) != 1:
+        return False
+    # Different explicit values in one connected equality component are a
+    # contradiction, including DP=0 followed elsewhere by DP=1.
+    for component in {root(w) for w in wanted}:
+        if len({int(w) for w in parent if w.isdigit() and root(w) == component}) > 1:
+            return False
+    return True
 
 
 def bind_explicit_conditions(record, blocks):
@@ -31,8 +83,15 @@ def bind_explicit_conditions(record, blocks):
 
 
 def prose_requirements(catalog):
+    from sage_vllm_daily.editorial.facts import build_inventory, facts_for_field, prose_blocks
+
     requirements = []
     seen = set()
+    inventory = build_inventory(catalog)
+    scope_ids = {ref.source_id for f in facts_for_field(inventory, "scope") for ref in f.evidence}
+    test_ids = {
+        ref.source_id for f in facts_for_field(inventory, "validation") for ref in f.evidence
+    }
 
     def append(block, target, tokens, aliases):
         tokens = [t for t in dict.fromkeys(tokens) if (target, t.casefold()) not in seen]
@@ -50,12 +109,12 @@ def prose_requirements(catalog):
             )
         )
 
-    for block in catalog.blocks:
-        if block.truncated:
-            continue
+    for block in prose_blocks(catalog)[0]:
         text = block.text
         target, tokens, aliases = None, [], {}
-        if re.search(r"require|documented contract|default|文档.*限定", text, re.I):
+        if block.source_id in scope_ids and re.search(
+            r"require|documented contract|default|文档.*限定", text, re.I
+        ):
             target = "scope"
             tokens = re.findall(
                 r"Model Runner V\d+|" + PRECISION + r"|\b[A-Z]{2,}(?:=[A-Z0-9]+)+", text
@@ -65,7 +124,7 @@ def prose_requirements(catalog):
                 tokens.append(default.group())
                 aliases[default.group()] = ["默认关闭", "默认禁用"]
         prompts = re.search(r"\b(\d+)\s+(prompts)\b", text, re.I)
-        if prompts and block.source_type in {"pr_body", "arxiv_section"}:
+        if prompts and block.source_id in test_ids:
             target, tokens = "validation", [prompts[1], prompts[2]]
             aliases = {prompts[2]: ["提示词", "提示"]}
         if tokens:

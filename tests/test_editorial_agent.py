@@ -83,18 +83,18 @@ class ScriptedHarness:
         return schema.model_validate({k: field for k in data["fields"]})
 
 
-def test_bound_measurements_survive_incomplete_prose_and_noop_patch():
+def test_bound_measurements_and_scope_survive_incomplete_prose():
     mod = agent_module()
     h = ScriptedHarness()
     agent = mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0))
     result = agent.write("case", "A synthetic source", items())
     text = result.document.fields["measurement"].text
     assert all(x in text for x in ("GPU Z9", "TP3", "FP8", "8→10 ms"))
-    assert result.review_status == "needs_review" and not result.structural_pass
-    assert any(r.get("status") == "rejected" for r in result.patches)
+    assert result.review_status == "needs_review" and result.structural_pass
     assert "Please add" not in json.dumps(next(c for c in h.calls if c["task"] == "opening"))
-    assert result.document.fields["scope"].text == "引用存在，但遗漏必须写出的条件。"
-    assert sum(c["task"] == "patch" for c in h.calls) <= 3
+    assert "Model Runner V2, FP8" in result.document.fields["scope"].text
+    assert "默认关闭" in result.document.fields["scope"].text
+    assert not any(c.get("target") == "scope" for c in h.calls)
 
 
 def test_failed_extraction_cannot_be_replaced_by_plausible_prose():
@@ -141,7 +141,7 @@ def test_code_examples_and_device_transfer_arrows_do_not_trigger_extraction():
     assert "3 ms" not in str(h.calls[0])
 
 
-def test_locked_metrics_cannot_silently_drop_other_measurement_rows():
+def test_compiled_table_complements_locked_prose_measurements():
     mod = agent_module()
     h = ScriptedHarness()
     source = items()[0].model_copy(
@@ -155,8 +155,10 @@ def test_locked_metrics_cannot_silently_drop_other_measurement_rows():
     result = mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
         "case", "Source", [source]
     )
-    assert any(i.code == "uncovered_measurements" for i in result.issues)
-    assert not result.structural_pass
+    assert not any(i.code == "uncovered_measurements" for i in result.issues)
+    assert len(result.tables.tables) == 1
+    measurement = result.document.fields["measurement"].text
+    assert "8→10 ms" in measurement and "12" in measurement and "6" in measurement
 
 
 def test_mixed_author_and_review_inputs_keep_source_identity():
@@ -169,22 +171,26 @@ def test_mixed_author_and_review_inputs_keep_source_identity():
     assert set(mixed["source_metadata"]) == set(mixed["sources"])
     review = next(k for k, v in mixed["sources"].items() if "Please add" in v)
     assert mixed["source_metadata"][review]["source_type"] == "review_comment"
-    assert mixed["source_metadata"][review]["locator"].endswith("/review")
+    origin = mixed["source_metadata"][review]["origin"]
+    assert mixed["source_origins"][origin]["locator"].endswith("/review")
 
 
-def test_validation_patch_preserves_author_only_source_boundary():
+def test_fixed_validation_preserves_author_only_source_boundary():
     mod = agent_module()
     h = ScriptedHarness()
     evidence = items()
     evidence[0] = evidence[0].model_copy(
         update={"text": evidence[0].text + "\nCorrectness: 3 prompts"}
     )
-    mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
+    result = mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
         "case", "Source", evidence
     )
-    patch = next(c for c in h.calls if c["task"] == "patch" and c["target"] == "validation")
-    assert all(v["source_type"] == "pr_body" for v in patch["source_metadata"].values())
-    assert "Please add" not in str(patch["sources"])
+    assert not any(
+        c.get("target") == "validation" or "validation" in c.get("fields", []) for c in h.calls
+    )
+    field = result.document.fields["validation"]
+    assert "3 条提示词" in field.text and "Please add" not in field.text
+    assert all(result.catalog.by_id()[sid].source_type == "pr_body" for sid in field.source_ids)
 
 
 def test_unbound_ancestor_context_is_a_gap_not_a_success():

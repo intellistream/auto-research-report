@@ -13,6 +13,8 @@ from sage_vllm_daily.contracts.editorial import (
     SourceRef,
     ValidationReport,
 )
+from sage_vllm_daily.editorial.facts import applicable_protocols, build_inventory
+from sage_vllm_daily.editorial.requirements import conditions_cover
 
 CONDITIONS = ("hardware", "model", "parallelism", "precision", "workload", "protocol")
 # Unit suffixes are intentionally allowed: 2.48s is a numeric observation.
@@ -79,7 +81,7 @@ def _unit_annotation_agrees(annotation, unit):
     return not annotation or annotation == unit.strip(" ()[]")
 
 
-def _metric_rows(metric, catalog, texts):
+def _metric_rows(metric, catalog, texts, bind_name=False):
     """Return bound row+header text; refuse layouts we cannot align deterministically."""
     values = [metric.baseline, metric.candidate] if metric.kind == "comparison" else [metric.value]
     by_id = catalog.by_id()
@@ -148,6 +150,14 @@ def _metric_rows(metric, catalog, texts):
                 and re.search(r"\b(after|candidate|new)\b", columns[2], re.I)
             ):
                 continue
+            if bind_name and not (
+                (_contains(cells[0], metric.name) and cells[0].strip() in ref.quote)
+                or all(
+                    _contains(column, metric.name) and column.strip() in cited[header.source_id]
+                    for column in columns[1:]
+                )
+            ):
+                continue
             shared = (
                 cells[0]
                 if _contains(cells[0], metric.name) and cells[0].strip() in ref.quote
@@ -164,7 +174,7 @@ def _metric_rows(metric, catalog, texts):
                     annotations.append(
                         re.sub(
                             r"\b(before|baseline|old|after|candidate|new)\b", "", column, flags=re.I
-                        )
+                        ).replace(metric.name, "")
                     )
             if not all(
                 _unit_annotation_agrees(annotation, metric.unit) for annotation in annotations
@@ -201,6 +211,19 @@ def _metric_rows(metric, catalog, texts):
                 continue
             parts = re.split(r"[:：]", full, maxsplit=1)
             prefix, observation = (parts[0], parts[1]) if len(parts) == 2 else ("", parts[0])
+            if bind_name and not _contains(prefix, metric.name):
+                # The explicit release layout has no prefix label. Its action
+                # is the name, and must immediately follow the numeric unit.
+                release = re.fullmatch(
+                    r"\s*[-+]?\d+(?:\.\d+)?\s*[KMGT]i?B(?:/card|/GPU|/device)?\s+"
+                    r"(?P<action>released|freed|saved)\b.*",
+                    full,
+                    re.I,
+                )
+                if not (
+                    metric.kind == "reported_delta" and release and metric.name == release["action"]
+                ):
+                    continue
             # Parenthesized value qualifiers are outside this conservative
             # prose layout; do not truncate them and hide a unit/scope conflict.
             if re.search(r"[()（）]", observation):
@@ -241,6 +264,9 @@ def _metric_rows(metric, catalog, texts):
 
 def validate_experiment(record: ExperimentRecord, catalog: SourceCatalog) -> ValidationReport:
     issues = []
+    inventory = build_inventory(catalog)
+    protocols = applicable_protocols(record, catalog, inventory)
+    protocol_ids = {r.source_id for fact in protocols for r in fact.evidence}
 
     def check(refs, target, numeric=False):
         texts, errors = _quotes(refs, catalog, record.group_id, numeric)
@@ -248,12 +274,50 @@ def validate_experiment(record: ExperimentRecord, catalog: SourceCatalog) -> Val
         return texts
 
     check(record.evidence, record.experiment_id)
+    if protocols and (
+        record.protocol is None
+        or any(
+            fact.raw_text not in record.protocol.value
+            or not all(ref in record.protocol.evidence for ref in fact.evidence)
+            for fact in protocols
+        )
+    ):
+        issues.append(
+            _issue(
+                "protocol",
+                "reported_condition_missing",
+                "source reports a performance protocol that was not extracted",
+            )
+        )
     for field in CONDITIONS:
         condition = getattr(record, field)
         if condition:
-            texts = check(condition.evidence, field)
-            if not any(_contains(text, condition.value) for text in texts):
+            if field == "protocol":
+                # Proven heading ancestry is the sole exception to group-local
+                # condition refs; numbers and all other conditions stay local.
+                texts, errors = _quotes(condition.evidence, catalog)
+                errors.extend(
+                    f"source outside experiment group: {r.source_id}"
+                    for r in condition.evidence
+                    if r.source_id in catalog.by_id()
+                    and catalog.by_id()[r.source_id].group_id != record.group_id
+                    and r.source_id not in protocol_ids
+                )
+                issues.extend(_issue(field, "invalid_evidence", error) for error in errors)
+            else:
+                texts = check(condition.evidence, field)
+            if not _contains("\n".join(texts), condition.value):
                 issues.append(_issue(field, "unbound_condition", condition.value))
+            if field == "workload":
+                test_ids = {r.source_id for t in inventory.tests for r in t.evidence}
+                if any(r.source_id in test_ids for r in condition.evidence):
+                    issues.append(
+                        _issue(
+                            field,
+                            "wrong_condition_role",
+                            "correctness-test evidence cannot supply a performance workload",
+                        )
+                    )
     seen = set()
     for metric in record.metrics:
         target = metric.metric_id
@@ -262,6 +326,8 @@ def validate_experiment(record: ExperimentRecord, catalog: SourceCatalog) -> Val
         seen.add(target)
         texts = check(metric.evidence, target, numeric=True)
         rows = _metric_rows(metric, catalog, texts)
+        if rows and not _metric_rows(metric, catalog, texts, bind_name=True):
+            issues.append(_issue(target, "metric_name_unbound", metric.name))
         # Unit evidence is metric-local (a cited table header may supply it).
         unit_pattern = (
             r"(?<![A-Za-z/])"
@@ -314,11 +380,13 @@ def validate_document(
                 errors.append(f"required text not anchored in source: {token}")
         issues.extend(_issue(name, "invalid_requirement", error, rid) for error in errors)
         field = document.fields.get(name)
+
+        def covered(form):
+            equation = conditions_cover(field.text, form)
+            return _contains(field.text, form) if equation is None else equation
+
         if field is None or not all(
-            any(
-                _contains(field.text, form)
-                for form in [token] + requirement.accepted_forms.get(token, [])
-            )
+            any(covered(form) for form in [token] + requirement.accepted_forms.get(token, []))
             for token in requirement.required_text
         ):
             issues.append(_issue(name, "missing_coverage", requirement.description, rid))

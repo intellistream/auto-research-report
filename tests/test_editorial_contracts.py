@@ -66,7 +66,7 @@ def record_data(catalog):
         "hardware": {"value": "Orion X7", "evidence": [ref(heading)]},
         "parallelism": {"value": "TP6", "evidence": [ref(heading)]},
         "precision": {"value": "FP16", "evidence": [ref(heading)]},
-        "protocol": {"value": "2 warmups + 7 runs", "evidence": [ref(protocol)]},
+        "protocol": {"value": protocol.text, "evidence": [ref(protocol)]},
         "model": None,
         "workload": None,
         "metrics": [
@@ -437,7 +437,7 @@ def test_single_observation_metric_types(api, kind, line, value, unit):
             dict(
                 kind=kind,
                 metric_id="m",
-                name="observed",
+                name=line.split(":", 1)[0],
                 unit=unit,
                 scope="per_device" if kind == "reported_delta" else "unspecified",
                 value=value,
@@ -525,7 +525,11 @@ def comparison_record(api, catalog, baseline, candidate, unit, scope="unspecifie
             dict(
                 kind="comparison",
                 metric_id="measure",
-                name="measurement",
+                name=(
+                    catalog.blocks[-1].text.strip().strip("|").split("|")[0].strip()
+                    if "|" in catalog.blocks[-1].text
+                    else catalog.blocks[-1].text.split(":", 1)[0]
+                ),
                 unit=unit,
                 scope=scope,
                 baseline=baseline,

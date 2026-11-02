@@ -17,11 +17,20 @@ from sage_vllm_daily.contracts.editorial import (
     ScopedPatch,
     SourceCatalog,
 )
+from sage_vllm_daily.contracts.editorial_facts import FactInventory
+from sage_vllm_daily.contracts.tables import TableCompilation
+from sage_vllm_daily.editorial.assembly import (
+    render_inventory,
+    render_metric_interpretation,
+    render_table_measurement,
+)
+from sage_vllm_daily.editorial.facts import build_inventory, enrich_experiment
 from sage_vllm_daily.editorial.pairs import explicit_metrics
 from sage_vllm_daily.editorial.patches import apply_patch, document_digest
 from sage_vllm_daily.editorial.render import render_experiment
 from sage_vllm_daily.editorial.requirements import bind_explicit_conditions, prose_requirements
 from sage_vllm_daily.editorial.sources import catalog_from_items
+from sage_vllm_daily.editorial.tables import compile_tables
 from sage_vllm_daily.editorial.validation import validate_document, validate_experiment
 from sage_vllm_daily.schemas import Contract, EvidenceItem
 
@@ -73,12 +82,16 @@ class EditorialResult(Contract):
     issues: list[EditorialIssue]
     attempts: list[dict]
     patches: list[dict]
+    tables: TableCompilation = Field(default_factory=TableCompilation)
+    inventory: FactInventory = Field(default_factory=FactInventory)
+    selected_cell_ids: list[str] = Field(default_factory=list)
+    selection_reason: str = "Explicit source-order selection; not a quality ranking"
     review_status: Literal["needs_review"] = "needs_review"
     semantic_status: Literal["needs_semantic_review"] = "needs_semantic_review"
 
     @property
     def structural_pass(self):
-        return bool(self.experiments) and not self.issues
+        return "measurement" in self.document.fields and not self.issues
 
 
 def _issue(field, code, message):
@@ -114,6 +127,12 @@ def _prose_blocks(catalog, author_only=False):
             continue
         selected.append(block)
     return selected
+
+
+def writing_material(catalog, *, excluded_ids=(), author_only=False):
+    """Remove compiled data cells, not whole sections containing limitations."""
+    excluded = set(excluded_ids)
+    return [b for b in _prose_blocks(catalog, author_only) if b.source_id not in excluded]
 
 
 class EditorialAgent:
@@ -166,18 +185,28 @@ class EditorialAgent:
                 return result
 
         schema = SourceBoundSchema
+        origins = {}
+        origin_keys = {}
+        group_keys = {}
+        for block in blocks:
+            identity = (block.item_id, block.locator)
+            if identity not in origin_keys:
+                key = f"o{len(origins) + 1}"
+                origin_keys[identity] = key
+                origins[key] = {"item_id": block.item_id, "locator": block.locator}
+            group_keys.setdefault(block.group_id, f"g{len(group_keys) + 1}")
         payload = {
             "task": task,
             "sources": {k: v.text for k, v in aliases.items()},
             "source_metadata": {
                 k: {
                     "source_type": v.source_type,
-                    "item_id": v.item_id,
-                    "locator": v.locator,
-                    "group_id": v.group_id,
+                    "origin": origin_keys[(v.item_id, v.locator)],
+                    "group": group_keys[v.group_id],
                 }
                 for k, v in aliases.items()
             },
+            "source_origins": origins,
             **extra,
         }
         if sum(len(b.text) for b in blocks) > self.max_source_chars:
@@ -233,14 +262,37 @@ class EditorialAgent:
             raise ValueError("Editorial budget belongs to another case")
         self.attempts = []
         catalog = catalog_from_items(items)
+        # All source types may contain tables; exclude every raw table from
+        # model prose input, while only author tables can supply measurements.
+        tables = compile_tables(items, catalog)
+        table_source_ids = {sid for t in tables.tables for sid in t.source_ids}
+        inventory = build_inventory(catalog, table_source_ids=table_source_ids)
+        table_items = {t.item_id for t in tables.tables}
         document = EditorialDocument(revision=1, fields={})
         experiments, problems, requirements, patches = [], [], [], []
-        extraction_catalog = SourceCatalog(blocks=_prose_blocks(catalog, author_only=True))
+        author_item_ids = {
+            i.item_id for i in items if i.source_type in {"pr_body", "arxiv_section", "arxiv_table"}
+        }
+        author_table_ids = {t.table_id for t in tables.tables if t.item_id in author_item_ids}
+        # Non-author tables are archived diagnostics, never selected performance
+        # evidence. Their parser issues do not invalidate an author measurement.
+        problems.extend(
+            i
+            for i in tables.issues
+            if any(i.issue_id.startswith(tid + ":") for tid in author_table_ids)
+        )
+        test_source_ids = {ref.source_id for test in inventory.tests for ref in test.evidence}
+        extraction_catalog = SourceCatalog(
+            blocks=writing_material(
+                catalog, excluded_ids=table_source_ids | test_source_ids, author_only=True
+            )
+        )
         groups = [
             blocks
             for blocks in extraction_catalog.groups().values()
             if blocks[0].source_type in {"pr_body", "arxiv_section", "arxiv_table"}
             and any(_measurement_candidate(b.text) for b in blocks)
+            and (blocks[0].item_id not in table_items or explicit_metrics(blocks))
         ]
         if len(groups) > self.max_groups:
             problems.append(
@@ -301,6 +353,7 @@ class EditorialAgent:
                         }
                     )
                     experiment = bind_explicit_conditions(experiment, blocks)
+                    experiment = enrich_experiment(experiment, catalog, inventory)
                     checked = validate_experiment(experiment, catalog)
                     if checked.structural_pass:
                         experiments.append(experiment)
@@ -309,23 +362,47 @@ class EditorialAgent:
             except Exception as exc:
                 problems.append(_issue(f"group{n}", "extraction_failed", type(exc).__name__))
         representative = None
+        author_tables = TableCompilation(
+            tables=[t for t in tables.tables if t.item_id in author_item_ids],
+            observations=[o for o in tables.observations if o.item_id in author_item_ids],
+        )
+        table_measurement, selected_cell_ids, table_id = render_table_measurement(
+            author_tables, catalog
+        )
         if experiments:
             representative = max(
                 experiments, key=lambda e: sum(m.kind == "comparison" for m in e.metrics)
             )
             measurement, requirements = render_experiment(representative, catalog)
             document.fields["measurement"] = measurement
-            other_groups = {
-                g[0].group_id for g in groups if g[0].group_id != representative.group_id
+        if table_measurement:
+            if "measurement" in document.fields:
+                current = document.fields["measurement"]
+                document.fields["measurement"] = EditorialField(
+                    text=current.text + "\n另有独立表格对照：" + table_measurement.text,
+                    source_ids=list(
+                        dict.fromkeys(current.source_ids + table_measurement.source_ids)
+                    ),
+                )
+            else:
+                document.fields["measurement"] = table_measurement
+        if "measurement" in document.fields:
+            document.fields.update(render_inventory(inventory, catalog))
+            if representative:
+                interpretation = render_metric_interpretation(representative)
+                if interpretation:
+                    document.fields["interpretation"] = interpretation
+            numeric_source_ids = {
+                r.source_id for e in experiments for m in e.metrics for r in m.evidence
             }
-            all_prose = [b for b in _prose_blocks(catalog) if b.group_id not in other_groups]
+            excluded_ids = table_source_ids | numeric_source_ids
+            all_prose = writing_material(catalog, excluded_ids=excluded_ids)
             prose_catalog = SourceCatalog(blocks=all_prose)
             requirements += prose_requirements(prose_catalog)
-            author = [b for b in _prose_blocks(catalog, True) if b.group_id not in other_groups]
+            author = writing_material(catalog, excluded_ids=excluded_ids, author_only=True)
             for task, fields, blocks in [
                 ("opening", ["headline", "location", "problem", "method"], author),
-                ("boundaries", ["scope", "delivery", "attribution"], all_prose),
-                ("validation", ["validation", "interpretation"], author),
+                ("boundaries", ["delivery", "attribution"], all_prose),
             ]:
                 schema = create_model(
                     "_Editorial" + task.title(),
@@ -344,7 +421,11 @@ class EditorialAgent:
                         schema,
                         fields=fields,
                         required=needed,
-                        representative=representative.model_dump(mode="json"),
+                        fixed_fields={
+                            name: field.text
+                            for name, field in document.fields.items()
+                            if name in {"scope", "validation", "interpretation"}
+                        },
                     )
                     for name, value in result.items():
                         if value is not None:
@@ -363,7 +444,12 @@ class EditorialAgent:
                     for i in validate_document(document, requirements, catalog).issues
                 )
             )[: self.max_patches]:
-                if target not in document.fields or target == "measurement":
+                if target not in document.fields or target in {
+                    "measurement",
+                    "scope",
+                    "validation",
+                    "interpretation",
+                }:
                     continue
                 issues = validate_document(document, requirements, catalog).issues
                 selected = [i for i in issues if i.target_field == target]
@@ -421,10 +507,14 @@ class EditorialAgent:
             title=title,
             catalog=catalog,
             experiments=experiments,
-            representative_id=representative.experiment_id if representative else None,
+            representative_id=table_id
+            or (representative.experiment_id if representative else None),
             document=document,
             requirements=requirements,
             issues=problems,
             attempts=self.attempts,
             patches=patches,
+            tables=tables,
+            inventory=inventory,
+            selected_cell_ids=selected_cell_ids,
         )

@@ -1,0 +1,106 @@
+[
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-bf2b1ecd2f4b54bd",
+      "object": "chat.completion",
+      "created": 1793614792,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"headline\": {\n    \"text\": \"DeepSeek V4/V4.1 视觉模型将多图调用打包至共享前向路径以提升推理速度\",\n    \"source_ids\": [\"s2\", \"s4\"]\n  },\n  \"location\": {\n    \"text\": \"在 DeepSeek V4 和 V4.1 的视觉编码器运行中，针对包含多张图像的调用，将原本逐图独立执行的操作改为通过 `forward_packed` 路径进行共享处理。\",\n    \"source_ids\": [\"s2\", \"s20\"]\n  },\n  \"problem\": {\n    \"text\": \"旧做法中 `_process_image_input` 对每张图像循环执行，导致每张图像都需独立触发 32 个块的核函数启动，造成额外的启动开销。\",\n    \"source_ids\": [\"s20\"]\n  },\n  \"method\": {\n    \"text\": \"作者通过 `forward_packed` 路径将同一调用中的多张图像打包，利用 `cu_seqlens` 实现每张图像独立的注意力计算，从而复用核函数启动；单图调用仍保留原路径，且保持输出位级一致。\",\n    \"source_ids\": [\"s2\", \"s6\", \"s20\", \"s21\"]\n  }\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 4418,
+        "total_tokens": 4710,
+        "completion_tokens": 292,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 604.5804657042027,
+        "generation_time_ms": 2266.855139285326,
+        "queue_time_ms": 0.009478069841861725,
+        "mean_itl_ms": 7.789880203729642,
+        "tokens_per_second": 101.69129319585241,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-bcf955b0f7ae3adf",
+      "object": "chat.completion",
+      "created": 1793614796,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"delivery\": null,\n  \"attribution\": null\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 4358,
+        "total_tokens": 4376,
+        "completion_tokens": 18,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 538.4683776646852,
+        "generation_time_ms": 323.89097567647696,
+        "queue_time_ms": 0.04454050213098526,
+        "mean_itl_ms": 19.05241033391041,
+        "tokens_per_second": 20.872968943005056,
+        "speculative_decoding": null
+      }
+    }
+  }
+]

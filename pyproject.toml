@@ -12,6 +12,7 @@ dependencies = [
   "isage==0.3.2.4",
   "pydantic==2.14.1",
   "httpx==0.28.1",
+  "markdown-it-py==4.0.0",
 ]
 
 [project.optional-dependencies]
@@ -41,6 +42,9 @@ line-length = 100
 extend-exclude = [
   "docs/quality-cases/a7-auto-20370/experiment-code",
   "docs/quality-cases/editorial-contracts-20261102/implementation-final",
+  "docs/quality-cases/editorial-facts-tables-20261102/implementation-run1",
+  "docs/quality-cases/editorial-facts-tables-20261102/implementation-run2",
+  "docs/quality-cases/editorial-facts-tables-20261102/implementation-run3",
 ]
 
 [tool.ruff.lint]

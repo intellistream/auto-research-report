@@ -32,7 +32,7 @@ def render_experiment(experiment, catalog):
                 target_field="measurement",
                 description=f"保留该实验的 {key}",
                 evidence=bound.evidence,
-                required_text=[bound.value],
+                required_text=[line for line in bound.value.splitlines() if line.strip()],
             )
         )
     metrics = []

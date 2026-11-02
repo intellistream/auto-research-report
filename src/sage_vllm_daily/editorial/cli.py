@@ -89,6 +89,8 @@ def implementation_fingerprints():
         *sorted((package / "editorial").glob("*.py")),
         package / "agents" / "editorial.py",
         package / "contracts" / "editorial.py",
+        package / "contracts" / "editorial_facts.py",
+        package / "contracts" / "tables.py",
         *sorted((package / "agents" / "prompts").glob("editorial_*.md")),
     ]
     return {
