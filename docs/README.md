@@ -19,6 +19,7 @@
 | 统一工作流协议与示例 | [operator-contracts](operator-contracts.md)、[workflow索引](../examples/workflow/index.json)；适用阶段以原文为准 |
 | v2证据约束 | [evidence-contract-v2](evidence-contract-v2.md) |
 | 报告验收 | [report-acceptance](report-acceptance.md) |
+| 日报输出模板草案 | [十章格式、字段拼接与优化位置图母版](templates/daily-report/README.md)；拟议格式，尚未接入生产链 |
 | 评估 | [examples/eval](../examples/eval/README.md) |
 | 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |

@@ -1,0 +1,10 @@
+{
+  "startup": [],
+  "scheduling": [],
+  "prefill": [],
+  "pd_transfer": [],
+  "decode": [],
+  "speculative": [],
+  "output_return": [],
+  "resource_reclaim": []
+}
