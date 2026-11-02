@@ -38,7 +38,15 @@ from sage_vllm_daily.retrieval.pipeline import (
 from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher
 from sage_vllm_daily.review.loop import CompositeReviewer
 from sage_vllm_daily.runtime.card import EmptyBatch
-from sage_vllm_daily.schemas import EvidenceCardV2, EvidenceItem, LoopGuardConfig, ReviewIssue
+from sage_vllm_daily.schemas import (
+    AnalysisUnit,
+    EvidenceCardV2,
+    EvidenceItem,
+    LoopGuardConfig,
+    PaperEvent,
+    ReviewIssue,
+    Snapshot,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
@@ -343,12 +351,100 @@ def analyze_events():
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
+    # Two scopes at once: a pull request whose day produced two events, and a paper.
+    # The PR becomes one analysis with an unknown code version; the paper carries no
+    # repository or PR number anywhere in the batch.
+    merged = event.model_copy(
+        update={"event_id": f"{event.event_id}:merged", "event_type": "merged"}
+    )
+    paper = PaperEvent(
+        event_id="synthetic-paper-1:first_submission",
+        arxiv_id="2407.00001",
+        version="v1",
+        title="Synthetic paged cache paper",
+        url="https://arxiv.org/abs/2407.00001v1",
+        event_type="first_submission",
+        occurred_at=event.occurred_at,
+        observed_at=event.observed_at,
+        abstract="Synthetic abstract about paged caches.",
+        provenance="synthetic",
+    )
+    unit_batch = PreparedInput(
+        snapshot=Snapshot(collection_complete=True, events=[event, merged, paper]),
+        events=[event, merged, paper],
+        units=[
+            AnalysisUnit.create(
+                source_type="github",
+                source_identity=f"{event.repository}#{event.pr_number}",
+                version_identity=None,
+                event_ids=[event.event_id, merged.event_id],
+                title=event.title,
+                url=str(event.url),
+            ),
+            AnalysisUnit.create(
+                source_type="arxiv",
+                source_identity=paper.arxiv_id,
+                version_identity=paper.version,
+                event_ids=[paper.event_id],
+                title=paper.title,
+                url=str(paper.url),
+            ),
+        ],
+        evidence=[
+            attachment,
+            attachment.model_copy(update={"event_id": merged.event_id}),
+            EvidenceAttachment(
+                event_id=paper.event_id,
+                record_id="synthetic-paper-record",
+                material_id="synthetic-paper-material",
+                sha256=hashlib.sha256(paper.abstract.encode("utf-8")).hexdigest(),
+                item=EvidenceItem(
+                    item_id="synthetic-paper-material",
+                    source_type="arxiv_abstract",
+                    locator=str(paper.url),
+                    text=paper.abstract,
+                    retrieved_at=paper.observed_at,
+                    retrieved_round=0,
+                ),
+            ),
+        ],
+    ).apply_to()
+    paper_analysis = {
+        "relevant": True,
+        "relevance_reason": "Synthetic paper about serving.",
+        "category": "kv_cache",
+        "problem": "Synthetic paper problem.",
+        "mechanism": "Synthetic paper mechanism.",
+        "evidence_level": "proposal",
+        "performance_summary": None,
+        "limitations": [],
+        "evidence_quotes": [paper.abstract],
+    }
+    units = AnalyzeEvents(
+        {
+            # A unit card may only quote archived evidence, so the quote is the
+            # attached item rather than the synthetic event body.
+            unit_batch["units"][0].unit_id: {
+                **annotations[event.event_id],
+                "evidence_quotes": [text],
+            },
+            unit_batch["units"][1].unit_id: paper_analysis,
+        },
+        None,
+        guard(),
+    ).execute(unit_batch)
+    assert len(units["cards"]) == 2
+    assert [len(card.events) for card in units["cards"]] == [2, 1]
+    assert units["cards"][0].card_id.endswith("@unknown")
     return {
         "cards": 3,
         "analysis_source": "fixture",
         "budget_entries": 0,
         "handed_off_evidence_items": len(with_evidence["cards"][0].evidence_items),
         "missing_annotation": error,
+        "unit_cards": len(units["cards"]),
+        "unit_event_counts": [len(card.events) for card in units["cards"]],
+        "unit_ids": [card.card_id for card in units["cards"]],
     }
 
 

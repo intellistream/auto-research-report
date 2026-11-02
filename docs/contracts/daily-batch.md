@@ -5,8 +5,8 @@
 | 阶段 | 使用/增加字段 | 数据粒度 |
 | --- | --- | --- |
 | SnapshotSource | snapshot: Snapshot | 一个快照批次 |
-| SelectDailyEvents | 增加events: list[RawEvent] | 同一批次，筛日去重后 |
-| AnalyzeEvents | 增加cards、trace: GraphTrace、budgets: dict[id,Budget] | 每批包含所有初版卡 |
+| SelectDailyEvents | 增加events: list[InputEvent] | 同一批次，筛日去重后 |
+| AnalyzeEvents | 增加cards、trace: GraphTrace、budgets: dict[id,Budget] | 每批包含所有初版卡；`units` 非空时每单位一张 |
 | ExplodeCards | 建CardBatch和expected_ids，初始化review_log，生成CardMessage/EmptyBatch | 每卡一条，或零卡标记 |
 | CollectCards | 收齐后恢复batch.cards与review_log | 一个完整批次 |
 | RenderDraft | report_structured、report | 结构报告和Markdown |
@@ -23,6 +23,7 @@ run_pipeline在构图前检查采集完整性、来源provenance、max_events正
 
 ```python
 schema_version: Literal["1.0"] = "1.0"
+source_type: Literal["github"] = "github"
 event_id: str = Field(min_length=1)
 repository: Repository
 pr_number: int = Field(gt=0)
@@ -44,5 +45,28 @@ provenance: Literal["github", "synthetic"]
 schema_version: Literal["1.0"] = "1.0"
 collection_complete: bool
 collection_notes: list[str] = Field(default_factory=list)
-events: list[RawEvent]
+events: list[InputEvent]
 ```
+
+`InputEvent = RawEvent | PaperEvent`。同一快照可以同时包含两类事件。
+
+### PaperEvent
+
+定义：schemas.py 中的 `PaperEvent`。论文事件是独立类型，避免在 GitHub 事件上留空 PR 字段。
+
+```python
+schema_version: Literal["1.0"] = "1.0"
+source_type: Literal["arxiv"] = "arxiv"
+event_id: str = Field(min_length=1)
+arxiv_id: str = Field(min_length=1)
+version: str | None = None
+title: str = Field(min_length=1)
+url: HttpUrl
+event_type: Literal["first_submission", "version_update"]
+occurred_at: AwareDatetime
+observed_at: AwareDatetime
+abstract: str = Field(min_length=1)
+provenance: Literal["arxiv", "synthetic"]
+```
+
+校验：`observed_at ≥ occurred_at`；`url` 必须以 `/abs/{arxiv_id}` 结尾，`vN` 后缀必须与 `version` 完全一致（两者同为 `None` 或同为 `vN`）；`abstract` 不叫 `body`，因为归档到的论文文本是摘要，不能冒充全文。

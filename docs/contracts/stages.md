@@ -5,7 +5,7 @@
 | 阶段 | 输入 | 输出 | 关键约束 |
 | --- | --- | --- | --- |
 | 搜索与输入准备 | Snapshot 或已验证采集包、日期、事件上限 | PreparedInput | 采集完整；事件唯一且与原快照一致；筛日、选材料与字符预算由输入准备节点执行，缺失原因记入 `evidence_gaps` |
-| 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 每个事件有一张卡，卡片身份与原事件相符，顺序与输入一致；已交接首轮证据原样进入卡片 |
+| 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 默认每个事件一张卡；声明 `units` 时每个分析单位一张卡，卡片身份与单位相符、顺序与 `units` 一致；已交接首轮证据原样进入卡片 |
 | 审查与修订 | AnalyzedBatch、审查配置 | ReviewedBatch | 卡片终结或显式关闭审查；保留逐轮记录；关闭审查不代表通过 |
 | 报告 | ReviewedBatch、报告配置 | ReportBatch | 结构报告、Markdown、报告审查状态与日志齐全 |
 
@@ -31,7 +31,31 @@
 
 缺口会阻止卡片自动通过：审查节点在本事件存在缺口、且卡上没有属于同一 PR 的补查证据（`retrieved_round>0` 且 locator 与事件仓库/编号一致）时把 `pass` 改为 `escalate`；补查成功后才解除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
 
-卡片仍是**事件级**：同一 PR 的多个事件共享同一批材料，卡片描述的是该事件（`occurred_at`），材料本身是捕获状态（`temporality`），不是该事件发生时的历史文本。分析、审查与报告都不得把整个 PR 的改动表述为当天事件的改动。
+卡片有两种作用域，由 `EvidenceCard` 的互斥校验决定：
+
+- **单事件卡**（默认，旧形态）：`event` 非空，卡片描述该事件（`occurred_at`），`card_id` 为 `event_id`。材料本身是捕获状态（`temporality`），不是该事件发生时的历史文本。
+- **单位卡**：`unit` 非空且 `events` 列出该单位覆盖的全部事件，`card_id` 为 `unit_id`。卡片描述被分析的代码版本或论文版本，事件列表说明当天为什么关注它。
+
+分析、审查与报告都不得把整个 PR 的改动表述为某一条事件发生时刻的改动。单位卡因此不能用某条事件的正文充当单位正文：它的逐字引用只能来自 `evidence_items`。
+
+## 分析单位与来源无关事件
+
+事件决定候选，版本决定分析对象。`AnalysisUnit`（`schemas.py`）是分析身份，不是新的卡片模型：
+
+| 字段 | 语义 |
+| --- | --- |
+| `unit_id` | `源:标识@版本`；版本未证实时以 `@unknown` 结尾，永不与已知版本相等 |
+| `source_type` | `github` 或 `arxiv` |
+| `source_identity` | `vllm-project/vllm#12345` 或 `2407.08608`（类型不重复出现在标识里） |
+| `version_identity` | 40 位 head commit SHA、`v2` 形式的 arXiv 版本，或 `None` |
+| `event_ids` | 按入选顺序列出的事件 ID；至少一个 |
+| `title` / `url` | 被分析对象自身的标题与链接，不从某条事件里挑代表 |
+
+`PreparedInput.units` 默认为空，表示旧的逐事件映射；非空时必须**恰好分区** `events`：没有事件被两个单位认领、没有一个入选事件漏掉、单位内每个事件与单位的来源与版本一致。这条校验是"同一 PR 同一版本聚合、不同版本隔离、版本未知不伪造成已知"的唯一落点。
+
+论文事件是独立类型 `PaperEvent`，不是填了空值的 `RawEvent`：它有 `arxiv_id`、`version`、`abstract`、`first_submission`/`version_update`，没有 `repository`、`pr_number` 或 `status`。`url` 的 `vN` 后缀必须与 `version` 一致，不允许用未固定版本的地址冒充已固定版本。`InputEvent = RawEvent | PaperEvent` 是普通联合而非判别联合：旧归档没有 `source_type` 判别值，而两个模型的必填字段互斥，选择仍然唯一。
+
+`AnalysisFailure.event_id` 记录失败作用域的卡片身份：单事件模式是事件 ID，单位模式是单位 ID。失败仍按分析记账，不按事件记账。
 
 `evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
 
@@ -61,4 +85,4 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 离线阶段只接受 synthetic provenance，日期必须与筛选事件一致。分析阶段必须提供 fixture annotations；报告阶段不能接受尚未终结且未显式关闭审查的卡片。阶段输出可按顺序作为下一阶段输入，具体命令见[离线调试](../offline-debugging.md)。
 
-搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认快照链不变。仍只投影 GitHub 事件，arXiv 材料尚未进入首次分析；论文与来源的映射需要来源和分析维护者共同完成，不能把此页理解为已经完成多来源主链。
+搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认快照链不变。仍只投影 GitHub 事件，arXiv 材料尚未进入首次分析；本页的单位与论文事件契约只说明**分析侧已能承载**它们，采集侧的生产接线属后续阶段，不能把此页理解为已经完成多来源主链。
