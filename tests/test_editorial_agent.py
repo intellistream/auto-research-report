@@ -1,0 +1,231 @@
+"""The real editorial path binds experiments before drafting or accepting repairs."""
+
+import importlib
+import importlib.util
+import json
+
+from sage_vllm_daily.agents import Budget
+from sage_vllm_daily.schemas import EvidenceItem
+
+
+def agent_module():
+    name = "sage_vllm_daily.agents.editorial"
+    assert importlib.util.find_spec(name), "The bounded editorial path is missing"
+    return importlib.import_module(name)
+
+
+def items():
+    return [
+        EvidenceItem(
+            item_id="pr",
+            source_type="pr_body",
+            locator="https://example.invalid/pr",
+            text="New lookup keeps data on host.\nRequires Model Runner V2, FP8. Disabled by default.\nGPU Z9, TP3, FP8:\nLatency: 8 ms → 10 ms",
+            retrieved_at="2026-11-02T00:00:00Z",
+            retrieved_round=0,
+        ),
+        EvidenceItem(
+            item_id="review",
+            source_type="review_comment",
+            locator="https://example.invalid/review",
+            text="Please add a test; this is a recommendation, not implemented.",
+            retrieved_at="2026-11-02T00:00:00Z",
+            retrieved_round=0,
+        ),
+    ]
+
+
+class ScriptedHarness:
+    def __init__(self, invalid=False):
+        self.calls = []
+        self.invalid = invalid
+
+    def run_structured(self, role, system, user, schema, budget):
+        data = json.loads(user)
+        self.calls.append(data)
+        sources = data["sources"]
+        if data["task"] == "extract":
+            if self.invalid:
+                return schema.model_validate({"experiments": [], "gaps": ["No usable pair"]})
+            head = next(k for k, v in sources.items() if "GPU Z9" in v)
+            row = next(k for k, v in sources.items() if "Latency:" in v)
+
+            def bound(v):
+                return {"value": v, "evidence": [{"source_id": head, "quote": sources[head]}]}
+
+            entry = {
+                "evidence": [{"source_id": head, "quote": sources[head]}],
+                "hardware": bound("GPU Z9"),
+                "parallelism": bound("TP3"),
+                "precision": bound("FP8"),
+                "model": None,
+                "workload": None,
+                "protocol": None,
+                "metrics": [
+                    {
+                        "metric_id": "lat",
+                        "name": "Latency",
+                        "kind": "comparison",
+                        "baseline": "8",
+                        "candidate": "10",
+                        "unit": "ms",
+                        "scope": "unspecified",
+                        "evidence": [{"source_id": row, "quote": sources[row]}],
+                    }
+                ],
+            }
+            if data.get("locked_metrics"):
+                entry.pop("metrics")
+            return schema.model_validate({"experiments": [entry], "gaps": []})
+        if data["task"] == "patch":
+            return schema.model_validate({"replacement": data["current"]})
+        field = {"text": "引用存在，但遗漏必须写出的条件。", "source_ids": list(sources)}
+        return schema.model_validate({k: field for k in data["fields"]})
+
+
+def test_bound_measurements_survive_incomplete_prose_and_noop_patch():
+    mod = agent_module()
+    h = ScriptedHarness()
+    agent = mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0))
+    result = agent.write("case", "A synthetic source", items())
+    text = result.document.fields["measurement"].text
+    assert all(x in text for x in ("GPU Z9", "TP3", "FP8", "8→10 ms"))
+    assert result.review_status == "needs_review" and not result.structural_pass
+    assert any(r.get("status") == "rejected" for r in result.patches)
+    assert "Please add" not in json.dumps(next(c for c in h.calls if c["task"] == "opening"))
+    assert result.document.fields["scope"].text == "引用存在，但遗漏必须写出的条件。"
+    assert sum(c["task"] == "patch" for c in h.calls) <= 3
+
+
+def test_failed_extraction_cannot_be_replaced_by_plausible_prose():
+    mod = agent_module()
+    h = ScriptedHarness(invalid=True)
+    result = mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
+        "case", "Source", items()
+    )
+    assert not result.experiments and not result.structural_pass
+    assert all(c["task"] == "extract" for c in h.calls)
+    assert result.document.fields == {}
+
+
+def test_model_does_not_see_another_experiment_group():
+    mod = agent_module()
+    h = ScriptedHarness(invalid=True)
+    source = items()[0].model_copy(
+        update={"text": "GPU A:\nTime: 8 ms → 10 ms\nGPU B:\nTime: 20 ms → 30 ms"}
+    )
+    mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
+        "case", "Source", [source]
+    )
+    calls = [c for c in h.calls if c["task"] == "extract"]
+    assert len(calls) == 2
+    assert all(not ("GPU A" in str(c) and "GPU B" in str(c)) for c in calls)
+
+
+def test_code_examples_and_device_transfer_arrows_do_not_trigger_extraction():
+    mod = agent_module()
+    h = ScriptedHarness(invalid=True)
+    source = items()[0].model_copy(
+        update={
+            "text": (
+                "## Tests\nChecks no GPU<->CPU sync.\n```text\nLatency: 3 ms → 8 ms\n```\n"
+                "## Measurements\nGPU A:\nTime: 8 ms → 10 ms"
+            )
+        }
+    )
+    mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
+        "case", "Source", [source]
+    )
+    assert len(h.calls) == 1
+    assert "GPU<->CPU" not in str(h.calls[0])
+    assert "3 ms" not in str(h.calls[0])
+
+
+def test_locked_metrics_cannot_silently_drop_other_measurement_rows():
+    mod = agent_module()
+    h = ScriptedHarness()
+    source = items()[0].model_copy(
+        update={
+            "text": (
+                "GPU Z9, TP3, FP8:\nLatency: 8 ms → 10 ms\n"
+                "| Metric | Before (GiB) | After (GiB) |\n|---|---|---|\n| Memory |12|6|"
+            )
+        }
+    )
+    result = mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
+        "case", "Source", [source]
+    )
+    assert any(i.code == "uncovered_measurements" for i in result.issues)
+    assert not result.structural_pass
+
+
+def test_mixed_author_and_review_inputs_keep_source_identity():
+    mod = agent_module()
+    h = ScriptedHarness()
+    mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
+        "case", "Source", items()
+    )
+    mixed = next(c for c in h.calls if c["task"] == "boundaries")
+    assert set(mixed["source_metadata"]) == set(mixed["sources"])
+    review = next(k for k, v in mixed["sources"].items() if "Please add" in v)
+    assert mixed["source_metadata"][review]["source_type"] == "review_comment"
+    assert mixed["source_metadata"][review]["locator"].endswith("/review")
+
+
+def test_validation_patch_preserves_author_only_source_boundary():
+    mod = agent_module()
+    h = ScriptedHarness()
+    evidence = items()
+    evidence[0] = evidence[0].model_copy(
+        update={"text": evidence[0].text + "\nCorrectness: 3 prompts"}
+    )
+    mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
+        "case", "Source", evidence
+    )
+    patch = next(c for c in h.calls if c["task"] == "patch" and c["target"] == "validation")
+    assert all(v["source_type"] == "pr_body" for v in patch["source_metadata"].values())
+    assert "Please add" not in str(patch["sources"])
+
+
+def test_unbound_ancestor_context_is_a_gap_not_a_success():
+    mod = agent_module()
+
+    class UnknownContext(ScriptedHarness):
+        def run_structured(self, role, system, user, schema, budget):
+            data = json.loads(user)
+            if data["task"] != "extract":
+                return super().run_structured(role, system, user, schema, budget)
+            self.calls.append(data)
+            first = next(iter(data["sources"]))
+            return schema.model_validate(
+                {
+                    "experiments": [
+                        {
+                            "evidence": [{"source_id": first, "quote": data["sources"][first]}],
+                            **{
+                                k: None
+                                for k in (
+                                    "hardware",
+                                    "model",
+                                    "parallelism",
+                                    "precision",
+                                    "workload",
+                                    "protocol",
+                                )
+                            },
+                        }
+                    ],
+                    "gaps": [],
+                }
+            )
+
+    h = UnknownContext()
+    source = items()[0].model_copy(
+        update={"text": "## GPU Z9, TP3, FP8\n### Benchmark\nLatency: 5 ms → 3 ms"}
+    )
+    result = mod.EditorialAgent(h, Budget("case", max_tokens=30000, max_tool_calls=0)).write(
+        "case", "Source", [source]
+    )
+    assert result.experiments
+    assert not result.structural_pass
+    assert any(i.code == "inherited_context_unbound" for i in result.issues)

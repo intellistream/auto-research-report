@@ -1,0 +1,26 @@
+[
+  {
+    "role": "assistant",
+    "content": "{\n  \"experiments\": [\n    {\n      \"evidence\": [\n        {\n          \"source_id\": \"s1\",\n          \"quote\": \"  Ascend 910 (A3), TP8, BF16:\"\n        }\n      ],\n      \"hardware\": {\n        \"value\": \"Ascend 910 (A3)\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 910 (A3), TP8, BF16:\"\n          }\n        ]\n      },\n      \"model\": null,\n      \"parallelism\": {\n        \"value\": \"TP8\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 910 (A3), TP8, BF16:\"\n          }\n        ]\n      },\n      \"precision\": {\n        \"value\": \"BF16\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 910 (A3), TP8, BF16:\"\n          }\n        ]\n      },\n      \"workload\": null,\n      \"protocol\": {\n        \"value\": \"Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state)\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s4\",\n            \"quote\": \"  - Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state):\"\n          }\n        ]\n      }\n    }\n  ],\n  \"gaps\": []\n}"
+  },
+  {
+    "role": "assistant",
+    "content": "{\n  \"experiments\": [\n    {\n      \"evidence\": [\n        {\n          \"source_id\": \"s1\",\n          \"quote\": \"  Ascend 950 (A5), TP4:\"\n        },\n        {\n          \"source_id\": \"s2\",\n          \"quote\": \"  23.84 GiB/card released from NPU to host\"\n        },\n        {\n          \"source_id\": \"s5\",\n          \"quote\": \"  vLLM version: 0.32.0\"\n        },\n        {\n          \"source_id\": \"s6\",\n          \"quote\": \"  vLLM main: 82fa35709\"\n        }\n      ],\n      \"hardware\": {\n        \"value\": \"Ascend 950 (A5)\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 950 (A5), TP4:\"\n          }\n        ]\n      },\n      \"model\": null,\n      \"parallelism\": {\n        \"value\": \"TP4\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 950 (A5), TP4:\"\n          }\n        ]\n      },\n      \"precision\": null,\n      \"workload\": null,\n      \"protocol\": null\n    }\n  ],\n  \"gaps\": []\n}"
+  },
+  {
+    "role": "assistant",
+    "content": "{\n  \"headline\": {\n    \"text\": \"为Qwen3.8-Next在昇腾平台启用BF16 PLE/ngram嵌入主机关外卸载与ETP分片\",\n    \"source_ids\": [\"s2\", \"s9\"]\n  },\n  \"location\": {\n    \"text\": \"在Qwen3.8-Next模型运行中，将PLE表驻留于CANN注册的DDR主机内存，通过掩码Triton核从NPU直接抓取行，保留检查点加载、TP归约及图销毁时的主机所有权。\",\n    \"source_ids\": [\"s3\", \"s4\"]\n  },\n  \"problem\": {\n    \"text\": \"旧方案中PLE表驻留于NPU显存，导致单卡权重内存占用较高，压缩了可用于其他组件的显存预算。\",\n    \"source_ids\": [\"s15\"]\n  },\n  \"method\": {\n    \"text\": \"作者报告通过新增opt-in的cpu_offload配置选项，在BF16 PLE表、PCP=DCP=1及ETP=TP条件下，将PLE表分片至TP秩并驻留DDR，实现了权重显存占用降低，但伴随KV缓存占用增加及稳态延迟和吞吐的轻微变化。\",\n    \"source_ids\": [\"s3\", \"s4\", \"s6\", \"s7\", \"s15\", \"s16\", \"s17\", \"s18\"]\n  }\n}"
+  },
+  {
+    "role": "assistant",
+    "content": "{\n  \"scope\": {\n    \"text\": \"默认关闭，需启用 Model Runner V2、BF16、PCP=DCP=1 且 ETP=TP；不支持共享表、THP、弹性 EP 及 ubatching。\",\n    \"source_ids\": [\n      \"s17\",\n      \"s19\"\n    ]\n  },\n  \"delivery\": {\n    \"text\": \"评审指出代码未检查 DP 和 PP 是否均为 1，且未包含 HC-SP 对应的 MTP/PLE 填充与 Ascend MoE 归约修复。\",\n    \"source_ids\": [\n      \"s5\",\n      \"s7\"\n    ]\n  },\n  \"attribution\": {\n    \"text\": \"当前测试未覆盖 ETP 与 TP 不相等的独立分支，该分支的组构建逻辑未被验证。\",\n    \"source_ids\": [\n      \"s9\",\n      \"s10\"\n    ]\n  }\n}"
+  },
+  {
+    "role": "assistant",
+    "content": "{\n  \"validation\": {\n    \"text\": \"作者报告在 Ascend 910 (A3)、TP8、BF16 配置下，通过 Fair A/B 对比（独立冷启动、1 次预热 +5 个稳态）验证了 3 个提示词的正确性；该规模仅能代表特定硬件与并行策略下的行为，不能证明其他配置或全量场景的正确性。\",\n    \"source_ids\": [\n      \"s11\",\n      \"s14\",\n      \"s13\"\n    ]\n  },\n  \"interpretation\": {\n    \"text\": \"该代表实验表明，启用 BF16 PLE 主机卸载在显著降低单卡权重显存占用的同时，带来了 KV 缓存增长、稳态延迟微增及吞吐量轻微下降的代价。\",\n    \"source_ids\": [\n      \"s15\",\n      \"s16\",\n      \"s17\",\n      \"s18\"\n    ]\n  }\n}"
+  },
+  {
+    "role": "assistant",
+    "content": "{\n  \"replacement\": {\n    \"text\": \"默认关闭，需启用 Model Runner V2、BF16、PCP=DCP=1 且 ETP=TP；不支持共享表、THP、弹性 EP 及 ubatching；要求 DP=PP=PCP=DCP=1。\",\n    \"source_ids\": [\n      \"s7\",\n      \"s17\",\n      \"s19\"\n    ]\n  }\n}"
+  }
+]

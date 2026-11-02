@@ -12,5 +12,6 @@
 | [证据与审查](evidence-and-review.md) | v1/v2卡、ReviewState、问题/结果、预算配置；schemas.py、evidence.py |
 | [报告与产物](report-and-artifacts.md) | StructuredReport、栏目/条目、运行文件；reporting.py、pipeline.py |
 | [采集与检查点](collection.md) | RetrievalRequest、CollectionBundle、CollectionCheckpoint；retrieval/contracts.py、contracts/research.py |
+| [单条写作约束](../editorial-entry.md) | SourceCatalog、ExperimentRecord、CoverageRequirement、EditorialDocument、ScopedPatch；contracts/editorial.py。仅用于 opt-in write-entry，不改变默认阶段协议 |
 
 字段声明摘自手册所核对的源码版本，校验器仍以源码为准。不要由Python字段表推定全部对象能直接JSON序列化，也不要将内容轮次视为schema版本。修改类型时，在同一PR同步调用方、相应页面和样例。
