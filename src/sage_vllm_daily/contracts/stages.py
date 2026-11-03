@@ -7,8 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from sage_vllm_daily.reporting import StructuredReport
 from sage_vllm_daily.schemas import (
+    AnalysisSubject,
     EvidenceCard,
     EvidenceItem,
+    InputEvent,
+    PaperSubject,
     PullRequestSubject,
     RawEvent,
     Snapshot,
@@ -118,8 +121,8 @@ class PreparedInput(Handoff):
     snapshot: Snapshot
     # Compatibility event projection. Collection-backed analysis uses `subjects`
     # as the card units while retaining these dated events for older consumers.
-    events: list[RawEvent]
-    subjects: list[PullRequestSubject] = Field(default_factory=list)
+    events: list[InputEvent]
+    subjects: list[AnalysisSubject] = Field(default_factory=list)
     # Optional so old batches and checkpoints keep validating unchanged.
     evidence: list[EvidenceAttachment] = Field(default_factory=list)
     evidence_gaps: list[EvidenceGap] = Field(default_factory=list)
@@ -140,30 +143,37 @@ class PreparedInput(Handoff):
             raise ValueError("Selected event does not match snapshot")
         subject_ids = [subject.subject_id for subject in self.subjects]
         if len(subject_ids) != len(set(subject_ids)):
-            raise ValueError("Duplicate PR analysis subject")
+            raise ValueError("Duplicate analysis subject")
         if self.subjects:
             selected_events = {event.event_id: event for event in self.events}
             activity_ids = [
                 event.event_id for subject in self.subjects for event in subject.activity_events
             ]
             if len(activity_ids) != len(set(activity_ids)):
-                raise ValueError("One source event cannot belong to multiple PR subjects")
+                raise ValueError("One source event cannot belong to multiple analysis subjects")
             if set(activity_ids) != set(ids):
-                raise ValueError("PR subjects must account for every selected event")
+                raise ValueError("Analysis subjects must account for every selected event")
             for subject in self.subjects:
                 for activity in subject.activity_events:
                     event = selected_events[activity.event_id]
-                    if (event.repository, event.pr_number) != (
-                        subject.repository,
-                        subject.pr_number,
-                    ):
-                        raise ValueError("PR subject contains an event from another pull request")
-                    if event.occurred_at != activity.occurred_at:
-                        raise ValueError("PR activity timestamp does not match the selected event")
+                    if isinstance(subject, PullRequestSubject):
+                        if not isinstance(event, RawEvent) or (
+                            event.repository,
+                            event.pr_number,
+                        ) != (subject.repository, subject.pr_number):
+                            raise ValueError(
+                                "PR subject contains an event from another pull request"
+                            )
+                        if event.occurred_at != activity.occurred_at:
+                            raise ValueError(
+                                "PR activity timestamp does not match the selected event"
+                            )
+                    elif isinstance(subject, PaperSubject) and event != activity:
+                        raise ValueError("Paper subject event does not match the selected event")
         return self
 
-    def analysis_inputs(self) -> list[RawEvent | PullRequestSubject]:
-        """Return the card units: PR subjects for collection input, events otherwise."""
+    def analysis_inputs(self) -> list[InputEvent | AnalysisSubject]:
+        """Return collection subjects, or legacy events when no subjects exist."""
         return list(self.subjects or self.events)
 
     def analysis_ids(self) -> set[str]:
@@ -274,6 +284,9 @@ class ReportBatch(RenderedBatch):
 
 
 class AnalysisFailure(Handoff):
+    # The identity of the analysis that failed: an event ID for single-event cards,
+    # a subject ID for subject cards. Failure is reported per analysis, not per event,
+    # because that is the granularity a rerun would address.
     event_id: str
     stage: Literal["analysis"] = "analysis"
     error_type: str

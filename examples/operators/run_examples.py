@@ -38,7 +38,15 @@ from sage_vllm_daily.retrieval.pipeline import (
 from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher
 from sage_vllm_daily.review.loop import CompositeReviewer
 from sage_vllm_daily.runtime.card import EmptyBatch
-from sage_vllm_daily.schemas import EvidenceCardV2, EvidenceItem, LoopGuardConfig, ReviewIssue
+from sage_vllm_daily.schemas import (
+    EvidenceCardV2,
+    EvidenceItem,
+    LoopGuardConfig,
+    PaperEvent,
+    PaperSubject,
+    ReviewIssue,
+    Snapshot,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
@@ -426,6 +434,74 @@ def analyze_events():
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
+    # A paper version uses the same subject-card contract as the PR above.
+    paper = PaperEvent(
+        event_id="synthetic-paper-1:first_submission",
+        arxiv_id="2407.00001",
+        version="v1",
+        title="Synthetic paged cache paper",
+        url="https://arxiv.org/abs/2407.00001v1",
+        event_type="first_submission",
+        occurred_at=event.occurred_at,
+        observed_at=event.observed_at,
+        abstract="Synthetic abstract about paged caches.",
+        provenance="synthetic",
+    )
+    paper_update = paper.model_copy(
+        update={"event_id": "synthetic-paper-1:version_update", "event_type": "version_update"}
+    )
+    paper_material = EvidenceItem(
+        item_id="synthetic-paper-material",
+        source_type="arxiv_abstract",
+        locator=str(paper.url),
+        text=paper.abstract,
+        retrieved_at=paper.observed_at,
+        retrieved_round=0,
+    )
+    paper_subject = PaperSubject(
+        subject_id=f"arxiv:{paper.arxiv_id}@{paper.version}",
+        arxiv_id=paper.arxiv_id,
+        version=paper.version,
+        title=paper.title,
+        url=paper.url,
+        observed_at=paper.observed_at,
+        provenance="synthetic",
+        activity_events=[paper, paper_update],
+    )
+    subject_batch = PreparedInput(
+        snapshot=Snapshot(collection_complete=True, events=[paper, paper_update]),
+        events=[paper, paper_update],
+        subjects=[paper_subject],
+        evidence=[
+            EvidenceAttachment(
+                event_id=paper_subject.subject_id,
+                record_id="synthetic-paper-record",
+                material_id=paper_material.item_id,
+                sha256=hashlib.sha256(paper.abstract.encode("utf-8")).hexdigest(),
+                item=paper_material,
+            ),
+        ],
+    ).apply_to()
+    paper_analysis = {
+        "relevant": True,
+        "relevance_reason": "Synthetic paper about serving.",
+        "category": "kv_cache",
+        "problem": "Synthetic paper problem.",
+        "mechanism": "Synthetic paper mechanism.",
+        "evidence_level": "proposal",
+        "performance_summary": None,
+        "limitations": [],
+        "evidence_quotes": [paper.abstract],
+    }
+    paper_result = AnalyzeEvents(
+        {
+            paper_subject.subject_id: paper_analysis,
+        },
+        None,
+        guard(),
+    ).execute(subject_batch)
+    assert len(paper_result["cards"]) == 1
+    assert len(paper_result["cards"][0].event.activity_events) == 2
     return {
         "cards": 3,
         "analysis_source": "fixture",
@@ -434,6 +510,9 @@ def analyze_events():
         "events_grouped_into_pr_card": len(pr_result["cards"][0].event.activity_events),
         "pr_cards": len(pr_result["cards"]),
         "missing_annotation": error,
+        "paper_cards": len(paper_result["cards"]),
+        "paper_event_counts": [len(card.event.activity_events) for card in paper_result["cards"]],
+        "paper_ids": [card.card_id for card in paper_result["cards"]],
     }
 
 

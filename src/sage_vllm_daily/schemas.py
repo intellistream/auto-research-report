@@ -169,6 +169,7 @@ class ReviewState(Contract):
 
 class RawEvent(Contract):
     schema_version: Literal["1.0"] = "1.0"
+    source_type: Literal["github"] = "github"
     event_id: str = Field(min_length=1)
     repository: Repository
     pr_number: int = Field(gt=0)
@@ -189,6 +190,48 @@ class RawEvent(Contract):
             expected = f"https://github.com/{self.repository}/pull/{self.pr_number}"
             if str(self.url).rstrip("/") != expected:
                 raise ValueError("PR URL must match repository and pr_number")
+        return self
+
+
+class PaperEvent(Contract):
+    """A paper submission observed at one arXiv version.
+
+    It is a separate type rather than a `RawEvent` with empty PR fields: a paper has
+    no repository, no pull request and no status, so expressing it as a GitHub event
+    with blanks would make every consumer carry a "maybe missing" branch on the
+    majority path. `abstract` is deliberately not called `body`: the archived text of
+    a paper is its abstract, and treating it as full text is the overclaim this
+    project keeps having to correct.
+    """
+
+    schema_version: Literal["1.0"] = "1.0"
+    source_type: Literal["arxiv"] = "arxiv"
+    event_id: str = Field(min_length=1)
+    arxiv_id: str = Field(min_length=1)
+    # None means "observed without a pinned version". Never filled from `updated_at`.
+    version: str | None = None
+    title: str = Field(min_length=1)
+    url: HttpUrl
+    event_type: Literal["first_submission", "version_update"]
+    occurred_at: AwareDatetime
+    observed_at: AwareDatetime
+    abstract: str = Field(min_length=1)
+    provenance: Literal["arxiv", "synthetic"]
+
+    @model_validator(mode="after")
+    def check_identity(self):
+        if self.observed_at < self.occurred_at:
+            raise ValueError("observed_at must not precede occurred_at")
+        if self.version is not None and not (
+            self.version.startswith("v") and self.version[1:].isdigit()
+        ):
+            raise ValueError("arXiv version must look like v1, v2, ...")
+        expected = f"https://arxiv.org/abs/{self.arxiv_id}"
+        if self.version is not None:
+            expected = f"{expected}{self.version}"
+        normalized = str(self.url).rstrip("/").replace("http://", "https://", 1)
+        if normalized != expected:
+            raise ValueError("Paper URL must name the same identifier and version")
         return self
 
 
@@ -307,11 +350,57 @@ class PullRequestSubject(Contract):
         return self
 
 
+class PaperSubject(Contract):
+    """One arXiv-version analysis subject with all report-window paper events."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    subject_type: Literal["arxiv_paper"] = "arxiv_paper"
+    subject_id: NonEmptyText
+    arxiv_id: NonEmptyText
+    version: NonEmptyText
+    title: NonEmptyText
+    url: HttpUrl
+    observed_at: AwareDatetime
+    provenance: Literal["arxiv", "synthetic"]
+    activity_events: list[PaperEvent] = Field(min_length=1)
+
+    @property
+    def event_id(self) -> str:
+        """Compatibility accessor for agents and budgets that consume an input ID."""
+        return self.subject_id
+
+    @property
+    def occurred_at(self):
+        return min(event.occurred_at for event in self.activity_events)
+
+    @model_validator(mode="after")
+    def identity_and_activity(self):
+        if self.subject_id != f"arxiv:{self.arxiv_id}@{self.version}":
+            raise ValueError("Paper subject_id must match arXiv identifier and version")
+        ids = [event.event_id for event in self.activity_events]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate paper activity event ID")
+        if any(
+            event.arxiv_id != self.arxiv_id or event.version != self.version
+            for event in self.activity_events
+        ):
+            raise ValueError("Paper activity must match the subject identifier and version")
+        if any(event.occurred_at > self.observed_at for event in self.activity_events):
+            raise ValueError("Paper activity cannot follow the selected observation")
+        return self
+
+
+# Archives written before paper support have no discriminator on RawEvent. The
+# models still have mutually required fields, so the plain unions are unambiguous.
+InputEvent = RawEvent | PaperEvent
+AnalysisSubject = PullRequestSubject | PaperSubject
+
+
 class Snapshot(Contract):
     schema_version: Literal["1.0"] = "1.0"
     collection_complete: bool
     collection_notes: list[str] = Field(default_factory=list)
-    events: list[RawEvent]
+    events: list[InputEvent]
 
 
 class Analysis(Contract):
@@ -335,24 +424,26 @@ class Analysis(Contract):
 
 
 class EvidenceCard(ReviewState):
-    event: RawEvent | PullRequestSubject
+    event: InputEvent | AnalysisSubject
     analysis: Analysis
     analysis_source: Literal["fixture", "llm"]
     model: str | None = None
 
     @property
     def card_id(self) -> str:
-        """Legacy cards use an event ID; PR-level cards use the PR subject ID."""
+        """Legacy cards use an event ID; subject cards use a stable subject ID."""
         return self.event.event_id
 
     @model_validator(mode="after")
     def check_quotes(self):
         self.check_review_references(self.card_id)
-        # A collection PR subject's body is metadata retained for compatibility;
-        # only explicitly handed-off items crossed the evidence budget boundary.
+        # Collection subjects may quote only explicitly handed-off evidence. Legacy
+        # direct-event callers retain their verbatim body/abstract fallback.
         sources = [item.text for item in self.evidence_items]
         if isinstance(self.event, RawEvent):
             sources.insert(0, self.event.body)
+        elif isinstance(self.event, PaperEvent):
+            sources.insert(0, self.event.abstract)
         for quote in self.analysis.evidence_quotes:
             if not quote.strip() or not any(quote in text for text in sources):
                 raise ValueError(
@@ -373,7 +464,7 @@ class EvidenceCardV2(BaseEvidenceCardV2, ReviewState):
 
 
 def card_pull_request(card) -> tuple[str, int] | None:
-    """The pull request a card belongs to, from its origin (v2) or event (v1).
+    """The pull request a card belongs to, from its origin or event/subject.
 
     Both live here because search and review must agree on what "this card's PR"
     means: an item found at another PR is another event's evidence.

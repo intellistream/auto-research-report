@@ -41,7 +41,7 @@ def execute(self, batch):
 
 | 字段/对象 | 要求与含义 |
 | --- | --- |
-| batch.cards | list[Card]；卡ID必须唯一 |
+| batch.cards | list[Card]；卡ID必须唯一。卡可以是单事件卡或单位卡（`unit` + `events`） |
 | batch.trace / budgets | 可缺省；使用已有追踪和每卡预算 |
 | batch.body_semantics | `single_material`（默认）或 `flattened_summary`；后者不再用拼接正文补证据 |
 
@@ -58,7 +58,7 @@ def execute(self, batch):
 
 ## 异常与限制
 
-只有 `single_material` 且卡片无证据时才补 `#body`；`flattened_summary` 下零证据卡片保持零证据。重复card_id在逐卡保护之外抛ValueError。启用审查时的卡状态/预算身份异常尽量转升级消息；no_review提前透传，不执行该组新鲜卡检查。
+只有单事件卡、`single_material` 且卡片无证据时才补 `#body`；单位卡没有单一正文可补，保持原样，`flattened_summary` 下零证据卡片同样保持零证据。重复card_id在逐卡保护之外抛ValueError。启用审查时的卡状态/预算身份异常尽量转升级消息；no_review提前透传，不执行该组新鲜卡检查。
 
 ## 状态与副作用
 

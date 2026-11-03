@@ -22,6 +22,8 @@ from sage_vllm_daily.schemas import (
     Contract,
     EvidenceCard,
     EvidenceCardV2,
+    PaperEvent,
+    PaperSubject,
     PullRequestSubject,
     ReviewIssue,
 )
@@ -139,6 +141,8 @@ def relevance_counts(cards: list[Card], review_log: list[dict]) -> dict[str, int
 
 def card_section(card: Card) -> SectionKey:
     if isinstance(card, EvidenceCard):
+        if isinstance(card.event, (PaperEvent, PaperSubject)):
+            return "publications"
         repository = card.event.repository
     elif card.origin.kind == "github_pr":
         repository = card.origin.repository
@@ -180,6 +184,33 @@ def _pending_reasons(card: Card) -> list[str]:
 
 def _legacy_source_facts(card: EvidenceCard) -> dict[str, str]:
     event = card.event
+    if isinstance(event, PaperSubject):
+        return {
+            "来源": "arXiv",
+            "标识": event.arxiv_id,
+            "版本": event.version,
+            "当日事件": json.dumps(
+                [
+                    {
+                        "event_id": activity.event_id,
+                        "event_type": activity.event_type,
+                        "occurred_at": activity.occurred_at.isoformat(),
+                    }
+                    for activity in event.activity_events
+                ],
+                ensure_ascii=False,
+            ),
+            "抓取时间": event.observed_at.isoformat(),
+        }
+    if isinstance(event, PaperEvent):
+        return {
+            "来源": "arXiv",
+            "标识": event.arxiv_id,
+            "版本": event.version or "未固定",
+            "事件": event.event_type,
+            "发生时间": event.occurred_at.isoformat(),
+            "抓取时间": event.observed_at.isoformat(),
+        }
     facts = {
         "仓库": event.repository,
         "PR": f"#{event.pr_number}",
@@ -235,10 +266,15 @@ def _legacy_source_facts(card: EvidenceCard) -> dict[str, str]:
 def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> ReportEntry:
     """Verbatim projection; full limitations prevent selective overclaim."""
     legacy = isinstance(card, EvidenceCard)
+    if legacy:
+        title = card.event.title
+        url = str(card.event.url)
+    else:
+        title, url = card.title, str(card.origin.url)
     entry = ReportEntry(
         card_id=card.card_id,
-        title=card.event.title if legacy else card.title,
-        source_url=str(card.event.url if legacy else card.origin.url),
+        title=title,
+        source_url=url,
         status=card.review_status,
     )
     source_facts = _legacy_source_facts(card) if legacy else {}

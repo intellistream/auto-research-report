@@ -4,8 +4,8 @@
 
 | 阶段 | 输入 | 输出 | 关键约束 |
 | --- | --- | --- | --- |
-| 搜索与输入准备 | Snapshot 或已验证采集包、日期、事件上限 | PreparedInput | 采集完整；事件唯一且与原快照一致；采集包入口把同一 PR 的入选事件聚合为一个 `PullRequestSubject`，绑定分析版本，再执行取材与字符预算 |
-| 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 有 `subjects` 时每个 PR 一张卡，否则保持旧快照的每事件一卡；卡片身份、顺序及首轮证据与分析输入相符 |
+| 搜索与输入准备 | Snapshot 或已验证采集包、日期、事件上限 | PreparedInput | 采集完整；事件唯一且与原快照一致；采集包入口按 PR 或论文版本形成 `subjects`，再执行取材与字符预算 |
+| 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 有 `subjects` 时每个 subject 一张卡，否则保持旧快照的每事件一卡；卡片身份、顺序及首轮证据与分析输入相符 |
 | 审查与修订 | AnalyzedBatch、审查配置 | ReviewedBatch | 卡片终结或显式关闭审查；保留逐轮记录；关闭审查不代表通过 |
 | 报告 | ReviewedBatch、报告配置 | ReportBatch | 结构报告、Markdown、报告审查状态与日志齐全 |
 
@@ -37,7 +37,13 @@
 
 缺口会阻止卡片自动通过：审查节点在本卡存在缺口、且卡上没有属于同一 PR 的补查证据（`retrieved_round>0` 且 locator 与仓库/编号一致）时把 `pass` 改为 `escalate`；补查成功后才解除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
 
-采集包入口的卡片是**PR 级**：当天事件只负责选入 PR，并说明当天发生了什么；代码结论对应 `version.base_sha → version.head_sha`，不能归因到其中某一事件的发生时刻。实际 patch 可支持机制解释，不能单独证明性能收益。旧快照入口仍是事件级，不能把两种输入语义混用。
+采集包入口使用统一的 `subjects`：GitHub 为 `PullRequestSubject`，论文为 `PaperSubject`。两者都直接放在 `EvidenceCard.event` 兼容字段中，不再另设 `AnalysisUnit`/`unit/events` 平行卡片模型。每个 subject 自带其 `activity_events`，并必须恰好覆盖入选事件一次；`AnalyzedBatch` 与失败检查点按 subject ID 对齐。
+
+PR 卡是**PR 级**：当天事件只负责选入 PR，并说明当天发生了什么；代码结论对应 `version.base_sha → version.head_sha`，不能归因到其中某一事件的发生时刻。实际 patch 可支持机制解释，不能单独证明性能收益。
+
+论文卡是**arXiv ID + 版本级**：`PaperSubject.subject_id = arxiv:<id>@<vN>`，其全部 `PaperEvent` 必须具有同一 ID 与版本。`PaperEvent` 是独立类型，含 `arxiv_id`、`version`、`abstract` 和论文事件类型，不伪造 repository/pr_number/status。subject 卡的引用只能来自 `evidence_items`，元数据中的 ID、版本和时间不能充当性能数字证据。
+
+旧快照没有 `subjects` 时仍按事件生成卡片，维持既有 `RawEvent` 兼容链。`AnalysisFailure.event_id` 保留历史字段名，但 subject 输入时承载 subject ID。
 
 `evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
 
@@ -67,4 +73,4 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 离线阶段只接受 synthetic provenance，日期必须与筛选事件一致。分析阶段必须提供 fixture annotations；报告阶段不能接受尚未终结且未显式关闭审查的卡片。阶段输出可按顺序作为下一阶段输入，具体命令见[离线调试](../offline-debugging.md)。
 
-搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认快照链不变。仍只投影 GitHub 事件，arXiv 材料尚未进入首次分析；论文与来源的映射需要来源和分析维护者共同完成，不能把此页理解为已经完成多来源主链。
+搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认快照链不变。仍只投影 GitHub 事件，arXiv 材料尚未进入首次分析；本页的单位与论文事件契约只说明**分析侧已能承载**它们，采集侧的生产接线属后续阶段，不能把此页理解为已经完成多来源主链。

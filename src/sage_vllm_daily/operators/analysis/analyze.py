@@ -61,43 +61,14 @@ class AnalyzeEvents(MapFunction):
         batch["trace"], batch["budgets"] = GraphTrace(), {}
         inputs = prepared.analysis_inputs() if prepared else batch["events"]
         for event in inputs:
+            identity = event.event_id
             try:
-                initial_items = evidence.get(event.event_id, ())
-                if self.annotations is not None:
-                    analysis = Analysis.model_validate(self.annotations[event.event_id])
-                    card = EvidenceCard(
-                        event=event,
-                        analysis=analysis,
-                        analysis_source="fixture",
-                        evidence_items=[item.model_copy(deep=True) for item in initial_items],
-                    )
-                else:
-                    budget = self.budget_factory(event.event_id, self.guard, timing="active")
-                    batch["budgets"][event.event_id] = budget
-                    with budget.processing():
-                        agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
-                        try:
-                            card = agent.analyze(
-                                event,
-                                [item.model_copy(deep=True) for item in initial_items],
-                                body_fallback=body_fallback,
-                            )
-                            budget.check()
-                        finally:
-                            close = getattr(agent, "close", None)
-                            if close:
-                                close()
-                card = EvidenceCard.model_validate(card.model_dump())
-                if card.event != event or card.card_id != event.event_id:
-                    raise ValueError("Analysis result belongs to another event")
-                if prepared and (initial_items or not body_fallback):
-                    if card.evidence_items != list(initial_items):
-                        raise ValueError("Analysis changed the handed-off initial evidence")
+                card = self._event_card(batch, event, evidence, body_fallback)
+                if card.card_id != identity:
+                    raise ValueError("Analysis result belongs to another analysis identity")
                 cards.append(card)
             except Exception as error:
-                failures.append(
-                    AnalysisFailure(event_id=event.event_id, error_type=type(error).__name__)
-                )
+                failures.append(AnalysisFailure(event_id=identity, error_type=type(error).__name__))
         batch["cards"] = cards
         if failures:
             checkpoint = (
@@ -127,3 +98,37 @@ class AnalyzeEvents(MapFunction):
         if prepared:
             AnalyzedBatch.from_batch(batch).apply_to(batch)
         return batch
+
+    def _event_card(self, batch, event, evidence, body_fallback):
+        """One analysis for one event or aggregated source subject."""
+        initial_items = evidence.get(event.event_id, ())
+        if self.annotations is not None:
+            card = EvidenceCard(
+                event=event,
+                analysis=Analysis.model_validate(self.annotations[event.event_id]),
+                analysis_source="fixture",
+                evidence_items=[item.model_copy(deep=True) for item in initial_items],
+            )
+        else:
+            budget = self.budget_factory(event.event_id, self.guard, timing="active")
+            batch["budgets"][event.event_id] = budget
+            with budget.processing():
+                agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
+                try:
+                    card = agent.analyze(
+                        event,
+                        [item.model_copy(deep=True) for item in initial_items],
+                        body_fallback=body_fallback,
+                    )
+                    budget.check()
+                finally:
+                    close = getattr(agent, "close", None)
+                    if close:
+                        close()
+        card = EvidenceCard.model_validate(card.model_dump())
+        if card.event != event or card.card_id != event.event_id:
+            raise ValueError("Analysis result belongs to another event")
+        if initial_items or not body_fallback:
+            if card.evidence_items != list(initial_items):
+                raise ValueError("Analysis changed the handed-off initial evidence")
+        return card
