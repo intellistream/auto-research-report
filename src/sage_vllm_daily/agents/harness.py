@@ -251,10 +251,12 @@ class RoleConfig:
     temperature: float = 0.7
     top_p: float = 0.8
     max_tokens: int | None = None
+    json_object: bool = False
 
     def __post_init__(self):
         if (
-            not math.isfinite(self.temperature)
+            type(self.json_object) is not bool
+            or not math.isfinite(self.temperature)
             or not 0 <= self.temperature <= 2
             or not math.isfinite(self.top_p)
             or not 0 < self.top_p <= 1
@@ -369,6 +371,9 @@ class LLMClient:
         }
         if tools:
             payload.update(tools=tools, tool_choice="auto")
+        elif settings.json_object:
+            # Constrain syntax only; strict parsing and schema validation still apply.
+            payload["response_format"] = {"type": "json_object"}
         if self.trace.contains_secret(payload):
             raise HarnessError("Request contains a credential; request was discarded")
         started = time.monotonic()

@@ -434,7 +434,9 @@ class EditorialAgent:
                     "No source-bound experiment available; prose generation skipped",
                 )
             )
-        problems += validate_document(document, requirements, catalog).issues
+        problems += validate_document(
+            document, requirements, catalog, accepted_claims=claims
+        ).issues
         return EditorialResult(
             case_id=case_id,
             title=title,

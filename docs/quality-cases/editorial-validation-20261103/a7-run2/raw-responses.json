@@ -1,0 +1,366 @@
+[
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-93a69ed801cdb15c",
+      "object": "chat.completion",
+      "created": 1793681940,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"experiments\": [\n    {\n      \"evidence\": [\n        {\n          \"source_id\": \"s1\",\n          \"quote\": \"  Ascend 910 (A3), TP8, BF16:\"\n        },\n        {\n          \"source_id\": \"s2\",\n          \"quote\": \"  - Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state):\"\n        }\n      ],\n      \"hardware\": {\n        \"value\": \"Ascend 910 (A3)\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 910 (A3), TP8, BF16:\"\n          }\n        ]\n      },\n      \"model\": null,\n      \"parallelism\": {\n        \"value\": \"TP8\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 910 (A3), TP8, BF16:\"\n          }\n        ]\n      },\n      \"precision\": {\n        \"value\": \"BF16\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 910 (A3), TP8, BF16:\"\n          }\n        ]\n      },\n      \"workload\": null,\n      \"protocol\": {\n        \"value\": \"Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state)\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s2\",\n            \"quote\": \"  - Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state):\"\n          }\n        ]\n      }\n    }\n  ],\n  \"gaps\": []\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 2076,
+        "total_tokens": 2516,
+        "completion_tokens": 440,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 117.43844486773014,
+        "generation_time_ms": 2597.3187712952495,
+        "queue_time_ms": 0.022977590560913086,
+        "mean_itl_ms": 5.916443670376422,
+        "tokens_per_second": 162.07710854596905,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-8568ad5bd5c76d0c",
+      "object": "chat.completion",
+      "created": 1793681944,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"experiments\": [\n    {\n      \"evidence\": [\n        {\n          \"source_id\": \"s1\",\n          \"quote\": \"  Ascend 950 (A5), TP4:\"\n        },\n        {\n          \"source_id\": \"s2\",\n          \"quote\": \"  23.84 GiB/card released from NPU to host\"\n        },\n        {\n          \"source_id\": \"s3\",\n          \"quote\": \"  vLLM version: 0.32.0\"\n        },\n        {\n          \"source_id\": \"s4\",\n          \"quote\": \"  vLLM main: 82fa35709\"\n        }\n      ],\n      \"hardware\": {\n        \"value\": \"Ascend 950 (A5)\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 950 (A5), TP4:\"\n          }\n        ]\n      },\n      \"model\": null,\n      \"parallelism\": {\n        \"value\": \"TP4\",\n        \"evidence\": [\n          {\n            \"source_id\": \"s1\",\n            \"quote\": \"  Ascend 950 (A5), TP4:\"\n          }\n        ]\n      },\n      \"precision\": null,\n      \"workload\": null,\n      \"protocol\": null\n    }\n  ],\n  \"gaps\": []\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 1660,
+        "total_tokens": 2010,
+        "completion_tokens": 350,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 116.21148604899645,
+        "generation_time_ms": 2060.3934843093157,
+        "queue_time_ms": 0.026367604732513428,
+        "mean_itl_ms": 5.903706258765948,
+        "tokens_per_second": 160.80088245979843,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-9537ec769cc1b723",
+      "object": "chat.completion",
+      "created": 1793681947,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"headline\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"Add opt-in BF16 PLE/ngram embedding host offload\",\n      \"action\": \"for Qwen3.8-Next (Qwen4Exp) on Ascend\",\n      \"outcome\": \"plus Engram Tensor Parallel (ETP) sharding.\",\n      \"text\": \"为Qwen3.8-Next在Ascend上添加BF16 PLE/ngram嵌入主机卸载及ETP分片。\"\n    }\n  ],\n  \"location\": [\n    {\n      \"source_id\": \"s3\",\n      \"subject\": \"PLE host offload\",\n      \"action\": \"PLE tables stay in CANN-registered host memory (DDR)\",\n      \"outcome\": \"the NPU gathers selected rows directly via a masked Triton kernel.\",\n      \"text\": \"PLE表驻留在CANN注册的主机内存中，NPU通过Triton内核直接获取行。\"\n    }\n  ],\n  \"problem\": null,\n  \"method\": [\n    {\n      \"source_id\": \"s4\",\n      \"subject\": \"ETP sharding\",\n      \"action\": \"Engram Tensor Parallel group construction for sharding the PLE embedding table\",\n      \"outcome\": \"with EDP member-ordering tests that lock the Ascend permute invariant\",\n      \"text\": \"构建ETP组对PLE嵌入表分片，通过EDP成员排序测试锁定Ascend置换不变性。\"\n    },\n    {\n      \"source_id\": \"s6\",\n      \"subject\": \"Enable offload\",\n      \"action\": \"with: --engram-config '{\\\"cpu_offload\\\":true,\\\"dp_shared_memory\\\":false}'\",\n      \"outcome\": null,\n      \"text\": \"通过指定配置启用卸载，设置cpu_offload为true且dp_shared_memory为false。\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 2549,
+        "total_tokens": 2984,
+        "completion_tokens": 435,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 340.00569861382246,
+        "generation_time_ms": 2566.597593948245,
+        "queue_time_ms": 0.04971213638782501,
+        "mean_itl_ms": 5.913819340894574,
+        "tokens_per_second": 149.65922632550345,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-9cf252cf4fcfda63",
+      "object": "chat.completion",
+      "created": 1793681952,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\"proposal\": {\"source_id\": \"s1\", \"subject\": \"--engram-config\", \"action\": \"'{\\\"cpu_offload\\\":true,\\\"dp_shared_memory\\\":false}'\", \"outcome\": null, \"text\": \"通过--engram-config参数指定配置，设置cpu_offload为true且dp_shared_memory为false。\"}}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 985,
+        "total_tokens": 1054,
+        "completion_tokens": 69,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 102.53285802900791,
+        "generation_time_ms": 402.43458561599255,
+        "queue_time_ms": 1.7247069627046585,
+        "mean_itl_ms": 5.9181556708234195,
+        "tokens_per_second": 136.6424724373083,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-bb28542febe6e277",
+      "object": "chat.completion",
+      "created": 1793681954,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"delivery\": [\n    {\n      \"source_id\": \"s5\",\n      \"subject\": \"PR\",\n      \"action\": \"lifts the HC-SP gate\",\n      \"outcome\": null,\n      \"text\": \"PR 移除了 HC-SP 门控，但未包含对应的 MTP/PLE SP 填充修复。\"\n    },\n    {\n      \"source_id\": \"s7\",\n      \"subject\": \"validation\",\n      \"action\": \"passes\",\n      \"outcome\": \"changes dp_shared_memory to true\",\n      \"text\": \"在 DP>1 且 cpu_offload=true 时验证通过，但后续将 dp_shared_memory 改为 true 且未重新验证。\"\n    }\n  ],\n  \"attribution\": [\n    {\n      \"source_id\": \"s9\",\n      \"subject\": \"tests\",\n      \"action\": \"reconstruct the permutation independently\",\n      \"outcome\": null,\n      \"text\": \"测试独立重建排列，未调用 init_ascend_model_parallel()。\"\n    },\n    {\n      \"source_id\": \"s9\",\n      \"subject\": \"branch\",\n      \"action\": \"is never exercised\",\n      \"outcome\": null,\n      \"text\": \"因 ETP == TP，该分支从未被实际执行。\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 3067,
+        "total_tokens": 3372,
+        "completion_tokens": 305,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 265.8151024952531,
+        "generation_time_ms": 1795.6874324008822,
+        "queue_time_ms": 0.04626903682947159,
+        "mean_itl_ms": 5.9068665539502705,
+        "tokens_per_second": 147.9503395397798,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-87bc46108ac089ee",
+      "object": "chat.completion",
+      "created": 1793681957,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"headline.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"Add opt-in BF16 PLE/ngram embedding host offload for Qwen3.8-Next (Qwen4Exp) on Ascend, plus Engram Tensor Parallel (ETP) sharding.\",\n          \"text_object\": \"为Qwen3.8-Next在Ascend上添加BF16 PLE/ngram嵌入主机卸载及ETP分片\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1明确陈述了为Qwen3.8-Next在Ascend上添加BF16 PLE/ngram嵌入主机卸载及ETP分片，与断言完全一致。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"location.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"PLE tables stay in CANN-registered host memory (DDR)\",\n          \"text_object\": \"PLE表驻留在CANN注册的主机内存中\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"the NPU gathers selected rows directly via a masked Triton kernel\",\n          \"text_object\": \"NPU通过Triton内核直接获取行\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s2明确说明PLE表驻留在CANN注册的主机内存中，且NPU通过masked Triton内核直接获取选定的行，断言准确反映了原文内容。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"method.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"Engram Tensor Parallel group construction for sharding the PLE embedding table\",\n          \"text_object\": \"构建ETP组对PLE嵌入表分片\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"with EDP member-ordering tests that lock the Ascend permute invariant\",\n          \"text_object\": \"通过EDP成员排序测试锁定Ascend置换不变性\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s3明确描述了构建ETP组对PLE嵌入表进行分片，并通过EDP成员排序测试来锁定Ascend置换不变性，断言与原文一致。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"method.2\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"--engram-config\",\n          \"text_object\": \"通过--engram-config参数指定配置\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"'{\\\"cpu_offload\\\":true,\\\"dp_shared_memory\\\":false}'\",\n          \"text_object\": \"设置cpu_offload为true且dp_shared_memory为false\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s4提供了具体的--engram-config参数值，其中cpu_offload为true且dp_shared_memory为false，断言准确复述了该配置内容。\",\n      \"verdict\": \"supported\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 2953,
+        "total_tokens": 3938,
+        "completion_tokens": 985,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 97.68500924110413,
+        "generation_time_ms": 5574.94455203414,
+        "queue_time_ms": 0.07356423884630203,
+        "mean_itl_ms": 5.665594056945264,
+        "tokens_per_second": 173.64081143676262,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-b137f7eb50c31e90",
+      "object": "chat.completion",
+      "created": 1793681964,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"delivery.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"This lifts the HC-SP gate\",\n          \"text_object\": \"PR 移除了 HC-SP 门控\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes\",\n          \"text_object\": \"但未包含对应的 MTP/PLE SP 填充修复\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 明确陈述 PR 移除了 HC-SP 门控（lifts the HC-SP gate）且未包含对应的 MTP/PLE SP 填充修复（does not include the corresponding MTP/PLE SP padding），与断言完全一致。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"delivery.2\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes\",\n          \"text_object\": \"在 DP>1 且 cpu_offload=true 时验证通过\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"later `AscendConfig.derive_and_validate()` changes `dp_shared_memory` to `true` without revalidating the Engram invariants\",\n          \"text_object\": \"但后续将 dp_shared_memory 改为 true 且未重新验证\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s2 在明确的前提条件（DP>1, cpu_offload=true, dp_shared_memory=false）下指出验证通过，随后 AscendConfig 将 dp_shared_memory 改为 true 且未重新验证，断言准确复述了原文的条件和结果。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"attribution.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"The added tests reconstruct the permutation independently\",\n          \"text_object\": \"测试独立重建排列\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"rather than invoking `init_ascend_model_parallel()`\",\n          \"text_object\": \"未调用 init_ascend_model_parallel()\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s3 明确指出测试独立重建排列（reconstruct the permutation independently）而非调用 init_ascend_model_parallel()，断言与原文一致。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"attribution.2\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"For the validated Qwen PLE configuration, `ETP == TP`, so\",\n          \"text_object\": \"因 ETP == TP\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"this branch is never exercised\",\n          \"text_object\": \"该分支从未被实际执行\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s3 明确陈述在 ETP == TP 的条件下，该分支从未被执行（is never exercised），断言准确反映了原文的因果和结论。\",\n      \"verdict\": \"supported\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 3252,
+        "total_tokens": 4308,
+        "completion_tokens": 1056,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 246.48042488843203,
+        "generation_time_ms": 5971.395161934197,
+        "queue_time_ms": 1.6514183953404427,
+        "mean_itl_ms": 5.660090200885494,
+        "tokens_per_second": 169.8329252901025,
+        "speculative_decoding": null
+      }
+    }
+  }
+]

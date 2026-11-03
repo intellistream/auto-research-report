@@ -1,0 +1,63 @@
+{
+  "execute": false,
+  "purpose": "Resolve only an actual remaining old-path evidence gap after local material reuse and generation/validation repair",
+  "repository": "vllm-project/vllm-ascend",
+  "pr_number": 20370,
+  "preconditions": [
+    "Restore ETP test reconstruction/non-invocation facts from source 6872c784c93b91123f0f:L1 without searching",
+    "Resolve run4 binding/strict quote/batch-review errors locally; do not classify them as missing evidence",
+    "Inspect archived S06/S07 before deciding that resident-baseline occupancy is absent",
+    "Only dispatch if a directly supported old-path allocation/lookup statement is still required and unavailable locally"
+  ],
+  "question": "在可验证的变更前 revision（明确 PR merge-base/parent 选择依据）与匹配的上游 vLLM revision 中，定位 Qwen4Exp/Qwen3.8-Next BF16 PLE/ngram 表在关闭 offload 或旧实现路径下的分配设备、驻留位置、查表动作和 TP/ETP 分片。给出最小连续代码/作者文档片段；无 OOM/部署受限直接证据时只报告占用，不推断瓶颈。",
+  "local_leads": {
+    "captured_head_sha": "b5a8a181c68da6ad7e6eb910a1dc0560f3d4b166",
+    "captured_base_sha": "0023a0247ef0bda52de0a3e0b94e7e549e085bc1",
+    "observed_at": "2026-11-02T06:59:20.698890Z",
+    "old_class_import": "vllm.models.qwen4_exp.common.ngram_embedding.Qwen4ExpPLEEmbedding",
+    "new_class": "vllm_ascend/models/qwen4_exp/ple_embedding.py:AscendPLEHostEmbedding",
+    "existing_doc": "docs/source/tutorials/models/qwen38_ple_offload.md",
+    "upstream_mentions": [
+      "vLLM 0.32.0",
+      "82fa35709",
+      "544f182d9f0c9bfe8bd7645525951d5e3692a542"
+    ]
+  },
+  "time_window": {
+    "start_inclusive": "2026-10-29T16:00:00Z",
+    "end_exclusive": "2026-10-30T16:00:00Z",
+    "timezone": "Asia/Shanghai"
+  },
+  "required_provenance": [
+    "source_role",
+    "immutable_url",
+    "repository",
+    "commit_sha",
+    "path",
+    "line_start",
+    "line_end",
+    "exact_quote",
+    "surrounding_context",
+    "source_authored_or_edited_at",
+    "commit_at",
+    "retrieved_at",
+    "cutoff_relation",
+    "whether_prechange_base_or_same_revision_resident_control",
+    "relationship_to_benchmark_revision_or_unknown"
+  ],
+  "must_not_conflate": [
+    "captured_head",
+    "cutoff_head",
+    "prechange_base",
+    "same_revision_cpu_offload_false_control",
+    "actual_benchmark_revision",
+    "upstream_vllm_revision"
+  ],
+  "stop_rules": [
+    "Stop after minimal allocation/lookup/configuration chain is established",
+    "Do not search broad performance motivation or invent memory pressure/deployment limits",
+    "Do not fetch ETP facts already in current input to disguise generation omission",
+    "If historical head/test revision cannot be recovered, retain unknown; commit time is not proof",
+    "Do not relabel commit_patch as pr_body to bypass source eligibility"
+  ]
+}

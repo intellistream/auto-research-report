@@ -37,6 +37,7 @@ sage-daily write-entry --input card.json --output new-editorial-run --backend a1
 | `raw-responses.json` | 已完成的模型响应，包括后来因 schema 被拒的响应；网络请求未完成时没有响应可保存 |
 | `usage.json`、`trace.json` | 实际预算消耗、调用与失败轨迹 |
 | `draft.md` | 有文案时生成，始终标为待语义评阅，不是报告发布件 |
+| `reading-draft.md`、`presentation.json` | 额外的阅读布局及保留审计：模型正文不重写，闭集 AND 条件以中文连接，其他限定原文就地保留；不覆盖 `draft.md`，不等于最终中文日报 |
 | `failure.json` | 顶层执行异常及已完成尝试 |
 
 ## 约束在什么地方生效
@@ -67,6 +68,10 @@ sage-daily write-entry --input card.json --output new-editorial-run --backend a1
 支持范围有意保守：多模型多指标的规则 Markdown 表及受支持的 HTML rowspan/colspan 可编译；未知布局、畸形行、截断、无法绑定来源、冲突单位或不可解析值留下明确 issue，不能推断缺失数据。行内图片/复杂 HTML 不伪装成普通数值，PDF/OCR 尚未接入。散文数值带括号限定时拒绝，避免裁掉限定后误放行。未绑定祖先条件、未覆盖疑似测量行仍分别留下 `inherited_context_unbound`、`uncovered_measurements`。
 
 覆盖检查不是句子蕴含判断。闭集配置关系与指标名称绑定能拦截部分具体错误，不能排除所有否定翻转、资源方向颠倒、跨机制归因或解释段额外造数；`accepted_forms` 也不是机器翻译正确性的证明。表格语法保真不等于指标含义、实验可靠性和因果关系已确认。所有条目仍需语义评阅。
+
+2026-11-03 收尾：本入口显式开启 `response_format={"type":"json_object"}`，继续严格校验 JSON/schema，不支持该格式的服务直接失败，不静默重试或降级；默认日报及工具调用不受影响。针对来源明确写出的“测试独立重建对象、未调用函数”增加闭集覆盖诊断，仅检查同来源 accepted proposal 的正文，不以复制的源前缀替代。诊断不删除既有断言；忠实但未识别的中文改写可能留下 issue，不能据此判为语义错误。
+
+负责人要求已调整为先冻结、再比较完整日报。暂停继续扩充上述语法和 Prompt；允许忠实概括与压缩，最终以实质错误、遗漏、解释与阅读负担判断收益，不以 `structural_pass` 或逐句机械匹配决定产品质量。最新[同材料诊断与整稿对照](agent-loop-validation-20261103.md)明确区分默认 card loop 与未集成的 `write-entry`。
 
 当前还没有测量跨日报成功率、真实编辑耗时或修改坏内容的比例；本轮开发集和迁移例不能代替独立保留集与整篇日报验收。
 

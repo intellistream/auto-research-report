@@ -13,8 +13,13 @@ from sage_vllm_daily.contracts.editorial import (
     SourceRef,
     ValidationReport,
 )
+from sage_vllm_daily.contracts.editorial_claims import BoundClaim
 from sage_vllm_daily.editorial.facts import applicable_protocols, build_inventory
-from sage_vllm_daily.editorial.requirements import conditions_cover
+from sage_vllm_daily.editorial.requirements import (
+    conditions_cover,
+    recognized_test_paths,
+    test_path_text_covers,
+)
 
 CONDITIONS = ("hardware", "model", "parallelism", "precision", "workload", "protocol")
 # Unit suffixes are intentionally allowed: 2.48s is a numeric observation.
@@ -360,7 +365,11 @@ def validate_experiment(record: ExperimentRecord, catalog: SourceCatalog) -> Val
 
 
 def validate_document(
-    document: EditorialDocument, requirements: list[CoverageRequirement], catalog: SourceCatalog
+    document: EditorialDocument,
+    requirements: list[CoverageRequirement],
+    catalog: SourceCatalog,
+    *,
+    accepted_claims: list[BoundClaim] | tuple[BoundClaim, ...] = (),
 ) -> ValidationReport:
     issues = []
     by_id = catalog.by_id()
@@ -380,6 +389,41 @@ def validate_document(
                 errors.append(f"required text not anchored in source: {token}")
         issues.extend(_issue(name, "invalid_requirement", error, rid) for error in errors)
         field = document.fields.get(name)
+
+        if requirement.test_path is not None:
+            refs = requirement.evidence
+            source = by_id.get(refs[0].source_id)
+            anchored = (
+                len(refs) == 1
+                and name == "attribution"
+                and source is not None
+                and source.source_type == "review_comment"
+                and not source.truncated
+                and any(
+                    obligation == requirement.test_path
+                    for _, obligation in recognized_test_paths(refs[0].quote, refs[0].source_id)
+                )
+            )
+            if not anchored:
+                issues.append(
+                    _issue(name, "invalid_requirement", "Unanchored test-path obligation", rid)
+                )
+                continue
+            covered = field is not None and any(
+                claim.target_field == name
+                and claim.source_type == "review_comment"
+                and claim.source.source_id == refs[0].source_id
+                and claim.proposal.source_id == refs[0].source_id
+                and test_path_text_covers(claim.proposal.text, requirement.test_path)
+                for claim in accepted_claims
+            )
+            if not covered:
+                issues.append(
+                    _issue(name, "missing_test_path_coverage", requirement.description, rid)
+                )
+            elif refs[0].source_id not in field.source_ids:
+                issues.append(_issue(name, "missing_citation", requirement.description, rid))
+            continue
 
         def covered(form):
             equation = conditions_cover(field.text, form)

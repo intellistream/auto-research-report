@@ -430,6 +430,83 @@ def test_role_overrides_and_conversation_reset():
     assert all(len(r["messages"]) == 2 for r in requests)
 
 
+def test_json_object_mode_defaults_to_disabled():
+    assert RoleConfig().json_object is False
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true", "false", []])
+def test_json_object_mode_requires_a_strict_boolean(value):
+    with pytest.raises(ValueError, match="Invalid role"):
+        RoleConfig(json_object=value)
+
+
+@pytest.mark.parametrize("settings", [{}, {"json_object": False}, {"json_object": True}])
+@pytest.mark.parametrize("tools", [None, []])
+def test_json_object_response_format_is_role_opt_in(settings, tools):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return reply('{"answer": 1}')
+
+    with llm(handler, roles={"review": RoleConfig(**settings)}) as client:
+        client.complete("review", [], Budget("review"), tools=tools)
+        client.complete("research", [], Budget("research"))
+    if settings.get("json_object"):
+        assert requests[0]["response_format"] == {"type": "json_object"}
+    else:
+        assert "response_format" not in requests[0]
+    assert "response_format" not in requests[1]
+
+
+def test_json_object_mode_does_not_change_native_tool_requests():
+    requests = []
+    definitions = registry().definitions()
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return reply(calls=[tool_call()], finish="tool_calls")
+
+    with llm(handler, roles={"search": RoleConfig(json_object=True)}) as client:
+        response = client.complete("search", [], Budget("card"), tools=definitions)
+    assert response.message["tool_calls"] == [tool_call()]
+    assert requests[0]["tools"] == definitions
+    assert requests[0]["tool_choice"] == "auto"
+    assert "response_format" not in requests[0]
+
+
+def test_unsupported_json_object_mode_fails_without_fallback():
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(400, text="response_format json_object unsupported")
+
+    with llm(handler, roles={"review": RoleConfig(json_object=True)}) as client:
+        with pytest.raises(HarnessError, match="HTTP 400"):
+            AgentHarness(client).run_structured("review", "Task", "data", Answer, Budget("card"))
+    assert len(requests) == 1
+    assert requests[0]["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.parametrize(
+    "content,status",
+    [
+        ('{"answer": 1, "reason": "uses "quoted" text"}', "invalid_json"),
+        ('{"answer": NaN}', "invalid_json"),
+        ('{"answer": 1, "answer": 2}', "invalid_json"),
+        ("{}", "validation_error"),
+    ],
+)
+def test_json_object_mode_does_not_bypass_strict_json_or_schema_validation(content, status):
+    with llm(lambda _: reply(content), roles={"review": RoleConfig(json_object=True)}) as client:
+        with pytest.raises(HarnessError):
+            AgentHarness(client, max_retries=0).run_structured(
+                "review", "Task", "data", Answer, Budget("card")
+            )
+        assert [record["status"] for record in client.trace.records] == [status]
+
+
 def test_injected_client_cannot_follow_redirects_and_remains_open():
     requests = []
 

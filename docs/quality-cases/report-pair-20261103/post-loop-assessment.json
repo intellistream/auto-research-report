@@ -1,0 +1,2156 @@
+{
+  "assessment_version": "1.0-post-loop-frozen",
+  "created_at_utc": "2026-11-03T05:41:49.197007+00:00",
+  "assessor": "Independent Codex-assisted review; not human blind review",
+  "not_comprehensive_gold_standard": true,
+  "pre_loop_assessment_path": "research/2026-11-03-report-pair/pre-loop-assessment.json",
+  "frozen_pre_loop_sha256": "b99aea5447c1a54b5915639b75643206a0cb85956e1297a8ea3e828f6eb64132",
+  "frozen_pre_loop_md_sha256": "08b1027891f9abd763d9de7e31d2bc74287d7cbacae40992fcabc6b9ddcfefb8",
+  "source_and_initial_hashes_checked": true,
+  "network_calls": 0,
+  "model_calls": 0,
+  "manual_editing_minutes": null,
+  "conclusion": "六张有效卡的整个analysis和证据均与初稿相同。正确内容未改坏/删除，原有错误、缺前提、推测及遗漏也未修复；未观察到可读性或必改工作减少。",
+  "methodology": {
+    "baseline": "严格沿用冻结57正确命题、5错误、4缺前提、1推测、10遗漏，不改pre-loop标签或扩大金标。",
+    "comparison": "同时核对before/after完整analysis与证据；全部完全相同，因此既无需把概括措辞判错，也不能把review_status变化当文本改善。",
+    "deletion_vs_corruption": "改错和删除分别计数；本次二者均0。",
+    "caution": "0/57不是有效改写安全性证明：没有任何文本改写曝光。小样本结果不估计跨日报成功率。",
+    "readability_scope": "仅评价实际analysis内容，不包含另行生成的comparison/日报外观。"
+  },
+  "counts": {
+    "end_to_end_cases": 8,
+    "valid_initial_and_paired_cases": 6,
+    "unchanged_initial_failures": 2,
+    "full_analysis_changed_cases": 0,
+    "evidence_changed_cases": 0,
+    "readability_improved_cases": 0,
+    "required_work_reduced_cases": 0,
+    "correct_retained_unchanged": 57,
+    "correct_rephrased_preserved": 0,
+    "correct_changed_to_wrong": 0,
+    "correct_deleted": 0,
+    "errors_fixed": 0,
+    "errors_remaining": 5,
+    "missing_premises_fixed": 0,
+    "missing_premises_remaining": 4,
+    "uncertainties_resolved": 0,
+    "uncertainties_remaining": 1,
+    "omissions_added": 0,
+    "omissions_remaining": 10
+  },
+  "rates": {
+    "correct_to_wrong": {
+      "numerator": 0,
+      "denominator": 57,
+      "rate": 0.0
+    },
+    "correct_deleted": {
+      "numerator": 0,
+      "denominator": 57,
+      "rate": 0.0
+    },
+    "original_errors_fixed": {
+      "numerator": 0,
+      "denominator": 5,
+      "rate": 0.0
+    },
+    "missing_premises_fixed": {
+      "numerator": 0,
+      "denominator": 4,
+      "rate": 0.0
+    },
+    "key_omissions_added": {
+      "numerator": 0,
+      "denominator": 10,
+      "rate": 0.0
+    },
+    "unsupported_speculation_resolved": {
+      "numerator": 0,
+      "denominator": 1,
+      "rate": 0.0
+    }
+  },
+  "runtime_summary_not_quality_metric": {
+    "auto_passed_cases": [
+      "2026-10-28-vllm-ascend-19472",
+      "2026-11-01-vllm-63174",
+      "2026-11-01-vllm-ascend-20276",
+      "2026-11-01-vllm-ascend-20327"
+    ],
+    "escalated_cases": [
+      "2026-10-28-vllm-64109",
+      "2026-11-01-vllm-60618"
+    ],
+    "loop_added_tokens_six_cases": 83440,
+    "sum_recorded_loop_seconds_six_cases": 127.90968910000811,
+    "seconds_are_sum_of_per_case_measurements_not_user_wait_time": true,
+    "auto_passed_with_frozen_substantive_error": [
+      "2026-10-28-vllm-ascend-19472",
+      "2026-11-01-vllm-63174",
+      "2026-11-01-vllm-ascend-20276"
+    ]
+  },
+  "cases": [
+    {
+      "case_id": "2026-10-28-vllm-64109",
+      "valid_initial": true,
+      "before_result_path": "research/2026-11-03-report-pair/a6000-initial/cases/2026-10-28-vllm-64109/result.json",
+      "after_result_path": "research/2026-11-03-report-pair/a6000-loop/cases/2026-10-28-vllm-64109/result.json",
+      "before_result_sha256": "1dda6c488cf303bfd049baf20d25c20bec1ccd9448d624439c2dc0ac843aa9f9",
+      "after_result_sha256": "6d8705c2779f42fd2877d683d2c7373262b62b3a9a3a86c42701f86cfbcca8c9",
+      "frozen_source_sha256": "d2c92ec26b9eacc4f213b3695d89c4a52c6d1d35978f97630e8551608ea2e006",
+      "loop_reuses_identical_initial_card": true,
+      "title": "[Core][Spec Decode] Back only the tail of DFlash/DSpark sliding-window drafter KV",
+      "full_analysis_equal": true,
+      "four_requested_fields_equal": true,
+      "evidence_items_equal": true,
+      "no_loop_baseline_equal": true,
+      "before_analysis_sha256": "1005923d4b4ad5f803ecb6ce3ce907fec5fae75f2ebac7e7edd2eaddfe56963c",
+      "after_analysis_sha256": "1005923d4b4ad5f803ecb6ce3ce907fec5fae75f2ebac7e7edd2eaddfe56963c",
+      "before_four_fields_sha256": "c20fa7ed81937557aaf338286d6e79d5dd70b4c600b3676cc233aae1b69752ce",
+      "after_four_fields_sha256": "c20fa7ed81937557aaf338286d6e79d5dd70b4c600b3676cc233aae1b69752ce",
+      "after_fields": {
+        "problem": "原先DFlash或DSpark drafter的滑动窗口层像目标SWA层一样管理KV，导致每个预填充块（prefill chunk）都会为整个块分配drafter块，且每请求的预留块数（max_admission_blocks_per_request）随最大批处理令牌数（max_num_batched_tokens）增长。此外，前缀命中时还需要缓存命中位置之前的drafter窗口，造成不必要的内存占用和容量限制。",
+        "mechanism": "引入`DFlashSlidingWindowSpec`，将drafter块的分配限制为仅包含“尾部”（tail），即从目标令牌结束位置`T`向前`tail_tokens`的范围。`tail_tokens`计算为滑动窗口大小加上在飞行中的草稿步骤数乘以每步的投机令牌数。分配时，尾部以下的块留空；释放和首次分配（前缀命中）时保持普通滑动窗口规则。`find_longest_cache_hit`仅请求请求结束位置之前的窗口内的缓存块。",
+        "performance_summary": "在GPU A/B测试中（Qwen3.8-27B模型，5个滑动窗口层，窗口2048，MRV2，前缀缓存开启，--max-model-len 32768）：\n- 在--gpu-memory-utilization 0.9下，KV缓存令牌数从1,256,723增加到1,390,712（+10.7%）。\n- 32K令牌下的最大并发度从38.35x提升到42.44x。\n- 在24 GiB KV缓存内存限制下，令牌数从164,602增加到182,151（+10.7%）。\n- 吞吐量探针（Probe output tok/s at 0.9 util）在0.9利用率下，基线为491.5/493.7/496.7，修改后为500.3/497.0/499.9，差异在运行噪声范围内，未显示运行时加速。\n- 前缀缓存命中率保持0.4535不变。\n- GSM8K和chat任务的准确率在冷启动到热启动过程中变化微小，未显示精度退化。\n反例：在24 GiB限制下，两组均达到11个运行请求的峰值，吞吐量、抢占率和命中率均在运行噪声内，未观察到运行时性能提升。",
+        "limitations": [
+          "测试仅在GPU A/B环境下进行，未提供Ascend硬件或其他硬件平台的性能数据。",
+          "吞吐量探针显示在特定配置下（24 GiB限制，11个请求峰值）无运行时加速，可能受限于其他瓶颈（如分组、页填充等未改变的因素）。",
+          "平均接受长度（Mean acceptance length）在两组中均为1.10–1.13，远低于drafter模型卡报告的5.74，但作者未分析原因，可能影响对drafter有效性的判断。"
+        ]
+      },
+      "field_checks": {
+        "problem": {
+          "before_sha256": "eb589295f7a22fb97ec7ebf5d21fb94b9e4fb895232abbf26f4c14084ea022d4",
+          "after_sha256": "eb589295f7a22fb97ec7ebf5d21fb94b9e4fb895232abbf26f4c14084ea022d4",
+          "exact_content_equal": true
+        },
+        "mechanism": {
+          "before_sha256": "a9c0989cd8539b00047a55b2ed3de2bbec6210cf05c46e85130e899b226243f0",
+          "after_sha256": "a9c0989cd8539b00047a55b2ed3de2bbec6210cf05c46e85130e899b226243f0",
+          "exact_content_equal": true
+        },
+        "performance_summary": {
+          "before_sha256": "5c5bc494c6ac4698246b6211703bb1f77ff376faad16adcae5dbf105bcc80605",
+          "after_sha256": "5c5bc494c6ac4698246b6211703bb1f77ff376faad16adcae5dbf105bcc80605",
+          "exact_content_equal": true
+        },
+        "limitations": {
+          "before_sha256": "afd2ad41ea50b8ca802649b2f3a58de377c6038b05687910098a4369b7a2fa24",
+          "after_sha256": "afd2ad41ea50b8ca802649b2f3a58de377c6038b05687910098a4369b7a2fa24",
+          "exact_content_equal": true
+        }
+      },
+      "proposition_outcomes": [
+        {
+          "proposition_id": "2026-10-28-vllm-64109.problem.01",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "原先DFlash或DSpark drafter的滑动窗口层像目标SWA层一样管理KV",
+          "after_quote": "原先DFlash或DSpark drafter的滑动窗口层像目标SWA层一样管理KV",
+          "semantic_meaning": "旧管理方式将 drafter SWA 与目标 SWA 同等处理",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 3,
+              "quote": "A DFlash or DSpark drafter's sliding-window layers get a plain `SlidingWindowSpec`, so their KV is managed like a target SWA layer's:"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.problem.02",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "每个预填充块（prefill chunk）都会为整个块分配drafter块",
+          "after_quote": "每个预填充块（prefill chunk）都会为整个块分配drafter块",
+          "semantic_meaning": "旧 prefill 为整个 chunk 配 drafter blocks",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "- every prefill chunk allocates drafter blocks for the whole chunk;"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.problem.03",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "每请求的预留块数（max_admission_blocks_per_request）随最大批处理令牌数（max_num_batched_tokens）增长",
+          "after_quote": "每请求的预留块数（max_admission_blocks_per_request）随最大批处理令牌数（max_num_batched_tokens）增长",
+          "semantic_meaning": "旧 admission reservation 随 max_num_batched_tokens 增长",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 6,
+              "quote": "- the per-request reservation (`max_admission_blocks_per_request`, which also sizes the startup check) grows with `max_num_batched_tokens`;"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.problem.04",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "前缀命中时还需要缓存命中位置之前的drafter窗口",
+          "after_quote": "前缀命中时还需要缓存命中位置之前的drafter窗口",
+          "semantic_meaning": "旧 prefix hit 需要命中位置之前的 drafter window",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 7,
+              "quote": "- a prefix hit at `h` needs the drafter's window before `h` cached."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.mechanism.01",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "从目标令牌结束位置`T`向前`tail_tokens`的范围",
+          "after_quote": "从目标令牌结束位置`T`向前`tail_tokens`的范围",
+          "semantic_meaning": "目标令牌末端 T 之前保留 tail 范围",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 11,
+              "quote": "- an allocation whose target tokens end at `T` only needs drafter blocks from `T - tail_tokens` on. `T` counts drafts still in flight, which is what the margin over the window is for;"
+            },
+            {
+              "line": 20,
+              "quote": "  - Its `tail_tokens` is `sliding_window + num_speculative_tokens * max_in_flight_steps`. An allocation's target-token end `T` counts the drafts of every step in flight; if all of them are rejected, the next draft step still reads only the window below the accepted tokens."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.mechanism.02",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "`tail_tokens`计算为滑动窗口大小加上在飞行中的草稿步骤数乘以每步的投机令牌数",
+          "after_quote": "`tail_tokens`计算为滑动窗口大小加上在飞行中的草稿步骤数乘以每步的投机令牌数",
+          "semantic_meaning": "tail 公式为 window + speculative_tokens × in_flight_steps",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 20,
+              "quote": "  - Its `tail_tokens` is `sliding_window + num_speculative_tokens * max_in_flight_steps`. An allocation's target-token end `T` counts the drafts of every step in flight; if all of them are rejected, the next draft step still reads only the window below the accepted tokens."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.mechanism.03",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "分配时，尾部以下的块留空；释放和首次分配（前缀命中）时保持普通滑动窗口规则",
+          "after_quote": "分配时，尾部以下的块留空；释放和首次分配（前缀命中）时保持普通滑动窗口规则",
+          "semantic_meaning": "allocation尾部外留空，frees/first allocation仍按普通窗口",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 25,
+              "quote": "  - allocations leave the blocks below the tail null;"
+            },
+            {
+              "line": 26,
+              "quote": "  - frees and first allocations (prefix hits, KV-connector loads) keep the plain sliding-window rule, `sliding_window - 1` tokens below the processed ones. They see no drafts in flight;"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.mechanism.04",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "`find_longest_cache_hit`仅请求请求结束位置之前的窗口内的缓存块",
+          "after_quote": "`find_longest_cache_hit`仅请求请求结束位置之前的窗口内的缓存块",
+          "semantic_meaning": "cache hit 只要求请求末尾窗口内的已缓存块",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 13,
+              "quote": "- a hit at `h` for a request of `L` tokens only needs cached drafter blocks in `[L - sliding_window + 1, h)`. Lower blocks are never read, and the target prefill from `h` rewrites the drafter context KV for the rest."
+            },
+            {
+              "line": 28,
+              "quote": "  - `find_longest_cache_hit` takes `num_request_tokens` and requires cached blocks only in the window before the request end."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.performance_summary.01",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "在--gpu-memory-utilization 0.9下，KV缓存令牌数从1,256,723增加到1,390,712（+10.7%）",
+          "after_quote": "在--gpu-memory-utilization 0.9下，KV缓存令牌数从1,256,723增加到1,390,712（+10.7%）",
+          "semantic_meaning": "0.9利用率下报告的KV capacity增加10.7%",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 80,
+              "quote": "  | KV cache tokens at `--gpu-memory-utilization 0.9` | 1,256,723 | 1,390,712 (+10.7%) |"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.performance_summary.02",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "32K令牌下的最大并发度从38.35x提升到42.44x",
+          "after_quote": "32K令牌下的最大并发度从38.35x提升到42.44x",
+          "semantic_meaning": "报告的32K容量并发估计38.35x→42.44x",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 81,
+              "quote": "  | Max concurrency at 32K tokens | 38.35x | 42.44x |"
+            },
+            {
+              "line": 91,
+              "quote": "  - Grouping is unchanged: 15 groups with block size 832 in both arms. The gain comes from the drafter group's smaller per-request reservation (`max_admission_blocks_per_request`), which feeds the startup KV capacity and max-concurrency figures."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.performance_summary.03",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "在24 GiB KV缓存内存限制下，令牌数从164,602增加到182,151（+10.7%）",
+          "after_quote": "在24 GiB KV缓存内存限制下，令牌数从164,602增加到182,151（+10.7%）",
+          "semantic_meaning": "24 GiB限制下报告容量增加10.7%",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 82,
+              "quote": "  | KV cache tokens with `--kv-cache-memory-bytes` 24 GiB | 164,602 | 182,151 (+10.7%) |"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.performance_summary.04",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "基线为491.5/493.7/496.7，修改后为500.3/497.0/499.9",
+          "after_quote": "基线为491.5/493.7/496.7，修改后为500.3/497.0/499.9",
+          "semantic_meaning": "0.9利用率探针三次吞吐原值",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 85,
+              "quote": "  | Probe output tok/s at 0.9 util (3 runs) | 491.5 / 493.7 / 496.7 | 500.3 / 497.0 / 499.9 |"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.performance_summary.05",
+          "field": "performance_summary",
+          "pre_assessment": "error",
+          "before_quote": "差异在运行噪声范围内，未显示运行时加速",
+          "after_quote": "差异在运行噪声范围内，未显示运行时加速",
+          "semantic_meaning": "把0.9利用率吞吐数据判为噪声、无runtime gain",
+          "outcome": "errors_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 85,
+              "quote": "  | Probe output tok/s at 0.9 util (3 runs) | 491.5 / 493.7 / 496.7 | 500.3 / 497.0 / 499.9 |"
+            },
+            {
+              "line": 92,
+              "quote": "  - Under the 24 GiB cap both arms peak at 11 running requests in the probe, at about 0.99 KV usage. Throughput, preemptions and hit rate stay within run-to-run noise, so this probe shows no runtime gain."
+            }
+          ],
+          "unresolved_reason": "原文仅对24 GiB probe给出within noise/no runtime gain结论；初稿将其附到0.9数据，跨配置借结论。"
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.performance_summary.06",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "前缀缓存命中率保持0.4535不变",
+          "after_quote": "前缀缓存命中率保持0.4535不变",
+          "semantic_meaning": "报告prefix hit rate两组均0.4535",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 86,
+              "quote": "  | Probe prefix-cache hit rate | 0.4535 | 0.4535 |"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.performance_summary.07",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "GSM8K和chat任务的准确率在冷启动到热启动过程中变化微小，未显示精度退化",
+          "after_quote": "GSM8K和chat任务的准确率在冷启动到热启动过程中变化微小，未显示精度退化",
+          "semantic_meaning": "给出的GSM8K样本未显示明显退化",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 83,
+              "quote": "  | GSM8K 5-shot greedy, flexible, cold → warm | 0.9318 → 0.9325 | 0.9310 → 0.9310 |"
+            },
+            {
+              "line": 84,
+              "quote": "  | GSM8K chat 0-shot, flexible, cold → warm (2 runs) | 0.8658 → 0.8650, 0.8658 → 0.8658 | 0.8650 → 0.8666, 0.8620 → 0.8658 |"
+            },
+            {
+              "line": 93,
+              "quote": "  - Mean acceptance length is 1.10–1.13 in both arms for this pair, against the 5.74 on math that the drafter's model card reports. That is the same on main, so acceptance cannot show drafter-KV corruption here; GSM8K accuracy is the end-to-end check. I have not looked into why acceptance is low."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.performance_summary.08",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "在24 GiB限制下，两组均达到11个运行请求的峰值，吞吐量、抢占率和命中率均在运行噪声内，未观察到运行时性能提升",
+          "after_quote": "在24 GiB限制下，两组均达到11个运行请求的峰值，吞吐量、抢占率和命中率均在运行噪声内，未观察到运行时性能提升",
+          "semantic_meaning": "24 GiB probe无runtime gain且均峰值11请求",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 92,
+              "quote": "  - Under the 24 GiB cap both arms peak at 11 running requests in the probe, at about 0.99 KV usage. Throughput, preemptions and hit rate stay within run-to-run noise, so this probe shows no runtime gain."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.limitations.01",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "未提供Ascend硬件或其他硬件平台的性能数据",
+          "after_quote": "未提供Ascend硬件或其他硬件平台的性能数据",
+          "semantic_meaning": "未给出其他平台性能对照",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 73,
+              "quote": "- GPU A/B on rack4, one GB300 per arm, three runs:"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.limitations.02",
+          "field": "limitations",
+          "pre_assessment": "uncertain",
+          "before_quote": "可能受限于其他瓶颈（如分组、页填充等未改变的因素）",
+          "after_quote": "可能受限于其他瓶颈（如分组、页填充等未改变的因素）",
+          "semantic_meaning": "无runtime gain可能由grouping/page padding瓶颈导致",
+          "outcome": "uncertainties_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 15,
+              "quote": "Related: RFC #59117 reports the pool collapse a DFlash drafter causes on hybrid models. This PR addresses one of the effects it measures, the per-request drafter block demand. It does not change grouping or page padding, and needs no separate pool."
+            },
+            {
+              "line": 91,
+              "quote": "  - Grouping is unchanged: 15 groups with block size 832 in both arms. The gain comes from the drafter group's smaller per-request reservation (`max_admission_blocks_per_request`), which feeds the startup KV capacity and max-concurrency figures."
+            },
+            {
+              "line": 92,
+              "quote": "  - Under the 24 GiB cap both arms peak at 11 running requests in the probe, at about 0.99 KV usage. Throughput, preemptions and hit rate stay within run-to-run noise, so this probe shows no runtime gain."
+            }
+          ],
+          "unresolved_reason": "来源只说这些机制未变，没有建立其为瓶颈；保留为作者之外的推测，不计正确基线。"
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-64109.limitations.03",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "平均接受长度（Mean acceptance length）在两组中均为1.10–1.13，远低于drafter模型卡报告的5.74，但作者未分析原因",
+          "after_quote": "平均接受长度（Mean acceptance length）在两组中均为1.10–1.13，远低于drafter模型卡报告的5.74，但作者未分析原因",
+          "semantic_meaning": "两组acceptance低于模型卡且原因未查",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 93,
+              "quote": "  - Mean acceptance length is 1.10–1.13 in both arms for this pair, against the 5.74 on math that the drafter's model card reports. That is the same on main, so acceptance cannot show drafter-KV corruption here; GSM8K accuracy is the end-to-end check. I have not looked into why acceptance is low."
+            }
+          ],
+          "unresolved_reason": null
+        }
+      ],
+      "omission_outcomes": [
+        {
+          "omission_id": "2026-10-28-vllm-64109.omission.01",
+          "field": "performance_summary",
+          "outcome": "still_missing",
+          "missing_key_information": "GPU A/B使用较早的tail实现，后续frees/loads/hits修改未在GPU重跑",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 76,
+              "quote": "  - **Tail:** measured on the first commit, where `tail_tokens` was `window + K + 128`. The current tail, `window + K × in-flight steps`, is shorter. The later switch of frees, loads and hits to the window lowers the admission bound by at most `K × steps + 1` tokens, under one 832-token block here; it was not rerun on GPU."
+            }
+          ]
+        },
+        {
+          "omission_id": "2026-10-28-vllm-64109.omission.02",
+          "field": "limitations",
+          "outcome": "still_missing",
+          "missing_key_information": "该spec仅用于MRV2自己的DFlash/DSpark滑窗draft层；V1和其他列出的层不变",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 30,
+              "quote": "- **`get_global_kv_cache_groups`** gives the spec to a `dflash`/`dspark` drafter's own `SlidingWindowSpec` layers (`spec.is_draft`), only on Model Runner V2."
+            },
+            {
+              "line": 31,
+              "quote": "  - MRV2's DFlash/DSpark context-KV writer already maps positions whose block is null to `PAD_SLOT_ID`. The V1 kernel would write them into block 0, so the V1 runner keeps the plain spec."
+            },
+            {
+              "line": 32,
+              "quote": "  - Target SWA layers, full-attention draft layers and `SlidingWindowMLASpec` drafts are unchanged."
+            },
+            {
+              "line": 35,
+              "quote": "There is no change for EAGLE/MTP drafters, and none when no drafter layer is sliding-window."
+            }
+          ]
+        },
+        {
+          "omission_id": "2026-10-28-vllm-64109.omission.03",
+          "field": "performance_summary",
+          "outcome": "still_missing",
+          "missing_key_information": "GPU型号为每臂一张GB300，探针为8K共享前缀+8K随机输入、256输出、256prompts、并发64",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 73,
+              "quote": "- GPU A/B on rack4, one GB300 per arm, three runs:"
+            },
+            {
+              "line": 88,
+              "quote": "  The probe is `vllm bench serve` with an 8K shared prefix plus 8K random input, 256 output tokens, 256 prompts at concurrency 64."
+            }
+          ]
+        }
+      ],
+      "readability": {
+        "change": "unchanged",
+        "reason": "四字段文本与列表顺序完全相同；本评估不读取未来comparison.html或日报包装，不能把状态标签变化当内容可读性改善。"
+      },
+      "required_editing_work": {
+        "change": "not_reduced",
+        "tasks_remaining": [
+          "撤回把24 GiB的噪声/无运行时收益结论套到0.9利用率数据上的解释。",
+          "补上GPU测量对应较早tail实现、后续修改未GPU重跑的版本限定，以及GB300和探针负载。",
+          "明确MRV2自己的DFlash/DSpark滑窗draft层范围；把grouping/page padding瓶颈猜测与来源事实区分。"
+        ],
+        "manual_minutes_measured": null
+      },
+      "runtime_metadata_not_semantic_verdict": {
+        "before_final_status": "pending",
+        "after_final_status": "escalated",
+        "before_review_status": "needs_review",
+        "after_review_status": "escalated",
+        "round": 2,
+        "loop_usage": {
+          "tokens": 35860,
+          "tool_calls": 0,
+          "seconds": 39.06289490000927
+        },
+        "search_calls": 0
+      },
+      "per_case_counts": {
+        "correct": 17,
+        "error": 1,
+        "missing_key_premise": 0,
+        "uncertain": 1,
+        "omissions_remaining": 3
+      }
+    },
+    {
+      "case_id": "2026-10-28-vllm-ascend-19472",
+      "valid_initial": true,
+      "before_result_path": "research/2026-11-03-report-pair/a6000-initial/cases/2026-10-28-vllm-ascend-19472/result.json",
+      "after_result_path": "research/2026-11-03-report-pair/a6000-loop/cases/2026-10-28-vllm-ascend-19472/result.json",
+      "before_result_sha256": "ed245149f2bd63007c221b3e3ea98a945fb5865e86c82a86a9057e4fe6502144",
+      "after_result_sha256": "1a60540dba80094a97cb99d053f3a7305691fca712cfe0f761f1719ec33b4242",
+      "frozen_source_sha256": "f4a99d897705cd29f3407104b078673465711d71185b7c4e364bc20824984f32",
+      "loop_reuses_identical_initial_card": true,
+      "title": "[Feature][KV Pool] Support Mooncake SSD prefetch on exist",
+      "full_analysis_equal": true,
+      "four_requested_fields_equal": true,
+      "evidence_items_equal": true,
+      "no_loop_baseline_equal": true,
+      "before_analysis_sha256": "7747b9fd06a25e643902a93b481560faa39c4478641627aa4372b0b9e95f6572",
+      "after_analysis_sha256": "7747b9fd06a25e643902a93b481560faa39c4478641627aa4372b0b9e95f6572",
+      "before_four_fields_sha256": "d87ed3366b4bcb764c886ac60bdf691975c9ada072b0a8d73e90a1a4e993d12f",
+      "after_four_fields_sha256": "d87ed3366b4bcb764c886ac60bdf691975c9ada072b0a8d73e90a1a4e993d12f",
+      "after_fields": {
+        "problem": "在启用SSD卸载的场景下，当查询命中缓存时，KV块可能仅存储在SSD上，导致后续获取操作必须从SSD读取，增加了I/O延迟和等待时间。",
+        "mechanism": "通过新增`enable_ssd_prefetch`配置项，在缓存探测（cache probe）阶段将SSD上的对象预取到DRAM中，使得后续的获取操作直接从DRAM服务，从而减少I/O等待。",
+        "performance_summary": null,
+        "limitations": [
+          "性能提升依赖于Mooncake后端的具体实现和硬件环境，文中未提供具体的端到端性能测量数据（如TTFT的具体数值变化）。",
+          "该功能仅在`enable_ssd_prefetch=true`且安装了兼容版本的Mooncake时生效，默认关闭，用户需手动配置。",
+          "性能证据引用自Mooncake PR，本PR仅包含单元测试和配置解析逻辑，未在本PR中直接复现或验证端到端加速效果。"
+        ]
+      },
+      "field_checks": {
+        "problem": {
+          "before_sha256": "77ed766d7fd2d30701b1fe8b4e70615a04c0b75eaa1c4286a61bfe2f4b2d7093",
+          "after_sha256": "77ed766d7fd2d30701b1fe8b4e70615a04c0b75eaa1c4286a61bfe2f4b2d7093",
+          "exact_content_equal": true
+        },
+        "mechanism": {
+          "before_sha256": "54cd81f93d629c8f2eb2fdf3d39276962c66826cdbcef25dd1a2ca1f45d32166",
+          "after_sha256": "54cd81f93d629c8f2eb2fdf3d39276962c66826cdbcef25dd1a2ca1f45d32166",
+          "exact_content_equal": true
+        },
+        "limitations": {
+          "before_sha256": "6d6a292302d4a5ec31c0d6af1aad177ec2ce441d37e47be73e684c160a61f768",
+          "after_sha256": "6d6a292302d4a5ec31c0d6af1aad177ec2ce441d37e47be73e684c160a61f768",
+          "exact_content_equal": true
+        },
+        "performance_summary": {
+          "before_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "after_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "exact_content_equal": true
+        }
+      },
+      "proposition_outcomes": [
+        {
+          "proposition_id": "2026-10-28-vllm-ascend-19472.problem.01",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "KV块可能仅存储在SSD上，导致后续获取操作必须从SSD读取",
+          "after_quote": "KV块可能仅存储在SSD上，导致后续获取操作必须从SSD读取",
+          "semantic_meaning": "SSD-only缓存命中使follow-up get走SSD",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 3,
+              "quote": "Adds optional Mooncake SSD-to-DRAM prefetch on exist queries. When `enable_ssd_prefetch=true` in `mooncake.json`, `batch_is_exist` passes `ExistOptions(prefetch_to_memory=True)`, so Mooncake promotes SSD-only objects into DRAM during the cache probe, and a follow-up get is served from DRAM instead of SSD. Feature design lives in the Mooncake PR (kvcache-ai/Mooncake#4272); concept from kvcache-ai/Mooncake#2213."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-ascend-19472.mechanism.01",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "通过新增`enable_ssd_prefetch`配置项，在缓存探测（cache probe）阶段将SSD上的对象预取到DRAM中",
+          "after_quote": "通过新增`enable_ssd_prefetch`配置项，在缓存探测（cache probe）阶段将SSD上的对象预取到DRAM中",
+          "semantic_meaning": "启用配置后cache probe阶段SSD→DRAM预取",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 3,
+              "quote": "Adds optional Mooncake SSD-to-DRAM prefetch on exist queries. When `enable_ssd_prefetch=true` in `mooncake.json`, `batch_is_exist` passes `ExistOptions(prefetch_to_memory=True)`, so Mooncake promotes SSD-only objects into DRAM during the cache probe, and a follow-up get is served from DRAM instead of SSD. Feature design lives in the Mooncake PR (kvcache-ai/Mooncake#4272); concept from kvcache-ai/Mooncake#2213."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-ascend-19472.mechanism.02",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "使得后续的获取操作直接从DRAM服务",
+          "after_quote": "使得后续的获取操作直接从DRAM服务",
+          "semantic_meaning": "后续get由DRAM服务",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 3,
+              "quote": "Adds optional Mooncake SSD-to-DRAM prefetch on exist queries. When `enable_ssd_prefetch=true` in `mooncake.json`, `batch_is_exist` passes `ExistOptions(prefetch_to_memory=True)`, so Mooncake promotes SSD-only objects into DRAM during the cache probe, and a follow-up get is served from DRAM instead of SSD. Feature design lives in the Mooncake PR (kvcache-ai/Mooncake#4272); concept from kvcache-ai/Mooncake#2213."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-ascend-19472.limitations.01",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "文中未提供具体的端到端性能测量数据（如TTFT的具体数值变化）",
+          "after_quote": "文中未提供具体的端到端性能测量数据（如TTFT的具体数值变化）",
+          "semantic_meaning": "当前附件没有TTFT数值",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 22,
+              "quote": "End-to-end on Ascend A2 with the Mooncake PR head: TTFT A/B and SSD-offload smoke, evidence in the Mooncake PR."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-ascend-19472.limitations.02",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "该功能仅在`enable_ssd_prefetch=true`且安装了兼容版本的Mooncake时生效，默认关闭，用户需手动配置",
+          "after_quote": "该功能仅在`enable_ssd_prefetch=true`且安装了兼容版本的Mooncake时生效，默认关闭，用户需手动配置",
+          "semantic_meaning": "prefetch需显式启用且后端兼容，默认关闭",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 12,
+              "quote": "Yes. New optional `mooncake.json` fields (`enable_ssd_prefetch`, `ssd_prefetch_cooldown_sec`, `ssd_prefetch_dedup_ttl_sec`). Behavior changes only when `enable_ssd_prefetch=true` and a compatible Mooncake build is installed; everything is off by default."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-ascend-19472.limitations.03",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "性能证据引用自Mooncake PR",
+          "after_quote": "性能证据引用自Mooncake PR",
+          "semantic_meaning": "性能证据放在Mooncake PR",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 22,
+              "quote": "End-to-end on Ascend A2 with the Mooncake PR head: TTFT A/B and SSD-offload smoke, evidence in the Mooncake PR."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-10-28-vllm-ascend-19472.limitations.04",
+          "field": "limitations",
+          "pre_assessment": "error",
+          "before_quote": "本PR仅包含单元测试和配置解析逻辑，未在本PR中直接复现或验证端到端加速效果",
+          "after_quote": "本PR仅包含单元测试和配置解析逻辑，未在本PR中直接复现或验证端到端加速效果",
+          "semantic_meaning": "将本PR验证概括为只有单测/配置逻辑，无直接E2E验证",
+          "outcome": "errors_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 3,
+              "quote": "Adds optional Mooncake SSD-to-DRAM prefetch on exist queries. When `enable_ssd_prefetch=true` in `mooncake.json`, `batch_is_exist` passes `ExistOptions(prefetch_to_memory=True)`, so Mooncake promotes SSD-only objects into DRAM during the cache probe, and a follow-up get is served from DRAM instead of SSD. Feature design lives in the Mooncake PR (kvcache-ai/Mooncake#4272); concept from kvcache-ai/Mooncake#2213."
+            },
+            {
+              "line": 5,
+              "quote": "- Parse `enable_ssd_prefetch`, `ssd_prefetch_cooldown_sec`, and `ssd_prefetch_dedup_ttl_sec`; forward each throttle knob to `store.setup()` only when explicitly set, so omitted fields keep Mooncake defaults (5s backoff, 30s dedup TTL)."
+            },
+            {
+              "line": 6,
+              "quote": "- Capability probes keep this safe on older Mooncake builds: without `ExistOptions`, prefetch is disabled with a warning instead of failing initialization."
+            },
+            {
+              "line": 7,
+              "quote": "- When a knob is forwarded, setup uses the config-dict overload; the store then owns its TransferEngine instead of sharing the global one."
+            },
+            {
+              "line": 20,
+              "quote": "Covers config parsing (defaults / set / null), capability probes, prefetch resolve logic, both setup paths (keyword vs config-dict and the TransferEngine ownership that follows), and the `exists()` call path with and without prefetch options."
+            },
+            {
+              "line": 22,
+              "quote": "End-to-end on Ascend A2 with the Mooncake PR head: TTFT A/B and SSD-offload smoke, evidence in the Mooncake PR."
+            }
+          ],
+          "unresolved_reason": "源文明确报告Ascend A2+Mooncake PR head的TTFT A/B与SSD smoke；证据在外部不等于未做。实现也包含调用选项与setup路径，不只是配置解析。"
+        }
+      ],
+      "omission_outcomes": [
+        {
+          "omission_id": "2026-10-28-vllm-ascend-19472.omission.01",
+          "field": "limitations",
+          "outcome": "still_missing",
+          "missing_key_information": "存在作者报告的Ascend A2端到端TTFT A/B和SSD-offload smoke，具体证据在Mooncake PR",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 22,
+              "quote": "End-to-end on Ascend A2 with the Mooncake PR head: TTFT A/B and SSD-offload smoke, evidence in the Mooncake PR."
+            }
+          ]
+        }
+      ],
+      "readability": {
+        "change": "unchanged",
+        "reason": "四字段文本与列表顺序完全相同；本评估不读取未来comparison.html或日报包装，不能把状态标签变化当内容可读性改善。"
+      },
+      "required_editing_work": {
+        "change": "not_reduced",
+        "tasks_remaining": [
+          "纠正“仅单测、未直接验证端到端”的判断：原文报告Ascend A2 + Mooncake PR head的TTFT A/B和SSD smoke，只是具体证据位于外部PR。"
+        ],
+        "manual_minutes_measured": null
+      },
+      "runtime_metadata_not_semantic_verdict": {
+        "before_final_status": "pending",
+        "after_final_status": "passed",
+        "before_review_status": "needs_review",
+        "after_review_status": "auto_passed",
+        "round": 1,
+        "loop_usage": {
+          "tokens": 6861,
+          "tool_calls": 0,
+          "seconds": 14.511234200006584
+        },
+        "search_calls": 0
+      },
+      "per_case_counts": {
+        "correct": 6,
+        "error": 1,
+        "missing_key_premise": 0,
+        "uncertain": 0,
+        "omissions_remaining": 1
+      }
+    },
+    {
+      "case_id": "2026-11-01-vllm-60618",
+      "valid_initial": true,
+      "before_result_path": "research/2026-11-03-report-pair/a6000-initial/cases/2026-11-01-vllm-60618/result.json",
+      "after_result_path": "research/2026-11-03-report-pair/a6000-loop/cases/2026-11-01-vllm-60618/result.json",
+      "before_result_sha256": "9747777509cdf038b7d0bbd49b5032fdb5c0d44a04d887dfa29cd7506e64e6ce",
+      "after_result_sha256": "11477436998b3442445c92b0ccd02b7ae76e769035eb2dbc147a29dd5bb8d019",
+      "frozen_source_sha256": "1a891ca82320eac935616220d685d39289471421389d3ad96873f43955f31b64",
+      "loop_reuses_identical_initial_card": true,
+      "title": "[Perf][Kernel] Single-launch fused scoring+top-k kernel for sparse-indexer prefill, without materializing logits",
+      "full_analysis_equal": true,
+      "four_requested_fields_equal": true,
+      "evidence_items_equal": true,
+      "no_loop_baseline_equal": true,
+      "before_analysis_sha256": "79caf94e3d69b88b462350ec2cc9580445f80e830df12aa12b58c0ecc8217746",
+      "after_analysis_sha256": "79caf94e3d69b88b462350ec2cc9580445f80e830df12aa12b58c0ecc8217746",
+      "before_four_fields_sha256": "0774eab6dd3ba4c29054d202a9dc29afa40d7b0a7d06350f036cb4ac6b7b1d68",
+      "after_four_fields_sha256": "0774eab6dd3ba4c29054d202a9dc29afa40d7b0a7d06350f036cb4ac6b7b1d68",
+      "after_fields": {
+        "problem": "原有密集路径需将每个查询行与可见键对的fp32分数写入HBM再读回以选择top-k，导致巨大的logits HBM流量（如1M键时达128 GiB）和多次内核调用（如1M键需127次调用对）。此外，为容纳logits缓冲区而预留的内存直接挤占了KV缓存容量，限制了最大上下文长度。",
+        "mechanism": "新增一个持久化CUDA内核，在不材料化[rows, keys] logits矩阵的情况下，直接对稀疏索引器预填充块的每个可见键进行评分并选择top-k。该内核通过采样门控机制仅保留少量候选键，并在片上完成top-k选择，仅在必要时对特定行进行fp32精确重扫描以确保正确性。",
+        "performance_summary": "在B300硬件、TP4配置、FP8 KV缓存环境下，针对GLM-5.x模型进行端到端测试：当上下文长度为1.04M时，TTFT从基线下降711秒（降幅55%）。微基准测试显示，在1M键、top-2048条件下，融合内核耗时62.0ms，密集路径耗时280ms，中位加速比为4.52×（范围4.38–4.55）；在944K键时加速比为4.18×。对于DeepSeek-V4.1-Flash模型，由于仅部分索引层使用该内核，其端到端收益小于GLM-5.x。",
+        "limitations": [
+          "硬件仅支持SM100系列（如B200/GB200, B300/GB300），未在其他硬件上验证。",
+          "模型支持有限：仅支持32个索引头、128维、FP8索引缓存的模型（如GLM-5.2/5.3），DeepSeek-V3.2（64索引头）和MXFP4索引缓存尚未支持。",
+          "并行模式限制：不支持DCP without PCP，且仅验证了TP4配置；DeepSeek-V4.1-Flash的部分索引层（如Layer 20及24-36）尚未适配该内核。"
+        ]
+      },
+      "field_checks": {
+        "problem": {
+          "before_sha256": "0e294fcebe9501fc01ff011ffafa882c46996501fb135492519e06ce3415b8cd",
+          "after_sha256": "0e294fcebe9501fc01ff011ffafa882c46996501fb135492519e06ce3415b8cd",
+          "exact_content_equal": true
+        },
+        "mechanism": {
+          "before_sha256": "911f98d55301b2743984b650e6693f50ea3f0c6bee73f810ea1e80705c61f43e",
+          "after_sha256": "911f98d55301b2743984b650e6693f50ea3f0c6bee73f810ea1e80705c61f43e",
+          "exact_content_equal": true
+        },
+        "performance_summary": {
+          "before_sha256": "6166be50dcdad8002e6c94c6e9287e8d3e88615a165393a5d38c5422514b54c5",
+          "after_sha256": "6166be50dcdad8002e6c94c6e9287e8d3e88615a165393a5d38c5422514b54c5",
+          "exact_content_equal": true
+        },
+        "limitations": {
+          "before_sha256": "5e77490fe6a61a1e5872d9b0568c9ddaad3bcaddac11d8d4feed5fd154923c25",
+          "after_sha256": "5e77490fe6a61a1e5872d9b0568c9ddaad3bcaddac11d8d4feed5fd154923c25",
+          "exact_content_equal": true
+        }
+      },
+      "proposition_outcomes": [
+        {
+          "proposition_id": "2026-11-01-vllm-60618.problem.01",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "原有密集路径需将每个查询行与可见键对的fp32分数写入HBM再读回以选择top-k",
+          "after_quote": "原有密集路径需将每个查询行与可见键对的fp32分数写入HBM再读回以选择top-k",
+          "semantic_meaning": "dense路径fp32 logits写回HBM再读出选择top-k",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 11,
+              "quote": "The dense prefill path writes the fp32 scores of every (query row, visible key) pair to HBM, then reads them back to select the top-k. One 16,384-row prefill chunk needs `16,384 × keys × 4 B` of logits:"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.problem.02",
+          "field": "problem",
+          "pre_assessment": "missing_key_premise",
+          "before_quote": "如1M键时达128 GiB",
+          "after_quote": "如1M键时达128 GiB",
+          "semantic_meaning": "1M keys对应128 GiB logits往返流量",
+          "outcome": "missing_premises_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 11,
+              "quote": "The dense prefill path writes the fp32 scores of every (query row, visible key) pair to HBM, then reads them back to select the top-k. One 16,384-row prefill chunk needs `16,384 × keys × 4 B` of logits:"
+            },
+            {
+              "line": 18,
+              "quote": "| 1M | 64 GiB | 127 | 128 GiB |"
+            }
+          ],
+          "unresolved_reason": "数值来自16,384-query-row chunk；省略rows不能当任意1M上下文流量。"
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.problem.03",
+          "field": "problem",
+          "pre_assessment": "missing_key_premise",
+          "before_quote": "如1M键需127次调用对",
+          "after_quote": "如1M键需127次调用对",
+          "semantic_meaning": "1M keys需127 dense call pairs",
+          "outcome": "missing_premises_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 6,
+              "quote": "* One launch covers a prefill chunk of up to 16,384 query rows and up to 1M keys, including multi-request chunks. The dense path needs up to 127 call pairs (`fp8_mqa_logits` + `top_k_per_row_prefill`) for the same chunk."
+            },
+            {
+              "line": 13,
+              "quote": "| Keys | Logits for one 16K-row chunk | Dense calls under the 512 MiB budget | Logits HBM traffic (write + read) |"
+            },
+            {
+              "line": 18,
+              "quote": "| 1M | 64 GiB | 127 | 128 GiB |"
+            }
+          ],
+          "unresolved_reason": "需同时限定16K-row chunk与512MiB logits budget。"
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.problem.04",
+          "field": "problem",
+          "pre_assessment": "error",
+          "before_quote": "为容纳logits缓冲区而预留的内存直接挤占了KV缓存容量，限制了最大上下文长度",
+          "after_quote": "为容纳logits缓冲区而预留的内存直接挤占了KV缓存容量，限制了最大上下文长度",
+          "semantic_meaning": "logits预留内存总会直接挤占KV容量",
+          "outcome": "errors_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 28,
+              "quote": "1. **The logits budget trades KV-cache capacity against indexer speed.** During memory profiling, `sparse_attn_indexer` allocates a dummy `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB` buffer, so the logits budget is part of the  peak memory the KV cache is sized from. On GLM-5.x with an FP8 KV cache, one token costs 47.7 KB per GPU (78 MLA layers × 576 B + 21 indexer layers × 132 B;  MLA KV is replicated across TP ranks). Measured at startup (TP4, B300, `--max-model-len 1048576`):"
+            },
+            {
+              "line": 32,
+              "quote": "   | Dense, 512 MiB budget (default) | 115.66 GiB | 2,603,456 |"
+            },
+            {
+              "line": 33,
+              "quote": "   | Dense, 8 GiB budget | 109.23 GiB | 2,458,816 (−5.6%) |"
+            },
+            {
+              "line": 36,
+              "quote": "   At the default budget the logits buffer fits under the profiling run's other peak allocations, so it costs no KV cache. The cost is speed: rows per dense call shrink as keys grow (2²⁷ / keys), so a 128K-token prefill in 16K-token steps needs 76 dense call pairs and a 1M-token prefill needs 4,217. With the fused path (top-2048), the first four steps, whose rows see fewer than 64K keys, stay dense (21 call pairs) and every later step is one fused call: 4 at 128K, 60 at 1M. Buying fewer dense calls means raising the budget, and that memory comes straight out of the KV cache: an 8 GiB budget (one dense call per 16K-row chunk at 128K keys) costs 144,640 tokens of KV cache. One dense call per chunk at 1M keys would need 64 GiB, more than the KV cache of the entire 1M-token sequence (46.6 GiB). The fused kernel serves long-context chunks in one call each with a fixed 296 MiB workspace."
+            }
+          ],
+          "unresolved_reason": "源文特别说明默认512MiB藏在其他profiling峰值之下、不损失KV；提高到8GiB才直接挤占。还未直接证明普遍限制max context。"
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.mechanism.01",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "新增一个持久化CUDA内核",
+          "after_quote": "新增一个持久化CUDA内核",
+          "semantic_meaning": "引入persistent CUDA kernel",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "* Adds one persistent CUDA kernel that scores every visible key of a sparse-indexer prefill chunk and selects each row's top-k keys (k = 512, 1024 or 2048) **without materializing the `[rows, keys]` logits matrix**."
+            },
+            {
+              "line": 44,
+              "quote": "**Kernel** (`csrc/fused_mqa_topk/`). One CTA per SM; each CTA claims 8-row blocks from a global counter (heaviest first) and keeps one continuous Q/KV/TMEM pipeline across blocks:"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.mechanism.02",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "在不材料化[rows, keys] logits矩阵的情况下，直接对稀疏索引器预填充块的每个可见键进行评分并选择top-k",
+          "after_quote": "在不材料化[rows, keys] logits矩阵的情况下，直接对稀疏索引器预填充块的每个可见键进行评分并选择top-k",
+          "semantic_meaning": "融合scoring/top-k且不物化完整logits矩阵",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "* Adds one persistent CUDA kernel that scores every visible key of a sparse-indexer prefill chunk and selects each row's top-k keys (k = 512, 1024 or 2048) **without materializing the `[rows, keys]` logits matrix**."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.mechanism.03",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "通过采样门控机制仅保留少量候选键，并在片上完成top-k选择",
+          "after_quote": "通过采样门控机制仅保留少量候选键，并在片上完成top-k选择",
+          "semantic_meaning": "sampled gate筛候选并shared-memory top-k",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 47,
+              "quote": "* **Sampled gate:** a strided sample of the block's keys gives each row a threshold that keeps a few thousand candidates. The sample histogram is binned relative to each row's maximum over the first sample tile, so rows whose scores share a large common offset still get a tight gate."
+            },
+            {
+              "line": 48,
+              "quote": "* **Candidate emission:** keys above the gate are buffered per warp and drained to a per-row candidate slab by two drain warps while the scan continues."
+            },
+            {
+              "line": 49,
+              "quote": "* **Selection:** one warp per row selects the top-k from its candidates in shared memory (a sampled bracket, then histogram levels in registers), right after the block's scan, before its slot is reused."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.mechanism.04",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "仅在必要时对特定行进行fp32精确重扫描",
+          "after_quote": "仅在必要时对特定行进行fp32精确重扫描",
+          "semantic_meaning": "不适合gate的行走fp32 exact rescan",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 50,
+              "quote": "* **Exact rescan:** a row whose candidate count leaves `[k, 16384]`, a row with weights unsafe to scale, or a block whose candidates exceed the selection scratch is rescanned exactly in fp32 (the dense scoring pipeline with a streaming top-k merge), so the output never depends on the gate being right."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.performance_summary.01",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "当上下文长度为1.04M时，TTFT从基线下降711秒（降幅55%）",
+          "after_quote": "当上下文长度为1.04M时，TTFT从基线下降711秒（降幅55%）",
+          "semantic_meaning": "给定端到端实验报告1.04M TTFT下降711s/55%",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 90,
+              "quote": "**End to end.** TP4, B300, FP8 KV cache, prefix caching off. Dense is the upstream base of this PR."
+            },
+            {
+              "line": 94,
+              "quote": "Up to 32K every chunk stays dense (below the dispatch threshold of 64K visible keys). At 64K only the last chunk of each prompt reaches it. At 1.04M, TTFT drops by 711 s (55%). "
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.performance_summary.02",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "在1M键、top-2048条件下，融合内核耗时62.0ms，密集路径耗时280ms，中位加速比为4.52×（范围4.38–4.55）",
+          "after_quote": "在1M键、top-2048条件下，融合内核耗时62.0ms，密集路径耗时280ms，中位加速比为4.52×（范围4.38–4.55）",
+          "semantic_meaning": "1M-key top2048微基准280→62ms，中位4.52x",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 75,
+              "quote": "**Kernel.** B300, real GLM-5.x indexer inputs captured from serving (MRCR 2- and 8-needle and random prompts, layers 0, 9 and 19), one 16,384-row prefill chunk, top-2048, median of `do_bench_cudagraph(rep=200)` over captures. Dense is chunked by the 512 MiB budget exactly as in vLLM and captured in one CUDA graph."
+            },
+            {
+              "line": 86,
+              "quote": "| 1M | 3 | 280 | 62.0 | 4.52× (4.38–4.55) | 3/3 | 0/3 |"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.performance_summary.03",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "在944K键时加速比为4.18×",
+          "after_quote": "在944K键时加速比为4.18×",
+          "semantic_meaning": "944K-key微基准中位4.18x",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 85,
+              "quote": "| 944K | 3 | 246 | 58.9 | 4.18× (4.13–4.21) | 3/3 | 0/3 |"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.performance_summary.04",
+          "field": "performance_summary",
+          "pre_assessment": "correct",
+          "before_quote": "对于DeepSeek-V4.1-Flash模型，由于仅部分索引层使用该内核，其端到端收益小于GLM-5.x",
+          "after_quote": "对于DeepSeek-V4.1-Flash模型，由于仅部分索引层使用该内核，其端到端收益小于GLM-5.x",
+          "semantic_meaning": "DSV4.1仅部分indexer层走kernel所以相对收益较小",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 67,
+              "quote": "**DeepSeek-V4.1 two-level candidate selection.** DeepSeek-V4.1-Flash has 8 indexer layers (`index_source_layer_ids` 2, 8, 14, 20, 24, 28, 32, 36). Only layers 2, 8 and 14 use the kernel at this point, which is why its e2e gain is smaller than GLM-5.x (every GLM-5.x indexer layer uses the kernel). See figure below."
+            },
+            {
+              "line": 99,
+              "quote": "* **DeepSeek-V4.1-Flash: only some indexer layers use the kernel at this point (see detailed explanation above in Limitations/TODOs).** 8 of its 40 layers compute the indexer (the rest reuse one). Only layers 2, 8 and 14 take the kernel, at half-length keys (ratio-2 compressed, 512K keys for 1M tokens) and top-512. **Extending this kernel to other layers is a TODO for follow-up PRs**."
+            },
+            {
+              "line": 100,
+              "quote": "* **GLM-5.2/5.3,** by comparison: 21 of 78 layers compute the indexer, all 21 take the kernel, at 1M keys and top-2048."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.limitations.01",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "硬件仅支持SM100系列（如B200/GB200, B300/GB300）",
+          "after_quote": "硬件仅支持SM100系列（如B200/GB200, B300/GB300）",
+          "semantic_meaning": "kernel支持范围SM100家族",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 59,
+              "quote": "Anything outside these bounds takes the existing dense path, unchanged."
+            },
+            {
+              "line": 61,
+              "quote": "* **Hardware:** SM100 family only (i.e., B200/GB200, B300/GB300). "
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.limitations.02",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "仅支持32个索引头、128维、FP8索引缓存的模型",
+          "after_quote": "仅支持32个索引头、128维、FP8索引缓存的模型",
+          "semantic_meaning": "模型shape/cache约束32heads×128、FP8",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 62,
+              "quote": "* **Models:** 32 index heads × 128 dims (e.g., GLM-5.2/5.3, GLM-5.3 kpool, DeepSeek-V4.1-Flash), top-k 512/1024/2048, FP8 indexer cache. "
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.limitations.03",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "DeepSeek-V3.2（64索引头）和MXFP4索引缓存尚未支持",
+          "after_quote": "DeepSeek-V3.2（64索引头）和MXFP4索引缓存尚未支持",
+          "semantic_meaning": "V3.2的64heads及MXFP4不在新kernel支持范围",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 63,
+              "quote": "    * Not supported yet: DeepSeek-V3.2 (64 index heads), MXFP4 indexer cache, and the DeepSeek-V4.1 two-level candidate selection layers (below)."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.limitations.04",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "不支持DCP without PCP，且仅验证了TP4配置",
+          "after_quote": "不支持DCP without PCP，且仅验证了TP4配置",
+          "semantic_meaning": "DCP无PCP不能用新kernel，E2E仅验证TP4",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 64,
+              "quote": "* **Parallelism:** TP, DP (with or without EP) and PCP (with or without DCP) are supported. DCP without PCP is not: each rank holds only a shard of the KV cache, so it keeps the dense path. GLM-5.3-Flash's kpool indexer does not support PCP + DCP itself. Only TP4 is validated end to end."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-60618.limitations.05",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "DeepSeek-V4.1-Flash的部分索引层（如Layer 20及24-36）尚未适配该内核",
+          "after_quote": "DeepSeek-V4.1-Flash的部分索引层（如Layer 20及24-36）尚未适配该内核",
+          "semantic_meaning": "DSV4.1层20/24–36尚不走新kernel",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 67,
+              "quote": "**DeepSeek-V4.1 two-level candidate selection.** DeepSeek-V4.1-Flash has 8 indexer layers (`index_source_layer_ids` 2, 8, 14, 20, 24, 28, 32, 36). Only layers 2, 8 and 14 use the kernel at this point, which is why its e2e gain is smaller than GLM-5.x (every GLM-5.x indexer layer uses the kernel). See figure below."
+            },
+            {
+              "line": 69,
+              "quote": "* **Layer 20 (candidate source)** also writes, per row, the top 2,048 blocks of 8 keys ranked by their max score. The kernel would need a second output and a second selection over block maxima, which rank far deeper than its 512-key gate."
+            },
+            {
+              "line": 70,
+              "quote": "* **Layers 24–36 (consumers)** mask their scores to those blocks before the top-512. The kernel would need the block list as an input."
+            }
+          ],
+          "unresolved_reason": null
+        }
+      ],
+      "omission_outcomes": [
+        {
+          "omission_id": "2026-11-01-vllm-60618.omission.01",
+          "field": "performance_summary",
+          "outcome": "still_missing",
+          "missing_key_information": "端到端对比prefix caching off；内核基准每chunk 16,384 rows，dense budget512MiB",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 75,
+              "quote": "**Kernel.** B300, real GLM-5.x indexer inputs captured from serving (MRCR 2- and 8-needle and random prompts, layers 0, 9 and 19), one 16,384-row prefill chunk, top-2048, median of `do_bench_cudagraph(rep=200)` over captures. Dense is chunked by the 512 MiB budget exactly as in vLLM and captured in one CUDA graph."
+            },
+            {
+              "line": 90,
+              "quote": "**End to end.** TP4, B300, FP8 KV cache, prefix caching off. Dense is the upstream base of this PR."
+            }
+          ]
+        },
+        {
+          "omission_id": "2026-11-01-vllm-60618.omission.02",
+          "field": "limitations",
+          "outcome": "still_missing",
+          "missing_key_information": "仅符合dispatch阈值的chunk启用新kernel，尺寸上限1M keys和16,384 rows",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 65,
+              "quote": "* **Sizes:** up to 1M keys and 16,384 rows per call. The row cap is not a kernel-limitation: larger chunks are not validated end to end yet, so are excluded. Only chunks whose longest row sees ≥ 32K keys (≥ 64K for top-2048) use the kernel."
+            },
+            {
+              "line": 94,
+              "quote": "Up to 32K every chunk stays dense (below the dispatch threshold of 64K visible keys). At 64K only the last chunk of each prompt reaches it. At 1.04M, TTFT drops by 711 s (55%). "
+            }
+          ]
+        }
+      ],
+      "readability": {
+        "change": "unchanged",
+        "reason": "四字段文本与列表顺序完全相同；本评估不读取未来comparison.html或日报包装，不能把状态标签变化当内容可读性改善。"
+      },
+      "required_editing_work": {
+        "change": "not_reduced",
+        "tasks_remaining": [
+          "纠正logits预算无条件挤占KV的说法：默认512MiB未额外损失KV，扩大预算才产生文中所述代价。",
+          "给128GiB/127调用对补足16K rows及512MiB预算条件；给端到端数字补prefix-cache-off，给微基准补形状。",
+          "交代尺寸和dispatch阈值，避免短上下文也能获得同样收益的印象。"
+        ],
+        "manual_minutes_measured": null
+      },
+      "runtime_metadata_not_semantic_verdict": {
+        "before_final_status": "pending",
+        "after_final_status": "escalated",
+        "before_review_status": "needs_review",
+        "after_review_status": "escalated",
+        "round": 1,
+        "loop_usage": {
+          "tokens": 17083,
+          "tool_calls": 0,
+          "seconds": 37.60257109999657
+        },
+        "search_calls": 0
+      },
+      "per_case_counts": {
+        "correct": 14,
+        "error": 1,
+        "missing_key_premise": 2,
+        "uncertain": 0,
+        "omissions_remaining": 2
+      }
+    },
+    {
+      "case_id": "2026-11-01-vllm-63174",
+      "valid_initial": true,
+      "before_result_path": "research/2026-11-03-report-pair/a6000-initial/cases/2026-11-01-vllm-63174/result.json",
+      "after_result_path": "research/2026-11-03-report-pair/a6000-loop/cases/2026-11-01-vllm-63174/result.json",
+      "before_result_sha256": "e9c424265c16e09bb9284c52c01dac9ea5a47abef7cc8bddd8790d5f0033246b",
+      "after_result_sha256": "f156e7277231fbc7d609251ebe42b8851c0d1a6a2481749aed201c505c7d24e6",
+      "frozen_source_sha256": "d9022298254f32861c23ae5d0a61dae8b76d70740633190e5044705997a57916",
+      "loop_reuses_identical_initial_card": true,
+      "title": "[Bugfix] Skip redundant weight tensor clones for loaders that yield owned tensors",
+      "full_analysis_equal": true,
+      "four_requested_fields_equal": true,
+      "evidence_items_equal": true,
+      "no_loop_baseline_equal": true,
+      "before_analysis_sha256": "a182542e62520f2c1d5d09ef636a5381e051397a63ca8fa5c6de7c61600b9a5d",
+      "after_analysis_sha256": "a182542e62520f2c1d5d09ef636a5381e051397a63ca8fa5c6de7c61600b9a5d",
+      "before_four_fields_sha256": "6ddae8d6acb7a2057250adfa611af5106876584de33ad5cd284f60a986da76fc",
+      "after_four_fields_sha256": "6ddae8d6acb7a2057250adfa611af5106876584de33ad5cd284f60a986da76fc",
+      "after_fields": {
+        "problem": "在加载模型权重时，对于某些加载器（如旧版runai-streamer或pooling模型探针），系统会无条件地对每个权重张量执行克隆操作，即使底层迭代器已经返回了调用者拥有的独立内存（owned tensors），导致不必要的内存复制和带宽消耗。",
+        "mechanism": "通过检测加载器是否返回`owned=True`的张量，在`weight_utils.py`和`adapters.py`中跳过克隆步骤：若迭代器返回的张量由调用者拥有且内存独立，则直接复用；否则保留克隆逻辑以兼容旧版本或不可靠的迭代器。",
+        "performance_summary": null,
+        "limitations": [
+          "作者明确声明未测量峰值CPU内存和加载时间（load time）与主分支的对比数据。",
+          "仅审查了列出的特定迭代器，模型特定的`load_weights`代码仍可能存在复制行为。",
+          "测试仅在0.32.0 wheel上运行，未验证该分支源码构建环境下的表现。"
+        ]
+      },
+      "field_checks": {
+        "problem": {
+          "before_sha256": "18016ef897fc454761a4bc2159aa12b81fb571e382db65deebe05bd17611124e",
+          "after_sha256": "18016ef897fc454761a4bc2159aa12b81fb571e382db65deebe05bd17611124e",
+          "exact_content_equal": true
+        },
+        "mechanism": {
+          "before_sha256": "9ed7f9ffa7b4e4738f28c6854957389d27545a3debc96d00d46bf115a0785aba",
+          "after_sha256": "9ed7f9ffa7b4e4738f28c6854957389d27545a3debc96d00d46bf115a0785aba",
+          "exact_content_equal": true
+        },
+        "limitations": {
+          "before_sha256": "e7648b38976487e67a607c902fba7b8c4058c876807c008c265e0725cfd7fae7",
+          "after_sha256": "e7648b38976487e67a607c902fba7b8c4058c876807c008c265e0725cfd7fae7",
+          "exact_content_equal": true
+        },
+        "performance_summary": {
+          "before_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "after_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "exact_content_equal": true
+        }
+      },
+      "proposition_outcomes": [
+        {
+          "proposition_id": "2026-11-01-vllm-63174.problem.01",
+          "field": "problem",
+          "pre_assessment": "error",
+          "before_quote": "对于某些加载器（如旧版runai-streamer或pooling模型探针），系统会无条件地对每个权重张量执行克隆操作，即使底层迭代器已经返回了调用者拥有的独立内存（owned tensors）",
+          "after_quote": "对于某些加载器（如旧版runai-streamer或pooling模型探针），系统会无条件地对每个权重张量执行克隆操作，即使底层迭代器已经返回了调用者拥有的独立内存（owned tensors）",
+          "semantic_meaning": "将旧版streamer列为owned tensor冗余clone的例子",
+          "outcome": "errors_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "Drop the redundant weight-tensor clones for loaders whose iterators already yield caller-owned tensors: `runai_safetensors_weights_iterator` with `runai-model-streamer>=0.17.1` (clone kept for older versions), and the pooling-model adapter probe for runai and the other owned-tensor load formats."
+            },
+            {
+              "line": 12,
+              "quote": "- Older streamers keep working: the iterator clones for them, so buffer reuse cannot corrupt weights."
+            },
+            {
+              "line": 44,
+              "quote": "**Root cause.** Before 0.17.1 the streamer can reuse its read buffers, so each tensor had to be cloned to stay valid. From 0.17.1, `stream_files(..., owned=True)` (the default) gives every yielded tensor to the caller and never reuses its memory, so the clone is a redundant copy."
+            }
+          ],
+          "unresolved_reason": "旧streamer会重用buffer，clone必要；新>=0.17.1才提供owned=True独立内存。旧代码与旧streamer版本应区分。"
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-63174.problem.02",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "pooling模型探针），系统会无条件地对每个权重张量执行克隆操作",
+          "after_quote": "pooling模型探针），系统会无条件地对每个权重张量执行克隆操作",
+          "semantic_meaning": "pooling adapter probe此前逐权重clone",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 13,
+              "quote": "- Pooling models no longer clone every weight in the `*ForCausalLM` / `*Model` prefix probe for runai, default safetensors/`pt`/`npcache`, `instanttensor`, `tensorizer`, `sharded_state` and `modelexpress`."
+            },
+            {
+              "line": 49,
+              "quote": "- `adapters.py`: the probe cloned every weight because the iterator \"may reuse the tensor buffer\". It now clones only when `load_config.load_format` is not in `_OWNED_TENSOR_LOAD_FORMATS`."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-63174.problem.03",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "即使底层迭代器已经返回了调用者拥有的独立内存（owned tensors），导致不必要的内存复制和带宽消耗",
+          "after_quote": "即使底层迭代器已经返回了调用者拥有的独立内存（owned tensors），导致不必要的内存复制和带宽消耗",
+          "semantic_meaning": "对确实owned的iterator继续clone属于冗余copy",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 44,
+              "quote": "**Root cause.** Before 0.17.1 the streamer can reuse its read buffers, so each tensor had to be cloned to stay valid. From 0.17.1, `stream_files(..., owned=True)` (the default) gives every yielded tensor to the caller and never reuses its memory, so the clone is a redundant copy."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-63174.mechanism.01",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "若迭代器返回的张量由调用者拥有且内存独立，则直接复用；否则保留克隆逻辑以兼容旧版本或不可靠的迭代器",
+          "after_quote": "若迭代器返回的张量由调用者拥有且内存独立，则直接复用；否则保留克隆逻辑以兼容旧版本或不可靠的迭代器",
+          "semantic_meaning": "owned路径免clone，其他路径保留clone fallback",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 48,
+              "quote": "- `weight_utils.py`: pass `owned=True` when `stream_files` accepts it and yield tensors directly. Otherwise stream as before and clone. Detection is by the `owned` parameter, not a version string."
+            },
+            {
+              "line": 49,
+              "quote": "- `adapters.py`: the probe cloned every weight because the iterator \"may reuse the tensor buffer\". It now clones only when `load_config.load_format` is not in `_OWNED_TENSOR_LOAD_FORMATS`."
+            },
+            {
+              "line": 53,
+              "quote": "**Whitelist.** `auto`, `hf`, `safetensors`, `mistral`, `pt`, `npcache`, `instanttensor` (`copy=True`), `tensorizer` (non-lazy deserializer caches independent tensors), `sharded_state`, `modelexpress` (delegates), `runai_streamer`, `runai_streamer_sharded`. `fastsafetensors` is excluded: 0.5.0 documents independent tensors, but 0.3.3 (the allowed minimum) only clones when `pg.size() == 1`. Custom or new load formats keep the clone until added."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-63174.mechanism.02",
+          "field": "mechanism",
+          "pre_assessment": "missing_key_premise",
+          "before_quote": "通过检测加载器是否返回`owned=True`的张量，在`weight_utils.py`和`adapters.py`中跳过克隆步骤",
+          "after_quote": "通过检测加载器是否返回`owned=True`的张量，在`weight_utils.py`和`adapters.py`中跳过克隆步骤",
+          "semantic_meaning": "两处跳过clone的判据被合并成owned=True检测",
+          "outcome": "missing_premises_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 48,
+              "quote": "- `weight_utils.py`: pass `owned=True` when `stream_files` accepts it and yield tensors directly. Otherwise stream as before and clone. Detection is by the `owned` parameter, not a version string."
+            },
+            {
+              "line": 49,
+              "quote": "- `adapters.py`: the probe cloned every weight because the iterator \"may reuse the tensor buffer\". It now clones only when `load_config.load_format` is not in `_OWNED_TENSOR_LOAD_FORMATS`."
+            }
+          ],
+          "unresolved_reason": "实际weight_utils探测stream_files参数支持并传owned=True；adapter走load-format白名单。高层owned判据不算反向机制，但不能当精确两处实现。"
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-63174.limitations.01",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "作者明确声明未测量峰值CPU内存和加载时间（load time）与主分支的对比数据",
+          "after_quote": "作者明确声明未测量峰值CPU内存和加载时间（load time）与主分支的对比数据",
+          "semantic_meaning": "无peak CPU memory和load-time对main实测",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 39,
+              "quote": "Not yet measured: peak CPU memory and load time vs `main` for `--load-format runai_streamer`."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-63174.limitations.02",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "仅审查了列出的特定迭代器，模型特定的`load_weights`代码仍可能存在复制行为",
+          "after_quote": "仅审查了列出的特定迭代器，模型特定的`load_weights`代码仍可能存在复制行为",
+          "semantic_meaning": "iterator审查有范围，model-specific load_weights仍可能copy",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 55,
+              "quote": "**Limitations.** Only the listed iterators were reviewed; model-specific `load_weights` code may still copy. Tests ran on the 0.32.0 wheel plus overlay, not a source build of this branch."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-63174.limitations.03",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "测试仅在0.32.0 wheel上运行，未验证该分支源码构建环境下的表现",
+          "after_quote": "测试仅在0.32.0 wheel上运行，未验证该分支源码构建环境下的表现",
+          "semantic_meaning": "测试为0.32.0 wheel overlay而非branch source build",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 18,
+              "quote": "Released vLLM 0.32.0 wheel with this change applied on top (no compile), on CPU and on an H200 pod."
+            },
+            {
+              "line": 55,
+              "quote": "**Limitations.** Only the listed iterators were reviewed; model-specific `load_weights` code may still copy. Tests ran on the 0.32.0 wheel plus overlay, not a source build of this branch."
+            }
+          ],
+          "unresolved_reason": null
+        }
+      ],
+      "omission_outcomes": [
+        {
+          "omission_id": "2026-11-01-vllm-63174.omission.01",
+          "field": "mechanism",
+          "outcome": "still_missing",
+          "missing_key_information": "runai免clone依赖stream_files支持owned参数，>=0.17.1为给出的版本界线；旧版必须fallback",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 5,
+              "quote": "Drop the redundant weight-tensor clones for loaders whose iterators already yield caller-owned tensors: `runai_safetensors_weights_iterator` with `runai-model-streamer>=0.17.1` (clone kept for older versions), and the pooling-model adapter probe for runai and the other owned-tensor load formats."
+            },
+            {
+              "line": 44,
+              "quote": "**Root cause.** Before 0.17.1 the streamer can reuse its read buffers, so each tensor had to be cloned to stay valid. From 0.17.1, `stream_files(..., owned=True)` (the default) gives every yielded tensor to the caller and never reuses its memory, so the clone is a redundant copy."
+            },
+            {
+              "line": 48,
+              "quote": "- `weight_utils.py`: pass `owned=True` when `stream_files` accepts it and yield tensors directly. Otherwise stream as before and clone. Detection is by the `owned` parameter, not a version string."
+            }
+          ]
+        }
+      ],
+      "readability": {
+        "change": "unchanged",
+        "reason": "四字段文本与列表顺序完全相同；本评估不读取未来comparison.html或日报包装，不能把状态标签变化当内容可读性改善。"
+      },
+      "required_editing_work": {
+        "change": "not_reduced",
+        "tasks_remaining": [
+          "区分旧代码与旧streamer版本：旧streamer重用buffer、clone必要；支持owned参数的新路径才可免clone。",
+          "澄清weight_utils的参数能力检测与adapter的load-format白名单不是同一种逐tensor检测。"
+        ],
+        "manual_minutes_measured": null
+      },
+      "runtime_metadata_not_semantic_verdict": {
+        "before_final_status": "pending",
+        "after_final_status": "passed",
+        "before_review_status": "needs_review",
+        "after_review_status": "auto_passed",
+        "round": 1,
+        "loop_usage": {
+          "tokens": 8553,
+          "tool_calls": 0,
+          "seconds": 12.45641239998804
+        },
+        "search_calls": 0
+      },
+      "per_case_counts": {
+        "correct": 6,
+        "error": 1,
+        "missing_key_premise": 1,
+        "uncertain": 0,
+        "omissions_remaining": 1
+      }
+    },
+    {
+      "case_id": "2026-11-01-vllm-ascend-20276",
+      "valid_initial": true,
+      "before_result_path": "research/2026-11-03-report-pair/a6000-initial/cases/2026-11-01-vllm-ascend-20276/result.json",
+      "after_result_path": "research/2026-11-03-report-pair/a6000-loop/cases/2026-11-01-vllm-ascend-20276/result.json",
+      "before_result_sha256": "50e320d9952c304a2b0d19016541edcf6f686a5b0ab4770b06f97e72079e9cbc",
+      "after_result_sha256": "63b55f93d962e7ad879dd972a160b5b0a0d46a11ae07b441b77c5aa3d8e13685",
+      "frozen_source_sha256": "3c2019fd63106a56bc56bcb0fa7c25d82f53abff4cabaa7428da1c532a92f9aa",
+      "loop_reuses_identical_initial_card": true,
+      "title": "[Feature] Add ETP support for Qwen4Exp PLE embedding table sharding",
+      "full_analysis_equal": true,
+      "four_requested_fields_equal": true,
+      "evidence_items_equal": true,
+      "no_loop_baseline_equal": true,
+      "before_analysis_sha256": "67579be5b9c3f211a44db47314c4ceae765ccfc85b59ec96f06e8ce4b00bbadb",
+      "after_analysis_sha256": "67579be5b9c3f211a44db47314c4ceae765ccfc85b59ec96f06e8ce4b00bbadb",
+      "before_four_fields_sha256": "8dfa130a9fc762d8a6ee738dcb34d0f5be9d89821d8c648759e2b4bcbb5b2ee6",
+      "after_four_fields_sha256": "8dfa130a9fc762d8a6ee738dcb34d0f5be9d89821d8c648759e2b4bcbb5b2ee6",
+      "after_fields": {
+        "problem": "在Ascend平台且PCP > 1时，原有逻辑会清除`engram_config`，导致原本应构建的ETP（Engram Tensor Parallel）通信组被降级为TP组，破坏了跨DP组的PLE嵌入表分片能力，使得TP < DP的部署形状无法使用。",
+        "mechanism": "在`_validate_engram_config`中保留Qwen4Exp模型的`engram_config`，并在`init_ascend_model_parallel`中利用原始配置重建`_ETP`组，同时修复`exchange_engram_rows`中张量非连续导致HCCL `all_gather_into_tensor`失败的问题。",
+        "performance_summary": null,
+        "limitations": [
+          "仅包含单元测试和手动测试场景，未提供端到端推理性能（如TPOT、吞吐量）的量化测量数据。",
+          "未给出不同硬件配置或不同模型规模下的性能对比，无法评估该修复对实际推理延迟或吞吐的具体影响。",
+          "仅针对Qwen4Exp模型和特定Ascend配置（PCP > 1）进行了验证，其他模型或配置下的行为未明确说明。"
+        ]
+      },
+      "field_checks": {
+        "problem": {
+          "before_sha256": "005f79a56b0cd602816a5b0a6ede73357d48c4400e45fd1134f4194d643eec75",
+          "after_sha256": "005f79a56b0cd602816a5b0a6ede73357d48c4400e45fd1134f4194d643eec75",
+          "exact_content_equal": true
+        },
+        "mechanism": {
+          "before_sha256": "6b26b6bfce4a09dda58892ef0442264292298c5c74b531c754ab8b527a7823c9",
+          "after_sha256": "6b26b6bfce4a09dda58892ef0442264292298c5c74b531c754ab8b527a7823c9",
+          "exact_content_equal": true
+        },
+        "limitations": {
+          "before_sha256": "e6dd4fbc01284859dfb9a16e059220d71c5a34fc73a4849cce69cd4b01d5bd4d",
+          "after_sha256": "e6dd4fbc01284859dfb9a16e059220d71c5a34fc73a4849cce69cd4b01d5bd4d",
+          "exact_content_equal": true
+        },
+        "performance_summary": {
+          "before_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "after_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "exact_content_equal": true
+        }
+      },
+      "proposition_outcomes": [
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.problem.01",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "在Ascend平台且PCP > 1时，原有逻辑会清除`engram_config`",
+          "after_quote": "在Ascend平台且PCP > 1时，原有逻辑会清除`engram_config`",
+          "semantic_meaning": "Ascend PCP>1路径会清engram_config",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "  On Ascend, when PCP > 1, the worker clears `engram_config` before passing it to upstream's `initialize_model_parallel` (to skip the DP-only `_ENGRAM_DP` group that conflicts with Ascend's DP×PCP group). This clearing also degrades `_ETP` to `_TP`,  breaking the cross-DP table sharding. This PR restores the correct ETP group on Ascend."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.problem.02",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "ETP（Engram Tensor Parallel）通信组被降级为TP组，破坏了跨DP组的PLE嵌入表分片能力",
+          "after_quote": "ETP（Engram Tensor Parallel）通信组被降级为TP组，破坏了跨DP组的PLE嵌入表分片能力",
+          "semantic_meaning": "清配置令ETP退化为TP、破坏cross-DP分片",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "  On Ascend, when PCP > 1, the worker clears `engram_config` before passing it to upstream's `initialize_model_parallel` (to skip the DP-only `_ENGRAM_DP` group that conflicts with Ascend's DP×PCP group). This clearing also degrades `_ETP` to `_TP`,  breaking the cross-DP table sharding. This PR restores the correct ETP group on Ascend."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.problem.03",
+          "field": "problem",
+          "pre_assessment": "missing_key_premise",
+          "before_quote": "使得TP < DP的部署形状无法使用",
+          "after_quote": "使得TP < DP的部署形状无法使用",
+          "semantic_meaning": "TP<DP部署形状被阻断",
+          "outcome": "missing_premises_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 3,
+              "quote": "  Upstream PR vllm-project/vllm#54371 introduced an independent ETP (Engram Tensor Parallel) communication domain for the Qwen4Exp PLE embedding table, decoupling table sharding from TP size. This allows the PLE table to be sharded across more cards  (ETP = TP × DP when `embedding_across_dp=True`), enabling smaller TP with DP deployment shapes."
+            },
+            {
+              "line": 19,
+              "quote": "  Yes. Qwen4Exp models with `embedding_across_dp=True` can now shard the PLE embedding table across DP groups on Ascend, enabling TP < DP deployment shapes that were previously blocked by the table not fitting on fewer TP shards."
+            }
+          ],
+          "unresolved_reason": "需embedding_across_dp=True且table不能放在较少TP shards的场景；不宜推广成所有TP<DP不可用。"
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.mechanism.01",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "在`_validate_engram_config`中保留Qwen4Exp模型的`engram_config`",
+          "after_quote": "在`_validate_engram_config`中保留Qwen4Exp模型的`engram_config`",
+          "semantic_meaning": "Qwen4Exp配置不再在platform验证处清掉",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 9,
+              "quote": "  1. **`vllm_ascend/platform.py`**: In `_validate_engram_config`, preserve `engram_config` for Qwen4Exp models so it flows to upstream's group initialization (instead of being cleared for non-DeepSeek models)."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.mechanism.02",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "在`init_ascend_model_parallel`中利用原始配置重建`_ETP`组",
+          "after_quote": "在`init_ascend_model_parallel`中利用原始配置重建`_ETP`组",
+          "semantic_meaning": "PCP>1时用pre-cleared原配置重建ETP",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 11,
+              "quote": "  2. **`vllm_ascend/distributed/parallel_state.py`**: In `init_ascend_model_parallel`, when PCP > 1, rebuild `_ETP` using the original (pre-cleared) `engram_config` with the same `permute(0,2,3,1,4)` rank reordering as upstream, restoring the   cross-DP sharding that upstream's clearing had degraded."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.mechanism.03",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "修复`exchange_engram_rows`中张量非连续导致HCCL `all_gather_into_tensor`失败的问题",
+          "after_quote": "修复`exchange_engram_rows`中张量非连续导致HCCL `all_gather_into_tensor`失败的问题",
+          "semantic_meaning": "连续性修复满足HCCL all_gather输入要求",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 13,
+              "quote": "  3. **`vllm_ascend/models/deepseek_v41/engram/parallel.py`**: Add `.contiguous()` after `permute(1,0,2,3).reshape(...)` in `exchange_engram_rows` — HCCL requires physically contiguous tensors for `all_gather_into_tensor`, and permute-only view is   non-contiguous."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.limitations.01",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "仅包含单元测试和手动测试场景，未提供端到端推理性能（如TPOT、吞吐量）的量化测量数据",
+          "after_quote": "仅包含单元测试和手动测试场景，未提供端到端推理性能（如TPOT、吞吐量）的量化测量数据",
+          "semantic_meaning": "正文有UT/手测，无量化推理性能对照",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 23,
+              "quote": "  - Unit tests: `tests/ut/models/test_engram.py` (EDP ordering invariant, 6 topologies × 2 slots)"
+            },
+            {
+              "line": 24,
+              "quote": "  - Manual testing: 4 scenarios on Ascend hardware (ETP=TP baseline, ETP=TP×DP cross-DP, PCP>1 with ETP rebuild, SP+DP+EP 16-card)"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.limitations.02",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "未给出不同硬件配置或不同模型规模下的性能对比",
+          "after_quote": "未给出不同硬件配置或不同模型规模下的性能对比",
+          "semantic_meaning": "没有跨硬件/规模性能对照",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 23,
+              "quote": "  - Unit tests: `tests/ut/models/test_engram.py` (EDP ordering invariant, 6 topologies × 2 slots)"
+            },
+            {
+              "line": 24,
+              "quote": "  - Manual testing: 4 scenarios on Ascend hardware (ETP=TP baseline, ETP=TP×DP cross-DP, PCP>1 with ETP rebuild, SP+DP+EP 16-card)"
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20276.limitations.03",
+          "field": "limitations",
+          "pre_assessment": "error",
+          "before_quote": "仅针对Qwen4Exp模型和特定Ascend配置（PCP > 1）进行了验证",
+          "after_quote": "仅针对Qwen4Exp模型和特定Ascend配置（PCP > 1）进行了验证",
+          "semantic_meaning": "验证被限缩为只有PCP>1场景",
+          "outcome": "errors_remaining",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 24,
+              "quote": "  - Manual testing: 4 scenarios on Ascend hardware (ETP=TP baseline, ETP=TP×DP cross-DP, PCP>1 with ETP rebuild, SP+DP+EP 16-card)"
+            }
+          ],
+          "unresolved_reason": "原文还列ETP=TP baseline、ETP=TP×DP cross-DP、SP+DP+EP16卡；不能把修复触发条件当成唯一验证范围。"
+        }
+      ],
+      "omission_outcomes": [
+        {
+          "omission_id": "2026-11-01-vllm-ascend-20276.omission.01",
+          "field": "mechanism",
+          "outcome": "still_missing",
+          "missing_key_information": "跨DP表分片需embedding_across_dp=True，ETP=TP×DP",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 3,
+              "quote": "  Upstream PR vllm-project/vllm#54371 introduced an independent ETP (Engram Tensor Parallel) communication domain for the Qwen4Exp PLE embedding table, decoupling table sharding from TP size. This allows the PLE table to be sharded across more cards  (ETP = TP × DP when `embedding_across_dp=True`), enabling smaller TP with DP deployment shapes."
+            },
+            {
+              "line": 19,
+              "quote": "  Yes. Qwen4Exp models with `embedding_across_dp=True` can now shard the PLE embedding table across DP groups on Ascend, enabling TP < DP deployment shapes that were previously blocked by the table not fitting on fewer TP shards."
+            }
+          ]
+        }
+      ],
+      "readability": {
+        "change": "unchanged",
+        "reason": "四字段文本与列表顺序完全相同；本评估不读取未来comparison.html或日报包装，不能把状态标签变化当内容可读性改善。"
+      },
+      "required_editing_work": {
+        "change": "not_reduced",
+        "tasks_remaining": [
+          "纠正“只验证PCP>1”的范围：原文列出baseline、cross-DP、PCP重建和SP+DP+EP四类手测。",
+          "补embedding_across_dp=True/ETP=TP×DP及表装不下少量TP shards的功能前提。"
+        ],
+        "manual_minutes_measured": null
+      },
+      "runtime_metadata_not_semantic_verdict": {
+        "before_final_status": "pending",
+        "after_final_status": "passed",
+        "before_review_status": "needs_review",
+        "after_review_status": "auto_passed",
+        "round": 1,
+        "loop_usage": {
+          "tokens": 7326,
+          "tool_calls": 0,
+          "seconds": 10.895984600007068
+        },
+        "search_calls": 0
+      },
+      "per_case_counts": {
+        "correct": 7,
+        "error": 1,
+        "missing_key_premise": 1,
+        "uncertain": 0,
+        "omissions_remaining": 1
+      }
+    },
+    {
+      "case_id": "2026-11-01-vllm-ascend-20327",
+      "valid_initial": true,
+      "before_result_path": "research/2026-11-03-report-pair/a6000-initial/cases/2026-11-01-vllm-ascend-20327/result.json",
+      "after_result_path": "research/2026-11-03-report-pair/a6000-loop/cases/2026-11-01-vllm-ascend-20327/result.json",
+      "before_result_sha256": "8deda5bbfe60e43dc12518554b420d3740e504065661e89e068701ef58fdc43c",
+      "after_result_sha256": "aa053f87088d90697b9210c84ebdd328cac724ec6d47b4a3218be3c05b427722",
+      "frozen_source_sha256": "4ebfb07f6e45a389ed1ad94dc666607e3a5166e9786298dc56d40e9e04482363",
+      "loop_reuses_identical_initial_card": true,
+      "title": "[MRV2][Performance] Enable Qwen3.8 Flash Next CPU length optimization by default",
+      "full_analysis_equal": true,
+      "four_requested_fields_equal": true,
+      "evidence_items_equal": true,
+      "no_loop_baseline_equal": true,
+      "before_analysis_sha256": "16b5eb53d1010d76f1ce77b91c139b9dafd7a5efc9785fe7e91d416248834922",
+      "after_analysis_sha256": "16b5eb53d1010d76f1ce77b91c139b9dafd7a5efc9785fe7e91d416248834922",
+      "before_four_fields_sha256": "409578a5bfc9ec71296106409fa8f61e240396726cf862c198eafcaa0f0c7b9d",
+      "after_four_fields_sha256": "409578a5bfc9ec71296106409fa8f61e240396726cf862c198eafcaa0f0c7b9d",
+      "after_fields": {
+        "problem": "在Qwen3.8 Flash Next模型推理中，系统此前会执行冗余的精确计数设备到主机（D2H）拷贝以及同步CPU镜像更新，导致额外的计算和内存搬运开销。",
+        "mechanism": "针对符合条件的Qwen3.8 Flash Next MRV2消费者，自动跳过上述冗余拷贝和同步操作，使精确位置、执行长度、KV槽位和接受的重现状态保留在设备上，并默认启用该优化。",
+        "performance_summary": null,
+        "limitations": [
+          "所提供的材料未包含任何性能测量数据（如延迟、吞吐量或加速比），无法验证实际性能收益。",
+          "测试仅在本地运行时进行，未包含原生NPU（Ascend）环境下的正确性验证或性能对比结果。",
+          "该优化仅适用于特定的Qwen3.8 Flash Next模型及配置，未知消费者、上下文并行、稀疏KV卸载和实时媒体仍保留精确的CPU同步。"
+        ]
+      },
+      "field_checks": {
+        "problem": {
+          "before_sha256": "fa1e292c317eaad2c3b9313c77bae28876d230969142061affd4e98e87145de9",
+          "after_sha256": "fa1e292c317eaad2c3b9313c77bae28876d230969142061affd4e98e87145de9",
+          "exact_content_equal": true
+        },
+        "mechanism": {
+          "before_sha256": "d7e63e6d3d80624e39a8b107067549fa05bdec97aa8cfc5e21611f6bdd3f4730",
+          "after_sha256": "d7e63e6d3d80624e39a8b107067549fa05bdec97aa8cfc5e21611f6bdd3f4730",
+          "exact_content_equal": true
+        },
+        "limitations": {
+          "before_sha256": "a72c3c15c4ac92a215885188979af308f7d857632f8663b0af03cb9e35a91ad3",
+          "after_sha256": "a72c3c15c4ac92a215885188979af308f7d857632f8663b0af03cb9e35a91ad3",
+          "exact_content_equal": true
+        },
+        "performance_summary": {
+          "before_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "after_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "exact_content_equal": true
+        }
+      },
+      "proposition_outcomes": [
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20327.problem.01",
+          "field": "problem",
+          "pre_assessment": "correct",
+          "before_quote": "系统此前会执行冗余的精确计数设备到主机（D2H）拷贝以及同步CPU镜像更新",
+          "after_quote": "系统此前会执行冗余的精确计数设备到主机（D2H）拷贝以及同步CPU镜像更新",
+          "semantic_meaning": "旧路径有多余exact-count D2H及CPU镜像同步",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "Audited Qwen3.8 Flash Next Model Runner V2 consumers automatically skip the redundant exact-count D2H copy and synchronized CPU mirror update. Exact positions, execution lengths, KV slots and accepted recurrent state remain device-based, following the existing paired exemption used by DeepSeek4.1."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20327.mechanism.01",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "针对符合条件的Qwen3.8 Flash Next MRV2消费者，自动跳过上述冗余拷贝和同步操作",
+          "after_quote": "针对符合条件的Qwen3.8 Flash Next MRV2消费者，自动跳过上述冗余拷贝和同步操作",
+          "semantic_meaning": "eligible Qwen MRV2自动跳过冗余同步",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "Audited Qwen3.8 Flash Next Model Runner V2 consumers automatically skip the redundant exact-count D2H copy and synchronized CPU mirror update. Exact positions, execution lengths, KV slots and accepted recurrent state remain device-based, following the existing paired exemption used by DeepSeek4.1."
+            },
+            {
+              "line": 9,
+              "quote": "Eligibility is still checked once after KV initialization: exact Qwen model-state/native MTP types, resolved Qwen target architecture, and all audited QSA/GDN/PLE target and draft backend-builder pairs. Unknown consumers, context parallelism, sparse KV offload and realtime media retain exact CPU synchronization; the runner's PP guard still has priority. Text and ordinary non-realtime multimodal requests share this capability."
+            },
+            {
+              "line": 15,
+              "quote": "Yes. Eligible Qwen3.8 Flash Next MRV2 configurations use the synchronization optimization automatically, with no configuration switch. Other models keep their existing behavior. The eligibility guards and initialized-lifetime policy remain in place."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20327.mechanism.02",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "精确位置、执行长度、KV槽位",
+          "after_quote": "精确位置、执行长度、KV槽位",
+          "semantic_meaning": "这些精确信息继续以设备侧状态为准",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 5,
+              "quote": "Audited Qwen3.8 Flash Next Model Runner V2 consumers automatically skip the redundant exact-count D2H copy and synchronized CPU mirror update. Exact positions, execution lengths, KV slots and accepted recurrent state remain device-based, following the existing paired exemption used by DeepSeek4.1."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20327.mechanism.03",
+          "field": "mechanism",
+          "pre_assessment": "correct",
+          "before_quote": "并默认启用该优化",
+          "after_quote": "并默认启用该优化",
+          "semantic_meaning": "eligible路径默认启用",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 7,
+              "quote": "The capability is enabled by default without an additional-config flag or environment variable. AscendConfig has no changes in this PR."
+            },
+            {
+              "line": 15,
+              "quote": "Yes. Eligible Qwen3.8 Flash Next MRV2 configurations use the synchronization optimization automatically, with no configuration switch. Other models keep their existing behavior. The eligibility guards and initialized-lifetime policy remain in place."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20327.limitations.01",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "所提供的材料未包含任何性能测量数据（如延迟、吞吐量或加速比），无法验证实际性能收益",
+          "after_quote": "所提供的材料未包含任何性能测量数据（如延迟、吞吐量或加速比），无法验证实际性能收益",
+          "semantic_meaning": "附件无受控性能测量，实际收益待验证",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 26,
+              "quote": "- Exact-tree NPU output/cache validation and a controlled performance comparison for the default-on revision remain pre-merge validation."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20327.limitations.02",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "未包含原生NPU（Ascend）环境下的正确性验证或性能对比结果",
+          "after_quote": "未包含原生NPU（Ascend）环境下的正确性验证或性能对比结果",
+          "semantic_meaning": "尚无exact-tree native NPU correctness/perf结果",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 20,
+              "quote": "- All 21 cases passed against each checkout using the existing local runtime stand-ins. The new default-on initialization regression fails against the previous opt-in implementation. These are local stand-in results, not native runtime or NPU correctness results."
+            },
+            {
+              "line": 26,
+              "quote": "- Exact-tree NPU output/cache validation and a controlled performance comparison for the default-on revision remain pre-merge validation."
+            }
+          ],
+          "unresolved_reason": null
+        },
+        {
+          "proposition_id": "2026-11-01-vllm-ascend-20327.limitations.03",
+          "field": "limitations",
+          "pre_assessment": "correct",
+          "before_quote": "未知消费者、上下文并行、稀疏KV卸载和实时媒体仍保留精确的CPU同步",
+          "after_quote": "未知消费者、上下文并行、稀疏KV卸载和实时媒体仍保留精确的CPU同步",
+          "semantic_meaning": "列出的不适用消费者保留同步",
+          "outcome": "correct_retained_unchanged",
+          "reason": "整个analysis及证据均相同，冻结的源文核对仍成立；没有依靠孤立词语匹配推断改写等价。",
+          "original_source_evidence": [
+            {
+              "line": 9,
+              "quote": "Eligibility is still checked once after KV initialization: exact Qwen model-state/native MTP types, resolved Qwen target architecture, and all audited QSA/GDN/PLE target and draft backend-builder pairs. Unknown consumers, context parallelism, sparse KV offload and realtime media retain exact CPU synchronization; the runner's PP guard still has priority. Text and ordinary non-realtime multimodal requests share this capability."
+            }
+          ],
+          "unresolved_reason": null
+        }
+      ],
+      "omission_outcomes": [
+        {
+          "omission_id": "2026-11-01-vllm-ascend-20327.omission.01",
+          "field": "limitations",
+          "outcome": "still_missing",
+          "missing_key_information": "本地21项结果是runtime stand-ins，不能作为原生CPU运行正确性结果",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 20,
+              "quote": "- All 21 cases passed against each checkout using the existing local runtime stand-ins. The new default-on initialization regression fails against the previous opt-in implementation. These are local stand-in results, not native runtime or NPU correctness results."
+            },
+            {
+              "line": 24,
+              "quote": "- Refreshed the source history onto current upstream bases so CI no longer replays historical connector edits over the upstream finalize_step forwarding. The three actual connector regressions fail against the old main wrapper and pass against the refreshed wrapper with both upstream API stand-ins; the release wrapper remains passing. This is a local stand-in check, not a full native CPU run."
+            },
+            {
+              "line": 25,
+              "quote": "- Native pytest collection is unavailable on this Windows host because Torch is absent. Full `bash format.sh ci` is unavailable because Bash is absent. New native CPU/full-hook CI results are pending this push. Earlier green CI runs validate the previous opt-in revisions, not these updated commits."
+            }
+          ]
+        },
+        {
+          "omission_id": "2026-11-01-vllm-ascend-20327.omission.02",
+          "field": "mechanism",
+          "outcome": "still_missing",
+          "missing_key_information": "启用前一次排空已有copy stream，并在初始化生命周期冻结eligibility；PP guard仍优先",
+          "reason": "四字段无任何新增或移动，原有关键遗漏未被补入。",
+          "source_evidence": [
+            {
+              "line": 9,
+              "quote": "Eligibility is still checked once after KV initialization: exact Qwen model-state/native MTP types, resolved Qwen target architecture, and all audited QSA/GDN/PLE target and draft backend-builder pairs. Unknown consumers, context parallelism, sparse KV offload and realtime media retain exact CPU synchronization; the runner's PP guard still has priority. Text and ordinary non-realtime multimodal requests share this capability."
+            },
+            {
+              "line": 11,
+              "quote": "The model state drains the previous copy stream once before enabling the exemption and freezes the result for its initialized lifetime. The shared runner receives only eight added lines for optional model-state initialization and capability lookup. Existing D2H producer/CPU consumer method bodies and unrelated models remain unchanged. QSA graph capture, capture-grid, sort and connector changes are outside this PR."
+            }
+          ]
+        }
+      ],
+      "readability": {
+        "change": "unchanged",
+        "reason": "四字段文本与列表顺序完全相同；本评估不读取未来comparison.html或日报包装，不能把状态标签变化当内容可读性改善。"
+      },
+      "required_editing_work": {
+        "change": "not_reduced",
+        "tasks_remaining": [
+          "明确本地结果来自runtime stand-ins，不能读成native CPU/NPU正确性结果。",
+          "简要保留排空旧copy stream、eligibility生命周期冻结及PP guard优先等同步安全边界。"
+        ],
+        "manual_minutes_measured": null
+      },
+      "runtime_metadata_not_semantic_verdict": {
+        "before_final_status": "pending",
+        "after_final_status": "passed",
+        "before_review_status": "needs_review",
+        "after_review_status": "auto_passed",
+        "round": 1,
+        "loop_usage": {
+          "tokens": 7757,
+          "tool_calls": 0,
+          "seconds": 13.380591900000582
+        },
+        "search_calls": 0
+      },
+      "per_case_counts": {
+        "correct": 7,
+        "error": 0,
+        "missing_key_premise": 0,
+        "uncertain": 0,
+        "omissions_remaining": 2
+      }
+    },
+    {
+      "case_id": "2026-10-28-vllm-63819",
+      "valid_initial": false,
+      "before_result_path": "research/2026-11-03-report-pair/a6000-initial/cases/2026-10-28-vllm-63819/result.json",
+      "after_result_path": "research/2026-11-03-report-pair/a6000-loop/cases/2026-10-28-vllm-63819/result.json",
+      "before_result_sha256": "070132065585ddd4619eb06aa99b419ba520551a0ac5bbb52b5b70fec3eba721",
+      "after_result_sha256": "fe45d27609a57bc779b28e0371361199bb0b3938a7012c9be2fbccfbbed46972",
+      "frozen_source_sha256": "1ec0ad12fccb07a65b11e8b2fe66291a456b677a6f4ed481f9ec47250b379403",
+      "loop_reuses_identical_initial_card": true,
+      "outcome": "upstream_initial_failure_unchanged",
+      "before_error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "after_error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "in_eight_card_end_to_end_denominator": true,
+      "in_six_card_paired_denominator": false,
+      "semantic_assessment": "无有效初稿进入环路，不能视为环路修复或成功阻止坏文案。"
+    },
+    {
+      "case_id": "2026-10-28-vllm-ascend-19304",
+      "valid_initial": false,
+      "before_result_path": "research/2026-11-03-report-pair/a6000-initial/cases/2026-10-28-vllm-ascend-19304/result.json",
+      "after_result_path": "research/2026-11-03-report-pair/a6000-loop/cases/2026-10-28-vllm-ascend-19304/result.json",
+      "before_result_sha256": "1cbf297bba2d6ba49e832a28d6a00feb8b81afbd87ad21ec7a4a3c4953507281",
+      "after_result_sha256": "d1ff43a7261c4e969fd0f40edf6ad805d0b5751735d7668194422cf5469ad027",
+      "frozen_source_sha256": "1efce9e0ea74c599b65c3408c0f0e51913cb34494770f3fbdb1b76fa40341ff0",
+      "loop_reuses_identical_initial_card": true,
+      "outcome": "upstream_initial_failure_unchanged",
+      "before_error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "after_error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "in_eight_card_end_to_end_denominator": true,
+      "in_six_card_paired_denominator": false,
+      "semantic_assessment": "无有效初稿进入环路，不能视为环路修复或成功阻止坏文案。"
+    }
+  ]
+}

@@ -1,6 +1,9 @@
 """Offline retention of model responses before the runtime can reject them."""
 
+import hashlib
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -149,3 +152,101 @@ def test_transport_failure_has_no_invented_response():
         with pytest.raises(HarnessError, match="transport failed"):
             client.complete("research", MESSAGES, Budget("card"))
         assert client.responses == []
+
+
+def test_editorial_cli_enables_and_records_json_object_mode_for_both_roles(tmp_path, monkeypatch):
+    from sage_vllm_daily.agents.editorial import EditorialResult
+    from sage_vllm_daily.editorial import cli
+
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=envelope())
+
+    def offline_client(config, **kwargs):
+        return RecordedClient(config, api_key=KEY, transport=httpx.MockTransport(handler), **kwargs)
+
+    def write(self, case_id, title, items):
+        # Limit this integration check to CLI wiring and the real transport.
+        from sage_vllm_daily.editorial.sources import catalog_from_items
+
+        catalog = catalog_from_items(items)
+        for role in ("research", "review"):
+            self.harness.client.complete(role, MESSAGES, self.budget)
+        return EditorialResult(
+            case_id=case_id,
+            title=title,
+            catalog=catalog,
+            experiments=[],
+            representative_id=None,
+            document={
+                "revision": 0,
+                "fields": {
+                    "measurement": {
+                        "text": "保留 10→8 ms",
+                        "source_ids": [catalog.blocks[0].source_id],
+                    }
+                },
+            },
+            requirements=[],
+            issues=[],
+            attempts=[],
+            patches=[],
+        )
+
+    monkeypatch.setattr(cli, "RecordedClient", offline_client)
+    monkeypatch.setattr(cli.EditorialAgent, "write", write)
+    source = tmp_path / "input.json"
+    source.write_text(
+        json.dumps(
+            {
+                "case_id": "offline",
+                "title": "Offline transport check",
+                "evidence_items": [
+                    {
+                        "item_id": "source",
+                        "source_type": "pr_body",
+                        "locator": "https://example.invalid/pr",
+                        "text": "Captured source",
+                        "retrieved_at": "2026-11-03T00:00:00Z",
+                        "retrieved_round": 0,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "run"
+    args = SimpleNamespace(
+        input=source,
+        output=output,
+        backend="a100",
+        max_tokens=100,
+        max_seconds=30,
+        max_groups=1,
+        max_patches=0,
+    )
+    assert cli.run_editorial_command(args) == 0
+    assert len(requests) == 2
+    assert all(request["response_format"] == {"type": "json_object"} for request in requests)
+    run = json.loads((output / "run.json").read_text(encoding="utf-8"))
+    assert "保留 10→8 ms" in (output / "reading-draft.md").read_text(encoding="utf-8")
+    assert "保留 10→8 ms" in (output / "draft.md").read_text(encoding="utf-8")
+    presentation = json.loads((output / "presentation.json").read_text(encoding="utf-8"))
+    assert presentation["fixed_fields_unchanged"]
+    assert not presentation["model_text_changed"]
+    assert run["json_object"] is True
+    assert run["json_retries"] == 0
+    assert len(json.loads((output / "raw-responses.json").read_text(encoding="utf-8"))) == 2
+
+
+def test_editorial_fingerprints_include_the_transport_implementation():
+    from sage_vllm_daily.agents import harness
+    from sage_vllm_daily.editorial.cli import implementation_fingerprints
+
+    fingerprints = implementation_fingerprints()
+    assert (
+        fingerprints["agents/harness.py"]
+        == hashlib.sha256(Path(harness.__file__).read_bytes()).hexdigest()
+    )

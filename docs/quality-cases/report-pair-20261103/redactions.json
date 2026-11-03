@@ -1,0 +1,50 @@
+[
+  {
+    "path": "a100-failures/2026-10-28-vllm-63819/0001.redacted.json",
+    "original_record_sha256": "5edf1888f278ee32e89e0269ffabd1fadfa0967369fed08ded8f9d3e973d6509",
+    "public_sha256": "43bffa9e2b8e0fcd3b6323623a26059d6a4c0cb253a08fcfeb0300798c8027a9",
+    "original_response_sha256": "e5604bf2c9f69c7dc095018cdc6d1301cb8c24c117f1b1a04b08ba3acd961e08"
+  },
+  {
+    "path": "a100-failures/2026-10-28-vllm-64109/0001.redacted.json",
+    "original_record_sha256": "2acb3010593fe630648d555fd67c409771d7430113e8956f78be9319715018fd",
+    "public_sha256": "ef54e7f3179bd86c7f20872344425149e8a99ec054f692c6c7c06b9bb83ea64f",
+    "original_response_sha256": "2408143997be0f487fbaf6cb4a7aece2feda1bfd8c3b4b178cbaa66eaa6f185e"
+  },
+  {
+    "path": "a100-failures/2026-10-28-vllm-ascend-19304/0001.redacted.json",
+    "original_record_sha256": "1bfba00b82685444f81aa64265d78b66a55edff5d1765174d383773760b9136b",
+    "public_sha256": "56c6735723ce70d0bdf620aed0ea16f84f05d0d038ec19cdb41d65635c23a781",
+    "original_response_sha256": "9fb7d102777ad8a20075de4138465870d53cc9b5ae92354779a29f2835adef80"
+  },
+  {
+    "path": "a100-failures/2026-10-28-vllm-ascend-19472/0001.redacted.json",
+    "original_record_sha256": "faa6a1972dd672d81604a35a51a0900816554cd4e805dd989e192c200c49c785",
+    "public_sha256": "93be8b40d9169ff67c427ba1d53b0cb41c4758481cdd7e00dda93330c608dc74",
+    "original_response_sha256": "9550422d40540c3c07c4627ce4498e304ee5a7bfe3876ed34dee078eddff6b2c"
+  },
+  {
+    "path": "a100-failures/2026-11-01-vllm-60618/0001.redacted.json",
+    "original_record_sha256": "5515c109d7668f461a4e75efbbbb5be49a79216e759c275e3a3799507516688f",
+    "public_sha256": "4e2f9d321aa2b03b22afd7f5f1df26f119ce4be368f36c9a1a7338b315cfd4f4",
+    "original_response_sha256": "df638307452cc54de00e16cbb30c86b990cd3dff0d271c0e4ff6f65917ecba7a"
+  },
+  {
+    "path": "a100-failures/2026-11-01-vllm-63174/0001.redacted.json",
+    "original_record_sha256": "a282c91eef8f091b35534dbb23265feba0e98cf4c46156f6a6b306c9bc24818a",
+    "public_sha256": "daf85630e6b59240852007480f6912384e16afcddece48ebb3cc4391b8048c8c",
+    "original_response_sha256": "7f16f9d0cf443c74a661f8da5a24ed9cf3a5eb5a699b1bf094c131bd145fef96"
+  },
+  {
+    "path": "a100-failures/2026-11-01-vllm-ascend-20276/0001.redacted.json",
+    "original_record_sha256": "379ac6f87c735f24ac38bac90c27cb4ee0af356f514f75662b1bc36014eb6a5d",
+    "public_sha256": "4e4e16cfd0e04e42b4c0538f185a720a2e2ecb58fd30eebd2da7cad83560bef2",
+    "original_response_sha256": "cb9880e24a95f83564e54aa4a004b9154849e1e848f36dd9d8f1321e37900f59"
+  },
+  {
+    "path": "a100-failures/2026-11-01-vllm-ascend-20327/0001.redacted.json",
+    "original_record_sha256": "0f6a81da2588b523c3f2ef936e39b4f4e675148733f0c19118bfdecf819fa9c4",
+    "public_sha256": "5ae830bac11b5b42c9eaec8d3a7b7f8a52cf40845ae1222a769bfde131e12d10",
+    "original_response_sha256": "ad51856a92594dd9effab2107b3932aa7c87f803732fd75247457aea7348692a"
+  }
+]

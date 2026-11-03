@@ -1,0 +1,51 @@
+{
+  "case": {
+    "id": "2026-11-01-vllm-60618",
+    "day": "2026-11-01",
+    "repository": "vllm-project/vllm",
+    "pr_number": 60618,
+    "body_origin": "current-before-cutoff",
+    "body_asof": "2026-10-29T10:13:43Z",
+    "body_sha256": "1a891ca82320eac935616220d685d39289471421389d3ad96873f43955f31b64",
+    "event_sha256": "9645348698e27907eef1e7a88179fdcce33e8e1e4beb695c2a170ae27066d23a",
+    "prepared": "prepared/2026-11-01.json"
+  },
+  "phase": "initial",
+  "initial_card": null,
+  "no_loop": null,
+  "current_loop": null,
+  "error": {
+    "stage": "initial",
+    "type": "InitialAnalysisFailed"
+  },
+  "review_log": [],
+  "initial_usage": null,
+  "search_calls": 0,
+  "budget_restarted_after_initial": false,
+  "usage": {
+    "tokens": 0,
+    "tool_calls": 0,
+    "seconds": 6.029955599995446
+  },
+  "http_responses": 1,
+  "trace": [
+    {
+      "step": 1,
+      "kind": "llm",
+      "role": "research",
+      "round": 0,
+      "card_id": "2026-11-01-vllm-60618",
+      "request_hash": "c9fac53cc80f066f07bfe14c82f6a37395c1dcd75387cbc9a0d3d890b07686a9",
+      "tool": null,
+      "args": null,
+      "tokens": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "usage_estimated": false,
+      "elapsed_seconds": 6.0286129000014625,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "status": "error",
+      "node": "AnalyzeEvents"
+    }
+  ]
+}

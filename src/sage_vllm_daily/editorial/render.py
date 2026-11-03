@@ -76,7 +76,7 @@ def render_experiment(experiment, catalog):
     ), requirements
 
 
-def render_document(title, document, catalog):
+def render_document(title, document, catalog, *, field_notes=None):
     labels = {
         "location": "定位",
         "problem": "问题",
@@ -89,6 +89,7 @@ def render_document(title, document, catalog):
         "validation": "正确性检查",
     }
     headline = document.fields.get("headline")
+    field_notes = field_notes or {}
     lines = [
         f"# {headline.text if headline else title}",
         "",
@@ -109,10 +110,14 @@ def render_document(title, document, catalog):
 
     if headline:
         lines.extend(["标题依据：" + citations(headline), ""])
+        if field_notes.get("headline"):
+            lines.extend([field_notes["headline"], ""])
     for key, label in labels.items():
         field = document.fields.get(key)
         if field:
             lines.extend([f"**{label}：**{field.text} {citations(field)}", ""])
+            if field_notes.get(key):
+                lines.extend([field_notes[key], ""])
     for source_id, label in cited.items():
         block = by_id[source_id]
         lines.extend(

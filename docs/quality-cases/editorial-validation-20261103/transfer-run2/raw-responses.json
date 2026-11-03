@@ -1,0 +1,210 @@
+[
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-abbbade2537ae30b",
+      "object": "chat.completion",
+      "created": 1793682077,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"headline\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"This PR\",\n      \"action\": \"packs a call's images into shared passes\",\n      \"outcome\": null,\n      \"text\": \"将单次调用中的多张图片打包到共享路径中执行。\"\n    }\n  ],\n  \"location\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"DeepSeek V4 and V4.1 Vision\",\n      \"action\": \"run the ViT and aligner\",\n      \"outcome\": null,\n      \"text\": \"在视觉模型处理多张图片调用的编码器环节。\"\n    }\n  ],\n  \"problem\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"a call carries several images\",\n      \"action\": \"run the ViT and aligner once per image\",\n      \"outcome\": null,\n      \"text\": \"旧路径对单次调用中的多张图片分别运行编码器。\"\n    }\n  ],\n  \"method\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"forward_packed\",\n      \"action\": \"runs them together\",\n      \"outcome\": null,\n      \"text\": \"通过共享路径将多张图片的编码合并执行。\"\n    },\n    {\n      \"source_id\": \"s21\",\n      \"subject\": \"Packing\",\n      \"action\": \"applies only to FlashAttention with two or more images\",\n      \"outcome\": null,\n      \"text\": \"仅对包含两张及以上图片的FlashAttention启用打包。\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 3991,
+        "total_tokens": 4373,
+        "completion_tokens": 382,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 495.5907678231597,
+        "generation_time_ms": 2255.2678594365716,
+        "queue_time_ms": 0.02518296241760254,
+        "mean_itl_ms": 5.9193382137442825,
+        "tokens_per_second": 138.86573312585293,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-a361e1a56d58fed2",
+      "object": "chat.completion",
+      "created": 1793682082,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\"proposal\": {\"source_id\": \"s1\", \"subject\": \"forward_packed\", \"action\": \"packs a call's images into shared passes\", \"outcome\": null, \"text\": \"将单次调用中的多张图片打包到共享路径中执行。\"}}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 953,
+        "total_tokens": 1010,
+        "completion_tokens": 57,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 93.67198031395674,
+        "generation_time_ms": 331.2127897515893,
+        "queue_time_ms": 0.03219675272703171,
+        "mean_itl_ms": 5.914514102706952,
+        "tokens_per_second": 134.15402013869956,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-99943fbe766fcb29",
+      "object": "chat.completion",
+      "created": 1793682086,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"headline.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"This PR packs a call's images into shared passes\",\n          \"text_object\": \"将单次调用中的多张图片打包到共享路径中执行\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 明确陈述 'This PR packs a call's images into shared passes'，与断言‘将单次调用中的多张图片打包到共享路径中执行’完全一致，动作和对象均匹配。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"location.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"DeepSeek V4 and V4.1 Vision run the ViT and aligner\",\n          \"text_object\": \"在视觉模型处理多张图片调用的编码器环节\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 指出 'DeepSeek V4 and V4.1 Vision run the ViT and aligner'，ViT 和 aligner 即视觉模型的编码器组件，断言准确描述了该动作发生的环节。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"problem.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"run the ViT and aligner once per image, even when a call carries several images\",\n          \"text_object\": \"旧路径对单次调用中的多张图片分别运行编码器\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 描述旧行为为 'run the ViT and aligner once per image, even when a call carries several images'，即单次调用多图时仍按图分别运行，断言准确概括了此问题。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"method.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"packs a call's images into shared passes through `forward_packed`\",\n          \"text_object\": \"将单次调用中的多张图片打包到共享路径中执行\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 明确说明通过 `forward_packed` 将图片打包到共享路径（shared passes），断言准确描述了该执行方法。\",\n      \"verdict\": \"supported\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 3412,
+        "total_tokens": 4146,
+        "completion_tokens": 734,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 355.61994556337595,
+        "generation_time_ms": 4099.851474165916,
+        "queue_time_ms": 0.04772655665874481,
+        "mean_itl_ms": 5.593248941563324,
+        "tokens_per_second": 164.7412654808583,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-87e7d7c347295930",
+      "object": "chat.completion",
+      "created": 1793682093,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"method.2\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"Packing\",\n          \"text_object\": \"仅对包含两张及以上图片的FlashAttention启用打包\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1明确陈述'Packing applies only to FlashAttention with two or more images'，与断言'仅对包含两张及以上图片的FlashAttention启用打包'在对象、条件和范围上完全一致。\",\n      \"verdict\": \"supported\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 2364,
+        "total_tokens": 2546,
+        "completion_tokens": 182,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 252.7635544538498,
+        "generation_time_ms": 1012.1577233076096,
+        "queue_time_ms": 0.04872120916843414,
+        "mean_itl_ms": 5.592031620484031,
+        "tokens_per_second": 143.8824717393376,
+        "speculative_decoding": null
+      }
+    }
+  }
+]

@@ -1,0 +1,476 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同材料日报对照 · 2026-11-03</title>
+<style>
+body{font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif;color:#183238;background:#f4f6f5;margin:0}
+main{max-width:1400px;margin:auto;padding:30px}h1{font-size:30px}h2{margin-top:45px}
+h3{font-size:19px;margin:0 0 10px}h4{font-size:16px;margin:20px 0 5px;color:#1b5b55}
+a{color:#216c88}.muted,small{color:#586c71}p{margin:8px 0}li{margin:5px 0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:18px 0 40px}
+article{background:white;border:1px solid #dce4e2;border-radius:10px;padding:22px;overflow-wrap:anywhere}
+.label{font-weight:700;color:#1b5b55}.status{font-size:13px;border-bottom:1px solid #eee;padding-bottom:12px}
+summary{cursor:pointer;color:#216c88}details{margin-top:18px;font-size:14px}
+.notice{background:#e5eeeb;border-left:4px solid #317164;padding:15px}
+@media(max-width:800px){.pair{grid-template-columns:1fr}main{padding:16px}}
+</style><main><h1>同材料日报对照</h1>
+<p>2026-10-28 与 2026-11-01 · 每日四条，保留全部八个预定样本。</p>
+<div class="notice">两臂共用冻结初稿与正文模板。本页展示问题、机制、结果和限制；原始引文及审核资料可展开。
+全部内容仍是待核验草稿，显示正文不等于放行。两条初始失败不替换。
+这是当前默认 card 环路的有限样本对照，未接入独立 write-entry，也未测试真实搜索与全日发现。
+没有删掉正文中的条件或限制来改善版面。</div>
+<p><a href="#day-2026-10-28">10月28日</a> · <a href="#day-2026-11-01">11月1日</a></p>
+<h2 id="day-2026-10-28">2026-10-28</h2>
+<h3>vllm-project/vllm #63819</h3><div class="pair">
+<article><div class="label">无环路 · 初稿</div>
+<p>初始分析未形成有效卡片，此条保留在分母中。</p></article>
+<article><div class="label">当前 card 环路</div>
+<p>初始分析未形成有效卡片，此条保留在分母中。</p></article>
+</div>
+<h3>vllm-project/vllm #64109</h3><div class="pair">
+<article><div class="label">无环路 · 初稿</div>
+<h3>[Core][Spec Decode] Back only the tail of DFlash/DSpark sliding-window drafter KV</h3>
+<div class="status">审核：needs_review · 终态：pending · <a href="https://github.com/vllm-project/vllm/pull/64109">原始 PR</a></div>
+<h4>问题</h4><p>原先DFlash或DSpark drafter的滑动窗口层像目标SWA层一样管理KV，导致每个预填充块（prefill chunk）都会为整个块分配drafter块，且每请求的预留块数（max_admission_blocks_per_request）随最大批处理令牌数（max_num_batched_tokens）增长。此外，前缀命中时还需要缓存命中位置之前的drafter窗口，造成不必要的内存占用和容量限制。</p>
+<h4>如何改进</h4><p>引入`DFlashSlidingWindowSpec`，将drafter块的分配限制为仅包含“尾部”（tail），即从目标令牌结束位置`T`向前`tail_tokens`的范围。`tail_tokens`计算为滑动窗口大小加上在飞行中的草稿步骤数乘以每步的投机令牌数。分配时，尾部以下的块留空；释放和首次分配（前缀命中）时保持普通滑动窗口规则。`find_longest_cache_hit`仅请求请求结束位置之前的窗口内的缓存块。</p>
+<h4>结果</h4><p>在GPU A/B测试中（Qwen3.8-27B模型，5个滑动窗口层，窗口2048，MRV2，前缀缓存开启，--max-model-len 32768）：<br>- 在--gpu-memory-utilization 0.9下，KV缓存令牌数从1,256,723增加到1,390,712（+10.7%）。<br>- 32K令牌下的最大并发度从38.35x提升到42.44x。<br>- 在24 GiB KV缓存内存限制下，令牌数从164,602增加到182,151（+10.7%）。<br>- 吞吐量探针（Probe output tok/s at 0.9 util）在0.9利用率下，基线为491.5/493.7/496.7，修改后为500.3/497.0/499.9，差异在运行噪声范围内，未显示运行时加速。<br>- 前缀缓存命中率保持0.4535不变。<br>- GSM8K和chat任务的准确率在冷启动到热启动过程中变化微小，未显示精度退化。<br>反例：在24 GiB限制下，两组均达到11个运行请求的峰值，吞吐量、抢占率和命中率均在运行噪声内，未观察到运行时性能提升。</p>
+<h4>适用范围与限制</h4><ul><li>测试仅在GPU A/B环境下进行，未提供Ascend硬件或其他硬件平台的性能数据。</li><li>吞吐量探针显示在特定配置下（24 GiB限制，11个请求峰值）无运行时加速，可能受限于其他瓶颈（如分组、页填充等未改变的因素）。</li><li>平均接受长度（Mean acceptance length）在两组中均为1.10–1.13，远低于drafter模型卡报告的5.74，但作者未分析原因，可能影响对drafter有效性的判断。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR修改了DFlash/DSpark drafter在滑动窗口模式下的KV缓存分配策略，旨在减少每请求的块预留量，直接影响推理系统的并发容量和内存效率。</p>
+<h4>category</h4><p>kv_cache</p>
+<h4>evidence_level</h4><p>end_to_end</p>
+<h4>evidence_quotes</h4><ul><li>- an allocation whose target tokens end at `T` only needs drafter blocks from `T - tail_tokens` on. `T` counts drafts still in flight, which is what the margin over the window is for;
+- once nothing is in flight (processed tokens, a request&#x27;s first allocation, a hit lookup), the window is enough, as for plain sliding window;
+- a hit at `h` for a request of `L` tokens only needs cached drafter blocks in `[L - sliding_window + 1, h)`. Lower blocks are never read, and the target prefill from `h` rewrites the drafter context KV for the rest.</li><li>- **`DFlashSlidingWindowSpec(SlidingWindowSpec)`** adds three fields: `num_speculative_tokens`, `max_in_flight_steps` and `num_lookahead_tokens`.
+  - Its `tail_tokens` is `sliding_window + num_speculative_tokens * max_in_flight_steps`. An allocation&#x27;s target-token end `T` counts the drafts of every step in flight; if all of them are rejected, the next draft step still reads only the window below the accepted tokens.
+  - Lookahead slots sit above `T`, so they are covered by the allocation itself and by the admission cap, not by the tail.</li><li>Its `max_admission_blocks_per_request` is the smaller of the sliding-window bound and the processed prefix&#x27;s window plus one tail per in-flight step. The startup reservation and the admission gate therefore stop scaling with chunk size.
+- **`DFlashSlidingWindowManager`**:
+  - allocations leave the blocks below the tail null;
+  - frees and first allocations (prefix hits, KV-connector loads) keep the plain sliding-window rule, `sliding_window - 1` tokens below the processed ones. They see no drafts in flight;
+  - frees walk past the null runs between earlier tails;
+  - `find_longest_cache_hit` takes `num_request_tokens` and requires cached blocks only in the window before the request end.
+- **`HybridKVCacheCoordinator`** passes `num_request_tokens = max_cache_hit_length + 1` to DFlash groups. Underestimating it only asks for more cached blocks.
+- **`get_global_kv_cache_groups`** gives the spec to a `dflash`/`dspark` drafter&#x27;s own `SlidingWindowSpec` layers (`spec.is_draft`), only on Model Runner V2.
+  - MRV2&#x27;s DFlash/DSpark context-KV writer already maps positions whose block is null to `PAD_SLOT_ID`. The V1 kernel would write them into block 0, so the V1 runner keeps the plain spec.
+  - Target SWA layers, full-attention draft layers and `SlidingWindowMLASpec` drafts are unchanged.
+- **Promotion to full attention** (hybrid manager disabled, or page sizes that cannot be unified) drops the new fields.</li><li>- `test_dflash_window_backs_only_each_chunks_tail`: two 40-token chunks back only their trailing tails, and freeing reaches the earlier tail above a null run and keeps only the window of the processed tokens.
+- `test_dflash_window_admission_cap_counts_in_flight_tails` and `test_dflash_window_admission_cap_covers_lookahead_slots`: the cap bounds the real holding, including the drafts&#x27; lookahead slots.
+- `test_dflash_window_tail_covers_reads_after_rejected_drafts`: with one or two steps in flight, and every alignment of the tail start, a step whose drafts were all rejected still reads only backed blocks. It fails with `window + num_speculative_tokens` (two steps in flight) and with `window` alone.
+- `test_dflash_window_hit_needs_only_the_window_before_request_end`: the hit rule, including a hit that does not need the tail&#x27;s first block and a hit below the window that needs no drafter KV at all.
+- `test_dflash_window_load_holds_only_the_window`: a KV-connector load holds the same blocks as plain sliding window.
+- `test_dflash_drafter_hit_needs_cached_drafter_kv_only_in_its_window`: the hit rule end to end through `KVCacheManager`, with a full-attention target group.
+- `test_dflash_drafter_sliding_window_layers_back_only_their_tail`: the spec applies only to a dflash/dspark drafter&#x27;s own SWA layers, on MRV2.</li><li>## Test Result
+
+- The new tests pass. With the previous commit&#x27;s tail-based frees and hits, 9 of the 15 manager and prefix-caching tests fail.
+- `tests/v1/core` on CPU: 1223 passed, 5 failed, 4 errors. The same 9 fail on main&#x27;s code in this environment: the engine-starting e2e tests (no GPU, no `vllm` CLI) and 4 `test_scheduler.py` cases.
+- `pre-commit` on the changed files: passed (ruff, mypy, typos, …).
+- GPU A/B on rack4, one GB300 per arm, three runs:
+  - **Setup:** `Qwen/Qwen3.8-27B` (BF16) with `RedHatAI/Qwen3.8-27B-speculator.dspark` (5 sliding-window layers, window 2048), `method: dspark`, K = 7, MRV2, prefix caching on, `--max-model-len 32768`.
+  - **Arms:** both run upstream&#x27;s precompiled wheel for the base commit `eaf1627c0`. Main uses the wheel&#x27;s own Python; this PR swaps in the branch&#x27;s Python files.
+  - **Tail:** measured on the first commit, where `tail_tokens` was `window + K + 128`. The current tail, `window + K × in-flight steps`, is shorter. The later switch of frees, loads and hits to the window lowers the admission bound by at most `K × steps + 1` tokens, under one 832-token block here; it was not rerun on GPU.
+
+  | | main | this PR |
+  |---|---|---|
+  | KV cache tokens at `--gpu-memory-utilization 0.9` | 1,256,723 | 1,390,712 (+10.7%) |
+  | Max concurrency at 32K tokens | 38.35x | 42.44x |
+  | KV cache tokens with `--kv-cache-memory-bytes` 24 GiB | 164,602 | 182,151 (+10.7%) |
+  | GSM8K 5-shot greedy, flexible, cold → warm | 0.9318 → 0.9325 | 0.9310 → 0.9310 |
+  | GSM8K chat 0-shot, flexible, cold → warm (2 runs) | 0.8658 → 0.8650, 0.8658 → 0.8658 | 0.8650 → 0.8666, 0.8620 → 0.8658 |
+  | Probe output tok/s at 0.9 util (3 runs) | 491.5 / 493.7 / 496.7 | 500.3 / 497.0 / 499.9 |
+  | Probe prefix-cache hit rate | 0.4535 | 0.4535 |
+
+  The probe is `vllm bench serve` with an 8K shared prefix plus 8K random input, 256 output tokens, 256 prompts at concurrency 64.
+
+  Notes:
+  - Grouping is unchanged: 15 groups with block size 832 in both arms. The gain comes from the drafter group&#x27;s smaller per-request reservation (`max_admission_blocks_per_request`), which feeds the startup KV capacity and max-concurrency figures.
+  - Under the 24 GiB cap both arms peak at 11 running requests in the probe, at about 0.99 KV usage. Throughput, preemptions and hit rate stay within run-to-run noise, so this probe shows no runtime gain.
+  - Mean acceptance length is 1.10–1.13 in both arms for this pair, against the 5.74 on math that the drafter&#x27;s model card reports. That is the same on main, so acceptance cannot show drafter-KV corruption here; GSM8K accuracy is the end-to-end check. I have not looked into why acceptance is low.
+
+AI assistance (Claude Code) was used for this change. The submitter reviews every changed line.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+https://claude.ai/code/session_01NSMuNuGGSDUNJZ96vHCXaX
+
+</li></ul>
+</details></article>
+<article><div class="label">当前 card 环路</div>
+<h3>[Core][Spec Decode] Back only the tail of DFlash/DSpark sliding-window drafter KV</h3>
+<div class="status">审核：escalated · 终态：escalated · <a href="https://github.com/vllm-project/vllm/pull/64109">原始 PR</a></div>
+<h4>问题</h4><p>原先DFlash或DSpark drafter的滑动窗口层像目标SWA层一样管理KV，导致每个预填充块（prefill chunk）都会为整个块分配drafter块，且每请求的预留块数（max_admission_blocks_per_request）随最大批处理令牌数（max_num_batched_tokens）增长。此外，前缀命中时还需要缓存命中位置之前的drafter窗口，造成不必要的内存占用和容量限制。</p>
+<h4>如何改进</h4><p>引入`DFlashSlidingWindowSpec`，将drafter块的分配限制为仅包含“尾部”（tail），即从目标令牌结束位置`T`向前`tail_tokens`的范围。`tail_tokens`计算为滑动窗口大小加上在飞行中的草稿步骤数乘以每步的投机令牌数。分配时，尾部以下的块留空；释放和首次分配（前缀命中）时保持普通滑动窗口规则。`find_longest_cache_hit`仅请求请求结束位置之前的窗口内的缓存块。</p>
+<h4>结果</h4><p>在GPU A/B测试中（Qwen3.8-27B模型，5个滑动窗口层，窗口2048，MRV2，前缀缓存开启，--max-model-len 32768）：<br>- 在--gpu-memory-utilization 0.9下，KV缓存令牌数从1,256,723增加到1,390,712（+10.7%）。<br>- 32K令牌下的最大并发度从38.35x提升到42.44x。<br>- 在24 GiB KV缓存内存限制下，令牌数从164,602增加到182,151（+10.7%）。<br>- 吞吐量探针（Probe output tok/s at 0.9 util）在0.9利用率下，基线为491.5/493.7/496.7，修改后为500.3/497.0/499.9，差异在运行噪声范围内，未显示运行时加速。<br>- 前缀缓存命中率保持0.4535不变。<br>- GSM8K和chat任务的准确率在冷启动到热启动过程中变化微小，未显示精度退化。<br>反例：在24 GiB限制下，两组均达到11个运行请求的峰值，吞吐量、抢占率和命中率均在运行噪声内，未观察到运行时性能提升。</p>
+<h4>适用范围与限制</h4><ul><li>测试仅在GPU A/B环境下进行，未提供Ascend硬件或其他硬件平台的性能数据。</li><li>吞吐量探针显示在特定配置下（24 GiB限制，11个请求峰值）无运行时加速，可能受限于其他瓶颈（如分组、页填充等未改变的因素）。</li><li>平均接受长度（Mean acceptance length）在两组中均为1.10–1.13，远低于drafter模型卡报告的5.74，但作者未分析原因，可能影响对drafter有效性的判断。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR修改了DFlash/DSpark drafter在滑动窗口模式下的KV缓存分配策略，旨在减少每请求的块预留量，直接影响推理系统的并发容量和内存效率。</p>
+<h4>category</h4><p>kv_cache</p>
+<h4>evidence_level</h4><p>end_to_end</p>
+<h4>evidence_quotes</h4><ul><li>- an allocation whose target tokens end at `T` only needs drafter blocks from `T - tail_tokens` on. `T` counts drafts still in flight, which is what the margin over the window is for;
+- once nothing is in flight (processed tokens, a request&#x27;s first allocation, a hit lookup), the window is enough, as for plain sliding window;
+- a hit at `h` for a request of `L` tokens only needs cached drafter blocks in `[L - sliding_window + 1, h)`. Lower blocks are never read, and the target prefill from `h` rewrites the drafter context KV for the rest.</li><li>- **`DFlashSlidingWindowSpec(SlidingWindowSpec)`** adds three fields: `num_speculative_tokens`, `max_in_flight_steps` and `num_lookahead_tokens`.
+  - Its `tail_tokens` is `sliding_window + num_speculative_tokens * max_in_flight_steps`. An allocation&#x27;s target-token end `T` counts the drafts of every step in flight; if all of them are rejected, the next draft step still reads only the window below the accepted tokens.
+  - Lookahead slots sit above `T`, so they are covered by the allocation itself and by the admission cap, not by the tail.</li><li>Its `max_admission_blocks_per_request` is the smaller of the sliding-window bound and the processed prefix&#x27;s window plus one tail per in-flight step. The startup reservation and the admission gate therefore stop scaling with chunk size.
+- **`DFlashSlidingWindowManager`**:
+  - allocations leave the blocks below the tail null;
+  - frees and first allocations (prefix hits, KV-connector loads) keep the plain sliding-window rule, `sliding_window - 1` tokens below the processed ones. They see no drafts in flight;
+  - frees walk past the null runs between earlier tails;
+  - `find_longest_cache_hit` takes `num_request_tokens` and requires cached blocks only in the window before the request end.
+- **`HybridKVCacheCoordinator`** passes `num_request_tokens = max_cache_hit_length + 1` to DFlash groups. Underestimating it only asks for more cached blocks.
+- **`get_global_kv_cache_groups`** gives the spec to a `dflash`/`dspark` drafter&#x27;s own `SlidingWindowSpec` layers (`spec.is_draft`), only on Model Runner V2.
+  - MRV2&#x27;s DFlash/DSpark context-KV writer already maps positions whose block is null to `PAD_SLOT_ID`. The V1 kernel would write them into block 0, so the V1 runner keeps the plain spec.
+  - Target SWA layers, full-attention draft layers and `SlidingWindowMLASpec` drafts are unchanged.
+- **Promotion to full attention** (hybrid manager disabled, or page sizes that cannot be unified) drops the new fields.</li><li>- `test_dflash_window_backs_only_each_chunks_tail`: two 40-token chunks back only their trailing tails, and freeing reaches the earlier tail above a null run and keeps only the window of the processed tokens.
+- `test_dflash_window_admission_cap_counts_in_flight_tails` and `test_dflash_window_admission_cap_covers_lookahead_slots`: the cap bounds the real holding, including the drafts&#x27; lookahead slots.
+- `test_dflash_window_tail_covers_reads_after_rejected_drafts`: with one or two steps in flight, and every alignment of the tail start, a step whose drafts were all rejected still reads only backed blocks. It fails with `window + num_speculative_tokens` (two steps in flight) and with `window` alone.
+- `test_dflash_window_hit_needs_only_the_window_before_request_end`: the hit rule, including a hit that does not need the tail&#x27;s first block and a hit below the window that needs no drafter KV at all.
+- `test_dflash_window_load_holds_only_the_window`: a KV-connector load holds the same blocks as plain sliding window.
+- `test_dflash_drafter_hit_needs_cached_drafter_kv_only_in_its_window`: the hit rule end to end through `KVCacheManager`, with a full-attention target group.
+- `test_dflash_drafter_sliding_window_layers_back_only_their_tail`: the spec applies only to a dflash/dspark drafter&#x27;s own SWA layers, on MRV2.</li><li>## Test Result
+
+- The new tests pass. With the previous commit&#x27;s tail-based frees and hits, 9 of the 15 manager and prefix-caching tests fail.
+- `tests/v1/core` on CPU: 1223 passed, 5 failed, 4 errors. The same 9 fail on main&#x27;s code in this environment: the engine-starting e2e tests (no GPU, no `vllm` CLI) and 4 `test_scheduler.py` cases.
+- `pre-commit` on the changed files: passed (ruff, mypy, typos, …).
+- GPU A/B on rack4, one GB300 per arm, three runs:
+  - **Setup:** `Qwen/Qwen3.8-27B` (BF16) with `RedHatAI/Qwen3.8-27B-speculator.dspark` (5 sliding-window layers, window 2048), `method: dspark`, K = 7, MRV2, prefix caching on, `--max-model-len 32768`.
+  - **Arms:** both run upstream&#x27;s precompiled wheel for the base commit `eaf1627c0`. Main uses the wheel&#x27;s own Python; this PR swaps in the branch&#x27;s Python files.
+  - **Tail:** measured on the first commit, where `tail_tokens` was `window + K + 128`. The current tail, `window + K × in-flight steps`, is shorter. The later switch of frees, loads and hits to the window lowers the admission bound by at most `K × steps + 1` tokens, under one 832-token block here; it was not rerun on GPU.
+
+  | | main | this PR |
+  |---|---|---|
+  | KV cache tokens at `--gpu-memory-utilization 0.9` | 1,256,723 | 1,390,712 (+10.7%) |
+  | Max concurrency at 32K tokens | 38.35x | 42.44x |
+  | KV cache tokens with `--kv-cache-memory-bytes` 24 GiB | 164,602 | 182,151 (+10.7%) |
+  | GSM8K 5-shot greedy, flexible, cold → warm | 0.9318 → 0.9325 | 0.9310 → 0.9310 |
+  | GSM8K chat 0-shot, flexible, cold → warm (2 runs) | 0.8658 → 0.8650, 0.8658 → 0.8658 | 0.8650 → 0.8666, 0.8620 → 0.8658 |
+  | Probe output tok/s at 0.9 util (3 runs) | 491.5 / 493.7 / 496.7 | 500.3 / 497.0 / 499.9 |
+  | Probe prefix-cache hit rate | 0.4535 | 0.4535 |
+
+  The probe is `vllm bench serve` with an 8K shared prefix plus 8K random input, 256 output tokens, 256 prompts at concurrency 64.
+
+  Notes:
+  - Grouping is unchanged: 15 groups with block size 832 in both arms. The gain comes from the drafter group&#x27;s smaller per-request reservation (`max_admission_blocks_per_request`), which feeds the startup KV capacity and max-concurrency figures.
+  - Under the 24 GiB cap both arms peak at 11 running requests in the probe, at about 0.99 KV usage. Throughput, preemptions and hit rate stay within run-to-run noise, so this probe shows no runtime gain.
+  - Mean acceptance length is 1.10–1.13 in both arms for this pair, against the 5.74 on math that the drafter&#x27;s model card reports. That is the same on main, so acceptance cannot show drafter-KV corruption here; GSM8K accuracy is the end-to-end check. I have not looked into why acceptance is low.
+
+AI assistance (Claude Code) was used for this change. The submitter reviews every changed line.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+https://claude.ai/code/session_01NSMuNuGGSDUNJZ96vHCXaX
+
+</li></ul>
+</details></article>
+</div>
+<h3>vllm-project/vllm-ascend #19304</h3><div class="pair">
+<article><div class="label">无环路 · 初稿</div>
+<p>初始分析未形成有效卡片，此条保留在分母中。</p></article>
+<article><div class="label">当前 card 环路</div>
+<p>初始分析未形成有效卡片，此条保留在分母中。</p></article>
+</div>
+<h3>vllm-project/vllm-ascend #19472</h3><div class="pair">
+<article><div class="label">无环路 · 初稿</div>
+<h3>[Feature][KV Pool] Support Mooncake SSD prefetch on exist</h3>
+<div class="status">审核：needs_review · 终态：pending · <a href="https://github.com/vllm-project/vllm-ascend/pull/19472">原始 PR</a></div>
+<h4>问题</h4><p>在启用SSD卸载的场景下，当查询命中缓存时，KV块可能仅存储在SSD上，导致后续获取操作必须从SSD读取，增加了I/O延迟和等待时间。</p>
+<h4>如何改进</h4><p>通过新增`enable_ssd_prefetch`配置项，在缓存探测（cache probe）阶段将SSD上的对象预取到DRAM中，使得后续的获取操作直接从DRAM服务，从而减少I/O等待。</p>
+<h4>结果</h4><p class="muted">未报告量化结果</p>
+<h4>适用范围与限制</h4><ul><li>性能提升依赖于Mooncake后端的具体实现和硬件环境，文中未提供具体的端到端性能测量数据（如TTFT的具体数值变化）。</li><li>该功能仅在`enable_ssd_prefetch=true`且安装了兼容版本的Mooncake时生效，默认关闭，用户需手动配置。</li><li>性能证据引用自Mooncake PR，本PR仅包含单元测试和配置解析逻辑，未在本PR中直接复现或验证端到端加速效果。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR引入了Mooncake SSD预取机制，旨在优化KV缓存从SSD到DRAM的加载过程，直接影响推理时的首字延迟（TTFT）和缓存命中后的服务路径，属于推理性能优化范畴。</p>
+<h4>category</h4><p>kv_cache</p>
+<h4>evidence_level</h4><p>proposal</p>
+<h4>evidence_quotes</h4><ul><li>Adds optional Mooncake SSD-to-DRAM prefetch on exist queries. When `enable_ssd_prefetch=true` in `mooncake.json`, `batch_is_exist` passes `ExistOptions(prefetch_to_memory=True)`, so Mooncake promotes SSD-only objects into DRAM during the cache probe, and a follow-up get is served from DRAM instead of SSD. Feature design lives in the Mooncake PR (kvcache-ai/Mooncake#4272); concept from kvcache-ai/Mooncake#2213.</li><li>End-to-end on Ascend A2 with the Mooncake PR head: TTFT A/B and SSD-offload smoke, evidence in the Mooncake PR.</li></ul>
+</details></article>
+<article><div class="label">当前 card 环路</div>
+<h3>[Feature][KV Pool] Support Mooncake SSD prefetch on exist</h3>
+<div class="status">审核：auto_passed · 终态：passed · <a href="https://github.com/vllm-project/vllm-ascend/pull/19472">原始 PR</a></div>
+<h4>问题</h4><p>在启用SSD卸载的场景下，当查询命中缓存时，KV块可能仅存储在SSD上，导致后续获取操作必须从SSD读取，增加了I/O延迟和等待时间。</p>
+<h4>如何改进</h4><p>通过新增`enable_ssd_prefetch`配置项，在缓存探测（cache probe）阶段将SSD上的对象预取到DRAM中，使得后续的获取操作直接从DRAM服务，从而减少I/O等待。</p>
+<h4>结果</h4><p class="muted">未报告量化结果</p>
+<h4>适用范围与限制</h4><ul><li>性能提升依赖于Mooncake后端的具体实现和硬件环境，文中未提供具体的端到端性能测量数据（如TTFT的具体数值变化）。</li><li>该功能仅在`enable_ssd_prefetch=true`且安装了兼容版本的Mooncake时生效，默认关闭，用户需手动配置。</li><li>性能证据引用自Mooncake PR，本PR仅包含单元测试和配置解析逻辑，未在本PR中直接复现或验证端到端加速效果。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR引入了Mooncake SSD预取机制，旨在优化KV缓存从SSD到DRAM的加载过程，直接影响推理时的首字延迟（TTFT）和缓存命中后的服务路径，属于推理性能优化范畴。</p>
+<h4>category</h4><p>kv_cache</p>
+<h4>evidence_level</h4><p>proposal</p>
+<h4>evidence_quotes</h4><ul><li>Adds optional Mooncake SSD-to-DRAM prefetch on exist queries. When `enable_ssd_prefetch=true` in `mooncake.json`, `batch_is_exist` passes `ExistOptions(prefetch_to_memory=True)`, so Mooncake promotes SSD-only objects into DRAM during the cache probe, and a follow-up get is served from DRAM instead of SSD. Feature design lives in the Mooncake PR (kvcache-ai/Mooncake#4272); concept from kvcache-ai/Mooncake#2213.</li><li>End-to-end on Ascend A2 with the Mooncake PR head: TTFT A/B and SSD-offload smoke, evidence in the Mooncake PR.</li></ul>
+</details></article>
+</div>
+<h2 id="day-2026-11-01">2026-11-01</h2>
+<h3>vllm-project/vllm #60618</h3><div class="pair">
+<article><div class="label">无环路 · 初稿</div>
+<h3>[Perf][Kernel] Single-launch fused scoring+top-k kernel for sparse-indexer prefill, without materializing logits</h3>
+<div class="status">审核：needs_review · 终态：pending · <a href="https://github.com/vllm-project/vllm/pull/60618">原始 PR</a></div>
+<h4>问题</h4><p>原有密集路径需将每个查询行与可见键对的fp32分数写入HBM再读回以选择top-k，导致巨大的logits HBM流量（如1M键时达128 GiB）和多次内核调用（如1M键需127次调用对）。此外，为容纳logits缓冲区而预留的内存直接挤占了KV缓存容量，限制了最大上下文长度。</p>
+<h4>如何改进</h4><p>新增一个持久化CUDA内核，在不材料化[rows, keys] logits矩阵的情况下，直接对稀疏索引器预填充块的每个可见键进行评分并选择top-k。该内核通过采样门控机制仅保留少量候选键，并在片上完成top-k选择，仅在必要时对特定行进行fp32精确重扫描以确保正确性。</p>
+<h4>结果</h4><p>在B300硬件、TP4配置、FP8 KV缓存环境下，针对GLM-5.x模型进行端到端测试：当上下文长度为1.04M时，TTFT从基线下降711秒（降幅55%）。微基准测试显示，在1M键、top-2048条件下，融合内核耗时62.0ms，密集路径耗时280ms，中位加速比为4.52×（范围4.38–4.55）；在944K键时加速比为4.18×。对于DeepSeek-V4.1-Flash模型，由于仅部分索引层使用该内核，其端到端收益小于GLM-5.x。</p>
+<h4>适用范围与限制</h4><ul><li>硬件仅支持SM100系列（如B200/GB200, B300/GB300），未在其他硬件上验证。</li><li>模型支持有限：仅支持32个索引头、128维、FP8索引缓存的模型（如GLM-5.2/5.3），DeepSeek-V3.2（64索引头）和MXFP4索引缓存尚未支持。</li><li>并行模式限制：不支持DCP without PCP，且仅验证了TP4配置；DeepSeek-V4.1-Flash的部分索引层（如Layer 20及24-36）尚未适配该内核。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR通过引入融合内核消除了稀疏索引器预填充阶段中logits矩阵的显式材料化，显著减少了HBM读写流量和内核启动开销，直接优化了推理性能。</p>
+<h4>category</h4><p>kernel</p>
+<h4>evidence_level</h4><p>end_to_end</p>
+<h4>evidence_quotes</h4><ul><li>* Adds one persistent CUDA kernel that scores every visible key of a sparse-indexer prefill chunk and selects each row&#x27;s top-k keys (k = 512, 1024 or 2048) **without materializing the `[rows, keys]` logits matrix**.
+* One launch covers a prefill chunk of up to 16,384 query rows and up to 1M keys, including multi-request chunks. The dense path needs up to 127 call pairs (`fp8_mqa_logits` + `top_k_per_row_prefill`) for the same chunk.
+* The output matches the dense path up to ties at the top-k boundary: the gated path ranks 24-bit score codes, and rows the gate cannot serve are rescanned exactly in fp32.</li><li>## Motivation: what materializing the scores costs
+
+The dense prefill path writes the fp32 scores of every (query row, visible key) pair to HBM, then reads them back to select the top-k. One 16,384-row prefill chunk needs `16,384 × keys × 4 B` of logits:
+
+| Keys | Logits for one 16K-row chunk | Dense calls under the 512 MiB budget | Logits HBM traffic (write + read) |
+|---|---|---|---|
+| 16K | 1 GiB | 2 | 2 GiB |
+| 128K | 8 GiB | 16 | 16 GiB |
+| 512K | 32 GiB | 64 | 64 GiB |
+| 1M | 64 GiB | 127 | 128 GiB |
+
+This produces the following pattern:
+&lt;img width=&quot;3757&quot; height=&quot;293&quot; alt=&quot;Screenshot 2026-10-08 at 12 18 17&quot; src=&quot;https://github.com/user-attachments/assets/ce60736e-03e9-45dc-9355-7b517f9c8907&quot; /&gt;
+
+It gets worse with context, e.g. at ISL 512K:
+&lt;img width=&quot;3727&quot; height=&quot;279&quot; alt=&quot;Screenshot 2026-10-08 at 12 19 32&quot; src=&quot;https://github.com/user-attachments/assets/9a00072a-b55f-40e5-bed5-667394b1abdf&quot; /&gt;
+
+Two consequences:
+
+1. **The logits budget trades KV-cache capacity against indexer speed.** During memory profiling, `sparse_attn_indexer` allocates a dummy `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB` buffer, so the logits budget is part of the  peak memory the KV cache is sized from. On GLM-5.x with an FP8 KV cache, one token costs 47.7 KB per GPU (78 MLA layers × 576 B + 21 indexer layers × 132 B;  MLA KV is replicated across TP ranks). Measured at startup (TP4, B300, `--max-model-len 1048576`):
+
+   | Configuration | Available KV memory | KV cache tokens |
+   |---|---|---|
+   | Dense, 512 MiB budget (default) | 115.66 GiB | 2,603,456 |
+   | Dense, 8 GiB budget | 109.23 GiB | 2,458,816 (−5.6%) |
+   | Fused (this PR) | 115.37 GiB | 2,596,928 (−0.25%) |
+
+   At the default budget the logits buffer fits under the profiling run&#x27;s other peak allocations, so it costs no KV cache. The cost is speed: rows per dense call shrink as keys grow (2²⁷ / keys), so a 128K-token prefill in 16K-token steps needs 76 dense call pairs and a 1M-token prefill needs 4,217. With the fused path (top-2048), the first four steps, whose rows see fewer than 64K keys, stay dense (21 call pairs) and every later step is one fused call: 4 at 128K, 60 at 1M. Buying fewer dense calls means raising the budget, and that memory comes straight out of the KV cache: an 8 GiB budget (one dense call per 16K-row chunk at 128K keys) costs 144,640 tokens of KV cache. One dense call per chunk at 1M keys would need 64 GiB, more than the KV cache of the entire 1M-token sequence (46.6 GiB). The fused kernel serves long-context chunks in one call each with a fixed 296 MiB workspace.
+   
+2. **The logits round trip is pure overhead.** Only k of the `keys` scores per row are needed. The fused kernel writes only a gated candidate set, about 1K–4.5K candidates per row depending on k (median on the captures below) at 6 B each, i.e. about 0.1–0.45 GB per 16K-row chunk, against 16–128 GiB of logits traffic at 128K–1M keys.
+
+</li><li>* Fused workspace: a pool of 2 eight-row slots per SM, fixed size, independent of rows, keys and context. It is 296 MiB on a 148-SM B300, allocated once per device during the profiling run, so it is accounted against the KV cache: −6,528 tokens (−0.25%) versus dense at the default budget (table above).
+* The profiling run still reserves the dense logits budget: chunks below the dispatch threshold take the dense path.</li><li>## Performance
+
+**Kernel.** B300, real GLM-5.x indexer inputs captured from serving (MRCR 2- and 8-needle and random prompts, layers 0, 9 and 19), one 16,384-row prefill chunk, top-2048, median of `do_bench_cudagraph(rep=200)` over captures. Dense is chunked by the 512 MiB budget exactly as in vLLM and captured in one CUDA graph.
+
+| Keys | Captures | Dense (ms) | Fused (ms) | Speedup, median (range) | Fused exact top-k | Dense exact top-k |
+|---|---|---|---|---|---|---|
+| 32K | 9 | 2.62 | 2.43 | 1.05× (1.00–1.21) | 9/9 | 0/9 |
+| 64K | 9 | 6.12 | 4.71 | 1.29× (1.22–1.36) | 9/9 | 0/9 |
+| 128K | 9 | 13.0 | 8.76 | 1.49× (1.41–1.53) | 9/9 | 0/9 |
+| 256K | 9 | 27.8 | 16.9 | 1.63× (1.58–1.66) | 9/9 | 0/9 |
+| 448K | 9 | 62.8 | 29.0 | 2.20× (2.11–2.22) | 9/9 | 0/9 |
+| 512K | 6 | 78.4 | 32.8 | 2.40× (2.34–2.42) | 6/6 | 0/6 |
+| 944K | 3 | 246 | 58.9 | 4.18× (4.13–4.21) | 3/3 | 0/3 |
+| 1M | 3 | 280 | 62.0 | 4.52× (4.38–4.55) | 3/3 | 0/3 |
+
+&quot;Exact top-k&quot;: the selected keys&#x27; scores equal the fp32 top-k scores. The current dense path rounds its logits to bf16, so it is not exact at the boundary. See https://github.com/vllm-project/vllm/pull/61149#issuecomment-6412098207
+
+**End to end.** TP4, B300, FP8 KV cache, prefix caching off. Dense is the upstream base of this PR.
+
+&lt;img width=&quot;1728&quot; height=&quot;1007&quot; alt=&quot;e2e_ttft_three_models_glm52_bs8&quot; src=&quot;https://github.com/user-attachments/assets/45385c88-712e-457b-8a6d-51146e7347a0&quot; /&gt;
+
+Up to 32K every chunk stays dense (below the dispatch threshold of 64K visible keys). At 64K only the last chunk of each prompt reaches it. At 1.04M, TTFT drops by 711 s (55%). 
+
+The two Flash models gain less in the same concurrency sweep, for different reasons:
+
+* **GLM-5.3-Flash: every indexer layer uses the kernel, but each one gains less.** All 45 layers compute the indexer and all take the kernel. Its kpool indexer scores pools of 4 tokens and selects 512 of them, so a 1M-token prompt is 256K keys at top-512 per layer. There the kernel is 1.7× faster than dense, against 4.4× at 1M keys. The kernel&#x27;s advantage grows with keys, because dense needs more logits windows and each one re-reads every key. The kernel also only starts at 128K tokens (the 32K-key top-512 threshold).
+* **DeepSeek-V4.1-Flash: only some indexer layers use the kernel at this point (see detailed explanation above in Limitations/TODOs).** 8 of its 40 layers compute the indexer (the rest reuse one). Only layers 2, 8 and 14 take the kernel, at half-length keys (ratio-2 compressed, 512K keys for 1M tokens) and top-512. **Extending this kernel to other layers is a TODO for follow-up PRs**.
+* **GLM-5.2/5.3,** by comparison: 21 of 78 layers compute the indexer, all 21 take the kernel, at 1M keys and top-2048.
+
+</li></ul>
+</details></article>
+<article><div class="label">当前 card 环路</div>
+<h3>[Perf][Kernel] Single-launch fused scoring+top-k kernel for sparse-indexer prefill, without materializing logits</h3>
+<div class="status">审核：escalated · 终态：escalated · <a href="https://github.com/vllm-project/vllm/pull/60618">原始 PR</a></div>
+<h4>问题</h4><p>原有密集路径需将每个查询行与可见键对的fp32分数写入HBM再读回以选择top-k，导致巨大的logits HBM流量（如1M键时达128 GiB）和多次内核调用（如1M键需127次调用对）。此外，为容纳logits缓冲区而预留的内存直接挤占了KV缓存容量，限制了最大上下文长度。</p>
+<h4>如何改进</h4><p>新增一个持久化CUDA内核，在不材料化[rows, keys] logits矩阵的情况下，直接对稀疏索引器预填充块的每个可见键进行评分并选择top-k。该内核通过采样门控机制仅保留少量候选键，并在片上完成top-k选择，仅在必要时对特定行进行fp32精确重扫描以确保正确性。</p>
+<h4>结果</h4><p>在B300硬件、TP4配置、FP8 KV缓存环境下，针对GLM-5.x模型进行端到端测试：当上下文长度为1.04M时，TTFT从基线下降711秒（降幅55%）。微基准测试显示，在1M键、top-2048条件下，融合内核耗时62.0ms，密集路径耗时280ms，中位加速比为4.52×（范围4.38–4.55）；在944K键时加速比为4.18×。对于DeepSeek-V4.1-Flash模型，由于仅部分索引层使用该内核，其端到端收益小于GLM-5.x。</p>
+<h4>适用范围与限制</h4><ul><li>硬件仅支持SM100系列（如B200/GB200, B300/GB300），未在其他硬件上验证。</li><li>模型支持有限：仅支持32个索引头、128维、FP8索引缓存的模型（如GLM-5.2/5.3），DeepSeek-V3.2（64索引头）和MXFP4索引缓存尚未支持。</li><li>并行模式限制：不支持DCP without PCP，且仅验证了TP4配置；DeepSeek-V4.1-Flash的部分索引层（如Layer 20及24-36）尚未适配该内核。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR通过引入融合内核消除了稀疏索引器预填充阶段中logits矩阵的显式材料化，显著减少了HBM读写流量和内核启动开销，直接优化了推理性能。</p>
+<h4>category</h4><p>kernel</p>
+<h4>evidence_level</h4><p>end_to_end</p>
+<h4>evidence_quotes</h4><ul><li>* Adds one persistent CUDA kernel that scores every visible key of a sparse-indexer prefill chunk and selects each row&#x27;s top-k keys (k = 512, 1024 or 2048) **without materializing the `[rows, keys]` logits matrix**.
+* One launch covers a prefill chunk of up to 16,384 query rows and up to 1M keys, including multi-request chunks. The dense path needs up to 127 call pairs (`fp8_mqa_logits` + `top_k_per_row_prefill`) for the same chunk.
+* The output matches the dense path up to ties at the top-k boundary: the gated path ranks 24-bit score codes, and rows the gate cannot serve are rescanned exactly in fp32.</li><li>## Motivation: what materializing the scores costs
+
+The dense prefill path writes the fp32 scores of every (query row, visible key) pair to HBM, then reads them back to select the top-k. One 16,384-row prefill chunk needs `16,384 × keys × 4 B` of logits:
+
+| Keys | Logits for one 16K-row chunk | Dense calls under the 512 MiB budget | Logits HBM traffic (write + read) |
+|---|---|---|---|
+| 16K | 1 GiB | 2 | 2 GiB |
+| 128K | 8 GiB | 16 | 16 GiB |
+| 512K | 32 GiB | 64 | 64 GiB |
+| 1M | 64 GiB | 127 | 128 GiB |
+
+This produces the following pattern:
+&lt;img width=&quot;3757&quot; height=&quot;293&quot; alt=&quot;Screenshot 2026-10-08 at 12 18 17&quot; src=&quot;https://github.com/user-attachments/assets/ce60736e-03e9-45dc-9355-7b517f9c8907&quot; /&gt;
+
+It gets worse with context, e.g. at ISL 512K:
+&lt;img width=&quot;3727&quot; height=&quot;279&quot; alt=&quot;Screenshot 2026-10-08 at 12 19 32&quot; src=&quot;https://github.com/user-attachments/assets/9a00072a-b55f-40e5-bed5-667394b1abdf&quot; /&gt;
+
+Two consequences:
+
+1. **The logits budget trades KV-cache capacity against indexer speed.** During memory profiling, `sparse_attn_indexer` allocates a dummy `VLLM_SPARSE_INDEXER_MAX_LOGITS_MB` buffer, so the logits budget is part of the  peak memory the KV cache is sized from. On GLM-5.x with an FP8 KV cache, one token costs 47.7 KB per GPU (78 MLA layers × 576 B + 21 indexer layers × 132 B;  MLA KV is replicated across TP ranks). Measured at startup (TP4, B300, `--max-model-len 1048576`):
+
+   | Configuration | Available KV memory | KV cache tokens |
+   |---|---|---|
+   | Dense, 512 MiB budget (default) | 115.66 GiB | 2,603,456 |
+   | Dense, 8 GiB budget | 109.23 GiB | 2,458,816 (−5.6%) |
+   | Fused (this PR) | 115.37 GiB | 2,596,928 (−0.25%) |
+
+   At the default budget the logits buffer fits under the profiling run&#x27;s other peak allocations, so it costs no KV cache. The cost is speed: rows per dense call shrink as keys grow (2²⁷ / keys), so a 128K-token prefill in 16K-token steps needs 76 dense call pairs and a 1M-token prefill needs 4,217. With the fused path (top-2048), the first four steps, whose rows see fewer than 64K keys, stay dense (21 call pairs) and every later step is one fused call: 4 at 128K, 60 at 1M. Buying fewer dense calls means raising the budget, and that memory comes straight out of the KV cache: an 8 GiB budget (one dense call per 16K-row chunk at 128K keys) costs 144,640 tokens of KV cache. One dense call per chunk at 1M keys would need 64 GiB, more than the KV cache of the entire 1M-token sequence (46.6 GiB). The fused kernel serves long-context chunks in one call each with a fixed 296 MiB workspace.
+   
+2. **The logits round trip is pure overhead.** Only k of the `keys` scores per row are needed. The fused kernel writes only a gated candidate set, about 1K–4.5K candidates per row depending on k (median on the captures below) at 6 B each, i.e. about 0.1–0.45 GB per 16K-row chunk, against 16–128 GiB of logits traffic at 128K–1M keys.
+
+</li><li>* Fused workspace: a pool of 2 eight-row slots per SM, fixed size, independent of rows, keys and context. It is 296 MiB on a 148-SM B300, allocated once per device during the profiling run, so it is accounted against the KV cache: −6,528 tokens (−0.25%) versus dense at the default budget (table above).
+* The profiling run still reserves the dense logits budget: chunks below the dispatch threshold take the dense path.</li><li>## Performance
+
+**Kernel.** B300, real GLM-5.x indexer inputs captured from serving (MRCR 2- and 8-needle and random prompts, layers 0, 9 and 19), one 16,384-row prefill chunk, top-2048, median of `do_bench_cudagraph(rep=200)` over captures. Dense is chunked by the 512 MiB budget exactly as in vLLM and captured in one CUDA graph.
+
+| Keys | Captures | Dense (ms) | Fused (ms) | Speedup, median (range) | Fused exact top-k | Dense exact top-k |
+|---|---|---|---|---|---|---|
+| 32K | 9 | 2.62 | 2.43 | 1.05× (1.00–1.21) | 9/9 | 0/9 |
+| 64K | 9 | 6.12 | 4.71 | 1.29× (1.22–1.36) | 9/9 | 0/9 |
+| 128K | 9 | 13.0 | 8.76 | 1.49× (1.41–1.53) | 9/9 | 0/9 |
+| 256K | 9 | 27.8 | 16.9 | 1.63× (1.58–1.66) | 9/9 | 0/9 |
+| 448K | 9 | 62.8 | 29.0 | 2.20× (2.11–2.22) | 9/9 | 0/9 |
+| 512K | 6 | 78.4 | 32.8 | 2.40× (2.34–2.42) | 6/6 | 0/6 |
+| 944K | 3 | 246 | 58.9 | 4.18× (4.13–4.21) | 3/3 | 0/3 |
+| 1M | 3 | 280 | 62.0 | 4.52× (4.38–4.55) | 3/3 | 0/3 |
+
+&quot;Exact top-k&quot;: the selected keys&#x27; scores equal the fp32 top-k scores. The current dense path rounds its logits to bf16, so it is not exact at the boundary. See https://github.com/vllm-project/vllm/pull/61149#issuecomment-6412098207
+
+**End to end.** TP4, B300, FP8 KV cache, prefix caching off. Dense is the upstream base of this PR.
+
+&lt;img width=&quot;1728&quot; height=&quot;1007&quot; alt=&quot;e2e_ttft_three_models_glm52_bs8&quot; src=&quot;https://github.com/user-attachments/assets/45385c88-712e-457b-8a6d-51146e7347a0&quot; /&gt;
+
+Up to 32K every chunk stays dense (below the dispatch threshold of 64K visible keys). At 64K only the last chunk of each prompt reaches it. At 1.04M, TTFT drops by 711 s (55%). 
+
+The two Flash models gain less in the same concurrency sweep, for different reasons:
+
+* **GLM-5.3-Flash: every indexer layer uses the kernel, but each one gains less.** All 45 layers compute the indexer and all take the kernel. Its kpool indexer scores pools of 4 tokens and selects 512 of them, so a 1M-token prompt is 256K keys at top-512 per layer. There the kernel is 1.7× faster than dense, against 4.4× at 1M keys. The kernel&#x27;s advantage grows with keys, because dense needs more logits windows and each one re-reads every key. The kernel also only starts at 128K tokens (the 32K-key top-512 threshold).
+* **DeepSeek-V4.1-Flash: only some indexer layers use the kernel at this point (see detailed explanation above in Limitations/TODOs).** 8 of its 40 layers compute the indexer (the rest reuse one). Only layers 2, 8 and 14 take the kernel, at half-length keys (ratio-2 compressed, 512K keys for 1M tokens) and top-512. **Extending this kernel to other layers is a TODO for follow-up PRs**.
+* **GLM-5.2/5.3,** by comparison: 21 of 78 layers compute the indexer, all 21 take the kernel, at 1M keys and top-2048.
+
+</li></ul>
+</details></article>
+</div>
+<h3>vllm-project/vllm #63174</h3><div class="pair">
+<article><div class="label">无环路 · 初稿</div>
+<h3>[Bugfix] Skip redundant weight tensor clones for loaders that yield owned tensors</h3>
+<div class="status">审核：needs_review · 终态：pending · <a href="https://github.com/vllm-project/vllm/pull/63174">原始 PR</a></div>
+<h4>问题</h4><p>在加载模型权重时，对于某些加载器（如旧版runai-streamer或pooling模型探针），系统会无条件地对每个权重张量执行克隆操作，即使底层迭代器已经返回了调用者拥有的独立内存（owned tensors），导致不必要的内存复制和带宽消耗。</p>
+<h4>如何改进</h4><p>通过检测加载器是否返回`owned=True`的张量，在`weight_utils.py`和`adapters.py`中跳过克隆步骤：若迭代器返回的张量由调用者拥有且内存独立，则直接复用；否则保留克隆逻辑以兼容旧版本或不可靠的迭代器。</p>
+<h4>结果</h4><p class="muted">未报告量化结果</p>
+<h4>适用范围与限制</h4><ul><li>作者明确声明未测量峰值CPU内存和加载时间（load time）与主分支的对比数据。</li><li>仅审查了列出的特定迭代器，模型特定的`load_weights`代码仍可能存在复制行为。</li><li>测试仅在0.32.0 wheel上运行，未验证该分支源码构建环境下的表现。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR移除了模型加载过程中的冗余张量克隆操作，直接减少了内存搬运和计算开销，属于内存和加载性能优化范畴。</p>
+<h4>category</h4><p>memory</p>
+<h4>evidence_level</h4><p>correctness_only</p>
+<h4>evidence_quotes</h4><ul><li>Drop the redundant weight-tensor clones for loaders whose iterators already yield caller-owned tensors: `runai_safetensors_weights_iterator` with `runai-model-streamer&gt;=0.17.1` (clone kept for older versions), and the pooling-model adapter probe for runai and the other owned-tensor load formats.</li><li>- `--load-format runai_streamer` no longer copies each weight tensor while loading, with `runai-model-streamer&gt;=0.17.1`.
+- Older streamers keep working: the iterator clones for them, so buffer reuse cannot corrupt weights.
+- Pooling models no longer clone every weight in the `*ForCausalLM` / `*Model` prefix probe for runai, default safetensors/`pt`/`npcache`, `instanttensor`, `tensorizer`, `sharded_state` and `modelexpress`.
+- Minimum `runai-model-streamer` is now 0.17.1 in the extras, Docker image and requirements.</li><li>**Root cause.** Before 0.17.1 the streamer can reuse its read buffers, so each tensor had to be cloned to stay valid. From 0.17.1, `stream_files(..., owned=True)` (the default) gives every yielded tensor to the caller and never reuses its memory, so the clone is a redundant copy.</li><li>- `weight_utils.py`: pass `owned=True` when `stream_files` accepts it and yield tensors directly. Otherwise stream as before and clone. Detection is by the `owned` parameter, not a version string.
+- `adapters.py`: the probe cloned every weight because the iterator &quot;may reuse the tensor buffer&quot;. It now clones only when `load_config.load_format` is not in `_OWNED_TENSOR_LOAD_FORMATS`.
+- Version bump to `&gt;=0.17.1` in `setup.py`, `docker/`, and `requirements/test/xpu.{in,txt}` so new installs get the fast path
+- Tests: renamed the runai iterator test (now asserts no clone), added a fake-streamer test with and without `owned`, and an adapter test that whitelisted formats do not clone.</li><li>**Limitations.** Only the listed iterators were reviewed; model-specific `load_weights` code may still copy. Tests ran on the 0.32.0 wheel plus overlay, not a source build of this branch.</li></ul>
+</details></article>
+<article><div class="label">当前 card 环路</div>
+<h3>[Bugfix] Skip redundant weight tensor clones for loaders that yield owned tensors</h3>
+<div class="status">审核：auto_passed · 终态：passed · <a href="https://github.com/vllm-project/vllm/pull/63174">原始 PR</a></div>
+<h4>问题</h4><p>在加载模型权重时，对于某些加载器（如旧版runai-streamer或pooling模型探针），系统会无条件地对每个权重张量执行克隆操作，即使底层迭代器已经返回了调用者拥有的独立内存（owned tensors），导致不必要的内存复制和带宽消耗。</p>
+<h4>如何改进</h4><p>通过检测加载器是否返回`owned=True`的张量，在`weight_utils.py`和`adapters.py`中跳过克隆步骤：若迭代器返回的张量由调用者拥有且内存独立，则直接复用；否则保留克隆逻辑以兼容旧版本或不可靠的迭代器。</p>
+<h4>结果</h4><p class="muted">未报告量化结果</p>
+<h4>适用范围与限制</h4><ul><li>作者明确声明未测量峰值CPU内存和加载时间（load time）与主分支的对比数据。</li><li>仅审查了列出的特定迭代器，模型特定的`load_weights`代码仍可能存在复制行为。</li><li>测试仅在0.32.0 wheel上运行，未验证该分支源码构建环境下的表现。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR移除了模型加载过程中的冗余张量克隆操作，直接减少了内存搬运和计算开销，属于内存和加载性能优化范畴。</p>
+<h4>category</h4><p>memory</p>
+<h4>evidence_level</h4><p>correctness_only</p>
+<h4>evidence_quotes</h4><ul><li>Drop the redundant weight-tensor clones for loaders whose iterators already yield caller-owned tensors: `runai_safetensors_weights_iterator` with `runai-model-streamer&gt;=0.17.1` (clone kept for older versions), and the pooling-model adapter probe for runai and the other owned-tensor load formats.</li><li>- `--load-format runai_streamer` no longer copies each weight tensor while loading, with `runai-model-streamer&gt;=0.17.1`.
+- Older streamers keep working: the iterator clones for them, so buffer reuse cannot corrupt weights.
+- Pooling models no longer clone every weight in the `*ForCausalLM` / `*Model` prefix probe for runai, default safetensors/`pt`/`npcache`, `instanttensor`, `tensorizer`, `sharded_state` and `modelexpress`.
+- Minimum `runai-model-streamer` is now 0.17.1 in the extras, Docker image and requirements.</li><li>**Root cause.** Before 0.17.1 the streamer can reuse its read buffers, so each tensor had to be cloned to stay valid. From 0.17.1, `stream_files(..., owned=True)` (the default) gives every yielded tensor to the caller and never reuses its memory, so the clone is a redundant copy.</li><li>- `weight_utils.py`: pass `owned=True` when `stream_files` accepts it and yield tensors directly. Otherwise stream as before and clone. Detection is by the `owned` parameter, not a version string.
+- `adapters.py`: the probe cloned every weight because the iterator &quot;may reuse the tensor buffer&quot;. It now clones only when `load_config.load_format` is not in `_OWNED_TENSOR_LOAD_FORMATS`.
+- Version bump to `&gt;=0.17.1` in `setup.py`, `docker/`, and `requirements/test/xpu.{in,txt}` so new installs get the fast path
+- Tests: renamed the runai iterator test (now asserts no clone), added a fake-streamer test with and without `owned`, and an adapter test that whitelisted formats do not clone.</li><li>**Limitations.** Only the listed iterators were reviewed; model-specific `load_weights` code may still copy. Tests ran on the 0.32.0 wheel plus overlay, not a source build of this branch.</li></ul>
+</details></article>
+</div>
+<h3>vllm-project/vllm-ascend #20276</h3><div class="pair">
+<article><div class="label">无环路 · 初稿</div>
+<h3>[Feature] Add ETP support for Qwen4Exp PLE embedding table sharding</h3>
+<div class="status">审核：needs_review · 终态：pending · <a href="https://github.com/vllm-project/vllm-ascend/pull/20276">原始 PR</a></div>
+<h4>问题</h4><p>在Ascend平台且PCP &gt; 1时，原有逻辑会清除`engram_config`，导致原本应构建的ETP（Engram Tensor Parallel）通信组被降级为TP组，破坏了跨DP组的PLE嵌入表分片能力，使得TP &lt; DP的部署形状无法使用。</p>
+<h4>如何改进</h4><p>在`_validate_engram_config`中保留Qwen4Exp模型的`engram_config`，并在`init_ascend_model_parallel`中利用原始配置重建`_ETP`组，同时修复`exchange_engram_rows`中张量非连续导致HCCL `all_gather_into_tensor`失败的问题。</p>
+<h4>结果</h4><p class="muted">未报告量化结果</p>
+<h4>适用范围与限制</h4><ul><li>仅包含单元测试和手动测试场景，未提供端到端推理性能（如TPOT、吞吐量）的量化测量数据。</li><li>未给出不同硬件配置或不同模型规模下的性能对比，无法评估该修复对实际推理延迟或吞吐的具体影响。</li><li>仅针对Qwen4Exp模型和特定Ascend配置（PCP &gt; 1）进行了验证，其他模型或配置下的行为未明确说明。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR修复了Ascend平台上Qwen4Exp模型在特定并行配置下ETP通信组构建错误的问题，直接影响推理时的张量并行与数据并行部署形状及表分片能力，属于推理性能与部署可行性的关键机制。</p>
+<h4>category</h4><p>communication</p>
+<h4>evidence_level</h4><p>correctness_only</p>
+<h4>evidence_quotes</h4><ul><li>Upstream PR vllm-project/vllm#54371 introduced an independent ETP (Engram Tensor Parallel) communication domain for the Qwen4Exp PLE embedding table, decoupling table sharding from TP size. This allows the PLE table to be sharded across more cards  (ETP = TP × DP when `embedding_across_dp=True`), enabling smaller TP with DP deployment shapes.</li><li>On Ascend, when PCP &gt; 1, the worker clears `engram_config` before passing it to upstream&#x27;s `initialize_model_parallel` (to skip the DP-only `_ENGRAM_DP` group that conflicts with Ascend&#x27;s DP×PCP group). This clearing also degrades `_ETP` to `_TP`,  breaking the cross-DP table sharding. This PR restores the correct ETP group on Ascend.</li><li>2. **`vllm_ascend/distributed/parallel_state.py`**: In `init_ascend_model_parallel`, when PCP &gt; 1, rebuild `_ETP` using the original (pre-cleared) `engram_config` with the same `permute(0,2,3,1,4)` rank reordering as upstream, restoring the   cross-DP sharding that upstream&#x27;s clearing had degraded.</li><li>3. **`vllm_ascend/models/deepseek_v41/engram/parallel.py`**: Add `.contiguous()` after `permute(1,0,2,3).reshape(...)` in `exchange_engram_rows` — HCCL requires physically contiguous tensors for `all_gather_into_tensor`, and permute-only view is   non-contiguous.</li><li>Yes. Qwen4Exp models with `embedding_across_dp=True` can now shard the PLE embedding table across DP groups on Ascend, enabling TP &lt; DP deployment shapes that were previously blocked by the table not fitting on fewer TP shards.</li><li>- Unit tests: `tests/ut/models/test_engram.py` (EDP ordering invariant, 6 topologies × 2 slots)
+  - Manual testing: 4 scenarios on Ascend hardware (ETP=TP baseline, ETP=TP×DP cross-DP, PCP&gt;1 with ETP rebuild, SP+DP+EP 16-card)</li></ul>
+</details></article>
+<article><div class="label">当前 card 环路</div>
+<h3>[Feature] Add ETP support for Qwen4Exp PLE embedding table sharding</h3>
+<div class="status">审核：auto_passed · 终态：passed · <a href="https://github.com/vllm-project/vllm-ascend/pull/20276">原始 PR</a></div>
+<h4>问题</h4><p>在Ascend平台且PCP &gt; 1时，原有逻辑会清除`engram_config`，导致原本应构建的ETP（Engram Tensor Parallel）通信组被降级为TP组，破坏了跨DP组的PLE嵌入表分片能力，使得TP &lt; DP的部署形状无法使用。</p>
+<h4>如何改进</h4><p>在`_validate_engram_config`中保留Qwen4Exp模型的`engram_config`，并在`init_ascend_model_parallel`中利用原始配置重建`_ETP`组，同时修复`exchange_engram_rows`中张量非连续导致HCCL `all_gather_into_tensor`失败的问题。</p>
+<h4>结果</h4><p class="muted">未报告量化结果</p>
+<h4>适用范围与限制</h4><ul><li>仅包含单元测试和手动测试场景，未提供端到端推理性能（如TPOT、吞吐量）的量化测量数据。</li><li>未给出不同硬件配置或不同模型规模下的性能对比，无法评估该修复对实际推理延迟或吞吐的具体影响。</li><li>仅针对Qwen4Exp模型和特定Ascend配置（PCP &gt; 1）进行了验证，其他模型或配置下的行为未明确说明。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR修复了Ascend平台上Qwen4Exp模型在特定并行配置下ETP通信组构建错误的问题，直接影响推理时的张量并行与数据并行部署形状及表分片能力，属于推理性能与部署可行性的关键机制。</p>
+<h4>category</h4><p>communication</p>
+<h4>evidence_level</h4><p>correctness_only</p>
+<h4>evidence_quotes</h4><ul><li>Upstream PR vllm-project/vllm#54371 introduced an independent ETP (Engram Tensor Parallel) communication domain for the Qwen4Exp PLE embedding table, decoupling table sharding from TP size. This allows the PLE table to be sharded across more cards  (ETP = TP × DP when `embedding_across_dp=True`), enabling smaller TP with DP deployment shapes.</li><li>On Ascend, when PCP &gt; 1, the worker clears `engram_config` before passing it to upstream&#x27;s `initialize_model_parallel` (to skip the DP-only `_ENGRAM_DP` group that conflicts with Ascend&#x27;s DP×PCP group). This clearing also degrades `_ETP` to `_TP`,  breaking the cross-DP table sharding. This PR restores the correct ETP group on Ascend.</li><li>2. **`vllm_ascend/distributed/parallel_state.py`**: In `init_ascend_model_parallel`, when PCP &gt; 1, rebuild `_ETP` using the original (pre-cleared) `engram_config` with the same `permute(0,2,3,1,4)` rank reordering as upstream, restoring the   cross-DP sharding that upstream&#x27;s clearing had degraded.</li><li>3. **`vllm_ascend/models/deepseek_v41/engram/parallel.py`**: Add `.contiguous()` after `permute(1,0,2,3).reshape(...)` in `exchange_engram_rows` — HCCL requires physically contiguous tensors for `all_gather_into_tensor`, and permute-only view is   non-contiguous.</li><li>Yes. Qwen4Exp models with `embedding_across_dp=True` can now shard the PLE embedding table across DP groups on Ascend, enabling TP &lt; DP deployment shapes that were previously blocked by the table not fitting on fewer TP shards.</li><li>- Unit tests: `tests/ut/models/test_engram.py` (EDP ordering invariant, 6 topologies × 2 slots)
+  - Manual testing: 4 scenarios on Ascend hardware (ETP=TP baseline, ETP=TP×DP cross-DP, PCP&gt;1 with ETP rebuild, SP+DP+EP 16-card)</li></ul>
+</details></article>
+</div>
+<h3>vllm-project/vllm-ascend #20327</h3><div class="pair">
+<article><div class="label">无环路 · 初稿</div>
+<h3>[MRV2][Performance] Enable Qwen3.8 Flash Next CPU length optimization by default</h3>
+<div class="status">审核：needs_review · 终态：pending · <a href="https://github.com/vllm-project/vllm-ascend/pull/20327">原始 PR</a></div>
+<h4>问题</h4><p>在Qwen3.8 Flash Next模型推理中，系统此前会执行冗余的精确计数设备到主机（D2H）拷贝以及同步CPU镜像更新，导致额外的计算和内存搬运开销。</p>
+<h4>如何改进</h4><p>针对符合条件的Qwen3.8 Flash Next MRV2消费者，自动跳过上述冗余拷贝和同步操作，使精确位置、执行长度、KV槽位和接受的重现状态保留在设备上，并默认启用该优化。</p>
+<h4>结果</h4><p class="muted">未报告量化结果</p>
+<h4>适用范围与限制</h4><ul><li>所提供的材料未包含任何性能测量数据（如延迟、吞吐量或加速比），无法验证实际性能收益。</li><li>测试仅在本地运行时进行，未包含原生NPU（Ascend）环境下的正确性验证或性能对比结果。</li><li>该优化仅适用于特定的Qwen3.8 Flash Next模型及配置，未知消费者、上下文并行、稀疏KV卸载和实时媒体仍保留精确的CPU同步。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR通过移除冗余的D2H拷贝和CPU镜像更新来优化推理性能路径，属于内存搬运和同步机制的优化。</p>
+<h4>category</h4><p>memory</p>
+<h4>evidence_level</h4><p>proposal</p>
+<h4>evidence_quotes</h4><ul><li>Audited Qwen3.8 Flash Next Model Runner V2 consumers automatically skip the redundant exact-count D2H copy and synchronized CPU mirror update. Exact positions, execution lengths, KV slots and accepted recurrent state remain device-based, following the existing paired exemption used by DeepSeek4.1.</li><li>Eligibility is still checked once after KV initialization: exact Qwen model-state/native MTP types, resolved Qwen target architecture, and all audited QSA/GDN/PLE target and draft backend-builder pairs. Unknown consumers, context parallelism, sparse KV offload and realtime media retain exact CPU synchronization; the runner&#x27;s PP guard still has priority. Text and ordinary non-realtime multimodal requests share this capability.</li><li>The model state drains the previous copy stream once before enabling the exemption and freezes the result for its initialized lifetime. The shared runner receives only eight added lines for optional model-state initialization and capability lookup. Existing D2H producer/CPU consumer method bodies and unrelated models remain unchanged. QSA graph capture, capture-grid, sort and connector changes are outside this PR.</li><li>- Eight regression functions, 21 parameterized cases, cover automatic initialization with no opt-in field, text/ordinary multimodal paths, unsupported model/speculator/target/draft consumers, DCP/PCP, sparse offload, realtime media, empty inventories, frozen decisions, copy draining and failure fallback.
+- All 21 cases passed against each checkout using the existing local runtime stand-ins. The new default-on initialization regression fails against the previous opt-in implementation. These are local stand-in results, not native runtime or NPU correctness results.
+- Ruff check/format, Codespell, Markdownlint CLI 0.45.0, Python compilation, whitespace, forbidden imports, boolean context managers, long-function and package-init checks passed.
+- Focused mypy checks for Python 3.10/3.11/3.12 passed for the policy, model state and regression test, with unavailable native imports skipped. The explicit missing-config fallback is retained, resolving the earlier CI union-attr error without reintroducing the opt-in flag.
+- Verified the same five-file feature additions on main and release, unchanged from the previously submitted feature delta. Existing branch-specific runner differences are inherited from each base; AscendConfig, KV connector and connector tests match their respective bases. The producer/consumer/eligibility methods and model state are preserved.
+- Refreshed the source history onto current upstream bases so CI no longer replays historical connector edits over the upstream finalize_step forwarding. The three actual connector regressions fail against the old main wrapper and pass against the refreshed wrapper with both upstream API stand-ins; the release wrapper remains passing. This is a local stand-in check, not a full native CPU run.
+- Native pytest collection is unavailable on this Windows host because Torch is absent. Full `bash format.sh ci` is unavailable because Bash is absent. New native CPU/full-hook CI results are pending this push. Earlier green CI runs validate the previous opt-in revisions, not these updated commits.
+- Exact-tree NPU output/cache validation and a controlled performance comparison for the default-on revision remain pre-merge validation.</li></ul>
+</details></article>
+<article><div class="label">当前 card 环路</div>
+<h3>[MRV2][Performance] Enable Qwen3.8 Flash Next CPU length optimization by default</h3>
+<div class="status">审核：auto_passed · 终态：passed · <a href="https://github.com/vllm-project/vllm-ascend/pull/20327">原始 PR</a></div>
+<h4>问题</h4><p>在Qwen3.8 Flash Next模型推理中，系统此前会执行冗余的精确计数设备到主机（D2H）拷贝以及同步CPU镜像更新，导致额外的计算和内存搬运开销。</p>
+<h4>如何改进</h4><p>针对符合条件的Qwen3.8 Flash Next MRV2消费者，自动跳过上述冗余拷贝和同步操作，使精确位置、执行长度、KV槽位和接受的重现状态保留在设备上，并默认启用该优化。</p>
+<h4>结果</h4><p class="muted">未报告量化结果</p>
+<h4>适用范围与限制</h4><ul><li>所提供的材料未包含任何性能测量数据（如延迟、吞吐量或加速比），无法验证实际性能收益。</li><li>测试仅在本地运行时进行，未包含原生NPU（Ascend）环境下的正确性验证或性能对比结果。</li><li>该优化仅适用于特定的Qwen3.8 Flash Next模型及配置，未知消费者、上下文并行、稀疏KV卸载和实时媒体仍保留精确的CPU同步。</li></ul>
+<details><summary>查看原文引句与分类依据</summary>
+<h4>relevant</h4><p>True</p>
+<h4>relevance_reason</h4><p>该PR通过移除冗余的D2H拷贝和CPU镜像更新来优化推理性能路径，属于内存搬运和同步机制的优化。</p>
+<h4>category</h4><p>memory</p>
+<h4>evidence_level</h4><p>proposal</p>
+<h4>evidence_quotes</h4><ul><li>Audited Qwen3.8 Flash Next Model Runner V2 consumers automatically skip the redundant exact-count D2H copy and synchronized CPU mirror update. Exact positions, execution lengths, KV slots and accepted recurrent state remain device-based, following the existing paired exemption used by DeepSeek4.1.</li><li>Eligibility is still checked once after KV initialization: exact Qwen model-state/native MTP types, resolved Qwen target architecture, and all audited QSA/GDN/PLE target and draft backend-builder pairs. Unknown consumers, context parallelism, sparse KV offload and realtime media retain exact CPU synchronization; the runner&#x27;s PP guard still has priority. Text and ordinary non-realtime multimodal requests share this capability.</li><li>The model state drains the previous copy stream once before enabling the exemption and freezes the result for its initialized lifetime. The shared runner receives only eight added lines for optional model-state initialization and capability lookup. Existing D2H producer/CPU consumer method bodies and unrelated models remain unchanged. QSA graph capture, capture-grid, sort and connector changes are outside this PR.</li><li>- Eight regression functions, 21 parameterized cases, cover automatic initialization with no opt-in field, text/ordinary multimodal paths, unsupported model/speculator/target/draft consumers, DCP/PCP, sparse offload, realtime media, empty inventories, frozen decisions, copy draining and failure fallback.
+- All 21 cases passed against each checkout using the existing local runtime stand-ins. The new default-on initialization regression fails against the previous opt-in implementation. These are local stand-in results, not native runtime or NPU correctness results.
+- Ruff check/format, Codespell, Markdownlint CLI 0.45.0, Python compilation, whitespace, forbidden imports, boolean context managers, long-function and package-init checks passed.
+- Focused mypy checks for Python 3.10/3.11/3.12 passed for the policy, model state and regression test, with unavailable native imports skipped. The explicit missing-config fallback is retained, resolving the earlier CI union-attr error without reintroducing the opt-in flag.
+- Verified the same five-file feature additions on main and release, unchanged from the previously submitted feature delta. Existing branch-specific runner differences are inherited from each base; AscendConfig, KV connector and connector tests match their respective bases. The producer/consumer/eligibility methods and model state are preserved.
+- Refreshed the source history onto current upstream bases so CI no longer replays historical connector edits over the upstream finalize_step forwarding. The three actual connector regressions fail against the old main wrapper and pass against the refreshed wrapper with both upstream API stand-ins; the release wrapper remains passing. This is a local stand-in check, not a full native CPU run.
+- Native pytest collection is unavailable on this Windows host because Torch is absent. Full `bash format.sh ci` is unavailable because Bash is absent. New native CPU/full-hook CI results are pending this push. Earlier green CI runs validate the previous opt-in revisions, not these updated commits.
+- Exact-tree NPU output/cache validation and a controlled performance comparison for the default-on revision remain pre-merge validation.</li></ul>
+</details></article>
+</div>
+<footer>Codex 辅助评阅；不是人工盲评。人工编辑耗时未测。证据与结论见同目录评估记录。</footer></main></html>

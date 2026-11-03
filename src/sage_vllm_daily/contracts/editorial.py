@@ -104,6 +104,19 @@ class ExperimentRecord(Contract):
     metrics: Annotated[list[Metric], Field(min_length=1)]
 
 
+class TestPathObligation(Contract):
+    """Program-authored closed grammar, not a general entailment annotation."""
+
+    kind: Literal["independent_reconstruction_not_invocation"] = (
+        "independent_reconstruction_not_invocation"
+    )
+    source_id: Text
+    actual_path_quote: Text
+    object_text: Text
+    object_forms: Annotated[list[Text], Field(min_length=1)]
+    function: Text
+
+
 class CoverageRequirement(Contract):
     requirement_id: Text
     target_field: Text
@@ -112,6 +125,9 @@ class CoverageRequirement(Contract):
     required_text: Annotated[list[Text], Field(min_length=1)]
     # Trusted program-authored display aliases; never accept these from the writer.
     accepted_forms: dict[Text, list[Text]] = Field(default_factory=dict)
+    # Legacy requirements remain literal checks. This relation must be checked
+    # against accepted proposal text, never automatically copied source prefixes.
+    test_path: TestPathObligation | None = None
 
     @model_validator(mode="after")
     def known_alias_keys(self):

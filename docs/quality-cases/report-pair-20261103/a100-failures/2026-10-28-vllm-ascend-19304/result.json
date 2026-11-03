@@ -1,0 +1,51 @@
+{
+  "case": {
+    "id": "2026-10-28-vllm-ascend-19304",
+    "day": "2026-10-28",
+    "repository": "vllm-project/vllm-ascend",
+    "pr_number": 19304,
+    "body_origin": "current-before-cutoff",
+    "body_asof": "2026-10-27T09:33:58Z",
+    "body_sha256": "1efce9e0ea74c599b65c3408c0f0e51913cb34494770f3fbdb1b76fa40341ff0",
+    "event_sha256": "d310a9299cda0ecd8f4437117867d72653814ebf58a2b12ee75f1f18b36464cc",
+    "prepared": "prepared/2026-10-28.json"
+  },
+  "phase": "initial",
+  "initial_card": null,
+  "no_loop": null,
+  "current_loop": null,
+  "error": {
+    "stage": "initial",
+    "type": "InitialAnalysisFailed"
+  },
+  "review_log": [],
+  "initial_usage": null,
+  "search_calls": 0,
+  "budget_restarted_after_initial": false,
+  "usage": {
+    "tokens": 0,
+    "tool_calls": 0,
+    "seconds": 5.470876099992893
+  },
+  "http_responses": 1,
+  "trace": [
+    {
+      "step": 1,
+      "kind": "llm",
+      "role": "research",
+      "round": 0,
+      "card_id": "2026-10-28-vllm-ascend-19304",
+      "request_hash": "8d01e11af10a361de7ac373c6d5af1458e0427782d151a25652df5ab4cfbb893",
+      "tool": null,
+      "args": null,
+      "tokens": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "usage_estimated": false,
+      "elapsed_seconds": 5.46975060000841,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "status": "error",
+      "node": "AnalyzeEvents"
+    }
+  ]
+}

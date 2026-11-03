@@ -11,6 +11,7 @@ from pydantic import Field
 from sage_vllm_daily.agents import AgentHarness, Budget, LLMClient, RoleConfig, Trace
 from sage_vllm_daily.agents.editorial import EditorialAgent
 from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.editorial.presentation import reading_view
 from sage_vllm_daily.editorial.render import render_document
 from sage_vllm_daily.schemas import Contract, EvidenceCard, EvidenceItem, NonEmptyText
 
@@ -89,6 +90,7 @@ def implementation_fingerprints():
         *sorted((package / "editorial").glob("*.py")),
         package / "agents" / "editorial.py",
         package / "agents" / "editorial_claims.py",
+        package / "agents" / "harness.py",
         package / "contracts" / "editorial.py",
         package / "contracts" / "editorial_claims.py",
         package / "contracts" / "editorial_facts.py",
@@ -165,6 +167,7 @@ def run_editorial_command(args):
                 "patches": args.max_patches,
             },
             "json_retries": 0,
+            "json_object": True,
             "review_status": "needs_review",
         },
     )
@@ -175,8 +178,10 @@ def run_editorial_command(args):
             config,
             trace=trace,
             roles={
-                "research": RoleConfig(temperature=0.1, top_p=0.8, max_tokens=3200),
-                "review": RoleConfig(temperature=0, top_p=0.8, max_tokens=3200),
+                "research": RoleConfig(
+                    temperature=0.1, top_p=0.8, max_tokens=3200, json_object=True
+                ),
+                "review": RoleConfig(temperature=0, top_p=0.8, max_tokens=3200, json_object=True),
             },
         ) as client:
             editor = EditorialAgent(
@@ -194,6 +199,10 @@ def run_editorial_command(args):
             (args.output / "draft.md").write_text(
                 render_document(result.title, result.document, result.catalog), encoding="utf-8"
             )
+            # An additional reading layout; the bound audit draft remains intact.
+            view = reading_view(result)
+            (args.output / "reading-draft.md").write_text(view.markdown, encoding="utf-8")
+            save("presentation.json", view.audit)
         print(
             f"Editorial artifacts saved: {args.output}; structural_pass={result.structural_pass}; needs_semantic_review"
         )

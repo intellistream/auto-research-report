@@ -50,6 +50,11 @@ extend-exclude = [
   "docs/quality-cases/editorial-claims-20261103/review-probes-retry",
   "docs/quality-cases/editorial-claims-20261103/final-review",
   "docs/quality-cases/editorial-claims-20261103/run_live.py",
+  "docs/quality-cases/editorial-validation-20261103/implementation-*",
+  "docs/quality-cases/editorial-validation-20261103/controlled-review",
+  "docs/quality-cases/editorial-validation-20261103/json-mode-restore",
+  "docs/quality-cases/editorial-validation-20261103/final-review",
+  "docs/quality-cases/editorial-validation-20261103/run_live.py",
 ]
 
 [tool.ruff.lint]
