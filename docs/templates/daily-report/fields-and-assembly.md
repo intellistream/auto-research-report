@@ -13,3 +13,5 @@
 完整样例与 Schema 在[examples/daily-report](../../../examples/daily-report/README.md)，正文模板见[report-template.md](report-template.md)。程序通过不表示语义质量已经验证。
 
 图中多位置仅用于填号，不产生正文跨章列表。正文引用其他工作保留稳定PR身份，不使用旧日报编号。
+
+Word中图片及图题段落水平居中。章首导语引入当天本章的关注点，不复述二级分类；第一章只保留少数重要主线与必要限定，具体做法与实验条件留在条目正文，不固定段数或字数。

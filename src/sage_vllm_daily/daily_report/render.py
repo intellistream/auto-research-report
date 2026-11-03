@@ -143,6 +143,7 @@ def word_blocks(report):
 
 def word(report, output, image):
     from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Inches, Pt, RGBColor
@@ -178,6 +179,8 @@ def word(report, output, image):
             "caption": "Caption",
         }.get(b.kind)
         para = doc.add_paragraph(style=style)
+        if b.kind in {"image", "caption"}:
+            para.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if b.kind == "image":
             para.paragraph_format.keep_with_next = True
             para.add_run().add_picture(str(image), width=Inches(5.5))
@@ -245,6 +248,7 @@ def verify_exports(report, directory):
             fonts = props.find(W + "rFonts") if props is not None else None
             if fonts is None or fonts.attrib != expected_fonts:
                 raise ValueError("Word font settings differ from the explicit report font")
+        captions = {b.visible_text for b in blocks(report) if b.kind == "caption"}
         actual = []
         for para in root.iter(W + "p"):
             # Preserve tabs and line breaks introduced for raw text.
@@ -258,6 +262,10 @@ def verify_exports(report, directory):
                 else ""
                 for n in para.iter()
             )
+            if para.find(".//" + W + "drawing") is not None or text in captions:
+                alignment = para.find(W + "pPr/" + W + "jc")
+                if alignment is None or alignment.get(W + "val") != "center":
+                    raise ValueError("Word figure or caption is not centered")
             if text:
                 actual.append(text)
         if actual != [

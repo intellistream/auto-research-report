@@ -312,6 +312,7 @@ def test_end_to_end_offline_exports_failure_status_and_no_overwrite(tmp_path, mo
     assert status["semantic_quality"] == "not_assessed"
     assert status["checks"]["page_layout"] == "not_checked_by_runtime"
     assert status["checks"]["word_font_settings"] == "passed"
+    assert status["checks"]["word_figure_alignment"] == "passed"
     report = assemble(batch, ReplayGenerator(replies))
     verify_exports(report, output)
     with pytest.raises(FileExistsError):
@@ -621,3 +622,37 @@ def test_stable_pr_reference_survives_display_renumbering():
         assert "见七 Decode" not in markdown(report)
         assert report.numbers["reference-target"] in report.diagram_numbers["prefill"]
         assert report.numbers["reference-target"] in report.diagram_numbers["decode"]
+
+
+@pytest.mark.parametrize("target", ["image", "caption"])
+def test_word_figure_and_caption_must_be_centered(tmp_path, target):
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile
+
+    pytest.importorskip("docx")
+    pytest.importorskip("resvg_py")
+    batch, replies = fixture()
+    output = tmp_path / "alignment"
+    run_daily_report(INPUT, output, ReplayGenerator(replies))
+    report = assemble(batch, ReplayGenerator(replies))
+    path = output / "report.docx"
+    with ZipFile(path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    root = ET.fromstring(parts["word/document.xml"])
+    for paragraph in root.iter(w + "p"):
+        is_image = paragraph.find(".//" + w + "drawing") is not None
+        text = "".join(t.text or "" for t in paragraph.iter(w + "t"))
+        if (target == "image" and is_image) or (target == "caption" and text.startswith("图 1 ")):
+            alignment = paragraph.find(w + "pPr/" + w + "jc")
+            assert alignment is not None and alignment.get(w + "val") == "center"
+            alignment.set(w + "val", "left")
+            break
+    else:
+        pytest.fail("expected figure/caption not found")
+    parts["word/document.xml"] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    with ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    with pytest.raises(ValueError, match="not centered"):
+        verify_exports(report, output)

@@ -21,3 +21,7 @@ python -m pytest tests/test_daily_report.py
 当前响应文件版本daily-report-responses/0.3：summary为完整正文字符串，不含支持身份；报告版本daily-report/0.3。分章响应新增 intro，输入仍为0.1；旧0.1/0.2响应不作自动迁移。
 
 Word 导出统一使用 Microsoft YaHei（微软雅黑），标题、正文与来源链接不继承主题字体；manifest.checks.word_font_settings=passed 表示字体声明检查通过，阅读端仍需安装该字体。这不等于实际页面渲染已检查。
+
+Word中的流程图与图题均在正文区域水平居中，manifest.checks.word_figure_alignment记录机械检查结果。冻结响应保持原样，用于程序回归；修改生成提示词不会改变重放文本，不能用重放声称新版导语或归纳已变短。
+
+当前真实实测输出已于2026-11-03被用户确认为初版：26项、17组、6条导语，第一章315字符，Word12页。其输入与原始回复留在本地，不复制进本目录。这里的8项合成输入、冻结响应和预期Markdown保持不变，继续用于程序回归，与确认初版的真实模型结果明确区分。
