@@ -35,6 +35,12 @@ from sage_vllm_daily.agents import (
     Trace,
 )
 from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.contracts.report_sections import (
+    ReportSectionAssignment,
+    SectionId,
+    classification_claim,
+    classification_rules,
+)
 from sage_vllm_daily.review.llm_reviewer import _claim_text, _input
 from sage_vllm_daily.review.rules import (
     _CONDITIONS,
@@ -70,11 +76,52 @@ class _Citation(Contract):
     quote: NonEmptyText
 
 
+class _SectionProposal(Contract):
+    section_id: SectionId | None
+    reason: NonEmptyText
+    evidence_span_ids: list[NonEmptyText] = Field(default_factory=list)
+
+
+def _section_assignment(raw, evidence, *, source_kind="pr"):
+    """Resolve only program-issued span IDs; malformed placement never loses analysis."""
+    try:
+        proposal = _SectionProposal.model_validate(raw)
+        owners = {
+            span["span_id"]: item["item_id"]
+            for item in evidence
+            for span in item["spans"]
+        }
+        refs = list(dict.fromkeys(owners[key] for key in proposal.evidence_span_ids))
+        if proposal.section_id == "papers" and source_kind != "paper":
+            raise ValueError("PR cannot be classified as paper")
+        return ReportSectionAssignment(
+            section_id=proposal.section_id,
+            reason=proposal.reason,
+            evidence_item_ids=refs,
+            status="proposed" if proposal.section_id and refs else "needs_review",
+        )
+    except (ValidationError, KeyError, TypeError, ValueError):
+        return ReportSectionAssignment(
+            section_id=None,
+            reason="栏目候选缺失或格式/引用无效，需要依据主要改动位置重新分类。",
+            status="needs_review",
+        )
+
+
 # Delay Analysis's quote-required validator until span IDs have been resolved.
 # The business contract remains unchanged and is validated immediately afterwards.
+class _ExtractionBase(Contract):
+    report_section: SkipValidation[dict[str, JsonValue] | None] = None
+
+    @field_serializer("report_section")
+    def serialize_section(self, value):
+        # The harness scans raw output; malformed proposals must not leak in warnings.
+        return value
+
+
 _Extraction = create_model(
     "_Extraction",
-    __base__=Contract,
+    __base__=_ExtractionBase,
     **{name: (field.annotation, deepcopy(field)) for name, field in Analysis.model_fields.items()},
     evidence_span_ids=(list[NonEmptyText], Field(default_factory=list)),
 )
@@ -490,13 +537,16 @@ class ResearchAgent:
                 # A flattened body must not bypass the evidence selection boundary.
                 "event": event.model_dump(mode="json", exclude={"body"}),
                 "evidence": evidence,
+                "source_kind": "pr",
+                "classification_rules": classification_rules(),
             },
             _Extraction,
         )
         selected = getattr(analysis, "evidence_span_ids", [])
         if any(key not in spans for key in selected):
             raise ValueError("Unknown initial evidence span")
-        data = analysis.model_dump(mode="json", exclude={"evidence_span_ids"})
+        assignment = _section_assignment(getattr(analysis, "report_section", None), evidence)
+        data = analysis.model_dump(mode="json", exclude={"evidence_span_ids", "report_section"})
         if selected:
             data["evidence_quotes"] = list(dict.fromkeys(spans[key] for key in selected))
         analysis = Analysis.model_validate(data)
@@ -519,6 +569,7 @@ class ResearchAgent:
             model=self.config.model,
             evidence_items=[item.model_copy(deep=True) for item in items.values()],
             round=round,
+            report_section=assignment,
         )
 
     def _reanalyze_relevance(self, card, issues, items):
@@ -531,6 +582,7 @@ class ResearchAgent:
             fresh = self._analyze(card.event, items, card.round)
             if fresh.analysis.relevant:
                 result.analysis = fresh.analysis
+                result.report_section = fresh.report_section
                 result.analysis_source, result.model = fresh.analysis_source, fresh.model
                 status, explanation = "fixed", "重新分析：判定为性能相关"
             else:
@@ -564,6 +616,12 @@ class ResearchAgent:
         attached = _evidence(card.evidence_items, card.round)
         if any(attached.get(key) != item for key, item in items.items()):
             raise ValueError("ReviewLoop must attach evidence before research revision")
+        section_issues = [issue for issue in issues if issue.field == "report_section"]
+        if section_issues:
+            others = [issue for issue in issues if issue.field != "report_section"]
+            # Keep all existing sibling repairs, then classify their final analysis.
+            result = self.revise(card, others, evidence) if others else card.model_copy(deep=True)
+            return self._revise_section(result, section_issues, attached)
         if any(issue.field == "relevance" for issue in issues):
             return self._reanalyze_relevance(card, issues, attached)
         candidates = _candidates(card, issues)
@@ -629,6 +687,45 @@ class ResearchAgent:
                 continue
             result = self._apply(card, retry, items, proposal, candidates, state, {})
         return result
+
+    def _revise_section(self, card, issues, items):
+        """A classification-only patch cannot touch accepted prose or its packet."""
+        result = card.model_copy(deep=True)
+        eligible = [issue for issue in issues if issue.target == "research"]
+        for issue in issues:
+            result.revision_notes[issue.issue_id] = RevisionNote(
+                status="cannot_fix", explanation="栏目问题未路由至Research，保留待核实。"
+            )
+        if not eligible or not isinstance(card, EvidenceCard):
+            return result
+        evidence, _ = _initial_spans(items)
+        proposal = self._run(
+            card.card_id,
+            card.round,
+            SYSTEM_PROMPT + "\n此次只修订报告栏目，严格只输出section_id、reason、evidence_span_ids。",
+            {
+                "source_kind": "pr",
+                "classification_rules": classification_rules(),
+                "current_section": card.report_section.model_dump() if card.report_section else None,
+                "problem": card.analysis.problem,
+                "mechanism": card.analysis.mechanism,
+                "issues": [issue.model_dump(mode="json") for issue in eligible],
+                "evidence": evidence,
+            },
+            _SectionProposal,
+        )
+        assignment = _section_assignment(proposal.model_dump(), evidence)
+        before = classification_claim(card.report_section) if card.report_section else "null"
+        result.report_section = assignment
+        for issue in eligible:
+            result.revision_notes[issue.issue_id] = RevisionNote(
+                status="fixed" if assignment.status == "proposed" else "cannot_fix",
+                explanation=(
+                    "report_section before=" + before + "\nafter=" + classification_claim(assignment)
+                    + "\nevidence_item_ids=" + json.dumps(assignment.evidence_item_ids)
+                ),
+            )
+        return type(card).model_validate(result.model_dump(mode="json"))
 
     def _apply(self, card, issues, items, proposal, candidates, state, failures):
         by_id = {}

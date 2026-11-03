@@ -84,6 +84,9 @@ def main() -> int:
         command.add_argument("--output", type=Path, default=Path("outputs"))
         command.add_argument("--backend", choices=["a100", "a6000"])
         command.add_argument("--max-events", type=int, default=20)
+        command.add_argument(
+            "--report-layout", choices=["legacy", "inference-v1"], default="legacy"
+        )
         command.add_argument("--max-review-rounds", type=int, default=8)
         command.add_argument("--max-tokens-per-card", type=int, default=16384)
         command.add_argument("--max-tool-calls-per-card", type=int, default=16)
@@ -121,6 +124,8 @@ def main() -> int:
         args.examples / "annotations.json" if synthetic and args.analyzer == "fixture" else None
     )
     try:
+        from sage_vllm_daily.reporting import ReportProfile
+
         destination = run_pipeline(
             snapshot_path,
             args.date,
@@ -137,6 +142,9 @@ def main() -> int:
             max_tool_calls_per_card=args.max_tool_calls_per_card,
             max_seconds_per_card=args.max_seconds_per_card,
             no_review=args.no_review,
+            report_profile=ReportProfile.inference()
+            if args.report_layout == "inference-v1"
+            else None,
         )
     except ValidationError:
         print(

@@ -1,0 +1,403 @@
+{
+  "$defs": {
+    "LabeledValue": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ResultValue"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "title": "LabeledValue",
+      "type": "object"
+    },
+    "ResultContext": {
+      "additionalProperties": false,
+      "properties": {
+        "context_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "conditions": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Conditions",
+          "type": "array"
+        },
+        "version_boundary": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version Boundary"
+        }
+      },
+      "required": [
+        "context_id"
+      ],
+      "title": "ResultContext",
+      "type": "object"
+    },
+    "ResultSpan": {
+      "additionalProperties": false,
+      "properties": {
+        "unit_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Unit Id",
+          "type": "string"
+        },
+        "context_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "start": {
+          "title": "Start",
+          "type": "integer"
+        },
+        "end": {
+          "title": "End",
+          "type": "integer"
+        },
+        "text_digest": {
+          "title": "Text Digest",
+          "type": "string"
+        },
+        "unit_digest": {
+          "title": "Unit Digest",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          },
+          "title": "Source Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "unit_id",
+        "context_id",
+        "start",
+        "end",
+        "text_digest",
+        "unit_digest",
+        "source_refs"
+      ],
+      "title": "ResultSpan",
+      "type": "object"
+    },
+    "ResultUnit": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "comparison",
+            "observation",
+            "statement"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "unit_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Unit Id",
+          "type": "string"
+        },
+        "context_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "subject": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Subject",
+          "type": "string"
+        },
+        "metric": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Metric",
+          "type": "string"
+        },
+        "conditions": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Conditions",
+          "type": "array"
+        },
+        "source_refs": {
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          },
+          "minItems": 1,
+          "title": "Source Refs",
+          "type": "array"
+        },
+        "caveats": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Caveats",
+          "type": "array"
+        },
+        "baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LabeledValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LabeledValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResultValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "predicate": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Predicate"
+        }
+      },
+      "required": [
+        "kind",
+        "unit_id",
+        "context_id",
+        "subject",
+        "metric",
+        "source_refs"
+      ],
+      "title": "ResultUnit",
+      "type": "object"
+    },
+    "ResultValue": {
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Value"
+        },
+        "unit": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Unit",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "observed",
+            "calculated",
+            "author_estimate"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "operands": {
+          "items": {
+            "$ref": "#/$defs/ResultValue"
+          },
+          "title": "Operands",
+          "type": "array"
+        }
+      },
+      "required": [
+        "value",
+        "unit",
+        "origin"
+      ],
+      "title": "ResultValue",
+      "type": "object"
+    },
+    "SourceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Source Id",
+          "type": "string"
+        },
+        "quote": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "quote"
+      ],
+      "title": "SourceRef",
+      "type": "object"
+    },
+    "UnitPacket": {
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "patternProperties": {
+            "\\S": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Sources",
+          "type": "object"
+        },
+        "contexts": {
+          "items": {
+            "$ref": "#/$defs/ResultContext"
+          },
+          "minItems": 1,
+          "title": "Contexts",
+          "type": "array"
+        },
+        "units": {
+          "items": {
+            "$ref": "#/$defs/ResultUnit"
+          },
+          "minItems": 1,
+          "title": "Units",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sources",
+        "contexts",
+        "units"
+      ],
+      "title": "UnitPacket",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "intro": {
+      "title": "Intro",
+      "type": "string"
+    },
+    "text": {
+      "title": "Text",
+      "type": "string"
+    },
+    "spans": {
+      "items": {
+        "$ref": "#/$defs/ResultSpan"
+      },
+      "title": "Spans",
+      "type": "array"
+    },
+    "packet_digest": {
+      "title": "Packet Digest",
+      "type": "string"
+    },
+    "intro_digest": {
+      "title": "Intro Digest",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "card_id": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Card Id",
+      "type": "string"
+    },
+    "input_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Input Digest",
+      "type": "string"
+    },
+    "packet": {
+      "$ref": "#/$defs/UnitPacket"
+    }
+  },
+  "required": [
+    "intro",
+    "text",
+    "spans",
+    "packet_digest",
+    "intro_digest",
+    "card_id",
+    "input_digest",
+    "packet"
+  ],
+  "title": "CardReportContent",
+  "type": "object"
+}

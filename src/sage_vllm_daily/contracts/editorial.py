@@ -5,8 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from sage_vllm_daily.schemas import Contract
-from sage_vllm_daily.schemas import NonEmptyText as Text
+from sage_vllm_daily.contracts.base import Contract
+from sage_vllm_daily.contracts.base import NonEmptyText as Text
 
 Finite = Annotated[Decimal, Field(allow_inf_nan=False)]
 

@@ -18,6 +18,8 @@
 
 CollectCards → RenderDraft → ReportReviewLoopOperator。compose_report按来源和状态组织五栏，render_structured_report只渲染。放行且相关的卡进入正文；升级或未获放行的相关卡列待核实；确认不相关的卡不进正文。重点排序依据profile，不添加新证据。
 
+2026-11-03新增：带`report_content`的Card将完整正文投影到`ReportEntry.body`，报告直接渲染该正文；旧卡仍从analysis投影。完整字段、读写示例与Schema见[Agent→报告接口](../../contracts/agent-report-handoff.md)。
+
 ## 接口与初始化
 
 ```python

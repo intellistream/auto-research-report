@@ -15,13 +15,22 @@ from datetime import date
 from typing import Literal
 from urllib.parse import quote
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
+from sage_vllm_daily.contracts.report_sections import SECTION_DEFINITIONS, SectionId
 from sage_vllm_daily.review.profile import ReportProfile as CardReportProfile
-from sage_vllm_daily.schemas import Contract, EvidenceCard, EvidenceCardV2, ReviewIssue
+from sage_vllm_daily.schemas import (
+    Contract,
+    EvidenceCard,
+    EvidenceCardV2,
+    ReviewIssue,
+    card_pull_request,
+)
 
 Card = EvidenceCard | EvidenceCardV2
-SectionKey = Literal["highlights", "ascend", "upstream", "publications", "pending"]
+SectionKey = (
+    Literal["highlights", "process", "ascend", "upstream", "publications", "pending"] | SectionId
+)
 
 
 class SectionDefinition(Contract):
@@ -32,6 +41,7 @@ class SectionDefinition(Contract):
 
 
 class ReportProfile(CardReportProfile):
+    layout: Literal["legacy", "inference-v1"] = "legacy"
     sections: tuple[SectionDefinition, ...] = (
         SectionDefinition(
             key="highlights",
@@ -69,12 +79,51 @@ class ReportProfile(CardReportProfile):
         "none",
     )
 
+    @classmethod
+    def inference(cls, **kwargs) -> "ReportProfile":
+        """Opt in to the fixed taxonomy and its mandatory card review policy."""
+        return cls(
+            layout="inference-v1",
+            required_report_taxonomy="inference-v1",
+            sections=(
+                SectionDefinition(key="highlights", title="一 本日归纳", purpose="汇总接口"),
+                SectionDefinition(
+                    key="process", title="二 推理流程与优化位置", purpose="流程汇总接口"
+                ),
+                *(
+                    SectionDefinition(key=key, title=title, purpose="确认栏目条目")
+                    for key, title in SECTION_DEFINITIONS
+                ),
+            ),
+            **kwargs,
+        )
+
+    @model_validator(mode="after")
+    def check_layout(self):
+        if self.layout == "inference-v1":
+            expected = [("highlights", "一 本日归纳"), ("process", "二 推理流程与优化位置")]
+            expected.extend(SECTION_DEFINITIONS)
+            if self.required_report_taxonomy != "inference-v1":
+                raise ValueError("inference-v1 layout requires inference-v1 review policy")
+            if [(s.key, s.title) for s in self.sections] != expected:
+                raise ValueError("inference-v1 layout requires the fixed registry order and titles")
+        elif len(self.sections) != 5 or {s.key for s in self.sections} != {
+            "highlights",
+            "ascend",
+            "upstream",
+            "publications",
+            "pending",
+        }:
+            raise ValueError("ReportProfile must define each of the five sections exactly once")
+        return self
+
 
 class ReportEntry(Contract):
     card_id: str
     title: str
     source_url: str
     status: str
+    body: str | None = None
     facts: dict[str, str] = Field(default_factory=dict)
     quotes: list[str] = Field(default_factory=list)
     unresolved: list[str] = Field(default_factory=list)
@@ -96,6 +145,9 @@ class StructuredReport(Contract):
     total_cards: int
     relevant_cards: int
     sections: list[ReportSection]
+    layout: Literal["legacy", "inference-v1"] = "legacy"
+    pending_entries: list[ReportEntry] = Field(default_factory=list)
+    event_chains: dict[str, list[str]] = Field(default_factory=dict)
 
     @property
     def report_id(self) -> str:
@@ -131,7 +183,12 @@ def relevance_counts(cards: list[Card], review_log: list[dict]) -> dict[str, int
     }
 
 
-def card_section(card: Card) -> SectionKey:
+def card_section(card: Card, profile: ReportProfile | None = None) -> SectionKey:
+    if profile is not None and profile.layout == "inference-v1":
+        assignment = card.report_section
+        if assignment is None or assignment.status != "confirmed" or assignment.section_id is None:
+            raise ValueError("Report card requires confirmed classification")
+        return assignment.section_id
     if isinstance(card, EvidenceCard):
         repository = card.event.repository
     elif card.origin.kind == "github_pr":
@@ -175,6 +232,8 @@ def _pending_reasons(card: Card) -> list[str]:
 def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> ReportEntry:
     """Verbatim projection; full limitations prevent selective overclaim."""
     legacy = isinstance(card, EvidenceCard)
+    if legacy and card.report_content is not None:
+        card = EvidenceCard.model_validate(card.model_dump(mode="json"))
     entry = ReportEntry(
         card_id=card.card_id,
         title=card.event.title if legacy else card.title,
@@ -204,6 +263,12 @@ def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> R
             "分析方式": card.analysis_source,
         }
         entry.quotes = list(analysis.evidence_quotes)
+        if card.report_content is not None:
+            entry.body = card.report_content.text
+            # Report prose comes from the accepted assembly, not a second copy of
+            # the older analysis paragraphs. Analysis remains on Card for joining.
+            for key in ("问题", "机制", "性能证据", "限制"):
+                entry.facts.pop(key)
     else:
         entry.facts = {
             "事件": card.event.kind,
@@ -245,15 +310,16 @@ def compose_report(
     profile: ReportProfile | None = None,
 ) -> StructuredReport:
     profile = profile or ReportProfile()
-    keys = [section.key for section in profile.sections]
-    if len(keys) != 5 or set(keys) != {
-        "highlights",
-        "ascend",
-        "upstream",
-        "publications",
-        "pending",
-    }:
-        raise ValueError("ReportProfile must define each of the five sections exactly once")
+    profile = ReportProfile.model_validate(profile.model_dump())
+    if profile.layout == "inference-v1":
+        return _compose_inference(
+            day,
+            cards,
+            synthetic=synthetic,
+            collection_complete=collection_complete,
+            collection_notes=collection_notes,
+            profile=profile,
+        )
     if len({card.card_id for card in cards}) != len(cards):
         raise ValueError("Duplicate report card IDs")
     relevant = [card for card in cards if is_relevant(card)]
@@ -296,6 +362,84 @@ def compose_report(
         total_cards=len(cards),
         relevant_cards=len(relevant),
         sections=sections,
+    )
+
+
+def _event_recency(card: Card) -> tuple[float, float, str]:
+    """Newest event wins; observation time and ID break ties deterministically."""
+    if isinstance(card, EvidenceCard):
+        return card.event.occurred_at.timestamp(), card.event.observed_at.timestamp(), card.card_id
+    # V2 may have only a date/unknown time. Use observation time in that case;
+    # precise event timestamps retain the same ordering as V1 cards.
+    occurred = card.event.time.timestamp or card.observed_at
+    return occurred.timestamp(), card.observed_at.timestamp(), card.card_id
+
+
+def _compose_inference(day, cards, *, synthetic, collection_complete, collection_notes, profile):
+    if len({card.card_id for card in cards}) != len(cards):
+        raise ValueError("Duplicate report card IDs")
+    # Revalidate to reject mutated assignments, foreign citations and PR->papers.
+    cards = [type(card).model_validate(card.model_dump()) for card in cards]
+    sections = [ReportSection(key=s.key, title=s.title) for s in profile.sections]
+    by_key = {s.key: s for s in sections}
+    groups = {}
+    pending = []
+    event_chains = {}
+    relevant = [card for card in cards if is_relevant(card)]
+    for card in cards:
+        if is_relevant(card):
+            identity = card_pull_request(card) or ("card", card.card_id)
+            groups.setdefault(identity, []).append(card)
+        elif needs_verification(card):
+            pending.append(entry_from_card(card, highlight=False, profile=profile))
+    for group in groups.values():
+        reasons = []
+        if any(card.review_status != "auto_passed" for card in group):
+            reasons.append("同一来源事件链仍有未放行卡片。")
+        assignments = [card.report_section for card in group]
+        if any(a is None or a.status != "confirmed" for a in assignments):
+            reasons.append("报告栏目缺失或尚未确认。")
+        if len({a.section_id for a in assignments if a is not None and a.section_id}) > 1:
+            reasons.append("同一 PR 的事件存在栏目冲突，需重新审查。")
+        selected = max(group, key=_event_recency)
+        event_chains[selected.card_id] = [c.card_id for c in sorted(group, key=_event_recency)]
+        if reasons:
+            for card in sorted(group, key=lambda c: c.card_id):
+                entry = entry_from_card(card, highlight=False, profile=profile)
+                entry.body = None
+                entry.facts = {}
+                entry.quotes = []
+                entry.unresolved.extend(reasons)
+                pending.append(entry)
+            continue
+        by_key[card_section(selected, profile)].entries.append(
+            entry_from_card(selected, highlight=False, profile=profile)
+        )
+    for section in sections:
+        section.entries.sort(key=lambda entry: entry.card_id)
+    notice = "正文仅采用自动审查且栏目确认的卡片；仍待人工审核。"
+    if pending:
+        notice = f"待处理卡片 {len(pending)} 张；栏目或卡片审查未解决，报告不能正式放行。"
+    elif collection_complete is False:
+        notice = "采集失败或不完整；不能判断今日是否无更新。"
+    elif not relevant:
+        notice = (
+            "今日无更新（仅指本次已完成采集的输入范围内）。"
+            if collection_complete
+            else "采集完整性未知；不能判断今日是否无更新。"
+        )
+    return StructuredReport(
+        day=day,
+        synthetic=synthetic,
+        collection_complete=collection_complete,
+        collection_notes=list(collection_notes or []),
+        notice=notice,
+        total_cards=len(cards),
+        relevant_cards=len(relevant),
+        sections=sections,
+        layout="inference-v1",
+        pending_entries=sorted(pending, key=lambda e: e.card_id),
+        event_chains=event_chains,
     )
 
 
@@ -355,6 +499,10 @@ def render_structured_report(
             if entry.ranking_reason:
                 lines.append(f"- 重点排序理由：{plain(entry.ranking_reason)}")
             lines += [f"- {plain(key)}：{plain(value)}" for key, value in entry.facts.items()]
+            if entry.body is not None:
+                lines.append("")
+                for paragraph in entry.body.split("\n\n"):
+                    lines += [plain(paragraph), ""]
             lines += [f"- {plain(reason)}" for reason in entry.unresolved]
             if entry.quotes:
                 lines += ["", "原文证据：", ""]

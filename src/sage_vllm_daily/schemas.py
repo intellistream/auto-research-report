@@ -3,25 +3,31 @@
 import hashlib
 import json
 import unicodedata
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import AwareDatetime, Field, HttpUrl, model_validator
 
+from sage_vllm_daily.contracts.base import Contract as Contract
+from sage_vllm_daily.contracts.base import NonEmptyText as NonEmptyText
+from sage_vllm_daily.contracts.card_content import CardReportContent, report_input_digest
+from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.evidence import EvidenceCardV2 as BaseEvidenceCardV2
 
 Repository = Literal["vllm-project/vllm", "vllm-project/vllm-ascend"]
-NonEmptyText = Annotated[str, Field(min_length=1, pattern=r"\S")]
 ReviewField = Literal[
-    "problem", "mechanism", "performance", "conditions", "limitations", "format", "relevance"
+    "problem",
+    "mechanism",
+    "performance",
+    "conditions",
+    "limitations",
+    "format",
+    "relevance",
+    "report_section",
 ]
 IssueType = Literal[
     "unsupported", "overclaim", "number_mismatch", "condition_missing", "evidence_gap", "format"
 ]
 ReviewStatus = Literal["needs_review", "auto_passed", "escalated"]
-
-
-class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class EvidenceItem(Contract):
@@ -149,11 +155,20 @@ class ReviewState(Contract):
     revision_notes: dict[NonEmptyText, RevisionNote] = Field(default_factory=dict)
     final_status: Literal["pending", "passed", "escalated"] = "pending"
     review_status: ReviewStatus = "needs_review"
+    report_section: ReportSectionAssignment | None = None
 
     def check_review_references(self, card_id: str) -> None:
         items = {item.item_id: item for item in self.evidence_items}
         if len(items) != len(self.evidence_items):
             raise ValueError("Duplicate evidence item IDs")
+        if self.report_section is not None:
+            if not set(self.report_section.evidence_item_ids) <= items.keys():
+                raise ValueError("Unknown classification evidence IDs")
+            origin = getattr(self, "origin", None)
+            is_paper = getattr(origin, "kind", None) == "paper"
+            section = self.report_section.section_id
+            if section is not None and (section == "papers") != is_paper:
+                raise ValueError("Classification conflicts with source kind")
         if any(item.retrieved_round > self.round for item in items.values()):
             raise ValueError("Evidence retrieved_round must not exceed card round")
         previous_round = -1
@@ -225,6 +240,7 @@ class EvidenceCard(ReviewState):
     analysis: Analysis
     analysis_source: Literal["fixture", "llm"]
     model: str | None = None
+    report_content: CardReportContent | None = None
 
     @property
     def card_id(self) -> str:
@@ -240,6 +256,21 @@ class EvidenceCard(ReviewState):
                 raise ValueError(
                     "Every evidence quote must occur verbatim in the source body or evidence items"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def check_report_content(self):
+        if self.report_content is None:
+            return self
+        content = self.report_content
+        if content.card_id != self.card_id:
+            raise ValueError("report_content belongs to another card")
+        if content.input_digest != report_input_digest(self.model_dump(mode="json")):
+            raise ValueError("report_content is stale for this event, analysis or evidence")
+        sources = {item.item_id: item.text for item in self.evidence_items}
+        for source_id, text in content.packet.sources.items():
+            if sources.get(source_id) != text:
+                raise ValueError("report_content source does not match card evidence_items")
         return self
 
 
@@ -293,6 +324,10 @@ def card_content_hash(card: EvidenceCard | BaseEvidenceCardV2) -> str:
         )
     else:
         raise TypeError("card_content_hash requires an EvidenceCard or EvidenceCardV2")
+
+    assignment = getattr(card, "report_section", None)
+    if assignment is not None:
+        content["report_section"] = assignment.model_dump(exclude={"status"})
 
     def without_references(value):
         if isinstance(value, dict):

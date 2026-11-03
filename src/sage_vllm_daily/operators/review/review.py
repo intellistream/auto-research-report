@@ -15,7 +15,7 @@ from sage_vllm_daily.schemas import (
 class ReviewAgentNode(_AgentNode):
     def make_agent(self, message):
         if self.demo:
-            return CompositeReviewer()
+            return CompositeReviewer(profile=self.profile)
         if self.config is None:
             raise ValueError("Live review requires model configuration")
         if message.run_id not in self.connections:
@@ -24,9 +24,10 @@ class ReviewAgentNode(_AgentNode):
             )
         return CompositeReviewer(
             _BudgetReviewer(
-                LLMReviewer(self.connections[message.run_id]),
+                LLMReviewer(self.connections[message.run_id], profile=self.profile),
                 message.budget,
-            )
+            ),
+            profile=self.profile,
         )
 
     def step(self, message):
@@ -34,7 +35,9 @@ class ReviewAgentNode(_AgentNode):
         message.budget.check()
         reviewer = self.agent(message)
         if not isinstance(reviewer, CompositeReviewer):
-            reviewer = CompositeReviewer(reviewer)
+            reviewer = CompositeReviewer(reviewer, profile=self.profile)
+        elif self.profile is not None:
+            reviewer = CompositeReviewer(reviewer.llm, profile=self.profile)
         verdict = reviewer.review(message.card, message.round)
         message.verdict = ReviewVerdict.model_validate(verdict.model_dump())
         message.record["review_verdict"] = message.verdict.model_dump(mode="json")

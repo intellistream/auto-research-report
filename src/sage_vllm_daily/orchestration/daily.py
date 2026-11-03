@@ -163,6 +163,7 @@ def run_pipeline(
             config=config,
             as_of=end - timedelta(microseconds=1),
             resources=resources,
+            profile=report_profile,
         )
         build_report_stage(
             reviewed,

@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from typing import Protocol
 
 from sage_vllm_daily.agents.harness import Budget, BudgetExceeded
+from sage_vllm_daily.contracts.report_sections import classification_claim
 from sage_vllm_daily.evidence_upgrade import UPGRADE, merge_same_locator
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.review.rules import rule_review
@@ -56,7 +57,7 @@ def _claims(card: Card) -> list[tuple[str, str, list[str]]]:
             for item in card.evidence_items
             if any(quote in item.text for quote in card.analysis.evidence_quotes)
         ]
-        return [
+        claims = [
             (field, text, ids)
             for field, text in (
                 ("problem", card.analysis.problem),
@@ -65,11 +66,29 @@ def _claims(card: Card) -> list[tuple[str, str, list[str]]]:
             )
             if text and text.strip()
         ]
-    return [("problem", card.problem.text, card.problem.evidence_ids)] + [
+        if card.report_section is not None:
+            claims.append(
+                (
+                    "report_section",
+                    classification_claim(card.report_section),
+                    card.report_section.evidence_item_ids,
+                )
+            )
+        return claims
+    claims = [("problem", card.problem.text, card.problem.evidence_ids)] + [
         (field, claim.text, claim.evidence_ids)
         for field, claims in (("mechanism", card.mechanism), ("performance", card.effects))
         for claim in claims
     ]
+    if card.report_section is not None:
+        claims.append(
+            (
+                "report_section",
+                classification_claim(card.report_section),
+                card.report_section.evidence_item_ids,
+            )
+        )
+    return claims
 
 
 def _clean_review_input(card: Card) -> Card:
@@ -110,6 +129,8 @@ def _gate(card: Card, verdict: ReviewVerdict, rules: list[ReviewIssue]) -> Revie
             # T1 has no limitation reference on ClaimCheck. Require an explicit
             # claim-linked limitation rather than accepting any generic caveat.
             valid = any(claim in text and text.strip() != claim.strip() for text in limitations)
+        if field == "report_section":
+            valid = valid and check.verdict == "supported"
         if not valid:
             issues.append(
                 ReviewIssue(
@@ -166,6 +187,7 @@ class CompositeReviewer:
                     evidence_item_ids=ids,
                 )
                 for field, claim, ids in _claims(card)
+                if field != "report_section"
             ]
             verdict = ReviewVerdict(
                 card_id=card.card_id,
@@ -193,6 +215,12 @@ def _append_evidence(card: Card, items: list[EvidenceItem]) -> list[str]:
                 continue  # Keep the first observed contents, ID and retrieval time.
             merged = merged.model_copy(update={"retrieved_round": card.round}, deep=True)
             card.evidence_items[card.evidence_items.index(current)] = merged
+            if isinstance(card, EvidenceCard):
+                card.report_content = None
+            if card.report_section is not None:
+                card.report_section.status = (
+                    "proposed" if card.report_section.section_id else "needs_review"
+                )
             by_locator[item.locator] = by_id[merged.item_id] = merged
             added.append(merged.item_id)
             continue
@@ -200,6 +228,12 @@ def _append_evidence(card: Card, items: list[EvidenceItem]) -> list[str]:
             raise ValueError("Evidence ID reused for a different locator")
         item = item.model_copy(update={"retrieved_round": card.round}, deep=True)
         card.evidence_items.append(item)
+        if isinstance(card, EvidenceCard):
+            card.report_content = None
+        if card.report_section is not None:
+            card.report_section.status = (
+                "proposed" if card.report_section.section_id else "needs_review"
+            )
         by_locator[item.locator] = by_id[item.item_id] = item
         added.append(item.item_id)
     return added
@@ -259,8 +293,12 @@ def _search_round(card, search_issues, searcher, budget, round, empty_searches, 
 
 def _revise_round(card, verdict, researcher, budget):
     budget.check()
+    revision_input = card.model_copy(deep=True)
+    if isinstance(revision_input, EvidenceCard):
+        # The revision agent must not carry stale prose through an analysis edit.
+        revision_input.report_content = None
     revised = researcher.revise(
-        card.model_copy(deep=True),
+        revision_input,
         [i.model_copy(deep=True) for i in verdict.issues],
         [i.model_copy(deep=True) for i in card.evidence_items],
     )
@@ -269,6 +307,33 @@ def _revise_round(card, verdict, researcher, budget):
     if isinstance(card, EvidenceCard) and revised.event != card.event:
         raise ValueError("Researcher changed the original event")
     revised = revised.model_copy(deep=True)
+    if isinstance(card, EvidenceCard):
+        revised.report_content = card.report_content if revised.analysis == card.analysis else None
+        if revised.analysis != card.analysis and revised.report_section is not None:
+            revised.report_section.status = (
+                "proposed" if revised.report_section.section_id else "needs_review"
+            )
+    elif revised.report_section is not None:
+        semantic_fields = {
+            "problem",
+            "mechanism",
+            "effects",
+            "measurements",
+            "no_measurement_reason",
+            "limitations",
+            "unknowns",
+            "relevant",
+            "relevance_reason",
+            "category",
+        }
+        if revised.model_dump(include=semantic_fields) != card.model_dump(include=semantic_fields):
+            revised.report_section.status = (
+                "proposed" if revised.report_section.section_id else "needs_review"
+            )
+    if revised.report_section != card.report_section and revised.report_section is not None:
+        revised.report_section.status = (
+            "proposed" if revised.report_section.section_id else "needs_review"
+        )
     # Loop state and evidence are owned by the loop, not the agent.
     for name in (
         "round",
@@ -305,6 +370,22 @@ def _finalize_round(card, verdict, round, budget, record, reason=None):
         verdict = verdict.model_copy(update={"decision": "escalate", "escalate_reason": reason})
     if verdict.decision == "pass":
         card.final_status, card.review_status = "passed", "auto_passed"
+        if card.report_section is not None:
+            checked = next(
+                (
+                    c
+                    for c in verdict.claim_checks
+                    if c.field == "report_section"
+                    and c.claim == classification_claim(card.report_section)
+                    and c.verdict == "supported"
+                ),
+                None,
+            )
+            if checked and card.report_section.section_id is not None:
+                card.report_section.evidence_item_ids = list(
+                    dict.fromkeys(checked.evidence_item_ids)
+                )
+                card.report_section.status = "confirmed"
     elif verdict.decision == "escalate":
         card.final_status, card.review_status = "escalated", "escalated"
     card.review_history.append(verdict)

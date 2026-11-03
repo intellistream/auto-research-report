@@ -1,0 +1,187 @@
+{
+  "source_file": "性能优化日报_20261102.docx",
+  "source_sha256": "bcc07bdc730b0e65434861e9afa3994a5ad3013360c9e60045952b2ae93139de",
+  "purpose": "Development labels only. Do not feed headings or placement text as classifier input. Not an online evaluation.",
+  "cases": [
+    {
+      "entry": "V1 预热后按真实剩余显存确定缓存大小",
+      "expected_section": "startup_model_prep",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V2 跨进程重启复用 CuTe 编译结果",
+      "expected_section": "startup_model_prep",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A1 只传输检查点中发生变化的权重",
+      "expected_section": "startup_model_prep",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V3 普通嵌入输入先走匹配的校验分支",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V4 缓存未命中时跳过整段不可能命中的窗口",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A2 稳定批次跨轮复用 GDN 执行信息",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V15 多组 Mamba 状态索引直接作为执行图输入",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V5 一次广播生成各层缓存复制地址",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V6 关闭处理缓存时并行准备多模态输入",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V8 同一请求的多张图像合批编码",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V7 不同视觉执行图共享输入输出缓冲区",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V21 让不会形成引用环的缓存事件记录免于循环扫描",
+      "expected_section": "request_scheduling",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A3 输入分块描述只生成一次供各层复用",
+      "expected_section": "prefill",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A4 无旋转位置维度时只计算实际注意力宽度",
+      "expected_section": "prefill",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V13 只预写缓存时跳过不会使用的查询计算",
+      "expected_section": "prefill",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V14 交错两个输入微批以重叠专家通信",
+      "expected_section": "prefill",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V9 解码端保留已有注意力前缀只接收缺失后缀",
+      "expected_section": "pd_cache_handoff",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A5 按请求直接计算短卷积并连续读取权重",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A6 复制查询投影权重以省去解码聚合通信",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V10 直接读取通信结果原布局以省去重排",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V11 让专家层直接消费按 token 切分的残差",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A7 为池化索引键增加 FP8 缓存格式",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A8 把 INT8 索引键及缩放纳入缓存页管理",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A9 跨数据并行设备分摊 KDA 投影权重",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A10 让填充请求共用小型占位缓存环",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V12 先缩小概率边界范围再筛选词表",
+      "expected_section": "decode",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A11 按请求容量保存验证临时状态",
+      "expected_section": "speculative_decoding",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "A12 利用相邻候选关系重排并行草稿",
+      "expected_section": "speculative_decoding",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V16 验证时边读取边筛选并复用概率归一化",
+      "expected_section": "speculative_decoding",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V19 按词表分摊草稿采样和主模型验证",
+      "expected_section": "speculative_decoding",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V20 把验证轮次中的多段模型计算合为持续执行内核",
+      "expected_section": "speculative_decoding",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V17 流式文本追加不再反复复制全部历史",
+      "expected_section": "output_reclamation",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "V18 先序列化完整片段再构造流式事件",
+      "expected_section": "output_reclamation",
+      "source_kind": "github_pr"
+    },
+    {
+      "entry": "P1 HiState 混合模型的分层前缀缓存管理",
+      "expected_section": "papers",
+      "source_kind": "paper"
+    },
+    {
+      "entry": "P2 Flide 通过精确状态分叉加速决策推理",
+      "expected_section": "papers",
+      "source_kind": "paper"
+    },
+    {
+      "entry": "P3 ZHA 用层次树索引减少长上下文检索",
+      "expected_section": "papers",
+      "source_kind": "paper"
+    }
+  ]
+}

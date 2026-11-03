@@ -63,12 +63,15 @@ class AnalyzeEvents(MapFunction):
             try:
                 initial_items = evidence.get(event.event_id, ())
                 if self.annotations is not None:
-                    analysis = Analysis.model_validate(self.annotations[event.event_id])
+                    annotation = dict(self.annotations[event.event_id])
+                    assignment = annotation.pop("report_section", None)
+                    analysis = Analysis.model_validate(annotation)
                     card = EvidenceCard(
                         event=event,
                         analysis=analysis,
                         analysis_source="fixture",
                         evidence_items=[item.model_copy(deep=True) for item in initial_items],
+                        report_section=assignment,
                     )
                 else:
                     budget = self.budget_factory(event.event_id, self.guard, timing="active")

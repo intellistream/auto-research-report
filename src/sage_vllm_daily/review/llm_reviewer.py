@@ -88,6 +88,8 @@ def _evidence_aliases(card: Card) -> dict[str, str]:
 
 
 def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
+    from sage_vllm_daily.contracts.report_sections import classification_claim, classification_rules
+
     units = []
     fields = {}
 
@@ -135,6 +137,15 @@ def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
     for index, text in enumerate(sorted(limitations)):
         add(f"limitations.{index}", "limitations", text)
     content = card.analysis if isinstance(card, EvidenceCard) else card
+    if content.relevant and card.report_section is not None:
+        add("report_section", "report_section", classification_claim(card.report_section))
+        context["classification_rules"] = classification_rules()
+        context["classification_context"] = {
+            "problem": content.problem if isinstance(card, EvidenceCard) else card.problem.text,
+            "mechanism": content.mechanism
+            if isinstance(card, EvidenceCard)
+            else [c.text for c in card.mechanism],
+        }
     if not content.relevant:
         units, fields, limitations = [], {}, set()
         add(
@@ -313,6 +324,10 @@ def _response_schema(card, units, limitations, previous, trace, budget):
                     raw = {**raw, "problem": None}  # Even malformed problems are irrelevant.
                 try:
                     unit = _UnitJudgment.model_validate(raw)
+                    if scope[unit_id]["field"] == "report_section" and unit.problem is not None:
+                        if unit.problem.issue_type != "evidence_gap":
+                            unit.problem.target = "research"
+                            unit.problem.search_hint = None
                     if scope[unit_id]["field"] == "relevance":
                         if unit.verdict == "partial":
                             raise ValueError("Relevance requires a binary judgment")

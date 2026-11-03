@@ -809,6 +809,13 @@ def rule_review(
                 if issue.field == "relevance" and note and note.status == "cannot_fix":
                     add("relevance", issue.claim, "unsupported")
         return list(issues.values())
+    assignment = card.report_section
+    if assignment is None and profile.required_report_taxonomy is not None:
+        add("report_section", "缺少固定一级栏目分类", "format")
+    elif assignment is not None and (
+        assignment.section_id is None or not assignment.evidence_item_ids
+    ):
+        add("report_section", "栏目未确定或缺少定位依据；先核对现有材料", "format")
     spans = {} if legacy else {span.evidence_id: span for span in card.evidence}
     sources = {} if legacy else {source.source_id: source for source in card.sources}
     invalid_ids = set()

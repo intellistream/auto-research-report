@@ -1,0 +1,136 @@
+# Agent Card → 报告生成：给 caozhe 的接口
+
+接口核对日期：2026-11-03。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
+
+## 固定一级栏目（已实现）
+
+Card新增`report_section`，包含`taxonomy_version="inference-v1"`、唯一`section_id`、`reason`、`evidence_item_ids`、`status`。AnalyzeEvents初始模型调用产生proposed候选；分类格式失败仅将分类降为needs_review，不删除已生成的Analysis。Review显式审查该单元后由控制器标confirmed。Research可以定向改类，分类调整不重写report_content；原分析或来源变化后重新确认。
+
+报告端读取`card.report_section.section_id`，标题及顺序来自`contracts.report_sections.SECTION_DEFINITIONS`，不能用旧analysis.category决定一级栏目。旧category仍是技术标签。
+
+```python
+from sage_vllm_daily.reporting import ReportProfile, compose_report
+
+profile = ReportProfile.inference()
+report = compose_report(day, cards, synthetic=False, profile=profile)
+```
+
+完整生产命令可在原有`sage-daily run ...`后添加`--report-layout inference-v1`。该选项同时传递单卡审查策略和报告策略。默认legacy保留原五栏兼容行为；旧卡的null分类在新布局中不会被猜测归类。
+
+新布局固定十章：一二为总览/流程图的汇总接口（本次不自动生成内容），三至十来自注册表。`StructuredReport.pending_entries`保留未放行或未确认分类条目，不新增正文第十一章；待处理项存在时报告审查不能通过。`event_chains`保留同一PR的事件ID链；分类一致且全部可用时选occurred_at、observed_at、card_id排序最新的Card展示，分类冲突则整组留待处理，不覆盖冲突。摘要引用不等于重复放置PR正文。
+
+Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。模型分类准确性仍需在线迁移评阅；Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)，不应把章标题或人工“环节定位”文本当作评测输入。
+
+## 直接读取什么
+
+Agent在Card顶层新增可空字段 `report_content`，其中 `schema_version="1.0"`。新写作路径应使用 `assemble_report_card` 输出Card；已有装配结果用 `attach_report_content` 写入。报告生成可直接读取 `card.report_content.text`，不必再从analysis重新组织一遍正文。
+
+旧Card不含该字段时按null读取，报告仍兼容原有analysis投影。旧分析入口不会凭空生成结构化packet；调用新写作出口才会填充report_content。字段存在不修改审查状态，报告现有的相关性和放行规则继续使用。
+
+| 要做的事 | 接口字段 |
+|---|---|
+| 获取最终条目正文 | `card.report_content.text` |
+| 获取问题/机制介绍 | `card.report_content.intro` |
+| 获取实验或正确性结果 | `card.report_content.packet.units` |
+| 获取硬件、负载、实验条件、版本边界 | `card.report_content.packet.contexts`，通过unit.context_id连接 |
+| 追溯某一句的证据 | `card.report_content.spans[].source_refs` → `packet.sources[source_id]`；同一ID对应card.evidence_items的locator、时间等 |
+| 相关工作匹配 | `card.analysis.problem`、`mechanism`、`category`、`event`及证据；analysis保留作检索/分类辅助，展示正文以report_content.text为准 |
+| PR身份与链接 | `card.event.repository`、`pr_number`、`url`、`title` |
+| 事件唯一身份 | Python `card.card_id`；JSON `card.event.event_id`；report_content.card_id也明确写入同一值 |
+| 是否进入报告正文 | `analysis.relevant`且`review_status="auto_passed"`；其余按现有待核实逻辑处理 |
+| 查看单卡审查结论 | `final_status`、`review_status`、`review_history`、`revision_notes` |
+
+当前 `analysis.category` 仍是一层技术枚举。一级报告栏目已经由report_section提供；PR—论文join结果及二级细分仍由后续环节生成，以card_id关联。
+
+## report_content结构
+
+```text
+report_content
+├── schema_version: "1.0"
+├── card_id: str
+├── text: str                    完整装配正文，含段落换行
+├── intro: str                   模型生成的问题与机制介绍
+├── input_digest: sha256         绑定原事件、analysis、evidence_items
+├── packet_digest / intro_digest
+├── spans[]
+│   ├── unit_id / context_id
+│   ├── start / end              正文中的Python Unicode字符位置，[start, end)
+│   ├── text_digest / unit_digest
+│   └── source_refs[]            source_id + 原文quote
+└── packet
+    ├── sources                  source_id -> 保留原文
+    ├── contexts[]               context_id、conditions[]、version_boundary
+    └── units[]                  见下面的类型分支
+```
+
+每个unit共有unit_id、context_id、subject、metric、conditions、source_refs、caveats。`kind`决定其余字段：
+
+| kind | 数据 |
+|---|---|
+| comparison | baseline、candidate，各含label及value |
+| observation | value |
+| statement | predicate |
+
+value含数值value、单位unit、身份origin（observed/calculated/author_estimate）；calculated还保存同单位加法operands。Decimal在JSON中序列化为字符串，避免用浮点数重新计算后改写展示值。
+
+单个span只覆盖结果句，共享条件在context中。报告若抽取单句，必须同时带上对应context和caveats。Python位置不是JavaScript UTF-16索引，含非BMP字符时不能直接用JS的slice套用start/end。正文中的段落结构可排版，结果对象、限定词和引用关系不要拆散。
+
+## Agent端写入
+
+```python
+from sage_vllm_daily.editorial.card_output import assemble_report_card, attach_report_content
+
+# 新写作出口：intro是本次模型输出，packet是已核对结果关系。
+card = assemble_report_card(card, intro=intro, packet=packet)
+
+# 已有ResultAssembly的出口：不再调用模型，不重写正文。
+card = attach_report_content(card, packet=packet, assembly=assembly)
+
+line = card.model_dump_json()    # report_content随Card完整持久化
+```
+
+两个函数均返回校验后的副本，不改原Card，不改passed/escalated等状态。packet的source_id及完整原文必须与card.evidence_items匹配，不能给另一张卡塞入正文。分析/证据变更会使input_digest失效；Search加入或升级材料、Research修改analysis时，环路会清空旧report_content，后续写作重新生成。只改审查轮次和状态不会使正文失效。
+
+校验覆盖引用、关系结构、装配完整性和与Card的绑定，不等于重新完成语义审稿。已经完成的内容审核仍由Agent流程负责。
+
+## 报告端读取
+
+```python
+from pathlib import Path
+from sage_vllm_daily.schemas import EvidenceCard
+
+cards = [EvidenceCard.model_validate_json(line)
+         for line in Path("cards.jsonl").read_text(encoding="utf-8").splitlines()
+         if line.strip()]
+
+for card in cards:
+    if not card.analysis.relevant or card.review_status != "auto_passed":
+        continue
+    if card.report_content is not None:
+        body = card.report_content.text
+        units = card.report_content.packet.units
+        contexts = {c.context_id: c for c in card.report_content.packet.contexts}
+        # caozhe在此决定关联、栏目、排序和版式。
+    else:
+        # 旧Card按现有analysis字段组稿；不要假定packet已经存在。
+        body = card.analysis.performance_summary
+```
+
+当前实际路径已接通：`CollectCards → ReviewedBatch.cards → RenderDraft → ReportEntry.body → ReportReviewLoopOperator → SaveRun`。
+
+- `cards.jsonl`：每行完整Card，包括正文、packet、spans与全部原有字段。
+- `report.json`：`sections[].entries[].body`保留已放行卡片正文。正文已有时不再把旧analysis的问题/机制/性能/限制重复投影为另一套正文；来源、日期等元数据仍保留。
+- `report.md`：渲染body并进行必要的Markdown/HTML转义。
+- `review_log.jsonl` / `trace.jsonl`：运行过程与调用追踪，供排查问题，不作为业务正文。
+
+报告审查检查body与Card是否一致；正文被改写时会像其他字段一样触发修复。没有report_content的旧卡保持原路径。`CardMessage`是进程内对象，不作为JSON接口传给报告环节。
+
+## 可下载的契约与联调样例
+
+- [完整Card JSON Schema](../../schemas/evidence-card-v1.schema.json)
+- [report_content JSON Schema](../../schemas/card-report-content-v1.schema.json)
+- [ReviewedBatch JSON Schema](../../schemas/reviewed-batch-v1.schema.json)
+- [离线联调程序与说明](../../examples/card-report/README.md)
+- [上一轮三个PR正文已写入的Card](../../examples/card-report/live/cards.jsonl)及[来源说明](../../examples/card-report/live/provenance.json)
+
+三个真实正文逐字沿用上一轮的实际输出，没有再次调用模型。其原Card状态未伪造为自动通过；GC原初始分析未成功，因此该Card明确由归档事件与已核对提纲导入。带通过状态、可直接执行报告全链的样例由离线程序使用合成材料生成，两者不能混作真实模型放行记录。

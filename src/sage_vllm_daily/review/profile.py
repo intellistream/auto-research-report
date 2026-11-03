@@ -7,11 +7,14 @@ explicit, versionable data: reviewing a card never reads files or the network.
 Glossary entries are bilingual aliases, not a requirement to ban technical terms.
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class ReportProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+    required_report_taxonomy: Literal["inference-v1"] | None = None
 
     required_fields: tuple[str, ...] = (
         "problem",

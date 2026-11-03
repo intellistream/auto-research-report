@@ -455,6 +455,11 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
     card, snapshot, tmp_path, monkeypatch, mode, card_graph_runner
 ):
     initial = {
+        "report_section": {
+            "section_id": "decode",
+            "reason": "复用常规模型计算内核的缓冲区。",
+            "evidence_span_ids": ["s1"],
+        },
         "relevant": True,
         "category": "kernel",
         "problem": "A GPU kernel performs redundant copies.",
@@ -635,13 +640,14 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         )
     else:
         assert result.final_status == "passed"
+        assert result.report_section.status == "confirmed"
         assert result.analysis.mechanism == revised
         assert [v.decision for v in result.review_history] == ["revise", "pass"]
         assert result.review_history[-1].issues == []
         assert all(note.status == "fixed" for note in result.revision_notes.values())
         check = next(c for c in result.review_history[-1].claim_checks if c.field == "mechanism")
         assert check.evidence_item_ids == ["new"]
-    groups = ["A1"] if mode == "invalid_fixture" else ["A1", "D1"]
+    groups = ["A1", "D1"]  # Classification is reviewed even without a limitations unit.
     rounds = (1, 2, 3) if mode == "invalid_fixture" else (1, 2)
     review_calls = [
         r for r in batch["trace"].records if r["kind"] == "llm" and r["role"] == "review"

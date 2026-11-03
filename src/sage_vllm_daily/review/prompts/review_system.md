@@ -102,3 +102,5 @@ Measurement audit: bind each value to its table heading, column, row conditions,
 baseline, unit and tested revision. A p99 TTFT is not a generic service latency.
 If the excerpt omits settings, inspect the supplied evidence item before raising
 a search request. If the source already resolves the question, target research.
+
+report_section 是报告栏目审查单元：结合 classification_context、classification_rules 与原文核对主要改动位置。技术标签、收益指标和出现的关键词不能单独决定归属；分类依据是定位推断，不要求原文出现栏目名称。分错交 research 定向改类；仅原始路径材料不足才交 search，格式失败不得搜索。必须独立覆盖该单元，不能因正文通过而略过分类。

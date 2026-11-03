@@ -97,7 +97,7 @@ def rule_review_report(
     """Check every rendered fact against its card, including limits and status.
 
     reference pins trusted date/provenance/collection metadata across revisions.
-    Whole passed entries may be omitted; pending entries/issues must be complete.
+    Legacy passed entries may be omitted; inference entries and pending audits must be complete.
     Exact field equality intentionally rejects unverified natural-language rewrites.
     """
     profile = profile or ReportProfile()
@@ -117,7 +117,11 @@ def rule_review_report(
     if [(s.key, s.title) for s in report.sections] != expected_sections:
         add("栏目名称、顺序或数量不符合 ReportProfile")
     by_id = {card.card_id: card for card in cards}
-    pending = {card.card_id for card in cards if needs_verification(card)}
+    inference = profile.layout == "inference-v1"
+    if inference and canonical.pending_entries:
+        add(f"报告存在 {len(canonical.pending_entries)} 张待处理卡片，不能正式放行", "evidence_gap")
+    canonical_ids = {entry.card_id for section in canonical.sections for entry in section.entries}
+    pending = set() if inference else {card.card_id for card in cards if needs_verification(card)}
     actual_pending = []
     body_ids = set()
     highlight_ids = []
@@ -141,16 +145,26 @@ def rule_review_report(
             else:
                 if card.review_status != "auto_passed":
                     add(f"{location} 结论来自未放行卡片", "unsupported")
+                if inference and entry.card_id not in canonical_ids:
+                    add(f"{location} 不是已确认且唯一的刊用事件", "unsupported")
+                if inference and section.key in {"highlights", "process"}:
+                    add(f"{location} 汇总接口不能复制完整业务条目")
                 if section.key == "highlights":
                     highlight_ids.append(card.card_id)
                 else:
+                    if card.card_id in body_ids:
+                        add(f"{location} 正文重复展示同一卡片")
                     body_ids.add(card.card_id)
-                    if section.key != card_section(card):
+                    try:
+                        expected_section = card_section(card, profile)
+                    except ValueError:
+                        expected_section = None
+                    if section.key != expected_section:
                         add(f"{location} 来源与栏目不一致")
             expected = entry_from_card(card, highlight=section.key == "highlights", profile=profile)
             if not entry.source_url or entry.source_url != expected.source_url:
                 add(f"{location} 缺少来源链接或链接与卡片不一致", "evidence_gap")
-            for name in ("title", "status", "quotes", "unresolved", "ranking_reason"):
+            for name in ("title", "status", "body", "quotes", "unresolved", "ranking_reason"):
                 if getattr(entry, name) != getattr(expected, name):
                     add(f"{location} 的 {name} 与卡片或排序口径不一致")
             for name in sorted(entry.facts.keys() | expected.facts.keys()):
@@ -165,6 +179,8 @@ def rule_review_report(
                     )
                     field = "performance" if name in {"性能证据", "测量及条件"} else "format"
                     add(f"{location} 的 {name} 未逐字保留卡片内容：{actual!r}", kind, field)
+    if inference and body_ids != canonical_ids:
+        add("确认栏目正文未完整且唯一地列出所有刊用事件")
     if set(actual_pending) != pending or len(actual_pending) != len(pending):
         add("待核实栏未完整且唯一地列出所有未放行的相关卡片")
     if not set(highlight_ids) <= body_ids:
@@ -184,7 +200,7 @@ def rule_review_report(
     )
     if highlight_ids != [key for key in ordered if key in highlight_ids]:
         add("本日重点顺序与证据等级及 card_id 排序理由不一致")
-    if body_ids and profile.max_highlights and not highlight_ids:
+    if not inference and body_ids and profile.max_highlights and not highlight_ids:
         add("存在已放行正文条目但本日重点为空")
     return list({issue.fingerprint: issue for issue in issues}.values())
 

@@ -1,0 +1,63 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "taxonomy_version": {
+      "const": "inference-v1",
+      "default": "inference-v1",
+      "title": "Taxonomy Version",
+      "type": "string"
+    },
+    "section_id": {
+      "anyOf": [
+        {
+          "enum": [
+            "startup_model_prep",
+            "request_scheduling",
+            "prefill",
+            "pd_cache_handoff",
+            "decode",
+            "speculative_decoding",
+            "output_reclamation",
+            "papers"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Section Id"
+    },
+    "reason": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Reason",
+      "type": "string"
+    },
+    "evidence_item_ids": {
+      "items": {
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "title": "Evidence Item Ids",
+      "type": "array"
+    },
+    "status": {
+      "default": "proposed",
+      "enum": [
+        "proposed",
+        "confirmed",
+        "needs_review"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "section_id",
+    "reason"
+  ],
+  "title": "ReportSectionAssignment",
+  "type": "object"
+}
