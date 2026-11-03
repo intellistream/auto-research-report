@@ -40,7 +40,12 @@ class ModelGenerator:
         return response.message["content"]
 
     def group(self, chapter, cards):
-        text = self._generate("grouping", {"cards": cards}, "group:" + chapter, require_json=True)
+        text = self._generate(
+            "grouping",
+            {"cards": cards, "intro_only": chapter == "papers"},
+            ("intro:" if chapter == "papers" else "group:") + chapter,
+            require_json=True,
+        )
         return GroupReply.model_validate_json(text, strict=True)
 
     def summarize(self, entries):
@@ -53,12 +58,12 @@ class ReplayGenerator:
     def __init__(self, responses: dict):
         if (
             set(responses) != {"schema_version", "input_sha256", "groups", "summary"}
-            or responses["schema_version"] != "daily-report-responses/0.2"
+            or responses["schema_version"] != "daily-report-responses/0.3"
             or not isinstance(responses["groups"], dict)
             or not isinstance(responses["summary"], str)
         ):
             raise ValueError(
-                "replay requires daily-report-responses/0.2 with a plain summary string"
+                "replay requires daily-report-responses/0.3 with a plain summary string"
             )
         self.responses = responses
         self.calls = []

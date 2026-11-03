@@ -42,7 +42,7 @@ def test_ordering_chapter_isolation_numbering_and_source_preservation():
     cards = adapt_cards(batch)
     for key, ids in generator.calls:
         assert ids == [c.card_id for c in cards if c.content.chapter == key]
-    assert len(generator.calls) == 4  # no empty chapters, no paper subgroup layer
+    assert len(generator.calls) == 5  # four grouping calls plus a paper-introduction call
     assert report.chapters[0].groups[0].title == "省去权重重复复制"
     assert [e.card.card_id for e in report.chapters[1].groups[0].entries] == ["q-2", "q-1"]
     assert report.numbers == {
@@ -58,7 +58,8 @@ def test_ordering_chapter_isolation_numbering_and_source_preservation():
     assert report.diagram_numbers["output_return"] == ["V4"]
     assert report.diagram_numbers["resource_reclaim"] == ["A3"]
     assert report.diagram_numbers["decode"] == ["V3", "P1"]
-    assert not report.chapters[4].groups and len(report.chapters[4].references) == 2
+    assert not report.chapters[4].groups and not report.chapters[4].intro
+    assert "见七 Decode" not in markdown(report)
     field_blocks = [b for b in blocks(report) if b.kind == "field"]
     assert len(field_blocks) == 3 * len(cards)
     assert "环节定位" not in markdown(report)
@@ -133,7 +134,7 @@ def test_no_fabricated_extension_or_merging_duplicate_work():
 
 
 @pytest.mark.parametrize(
-    "change", ["original", "number", "diagram", "chapter", "reference", "group_order"]
+    "change", ["original", "number", "diagram", "chapter", "intro", "group_order"]
 )
 def test_report_validation_detects_mutation(change):
     batch, replies = fixture()
@@ -149,7 +150,7 @@ def test_report_validation_detects_mutation(change):
     elif change == "group_order":
         report.chapters[0].groups.reverse()
     else:
-        report.chapters[4].references.clear()
+        report.chapters[4].intro = "不应从图中位置复制正文条目。"
     with pytest.raises(ValueError):
         validate_report(report, adapt_cards(batch))
 
@@ -201,10 +202,13 @@ def test_same_card_can_be_regrouped_for_changed_peer_batch():
         raw for raw in second_batch.cards if raw.get("event", {}).get("event_id") != "q-2"
     ]
     replies["groups"]["scheduling"] = {
-        "groups": [{"title": "压缩连续登记范围", "card_ids": ["q-1"]}]
+        "intro": "本节关注连续登记范围的组织。",
+        "groups": [{"title": "压缩连续登记范围", "card_ids": ["q-1"]}],
     }
     second = assemble(second_batch, ReplayGenerator(replies))
     assert first.chapters[1].groups[0].title != second.chapters[1].groups[0].title
+    assert first.chapters[1].intro != second.chapters[1].intro
+    assert "## 四 请求接入与调度\n\n" + second.chapters[1].intro in markdown(second)
 
 
 def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
@@ -218,7 +222,9 @@ def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
         if "daily-summary" in text:
             result = replies["summary"]
         else:
-            key = next(key for key in replies["groups"] if "group:" + key in text)
+            key = next(
+                key for key in replies["groups"] if "group:" + key in text or "intro:" + key in text
+            )
             result = replies["groups"][key]
         return httpx.Response(
             200,
@@ -244,7 +250,7 @@ def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
         api_key="offline-key",
     ) as client:
         report = assemble(batch, ModelGenerator(client))
-        assert len(requests) == 5
+        assert len(requests) == 6
         assert all("tools" not in p for p in requests)
         assert report.summary == replies["summary"]
         assert "Final JSON schema" not in requests[-1]["messages"][0]["content"]
@@ -405,7 +411,8 @@ def test_cli_is_wired_to_real_offline_chain_and_returns_failure_code(tmp_path, m
 def test_partition_failure_records_specific_members_and_finishes(tmp_path):
     _, replies = fixture()
     replies["groups"]["startup"] = {
-        "groups": [{"title": "错误成员示例", "card_ids": ["s-v", "s-v", "unknown"]}]
+        "intro": "本节关注启动准备中的重复工作。",
+        "groups": [{"title": "错误成员示例", "card_ids": ["s-v", "s-v", "unknown"]}],
     }
     with pytest.raises(DailyReportFailed):
         run_daily_report(INPUT, tmp_path / "failed-partition", ReplayGenerator(replies))
@@ -434,7 +441,7 @@ def test_previous_structured_summary_replay_is_explicitly_rejected():
     _, replies = fixture()
     replies.pop("schema_version")
     replies["summary"] = {"paragraphs": [{"text": "旧正文", "card_ids": ["s-v"]}]}
-    with pytest.raises(ValueError, match="0.2"):
+    with pytest.raises(ValueError, match="0.3"):
         ReplayGenerator(replies)
 
 
@@ -550,3 +557,67 @@ def test_chinese_report_round_trip_with_legacy_windows_encoding(tmp_path, monkey
     assert json.loads((output / "manifest.json").read_text(encoding="utf-8"))["status"] == (
         "completed_program_checks"
     )
+
+
+@pytest.mark.parametrize("intro", [" ", "第一句。\n第二句。", "## 章标题", '{"intro":"正文"}'])
+def test_chapter_introduction_must_be_nonempty_plain_paragraph(intro):
+    batch, replies = fixture()
+    replies["groups"]["startup"]["intro"] = intro
+    with pytest.raises(ValueError):
+        assemble(batch, ReplayGenerator(replies))
+
+
+def test_papers_have_daily_introduction_without_subgroups():
+    batch, replies = fixture()
+    report = assemble(batch, ReplayGenerator(replies))
+    assert report.chapters[-1].intro == replies["groups"]["papers"]["intro"]
+    paper_text = markdown(report).split("## 十 论文", 1)[1]
+    assert "P1 " in paper_text and "### （" not in paper_text
+    replies["groups"]["papers"]["groups"] = [{"title": "不应创建的分组", "card_ids": ["p-1"]}]
+    with pytest.raises(ValueError, match="subgroups"):
+        assemble(batch, ReplayGenerator(replies))
+
+
+def test_stable_pr_reference_survives_display_renumbering():
+    batch, replies = fixture()
+    raw = next(card for card in batch.cards if card.get("event", {}).get("event_id") == "f-1")
+    source, target, earlier = (copy.deepcopy(raw) for _ in range(3))
+    for card, identity, number in (
+        (source, "reference-source", 64983),
+        (target, "reference-target", 64980),
+        (earlier, "earlier-work", 60000),
+    ):
+        card["event"].update(event_id=identity, pr_number=number)
+    source["report_content"]["effects_and_limits"] = "在 vLLM PR #64980 的合成前置改动基础上验证。"
+    batch.cards = [source, target]
+    replies["groups"] = {
+        "prefill": {
+            "intro": "本节关注减少合成计算中的重复工作。",
+            "groups": [{"title": "合成方法", "card_ids": ["reference-source", "reference-target"]}],
+        }
+    }
+    first = assemble(batch, ReplayGenerator(replies))
+    batch.cards.append(earlier)
+    replies["groups"]["prefill"]["groups"] = [
+        {"title": "合成条目" + str(i), "card_ids": [identity]}
+        for i, identity in enumerate(["reference-source", "reference-target", "earlier-work"])
+    ]
+    second = assemble(batch, ReplayGenerator(replies))
+    assert first.numbers["reference-target"] == "V1"
+    assert second.numbers["reference-target"] == "V2"
+    for report in (first, second):
+        entry = next(
+            e
+            for ch in report.chapters
+            for g in ch.groups
+            for e in g.entries
+            if e.card.card_id == "reference-source"
+        )
+        assert (
+            entry.card.content.effects_and_limits == source["report_content"]["effects_and_limits"]
+        )
+        assert r"PR \#64980" in markdown(report)
+        assert not report.chapters[4].groups and not report.chapters[4].intro
+        assert "见七 Decode" not in markdown(report)
+        assert report.numbers["reference-target"] in report.diagram_numbers["prefill"]
+        assert report.numbers["reference-target"] in report.diagram_numbers["decode"]

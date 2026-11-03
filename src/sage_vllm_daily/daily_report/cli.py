@@ -29,7 +29,7 @@ def add_command(commands):
     mode.add_argument(
         "--model",
         action="store_true",
-        help="Call the configured personal model, once per nonempty engineering chapter plus summary",
+        help="Call once per nonempty chapter (papers: introduction only), plus the daily summary",
     )
     parser.add_argument(
         "--model-proxy",

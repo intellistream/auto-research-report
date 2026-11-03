@@ -30,18 +30,16 @@
           "title": "Groups",
           "type": "array"
         },
-        "references": {
-          "items": {
-            "type": "string"
-          },
-          "title": "References",
-          "type": "array"
+        "intro": {
+          "title": "Intro",
+          "type": "string"
         }
       },
       "required": [
         "key",
         "title",
-        "groups"
+        "groups",
+        "intro"
       ],
       "title": "DailyChapter",
       "type": "object"
@@ -234,8 +232,8 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "daily-report/0.2",
-      "default": "daily-report/0.2",
+      "const": "daily-report/0.3",
+      "default": "daily-report/0.3",
       "title": "Schema Version",
       "type": "string"
     },

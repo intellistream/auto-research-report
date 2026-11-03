@@ -87,7 +87,8 @@ class Group(Contract):
 
 
 class GroupReply(Contract):
-    groups: Annotated[list[Group], Field(min_length=1)]
+    intro: NonEmptyText
+    groups: list[Group]
 
 
 class DailyEntry(Contract):
@@ -104,11 +105,11 @@ class DailyChapter(Contract):
     key: Chapter
     title: NonEmptyText
     groups: list[DailyGroup]
-    references: list[str] = Field(default_factory=list)
+    intro: str
 
 
 class DailyReport(Contract):
-    schema_version: Literal["daily-report/0.2"] = "daily-report/0.2"
+    schema_version: Literal["daily-report/0.3"] = "daily-report/0.3"
     day: date
     synthetic: bool
     coverage_notice: NonEmptyText | None

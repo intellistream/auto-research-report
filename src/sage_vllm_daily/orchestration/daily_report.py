@@ -60,7 +60,7 @@ def run_daily_report(input_path, output, generator, *, font_files=None):
     }
     started = time.monotonic()
     stage_started = started
-    responses = {"schema_version": "daily-report-responses/0.2", "groups": {}, "summary": ""}
+    responses = {"schema_version": "daily-report-responses/0.3", "groups": {}, "summary": ""}
 
     def stage(name):
         nonlocal stage_started
@@ -96,7 +96,7 @@ def run_daily_report(input_path, output, generator, *, font_files=None):
         write_json(output / "report.json", report.model_dump(mode="json"))
         write_json(output / "responses.json", responses)
         validate_report(report, cards)
-        manifest["checks"]["structure_coverage_originals_numbers_references"] = "passed"
+        manifest["checks"]["structure_coverage_originals_numbers_intros"] = "passed"
         stage("diagram")
         master = Path(__file__).parents[1] / "daily_report" / "master.svg"
         write_json(output / "numbers.json", report.diagram_numbers)

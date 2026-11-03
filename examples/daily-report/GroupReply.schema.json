@@ -30,16 +30,22 @@
   },
   "additionalProperties": false,
   "properties": {
+    "intro": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Intro",
+      "type": "string"
+    },
     "groups": {
       "items": {
         "$ref": "#/$defs/Group"
       },
-      "minItems": 1,
       "title": "Groups",
       "type": "array"
     }
   },
   "required": [
+    "intro",
     "groups"
   ],
   "title": "GroupReply",

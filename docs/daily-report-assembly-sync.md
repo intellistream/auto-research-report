@@ -46,3 +46,19 @@ Windows/Python 3.13 的默认 cp1252 解码导致中文样例读取失败。test
 已核对 docs/daily-report-assembly.md、docs/contracts/daily-report.md、examples/daily-report/README.md、样例JSON/Schema、旧算子CASES、主链图与主责说明：只修正测试自身的文本编码，不改变任何业务接口、输入输出、字体规则、模型调用或运行方式，无额外同步内容。
 
 编码修订本地验证：56 项报告测试、1295 项全量 pytest 通过（2 条既有 warnings），18 个旧算子案例、旧 fixture demo、ruff check/format 与 diff 检查通过。
+
+
+## 动态章首导语与正文引用修订
+
+- 已更新 contracts/daily_report.py、daily_report/{assembly,generation,render,grouping.md}、orchestration/daily_report.py：非空章有当天动态 intro，工程章与分组同次生成，论文仅请求导语并保持直接P条目；空章无调用。删除 DailyChapter.references 及正文跨章列表，多图位置编号保留。归纳仍是独立纯文本，不读取生成导语。
+- 报告和响应升为0.3，目标输入仍0.1；同步 DailyReport/GroupReply Schema、合成 responses.json、report.expected.md、接口说明、运行说明及模板。旧0.2响应保留且不静默升级，真实测试材料不纳入Git。
+- 新增和更新针对性测试：动态导语随本章批次变化、单段格式、论文无二级组、空章不调用、多图位置不复制正文、PR引用在显示编号变化后仍指向原工作，以及Schema/导出一致性。
+- 已核对 docs/operators/report/{render-draft,report-review-loop}.md、examples/operators/run_examples.py、旧公共契约、docs/contracts/report-and-artifacts.md、README.md、docs/{architecture,operators/README,contributing/ownership,contributing/project-layout}.md：独立报告入口的这些局部变化不影响旧算子接口、CASES、主链图、计数和负责人，原文无需更新。
+- 26项反构测试输入仅把已确认的一处旧“V9”引用改为“vLLM PR #64980”，保留历史输入和其他全部内容；不重做上游字段适配，不推断真实Card不存在的日报编号。
+
+
+## 初版交接整理
+
+已更新README、docs/README、docs/architecture、docs/contracts/report-and-artifacts及日报运行说明，明确独立入口初版、输入0.1与报告/响应0.3、当天动态导语、正文唯一归属、稳定PR引用及旧版本不自动重放。接口、模板、合成示例与Schema同步，旧主链/算子CASES/负责人不变。
+
+保留Draft：二级组共同点不清、显存写回误称落盘、导语偏长及因果概括不准、归纳跨条目作用/条件/验证层级混用均列入已知质量问题，后续继续改提示词。本次整理不宣称这些问题已修复，不追加模型实测；真实运行材料仍仅留本地。

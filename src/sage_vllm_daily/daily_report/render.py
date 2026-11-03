@@ -68,8 +68,9 @@ def blocks(report):
     )
     for chapter in report.chapters:
         result.append(Block("h1", chapter.title))
-        result.extend(Block("text", value) for value in chapter.references)
-        if not chapter.groups and not chapter.references:
+        if chapter.intro:
+            result.append(Block("text", chapter.intro))
+        if not chapter.groups:
             text = (
                 "本日未收录新的相关论文。"
                 if chapter.key == "papers"

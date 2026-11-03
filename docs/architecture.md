@@ -391,4 +391,4 @@ report_review 和人工审核意见。没有自动发布、持久化循环恢复
 
 ## 已交付Card的独立报告链
 
-`CLI assemble-report → orchestration/daily_report.run_daily_report → daily_report.adapter/assembly/generation/diagram/render` 已实现并可离线端到端运行。新链输入为含暂定 report_content 的Card交付文件，尚未连接旧采集/分析生产者；因此上面的当前SAGE算子图不增加未接通的节点。模型只生成同章动态分组、标题与本日归纳，程序完成排序、编号、检查和多格式导出。详见[接口与运行](daily-report-assembly.md)。
+`CLI assemble-report → orchestration/daily_report.run_daily_report → daily_report.adapter/assembly/generation/diagram/render` 已实现并可离线端到端运行。新链输入为含暂定 report_content 的Card交付文件，尚未连接旧采集/分析生产者；因此上面的当前SAGE算子图不增加未接通的节点。模型生成当天章首导语、同章动态分组/标题与本日归纳；工程章导语与分组同次返回，论文章只生成导语。正文仅按交付章节收录，多图位置仅用于填号。输入0.1、报告及冻结响应0.3，程序完成排序、编号、检查和多格式导出。当前为独立入口初版，语义质量及真实上游对接仍待改进。详见[接口与运行](daily-report-assembly.md)。

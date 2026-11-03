@@ -2,7 +2,7 @@
 
 全部是合成离线材料，不代表真实采集、性能结果或完整论文 Card。`input.json` 是完整目标批次：7 个工程条目保留 v1 event/analysis，论文用现有 v2 origin 的最小身份投影；各项增加暂定 report_content。接口假设见[契约](../../docs/contracts/daily-report.md)。
 
-`responses.json` 是手工构造的离线模型替身，故意倒置组序和成员序，程序必须恢复稳定身份顺序；不作为固定类别目录或语义标准答案。8 项恰好一次；启动2项、调度2项、Prefill1项、输出/回收2项、论文1项。Prefill 和论文都映射到两个位置。其他空章仍保留，只有跨章引用的 Decode 章不显示无相关工作。
+`responses.json` 是手工构造的离线模型替身，故意倒置组序和成员序，程序必须恢复稳定身份顺序；不作为固定类别目录或语义标准答案。8 项恰好一次；启动2项、调度2项、Prefill1项、输出/回收2项、论文1项。Prefill 和论文都映射到两个位置。其他空章仍保留并显示空章说明；多图位置不再向其他正文章节追加引用列表。各非空章的 intro 是本批合成条目的动态导语测试替身，不是永久章节文案。
 
 ```bash
 python -m pip install -e ".[dev,report]"
@@ -10,7 +10,7 @@ sage-daily assemble-report --input examples/daily-report/input.json --responses 
 python -m pytest tests/test_daily_report.py
 ```
 
-期望：退出码0，manifest.status=completed_program_checks、semantic_quality=not_assessed，生成十章、24段正文、A1—A3/V1—V4/P1、flow.svg/png 和 report.md/docx。四个非空工程章有分组请求，论文保留原模板直接 P 条目。默认示例完全离线，不读取密钥。
+期望：退出码0，manifest.status=completed_program_checks、semantic_quality=not_assessed，生成十章、24段正文、A1—A3/V1—V4/P1、flow.svg/png 和 report.md/docx。四个非空工程章的分组响应同时带章首导语；论文章另一次只取导语，仍直接列 P 条目。默认示例完全离线，不读取密钥。
 
 各 *.schema.json 从同名 Pydantic 类型导出；测试核对源码与 Schema 同步。新增入口不是 SAGE 算子类，因此不冒充 examples/operators/CASES 的第19个节点；18个已有节点案例另行完整运行。
 
@@ -18,6 +18,6 @@ python -m pytest tests/test_daily_report.py
 
 [report.expected.md](report.expected.md) 与 [flow.example.png](flow.example.png) 是本离线响应的实际示例产物；[numbers.expected.json](numbers.expected.json) 是统一编号清单。它们只描述这一批冻结输入，不是固定分类标准。
 
-当前响应文件版本daily-report-responses/0.2：summary为完整正文字符串，不含支持身份；报告版本daily-report/0.2。分组Schema和输入0.1保持。旧0.1段落对象响应不作自动迁移。
+当前响应文件版本daily-report-responses/0.3：summary为完整正文字符串，不含支持身份；报告版本daily-report/0.3。分章响应新增 intro，输入仍为0.1；旧0.1/0.2响应不作自动迁移。
 
 Word 导出统一使用 Microsoft YaHei（微软雅黑），标题、正文与来源链接不继承主题字体；manifest.checks.word_font_settings=passed 表示字体声明检查通过，阅读端仍需安装该字体。这不等于实际页面渲染已检查。
