@@ -15,7 +15,15 @@ from pathlib import Path
 from typing import Annotated, Literal, TypeVar
 
 import httpx
-from pydantic import Field, JsonValue, SkipValidation, StrictInt, ValidationError, field_serializer
+from pydantic import (
+    Field,
+    JsonValue,
+    SkipValidation,
+    StrictInt,
+    ValidationError,
+    create_model,
+    field_serializer,
+)
 
 from sage_vllm_daily.agents import (
     AgentHarness,
@@ -37,6 +45,8 @@ from sage_vllm_daily.schemas import (
     EvidenceItem,
     NonEmptyText,
     PaperEvent,
+    PaperSubject,
+    PullRequestSubject,
     RawEvent,
     ReviewIssue,
     RevisionNote,
@@ -57,6 +67,47 @@ _CHINESE_QUANTITY = re.compile(
 class _Citation(Contract):
     evidence_item_id: NonEmptyText
     quote: NonEmptyText
+
+
+# Shared with PR #25's agent-quality work: the model selects short source spans,
+# then code resolves them back to exact quotes before the public Analysis contract
+# is validated. This removes freehand quote copying without weakening provenance.
+_Extraction = create_model(
+    "_Extraction",
+    __base__=Contract,
+    **{name: (field.annotation, deepcopy(field)) for name, field in Analysis.model_fields.items()},
+    evidence_span_ids=(list[NonEmptyText], Field(default_factory=list)),
+)
+
+
+def _initial_spans(items):
+    spans = {}
+    evidence = []
+    for item in items.values():
+        blocks = []
+        for text in re.split(r"(?:\r*\n[ \t]*){2,}", item.text):
+            if not text.strip():
+                continue
+            key = f"s{len(spans) + 1}"
+            spans[key] = text
+            blocks.append({"span_id": key, "text": text})
+        evidence.append({**item.model_dump(mode="json", exclude={"text"}), "spans": blocks})
+    return evidence, spans
+
+
+def _resolve_extraction(extraction, spans):
+    # Test/fixture agents and compatible in-process adapters may still return the
+    # public Analysis directly. The wire model is an internal prompt contract,
+    # not a new requirement on those callers.
+    if isinstance(extraction, Analysis):
+        return extraction
+    selected = extraction.evidence_span_ids
+    if any(key not in spans for key in selected):
+        raise ValueError("Unknown initial evidence span")
+    data = extraction.model_dump(mode="json", exclude={"evidence_span_ids"})
+    if selected:
+        data["evidence_quotes"] = list(dict.fromkeys(spans[key] for key in selected))
+    return Analysis.model_validate(data)
 
 
 class _Values(Contract):
@@ -111,6 +162,28 @@ def _numbers(value: JsonValue) -> set[str]:
         return set()
     text = unicodedata.normalize("NFKC", str(value))
     return set(_NUMBER.findall(text)) | set(_CHINESE_QUANTITY.findall(text))
+
+
+def _number_source(item: EvidenceItem) -> str:
+    """Exclude version identifiers from the numeric evidence surface."""
+    if item.source_type != "diff":
+        return item.text
+    try:
+        payload = json.loads(item.text)
+    except (TypeError, ValueError):
+        # Budget prefixes can cut the JSON mid-field. Strip complete or partial
+        # version-string values before numeric comparison in that case too.
+        return re.sub(
+            r'("(?:base_sha|head_sha)"\s*:\s*")[^"]*(?:"|$)',
+            r"\1<version>",
+            item.text,
+        )
+    if not isinstance(payload, dict):
+        return item.text
+    payload = dict(payload)
+    payload.pop("base_sha", None)
+    payload.pop("head_sha", None)
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
 def _revision_numbers(value):
@@ -381,7 +454,11 @@ class ResearchAgent:
             )
 
     def analyze(
-        self, event: RawEvent, evidence: Sequence[EvidenceItem] = (), *, body_fallback: bool = True
+        self,
+        event: RawEvent | PaperEvent | PullRequestSubject | PaperSubject,
+        evidence: Sequence[EvidenceItem] = (),
+        *,
+        body_fallback: bool = True,
     ) -> EvidenceCard:
         """Extract a v1 Analysis from the event and its initial evidence.
 
@@ -393,13 +470,14 @@ class ResearchAgent:
         an event with no attached evidence is analyzed with no evidence at all.
         """
         items = [*evidence]
-        if not items and body_fallback:
+        if not items and body_fallback and isinstance(event, (RawEvent, PaperEvent)):
+            paper = isinstance(event, PaperEvent)
             items = [
                 EvidenceItem(
                     item_id=event.event_id + ":body",
-                    source_type="pr_body",
+                    source_type="arxiv_abstract" if paper else "pr_body",
                     locator=str(event.url),
-                    text=event.body,
+                    text=event.abstract if paper else event.body,
                     retrieved_at=event.observed_at,
                     retrieved_round=0,
                 )
@@ -407,15 +485,26 @@ class ResearchAgent:
         resolved = _evidence(items, 0)
         return self._analyze(event, resolved, 0)
 
-    def _check_numbers(self, analysis, items, metadata):
-        """Every number must be verbatim in the evidence or in the subject metadata."""
-        if not _numbers(analysis.model_dump(mode="json")) <= _numbers(
-            [item.text for item in items.values()] + metadata
-        ):
+    def _check_numbers(self, analysis, items, metadata=()):
+        """Metadata may be restated, but it can never prove a performance number."""
+        evidence_numbers = _numbers([_number_source(item) for item in items.values()])
+        allowed = evidence_numbers | _numbers(list(metadata))
+        # Quotes selected by code are exact evidence, not model-authored claims. In
+        # particular, a whole diff span may contain SHA substrings that resemble
+        # scientific notation after the version fields were removed from the
+        # claim-number surface.
+        claims = analysis.model_dump(mode="json", exclude={"evidence_quotes"})
+        if not _numbers(claims) <= allowed:
             raise ValueError("Analysis introduced numbers absent from evidence")
+        if (
+            analysis.performance_summary is not None
+            and not _numbers(analysis.performance_summary) <= evidence_numbers
+        ):
+            raise ValueError("Performance summary used a number found only in metadata")
 
     def _event_analysis(self, subject_id, event, items, round):
-        analysis = self._run(
+        evidence, spans = _initial_spans(items)
+        extraction = self._run(
             subject_id,
             round,
             SYSTEM_PROMPT,
@@ -423,10 +512,11 @@ class ResearchAgent:
                 # The body is already represented by an evidence item when usable.
                 # A flattened body must not bypass the evidence selection boundary.
                 "event": event.model_dump(mode="json", exclude={"body"}),
-                "evidence": [item.model_dump(mode="json") for item in items.values()],
+                "evidence": evidence,
             },
-            Analysis,
+            _Extraction,
         )
+        analysis = _resolve_extraction(extraction, spans)
         # Event metadata (title, PR number, timestamps) is also source material the
         # model may restate; performance numbers can still only come from evidence.
         metadata = [event.title, str(event.pr_number), event.repository]
@@ -439,42 +529,36 @@ class ResearchAgent:
         return analysis
 
     def _paper_analysis(self, subject_id, paper, items, round):
-        analysis = self._run(
+        evidence, spans = _initial_spans(items)
+        extraction = self._run(
             subject_id,
             round,
             PAPER_PROMPT,
             {
-                "paper": paper.model_dump(mode="json", exclude={"abstract"}),
-                "evidence": [item.model_dump(mode="json") for item in items.values()],
+                "paper": paper.model_dump(
+                    mode="json",
+                    exclude={
+                        "abstract": True,
+                        "activity_events": {"__all__": {"abstract"}},
+                    },
+                ),
+                "evidence": evidence,
             },
-            Analysis,
+            _Extraction,
         )
-        metadata = [paper.title, paper.arxiv_id, paper.version or ""]
-        metadata += [paper.occurred_at.isoformat(), paper.observed_at.isoformat()]
-        metadata += [
-            moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-            for moment in (paper.occurred_at, paper.observed_at)
-        ]
+        analysis = _resolve_extraction(extraction, spans)
+        # ID, version and timestamps are traceability metadata, not numeric evidence.
+        metadata = [paper.title]
         self._check_numbers(analysis, items, metadata)
         return analysis
 
-    def analyze_unit(self, unit, events, evidence=(), *, round=0) -> Analysis:
-        """One analysis for one source version; the caller owns the card.
-
-        A paper and a pull request at one commit are different sorts of subject, so
-        they get different prompts and different metadata, but the same `Analysis`
-        schema, numeric check and quote rules. `subject_id` is the unit's ID because
-        that is the identity the budget and trace are keyed by.
-        """
-        items = _evidence([*evidence], round)
-        subject = events[0]
-        if isinstance(subject, PaperEvent):
-            return self._paper_analysis(unit.unit_id, subject, items, round)
-        return self._event_analysis(unit.unit_id, subject, items, round)
-
     def _analyze(self, event, items, round):
-        """Complete analysis for one event, wrapped as a single-event card."""
-        analysis = self._event_analysis(event.event_id, event, items, round)
+        """Complete analysis for one legacy event or aggregated subject."""
+        analysis = (
+            self._paper_analysis(event.event_id, event, items, round)
+            if isinstance(event, (PaperEvent, PaperSubject))
+            else self._event_analysis(event.event_id, event, items, round)
+        )
         return EvidenceCard(
             event=event.model_copy(deep=True),
             analysis=analysis,
@@ -491,12 +575,7 @@ class ResearchAgent:
         if isinstance(card, EvidenceCard):
             # Use ALL attached evidence, including additions from later rounds.
             # Never feed the rejected analysis or its defense into initial analysis.
-            if card.unit is not None:
-                fresh = self.analyze_unit(
-                    card.unit, card.events, list(items.values()), round=card.round
-                )
-            else:
-                fresh = self._analyze(card.event, items, card.round).analysis
+            fresh = self._analyze(card.event, items, card.round).analysis
             if fresh.relevant:
                 result.analysis = fresh
                 result.analysis_source, result.model = "llm", self.config.model

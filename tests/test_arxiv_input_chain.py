@@ -28,10 +28,12 @@ from sage_vllm_daily.retrieval.projection import project_events
 from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
 from sage_vllm_daily.schemas import (
     Analysis,
-    AnalysisUnit,
     EvidenceCard,
+    EvidenceItem,
     LoopGuardConfig,
     PaperEvent,
+    PaperSubject,
+    PullRequestSubject,
 )
 
 DAY = date(2026, 10, 21)
@@ -167,6 +169,14 @@ def test_an_unpinned_version_is_not_dressed_up(tmp_path):
     paper = snapshot.events[0]
     assert paper.version is None
     assert str(paper.url) == "https://arxiv.org/abs/2610.00002"
+
+
+def test_an_unpinned_paper_is_rejected_before_analysis(tmp_path):
+    bundle = collect(tmp_path / "collection", arxiv_pages={0: feed(entry("2610.00002"), 1, 0)})
+    replayed = archived(bundle, tmp_path / "collection", tmp_path / "archive")
+
+    with pytest.raises(ValueError, match="requires an archived version"):
+        search(replayed)
 
 
 def test_observing_v2_does_not_invent_a_version_update(tmp_path):
@@ -420,11 +430,17 @@ def paper_batch(tmp_path, *, github=False):
     return search(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
 
 
-def test_a_paper_unit_is_analysed_with_the_paper_prompt(tmp_path):
+def test_a_paper_subject_is_analysed_with_the_paper_prompt(tmp_path):
     batch = paper_batch(tmp_path)
     seen = []
 
-    result = analyze(batch, analyzing_agent(lambda _payload: analysis_payload(), seen))
+    result = analyze(
+        batch,
+        analyzing_agent(
+            lambda _payload: analysis_payload(evidence_quotes=[], evidence_span_ids=["s1"]),
+            seen,
+        ),
+    )
 
     assert len(seen) == 1
     payload = payload_of(seen[0])
@@ -434,16 +450,18 @@ def test_a_paper_unit_is_analysed_with_the_paper_prompt(tmp_path):
     assert "论文" in seen[0]["messages"][0]["content"]
     card = result["cards"][0]
     assert card.analysis_source == "llm"
-    assert card.unit.source_type == "arxiv"
-    assert card.unit.version_identity == "v1"
-    assert card.card_id == card.unit.unit_id
+    assert isinstance(card.event, PaperSubject)
+    assert card.event.version == "v1"
+    assert card.card_id == card.event.subject_id
     assert [item.source_type for item in card.evidence_items] == ["arxiv_abstract"]
 
 
-def test_a_mixed_batch_analyses_both_units(tmp_path):
+def test_a_mixed_batch_analyses_both_subjects(tmp_path):
     batch = paper_batch(tmp_path, github=True)
-    # Stage 3 will group one PR into one unit; assert the sources, not the count.
-    assert {unit.source_type for unit in batch["units"]} == {"github", "arxiv"}
+    assert {type(subject) for subject in batch["subjects"]} == {
+        PullRequestSubject,
+        PaperSubject,
+    }
     seen = []
 
     def answer(payload):
@@ -455,12 +473,14 @@ def test_a_mixed_batch_analyses_both_units(tmp_path):
 
     result = analyze(batch, analyzing_agent(answer, seen))
 
-    # The PR contributes one unit per event until Stage 3 groups it by pull request.
     kinds = [payload_of(item).keys() for item in seen]
-    assert len(seen) == len(batch["units"])
+    assert len(seen) == len(batch["subjects"]) == 2
     assert any("event" in keys for keys in kinds)
     assert any("paper" in keys for keys in kinds)
-    assert {card.unit.source_type for card in result["cards"]} == {"github", "arxiv"}
+    assert {type(card.event) for card in result["cards"]} == {
+        PullRequestSubject,
+        PaperSubject,
+    }
     assert {card.analysis_source for card in result["cards"]} == {"llm"}
 
 
@@ -475,8 +495,26 @@ def test_a_number_the_abstract_does_not_contain_fails_the_unit(tmp_path):
     failed = analyze(batch, analyzing_agent(answer, []), tmp_path / "failed" / "analysis.json")
 
     (failure,) = failed.checkpoint.failures
-    assert failure.event_id == batch["units"][0].unit_id
+    assert failure.event_id == batch["subjects"][0].subject_id
     assert failure.error_type == "ValueError"
+
+
+@pytest.mark.parametrize("metadata_number", ["2610.00001", "1", "2026", "10", "21"])
+def test_arxiv_identity_version_and_timestamps_are_not_performance_evidence(
+    tmp_path, metadata_number
+):
+    batch = paper_batch(tmp_path)
+
+    def answer(_payload):
+        return analysis_payload(
+            performance_summary=f"吞吐提升 {metadata_number} tokens/s",
+            evidence_level="microbenchmark",
+        )
+
+    failed = analyze(batch, analyzing_agent(answer, []))
+
+    assert isinstance(failed, InitialAnalysisFailed)
+    assert failed.checkpoint.failures[0].error_type == "ValueError"
 
 
 def test_an_invalid_paper_analysis_is_a_failure_not_an_empty_card(tmp_path):
@@ -502,14 +540,14 @@ def paper_cards(tmp_path, *, passed=False):
     report-body path can be checked without a model.
     """
     batch = paper_batch(tmp_path)
-    (unit,) = batch["units"]
-    result = AnalyzeEvents({unit.unit_id: analysis_payload()}, None, guard()).execute(batch)
+    (subject,) = batch["subjects"]
+    result = AnalyzeEvents({subject.subject_id: analysis_payload()}, None, guard()).execute(batch)
     if passed:
         card = result["cards"][0]
         result["cards"] = [
             card.model_copy(update={"review_status": "auto_passed", "final_status": "passed"})
         ]
-    return result, unit
+    return result, subject
 
 
 def inert_analysis():
@@ -527,10 +565,10 @@ def inert_analysis():
     )
 
 
-def test_the_reviewer_reads_the_unit_subject_instead_of_a_missing_event(tmp_path):
+def test_the_reviewer_reads_the_subject_instead_of_a_missing_event(tmp_path):
     from sage_vllm_daily.review.llm_reviewer import _input
 
-    result, unit = paper_cards(tmp_path)
+    result, _subject = paper_cards(tmp_path)
     card = result["cards"][0]
 
     _payload, _fields, limitations = _input(card)
@@ -540,31 +578,30 @@ def test_the_reviewer_reads_the_unit_subject_instead_of_a_missing_event(tmp_path
     assert limitations == {"摘要未给出实验条件"}
 
 
-def test_a_gap_behind_a_unit_is_not_missed_by_review():
-    """Gaps are recorded per event; a unit card must look them up through its events."""
+def test_a_gap_for_a_multi_event_subject_is_not_missed_by_review():
+    """One subject-level gap covers all activities and is cleared only once."""
     from sage_vllm_daily.contracts.stages import EvidenceGap
     from sage_vllm_daily.review.evidence_completeness import completeness
 
-    unit = AnalysisUnit.create(
-        source_type="arxiv",
-        source_identity="2610.00001",
-        version_identity="v1",
-        event_ids=["paper-a", "paper-b"],
+    activities = [paper_event("paper-a", at(1)), paper_event("paper-b", at(2))]
+    subject = PaperSubject(
+        subject_id="arxiv:2610.00001@v1",
+        arxiv_id="2610.00001",
+        version="v1",
         title="KV cache study",
         url="https://arxiv.org/abs/2610.00001v1",
+        observed_at=at(2),
+        provenance="arxiv",
+        activity_events=activities,
     )
     card = EvidenceCard(
-        unit=unit,
-        events=[
-            paper_event("paper-a", at(1)),
-            paper_event("paper-b", at(2)),
-        ],
+        event=subject,
         analysis=inert_analysis(),
         analysis_source="fixture",
     )
     batch = {
         "evidence_gaps": [
-            EvidenceGap(event_id="paper-b", reason="no_materials", cause="No material")
+            EvidenceGap(event_id=subject.subject_id, reason="no_materials", cause="No material")
         ]
     }
 
@@ -573,12 +610,26 @@ def test_a_gap_behind_a_unit_is_not_missed_by_review():
     assert blocking == "evidence:no_materials"
     assert note["gap"] == "no_materials"
 
+    card.evidence_items = [
+        EvidenceItem(
+            item_id="paper-backfill",
+            source_type="arxiv_abstract",
+            locator="https://arxiv.org/abs/2610.00001v1",
+            text="Recovered abstract text.",
+            retrieved_at=at(3),
+            retrieved_round=1,
+        )
+    ]
+    blocking, note = completeness(batch, card)
+    assert blocking is None
+    assert note["backfilled"] == 1
+
 
 def test_the_report_renders_a_paper_from_the_archived_chain(tmp_path):
     from sage_vllm_daily.operators.analysis.explode import ExplodeCards
     from sage_vllm_daily.operators.report.render import RenderDraft
 
-    result, unit = paper_cards(tmp_path, passed=True)
+    result, _subject = paper_cards(tmp_path, passed=True)
 
     ExplodeCards("paper-run", guard(), no_review=True).execute(result)
     rendered = RenderDraft(DAY, synthetic=False).execute(result)
@@ -595,7 +646,7 @@ def test_the_report_renders_a_paper_from_the_archived_chain(tmp_path):
 # --- boundaries ------------------------------------------------------------
 
 
-def test_two_papers_stay_two_units(tmp_path):
+def test_two_papers_stay_two_subjects(tmp_path):
     bundle = collect(
         tmp_path / "collection",
         arxiv_pages={
@@ -606,8 +657,11 @@ def test_two_papers_stay_two_units(tmp_path):
     batch = search(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
 
     assert len(batch["events"]) == 2
-    assert [unit.source_identity for unit in batch["units"]] == ["2610.00001", "2610.00002"]
-    assert {unit.unit_id for unit in batch["units"]} == {
+    assert [subject.arxiv_id for subject in batch["subjects"]] == [
+        "2610.00001",
+        "2610.00002",
+    ]
+    assert {subject.subject_id for subject in batch["subjects"]} == {
         "arxiv:2610.00001@v1",
         "arxiv:2610.00002@v1",
     }
@@ -626,11 +680,11 @@ def test_a_paper_outside_the_window_is_not_selected(tmp_path):
     assert snapshot.events == []
 
 
-def test_a_github_only_collection_keeps_the_legacy_one_card_per_event_mapping(tmp_path):
-    """The typed projection must not change what a GitHub-only run produces."""
+def test_a_github_only_collection_uses_one_pr_subject(tmp_path):
     bundle = collect(tmp_path / "collection", github=True)
     batch = search(archived(bundle, tmp_path / "collection", tmp_path / "archive"))
 
     assert batch["events"], "the PR contributes events"
-    assert batch["units"] == [], "no papers means no units; the legacy mapping stays"
+    assert len(batch["subjects"]) == 1
+    assert isinstance(batch["subjects"][0], PullRequestSubject)
     assert {event.source_type for event in batch["events"]} == {"github"}

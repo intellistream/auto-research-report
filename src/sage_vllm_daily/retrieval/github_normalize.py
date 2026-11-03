@@ -250,8 +250,9 @@ def normalize_pr(window, root, repository, number, raw, by_path):
                 elif kind == "commit":
                     commit = obj["commit"]
                     value = commit["committer"]["date"]
-                    if not window.contains(timestamp(value)):
-                        continue
+                    # Keep the archived commit even when it predates the report day:
+                    # an opened/commented/merged PR may legitimately be analyzed at
+                    # that head. Only an in-window commit becomes a dated activity.
                     m = material(
                         obj,
                         response,
@@ -326,9 +327,17 @@ def normalize_pr(window, root, repository, number, raw, by_path):
                 if not name or name in named:
                     continue
                 named.add(name)
-                summary.append(
-                    {key: obj.get(key) for key in ("filename", "status", "additions", "deletions")}
-                )
+                entry = {
+                    key: obj.get(key) for key in ("filename", "status", "additions", "deletions")
+                }
+                patch = obj.get("patch")
+                if isinstance(patch, str) and patch:
+                    entry.update(patch_status="available_fragment", patch=patch)
+                elif patch == "":
+                    entry.update(patch_status="empty_patch")
+                else:
+                    entry.update(patch_status="binary_or_unavailable")
+                summary.append(entry)
         material(
             None,
             pages[0],
@@ -339,6 +348,7 @@ def normalize_pr(window, root, repository, number, raw, by_path):
                 {
                     "base_sha": data["base"]["sha"],
                     "head_sha": data["head"]["sha"],
+                    "patch_scope": "github_files_api_fragments_may_be_truncated",
                     "files": sorted(summary, key=lambda entry: entry["filename"]),
                 },
                 sort_keys=True,

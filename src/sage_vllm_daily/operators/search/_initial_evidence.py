@@ -16,7 +16,7 @@ from sage_vllm_daily.contracts.stages import (
     OmittedMaterial,
 )
 from sage_vllm_daily.retrieval.storage import replay_collection
-from sage_vllm_daily.schemas import EvidenceItem
+from sage_vllm_daily.schemas import EvidenceItem, PullRequestSubject
 
 # Only these material kinds carry text that initial analysis may quote. A paper's
 # archived text is its abstract; there is no full-text material yet, so a paper
@@ -66,6 +66,21 @@ def _diff_head(material):
     return payload.get("head_sha") if isinstance(payload, dict) else None
 
 
+def diff_payload(material):
+    """Return a validated archived diff payload, or None when it is unreadable."""
+    try:
+        payload = json.loads(material.content)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not isinstance(payload.get("base_sha"), str) or not isinstance(payload.get("head_sha"), str):
+        return None
+    if not isinstance(payload.get("files"), list):
+        return None
+    return payload
+
+
 def _diff_problem(material, by_id, as_of):
     """A diff is timed by its head commit, and only while that commit is archived.
 
@@ -76,6 +91,8 @@ def _diff_problem(material, by_id, as_of):
     head = _diff_head(material)
     if not head:
         return "Diff content does not name its head commit"
+    if material.object_id != f"files:{head}":
+        return "Diff material identity does not match its head commit"
     if by_id is None:
         return "Diff admissibility requires the archived materials"
     for other in by_id.values():
@@ -91,6 +108,29 @@ def _diff_problem(material, by_id, as_of):
             return "Diff head commit is later than the cutoff"
         return None
     return "Diff head commit is not archived at or before the cutoff"
+
+
+def latest_admissible_diff(bundle, record, as_of):
+    """Choose the newest archived diff version that is attributable to the cutoff."""
+    by_id = {material.material_id: material for material in bundle.materials}
+    commits = {
+        material.object_id.removeprefix("commit:"): material
+        for material in bundle.materials
+        if material.record_id == record.record_id and material.kind == "commit"
+    }
+    candidates = []
+    for material_id in record.material_ids:
+        material = by_id.get(material_id)
+        if material is None or material.kind != "code_diff":
+            continue
+        payload = diff_payload(material)
+        if payload is None or _diff_problem(material, by_id, as_of) is not None:
+            continue
+        commit = commits.get(payload["head_sha"])
+        if commit is None or commit.created_at is None:
+            continue
+        candidates.append((commit.created_at, payload["head_sha"], material.material_id, material))
+    return max(candidates, default=(None, None, None, None))[-1]
 
 
 def _material_problem(material, record, as_of, by_id=None):
@@ -266,6 +306,134 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
     return EvidencePlan(selections=selections, limits=limits, gaps=gaps, omitted=omitted)
 
 
+def _subject_record(bundle, subject, as_of):
+    """Validate a subject as an exact grouping of eligible collection events."""
+    record_id = (
+        subject.subject_id
+        if isinstance(subject, PullRequestSubject)
+        else f"arxiv:{subject.arxiv_id}"
+    )
+    records = [record for record in bundle.records if record.record_id == record_id]
+    expected_source = "github" if isinstance(subject, PullRequestSubject) else "arxiv"
+    if len(records) != 1 or records[0].source_type != expected_source:
+        return None
+    by_event = {event.event_id: event for event in bundle.events}
+    for activity in subject.activity_events:
+        event = by_event.get(activity.event_id)
+        if (
+            event is None
+            or event.source_type != expected_source
+            or event.record_id != record_id
+            or event.date_membership != "in_window"
+            or event.occurred_at > as_of
+        ):
+            raise ValueError("Analysis subject contains an ineligible source event")
+    return records[0]
+
+
+def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars):
+    """Choose one evidence set per source subject and selected source version."""
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
+    for name, value in (("max_chars", max_chars), ("max_total_chars", max_total_chars)):
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name} must be positive")
+    by_id = {material.material_id: material for material in bundle.materials}
+    selections, limits, gaps, omitted = {}, {}, [], []
+    total = 0
+    for subject in subjects:
+        record = _subject_record(bundle, subject, as_of)
+        if record is None:
+            gaps.append(
+                EvidenceGap(
+                    event_id=subject.subject_id,
+                    record_id=subject.subject_id,
+                    reason="record_missing",
+                    cause="Analysis record is missing or duplicated in the collection",
+                )
+            )
+            continue
+        if not record.material_ids:
+            gaps.append(
+                EvidenceGap(
+                    event_id=subject.subject_id,
+                    record_id=record.record_id,
+                    reason="no_materials",
+                    cause="Record has no archived material",
+                )
+            )
+            continue
+        eligible, excluded = _split_materials(record, by_id, as_of)
+        selected_diff = (
+            subject.version.patch.material_id
+            if isinstance(subject, PullRequestSubject) and subject.version.patch
+            else None
+        )
+        filtered = []
+        for material in eligible:
+            if not isinstance(subject, PullRequestSubject):
+                filtered.append(material)
+            elif material.kind != "code_diff" or material.material_id == selected_diff:
+                filtered.append(material)
+            else:
+                excluded.append(
+                    (
+                        material.material_id,
+                        "Diff belongs to a code version other than the selected PR head",
+                    )
+                )
+        if not filtered:
+            gaps.append(
+                EvidenceGap(
+                    event_id=subject.subject_id,
+                    record_id=record.record_id,
+                    reason="material_excluded",
+                    cause="No archived material is admissible as initial evidence",
+                    excluded=[
+                        ExcludedMaterial(material_id=material_id, cause=cause)
+                        for material_id, cause in excluded
+                    ],
+                )
+            )
+            continue
+        chosen = _dedupe_by_locator(filtered)
+        selected, dropped, used = [], [], 0
+        for material in chosen:
+            material_id = material.material_id
+            size = len(material.content)
+            room = min(max_chars - used, max_total_chars - total)
+            if size > room:
+                if room < MIN_PREFIX_CHARS:
+                    dropped.append(
+                        (material_id, "Character budget left less than the minimum prefix")
+                    )
+                    continue
+                limits[material_id] = size = room
+            selected.append(material_id)
+            used += size
+            total += size
+        if not selected:
+            gaps.append(
+                EvidenceGap(
+                    event_id=subject.subject_id,
+                    record_id=record.record_id,
+                    reason="char_budget",
+                    cause="Character budget left no usable evidence for this subject",
+                    excluded=[
+                        ExcludedMaterial(material_id=material_id, cause=cause)
+                        for material_id, cause in dropped
+                    ],
+                )
+            )
+            continue
+        selections[subject.subject_id] = selected
+        for material_id, cause in [*excluded, *dropped]:
+            omitted.append(
+                OmittedMaterial(event_id=subject.subject_id, material_id=material_id, cause=cause)
+            )
+    return EvidencePlan(selections=selections, limits=limits, gaps=gaps, omitted=omitted)
+
+
 def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
     """Map selected same-record materials; `limits` caps a material's retained prefix."""
     event, record = _eligible_event_record(bundle, event_id, as_of)
@@ -356,6 +524,60 @@ def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_char
             attachments.append(
                 EvidenceAttachment(
                     event_id=event_id,
+                    record_id=material.record_id,
+                    material_id=material.material_id,
+                    response_id=material.response_id,
+                    sha256=hashlib.sha256(item.text.encode("utf-8")).hexdigest(),
+                    item=item,
+                    truncated=item.truncated,
+                )
+            )
+    return attachments
+
+
+def subject_evidence_attachments(
+    bundle, subjects, selections, *, as_of, max_chars, max_total_chars, limits=None
+):
+    """Build one attachment set per subject while preserving material identity."""
+    by_subject = {subject.subject_id: subject for subject in subjects}
+    by_id = {material.material_id: material for material in bundle.materials}
+    attachments, seen = [], set()
+    total = 0
+    for subject_id, material_ids in selections.items():
+        subject = by_subject.get(subject_id)
+        if subject is None:
+            raise ValueError("Evidence selection belongs to an unknown analysis subject")
+        selected_diff = (
+            subject.version.patch.material_id
+            if isinstance(subject, PullRequestSubject) and subject.version.patch
+            else None
+        )
+        for material_id in material_ids:
+            material = by_id.get(material_id)
+            if (
+                material is not None
+                and isinstance(subject, PullRequestSubject)
+                and material.kind == "code_diff"
+                and material_id != selected_diff
+            ):
+                raise ValueError("Evidence diff does not match the selected PR version")
+        representative = subject.activity_events[0].event_id
+        items = _items_for(bundle, representative, material_ids, as_of=as_of, limits=limits)
+        size = sum(len(item.text) for item in items)
+        if size > max_chars:
+            raise ValueError("Initial evidence exceeds character budget")
+        total += size
+        if total > max_total_chars:
+            raise ValueError("Initial evidence exceeds total character budget")
+        for item in items:
+            key = (subject_id, item.locator)
+            if key in seen:
+                raise ValueError("Duplicate evidence locator")
+            seen.add(key)
+            material = by_id[item.item_id]
+            attachments.append(
+                EvidenceAttachment(
+                    event_id=subject_id,
                     record_id=material.record_id,
                     material_id=material.material_id,
                     response_id=material.response_id,

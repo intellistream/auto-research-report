@@ -10,9 +10,8 @@ Three different losses are kept apart, because they mean different things:
   by budget, cutoff or eligibility. That is a coverage note, not an ungrounded card.
 
 A gap can be cleared by the review loop, but only by evidence that belongs to the
-same pull request: "some content arrived" is not "the missing evidence arrived". An
-item found at another PR, or at a locator that cannot be attributed to this event,
-leaves the gap blocking.
+same subject: the same GitHub PR or the same arXiv paper ID. "Some content arrived"
+is not "the missing evidence arrived"; an unrelated locator leaves the gap blocking.
 
 This block/clear boundary is a candidate rule for the Review maintainers to sign
 off. The conservative default — keep blocking — is what a missing sign-off falls
@@ -21,31 +20,31 @@ back to, and what the code does whenever attribution is uncertain.
 
 import re
 
-from sage_vllm_daily.schemas import EvidenceCard, card_pull_request
+from sage_vllm_daily.schemas import PaperEvent, PaperSubject, card_pull_request
 
 _PR_LOCATOR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/(?:pull|issues)/(\d+)")
+_ARXIV_LOCATOR = re.compile(r"^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/([^/?#]+)")
 
 
 def _belongs_to_event(item, card) -> bool:
     """Whether an item can be attributed to the card's event, not merely to its repo."""
     pull = card_pull_request(card)
     if pull is None:
-        # No PR identity means nothing can be attributed: keep the gap closed.
-        return False
+        event = getattr(card, "event", None)
+        if not isinstance(event, (PaperEvent, PaperSubject)):
+            return False
+        match = _ARXIV_LOCATOR.match(item.locator)
+        if not match:
+            return False
+        located = match.group(1).removesuffix(".pdf")
+        return located.removesuffix(event.version or "") == event.arxiv_id
     repository, number = pull
     match = _PR_LOCATOR.match(item.locator)
     return bool(match) and match.group(1) == repository and int(match.group(2)) == number
 
 
 def _covered_events(card) -> set[str]:
-    """The events a card speaks for: a unit may cover several, a legacy card one.
-
-    Gaps, truncation and omissions are recorded per event, so looking them up by the
-    card ID alone would miss every loss behind a unit card — including a paper whose
-    abstract arrived without usable text.
-    """
-    if isinstance(card, EvidenceCard) and card.unit is not None:
-        return set(card.unit.event_ids)
+    """Loss accounting follows the card/subject ID, not each activity event."""
     return {card.card_id}
 
 

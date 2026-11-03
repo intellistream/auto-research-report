@@ -18,7 +18,7 @@
 
 ## 职责与流程位置
 
-本节点只做三件事：按日筛事件、按共享资格判定选材料、组装 `PreparedInput`。它不发现候选、不做相关性筛选、不取网络数据——采集仍由 `collect` 与 `SourceRetrieval` 负责。
+本节点按日筛事件，用事件决定哪些来源对象入选；随后把 GitHub 事件按 `repository + pr_number` 聚合为 PR subject，把论文按 arXiv ID+版本聚合为 paper subject，再按共享资格判定选材料并组装 `PreparedInput`。它不发现候选、不做相关性筛选、不取网络数据——采集仍由 `collect` 与 `SourceRetrieval` 负责。
 
 ## 接口与初始化
 
@@ -36,7 +36,7 @@ def execute(self):
 | collection | `CollectionBundle`；必填 | 必须 `status=complete`，且已通过 `replay_collection` 校验 |
 | day | `date`；必填 | 报告日，用于事件筛选与截止时间 |
 | max_events | int，20 | 事件数量上限，超限直接失败 |
-| max_chars_per_event | int，8000 | 单个事件的证据字符上限 |
+| max_chars_per_event | int，8000 | 兼容参数名；采集包入口实际是单个 PR subject 的证据字符上限 |
 | max_total_chars | int，60000 | 整批证据字符上限 |
 
 ## 运行输入
@@ -45,10 +45,12 @@ def execute(self):
 | --- | --- |
 | 无 execute 参数 | 采集包在构造时提供 |
 | 事件资格 | 属于报告日窗口；`occurred_at <= 窗口结束` |
-| 材料资格 | 仅 `pr_body`/`issue_comment`/`review_comment`/`paper_abstract`；内容非空；`created_at`/`updated_at` 不晚于窗口结束；`captured_at` 不早于截止时间 |
+| 聚合与版本 | 同一 PR 的入选事件生成一个 `PullRequestSubject`；从可归因的归档 diff 中选择最新 head，不同版本不合并证据；没有 patch 时明确标记 `observed_record_without_patch` |
+| 论文版本 | 同一 arXiv ID+版本生成一个 `PaperSubject`；未固定版本不伪装成 `vN`，进入分析前明确失败 |
+| 材料资格 | `pr_body`/`issue_comment`/`review_comment`/`paper_abstract` 及 PR 选定版本的 `code_diff`；文本非空，时间不晚于截止点；其他版本 diff 进入 `omitted` |
 | 缺口判定 | 与材料资格共用同一判定函数，因此不会选出随后被校验拒绝的材料 |
-| diff 资格 | `code_diff` 只在归档内存在同 head 的 `commit` 且其时间不晚于截止时才算证据；否则按原因拒绝 |
-| 去重 | 同一事件内按 locator 去重（同一评论可能同时映射为 issue_comment 与 review_comment） |
+| diff 资格 | `code_diff` 只在归档内存在同 head 的 `commit` 且其时间不晚于截止时才算证据；内容包括文件路径、patch_status 与实际 hunk。API patch 可能截断，缺失时不猜测 |
+| 去重 | 同一 PR subject 内按 locator 去重（同一评论可能同时映射为 issue_comment 与 review_comment） |
 
 ## 运行输出
 
@@ -56,12 +58,12 @@ def execute(self):
 | --- | --- |
 | `snapshot` | typed projection：GitHub 事件沿用 `snapshot_v1`，arXiv 记录转为 `PaperEvent`（`retrieval/projection.py`）|
 | `events` | 当日事件，按发生时间排序；含 `RawEvent` 与 `PaperEvent` |
-| `units` | 仅当批次含论文时非空：每个事件一个 `AnalysisUnit`（论文用 arXiv 版本，GitHub 暂为 `@unknown:{event_id}`）；GitHub-only 批次为空，保持逐事件旧映射 |
-| `evidence` | `EvidenceAttachment` 列表：携带 event/record/material/response 身份与 `sha256`；`truncated` 标记是否只保留了前缀。`paper_abstract` 映射为 `EvidenceItem(source_type="arxiv_abstract")` |
-| `evidence_gaps` | `EvidenceGap` 列表：**零可用首轮证据**的事件一条，说明原因（记录缺失 / 无材料 / 材料不合格 / 字符预算）与被排除的材料 |
-| `omitted` | `OmittedMaterial` 列表：已有证据的事件里，因预算、截止时间或资格规则没有交付的材料；与 `evidence_gaps` 互斥 |
+| `subjects` | PR 或论文分析单元；PR 保留活动事件与 base/head/patch 覆盖，论文保留 ID、版本与论文事件 |
+| `evidence` | `EvidenceAttachment` 列表：`event_id` 在此入口承载 subject_id，并携带 record/material/response 身份与 `sha256`；`truncated` 标记预算前缀 |
+| `evidence_gaps` | `EvidenceGap` 列表：**零可用首轮证据**的 subject 一条，说明原因与被排除材料 |
+| `omitted` | 已有证据的 subject 里，因预算、截止时间、类型或版本隔离没有交付的材料；与 `evidence_gaps` 互斥 |
 | `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
-| `search` | 运行期计数（`events`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`），不属于版本化交接 |
+| `search` | 运行期计数（`events`/`pull_requests`/`papers`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`），不属于版本化交接；历史键名 `events_without_evidence` 的值现在是缺证据 subject ID |
 | 后续调用 | `StopSignal("search-events-complete")` |
 
 ## 异常与限制
@@ -71,7 +73,7 @@ def execute(self):
 - 材料缺失或超字符预算**不再失败**：先按整份材料取舍，放不下的那一份保留前缀并置 `truncated`；连 200 字符前缀都放不下时整份丢弃。丢弃后该事件若仍有证据则记入 `omitted`，只有完全没有证据才生成 `evidence_gaps`（`char_budget`）。原先一处空 PR 正文拖垮整批的问题已修正。
 - 缺口事件进入分析时不再把拼接正文当 `pr_body`：`body_semantics=flattened_summary` 使 `ResearchAgent.analyze` 收到 `body_fallback=False`，`ExplodeCards` 也不再补 `#body` 条目。
 - arXiv 论文以 `PaperEvent` 进入本算子：版本取自归档 Atom 条目，摘要缺失/晚于截止会转为缺口而不是静默丢弃；`PaperEvent` 不携带 repository/pr_number。
-- 论文不能是事件级卡片（没有 PR 正文与状态），因此含论文的批次统一用 `units` 表达。
+- 同一批次同一 PR 只生成一张卡；同一论文版本只生成一张卡。跨批次/跨日不在本节点合并。
 
 ## 状态与副作用
 
@@ -88,12 +90,18 @@ python examples/operators/run_examples.py --case SearchEvents
   "SearchEvents": {
     "events_in_1_1_example": 0,
     "evidence_in_1_1_example": 0,
+    "events_with_evidence": 2,
+    "pr_cards": 1,
+    "evidence_items": 3,
+    "evidence_kinds": ["diff", "issue_comment", "pr_body"],
+    "omitted_non_evidence_materials": 1,
+    "analyzed_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "failed_collection_guard": "ValueError"
   }
 }
 ```
 
-已提交的 1.1 示例没有事件，因此计数为 0；第二项演示不完整采集会被拒绝。带真实事件的路径见 `tests/test_search_events.py`。
+已提交的 1.1 文件示例没有事件，因此前两项为 0；同一案例另造两条当日事件、一份真实 hunk，验证它们聚合为一张 PR 卡并绑定 head。最后一项演示不完整采集会被拒绝。多版本选择、patch 缺失及跨算子路径见 `tests/test_search_events.py`。
 
 ## 验证依据与维护
 
