@@ -1,0 +1,2127 @@
+{
+  "scope": "Operational first-usable-attempt view; original failures remain archived, not a new independent run.",
+  "overall": {
+    "planned": 43,
+    "initial_correct": 13,
+    "final_correct": 13,
+    "confirmed_correct": 1,
+    "report_eligible_correct": 1,
+    "initial_failures": 15,
+    "final_missing": 15,
+    "unconfirmed": 42,
+    "wrong_to_correct": 0,
+    "initial_wrong_nonnull": 8,
+    "correct_to_wrong": 0,
+    "correct_to_missing": 0,
+    "prose_changed": 0,
+    "initial_accuracy": 0.3023255813953488,
+    "final_accuracy": 0.3023255813953488,
+    "correction_rate": 0.0,
+    "damage_rate": 0.0
+  },
+  "by_day": {
+    "2026-11-01": {
+      "planned": 9,
+      "initial_correct": 5,
+      "final_correct": 5,
+      "confirmed_correct": 1,
+      "report_eligible_correct": 1,
+      "initial_failures": 3,
+      "final_missing": 3,
+      "unconfirmed": 8,
+      "wrong_to_correct": 0,
+      "initial_wrong_nonnull": 0,
+      "correct_to_wrong": 0,
+      "correct_to_missing": 0,
+      "prose_changed": 0,
+      "initial_accuracy": 0.5555555555555556,
+      "final_accuracy": 0.5555555555555556,
+      "correction_rate": null,
+      "damage_rate": 0.0
+    },
+    "2026-11-02": {
+      "planned": 34,
+      "initial_correct": 8,
+      "final_correct": 8,
+      "confirmed_correct": 0,
+      "report_eligible_correct": 0,
+      "initial_failures": 12,
+      "final_missing": 12,
+      "unconfirmed": 34,
+      "wrong_to_correct": 0,
+      "initial_wrong_nonnull": 8,
+      "correct_to_wrong": 0,
+      "correct_to_missing": 0,
+      "prose_changed": 0,
+      "initial_accuracy": 0.23529411764705882,
+      "final_accuracy": 0.23529411764705882,
+      "correction_rate": 0.0,
+      "damage_rate": 0.0
+    }
+  },
+  "attempt_selection": [
+    {
+      "case_id": "2026-11-02-vllm-65178",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65182",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17147",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17489",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18447",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18915",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20567",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20574",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20613",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20615",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20643",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20668",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-01-vllm-60618",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-01-vllm-63174",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-01-vllm-64898",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-01-vllm-64905",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-01-vllm-64915",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-01-vllm-64927",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-01-vllm-64975",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    },
+    {
+      "case_id": "2026-11-01-vllm-ascend-20538",
+      "original": "production",
+      "effective": "recovery",
+      "rule": "No accepted initial, exclusively HTTP429 responses; no HTTP200 output rerolled"
+    }
+  ],
+  "rows": [
+    {
+      "case_id": "2026-11-02-vllm-56492",
+      "day": "2026-11-02",
+      "expected": "startup_model_prep",
+      "initial_section": "startup_model_prep",
+      "final_section": "startup_model_prep",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 22102,
+        "tool_calls": 0,
+        "seconds": 28.10239669997827
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-63440",
+      "day": "2026-11-02",
+      "expected": "speculative_decoding",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 19790,
+        "tool_calls": 0,
+        "seconds": 33.40264940002817
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-63927",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": "request_scheduling",
+      "final_section": "request_scheduling",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 19717,
+        "tool_calls": 0,
+        "seconds": 34.94971230000374
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-63971",
+      "day": "2026-11-02",
+      "expected": "pd_cache_handoff",
+      "initial_section": "decode",
+      "final_section": "decode",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 20213,
+        "tool_calls": 0,
+        "seconds": 30.832876600004965
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-64659",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 7860,
+        "tool_calls": 0,
+        "seconds": 24.897934899985557
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65004",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": "needs_review",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 21634,
+        "tool_calls": 0,
+        "seconds": 21.623525400005747
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65007",
+      "day": "2026-11-02",
+      "expected": "speculative_decoding",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 20605,
+        "tool_calls": 0,
+        "seconds": 29.43319579999661
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65013",
+      "day": "2026-11-02",
+      "expected": "prefill",
+      "initial_section": "decode",
+      "final_section": "decode",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 21453,
+        "tool_calls": 0,
+        "seconds": 27.60400610000943
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65016",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": "request_scheduling",
+      "final_section": "request_scheduling",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 18796,
+        "tool_calls": 1,
+        "seconds": 36.65681330001098
+      },
+      "github_responses": 2
+    },
+    {
+      "case_id": "2026-11-02-vllm-65026",
+      "day": "2026-11-02",
+      "expected": "startup_model_prep",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 3695,
+        "tool_calls": 0,
+        "seconds": 10.792151600006036
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65028",
+      "day": "2026-11-02",
+      "expected": "output_reclamation",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 4164,
+        "tool_calls": 0,
+        "seconds": 13.721249299996998
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65030",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": "request_scheduling",
+      "final_section": "request_scheduling",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 18277,
+        "tool_calls": 0,
+        "seconds": 22.13298140000552
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65037",
+      "day": "2026-11-02",
+      "expected": "output_reclamation",
+      "initial_section": "output_reclamation",
+      "final_section": "output_reclamation",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 18198,
+        "tool_calls": 0,
+        "seconds": 28.48256359997322
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65082",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": "decode",
+      "final_section": "decode",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 16982,
+        "tool_calls": 0,
+        "seconds": 25.974871399987023
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65084",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": "startup_model_prep",
+      "final_section": "startup_model_prep",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 20450,
+        "tool_calls": 0,
+        "seconds": 38.94804610000574
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65086",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": "request_scheduling",
+      "final_section": "request_scheduling",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 18213,
+        "tool_calls": 0,
+        "seconds": 25.288641600025585
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65102",
+      "day": "2026-11-02",
+      "expected": "speculative_decoding",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 12055,
+        "tool_calls": 0,
+        "seconds": 31.354582500003744
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65103",
+      "day": "2026-11-02",
+      "expected": "speculative_decoding",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 11827,
+        "tool_calls": 0,
+        "seconds": 29.60392029999639
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65128",
+      "day": "2026-11-02",
+      "expected": "prefill",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": "needs_review",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 17748,
+        "tool_calls": 0,
+        "seconds": 26.525605200004065
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65166",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": "request_scheduling",
+      "final_section": "request_scheduling",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 15282,
+        "tool_calls": 0,
+        "seconds": 54.1913971999893
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65178",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": "prefill",
+      "final_section": "prefill",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 20746,
+        "tool_calls": 0,
+        "seconds": 29.00815749997855
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65182",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": "speculative_decoding",
+      "final_section": "speculative_decoding",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 18890,
+        "tool_calls": 0,
+        "seconds": 26.28456410000217
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17147",
+      "day": "2026-11-02",
+      "expected": "speculative_decoding",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 7757,
+        "tool_calls": 0,
+        "seconds": 15.105772800015984
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17489",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": "decode",
+      "final_section": "decode",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 17264,
+        "tool_calls": 0,
+        "seconds": 30.087021699990146
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18447",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": "needs_review",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 18152,
+        "tool_calls": 0,
+        "seconds": 25.946444300032454
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18915",
+      "day": "2026-11-02",
+      "expected": "startup_model_prep",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 5159,
+        "tool_calls": 0,
+        "seconds": 11.291308600018965
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "day": "2026-11-02",
+      "expected": "prefill",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": "needs_review",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 19821,
+        "tool_calls": 0,
+        "seconds": 28.76321899998584
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20567",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": "prefill",
+      "final_section": "prefill",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 16969,
+        "tool_calls": 0,
+        "seconds": 26.626035699999193
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20574",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 4373,
+        "tool_calls": 0,
+        "seconds": 13.314795500016771
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20613",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 3946,
+        "tool_calls": 0,
+        "seconds": 14.402389900002163
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20615",
+      "day": "2026-11-02",
+      "expected": "speculative_decoding",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 6381,
+        "tool_calls": 0,
+        "seconds": 14.76177579999785
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20629",
+      "day": "2026-11-02",
+      "expected": "prefill",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": "needs_review",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 4706,
+        "tool_calls": 0,
+        "seconds": 10.358192300016526
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20643",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": "needs_review",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 20827,
+        "tool_calls": 0,
+        "seconds": 26.439996700006304
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20668",
+      "day": "2026-11-02",
+      "expected": "decode",
+      "initial_section": "request_scheduling",
+      "final_section": "request_scheduling",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 19752,
+        "tool_calls": 0,
+        "seconds": 30.866754600021522
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-01-vllm-60618",
+      "day": "2026-11-01",
+      "expected": "prefill",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": "needs_review",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 23987,
+        "tool_calls": 0,
+        "seconds": 19.66204819997074
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-01-vllm-63174",
+      "day": "2026-11-01",
+      "expected": "startup_model_prep",
+      "initial_section": "startup_model_prep",
+      "final_section": "startup_model_prep",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 19070,
+        "tool_calls": 0,
+        "seconds": 28.064531700016232
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-01-vllm-63842",
+      "day": "2026-11-01",
+      "expected": "request_scheduling",
+      "initial_section": "request_scheduling",
+      "final_section": "request_scheduling",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 20361,
+        "tool_calls": 0,
+        "seconds": 31.535279899981106
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-01-vllm-64898",
+      "day": "2026-11-01",
+      "expected": "prefill",
+      "initial_section": "prefill",
+      "final_section": "prefill",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 29146,
+        "tool_calls": 0,
+        "seconds": 19.664160299987998
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-01-vllm-64905",
+      "day": "2026-11-01",
+      "expected": "decode",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 7220,
+        "tool_calls": 0,
+        "seconds": 16.131754500005627
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-01-vllm-64915",
+      "day": "2026-11-01",
+      "expected": "speculative_decoding",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 9675,
+        "tool_calls": 0,
+        "seconds": 31.163222300005145
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-01-vllm-64927",
+      "day": "2026-11-01",
+      "expected": "request_scheduling",
+      "initial_section": "request_scheduling",
+      "final_section": "request_scheduling",
+      "final_status": "proposed",
+      "review_status": "escalated",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 19871,
+        "tool_calls": 1,
+        "seconds": 32.59567179999431
+      },
+      "github_responses": 2
+    },
+    {
+      "case_id": "2026-11-01-vllm-64975",
+      "day": "2026-11-01",
+      "expected": "output_reclamation",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 4987,
+        "tool_calls": 0,
+        "seconds": 15.573342899995623
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-01-vllm-ascend-20538",
+      "day": "2026-11-01",
+      "expected": "startup_model_prep",
+      "initial_section": "startup_model_prep",
+      "final_section": "startup_model_prep",
+      "final_status": "confirmed",
+      "review_status": "auto_passed",
+      "initial_correct": true,
+      "final_correct": true,
+      "confirmed_correct": true,
+      "eligible_correct": true,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": false,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 12138,
+        "tool_calls": 0,
+        "seconds": 21.168757200008258
+      },
+      "github_responses": 0
+    }
+  ],
+  "execution_details": [
+    {
+      "case_id": "2026-11-02-vllm-56492",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为KV缓存分配机制，所在环节为服务启动时的显存定容与预热。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-63440",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-63927",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为Offload事件元数据追踪器，位于调度器GC处理环节",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-63971",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为 Mooncake 连接器在解码阶段的缓存复用逻辑",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-64659",
+      "attempt": "production",
+      "http_statuses": [
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65004",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "栏目候选缺失或格式/引用无效，需要依据主要改动位置重新分类。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65007",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65013",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动针对重放KV预写阶段的计算内核，属于Decode阶段前的特定计算优化。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65016",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为多模态预处理执行器，位于请求接入与视觉输入准备环节。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode",
+        "SearchAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65026",
+      "attempt": "production",
+      "http_statuses": [
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65028",
+      "attempt": "production",
+      "http_statuses": [
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65030",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为视觉编码器输入处理逻辑，属于请求接入与视觉输入准备环节。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65037",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为流式响应文本累积逻辑，位于输出返回环节。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65082",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为OffloadingConnector中的描述符构建逻辑，作用于Decode阶段的CPU-GPU数据搬运准备环节。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65084",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为编码器CUDA图缓冲区管理，属于模型启动时的图捕获与内存准备环节。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65086",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为请求接入阶段的滑动窗口前缀缓存查找逻辑，位于EngineCore调度器路径。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65102",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65103",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65128",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "栏目候选缺失或格式/引用无效，需要依据主要改动位置重新分类。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65166",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为请求接入时的输入验证逻辑，位于运行前主机元数据归集与调度环节。",
+      "terminal_guard": "node_error",
+      "terminal_reason": "node_error: ReviewAgentNode (HarnessError)",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65178",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为预填充阶段的DCP稀疏索引器top-k合并内核，主要解决输入上下文处理中的计算与内存开销。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-65182",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为Mamba2推测解码路径中的CUDA图输入元数据拷贝与绑定机制",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17147",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17489",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动作用于解码阶段的 Q 投影计算与通信路径",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18447",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "栏目候选缺失或格式/引用无效，需要依据主要改动位置重新分类。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18915",
+      "attempt": "recovery",
+      "http_statuses": [
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "栏目候选缺失或格式/引用无效，需要依据主要改动位置重新分类。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20567",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为 Prefill 阶段的键值索引内核及量化路径",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20574",
+      "attempt": "recovery",
+      "http_statuses": [
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20613",
+      "attempt": "recovery",
+      "http_statuses": [
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20615",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20629",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        429
+      ],
+      "initial_reason": "栏目候选缺失或格式/引用无效，需要依据主要改动位置重新分类。",
+      "terminal_guard": "node_error",
+      "terminal_reason": "node_error: ReviewAgentNode (HarnessError)",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20643",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "栏目候选缺失或格式/引用无效，需要依据主要改动位置重新分类。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20668",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为请求槽位映射与内存分配，发生在运行前主机元数据归集与调度准备环节。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode",
+        "SearchAgentNode",
+        "ResearchAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-60618",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "栏目候选缺失或格式/引用无效，需要依据主要改动位置重新分类。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-63174",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为模型加载器（loaders）及权重处理逻辑，发生在服务启动前的模型准备环节。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-63842",
+      "attempt": "production",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为引擎输入线程的哈希计算逻辑，所在环节为请求接入与运行前主机元数据准备。",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-64898",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "initial_reason": "改动针对预填充阶段的上投影与门控混合计算内核",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-64905",
+      "attempt": "recovery",
+      "http_statuses": [
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-64915",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-64927",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为调度器接纳逻辑，位于请求接入与调度环节",
+      "terminal_guard": "budget",
+      "terminal_reason": "budget: tokens limit reached",
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode",
+        "SearchAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-64975",
+      "attempt": "recovery",
+      "http_statuses": [
+        200
+      ],
+      "initial_reason": null,
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    },
+    {
+      "case_id": "2026-11-01-vllm-ascend-20538",
+      "attempt": "recovery",
+      "http_statuses": [
+        200,
+        200,
+        200
+      ],
+      "initial_reason": "改动对象为KV Pool启动时的初始化顺序，属于服务启动与模型准备环节。",
+      "terminal_guard": null,
+      "terminal_reason": null,
+      "executed_nodes": [
+        "MergeRework",
+        "ReviewAgentNode"
+      ],
+      "report_content_present_initial": false,
+      "report_content_present_final": false
+    }
+  ]
+}

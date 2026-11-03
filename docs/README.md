@@ -28,6 +28,7 @@ Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/a
 | 材料、事实与表格编译 | [统一表格观测、固定事实字段与真实 Qwen 评阅](agent-loop-facts-tables-20261102.md)，包含所有失败和可重放归档 |
 | 逐断言绑定与分句审查 | [同源提取、前提保留与有限修订](agent-loop-claims-20261103.md)，区分模型误判、程序验收和服务失败 |
 | 冻结版本与整稿对照 | [同材料复测及完整阅读稿评估](agent-loop-validation-20261103.md)，区分诊断收益与日报质量，不再按少数失败样例叠加规则 |
+| 一级栏目分类在线验证 | [43 个真实 PR 的初判与环路对照](report-section-validation-20261103.md)，含限流恢复、预算失败、漏字段和标签争议；当前未通过上线效果验收 |
 | 评估 | [examples/eval](../examples/eval/README.md) |
 | 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |

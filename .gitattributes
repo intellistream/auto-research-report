@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Frozen evaluation records and their byte-level hashes must survive checkout.
+docs/quality-cases/report-sections-20261103/** -text whitespace=cr-at-eol

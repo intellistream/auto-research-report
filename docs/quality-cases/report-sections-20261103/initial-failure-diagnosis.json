@@ -1,0 +1,1288 @@
+{
+  "production": [
+    {
+      "case_id": "2026-11-02-vllm-56492",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "startup_model_prep",
+          "reason": "改动对象为KV缓存分配机制，所在环节为服务启动时的显存定容与预热。",
+          "evidence_span_ids": [
+            "s2",
+            "s8",
+            "s11",
+            "s14"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-63440",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        null,
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为DSpark验证步骤的专用内核，作用于推测解码的验证环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s12",
+            "s15"
+          ]
+        }
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "BudgetExceeded",
+        "detail": "Card budget exceeded: tokens; used={'tokens': 19790, 'tool_calls': 0, 'seconds': 0.0}"
+      },
+      "replayed_responses": 2
+    },
+    {
+      "case_id": "2026-11-02-vllm-63927",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "request_scheduling",
+          "reason": "改动对象为Offload事件元数据追踪器，位于调度器GC处理环节",
+          "evidence_span_ids": [
+            "s2",
+            "s9"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-63971",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "decode",
+          "reason": "改动对象为 Mooncake 连接器在解码阶段的缓存复用逻辑",
+          "evidence_span_ids": [
+            "s2",
+            "s4",
+            "s9"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-64659",
+      "http_statuses": [
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": [],
+      "replay_error": {
+        "type": "ValueError",
+        "detail": "Analysis introduced numbers absent from evidence"
+      },
+      "replayed_responses": 1
+    },
+    {
+      "case_id": "2026-11-02-vllm-65004",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65007",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为推测解码的Markov采样与验证逻辑，位于推理生成流程的草稿与验证环节。",
+          "evidence_span_ids": [
+            "s3",
+            "s4",
+            "s14"
+          ]
+        },
+        null
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "BudgetExceeded",
+        "detail": "Card budget exceeded: tokens; used={'tokens': 20605, 'tool_calls': 0, 'seconds': 0.0}"
+      },
+      "replayed_responses": 2
+    },
+    {
+      "case_id": "2026-11-02-vllm-65013",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "decode",
+          "reason": "改动针对重放KV预写阶段的计算内核，属于Decode阶段前的特定计算优化。",
+          "evidence_span_ids": [
+            "s3",
+            "s10"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65016",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "request_scheduling",
+          "reason": "改动对象为多模态预处理执行器，位于请求接入与视觉输入准备环节。",
+          "evidence_span_ids": [
+            "s2"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65026",
+      "http_statuses": [
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "startup_model_prep",
+          "reason": "改动对象为内核编译缓存，位于服务启动与模型准备环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s10"
+          ]
+        }
+      ],
+      "validation_feedback": [],
+      "replay_error": {
+        "type": "ValueError",
+        "detail": "Analysis introduced numbers absent from evidence"
+      },
+      "replayed_responses": 1
+    },
+    {
+      "case_id": "2026-11-02-vllm-65028",
+      "http_statuses": [
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "output_reclamation",
+          "reason": "改动对象为Rust前端SSE流式响应序列化，位于输出返回环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s7"
+          ]
+        }
+      ],
+      "validation_feedback": [],
+      "replay_error": {
+        "type": "ValueError",
+        "detail": "Analysis introduced numbers absent from evidence"
+      },
+      "replayed_responses": 1
+    },
+    {
+      "case_id": "2026-11-02-vllm-65030",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "request_scheduling",
+          "reason": "改动对象为视觉编码器输入处理逻辑，属于请求接入与视觉输入准备环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s9"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65037",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "output_reclamation",
+          "reason": "改动对象为流式响应文本累积逻辑，位于输出返回环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s4",
+            "s5"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65082",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "decode",
+          "reason": "改动对象为OffloadingConnector中的描述符构建逻辑，作用于Decode阶段的CPU-GPU数据搬运准备环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s7"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65084",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "startup_model_prep",
+          "reason": "改动对象为编码器CUDA图缓冲区管理，属于模型启动时的资源准备与编译预热环节。",
+          "evidence_span_ids": [
+            "s3",
+            "s5",
+            "s6"
+          ]
+        },
+        {
+          "section_id": "startup_model_prep",
+          "reason": "改动对象为编码器CUDA图缓冲区管理，属于模型启动时的图捕获与内存准备环节。",
+          "evidence_span_ids": [
+            "s3",
+            "s5",
+            "s6"
+          ]
+        }
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"evidence_level\"], \"type\": \"missing\"}]\n</untrusted_source>"
+      ]
+    },
+    {
+      "case_id": "2026-11-02-vllm-65086",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "request_scheduling",
+          "reason": "改动对象为请求接入阶段的滑动窗口前缀缓存查找逻辑，位于EngineCore调度器路径。",
+          "evidence_span_ids": [
+            "s3",
+            "s17",
+            "s18"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65102",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        null,
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为推测解码中的验证采样内核及数据加载逻辑",
+          "evidence_span_ids": [
+            "s3",
+            "s6",
+            "s9"
+          ]
+        }
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "HarnessError",
+        "detail": "Model output failed schema validation after bounded retries"
+      },
+      "replayed_responses": 2
+    },
+    {
+      "case_id": "2026-11-02-vllm-65103",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为推测解码中的验证内核，位于speculative_decoding环节。",
+          "evidence_span_ids": [
+            "s3",
+            "s11"
+          ]
+        },
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为推测解码中的验证内核，位于speculative_decoding环节。",
+          "evidence_span_ids": [
+            "s3",
+            "s4",
+            "s11"
+          ]
+        }
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}, {\"loc\": [\"evidence_level\"], \"type\": \"missing\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "HarnessError",
+        "detail": "Model output failed schema validation after bounded retries"
+      },
+      "replayed_responses": 2
+    },
+    {
+      "case_id": "2026-11-02-vllm-65128",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65166",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "request_scheduling",
+          "reason": "改动对象为请求接入时的输入验证逻辑，位于运行前主机元数据归集与调度环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s4"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65178",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65182",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17147",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17489",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18447",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18915",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20567",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20574",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20613",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20615",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20629",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20643",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20668",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-60618",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-63174",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-63842",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "request_scheduling",
+          "reason": "改动对象为引擎输入线程的哈希计算逻辑，所在环节为请求接入与运行前主机元数据准备。",
+          "evidence_span_ids": [
+            "s3",
+            "s5"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-64898",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-64905",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-64915",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-64927",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-64975",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-ascend-20538",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    }
+  ],
+  "budget-diagnostic": [
+    {
+      "case_id": "2026-11-02-vllm-56492",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-63440",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-63927",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-63971",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65037",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "http_statuses": [
+        429
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        "unparseable"
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20613",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "decode",
+          "reason": "改动对象为 GDN 注意力元数据构建器，位于解码步骤的元数据准备环节。",
+          "evidence_span_ids": [
+            "s1"
+          ]
+        },
+        {
+          "section_id": "decode",
+          "reason": "改动对象为 GDN 注意力元数据构建，发生在 Decode 常规生成环节。",
+          "evidence_span_ids": [
+            "s1"
+          ]
+        }
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "HarnessError",
+        "detail": "Model output failed schema validation after bounded retries"
+      },
+      "replayed_responses": 2
+    }
+  ],
+  "recovery": [
+    {
+      "case_id": "2026-11-02-vllm-65178",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "prefill",
+          "reason": "改动对象为预填充阶段的DCP稀疏索引器top-k合并内核，主要解决输入上下文处理中的计算与内存开销。",
+          "evidence_span_ids": [
+            "s2",
+            "s8",
+            "s9"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65182",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为Mamba2推测解码路径中的CUDA图输入元数据拷贝与绑定机制",
+          "evidence_span_ids": [
+            "s2",
+            "s7",
+            "s30"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17147",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为草稿重排序器，位于推测解码流程的验证前阶段",
+          "evidence_span_ids": [
+            "s2"
+          ]
+        },
+        null
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "HarnessError",
+        "detail": "Model output failed schema validation after bounded retries"
+      },
+      "replayed_responses": 2
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17489",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "decode",
+          "reason": "改动作用于解码阶段的 Q 投影计算与通信路径",
+          "evidence_span_ids": [
+            "s1",
+            "s2"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18447",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18915",
+      "http_statuses": [
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "startup_model_prep",
+          "reason": "改动对象为权重更新引擎，所在环节为服务启动与模型准备阶段的权重加载与更新。",
+          "evidence_span_ids": [
+            "s2",
+            "s3",
+            "s5",
+            "s6"
+          ]
+        }
+      ],
+      "validation_feedback": [],
+      "replay_error": {
+        "type": "ValueError",
+        "detail": "Analysis introduced numbers absent from evidence"
+      },
+      "replayed_responses": 1
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20567",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "prefill",
+          "reason": "改动对象为 Prefill 阶段的键值索引内核及量化路径",
+          "evidence_span_ids": [
+            "s2",
+            "s6"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20574",
+      "http_statuses": [
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": [],
+      "replay_error": {
+        "type": "ValueError",
+        "detail": "Analysis introduced numbers absent from evidence"
+      },
+      "replayed_responses": 1
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20613",
+      "http_statuses": [
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "decode",
+          "reason": "改动对象为GDN注意力元数据构建器，位于Decode步骤的host侧计算环节",
+          "evidence_span_ids": [
+            "s1"
+          ]
+        }
+      ],
+      "validation_feedback": [],
+      "replay_error": {
+        "type": "ValueError",
+        "detail": "Analysis introduced numbers absent from evidence"
+      },
+      "replayed_responses": 1
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20615",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为推测解码中的RecoverSSM验证记录内存分配，位于推测解码执行环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s5"
+          ]
+        },
+        null
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "HarnessError",
+        "detail": "Model output failed schema validation after bounded retries"
+      },
+      "replayed_responses": 2
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20643",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20668",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "request_scheduling",
+          "reason": "改动对象为请求槽位映射与内存分配，发生在运行前主机元数据归集与调度准备环节。",
+          "evidence_span_ids": [
+            "s3",
+            "s4"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-60618",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-63174",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "startup_model_prep",
+          "reason": "改动对象为模型加载器（loaders）及权重处理逻辑，发生在服务启动前的模型准备环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s7",
+            "s9"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-64898",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "prefill",
+          "reason": "改动针对预填充阶段的上投影与门控混合计算内核",
+          "evidence_span_ids": [
+            "s2",
+            "s3",
+            "s6",
+            "s8",
+            "s11"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-64905",
+      "http_statuses": [
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": [],
+      "replay_error": {
+        "type": "ValueError",
+        "detail": "Analysis introduced numbers absent from evidence"
+      },
+      "replayed_responses": 1
+    },
+    {
+      "case_id": "2026-11-01-vllm-64915",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为固定宽度推测解码中的解码图重放机制",
+          "evidence_span_ids": [
+            "s2",
+            "s3"
+          ]
+        },
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为固定宽度推测解码中的解码图复用机制",
+          "evidence_span_ids": [
+            "s2",
+            "s3"
+          ]
+        }
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "HarnessError",
+        "detail": "Model output failed schema validation after bounded retries"
+      },
+      "replayed_responses": 2
+    },
+    {
+      "case_id": "2026-11-01-vllm-64927",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "request_scheduling",
+          "reason": "改动对象为调度器接纳逻辑，位于请求接入与调度环节",
+          "evidence_span_ids": [
+            "s2"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-01-vllm-64975",
+      "http_statuses": [
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "output_reclamation",
+          "reason": "改动对象为Mamba状态块，所在环节为请求结束后的状态回收与块池管理。",
+          "evidence_span_ids": [
+            "s3",
+            "s5"
+          ]
+        }
+      ],
+      "validation_feedback": [],
+      "replay_error": {
+        "type": "ValueError",
+        "detail": "Analysis introduced numbers absent from evidence"
+      },
+      "replayed_responses": 1
+    },
+    {
+      "case_id": "2026-11-01-vllm-ascend-20538",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "startup_model_prep",
+          "reason": "改动对象为KV Pool启动时的初始化顺序，属于服务启动与模型准备环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s3",
+            "s4",
+            "s5",
+            "s6",
+            "s7",
+            "s9",
+            "s11"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    }
+  ],
+  "budget-recovery": [
+    {
+      "case_id": "2026-11-02-vllm-63440",
+      "http_statuses": [
+        200,
+        200
+      ],
+      "accepted": false,
+      "response_report_sections": [
+        {
+          "section_id": "speculative_decoding",
+          "reason": "改动对象为DSpark验证步骤的专用内核，位于推测解码流程中。",
+          "evidence_span_ids": [
+            "s2",
+            "s13",
+            "s15"
+          ]
+        },
+        null
+      ],
+      "validation_feedback": [
+        "Output schema validation failed. Correct these errors: <untrusted_source id=\"validation-errors\">\n[{\"loc\": [\"category\"], \"type\": \"literal_error\"}]\n</untrusted_source>"
+      ],
+      "replay_error": {
+        "type": "HarnessError",
+        "detail": "Model output failed schema validation after bounded retries"
+      },
+      "replayed_responses": 2
+    },
+    {
+      "case_id": "2026-11-02-vllm-63927",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        null
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-63971",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "pd_cache_handoff",
+          "reason": "改动对象为Mooncake连接器，主要解决P/D分离部署中解码阶段缓存交接（前缀复用）问题。",
+          "evidence_span_ids": [
+            "s2",
+            "s4",
+            "s9"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-65037",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "output_reclamation",
+          "reason": "改动对象为流式响应输出的文本累积逻辑，位于输出返回环节。",
+          "evidence_span_ids": [
+            "s2",
+            "s4",
+            "s5"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "http_statuses": [
+        200
+      ],
+      "accepted": true,
+      "response_report_sections": [
+        {
+          "section_id": "prefill",
+          "reason": "主要改动针对 Prefill 阶段的矩阵计算和 KV gather 优化",
+          "evidence_span_ids": [
+            "s2",
+            "s4",
+            "s17"
+          ]
+        }
+      ],
+      "validation_feedback": []
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "budget-diagnostic-artifacts.json.gz": "a0b58f4481b9677445207f0ddf838403db225f9c142ed922c2a578a22d039c42",
+  "budget-diagnostic-assessment.json": "d130f7792c199213ad4ca8acb17f4b3810fafb2bbe9f81c87b2992402db5bb14",
+  "budget-effective-assessment.json": "c6a1cff4d540a2487edda6fcea8ff034df9533eab8322e7d89956a4d9dfcdb42",
+  "budget-recovery-artifacts.json.gz": "5d4638c1b9d754f8a0b4a6291b83e383494cc2ed9cfdb7c4d36acf08fa6852f4",
+  "budget-recovery-assessment.json": "73ce218dcbec3f989b50b7f4137d44224d59ab5b12cf5b6d0aa280894a8ba9d0",
+  "diagnose_initial.py": "8de748b0aadf82892104d6a274166fc8f5012d2b097c436ff29c2012a200d26c",
+  "effective-assessment.json": "5bf98d3aee1c5a43ca13d4ff38d086fcaf5b0043a46fb7ad7c1f3bc2a0417390",
+  "initial-failure-diagnosis.json": "b57d08384a868edd5e05d1faf8a28e16303ad75e156be240604e9bccf8be4472",
+  "prepared/evaluator_labels.json": "883a310a61747c8cadf8d9a7722e25ce9deb03c10c18b951fc8068647657709d",
+  "prepared/inputs/2026-11-01.json": "a5042701ae6b6e3f011789961416699477838d4b5b6f7f2e696a2fb45b7c0bf7",
+  "prepared/inputs/2026-11-02.json": "65c672a52d0bbcc2726925bea3ce8456b7a980155e445b327d786388aa35aa52",
+  "prepared/manifest.json": "95b25595666bb6890c44556b0f3cd35b5ca3a9cd5f0c9735e14dc52093379607",
+  "production-artifacts.json.gz": "b6dad1997bdf2917faea4421a908af9aab99b175f3ab74b3c080d2de4399fcb4",
+  "production-assessment.json": "e93844466577ad63dc869446f0ea18b13b09067bb6ed5ff880ad2480678625c0",
+  "publish_assessment.py": "ee4796a41ba28bb22e841254718f45ebbcc4e62b6709e56a79031144d5754fbe",
+  "README.md": "f442d054133d8022cbe488c98e6cba24387f8d420fae2321fe9e9bedfec3a3c0",
+  "recovery-artifacts.json.gz": "b422b1ecd7e9870287219e7cdce816c5674b45102e98d0d9a2f91b515b912bfb",
+  "recovery-assessment.json": "8b6a4d3e824b8ba948e7b83ceeff1ed044a31fa84797ec9272ae6352c3538270",
+  "run_budget_diagnostic.py": "087e49920818d32ab66a54a80cb74cec25f6f3fa5c030e1d650a9c4801bcc4f7",
+  "run_budget_recovery.py": "78efff34d69cc24409dbf41366205b9a7f19b1ff2f702cd0c7e8bde0750f62a9",
+  "source-review.md": "0f2a969bd216b93ff8c72071473fae6b80671db9c47a1b8ac43236c6e2ec5668"
+}

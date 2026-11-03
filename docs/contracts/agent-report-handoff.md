@@ -19,7 +19,7 @@ report = compose_report(day, cards, synthetic=False, profile=profile)
 
 新布局固定十章：一二为总览/流程图的汇总接口（本次不自动生成内容），三至十来自注册表。`StructuredReport.pending_entries`保留未放行或未确认分类条目，不新增正文第十一章；待处理项存在时报告审查不能通过。`event_chains`保留同一PR的事件ID链；分类一致且全部可用时选occurred_at、observed_at、card_id排序最新的Card展示，分类冲突则整组留待处理，不覆盖冲突。摘要引用不等于重复放置PR正文。
 
-Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。模型分类准确性仍需在线迁移评阅；Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)，不应把章标题或人工“环节定位”文本当作评测输入。
+Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。已完成[43个真实PR的在线初判与环路对照](../report-section-validation-20261103.md)：默认预算下仅1个案例完成正确分类确认并放行，当前功能尚未通过效果验收。Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)；其中33个工程条目涉及34个PR，3条为论文。不应把章标题或人工“环节定位”文本当作评测输入。
 
 ## 直接读取什么
 
