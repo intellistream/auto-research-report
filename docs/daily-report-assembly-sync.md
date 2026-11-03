@@ -12,7 +12,7 @@
 | 主责与接收评审 | docs/contributing/ownership.md、project-layout.md | 已登记报告领域入口、上游交付职责和评审方；用户接口审核/全局协作继续，未认领harness |
 | 安装和CI | pyproject.toml、.github/workflows/ci.yml | report可选依赖和包内提示词/母版已登记；CI启用report依赖和Linux CJK字体。本次实际执行为本地WSL，未声称远端CI已跑 |
 
-本地验证包括43个报告针对性测试、1282个全量pytest通过（2条既有warnings）、ruff check/format、18个旧算子示例、旧fixture demo、编译与diff检查。真实调用只用8项合成输入，5次请求5969 token；程序不证明语义质量。Word逐页查看是开发QA，运行清单仍如实记录运行时未做页面视觉检查。
+当前本地验证包括51个报告针对性测试、1290个全量pytest通过（2条既有warnings）、ruff check/format、18个旧算子示例、旧fixture demo、编译与diff检查。真实调用只用8项合成输入，5次请求5969 token；程序不证明语义质量。Word逐页查看是开发QA，运行清单仍如实记录运行时未做页面视觉检查。
 
 ## 完整归纳增量核对
 
@@ -24,3 +24,5 @@
 归纳因果关系修订：assembly.py改为逐项传原始章节/标题/三段，不发送生成的组标题；generation.py及summary.md同步，仍返回完整正文。调用输入测试核对无组标题污染；报告与响应0.2不变，已保存的旧运行不覆盖。
 
 草稿提交前核对：取消固定两段/字数限制并同步运行说明；上游尚未接通、语义生成问题和旧内嵌编号引用列入Draft限制。当前源码、Schema、合成fixture和示例纳入Git，个人key与实跑outputs不纳入。
+
+PR #26 合并整理：固定模板、图母版与本阶段实现统一保留在同一个Draft PR，未另建实现PR。实跑日志、个人配置、26项日报反构材料留本地，不纳入提交。上游字段交付、语义生成质量与内嵌旧编号引用继续明确标为待完成。
