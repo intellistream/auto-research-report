@@ -113,6 +113,7 @@ def run_daily_report(input_path, output, generator, *, font_files=None):
         stage("export_checks")
         verify_exports(report, output)
         manifest["checks"]["markdown_word_text_sources_image"] = "passed"
+        manifest["checks"]["word_font_settings"] = "passed"
         manifest["checks"]["page_layout"] = "not_checked_by_runtime"
         manifest["status"] = "completed_program_checks"
     except Exception as error:

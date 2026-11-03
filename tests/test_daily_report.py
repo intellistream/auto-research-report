@@ -303,6 +303,7 @@ def test_end_to_end_offline_exports_failure_status_and_no_overwrite(tmp_path, mo
     assert status["status"] == "completed_program_checks"
     assert status["semantic_quality"] == "not_assessed"
     assert status["checks"]["page_layout"] == "not_checked_by_runtime"
+    assert status["checks"]["word_font_settings"] == "passed"
     report = assemble(batch, ReplayGenerator(replies))
     verify_exports(report, output)
     with pytest.raises(FileExistsError):
@@ -475,3 +476,39 @@ def test_shared_transport_plain_mode_retains_stop_and_credential_guards(
             with pytest.raises(HarnessError):
                 action()
         assert "offline-key" not in client.trace.to_jsonl()
+
+
+@pytest.mark.parametrize("target", ["defaults", "heading", "linked_heading", "text_run"])
+def test_word_font_theme_overrides_are_rejected(tmp_path, target):
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile
+
+    pytest.importorskip("docx")
+    pytest.importorskip("resvg_py")
+    batch, replies = fixture()
+    output = tmp_path / "fonts"
+    run_daily_report(INPUT, output, ReplayGenerator(replies))
+    report = assemble(batch, ReplayGenerator(replies))
+    path = output / "report.docx"
+    with ZipFile(path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    part = "word/document.xml" if target == "text_run" else "word/styles.xml"
+    root = ET.fromstring(parts[part])
+    selectors = {
+        "defaults": f"{w}docDefaults/{w}rPrDefault/{w}rPr/{w}rFonts",
+        "heading": f"{w}style[@{w}styleId='Heading3']/{w}rPr/{w}rFonts",
+        "linked_heading": f"{w}style[@{w}styleId='Heading3Char']/{w}rPr/{w}rFonts",
+        "text_run": f".//{w}r/{w}rPr/{w}rFonts",
+    }
+    # An explicit font alongside eastAsiaTheme reproduces the original defect:
+    # office applications can choose the theme font instead of Microsoft YaHei.
+    fonts = root.find(selectors[target])
+    assert fonts is not None and fonts.get(w + "eastAsia") == "Microsoft YaHei"
+    fonts.set(w + "eastAsiaTheme", "majorEastAsia")
+    parts[part] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    with ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    with pytest.raises(ValueError, match="Word font"):
+        verify_exports(report, output)

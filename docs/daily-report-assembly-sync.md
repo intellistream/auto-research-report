@@ -26,3 +26,14 @@
 草稿提交前核对：取消固定两段/字数限制并同步运行说明；上游尚未接通、语义生成问题和旧内嵌编号引用列入Draft限制。当前源码、Schema、合成fixture和示例纳入Git，个人key与实跑outputs不纳入。
 
 PR #26 合并整理：固定模板、图母版与本阶段实现统一保留在同一个Draft PR，未另建实现PR。实跑日志、个人配置、26项日报反构材料留本地，不纳入提交。上游字段交付、语义生成质量与内嵌旧编号引用继续明确标为待完成。
+
+
+## Word 字体导出修订
+
+修复默认模板标题同时保留显式字体与主题字体的冲突。render.py 对文档默认值、正文/标题/图题、关联字符样式及所有文字（含超链接）指定微软雅黑并清除主题字体覆盖；verify_exports 拒绝主题字体残留或字体声明错配，运行清单增加 word_font_settings 检查。阅读端需安装字体，程序不内嵌系统字体。
+
+- 已更新 docs/daily-report-assembly.md、examples/daily-report/README.md 和字体回归测试，合成输入/响应及 Markdown、编号、图示例无内容变化。
+- 已核对 docs/contracts/daily-report.md、report-and-artifacts.md、examples/daily-report/*.schema.json、旧阶段契约与 docs/operators/report/{render-draft,report-review-loop}.md：不变更输入、报告、模型响应字段或旧算子行为；manifest.checks 原为开放检查字典，新增字体检查条目。
+- 已核对 examples/operators/run_examples.py 的 CASES、docs/operators/README.md、README.md、docs/architecture.md、docs/contributing/{ownership,project-layout}.md：节点、接口、主链图、计数与负责人均无变化。本次仅修复独立 Word 导出及对应机械检查。
+
+字体修订实际验证：55 项报告测试、1294 项全量 pytest 通过（2 条既有 warnings），18 个旧算子案例、ruff check/format 与 diff 检查通过；同一冻结响应重放的全部内容和图产物不变，Word 另行渲染逐页查看。

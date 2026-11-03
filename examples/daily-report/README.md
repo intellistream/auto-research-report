@@ -19,3 +19,5 @@ python -m pytest tests/test_daily_report.py
 [report.expected.md](report.expected.md) 与 [flow.example.png](flow.example.png) 是本离线响应的实际示例产物；[numbers.expected.json](numbers.expected.json) 是统一编号清单。它们只描述这一批冻结输入，不是固定分类标准。
 
 当前响应文件版本daily-report-responses/0.2：summary为完整正文字符串，不含支持身份；报告版本daily-report/0.2。分组Schema和输入0.1保持。旧0.1段落对象响应不作自动迁移。
+
+Word 导出统一使用 Microsoft YaHei（微软雅黑），标题、正文与来源链接不继承主题字体；manifest.checks.word_font_settings=passed 表示字体声明检查通过，阅读端仍需安装该字体。这不等于实际页面渲染已检查。

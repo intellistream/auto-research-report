@@ -11,6 +11,16 @@ TITLE = "vLLM 与 vLLM Ascend 性能优化日报"
 INTRO = "本报告按推理流程整理 vLLM 与 vLLM Ascend 的性能优化，重点说明已有开销、改动位置，以及实验能支持的收益和适用边界。"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+WORD_FONT = "Microsoft YaHei"
+WORD_STYLES = ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3", "Caption")
+
+
+def set_word_font(properties):
+    """Explicit script fonts must not retain higher-priority theme overrides."""
+    fonts = properties.get_or_add_rFonts()
+    fonts.attrib.clear()
+    for script in ("ascii", "hAnsi", "eastAsia", "cs"):
+        fonts.set(W + script, WORD_FONT)
 
 
 @dataclass(frozen=True)
@@ -141,10 +151,15 @@ def word(report, output, image):
     section.page_width, section.page_height = Inches(8.27), Inches(11.69)
     section.top_margin = section.bottom_margin = Inches(0.75)
     section.left_margin = section.right_margin = Inches(0.8)
-    for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3", "Caption"):
+    defaults = doc.styles.element.find(W + "docDefaults/" + W + "rPrDefault/" + W + "rPr")
+    set_word_font(defaults)
+    for name in WORD_STYLES:
         style = doc.styles[name]
-        style.font.name = "Microsoft YaHei"
-        style.element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+        set_word_font(style.element.get_or_add_rPr())
+        linked = style.element.find(W + "link")
+        if linked is not None:
+            target = doc.styles.element.find(f"{W}style[@{W}styleId='{linked.get(W + 'val')}']")
+            set_word_font(target.get_or_add_rPr())
         style.font.color.rgb = RGBColor(0, 0, 0)
         style.font.size = Pt(
             {"Title": 20, "Heading 1": 15, "Heading 2": 12, "Heading 3": 11}.get(name, 10.5)
@@ -197,6 +212,10 @@ def word(report, output, image):
                 hyperlink.append(run)
                 para._p.append(hyperlink)
             para.add_run("）")
+    # Include ordinary runs and OOXML hyperlinks; do not rely on app theme inheritance.
+    for run in doc.element.iter(W + "r"):
+        if run.find(W + "t") is not None:
+            set_word_font(run.get_or_add_rPr())
     doc.save(output)
 
 
@@ -208,6 +227,23 @@ def verify_exports(report, directory):
         raise ValueError("Markdown differs from frozen report")
     with ZipFile(directory / "report.docx") as archive:
         root = ET.fromstring(archive.read("word/document.xml"))
+        styles = ET.fromstring(archive.read("word/styles.xml"))
+        properties = [styles.find(W + "docDefaults/" + W + "rPrDefault/" + W + "rPr")]
+        for name in WORD_STYLES:
+            style = styles.find(f"{W}style[@{W}styleId='{name.replace(' ', '')}']")
+            properties.append(style.find(W + "rPr") if style is not None else None)
+            linked = style.find(W + "link") if style is not None else None
+            if linked is not None:
+                target = styles.find(f"{W}style[@{W}styleId='{linked.get(W + 'val')}']")
+                properties.append(target.find(W + "rPr") if target is not None else None)
+        properties.extend(
+            run.find(W + "rPr") for run in root.iter(W + "r") if run.find(W + "t") is not None
+        )
+        expected_fonts = {W + script: WORD_FONT for script in ("ascii", "hAnsi", "eastAsia", "cs")}
+        for props in properties:
+            fonts = props.find(W + "rFonts") if props is not None else None
+            if fonts is None or fonts.attrib != expected_fonts:
+                raise ValueError("Word font settings differ from the explicit report font")
         actual = []
         for para in root.iter(W + "p"):
             # Preserve tabs and line breaks introduced for raw text.
