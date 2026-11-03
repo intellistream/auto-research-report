@@ -14,7 +14,7 @@ sage-daily export-workflow-contracts --output examples/workflow
 
 | 算子 | 固定输入 | 固定输出 | 本批次状态 |
 |---|---|---|---|
-| SourceRetrieval | RetrievalRequest | CollectionBundle | GitHub / arXiv采集及SAGE独立链已实现；`run --collect` 已把GitHub结果接入日报，arXiv尚未进入首次分析 |
+| SourceRetrieval | RetrievalRequest | CollectionBundle | GitHub / arXiv 共享采集、归档与回放；`run --collection` / `run --collect` 均接入统一首次分析链 |
 | PersistCollectionCheckpoint | CollectionBundle | CollectionCheckpoint | SAGE Map 已实现，保存后继续传递 |
 | RequireComplete | CollectionCheckpoint | CollectionCheckpoint | SAGE Map 已实现；不完整时抛错，采集文件已保存 |
 | BuildResearchTasks | CollectionBundle | TaskBatch | 聚合函数已实现；P2 接入研究子图 |

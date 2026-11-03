@@ -9,7 +9,7 @@
 | 审查与修订 | AnalyzedBatch、审查配置 | ReviewedBatch | 卡片终结或显式关闭审查；保留逐轮记录；关闭审查不代表通过 |
 | 报告 | ReviewedBatch、报告配置 | ReportBatch | 结构报告、Markdown、报告审查状态与日志齐全 |
 
-每个阶段输出继承前段必要的业务字段。PreparedInput 包含兼容用 `snapshot/events`、可选的 PR 分析单元 `subjects`、首轮证据 `evidence`、缺口 `evidence_gaps` 与正文语义 `body_semantics`；AnalyzedBatch 增加 cards；ReviewedBatch 增加 review_log/review_disabled；ReportBatch 增加 report_structured、report、report_review、report_review_issues、report_review_reason、report_review_log。
+每个阶段输出继承前段必要的业务字段。PreparedInput 包含兼容用 `snapshot/events`、可选的来源分析单元 `subjects`、首轮证据 `evidence`、缺口 `evidence_gaps` 与正文语义 `body_semantics`；AnalyzedBatch 增加 cards；ReviewedBatch 增加 review_log/review_disabled；ReportBatch 增加 report_structured、report、report_review、report_review_issues、report_review_reason、report_review_log。
 
 ## PR 分析单元与版本
 
@@ -35,7 +35,7 @@
 
 `evidence_gaps` 只表示**该分析单元没有任何可用首轮证据**；已有证据、但部分材料因预算、截止时间、版本隔离或资格规则没有交付时，记入 `omitted`（`OmittedMaterial`：event_id、material_id、cause）。两者互斥，避免把“有一些证据”读成“证据已经完整”。
 
-缺口会阻止卡片自动通过：审查节点在本卡存在缺口、且卡上没有属于同一 PR 的补查证据（`retrieved_round>0` 且 locator 与仓库/编号一致）时把 `pass` 改为 `escalate`；补查成功后才解除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
+缺口会阻止卡片自动通过：审查节点在本卡存在缺口、且卡上没有属于同一 subject 的补查证据时把 `pass` 改为 `escalate`；GitHub 按仓库/PR 号、arXiv 按论文 ID 校验 locator。补查成功后才解除。多事件 subject 只按 subject ID 记一条缺口，不会重复阻止或重复清除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
 
 采集包入口使用统一的 `subjects`：GitHub 为 `PullRequestSubject`，论文为 `PaperSubject`。两者都直接放在 `EvidenceCard.event` 兼容字段中，不再另设 `AnalysisUnit`/`unit/events` 平行卡片模型。每个 subject 自带其 `activity_events`，并必须恰好覆盖入选事件一次；`AnalyzedBatch` 与失败检查点按 subject ID 对齐。
 
@@ -47,7 +47,7 @@ PR 卡是**PR 级**：当天事件只负责选入 PR，并说明当天发生了�
 
 `evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
 
-`AnalyzeEvents` 在 fixture 与模型路径都把当前分析单元的附件写入卡片。模型代理收到的是附件副本；若返回的卡片改写、删去或增加了已交接的首轮证据，该单元分析失败。`flattened_summary` 且无附件时，卡片必须保持零证据。PR subject 的提示包含事件列表与选定版本，正文和 patch 仍只从所选 `EvidenceItem.text` 进入。
+`AnalyzeEvents` 在 fixture 与模型路径都把当前分析单元的附件写入卡片。模型代理收到的是附件副本；若返回的卡片改写、删去或增加了已交接的首轮证据，该单元分析失败。`flattened_summary` 且无附件时，卡片必须保持零证据。PR subject 使用代码提示，论文 subject 使用论文提示；正文、patch 与摘要都只从所选 `EvidenceItem.text` 进入。论文 ID、版本和时间戳只用于追溯，不进入性能数字允许集合。
 
 ## 兼容适配与运行状态
 
@@ -73,4 +73,4 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 离线阶段只接受 synthetic provenance，日期必须与筛选事件一致。分析阶段必须提供 fixture annotations；报告阶段不能接受尚未终结且未显式关闭审查的卡片。阶段输出可按顺序作为下一阶段输入，具体命令见[离线调试](../offline-debugging.md)。
 
-搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认快照链不变。仍只投影 GitHub 事件，arXiv 材料尚未进入首次分析；本页的单位与论文事件契约只说明**分析侧已能承载**它们，采集侧的生产接线属后续阶段，不能把此页理解为已经完成多来源主链。
+搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`）。GitHub 事件按 PR 聚合并绑定代码版本与 patch；arXiv 论文由 typed projection 转为 `PaperEvent`，再按 ID+版本形成 `PaperSubject`，摘要作为 `arxiv_abstract` 证据。旧快照输入继续逐事件兼容。

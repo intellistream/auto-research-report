@@ -1,6 +1,6 @@
 # Issue #8：统一分析 subject 契约
 
-状态：Stage 2 契约，2026-11-03 按“单 PR 单卡”基线重整。
+状态：Stage 2–4 统一实现，2026-11-03 按“单 PR 单卡”基线重整。
 
 ## 决策
 
@@ -18,15 +18,18 @@
 - 日报窗口内的事件决定 PR 是否入选。
 - 同一批次同一 repository/PR number 只形成一个 subject 和一张卡。
 - 多次更新、评论、review、合并全部保留在 `activity_events`。
-- 代码结论绑定明确 base/head；选择最新可归因到截止时间的归档 diff。没有可用 patch 时必须标记 `observed_record_without_patch`。
-- 旧版本材料进入 `omitted`，不再生成第二张 PR 卡。
+- 代码结论绑定明确 base/head；选择最新可归因到截止时间的归档 diff。没有可用 patch 时标记 `observed_record_without_patch`。
+- 旧版本材料进入 `omitted`，不生成第二张 PR 卡。
+- 实际 patch/hunk 可支持代码机制，不能单独证明性能收益。
 
 ## arXiv 规则
 
 - `PaperEvent` 不伪造 GitHub 字段；它有 arXiv ID、版本、论文事件类型、发生/观察时间和归档摘要。
 - `PaperSubject` 必须固定版本；subject 内每个事件的 ID 与版本必须一致。
-- 一个 subject 只描述一个论文版本。新版本进入后形成新的版本身份，不能静默复用旧版本分析。
+- `SearchEvents` 的 typed projection 保证纯论文和混合来源都进入同一主链；摘要映射为 `arxiv_abstract` 证据。
+- 一个 subject 只描述一个论文版本。新版本不能静默复用旧版本分析。
 - 摘要、章节、表格等可引用内容必须作为 `EvidenceItem` 交给分析；subject 元数据不能绕过证据选择。
+- arXiv ID、版本和时间戳只用于追溯，不能进入性能数字允许集合；`performance_summary` 的每个数字必须来自实际证据文本。
 
 ## 共同边界
 
@@ -34,13 +37,15 @@
 
 证据、缺口与 omitted 的历史字段 `event_id` 在 subject 输入时承载 `subject_id`。每个 subject 有独立预算；同一材料身份不能携带不同文本。
 
-Review/Report 必须保留下列事实：来源身份、分析版本、当日活动、实际交付证据、截断/缺失状态。PR patch 只能证明代码机制；性能结论仍需测量材料。论文 ID、版本与时间戳不能作为测量数字来源。
+Review 的缺口和补证也按 subject ID 记账：多事件 subject 只阻止一次、清除一次。GitHub 补证 locator 必须属于同一 PR；arXiv 补证 locator 必须属于同一论文 ID。
 
-## 兼容与接收方
+Report 必须保留来源身份、分析版本、当日活动、实际交付证据、截断/缺失状态。PR 展示 base/head 与 patch 覆盖/交付；论文展示 arXiv ID、版本和论文活动。
+
+## 接收方
 
 - Input/Search：构建 subjects、选择版本与首轮证据。
-- Analyze：每 subject 一次模型调用，卡片直接携带 subject。
-- Review/Search：缺口与补证以 subject ID 记账，多事件不重复 block，也不因某一事件补证而误清另一 subject。
-- Report：PR 展示事件列表、base/head、patch 覆盖/交付；论文展示 arXiv ID、版本和论文活动。
+- Analyze：每 subject 一次模型调用；PR 与论文分别使用代码/论文提示。
+- Review/Search：按 subject 处理缺口、补证和事实边界。
+- Report：逐字投影 subject 事实，不重新推断版本或来源。
 
-对应实现与验收：`schemas.py`、`contracts/stages.py`、`operators/search/events.py`、`operators/analysis/analyze.py`、`reporting.py`、`tests/test_analysis_unit_contract.py`。
+对应实现与验收：`schemas.py`、`contracts/stages.py`、`operators/search/events.py`、`operators/search/_initial_evidence.py`、`operators/analysis/analyze.py`、`agents/research.py`、`review/evidence_completeness.py`、`reporting.py`、`tests/test_analysis_unit_contract.py`、`tests/test_arxiv_input_chain.py`。

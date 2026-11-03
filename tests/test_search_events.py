@@ -135,6 +135,7 @@ def test_selected_events_carry_only_eligible_materials(tmp_path):
     assert batch["search"] == {
         "events": len(prepared.events),
         "pull_requests": 1,
+        "papers": 0,
         "evidence": len(prepared.evidence),
         "events_without_evidence": [],
         "gap_reasons": {},

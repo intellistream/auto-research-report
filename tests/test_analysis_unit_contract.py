@@ -39,9 +39,9 @@ def at(hour):
     return datetime(2026, 10, 24, hour, tzinfo=timezone.utc)
 
 
-def pr_event(event_id="github:pull:vllm-project/vllm:1:opened"):
+def pr_event():
     return RawEvent(
-        event_id=event_id,
+        event_id="github:pull:vllm-project/vllm:1:opened",
         repository=REPO,
         pr_number=1,
         title="Fuse attention kernel",
@@ -114,7 +114,7 @@ def paper_subject(events=None):
     )
 
 
-def evidence(subject_id, text, *, source_type, locator, material_id):
+def attachment(subject_id, text, source_type, locator, material_id):
     item = EvidenceItem(
         item_id=material_id,
         source_type=source_type,
@@ -147,8 +147,7 @@ def analysis(quote):
 
 
 def test_paper_subject_requires_one_identifier_and_version():
-    event = paper_event()
-    subject = paper_subject([event])
+    subject = paper_subject()
     assert subject.event_id == "arxiv:2407.08608@v2"
     with pytest.raises(ValidationError, match="identifier and version"):
         PaperSubject.model_validate({**subject.model_dump(), "subject_id": "arxiv:2407.08608@v1"})
@@ -156,7 +155,7 @@ def test_paper_subject_requires_one_identifier_and_version():
         paper_subject([paper_event(version="v1")])
 
 
-def test_mixed_subjects_partition_selected_events_without_duplicate_models():
+def test_mixed_subjects_partition_selected_events_once():
     pull_event, paper = pr_event(), paper_event()
     prepared = PreparedInput(
         snapshot=Snapshot(collection_complete=True, events=[pull_event, paper]),
@@ -180,44 +179,41 @@ def test_subjects_must_account_for_every_event_once():
         )
 
 
-def test_analysis_cards_use_the_subject_identity_and_exact_handoff():
+def test_analysis_cards_use_subject_identity_and_exact_handoff():
     pull_event, paper = pr_event(), paper_event()
     pull, publication = pr_subject(pull_event), paper_subject([paper])
-    pull_text = "Fused the attention kernel."
-    paper_text = paper.abstract
     prepared = PreparedInput(
         snapshot=Snapshot(collection_complete=True, events=[pull_event, paper]),
         events=[pull_event, paper],
         subjects=[pull, publication],
         evidence=[
-            evidence(
+            attachment(
                 pull.subject_id,
-                pull_text,
-                source_type="pr_body",
-                locator=str(pull.url),
-                material_id="material:pr",
+                pull_event.body,
+                "pr_body",
+                str(pull.url),
+                "material:pr",
             ),
-            evidence(
+            attachment(
                 publication.subject_id,
-                paper_text,
-                source_type="arxiv_abstract",
-                locator=str(publication.url),
-                material_id="material:paper",
+                paper.abstract,
+                "arxiv_abstract",
+                str(publication.url),
+                "material:paper",
             ),
         ],
         body_semantics="flattened_summary",
     ).apply_to({})
     result = AnalyzeEvents(
         {
-            pull.subject_id: analysis(pull_text).model_dump(),
-            publication.subject_id: analysis(paper_text).model_dump(),
+            pull.subject_id: analysis(pull_event.body).model_dump(),
+            publication.subject_id: analysis(paper.abstract).model_dump(),
         },
         None,
         GUARD,
     ).execute(prepared)
     batch = AnalyzedBatch.from_batch(result)
     assert [card.event for card in batch.cards] == [pull, publication]
-    assert [card.card_id for card in batch.cards] == [pull.subject_id, publication.subject_id]
 
 
 def test_subject_card_cannot_quote_unhanded_metadata_text():

@@ -12,7 +12,7 @@
 
 图执行的单卡预算采用累计活动处理时间；等待其他卡不计入，token和工具调用跨轮累计。首次分析错误保存成功卡片、失败清单和trace到本次运行的.failed目录，不写正常草稿。离线阶段JSON重放会创建新预算，不是生产恢复能力。后文既有流程与产物说明在此基础上阅读。
 
-最近核对：**2026-11-02，PR聚合与版本化patch交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件；`run --collection` / `run --collect` 以PR subject生成v1分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
+最近核对：**2026-11-03，PR/论文统一 subject 与版本化证据交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件；`run --collection` / `run --collect` 将 GitHub 事件按 PR 聚合、将 arXiv 事件按论文 ID+固定版本聚合，每个 subject 生成一张分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
 采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把GitHub采集、回放、按PR聚合、首次分析和出稿串联，并默认归档实际patch；arXiv仍未进入首次分析。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
 
@@ -154,7 +154,7 @@ GraphTrace 是同一 run 的 Trace 子类，给嵌套模型、工具与 graph_no
 
 ## 分析：Analysis / EvidenceCard
 
-模型只生成 `Analysis`：相关性、分类、问题、机制、证据等级、性能摘要、限制和逐字引用。程序复制原始事件或PR subject，模型不能替换PR状态、活动事件、版本或链接。patch中的路径和hunk可支撑机制解释；性能收益必须有测试材料，不能由代码变化单独推出。
+模型只生成 `Analysis`：相关性、分类、问题、机制、证据等级、性能摘要、限制和逐字引用。程序复制原始事件或 analysis subject，模型不能替换 PR 状态、论文身份、活动事件、版本或链接。patch 中的路径和 hunk 可支撑机制解释；性能收益必须来自实际交付的证据文本，不能由代码变化、arXiv ID、版本号或时间戳推出。
 
 证据等级：`end_to_end`、`microbenchmark`、`correctness_only`、`proposal`、`none`。没有测试数据时 `performance_summary=null`。所有 `evidence_quotes` 必须原样出现在原事件 `body` 或补查的 `EvidenceItem.text`。此校验只能防止引用伪造，不能证明摘要完全被引用支持；人工审核和标注集仍必需。
 

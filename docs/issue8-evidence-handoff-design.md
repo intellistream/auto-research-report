@@ -63,7 +63,7 @@ class EvidenceGap(Handoff):
 
 ## 3. 接线
 
-- `AnalyzeEvents`：subjects非空时逐PR subject调用，否则逐旧event调用；证据按当前分析ID索引。同一PR多事件只消耗一次首次分析预算。
+- `AnalyzeEvents`：subjects 非空时逐 analysis subject 调用，否则逐旧 event 调用；证据按当前分析 ID 索引。同一 PR 多事件只消耗一次首次分析预算；固定版本论文同理。
 - `ResearchAgent.analyze`：**有显式证据时只用证据**，不再合成 `pr_body`；无证据且 `body_fallback=True` 时才用 `event.body`（旧 Snapshot demo 依赖它）。`body_semantics=flattened_summary` 的交接传 `False`，缺口事件因此以零证据进入分析。这同时消除正文重复与"把展平文本标成原始 PR 正文"。
 - `ExplodeCards`：只在卡片没有证据**且** `body_semantics=single_material` 时补 `#body`；`flattened_summary` 下不再凭空造出一条"原始 PR 正文"。有证据的卡片原样进入 Review。
 - `_initial_evidence.evidence_attachments()`：从完整 `CollectionBundle` 的显式选择生成 attachments，带上 `record_id`/`response_id`/`sha256`。
@@ -90,7 +90,7 @@ class EvidenceGap(Handoff):
 2. 材料选择规则显式且与校验共用同一判定（`_material_problem`）：`pr_body`/`issue_comment`/`review_comment`、内容非空、`created_at`/`updated_at` 不晚于窗口结束、`captured_at` 不早于截止；同一事件内按 locator 去重。
 3. 默认快照链（`SnapshotSource → SelectDailyEvents`）保持不变；`build_search_stage` 未改，新增 `build_collection_search_stage`。
 4. 事件发现仍来自 `CollectionBundle.events`，不做候选发现与相关性筛选；`collect` 仍需先执行。
-5. 未取到材料的PR subject保留，并写入 `evidence_gaps`（版本化）；逐条事件仍保存在subject.activity_events和兼容events中。
+5. 未取到材料的 subject 保留，并写入 `evidence_gaps`（版本化）；逐条事件只保存在 `subject.activity_events`，不再复制到卡片平行字段。
 
 已补：`run --collect` 把采集与分析串成一条命令（窗口取 `--date`，复用 `collect` 链与回放校验，缺模型配置时先失败）；截断以 `EvidenceAttachment.truncated` 记录；`archive_pull_files` 让 diff 可按 head 提交归档与回放。
 

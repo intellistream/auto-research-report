@@ -3,7 +3,8 @@
 This is the minimal seam for Issue #8: it does not fetch, filter by relevance or
 classify. It selects the day's events from the collection, keeps the compatibility
 snapshot for old consumers, and attaches only materials that pass the shared
-eligibility predicate.
+eligibility predicate. The snapshot it hands on is the typed projection, so papers
+are selected alongside GitHub events instead of disappearing at the export step.
 """
 
 from datetime import date
@@ -19,8 +20,10 @@ from sage_vllm_daily.operators.search._initial_evidence import (
     plan_subject_evidence,
     subject_evidence_attachments,
 )
-from sage_vllm_daily.retrieval.storage import snapshot_v1
+from sage_vllm_daily.retrieval.projection import project_events
 from sage_vllm_daily.schemas import (
+    PaperEvent,
+    PaperSubject,
     PatchCoverage,
     PullRequestActivity,
     PullRequestSubject,
@@ -95,14 +98,17 @@ def _subjects(collection, events, cutoff):
     records = {record.record_id: record for record in collection.records}
     source_events = {event.event_id: event for event in collection.events}
     material_by_id = {material.material_id: material for material in collection.materials}
-    grouped = {}
+    github_groups, paper_groups = {}, {}
     for event in events:
         source = source_events.get(event.event_id)
         if source is None:
             raise ValueError("Selected snapshot event is missing from the collection")
-        grouped.setdefault(source.record_id, []).append(source)
+        if isinstance(event, PaperEvent):
+            paper_groups.setdefault((event.arxiv_id, event.version), []).append(event)
+        else:
+            github_groups.setdefault(source.record_id, []).append(source)
     subjects = []
-    for record_id, activities in grouped.items():
+    for record_id, activities in github_groups.items():
         record = records.get(record_id)
         if record is None or record.source_type != "github":
             raise ValueError("Selected GitHub event has no GitHub record")
@@ -133,6 +139,34 @@ def _subjects(collection, events, cutoff):
                         activities, key=lambda item: (item.occurred_at, item.event_id)
                     )
                 ],
+            )
+        )
+    for (arxiv_id, version), activities in paper_groups.items():
+        if version is None:
+            raise ValueError("arXiv analysis requires an archived version")
+        record = records.get(f"arxiv:{arxiv_id}")
+        if record is None or record.source_type != "arxiv":
+            raise ValueError("Selected paper event has no arXiv record")
+        observed_at = max(
+            record.observed_at,
+            *(
+                material_by_id[material_id].captured_at
+                for material_id in record.material_ids
+                if material_id in material_by_id
+            ),
+        )
+        ordered = sorted(activities, key=lambda item: (item.occurred_at, item.event_id))
+        first = ordered[0]
+        subjects.append(
+            PaperSubject(
+                subject_id=f"arxiv:{arxiv_id}@{version}",
+                arxiv_id=arxiv_id,
+                version=version,
+                title=first.title,
+                url=first.url,
+                observed_at=observed_at,
+                provenance=first.provenance,
+                activity_events=ordered,
             )
         )
     return sorted(subjects, key=lambda subject: (subject.occurred_at, subject.subject_id))
@@ -168,7 +202,7 @@ class SearchEvents(BatchFunction):
         self.done = True
         if self.collection.status != "complete":
             raise ValueError("Collection is incomplete; initial analysis is blocked")
-        snapshot = snapshot_v1(self.collection)
+        snapshot = project_events(self.collection)
         if not snapshot.collection_complete:
             raise ValueError("Snapshot export is incomplete; initial analysis is blocked")
         events = select_events(snapshot.events, self.day)
@@ -208,7 +242,8 @@ class SearchEvents(BatchFunction):
         # Runtime note for operators/logs; not part of the versioned handoff.
         batch["search"] = {
             "events": len(events),
-            "pull_requests": len(subjects),
+            "pull_requests": sum(isinstance(subject, PullRequestSubject) for subject in subjects),
+            "papers": sum(isinstance(subject, PaperSubject) for subject in subjects),
             "evidence": len(attachments),
             "events_without_evidence": sorted(gap.event_id for gap in plan.gaps),
             "gap_reasons": {gap.event_id: gap.reason for gap in plan.gaps},
