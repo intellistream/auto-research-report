@@ -1,0 +1,42 @@
+{
+  "input_sha256": "4a0f6eae4aa04d6a4eacef5cc0ce6cf1781c657de713f221a377743428c2b138",
+  "model": "Qwen/Qwen3.5-35B-A3B",
+  "implementation_sha256": {
+    "editorial/__init__.py": "7e7f6a2362701e2b755d4c65649f3041fe841c7020aa7ae407e331facbacbe90",
+    "editorial/assembly.py": "f8dd37a79496316ddda0c9a19c3c0de5104a0725b69f2195a0b7f1aa1c3b1666",
+    "editorial/claims.py": "9d0c0073e67b6143ef5012b6cdaf1ec8890aee4746730712579ffbac7477e406",
+    "editorial/cli.py": "70623970e28e3fc2c0f903013513dddf2cc8463cfd27cf511883128065e07827",
+    "editorial/facts.py": "da4a50735bd50ac5cd368a492b81300b4b351554589813e91a0753d3bbba505c",
+    "editorial/pairs.py": "a01f48df76a83fa8b9d3d27d184a1ebce9b66df217dc0661faafcd441e74451c",
+    "editorial/patches.py": "fd424542eae5a8844d799caa26855a4dec56f8e1999142433557d0871960dc7d",
+    "editorial/render.py": "e67004d92a66272073038e3165cac72f73c4ea8c01c55ef105da4bae8569b962",
+    "editorial/requirements.py": "74dd166f25d7327a442242b7cf358f0be152f2fc68eef80f763d437c0f074d3c",
+    "editorial/sources.py": "e4946c3bf80dc1bc2b12ecf914c352cfcdafc99e5a06b255329e4b9677c054e5",
+    "editorial/tables.py": "5d85d2b80ad1988966bc0537489691c678a9df934d8173be404e98585450a8a5",
+    "editorial/validation.py": "49b01d99e1426f7bda0a3a0608b07e1518556791605eb48094ae848d6024bf4d",
+    "agents/editorial.py": "b85698695a6a92441578be1138fdc4d6a4408a4981db80255745a09904784fd5",
+    "agents/editorial_claims.py": "b0ddbba0424a2693836c321ea0c14d3cbe2ad94b959111aff48f23dcf3826c52",
+    "contracts/editorial.py": "41466e7ced33923f0efa4667474d9d65107c42b20999fddf7692441b0b52aaef",
+    "contracts/editorial_claims.py": "6c892144a58b40811ffd491644ab8a644bfe2640beffa7e98309fda0569cd3c9",
+    "contracts/editorial_facts.py": "06a75800cd6f28ac1257159e6bdf0f16991cbbb8ed9b3c84f3b7f19ed2ce8d3a",
+    "contracts/tables.py": "2cc43640d027dd71cfbcd696b2b4737a4db4eab3ae9e069a15d8982d7b144cad",
+    "agents/prompts/editorial_claim_ground.md": "59a8136a2442fc52baab4eeb3f307337fc72afff6eab5124bf1175678ed962ae",
+    "agents/prompts/editorial_claim_patch.md": "d4dcaa4222607121f3d96c6d11c612012686dfaa9a58e18bc3f7f9a48a96cff4",
+    "agents/prompts/editorial_claim_review.md": "3b2092d329deeeb22ee0804b513614bd449bd8f95774e056974bf8dd195da17c",
+    "agents/prompts/editorial_extract.md": "a464f59a55257cf16a3c7447feb8139db486e81c37612b05f6d2212af19cbd4e",
+    "agents/prompts/editorial_patch.md": "4ba407a2c15a06f690c37c369128a1bb115aff81d087375df8f7a50065f5dfe4",
+    "agents/prompts/editorial_write.md": "a0860f2381f6444024903c34d94826b4b57cd2b11bd9b99c0ce011a2ebd53662"
+  },
+  "temperature": 0.1,
+  "review_temperature": 0,
+  "top_p": 0.8,
+  "max_response_tokens": 3200,
+  "budget": {
+    "tokens": 36000,
+    "seconds": 150,
+    "groups": 4,
+    "patches": 3
+  },
+  "json_retries": 0,
+  "review_status": "needs_review"
+}

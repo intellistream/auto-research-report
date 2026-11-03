@@ -88,7 +88,9 @@ def implementation_fingerprints():
     paths = [
         *sorted((package / "editorial").glob("*.py")),
         package / "agents" / "editorial.py",
+        package / "agents" / "editorial_claims.py",
         package / "contracts" / "editorial.py",
+        package / "contracts" / "editorial_claims.py",
         package / "contracts" / "editorial_facts.py",
         package / "contracts" / "tables.py",
         *sorted((package / "agents" / "prompts").glob("editorial_*.md")),
@@ -153,6 +155,7 @@ def run_editorial_command(args):
             "model": config.model,
             "implementation_sha256": implementation_fingerprints(),
             "temperature": 0.1,
+            "review_temperature": 0,
             "top_p": 0.8,
             "max_response_tokens": 3200,
             "budget": {
@@ -171,7 +174,10 @@ def run_editorial_command(args):
         with RecordedClient(
             config,
             trace=trace,
-            roles={"research": RoleConfig(temperature=0.1, top_p=0.8, max_tokens=3200)},
+            roles={
+                "research": RoleConfig(temperature=0.1, top_p=0.8, max_tokens=3200),
+                "review": RoleConfig(temperature=0, top_p=0.8, max_tokens=3200),
+            },
         ) as client:
             editor = EditorialAgent(
                 AgentHarness(client, max_retries=0),

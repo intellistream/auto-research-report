@@ -77,10 +77,40 @@ class ScriptedHarness:
             if data.get("locked_metrics"):
                 entry.pop("metrics")
             return schema.model_validate({"experiments": [entry], "gaps": []})
-        if data["task"] == "patch":
-            return schema.model_validate({"replacement": data["current"]})
-        field = {"text": "引用存在，但遗漏必须写出的条件。", "source_ids": list(sources)}
-        return schema.model_validate({k: field for k in data["fields"]})
+        if data["task"] == "claim_review":
+            return schema.model_validate(
+                {
+                    "reviews": [
+                        dict(
+                            claim_id=c["claim_id"],
+                            comparisons=[
+                                dict(
+                                    segment_id=segment["segment_id"],
+                                    source_object=c["subject"],
+                                    text_object=segment["text"],
+                                    object_relation="same",
+                                    scope="retained",
+                                    result="supported",
+                                )
+                                for segment in c["segments"]
+                            ],
+                            verdict="supported",
+                            issue_code="none",
+                            reason="scripted structural test",
+                        )
+                        for c in data["claims"]
+                    ]
+                }
+            )
+        sid = next(iter(sources))
+        field = {
+            "text": "引用存在，但遗漏必须写出的条件。",
+            "source_id": sid,
+            "subject": sources[sid].split()[0],
+            "action": sources[sid].split()[-1],
+            "outcome": None,
+        }
+        return schema.model_validate({k: [field] for k in data["fields"]})
 
 
 def test_bound_measurements_and_scope_survive_incomplete_prose():

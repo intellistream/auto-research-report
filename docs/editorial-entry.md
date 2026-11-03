@@ -25,7 +25,7 @@ sage-daily write-entry --input card.json --output new-editorial-run --backend a1
 }
 ```
 
-要求新输出目录，不覆盖旧实验。退出码 `0` 仅指结构约束通过；`2` 表示输入、执行或结构约束失败。输入或后端配置无效时不创建输出目录；执行开始后（包括模型客户端缺凭据）保留失败材料。默认总预算 36,000 token / 150 秒，最多 4 个候选实验组、3 个字段补丁，每个字段至多修一次；模型 JSON 重试为 0。可以用 `--max-tokens`、`--max-seconds`、`--max-groups`、`--max-patches` 调整。
+要求新输出目录，不覆盖旧实验。退出码 `0` 仅指结构约束通过；`2` 表示输入、执行或结构约束失败。输入或后端配置无效时不创建输出目录；执行开始后（包括模型客户端缺凭据）保留失败材料。默认总预算 36,000 token / 150 秒，最多 4 个候选实验组。`--max-patches` 默认为 3，现表示同源重提取与语义文字修订共享的总次数；每条初稿最多重提取一次，绑定后最多修订一次。模型 JSON 重试为 0。写作 temperature=0.1，审查 temperature=0；top_p=0.8，单次输出上限 3,200。可以用 `--max-tokens`、`--max-seconds`、`--max-groups`、`--max-patches` 调整。
 
 输出包括：
 
@@ -33,7 +33,7 @@ sage-daily write-entry --input card.json --output new-editorial-run --backend a1
 | --- | --- |
 | `input.json` | 标准化后的原始附件包 |
 | `run.json` | 输入文件 SHA-256、模型参数、预算、编辑源码与 Prompt 指纹 |
-| `result.json` | 来源目录、源事实盘点、表格及观测值、合法实验、选中单元格、文案字段、覆盖要求、全部 issue 和补丁记录；每次调用保存 Prompt、schema、来源短 ID 映射、输入和响应 |
+| `result.json` | 来源目录、源事实盘点、表格及观测值、合法实验、选中单元格、文案字段、覆盖要求、全部 issue；`claims` 保存接受的来源绑定，`claim_reviews` 保存重提取、审查和文字修订，旧 `patches` 字段保留为空。每次调用保存 Prompt、schema、来源短 ID 映射、输入和响应 |
 | `raw-responses.json` | 已完成的模型响应，包括后来因 schema 被拒的响应；网络请求未完成时没有响应可保存 |
 | `usage.json`、`trace.json` | 实际预算消耗、调用与失败轨迹 |
 | `draft.md` | 有文案时生成，始终标为待语义评阅，不是报告发布件 |
@@ -46,10 +46,12 @@ sage-daily write-entry --input card.json --output new-editorial-run --backend a1
 3. Markdown 和受支持的 HTML 表统一编译为 `TableDocument`、`TableObservation`，保存表头路径、行维度、单元格坐标、版本及原文。数值分别表示单值、区间、序列、前后对照、倍率和空值；不对序列自动求平均或猜配对。所有来源的原始表格均不进入模型写作输入，只有作者表可作为作者测量。
 4. 非表格实验仍按组抽取。明确同单位前后行和部分内存释放量由程序读取；Qwen 只绑定上下文，其他提议逐项验证。指标名称、数值、单位、范围必须绑定来源；变化量不能伪造前后值。没有定义的 KV cache 数值不判为容量、占用或代价。
 5. 对非表格实验仍按对照指标数量选取；表格选首个可用性能表，展示首末非汇总负载行的所有指标，全部其他单元格仍保留在结果中。选取不等于质量排名，也不意味着已覆盖全部实验。实验、配置、有限检查和保守解释由程序呈现；当前部分字段保留英文源文，是待编辑稿。
-6. Qwen 分两次写开头和交付/归因边界。模型不能重写固定的测量、scope、validation、interpretation。来源地址在 `source_origins` 共享，逐片段元数据只保留类型和引用键。配置等式支持明确的等价链，拒绝已识别的否定、冲突和析取；这不是通用自然语言蕴含判断。
-7. `ScopedPatch` 只有一个目标字段，且不能修改上述固定字段。程序填写旧文档摘要与 issue ID，模型只提议替换值。验收要求版本相符、目标相符、文本确实变化、所选结构 issue 消失且没有新结构 issue；其他字段保持原样。失败不删除 issue、不重复无限修订。
+6. Qwen 分两次提议开头和交付/归因边界，每字段 1–2 条 `ClaimProposal` 或 null。每条只有一个来源，`subject/action/outcome` 复制原文锚点，`text` 才写中文。仅空格和反引号差异可由程序还原为原文连续片段，不能模糊匹配到其他来源。绑定失败时允许一次同源重提取；无依据可返回 null。
+7. `BoundClaim` 保存原文、锚点、前提、来源身份与实际呈现文本。显式比较条件的 AND 在原句内保留；否定、析取、后置限定或跨句关系不明时保留原句/整段上下文并标记 unresolved，不假装已解析完整条件。旧路径的条件不能仅靠一个共用动词归给新路径。识别器不推断跨段前提。
+8. Review 每批最多 4 条。程序先按有限标点规则切分中文，保留小数点/版本号，要求每个分句都有原文/中文对象对照及范围、结果判断；不能只检查复合句的第一项。对象摘录必须来自对应原文和分句，supported 与分项意见不能矛盾。单条意见无效只影响该断言；跨断言漏 ID、重复 ID、额外 ID 或整体 schema/请求失败仍整批拒绝。原始意见与程序验收意见分别保留。来源锚点和模型意见仍不是语义正确性证明。
+9. 绑定后的补丁只能改一条断言的中文，不能换来源、改主体/动作/结果或前提；必须确实改变文字并通过复审。其他已接受断言及固定的 measurement、scope、validation、interpretation 不动。常见百分比、倍率、时延与内存数值不允许从解释段绕过固定实验字段，配置编号/批次上限仍可写；这是有限识别器，不能捕获所有数字写法。
 
-核心定义在 `contracts/editorial.py`、`contracts/editorial_facts.py`、`contracts/tables.py`；执行路径在 `agents/editorial.py`，编译、事实盘点、组装、校验、补丁和 CLI 在 `editorial/`。本入口的三份 Prompt 在 `agents/prompts/editorial_{extract,write,patch}.md`。它们与历史实验 Prompt 包分别维护，不能把改 Prompt 等同于默认 Agent 已改用此流程。
+核心定义在 `contracts/editorial.py`、`contracts/editorial_claims.py`、`contracts/editorial_facts.py`、`contracts/tables.py`；执行路径在 `agents/editorial.py` 和 `agents/editorial_claims.py`，绑定在 `editorial/claims.py`。当前使用 `editorial_{extract,write,claim_ground,claim_review,claim_patch}.md` 五份 Prompt；历史 `editorial_patch.md` 与通用 `ScopedPatch` 仍保留供旧实验使用，本入口不再调用它们。不能把改 Prompt 等同于默认 Agent 已改用此流程。
 
 ## 给算子维护者的接入边界
 
@@ -57,7 +59,7 @@ sage-daily write-entry --input card.json --output new-editorial-run --backend a1
 | --- | --- |
 | SearchEvents / SearchAgent | 交接原始 `EvidenceItem`、来源身份、截断状态及标题/表头上下文；不得只交分析散文。此入口不自行联网，不改变历史截止语义，也不会用重试搜索掩盖材料缺口 |
 | AnalyzeEvents | 可以交已有卡片附件；实验写作不把 `analysis` 当事实源，不用已有描述填空缺 |
-| Research / Review | 可以单独调用 `EditorialAgent.write` 做开发评测；结构 issue 与语义 issue 分开。补丁只能自动消除可重新计算的结构 issue，机制方向和归因仍需评阅 |
+| Research / Review | 可以单独调用 `EditorialAgent.write` 做开发评测；结构 issue 与模型语义意见分开。改动以单条断言为单位，保留失败与复审记录；仍需独立检查机制方向、遗漏和归因 |
 | 报告组稿 | 接收实验与文案字段时保留绑定关系；需要另做事实和整篇质量验收，不能直接用 CLI 退出码放行 |
 
 ## 当前不能保证什么
@@ -68,4 +70,4 @@ sage-daily write-entry --input card.json --output new-editorial-run --backend a1
 
 当前还没有测量跨日报成功率、真实编辑耗时或修改坏内容的比例；本轮开发集和迁移例不能代替独立保留集与整篇日报验收。
 
-新表格字段使用 `column_paths`（每列的表头路径）以避免与安全脱敏中的 HTTP `headers` 冲突。所有表的解析诊断保留在 `result.tables.issues`；未作为测量证据的评审/评论表诊断不阻断作者测量的结构检查，作者表错误仍会阻断。两者都不等于语义可发布。完整实测与边界见[本轮报告](agent-loop-facts-tables-20261102.md)。
+新表格字段使用 `column_paths`（每列的表头路径）以避免与安全脱敏中的 HTTP `headers` 冲突。所有表的解析诊断保留在 `result.tables.issues`；未作为测量证据的评审/评论表诊断不阻断作者测量的结构检查，作者表错误仍会阻断。两者都不等于语义可发布。实测与边界见[表格阶段报告](agent-loop-facts-tables-20261102.md)和[逐断言阶段报告](agent-loop-claims-20261103.md)。

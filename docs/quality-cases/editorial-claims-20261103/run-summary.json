@@ -1,0 +1,141 @@
+{
+  "runs": [
+    {
+      "run": "a7-run1",
+      "attempts": 5,
+      "http_status_codes": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "tokens_recorded": 13219,
+      "structural_pass": false,
+      "accepted_claims": 4,
+      "semantic_patches": 0
+    },
+    {
+      "run": "transfer-run1",
+      "attempts": 2,
+      "http_status_codes": [
+        200,
+        200
+      ],
+      "tokens_recorded": 6901,
+      "structural_pass": false,
+      "accepted_claims": 3,
+      "semantic_patches": 0
+    },
+    {
+      "run": "a7-run2",
+      "attempts": 7,
+      "http_status_codes": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "tokens_recorded": 16659,
+      "structural_pass": false,
+      "accepted_claims": 8,
+      "semantic_patches": 0
+    },
+    {
+      "run": "transfer-run2",
+      "attempts": 4,
+      "http_status_codes": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "tokens_recorded": 11414,
+      "structural_pass": true,
+      "accepted_claims": 8,
+      "semantic_patches": 0
+    },
+    {
+      "run": "a7-run3",
+      "attempts": 2,
+      "http_status_codes": [
+        502,
+        502
+      ],
+      "tokens_recorded": 0,
+      "structural_pass": false,
+      "accepted_claims": 0,
+      "semantic_patches": 0
+    },
+    {
+      "run": "transfer-run3",
+      "attempts": 1,
+      "http_status_codes": [
+        502
+      ],
+      "tokens_recorded": 0,
+      "structural_pass": false,
+      "accepted_claims": 0,
+      "semantic_patches": 0
+    },
+    {
+      "run": "a7-run4",
+      "attempts": 7,
+      "http_status_codes": [
+        200,
+        200,
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "tokens_recorded": 18218,
+      "structural_pass": false,
+      "accepted_claims": 0,
+      "semantic_patches": 0
+    },
+    {
+      "run": "transfer-run4",
+      "attempts": 4,
+      "http_status_codes": [
+        200,
+        200,
+        200,
+        200
+      ],
+      "tokens_recorded": 12559,
+      "structural_pass": false,
+      "accepted_claims": 7,
+      "semantic_patches": 0
+    },
+    {
+      "run": "a7-run5",
+      "attempts": 2,
+      "http_status_codes": [
+        502
+      ],
+      "tokens_recorded": 0,
+      "structural_pass": false,
+      "accepted_claims": 0,
+      "semantic_patches": 0
+    },
+    {
+      "run": "transfer-run5",
+      "attempts": 1,
+      "http_status_codes": [
+        502
+      ],
+      "tokens_recorded": 0,
+      "structural_pass": false,
+      "accepted_claims": 0,
+      "semantic_patches": 0
+    }
+  ],
+  "attempts": 35,
+  "tokens_reported": 78970,
+  "note": "Recorded zero tokens on service failure means no usage reported, not known zero billing. Probe requests accounted separately. No original/raw response overwritten."
+}

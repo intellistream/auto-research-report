@@ -17,8 +17,41 @@ class Writer:
         self.calls.append(data)
         if data["task"] == "extract":
             raise AssertionError("A table must not be extracted by the writer")
-        field = {"text": "仅根据给定证据说明变化。", "source_ids": list(data["sources"])[:1]}
-        return schema.model_validate({key: field for key in data["fields"]})
+        if data["task"] == "claim_review":
+            return schema.model_validate(
+                {
+                    "reviews": [
+                        dict(
+                            claim_id=c["claim_id"],
+                            comparisons=[
+                                dict(
+                                    segment_id=segment["segment_id"],
+                                    source_object=c["subject"],
+                                    text_object=segment["text"],
+                                    object_relation="same",
+                                    scope="retained",
+                                    result="supported",
+                                )
+                                for segment in c["segments"]
+                            ],
+                            verdict="supported",
+                            issue_code="none",
+                            reason="scripted structural test",
+                        )
+                        for c in data["claims"]
+                    ]
+                }
+            )
+        sid = next(iter(data["sources"]))
+        raw = data["sources"][sid]
+        field = {
+            "text": "仅根据给定证据说明变化。",
+            "source_id": sid,
+            "subject": raw.split()[0],
+            "action": raw.split()[-1],
+            "outcome": None,
+        }
+        return schema.model_validate({key: [field] for key in data["fields"]})
 
 
 def test_real_multimodel_tables_reach_draft_without_table_extraction_calls():

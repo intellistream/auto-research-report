@@ -1,0 +1,210 @@
+[
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-952a9709f24200f1",
+      "object": "chat.completion",
+      "created": 1793675642,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"headline\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"PR packs a call's images\",\n      \"action\": \"into shared passes through forward_packed\",\n      \"outcome\": null,\n      \"text\": \"将单次调用中的多张图片打包进共享路径 forward_packed，复用 V4.1 编码器 CUDA 图。\"\n    },\n    {\n      \"source_id\": \"s4\",\n      \"subject\": \"Multi-image encoder calls\",\n      \"action\": \"are 1.8-2.0× faster on V4\",\n      \"outcome\": \"1.5-1.6× faster on V4.1\",\n      \"text\": \"多图像编码器调用在 V4 上提速 1.8-2.0 倍，V4.1 提速 1.5-1.6 倍。\"\n    }\n  ],\n  \"location\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"DeepSeek V4 and V4.1 Vision\",\n      \"action\": \"run the ViT and aligner\",\n      \"outcome\": null,\n      \"text\": \"处理 DeepSeek V4 和 V4.1 Vision 模型中 ViT 和 aligner 的图像编码环节。\"\n    },\n    {\n      \"source_id\": \"s21\",\n      \"subject\": \"Packing\",\n      \"action\": \"applies only to FlashAttention\",\n      \"outcome\": null,\n      \"text\": \"打包机制仅应用于 FlashAttention 后端，且需两张及以上图片。\"\n    }\n  ],\n  \"problem\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"a call carries several images\",\n      \"action\": \"run the ViT and aligner once per image\",\n      \"outcome\": null,\n      \"text\": \"旧路径下单次调用含多张图片时，ViT 和 aligner 需每图独立运行一次。\"\n    },\n    {\n      \"source_id\": \"s20\",\n      \"subject\": \"_process_image_input\",\n      \"action\": \"loops over images\",\n      \"outcome\": \"each one pays for its own kernel launches\",\n      \"text\": \"旧路径中循环处理图片导致每张图都需单独启动内核。\"\n    }\n  ],\n  \"method\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"PR packs a call's images\",\n      \"action\": \"into shared passes through forward_packed\",\n      \"outcome\": null,\n      \"text\": \"通过 forward_packed 将多张图片打包进共享路径执行。\"\n    },\n    {\n      \"source_id\": \"s22\",\n      \"subject\": \"Cap of 8 images per pass\",\n      \"action\": \"levels off\",\n      \"outcome\": \"peak memory increase at about 0.4-0.5 GB\",\n      \"text\": \"设置每批最多 8 张图片，使峰值内存增长限制在 0.4-0.5 GB。\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 3918,
+        "total_tokens": 4631,
+        "completion_tokens": 713,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 643.9799964427948,
+        "generation_time_ms": 4877.889724448323,
+        "queue_time_ms": 0.06418861448764801,
+        "mean_itl_ms": 6.850968714112814,
+        "tokens_per_second": 129.12293046365755,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-8145105c714738b5",
+      "object": "chat.completion",
+      "created": 1793675649,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\"proposal\": {\"source_id\": \"s1\", \"subject\": \"With it\", \"action\": \"the increase levels off\", \"outcome\": \"at about 0.4-0.5 GB\", \"text\": \"设置每批最多 8 张图片后，峰值内存的增长幅度稳定在约 0.4 到 0.5 GB。\"}}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 936,
+        "total_tokens": 1014,
+        "completion_tokens": 78,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 90.03462642431259,
+        "generation_time_ms": 455.28991241008043,
+        "queue_time_ms": 0.0426173210144043,
+        "mean_itl_ms": 5.91285600532572,
+        "tokens_per_second": 143.0340915278112,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-babe3fb4280ce6c7",
+      "object": "chat.completion",
+      "created": 1793675655,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"headline.1\",\n      \"verdict\": \"supported\",\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 明确说明 PR 将调用中的图片打包进 `forward_packed` 共享路径，并指出该路径是 V4.1 编码器 CUDA 图已使用的路径，断言准确复述了原文的机制描述。\"\n    },\n    {\n      \"claim_id\": \"headline.2\",\n      \"verdict\": \"supported\",\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s2 直接陈述了多图像编码器调用在 V4 上快 1.8-2.0 倍，在 V4.1 上快 1.5-1.6 倍，断言与原文数据完全一致。\"\n    },\n    {\n      \"claim_id\": \"location.1\",\n      \"verdict\": \"supported\",\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 提到 DeepSeek V4 和 V4.1 Vision 运行 ViT 和 aligner，断言准确描述了原文中涉及的模型组件和动作。\"\n    },\n    {\n      \"claim_id\": \"location.2\",\n      \"verdict\": \"supported\",\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s3 明确指出打包（Packing）仅适用于 FlashAttention 且需要两张或更多图片，断言准确反映了原文的适用范围限制。\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 2561,
+        "total_tokens": 2917,
+        "completion_tokens": 356,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 261.8484925478697,
+        "generation_time_ms": 2708.848831243813,
+        "queue_time_ms": 0.006536953151226044,
+        "mean_itl_ms": 7.630560088010741,
+        "tokens_per_second": 119.83718339423937,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-b373aae661a12ba8",
+      "object": "chat.completion",
+      "created": 1793675661,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"problem.1\",\n      \"verdict\": \"supported\",\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 明确陈述 'DeepSeek V4 and V4.1 Vision run the ViT and aligner once per image, even when a call carries several images'，直接支持断言中关于旧路径下多图片调用时每图独立运行的描述。\"\n    },\n    {\n      \"claim_id\": \"problem.2\",\n      \"verdict\": \"supported\",\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s2 指出 '_process_image_input loops over images, so each one pays for its own kernel launches'，直接支持断言中关于循环处理导致每张图单独启动内核的描述。\"\n    },\n    {\n      \"claim_id\": \"method.1\",\n      \"verdict\": \"supported\",\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s1 陈述 'This PR packs a call's images into shared passes through `forward_packed`'，直接支持断言中关于通过 forward_packed 打包多张图片的描述。\"\n    },\n    {\n      \"claim_id\": \"method.2\",\n      \"verdict\": \"supported\",\n      \"issue_code\": \"none\",\n      \"reason\": \"原文 s3 明确说明 'With it [Cap of 8 images per pass], the increase levels off at about 0.4-0.5 GB'，直接支持断言中关于设置每批 8 张图片后内存增长稳定在 0.4-0.5 GB 的描述。\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 2470,
+        "total_tokens": 2852,
+        "completion_tokens": 382,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 270.2461816370487,
+        "generation_time_ms": 2606.099870055914,
+        "queue_time_ms": 0.006252899765968323,
+        "mean_itl_ms": 6.840157139254367,
+        "tokens_per_second": 132.80738587596653,
+        "speculative_decoding": null
+      }
+    }
+  }
+]

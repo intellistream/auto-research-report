@@ -1,0 +1,36 @@
+[
+  {
+    "step": 1,
+    "kind": "llm",
+    "role": "review",
+    "round": 0,
+    "card_id": "constructed-review-probes",
+    "request_hash": "833ff2aad4affda0d9180ea83f2a3bfc0143d4164fc6fdf4318ad78dd1b4641f",
+    "tool": null,
+    "args": null,
+    "tokens": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "usage_estimated": false,
+    "elapsed_seconds": 5.8063131000089925,
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "status": "error"
+  },
+  {
+    "step": 2,
+    "kind": "llm",
+    "role": "review",
+    "round": 0,
+    "card_id": "constructed-review-probes",
+    "request_hash": "ad8ddd5bc7b1891639b03f45a36dd877637b412bfd1d49abf26e9bf27124353e",
+    "tool": null,
+    "args": null,
+    "tokens": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "usage_estimated": false,
+    "elapsed_seconds": 3.356746599994949,
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "status": "error"
+  }
+]

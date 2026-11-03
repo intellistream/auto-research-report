@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-research-report"
+version = "0.1.0"
+description = "Evidence-grounded vLLM and vLLM-Ascend daily drafts orchestrated by SAGE"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "isage==0.3.2.4",
+  "pydantic==2.14.1",
+  "httpx==0.28.1",
+  "markdown-it-py==4.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.1.1", "ruff==0.14.14"]
+
+[project.scripts]
+sage-daily = "sage_vllm_daily.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"sage_vllm_daily.agents" = ["prompts/*.md"]
+"sage_vllm_daily.review" = ["prompts/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+# Byte-frozen diagnostics, not production code: each snapshot's files are
+# pinned by its quality-case manifest.json, so reformatting would
+# break the audit chain while changing nothing we maintain. Excluded by path only;
+# the rest of the repository keeps the same rules.
+extend-exclude = [
+  "docs/quality-cases/a7-auto-20370/experiment-code",
+  "docs/quality-cases/editorial-contracts-20261102/implementation-final",
+  "docs/quality-cases/editorial-facts-tables-20261102/implementation-run1",
+  "docs/quality-cases/editorial-facts-tables-20261102/implementation-run2",
+  "docs/quality-cases/editorial-facts-tables-20261102/implementation-run3",
+  "docs/quality-cases/editorial-claims-20261103/implementation-*",
+  "docs/quality-cases/editorial-claims-20261103/review-probes",
+  "docs/quality-cases/editorial-claims-20261103/review-probes-retry",
+  "docs/quality-cases/editorial-claims-20261103/run_live.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501"]

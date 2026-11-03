@@ -24,6 +24,7 @@
 | 自动来源接写作 | [A7：真实取材、自动事实失败与分段写作](agent-loop-auto-research-20261102.md)，不使用人工事实包作为模型输入 |
 | 可执行编辑约束 | [write-entry 接口与算子边界](editorial-entry.md)、[实验绑定与补丁验收实测](agent-loop-editorial-contracts-20261102.md)；始终待语义评阅 |
 | 材料、事实与表格编译 | [统一表格观测、固定事实字段与真实 Qwen 评阅](agent-loop-facts-tables-20261102.md)，包含所有失败和可重放归档 |
+| 逐断言绑定与分句审查 | [同源提取、前提保留与有限修订](agent-loop-claims-20261103.md)，区分模型误判、程序验收和服务失败 |
 | 评估 | [examples/eval](../examples/eval/README.md) |
 | 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |

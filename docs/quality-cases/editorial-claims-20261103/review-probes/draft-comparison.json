@@ -1,0 +1,549 @@
+{
+  "assessment_type": "Independent Codex model-assisted source check; not human-blind or independent human truth",
+  "model_calls_for_draft_assessment": 0,
+  "sources": "Archived captured input.json only; no live website refresh or benchmark rerun",
+  "cases": {
+    "a7": {
+      "old_dir": "F:\\博士工作\\工作\\vllm性能更新日报\\auto-research-report\\docs\\quality-cases\\editorial-facts-tables-20261102\\a7-run3",
+      "new_dir": "F:\\博士工作\\工作\\vllm性能更新日报\\research\\2026-11-03-claim-loop\\a7-run1",
+      "input_json_equal": true,
+      "sha256": {
+        "old": {
+          "input.json": "f4ebf0d6d76d7746c35c61b74df5e1fcf32a8c80e8480b0fa6e8e2f59dd876a3",
+          "result.json": "d88ef9af469fd95914629b22dac0a4a6c2fb8b9e95d0607c20f914f2696fc63c",
+          "draft.md": "e3151c368306aa0c427d8970944884c1091dd5c673bd0e3e2539f1e8417947be",
+          "run.json": "130b4f327fdad65ebdd916c97311d35ea5d2232ce7090b2f26cde09ed1396ff0",
+          "trace.json": "7a2471d6f34e20eb8737b429fcdd3758e4357d3d9520d121bfb91e3df0ac570b",
+          "usage.json": "9919db604338d169e6cf7d9a7e7796f4041ae8be53024ede314562afe0c16a40"
+        },
+        "new": {
+          "input.json": "f4ebf0d6d76d7746c35c61b74df5e1fcf32a8c80e8480b0fa6e8e2f59dd876a3",
+          "result.json": "45a2df1cce4ac689d0c03803df935537d13d65d5c7d2d6a4cb838bcae2938ba7",
+          "draft.md": "09e2b145f628a1785debf021d1752f914de55ebb49af394f60537d6217c1ff3a",
+          "run.json": "3318b401aa65a767e0816b30bdc6f65807d83ec93eff7af42b8240af42a7dd58",
+          "trace.json": "34f010328b05da4a947e274c710cb3ebe82fc8e2288cc11bb4cd187afb2074ac",
+          "usage.json": "6442c4e005ac1450dff52c5f46479d3bbdb6499c6816bfd9416ea349d379b1a6"
+        }
+      },
+      "old_structural_pass": true,
+      "new_structural_pass": false,
+      "old_issues": [],
+      "new_issues": [
+        {
+          "issue_id": "headline:claim_binding_failed:headline.1",
+          "target_field": "headline",
+          "code": "claim_binding_failed",
+          "message": "claim outcome must be an exact excerpt from its source block",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "method:claim_binding_failed:method.1",
+          "target_field": "method",
+          "code": "claim_binding_failed",
+          "message": "claim action must be an exact excerpt from its source block",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "delivery:claim_binding_failed:delivery.2",
+          "target_field": "delivery",
+          "code": "claim_binding_failed",
+          "message": "claim outcome must be an exact excerpt from its source block",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "attribution:claim_binding_failed:attribution.2",
+          "target_field": "attribution",
+          "code": "claim_binding_failed",
+          "message": "claim action must be an exact excerpt from its source block",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "problem:missing_field",
+          "target_field": "problem",
+          "code": "missing_field",
+          "message": "Missing source-supported explanatory field",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "388bb28e3e473c633f2d",
+          "target_field": "delivery",
+          "code": "missing_coverage",
+          "message": "保留来源明确给出的条件或检查范围；仍需核验语义",
+          "requirement_id": "525cc1b4f03b73b98642:L1:delivery"
+        }
+      ],
+      "old_fields": [
+        "measurement",
+        "scope",
+        "validation",
+        "interpretation",
+        "headline",
+        "location",
+        "problem",
+        "method",
+        "delivery",
+        "attribution"
+      ],
+      "new_fields": [
+        "measurement",
+        "scope",
+        "validation",
+        "interpretation",
+        "location",
+        "method",
+        "delivery",
+        "attribution"
+      ],
+      "unchanged_deterministic_fields": {
+        "measurement": true,
+        "interpretation": true,
+        "scope": true,
+        "validation": true
+      },
+      "claim_status_counts": {
+        "invalid_binding": 4,
+        "model_supported": 4
+      },
+      "review_verdict_counts": {
+        "supported": 4
+      },
+      "attempt_task_counts": {
+        "extract": 2,
+        "opening": 1,
+        "boundaries": 1,
+        "claim_review": 1
+      },
+      "new_usage": {
+        "tokens": 13219,
+        "tool_calls": 0,
+        "seconds": 23.91696729999967
+      },
+      "old_usage": {
+        "tokens": 12477,
+        "tool_calls": 0,
+        "seconds": 13.838043100000505
+      },
+      "new_claim_reviews": [
+        {
+          "claim_id": "headline.1",
+          "status": "invalid_binding",
+          "proposal": {
+            "source_id": "9d7d075d40f094a7a3f0:L3",
+            "subject": "Add opt-in BF16 PLE/ngram embedding host offload",
+            "action": "for Qwen3.8-Next (Qwen4Exp) on Ascend",
+            "outcome": "plus Engram Tensor Parallel (ETP) sharding.",
+            "text": "为Qwen3.8-Next在Ascend上添加BF16 PLE/ngram嵌入主机卸载及ETP分片。"
+          },
+          "error": "claim outcome must be an exact excerpt from its source block"
+        },
+        {
+          "claim_id": "method.1",
+          "status": "invalid_binding",
+          "proposal": {
+            "source_id": "9d7d075d40f094a7a3f0:L5",
+            "subject": "the NPU",
+            "action": "gathers selected rows directly via a masked Triton kernel",
+            "outcome": null,
+            "text": "NPU通过掩码Triton内核直接收集选定的行。"
+          },
+          "error": "claim action must be an exact excerpt from its source block"
+        },
+        {
+          "claim_id": "delivery.2",
+          "status": "invalid_binding",
+          "proposal": {
+            "source_id": "525cc1b4f03b73b98642:L1",
+            "subject": "validation",
+            "action": "passes",
+            "outcome": "changes dp_shared_memory to true",
+            "text": "当 DP>1 且 cpu_offload=true 时，验证通过，但后续将 dp_shared_memory 改为 true 且未重新验证。"
+          },
+          "error": "claim outcome must be an exact excerpt from its source block"
+        },
+        {
+          "claim_id": "attribution.2",
+          "status": "invalid_binding",
+          "proposal": {
+            "source_id": "6872c784c93b91123f0f:L3",
+            "subject": "generic Engram ETP/EDP fix",
+            "action": "is not covered",
+            "outcome": null,
+            "text": "通用的 Engram ETP/EDP 修复未包含在测试中，缺少覆盖该生产组构建分支的直接测试。"
+          },
+          "error": "claim action must be an exact excerpt from its source block"
+        },
+        {
+          "claim_id": "location.1",
+          "before": {
+            "claim_id": "location.1",
+            "target_field": "location",
+            "proposal": {
+              "source_id": "9d7d075d40f094a7a3f0:L5",
+              "subject": "PLE tables",
+              "action": "stay in CANN-registered host memory (DDR)",
+              "outcome": null,
+              "text": "PLE表驻留在CANN注册的主机内存（DDR）中。"
+            },
+            "source": {
+              "source_id": "9d7d075d40f094a7a3f0:L5",
+              "quote": "  PLE host offload: PLE tables stay in CANN-registered host memory (DDR); the NPU gathers selected rows directly via a   masked Triton kernel. Preserves checkpoint loading and TP reduction. Retains host owners across graph teardown."
+            },
+            "source_type": "pr_body",
+            "premises": [],
+            "premise_status": "not_identified",
+            "limitations": [
+              "Premises are recognized only within this complete SourceBlock; cross-line scope is not inferred.",
+              "Exact excerpts and structural checks do not establish semantic entailment or complete premise coverage."
+            ],
+            "rendered_text": "作者陈述：PLE表驻留在CANN注册的主机内存（DDR）中。",
+            "semantic_status": "needs_semantic_review"
+          },
+          "review": {
+            "claim_id": "location.1",
+            "verdict": "supported",
+            "issue_code": "none",
+            "reason": "原文s1明确陈述'PLE tables stay in CANN-registered host memory (DDR)'，与断言完全一致。"
+          },
+          "status": "model_supported"
+        },
+        {
+          "claim_id": "method.2",
+          "before": {
+            "claim_id": "method.2",
+            "target_field": "method",
+            "proposal": {
+              "source_id": "9d7d075d40f094a7a3f0:L7",
+              "subject": "Engram Tensor Parallel group construction",
+              "action": "for sharding the PLE embedding table across TP ranks",
+              "outcome": null,
+              "text": "构建Engram张量并行组以在TP秩间分片PLE嵌入表。"
+            },
+            "source": {
+              "source_id": "9d7d075d40f094a7a3f0:L7",
+              "quote": "  ETP sharding: Engram Tensor Parallel group construction for sharding the PLE embedding table across TP ranks, with EDP   member-ordering tests that lock the Ascend permute invariant ensuring collision-free shard assignments."
+            },
+            "source_type": "pr_body",
+            "premises": [],
+            "premise_status": "not_identified",
+            "limitations": [
+              "Premises are recognized only within this complete SourceBlock; cross-line scope is not inferred.",
+              "Exact excerpts and structural checks do not establish semantic entailment or complete premise coverage."
+            ],
+            "rendered_text": "作者陈述：构建Engram张量并行组以在TP秩间分片PLE嵌入表。",
+            "semantic_status": "needs_semantic_review"
+          },
+          "review": {
+            "claim_id": "method.2",
+            "verdict": "supported",
+            "issue_code": "none",
+            "reason": "原文s2明确陈述'Engram Tensor Parallel group construction for sharding the PLE embedding table across TP ranks'，与断言完全一致。"
+          },
+          "status": "model_supported"
+        },
+        {
+          "claim_id": "delivery.1",
+          "before": {
+            "claim_id": "delivery.1",
+            "target_field": "delivery",
+            "proposal": {
+              "source_id": "4dbdea4698878b17a457:L1",
+              "subject": "PR",
+              "action": "lifts the HC-SP gate",
+              "outcome": null,
+              "text": "PR 移除了 HC-SP 门控，但未包含对应的 MTP/PLE SP 填充修复。"
+            },
+            "source": {
+              "source_id": "4dbdea4698878b17a457:L1",
+              "quote": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`."
+            },
+            "source_type": "review_comment",
+            "premises": [],
+            "premise_status": "not_identified",
+            "limitations": [
+              "Premises are recognized only within this complete SourceBlock; cross-line scope is not inferred.",
+              "Exact excerpts and structural checks do not establish semantic entailment or complete premise coverage."
+            ],
+            "rendered_text": "审阅者指出：PR 移除了 HC-SP 门控，但未包含对应的 MTP/PLE SP 填充修复。",
+            "semantic_status": "needs_semantic_review"
+          },
+          "review": {
+            "claim_id": "delivery.1",
+            "verdict": "supported",
+            "issue_code": "none",
+            "reason": "原文s3明确陈述'This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding'，断言准确转述了审阅者指出的PR移除了门控但未包含修复的事实。"
+          },
+          "status": "model_supported"
+        },
+        {
+          "claim_id": "attribution.1",
+          "before": {
+            "claim_id": "attribution.1",
+            "target_field": "attribution",
+            "proposal": {
+              "source_id": "6872c784c93b91123f0f:L1",
+              "subject": "branch",
+              "action": "is never exercised",
+              "outcome": null,
+              "text": "对于已验证的 Qwen PLE 配置，ETP 等于 TP，导致该分支从未被实际执行。"
+            },
+            "source": {
+              "source_id": "6872c784c93b91123f0f:L1",
+              "quote": "[P2] For the validated Qwen PLE configuration, `ETP == TP`, so this branch is never exercised. The added tests reconstruct the permutation independently rather than invoking `init_ascend_model_parallel()`."
+            },
+            "source_type": "review_comment",
+            "premises": [
+              {
+                "source_id": "6872c784c93b91123f0f:L1",
+                "quote": "[P2] For the validated Qwen PLE configuration, `ETP == TP`, so this branch is never exercised."
+              }
+            ],
+            "premise_status": "literal_scope",
+            "limitations": [
+              "Premises are recognized only within this complete SourceBlock; cross-line scope is not inferred.",
+              "Exact excerpts and structural checks do not establish semantic entailment or complete premise coverage."
+            ],
+            "rendered_text": "审阅者指出（原文条件/范围：[P2] For the validated Qwen PLE configuration, `ETP == TP`, so this branch is never exercised.）：对于已验证的 Qwen PLE 配置，ETP 等于 TP，导致该分支从未被实际执行。",
+            "semantic_status": "needs_semantic_review"
+          },
+          "review": {
+            "claim_id": "attribution.1",
+            "verdict": "supported",
+            "issue_code": "none",
+            "reason": "原文s4明确陈述'For the validated Qwen PLE configuration, ETP == TP, so this branch is never exercised'，断言准确引用了前提条件（Qwen配置、ETP=TP）并得出了分支未执行的结论。"
+          },
+          "status": "model_supported"
+        }
+      ]
+    },
+    "transfer": {
+      "old_dir": "F:\\博士工作\\工作\\vllm性能更新日报\\auto-research-report\\docs\\quality-cases\\editorial-facts-tables-20261102\\transfer-run3",
+      "new_dir": "F:\\博士工作\\工作\\vllm性能更新日报\\research\\2026-11-03-claim-loop\\transfer-run1",
+      "input_json_equal": true,
+      "sha256": {
+        "old": {
+          "input.json": "5d280b13ed5bbcfc0cc3deba6bb074e4a23a5315cd32a1832f4390360182353d",
+          "result.json": "bb2e2222cd271e2007f5de795879d647cdd85f921388c05477453bad3156f400",
+          "draft.md": "f9381817932e1b361f581b1639a269bf0974762b044cc11bb5f623a4b8828881",
+          "run.json": "7360c12b2396a9dbf5c30824e84d7f0e10b381a3f37e354fe93f1bc922aec86d",
+          "trace.json": "edf351560e32b252de24d43d1e1725a3b91a63ed8bab3d65f1cf1b1e85f23ef6",
+          "usage.json": "aa7d40fe34873f474949543e8577c43295a0156675eaa28da1144160a14a16a6"
+        },
+        "new": {
+          "input.json": "5d280b13ed5bbcfc0cc3deba6bb074e4a23a5315cd32a1832f4390360182353d",
+          "result.json": "f5a507d734d1fbdd77855f6ad69377d67f862733cb9d0f2a63184501067be747",
+          "draft.md": "c9894dd442b950e266d70be304894af78c0e6bb619a2ca201898fe7d7d05cf1d",
+          "run.json": "9b71c74e8da8416db41ac33df5d50a7c75633d6f69fae98fd46d013ecf4d7658",
+          "trace.json": "514d1314d9ffdba6f7a6643f7297bfa3d7bc601cbf4a6dcace9cf2ccd9ec7c1a",
+          "usage.json": "ccd8757591cc2934f19e3baf948f3e4dcdbebc3ab7d43c0099c1169e41e1a604"
+        }
+      },
+      "old_structural_pass": true,
+      "new_structural_pass": false,
+      "old_issues": [],
+      "new_issues": [
+        {
+          "issue_id": "headline:claim_binding_failed:headline.1",
+          "target_field": "headline",
+          "code": "claim_binding_failed",
+          "message": "claim action must be an exact excerpt from its source block",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "method:claim_binding_failed:method.1",
+          "target_field": "method",
+          "code": "claim_binding_failed",
+          "message": "claim action must be an exact excerpt from its source block",
+          "requirement_id": null
+        }
+      ],
+      "old_fields": [
+        "measurement",
+        "scope",
+        "validation",
+        "headline",
+        "location",
+        "problem",
+        "method",
+        "attribution"
+      ],
+      "new_fields": [
+        "measurement",
+        "scope",
+        "validation",
+        "location",
+        "problem",
+        "method"
+      ],
+      "unchanged_deterministic_fields": {
+        "measurement": true,
+        "interpretation": true,
+        "scope": true,
+        "validation": true
+      },
+      "claim_status_counts": {
+        "invalid_binding": 2,
+        "model_supported": 3
+      },
+      "review_verdict_counts": {
+        "supported": 3
+      },
+      "attempt_task_counts": {
+        "opening": 1,
+        "claim_review": 1
+      },
+      "new_usage": {
+        "tokens": 6901,
+        "tool_calls": 0,
+        "seconds": 12.13546450001013
+      },
+      "old_usage": {
+        "tokens": 9268,
+        "tool_calls": 0,
+        "seconds": 7.553324500000599
+      },
+      "new_claim_reviews": [
+        {
+          "claim_id": "headline.1",
+          "status": "invalid_binding",
+          "proposal": {
+            "source_id": "9d1a9f7bf03fe988b085:L3",
+            "subject": "PR packs a call's images",
+            "action": "into shared passes through forward_packed",
+            "outcome": null,
+            "text": "将单次调用中的多张图片打包到共享路径 forward_packed 中执行。"
+          },
+          "error": "claim action must be an exact excerpt from its source block"
+        },
+        {
+          "claim_id": "method.1",
+          "status": "invalid_binding",
+          "proposal": {
+            "source_id": "9d1a9f7bf03fe988b085:L3",
+            "subject": "forward_packed",
+            "action": "runs them together",
+            "outcome": null,
+            "text": "通过 forward_packed 将多张图片的 ViT 和 aligner 运行合并为一次。"
+          },
+          "error": "claim action must be an exact excerpt from its source block"
+        },
+        {
+          "claim_id": "location.1",
+          "before": {
+            "claim_id": "location.1",
+            "target_field": "location",
+            "proposal": {
+              "source_id": "9d1a9f7bf03fe988b085:L3",
+              "subject": "DeepSeek V4 and V4.1 Vision",
+              "action": "run the ViT and aligner",
+              "outcome": null,
+              "text": "在 DeepSeek V4 和 V4.1 Vision 模型中处理 ViT 和 aligner 的调用环节。"
+            },
+            "source": {
+              "source_id": "9d1a9f7bf03fe988b085:L3",
+              "quote": "DeepSeek V4 and V4.1 Vision run the ViT and aligner once per image, even when a call carries several images. This PR packs a call's images into shared passes through `forward_packed`, the path V4.1's encoder CUDA graphs already use. No new flag."
+            },
+            "source_type": "pr_body",
+            "premises": [
+              {
+                "source_id": "9d1a9f7bf03fe988b085:L3",
+                "quote": "DeepSeek V4 and V4.1 Vision run the ViT and aligner once per image, even when a call carries several images."
+              }
+            ],
+            "premise_status": "unresolved",
+            "limitations": [
+              "Premises are recognized only within this complete SourceBlock; cross-line scope is not inferred.",
+              "Exact excerpts and structural checks do not establish semantic entailment or complete premise coverage."
+            ],
+            "rendered_text": "作者陈述（原文条件/范围：DeepSeek V4 and V4.1 Vision run the ViT and aligner once per image, even when a call carries several images.）：在 DeepSeek V4 和 V4.1 Vision 模型中处理 ViT 和 aligner 的调用环节。",
+            "semantic_status": "needs_semantic_review"
+          },
+          "review": {
+            "claim_id": "location.1",
+            "verdict": "supported",
+            "issue_code": "none",
+            "reason": "原文 s1 明确陈述 DeepSeek V4 和 V4.1 Vision 在单次调用包含多张图片时，每张图片都会单独运行 ViT 和 aligner，断言准确复述了原文描述的行为。"
+          },
+          "status": "model_supported"
+        },
+        {
+          "claim_id": "problem.1",
+          "before": {
+            "claim_id": "problem.1",
+            "target_field": "problem",
+            "proposal": {
+              "source_id": "9d1a9f7bf03fe988b085:L3",
+              "subject": "a call carries several images",
+              "action": "run the ViT and aligner once per image",
+              "outcome": null,
+              "text": "旧路径下单次调用包含多张图片时，每张图片都单独运行 ViT 和 aligner。"
+            },
+            "source": {
+              "source_id": "9d1a9f7bf03fe988b085:L3",
+              "quote": "DeepSeek V4 and V4.1 Vision run the ViT and aligner once per image, even when a call carries several images. This PR packs a call's images into shared passes through `forward_packed`, the path V4.1's encoder CUDA graphs already use. No new flag."
+            },
+            "source_type": "pr_body",
+            "premises": [
+              {
+                "source_id": "9d1a9f7bf03fe988b085:L3",
+                "quote": "DeepSeek V4 and V4.1 Vision run the ViT and aligner once per image, even when a call carries several images."
+              }
+            ],
+            "premise_status": "unresolved",
+            "limitations": [
+              "Premises are recognized only within this complete SourceBlock; cross-line scope is not inferred.",
+              "Exact excerpts and structural checks do not establish semantic entailment or complete premise coverage."
+            ],
+            "rendered_text": "作者陈述（原文条件/范围：DeepSeek V4 and V4.1 Vision run the ViT and aligner once per image, even when a call carries several images.）：旧路径下单次调用包含多张图片时，每张图片都单独运行 ViT 和 aligner。",
+            "semantic_status": "needs_semantic_review"
+          },
+          "review": {
+            "claim_id": "problem.1",
+            "verdict": "supported",
+            "issue_code": "none",
+            "reason": "原文 s1 指出旧路径下'even when a call carries several images'时仍'run the ViT and aligner once per image'，断言正确概括了该问题场景。"
+          },
+          "status": "model_supported"
+        },
+        {
+          "claim_id": "method.2",
+          "before": {
+            "claim_id": "method.2",
+            "target_field": "method",
+            "proposal": {
+              "source_id": "9d1a9f7bf03fe988b085:L89",
+              "subject": "Packing",
+              "action": "applies only to FlashAttention with two or more images",
+              "outcome": null,
+              "text": "打包机制仅针对包含两张及以上图片的 FlashAttention 场景生效。"
+            },
+            "source": {
+              "source_id": "9d1a9f7bf03fe988b085:L89",
+              "quote": "- **Scope.** Packing applies only to FlashAttention with two or more images. One image gains nothing from it, and I didn't measure other backends, so both keep the per-image path. `run_dp_sharded_vision_tower` and the graph manager's eager fallback are unchanged."
+            },
+            "source_type": "pr_body",
+            "premises": [
+              {
+                "source_id": "9d1a9f7bf03fe988b085:L89",
+                "quote": "- **Scope.** Packing applies only to FlashAttention with two or more images."
+              }
+            ],
+            "premise_status": "literal_scope",
+            "limitations": [
+              "Premises are recognized only within this complete SourceBlock; cross-line scope is not inferred.",
+              "Exact excerpts and structural checks do not establish semantic entailment or complete premise coverage."
+            ],
+            "rendered_text": "作者陈述（原文条件/范围：- **Scope.** Packing applies only to FlashAttention with two or more images.）：打包机制仅针对包含两张及以上图片的 FlashAttention 场景生效。",
+            "semantic_status": "needs_semantic_review"
+          },
+          "review": {
+            "claim_id": "method.2",
+            "verdict": "supported",
+            "issue_code": "none",
+            "reason": "原文 s2 明确说明'Packing applies only to FlashAttention with two or more images'，断言准确反映了该机制的适用范围限制。"
+          },
+          "status": "model_supported"
+        }
+      ]
+    }
+  }
+}

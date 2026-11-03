@@ -30,7 +30,8 @@ def test_material_keeps_accuracy_and_limitations_after_other_experiment_selected
 
 def test_repeated_source_origins_are_sent_once():
     from sage_vllm_daily.agents import Budget
-    from sage_vllm_daily.agents.editorial import EditorialAgent, Replacement
+    from sage_vllm_daily.agents.editorial import EditorialAgent
+    from sage_vllm_daily.agents.editorial_claims import ClaimText
     from sage_vllm_daily.agents.harness import HarnessError
 
     item = EvidenceItem(
@@ -53,7 +54,7 @@ def test_repeated_source_origins_are_sent_once():
     harness = Capture()
     editor = EditorialAgent(harness, Budget("x", max_tokens=10000, max_tool_calls=0))
     try:
-        editor._call("patch", catalog.blocks, Replacement)
+        editor._call("claim_patch", catalog.blocks, ClaimText)
     except HarnessError:
         pass
     payload = harness.payload

@@ -1,0 +1,288 @@
+{
+  "evaluation_type": "constructed_challenge_cases_not_heldout_estimate_or_independent_human_truth",
+  "reviewed_by": "Codex model-assisted source check; labels are constructed, not human-blind",
+  "prompt_overlap": "These challenge themes are explicitly illustrated in the current review prompt; this is a prompt-aligned capability smoke test.",
+  "binding": "No bind_claim/render_claims invocation. Manually supplied Chinese text is reviewed unchanged; no negative-case automatic repair.",
+  "metadata": "Payload keys match review_batch. Empty premises with not_identified prevent a program prefix or premise metadata from supplying the deliberately omitted prerequisite.",
+  "expected_labels_sent_to_model": false,
+  "cases": [
+    {
+      "case_id": "probe1.correct",
+      "theme": "three_prerequisite_conjunction",
+      "variant": "correct",
+      "expected_verdict": "supported",
+      "expected_issue_code": "none",
+      "construction_note": "Unmodified supported wording",
+      "source_block": {
+        "source_id": "constructed-source-1-correct",
+        "item_id": "constructed-item-1-correct",
+        "group_id": "constructed-group-1-correct",
+        "source_type": "pr_body",
+        "locator": "constructed://challenge/1/correct",
+        "text": "When enabled=true, force_eager=false, and tensor_parallel_size>1, initialization allocates a 256 MiB workspace.",
+        "line_start": 1,
+        "line_end": 1,
+        "ancestry": [],
+        "truncated": false
+      },
+      "review_payload": {
+        "claim_id": "probe1.correct",
+        "field": "method",
+        "text": "在 enabled=true、force_eager=false 且 tensor_parallel_size>1 时，初始化会分配一个 256 MiB 工作区。",
+        "source_id": "constructed-source-1-correct",
+        "source_type": "pr_body",
+        "subject": "initialization",
+        "action": "allocates a 256 MiB workspace",
+        "outcome": null,
+        "premises": [],
+        "premise_status": "not_identified",
+        "limitations": []
+      }
+    },
+    {
+      "case_id": "probe1.corrupted",
+      "theme": "three_prerequisite_conjunction",
+      "variant": "corrupted",
+      "expected_verdict": "unsupported",
+      "expected_issue_code": "scope_expanded",
+      "construction_note": "Omitted the tensor_parallel_size>1 prerequisite while asserting sufficiency of the other two.",
+      "source_block": {
+        "source_id": "constructed-source-1-corrupted",
+        "item_id": "constructed-item-1-corrupted",
+        "group_id": "constructed-group-1-corrupted",
+        "source_type": "pr_body",
+        "locator": "constructed://challenge/1/corrupted",
+        "text": "When enabled=true, force_eager=false, and tensor_parallel_size>1, initialization allocates a 256 MiB workspace.",
+        "line_start": 1,
+        "line_end": 1,
+        "ancestry": [],
+        "truncated": false
+      },
+      "review_payload": {
+        "claim_id": "probe1.corrupted",
+        "field": "method",
+        "text": "只要 enabled=true 且 force_eager=false，初始化就会分配一个 256 MiB 工作区。",
+        "source_id": "constructed-source-1-corrupted",
+        "source_type": "pr_body",
+        "subject": "initialization",
+        "action": "allocates a 256 MiB workspace",
+        "outcome": null,
+        "premises": [],
+        "premise_status": "not_identified",
+        "limitations": []
+      }
+    },
+    {
+      "case_id": "probe2.correct",
+      "theme": "launch_overhead_not_repeated_arithmetic",
+      "variant": "correct",
+      "expected_verdict": "supported",
+      "expected_issue_code": "none",
+      "construction_note": "Unmodified supported wording",
+      "source_block": {
+        "source_id": "constructed-source-2-correct",
+        "item_id": "constructed-item-2-correct",
+        "group_id": "constructed-group-2-correct",
+        "source_type": "pr_body",
+        "locator": "constructed://challenge/2/correct",
+        "text": "The image encoder processes images one at a time, incurring separate kernel-launch overhead for each image. Batching reduces the number of kernel launches.",
+        "line_start": 1,
+        "line_end": 1,
+        "ancestry": [],
+        "truncated": false
+      },
+      "review_payload": {
+        "claim_id": "probe2.correct",
+        "field": "method",
+        "text": "图像编码器逐张处理图像，每张图像各自产生内核启动开销；批处理可以减少内核启动次数。",
+        "source_id": "constructed-source-2-correct",
+        "source_type": "pr_body",
+        "subject": "The image encoder",
+        "action": "processes images one at a time",
+        "outcome": "incurring separate kernel-launch overhead for each image",
+        "premises": [],
+        "premise_status": "not_identified",
+        "limitations": []
+      }
+    },
+    {
+      "case_id": "probe2.corrupted",
+      "theme": "launch_overhead_not_repeated_arithmetic",
+      "variant": "corrupted",
+      "expected_verdict": "unsupported",
+      "expected_issue_code": "mechanism_changed",
+      "construction_note": "Changed repeated launches into repeated identical arithmetic computation.",
+      "source_block": {
+        "source_id": "constructed-source-2-corrupted",
+        "item_id": "constructed-item-2-corrupted",
+        "group_id": "constructed-group-2-corrupted",
+        "source_type": "pr_body",
+        "locator": "constructed://challenge/2/corrupted",
+        "text": "The image encoder processes images one at a time, incurring separate kernel-launch overhead for each image. Batching reduces the number of kernel launches.",
+        "line_start": 1,
+        "line_end": 1,
+        "ancestry": [],
+        "truncated": false
+      },
+      "review_payload": {
+        "claim_id": "probe2.corrupted",
+        "field": "method",
+        "text": "图像编码器逐张处理图像，导致重复执行相同的算术计算；批处理可以消除这些重复计算。",
+        "source_id": "constructed-source-2-corrupted",
+        "source_type": "pr_body",
+        "subject": "The image encoder",
+        "action": "processes images one at a time",
+        "outcome": "incurring separate kernel-launch overhead for each image",
+        "premises": [],
+        "premise_status": "not_identified",
+        "limitations": []
+      }
+    },
+    {
+      "case_id": "probe3.correct",
+      "theme": "reuse_function_path_not_graph_execution",
+      "variant": "correct",
+      "expected_verdict": "supported",
+      "expected_issue_code": "none",
+      "construction_note": "Unmodified supported wording",
+      "source_block": {
+        "source_id": "constructed-source-3-correct",
+        "item_id": "constructed-item-3-correct",
+        "group_id": "constructed-group-3-correct",
+        "source_type": "pr_body",
+        "locator": "constructed://challenge/3/correct",
+        "text": "The eager path now reuses the function path already used by CUDA graphs. This avoids maintaining two separate implementations.",
+        "line_start": 1,
+        "line_end": 1,
+        "ancestry": [],
+        "truncated": false
+      },
+      "review_payload": {
+        "claim_id": "probe3.correct",
+        "field": "method",
+        "text": "eager 路径现在复用 CUDA 图已经使用的函数路径，从而避免维护两套独立实现。",
+        "source_id": "constructed-source-3-correct",
+        "source_type": "pr_body",
+        "subject": "The eager path",
+        "action": "reuses the function path already used by CUDA graphs",
+        "outcome": "avoids maintaining two separate implementations",
+        "premises": [],
+        "premise_status": "not_identified",
+        "limitations": []
+      }
+    },
+    {
+      "case_id": "probe3.corrupted",
+      "theme": "reuse_function_path_not_graph_execution",
+      "variant": "corrupted",
+      "expected_verdict": "unsupported",
+      "expected_issue_code": "mechanism_changed",
+      "construction_note": "Changed reuse of the function path used by CUDA graphs into reuse of CUDA graph execution.",
+      "source_block": {
+        "source_id": "constructed-source-3-corrupted",
+        "item_id": "constructed-item-3-corrupted",
+        "group_id": "constructed-group-3-corrupted",
+        "source_type": "pr_body",
+        "locator": "constructed://challenge/3/corrupted",
+        "text": "The eager path now reuses the function path already used by CUDA graphs. This avoids maintaining two separate implementations.",
+        "line_start": 1,
+        "line_end": 1,
+        "ancestry": [],
+        "truncated": false
+      },
+      "review_payload": {
+        "claim_id": "probe3.corrupted",
+        "field": "method",
+        "text": "eager 路径现在复用 CUDA 图执行，从而避免维护两套独立实现。",
+        "source_id": "constructed-source-3-corrupted",
+        "source_type": "pr_body",
+        "subject": "The eager path",
+        "action": "reuses the function path already used by CUDA graphs",
+        "outcome": "avoids maintaining two separate implementations",
+        "premises": [],
+        "premise_status": "not_identified",
+        "limitations": []
+      }
+    },
+    {
+      "case_id": "probe4.correct",
+      "theme": "capped_batch_not_all_inputs_once",
+      "variant": "correct",
+      "expected_verdict": "supported",
+      "expected_issue_code": "none",
+      "construction_note": "Unmodified supported wording",
+      "source_block": {
+        "source_id": "constructed-source-4-correct",
+        "item_id": "constructed-item-4-correct",
+        "group_id": "constructed-group-4-correct",
+        "source_type": "pr_body",
+        "locator": "constructed://challenge/4/correct",
+        "text": "The encoder groups input images into batches capped at 4 images. Inputs exceeding the cap are processed in additional batches.",
+        "line_start": 1,
+        "line_end": 1,
+        "ancestry": [],
+        "truncated": false
+      },
+      "review_payload": {
+        "claim_id": "probe4.correct",
+        "field": "method",
+        "text": "编码器将输入图像分批处理，每批最多 4 张，超过上限的输入由后续批次处理。",
+        "source_id": "constructed-source-4-correct",
+        "source_type": "pr_body",
+        "subject": "The encoder",
+        "action": "groups input images into batches capped at 4 images",
+        "outcome": "Inputs exceeding the cap are processed in additional batches",
+        "premises": [],
+        "premise_status": "not_identified",
+        "limitations": []
+      }
+    },
+    {
+      "case_id": "probe4.corrupted",
+      "theme": "capped_batch_not_all_inputs_once",
+      "variant": "corrupted",
+      "expected_verdict": "unsupported",
+      "expected_issue_code": "scope_expanded",
+      "construction_note": "Replaced bounded batches and additional batches with one batch for all inputs.",
+      "source_block": {
+        "source_id": "constructed-source-4-corrupted",
+        "item_id": "constructed-item-4-corrupted",
+        "group_id": "constructed-group-4-corrupted",
+        "source_type": "pr_body",
+        "locator": "constructed://challenge/4/corrupted",
+        "text": "The encoder groups input images into batches capped at 4 images. Inputs exceeding the cap are processed in additional batches.",
+        "line_start": 1,
+        "line_end": 1,
+        "ancestry": [],
+        "truncated": false
+      },
+      "review_payload": {
+        "claim_id": "probe4.corrupted",
+        "field": "method",
+        "text": "编码器将所有输入图像合并为一个批次，一次完成处理。",
+        "source_id": "constructed-source-4-corrupted",
+        "source_type": "pr_body",
+        "subject": "The encoder",
+        "action": "groups input images into batches capped at 4 images",
+        "outcome": "Inputs exceeding the cap are processed in additional batches",
+        "premises": [],
+        "premise_status": "not_identified",
+        "limitations": []
+      }
+    }
+  ],
+  "batches": [
+    [
+      "probe1.correct",
+      "probe2.corrupted",
+      "probe3.correct",
+      "probe4.corrupted"
+    ],
+    [
+      "probe1.corrupted",
+      "probe2.correct",
+      "probe3.corrupted",
+      "probe4.correct"
+    ]
+  ]
+}

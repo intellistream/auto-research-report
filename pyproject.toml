@@ -45,6 +45,11 @@ extend-exclude = [
   "docs/quality-cases/editorial-facts-tables-20261102/implementation-run1",
   "docs/quality-cases/editorial-facts-tables-20261102/implementation-run2",
   "docs/quality-cases/editorial-facts-tables-20261102/implementation-run3",
+  "docs/quality-cases/editorial-claims-20261103/implementation-*",
+  "docs/quality-cases/editorial-claims-20261103/review-probes",
+  "docs/quality-cases/editorial-claims-20261103/review-probes-retry",
+  "docs/quality-cases/editorial-claims-20261103/final-review",
+  "docs/quality-cases/editorial-claims-20261103/run_live.py",
 ]
 
 [tool.ruff.lint]

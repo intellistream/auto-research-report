@@ -8,15 +8,16 @@ from typing import Literal
 
 from pydantic import Field, create_model
 
+from sage_vllm_daily.agents.editorial_claims import run_claim_loop
 from sage_vllm_daily.contracts.editorial import (
     CoverageRequirement,
     EditorialDocument,
     EditorialField,
     EditorialIssue,
     ExperimentRecord,
-    ScopedPatch,
     SourceCatalog,
 )
+from sage_vllm_daily.contracts.editorial_claims import BoundClaim
 from sage_vllm_daily.contracts.editorial_facts import FactInventory
 from sage_vllm_daily.contracts.tables import TableCompilation
 from sage_vllm_daily.editorial.assembly import (
@@ -26,7 +27,6 @@ from sage_vllm_daily.editorial.assembly import (
 )
 from sage_vllm_daily.editorial.facts import build_inventory, enrich_experiment
 from sage_vllm_daily.editorial.pairs import explicit_metrics
-from sage_vllm_daily.editorial.patches import apply_patch, document_digest
 from sage_vllm_daily.editorial.render import render_experiment
 from sage_vllm_daily.editorial.requirements import bind_explicit_conditions, prose_requirements
 from sage_vllm_daily.editorial.sources import catalog_from_items
@@ -67,10 +67,6 @@ class ContextExtraction(Contract):
     gaps: list[str]
 
 
-class Replacement(Contract):
-    replacement: EditorialField
-
-
 class EditorialResult(Contract):
     case_id: str
     title: str
@@ -85,6 +81,8 @@ class EditorialResult(Contract):
     tables: TableCompilation = Field(default_factory=TableCompilation)
     inventory: FactInventory = Field(default_factory=FactInventory)
     selected_cell_ids: list[str] = Field(default_factory=list)
+    claims: list[BoundClaim] = Field(default_factory=list)
+    claim_reviews: list[dict] = Field(default_factory=list)
     selection_reason: str = "Explicit source-order selection; not a quality ranking"
     review_status: Literal["needs_review"] = "needs_review"
     semantic_status: Literal["needs_semantic_review"] = "needs_semantic_review"
@@ -211,10 +209,10 @@ class EditorialAgent:
         }
         if sum(len(b.text) for b in blocks) > self.max_source_chars:
             raise ValueError("Editorial source budget exceeded; do not silently truncate")
-        prompt = (
-            PROMPTS
-            / f"editorial_{'extract' if task == 'extract' else 'patch' if task == 'patch' else 'write'}.md"
-        ).read_text(encoding="utf-8")
+        kind = (
+            task if task in {"extract", "claim_review", "claim_patch", "claim_ground"} else "write"
+        )
+        prompt = (PROMPTS / f"editorial_{kind}.md").read_text(encoding="utf-8")
         prompt += (
             "\nsource_id/source_ids 只能使用以下来源键："
             + ", ".join(aliases)
@@ -231,7 +229,11 @@ class EditorialAgent:
         }
         try:
             response = self.harness.run_structured(
-                "research", prompt, json.dumps(payload, ensure_ascii=False), schema, self.budget
+                "review" if task == "claim_review" else "research",
+                prompt,
+                json.dumps(payload, ensure_ascii=False),
+                schema,
+                self.budget,
             )
             record["response"] = response.model_dump(mode="json")
 
@@ -270,6 +272,7 @@ class EditorialAgent:
         table_items = {t.item_id for t in tables.tables}
         document = EditorialDocument(revision=1, fields={})
         experiments, problems, requirements, patches = [], [], [], []
+        claims, claim_reviews = [], []
         author_item_ids = {
             i.item_id for i in items if i.source_type in {"pr_body", "arxiv_section", "arxiv_table"}
         }
@@ -400,99 +403,29 @@ class EditorialAgent:
             prose_catalog = SourceCatalog(blocks=all_prose)
             requirements += prose_requirements(prose_catalog)
             author = writing_material(catalog, excluded_ids=excluded_ids, author_only=True)
-            for task, fields, blocks in [
-                ("opening", ["headline", "location", "problem", "method"], author),
-                ("boundaries", ["delivery", "attribution"], all_prose),
-            ]:
-                schema = create_model(
-                    "_Editorial" + task.title(),
-                    __base__=Contract,
-                    **{k: (EditorialField | None, ...) for k in fields},
-                )
-                needed = [
-                    r.model_dump(mode="json", exclude={"evidence"})
-                    for r in requirements
-                    if r.target_field in fields
-                ]
-                try:
-                    result = self._call(
-                        task,
-                        blocks,
-                        schema,
-                        fields=fields,
-                        required=needed,
-                        fixed_fields={
-                            name: field.text
-                            for name, field in document.fields.items()
-                            if name in {"scope", "validation", "interpretation"}
-                        },
-                    )
-                    for name, value in result.items():
-                        if value is not None:
-                            document.fields[name] = EditorialField.model_validate(value)
-                except Exception as exc:
-                    problems.append(_issue(task, "writing_failed", type(exc).__name__))
+            scope_ids = {
+                r.source_id
+                for fact in inventory.facts
+                if fact.role in {"configuration", "limitation"}
+                for r in fact.evidence
+            }
+            loop = run_claim_loop(
+                self._call,
+                catalog,
+                author,
+                [b for b in all_prose if b.source_type == "review_comment"],
+                requirements=requirements,
+                max_repairs=self.max_patches,
+                scope_blocks=[b for b in all_prose if b.source_id in scope_ids],
+            )
+            document.fields.update(loop.fields)
+            claims, claim_reviews = loop.claims, loop.reviews
+            problems.extend(loop.issues)
             for key in ("location", "problem", "method"):
                 if key not in document.fields:
                     problems.append(
-                        _issue(key, "missing_field", "Missing required explanatory field")
+                        _issue(key, "missing_field", "Missing source-supported explanatory field")
                     )
-            # A patch is an edit proposal, never a model-issued acceptance verdict.
-            for target in list(
-                dict.fromkeys(
-                    i.target_field
-                    for i in validate_document(document, requirements, catalog).issues
-                )
-            )[: self.max_patches]:
-                if target not in document.fields or target in {
-                    "measurement",
-                    "scope",
-                    "validation",
-                    "interpretation",
-                }:
-                    continue
-                issues = validate_document(document, requirements, catalog).issues
-                selected = [i for i in issues if i.target_field == target]
-                current = document.fields[target]
-                record = {
-                    "target": target,
-                    "before_digest": document_digest(document),
-                    "status": "rejected",
-                    "reason": None,
-                }
-                try:
-                    patch_sources = (
-                        all_prose if target in {"scope", "delivery", "attribution"} else author
-                    )
-                    # Patch inputs use the same short IDs as this request; never
-                    # ask the model to invent a full source hash or document digest.
-                    aliases = {b.source_id: f"s{i + 1}" for i, b in enumerate(patch_sources)}
-                    old = current.model_dump(mode="json")
-                    old["source_ids"] = [aliases[s] for s in current.source_ids if s in aliases]
-                    replacement = self._call(
-                        "patch",
-                        patch_sources,
-                        Replacement,
-                        current=old,
-                        target=target,
-                        issues=[i.model_dump(mode="json") for i in selected],
-                        required=[
-                            r.model_dump(mode="json", exclude={"evidence"})
-                            for r in requirements
-                            if r.target_field == target
-                        ],
-                    )
-                    proposal = ScopedPatch(
-                        expected_digest=record["before_digest"],
-                        target_field=target,
-                        replacement=EditorialField.model_validate(replacement["replacement"]),
-                        issue_ids=[i.issue_id for i in selected],
-                    )
-                    document = apply_patch(document, proposal, requirements, catalog, issues)
-                    record["status"] = "accepted_structurally"
-                except Exception as exc:
-                    record["reason"] = str(exc) if type(exc) is ValueError else type(exc).__name__
-                patches.append(record)
         else:
             problems.append(
                 _issue(
@@ -517,4 +450,6 @@ class EditorialAgent:
             tables=tables,
             inventory=inventory,
             selected_cell_ids=selected_cell_ids,
+            claims=claims,
+            claim_reviews=claim_reviews,
         )
