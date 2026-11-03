@@ -37,3 +37,12 @@ PR #26 合并整理：固定模板、图母版与本阶段实现统一保留在�
 - 已核对 examples/operators/run_examples.py 的 CASES、docs/operators/README.md、README.md、docs/architecture.md、docs/contributing/{ownership,project-layout}.md：节点、接口、主链图、计数与负责人均无变化。本次仅修复独立 Word 导出及对应机械检查。
 
 字体修订实际验证：55 项报告测试、1294 项全量 pytest 通过（2 条既有 warnings），18 个旧算子案例、ruff check/format 与 diff 检查通过；同一冻结响应重放的全部内容和图产物不变，Word 另行渲染逐页查看。
+
+
+## Windows CI 编码修订
+
+Windows/Python 3.13 的默认 cp1252 解码导致中文样例读取失败。tests/test_daily_report.py 的样例、Schema、冻结响应及临时中文输入等文本读写全部显式指定 UTF-8；新增回归测试以模拟 cp1252 默认编码，先复现旧读取失败，再验证中文输入到 Markdown/Word 的离线整链。业务实现既有读写已显式使用 UTF-8，无需修改；不通过开启全局 UTF-8 模式或跳过 Windows 测试掩盖问题。
+
+已核对 docs/daily-report-assembly.md、docs/contracts/daily-report.md、examples/daily-report/README.md、样例JSON/Schema、旧算子CASES、主链图与主责说明：只修正测试自身的文本编码，不改变任何业务接口、输入输出、字体规则、模型调用或运行方式，无额外同步内容。
+
+编码修订本地验证：56 项报告测试、1295 项全量 pytest 通过（2 条既有 warnings），18 个旧算子案例、旧 fixture demo、ruff check/format 与 diff 检查通过。

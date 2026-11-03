@@ -29,8 +29,8 @@ MASTER = ROOT / "src/sage_vllm_daily/daily_report/master.svg"
 
 
 def fixture():
-    batch = DailyReportInput.model_validate_json(INPUT.read_text())
-    replies = json.loads(RESPONSES.read_text())
+    batch = DailyReportInput.model_validate_json(INPUT.read_text(encoding="utf-8"))
+    replies = json.loads(RESPONSES.read_text(encoding="utf-8"))
     return batch, replies
 
 
@@ -276,7 +276,7 @@ def test_diagram_capacity_static_structure_and_wrong_position(tmp_path):
     batch, replies = fixture()
     report = assemble(batch, ReplayGenerator(replies))
     numbers = tmp_path / "numbers.json"
-    numbers.write_text(json.dumps(report.diagram_numbers))
+    numbers.write_text(json.dumps(report.diagram_numbers), encoding="utf-8")
     before = MASTER.read_bytes()
     generated = tmp_path / "flow.svg"
     fill(MASTER, numbers, generated)
@@ -286,7 +286,9 @@ def test_diagram_capacity_static_structure_and_wrong_position(tmp_path):
     wrong["decode"].pop()
     with pytest.raises(ValueError):
         verify_diagram(MASTER, generated, wrong)
-    numbers.write_text(json.dumps({"pd_transfer": ["V" + str(i) for i in range(1, 80)]}))
+    numbers.write_text(
+        json.dumps({"pd_transfer": ["V" + str(i) for i in range(1, 80)]}), encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="fit"):
         fill(MASTER, numbers, tmp_path / "overflow.svg")
     with pytest.raises(ValueError, match="exists"):
@@ -299,7 +301,7 @@ def test_end_to_end_offline_exports_failure_status_and_no_overwrite(tmp_path, mo
     batch, replies = fixture()
     output = tmp_path / "ok"
     run_daily_report(INPUT, output, ReplayGenerator(replies))
-    status = json.loads((output / "manifest.json").read_text())
+    status = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     assert status["status"] == "completed_program_checks"
     assert status["semantic_quality"] == "not_assessed"
     assert status["checks"]["page_layout"] == "not_checked_by_runtime"
@@ -308,7 +310,7 @@ def test_end_to_end_offline_exports_failure_status_and_no_overwrite(tmp_path, mo
     verify_exports(report, output)
     with pytest.raises(FileExistsError):
         run_daily_report(INPUT, output, ReplayGenerator(replies))
-    (output / "report.md").write_text("tampered")
+    (output / "report.md").write_text("tampered", encoding="utf-8")
     with pytest.raises(ValueError, match="Markdown"):
         verify_exports(report, output)
     import sage_vllm_daily.orchestration.daily_report as chain
@@ -320,10 +322,10 @@ def test_end_to_end_offline_exports_failure_status_and_no_overwrite(tmp_path, mo
     failed = tmp_path / "failed"
     with pytest.raises(DailyReportFailed, match="word"):
         run_daily_report(INPUT, failed, ReplayGenerator(replies))
-    manifest = json.loads((failed / "manifest.json").read_text())
+    manifest = json.loads((failed / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["status"] == "failed" and manifest["stage"] == "word"
     assert (failed / "report.md").is_file() and not (failed / "report.docx").exists()
-    assert "secret model" not in (failed / "manifest.json").read_text()
+    assert "secret model" not in (failed / "manifest.json").read_text(encoding="utf-8")
 
 
 def test_invalid_replay_and_input_have_terminal_failure_manifest(tmp_path):
@@ -332,10 +334,13 @@ def test_invalid_replay_and_input_have_terminal_failure_manifest(tmp_path):
     with pytest.raises(DailyReportFailed, match="input"):
         run_daily_report(INPUT, tmp_path / "wrong-version", ReplayGenerator(replies))
     invalid = tmp_path / "invalid.json"
-    invalid.write_text("not json")
+    invalid.write_text("not json", encoding="utf-8")
     with pytest.raises(DailyReportFailed, match="input"):
         run_daily_report(invalid, tmp_path / "invalid", ReplayGenerator(replies))
-    assert json.loads((tmp_path / "invalid/manifest.json").read_text())["status"] == "failed"
+    assert (
+        json.loads((tmp_path / "invalid/manifest.json").read_text(encoding="utf-8"))["status"]
+        == "failed"
+    )
 
 
 def test_json_schemas_and_packaged_master_are_synchronized():
@@ -343,7 +348,9 @@ def test_json_schemas_and_packaged_master_are_synchronized():
 
     for model in (DailyReportInput, ReportContent, DailyReport, GroupReply):
         stored = json.loads(
-            (ROOT / f"examples/daily-report/{model.__name__}.schema.json").read_text()
+            (ROOT / f"examples/daily-report/{model.__name__}.schema.json").read_text(
+                encoding="utf-8"
+            )
         )
         assert stored == model.model_json_schema()
     assert (
@@ -363,10 +370,10 @@ def test_frozen_model_response_replay_and_multiline_source_round_trip(tmp_path):
     batch = DailyReportInput.model_validate(batch.model_dump(mode="json"))
     replies["input_sha256"] = input_hash(batch)
     source = tmp_path / "input.json"
-    source.write_text(batch.model_dump_json())
+    source.write_text(batch.model_dump_json(), encoding="utf-8")
     first = tmp_path / "first"
     run_daily_report(source, first, ReplayGenerator(replies))
-    frozen = json.loads((first / "responses.json").read_text())
+    frozen = json.loads((first / "responses.json").read_text(encoding="utf-8"))
     second = tmp_path / "second"
     run_daily_report(source, second, ReplayGenerator(frozen))
     assert (first / "report.md").read_bytes() == (second / "report.md").read_bytes()
@@ -402,7 +409,7 @@ def test_partition_failure_records_specific_members_and_finishes(tmp_path):
     }
     with pytest.raises(DailyReportFailed):
         run_daily_report(INPUT, tmp_path / "failed-partition", ReplayGenerator(replies))
-    manifest = json.loads((tmp_path / "failed-partition/manifest.json").read_text())
+    manifest = json.loads((tmp_path / "failed-partition/manifest.json").read_text(encoding="utf-8"))
     assert manifest["stage"] == "group:startup"
     assert manifest["error_code"] == "group_members_not_exact_partition"
     assert manifest["check_details"] == {
@@ -512,3 +519,34 @@ def test_word_font_theme_overrides_are_rejected(tmp_path, target):
             archive.writestr(name, data)
     with pytest.raises(ValueError, match="Word font"):
         verify_exports(report, output)
+
+
+def test_chinese_report_round_trip_with_legacy_windows_encoding(tmp_path, monkeypatch):
+    pytest.importorskip("docx")
+    pytest.importorskip("resvg_py")
+    original_open = Path.open
+
+    def legacy_open(path, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+        if "b" not in mode and encoding in (None, "locale"):
+            encoding = "cp1252"
+        return original_open(path, mode, buffering, encoding, errors, newline)
+
+    monkeypatch.setattr(Path, "open", legacy_open)
+    # Prove that the simulated default reproduces the Windows CI failure.
+    with pytest.raises(UnicodeDecodeError):
+        with INPUT.open(encoding="locale") as stream:
+            stream.read()
+    batch, replies = fixture()
+    problem = "中文编码样例：第一行\n第二行"
+    batch.cards[-1]["report_content"]["problem"] = problem
+    replies["input_sha256"] = input_hash(batch)
+    source = tmp_path / "input.json"
+    source.write_text(batch.model_dump_json(), encoding="utf-8")
+    output = tmp_path / "report"
+    run_daily_report(source, output, ReplayGenerator(replies))
+    report = assemble(batch, ReplayGenerator(replies))
+    verify_exports(report, output)
+    assert "中文编码样例" in (output / "report.md").read_text(encoding="utf-8")
+    assert json.loads((output / "manifest.json").read_text(encoding="utf-8"))["status"] == (
+        "completed_program_checks"
+    )
