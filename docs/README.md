@@ -32,3 +32,5 @@
 | 材料 | 分享人 | 日期 | 参考用途 |
 | --- | --- | --- | --- |
 | [AscendNPU IR 分享材料](references/2026-10-30-AscendNPU_IR.pptx) | yanbo | 2026-10-30 | 昇腾 NPU 编程与编译优化背景，涉及 Triton、Cube/Vector 协同、Tile 与多 NPU 编译。 |
+
+- [Card动态聚类与日报组装](daily-report-assembly.md)：独立可执行入口、目标交付接口、示例与检查边界。

@@ -1,0 +1,105 @@
+{
+  "$defs": {
+    "SourceLink": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "url"
+      ],
+      "title": "SourceLink",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "chapter": {
+      "enum": [
+        "startup",
+        "scheduling",
+        "prefill",
+        "pd_transfer",
+        "decode",
+        "speculative",
+        "output",
+        "papers"
+      ],
+      "title": "Chapter",
+      "type": "string"
+    },
+    "title_zh": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Title Zh",
+      "type": "string"
+    },
+    "problem": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Problem",
+      "type": "string"
+    },
+    "optimization": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Optimization",
+      "type": "string"
+    },
+    "effects_and_limits": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Effects And Limits",
+      "type": "string"
+    },
+    "source_links": {
+      "items": {
+        "$ref": "#/$defs/SourceLink"
+      },
+      "minItems": 1,
+      "title": "Source Links",
+      "type": "array"
+    },
+    "diagram_nodes": {
+      "items": {
+        "enum": [
+          "startup",
+          "scheduling",
+          "prefill",
+          "pd_transfer",
+          "decode",
+          "speculative",
+          "output_return",
+          "resource_reclaim"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Diagram Nodes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "chapter",
+    "title_zh",
+    "problem",
+    "optimization",
+    "effects_and_limits",
+    "source_links",
+    "diagram_nodes"
+  ],
+  "title": "ReportContent",
+  "type": "object"
+}

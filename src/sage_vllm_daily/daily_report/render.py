@@ -1,0 +1,254 @@
+"""Shared paragraph stream for Markdown and editable Word export."""
+
+import html
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+from zipfile import ZipFile
+
+TITLE = "vLLM 与 vLLM Ascend 性能优化日报"
+INTRO = "本报告按推理流程整理 vLLM 与 vLLM Ascend 的性能优化，重点说明已有开销、改动位置，以及实验能支持的收益和适用边界。"
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+R = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+@dataclass(frozen=True)
+class Block:
+    kind: str
+    text: str
+    label: str = ""
+    links: tuple = ()
+
+    @property
+    def visible_text(self):
+        return (
+            self.label
+            + self.text
+            + ("（" + "；".join(s.label for s in self.links) + "）" if self.links else "")
+        )
+
+
+def chinese_number(number):
+    digits = "零一二三四五六七八九"
+    if number < 10:
+        return digits[number]
+    if number < 20:
+        return "十" + (digits[number % 10] if number % 10 else "")
+    if number < 100:
+        return digits[number // 10] + "十" + (digits[number % 10] if number % 10 else "")
+    return str(number)
+
+
+def blocks(report):
+    result = [Block("title", TITLE), Block("text", report.day.isoformat()), Block("text", INTRO)]
+    if report.coverage_notice:
+        result.append(Block("text", report.coverage_notice))
+    result.append(Block("h1", "一 本日归纳"))
+    if report.summary:
+        result.append(Block("summary", report.summary))
+    if not report.summary:
+        result.append(Block("text", "本次输入没有条目，不作趋势归纳。"))
+    result.extend(
+        [
+            Block("h1", "二 推理流程与优化位置"),
+            Block("image", "flow.png"),
+            Block("caption", "图 1 单个请求的推理主线与优化位置"),
+        ]
+    )
+    for chapter in report.chapters:
+        result.append(Block("h1", chapter.title))
+        result.extend(Block("text", value) for value in chapter.references)
+        if not chapter.groups and not chapter.references:
+            text = (
+                "本日未收录新的相关论文。"
+                if chapter.key == "papers"
+                else "本日未收录该环节的新优化。"
+            )
+            if report.coverage_notice:
+                text = "本次交付范围内未收录该章条目；来源范围见报告开头说明。"
+            result.append(Block("text", text))
+        for i, group in enumerate(chapter.groups, 1):
+            if chapter.key != "papers":
+                result.append(Block("h2", f"（{chinese_number(i)}）{group.title}"))
+            for entry in group.entries:
+                c = entry.card.content
+                result.append(
+                    Block(
+                        "h2" if chapter.key == "papers" else "h3", entry.number + " " + c.title_zh
+                    )
+                )
+                result.extend(
+                    [
+                        Block("field", c.problem, "问题："),
+                        Block("field", c.optimization, "优化方法："),
+                        Block("field", c.effects_and_limits, "效果与边界：", tuple(c.source_links)),
+                    ]
+                )
+    return result
+
+
+def escape(text):
+    value = html.escape(text, quote=False)
+    return (
+        re.sub(r"([\\`*_{}\[\]()#+.!|>~-])", r"\\\1", value)
+        .replace("\n", "<br>")
+        .replace("\r", "&#13;")
+    )
+
+
+def markdown(report):
+    lines = []
+    for b in blocks(report):
+        prefix = {"title": "# ", "h1": "## ", "h2": "### ", "h3": "#### "}.get(b.kind, "")
+        if b.kind == "summary":
+            lines.extend([b.text, ""])
+            continue
+        if b.kind == "image":
+            line = "![单个请求的推理主线与优化位置](flow.png)"
+        else:
+            line = prefix + ("**" + b.label + "**" if b.label else "") + escape(b.text)
+            if b.links:
+                line += (
+                    "（"
+                    + "；".join(
+                        f"[{escape(s.label)}](<{html.escape(s.url, quote=False)}>)" for s in b.links
+                    )
+                    + "）"
+                )
+        lines.extend([line, ""])
+    return "\n".join(lines)
+
+
+def word_blocks(report):
+    for block in blocks(report):
+        if block.kind == "summary":
+            for paragraph in block.text.split("\n\n"):
+                if paragraph:
+                    yield Block("text", paragraph)
+        else:
+            yield block
+
+
+def word(report, output, image):
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Inches, Pt, RGBColor
+
+    doc = Document()
+    section = doc.sections[0]
+    section.page_width, section.page_height = Inches(8.27), Inches(11.69)
+    section.top_margin = section.bottom_margin = Inches(0.75)
+    section.left_margin = section.right_margin = Inches(0.8)
+    for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3", "Caption"):
+        style = doc.styles[name]
+        style.font.name = "Microsoft YaHei"
+        style.element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+        style.font.color.rgb = RGBColor(0, 0, 0)
+        style.font.size = Pt(
+            {"Title": 20, "Heading 1": 15, "Heading 2": 12, "Heading 3": 11}.get(name, 10.5)
+        )
+        style.paragraph_format.space_after = Pt(5)
+        for border in list(style.element.findall(".//" + qn("w:pBdr"))):
+            border.getparent().remove(border)
+    doc.styles["Normal"].paragraph_format.line_spacing = 1.15
+    for b in word_blocks(report):
+        style = {
+            "title": "Title",
+            "h1": "Heading 1",
+            "h2": "Heading 2",
+            "h3": "Heading 3",
+            "caption": "Caption",
+        }.get(b.kind)
+        para = doc.add_paragraph(style=style)
+        if b.kind == "image":
+            para.paragraph_format.keep_with_next = True
+            para.add_run().add_picture(str(image), width=Inches(5.5))
+            continue
+        if b.kind == "caption":
+            para.paragraph_format.keep_with_next = False
+        if b.kind == "field" and b.label != "效果与边界：":
+            para.paragraph_format.keep_with_next = True
+        if b.label:
+            para.add_run(b.label).bold = True
+        para.add_run(b.text)
+        if b.links:
+            para.add_run("（")
+            for i, link in enumerate(b.links):
+                if i:
+                    para.add_run("；")
+                rel = para.part.relate_to(
+                    link.url,
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+                    is_external=True,
+                )
+                hyperlink = OxmlElement("w:hyperlink")
+                hyperlink.set(qn("r:id"), rel)
+                run = OxmlElement("w:r")
+                props = OxmlElement("w:rPr")
+                color = OxmlElement("w:color")
+                color.set(qn("w:val"), "0563C1")
+                props.append(color)
+                run.append(props)
+                text = OxmlElement("w:t")
+                text.text = link.label
+                run.append(text)
+                hyperlink.append(run)
+                para._p.append(hyperlink)
+            para.add_run("）")
+    doc.save(output)
+
+
+def verify_exports(report, directory):
+    from PIL import Image
+
+    directory = Path(directory)
+    if (directory / "report.md").read_text(encoding="utf-8") != markdown(report):
+        raise ValueError("Markdown differs from frozen report")
+    with ZipFile(directory / "report.docx") as archive:
+        root = ET.fromstring(archive.read("word/document.xml"))
+        actual = []
+        for para in root.iter(W + "p"):
+            # Preserve tabs and line breaks introduced for raw text.
+            text = "".join(
+                n.text or ""
+                if n.tag == W + "t"
+                else "\n"
+                if n.tag == W + "br"
+                else "\t"
+                if n.tag == W + "tab"
+                else ""
+                for n in para.iter()
+            )
+            if text:
+                actual.append(text)
+        if actual != [
+            b.visible_text.replace("\r\n", "\n").replace("\r", "\n")
+            for b in word_blocks(report)
+            if b.kind != "image"
+        ]:
+            raise ValueError("Word text differs from frozen report")
+        rels = ET.fromstring(archive.read("word/_rels/document.xml.rels"))
+        actual_links = {r.attrib["Target"] for r in rels if r.attrib["Type"].endswith("/hyperlink")}
+        expected_links = {s.url for b in blocks(report) for s in b.links}
+        if actual_links != expected_links:
+            raise ValueError("Word sources differ from original links")
+        by_rel = {r.attrib["Id"]: r.attrib["Target"] for r in rels}
+        relationship_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+        actual_pairs = [
+            (
+                "".join(t.text or "" for t in link.iter(W + "t")),
+                by_rel[link.attrib[relationship_ns + "id"]],
+            )
+            for link in root.iter(W + "hyperlink")
+        ]
+        expected_pairs = [(s.label, s.url) for b in blocks(report) for s in b.links]
+        if actual_pairs != expected_pairs:
+            raise ValueError("Word link labels and targets differ from original ordered sources")
+        media = [n for n in archive.namelist() if n.startswith("word/media/")]
+        if len(media) != 1 or archive.read(media[0]) != (directory / "flow.png").read_bytes():
+            raise ValueError("Word diagram image mismatch")
+    with Image.open(directory / "flow.png") as image:
+        if image.size != (2200, 2100):
+            raise ValueError("diagram image dimensions changed")

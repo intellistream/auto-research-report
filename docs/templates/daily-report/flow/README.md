@@ -53,3 +53,5 @@ python docs/templates/daily-report/flow/fill_numbers.py --master docs/templates/
 SVG 可直接查看，或用标准 SVG 渲染器转换成 PNG。预览使用微软雅黑；其他系统需提供该字体或相近中文字体。PNG 是导出预览，修改以 SVG 为准。
 
 本目录尚未接入生产日报渲染、图文审核或 Word 导出。
+
+运行补充：编号工具现委托 `sage_vllm_daily.daily_report.diagram.fill`，仓库根目录安装项目后运行；独立组装入口自动调用同一实现，并用 resvg 及本机CJK字体导出PNG。固定SVG母版字节不变。

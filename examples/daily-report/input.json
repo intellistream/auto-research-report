@@ -1,0 +1,357 @@
+{
+  "schema_version": "daily-report-input/0.1",
+  "day": "2026-11-03",
+  "synthetic": true,
+  "coverage_notice": "合成离线样例，仅验证组装；不是当日采集结果。论文身份为最小交接示例。",
+  "cards": [
+    {
+      "card_id": "p-1",
+      "origin": {
+        "kind": "paper",
+        "identifier": "synthetic:chunked-context",
+        "version": "v1",
+        "url": "https://example.invalid/paper"
+      },
+      "report_content": {
+        "chapter": "papers",
+        "title_zh": "分块处理长输入",
+        "problem": "长输入的临时分数占用过大。",
+        "optimization": "按块计算并只保存候选。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 p-1",
+            "url": "https://example.invalid/source/p-1"
+          }
+        ],
+        "diagram_nodes": [
+          "prefill",
+          "decode"
+        ]
+      }
+    },
+    {
+      "event": {
+        "event_id": "o-2",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 7,
+        "title": "[合成] 批量释放缓存块",
+        "url": "https://example.invalid/pr/7",
+        "event_type": "opened",
+        "occurred_at": "2026-11-02T16:00:00Z",
+        "observed_at": "2026-11-03T01:00:00Z",
+        "status": "open",
+        "body": "Synthetic fixture only.",
+        "provenance": "synthetic"
+      },
+      "analysis_source": "fixture",
+      "analysis": {
+        "relevant": true,
+        "category": "other",
+        "problem": "逐块释放产生多次登记。",
+        "mechanism": "批量登记待释放块并统一回收。",
+        "evidence_level": "proposal",
+        "performance_summary": null,
+        "limitations": [
+          "合成演示，没有真实测量。"
+        ],
+        "evidence_quotes": [
+          "Synthetic fixture only."
+        ]
+      },
+      "report_content": {
+        "chapter": "output",
+        "title_zh": "批量释放缓存块",
+        "problem": "逐块释放产生多次登记。",
+        "optimization": "批量登记待释放块并统一回收。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 o-2",
+            "url": "https://example.invalid/source/o-2"
+          }
+        ],
+        "diagram_nodes": [
+          "resource_reclaim"
+        ]
+      }
+    },
+    {
+      "event": {
+        "event_id": "o-1",
+        "repository": "vllm-project/vllm",
+        "pr_number": 6,
+        "title": "[合成] 合并返回通知",
+        "url": "https://example.invalid/pr/6",
+        "event_type": "opened",
+        "occurred_at": "2026-11-02T16:00:00Z",
+        "observed_at": "2026-11-03T01:00:00Z",
+        "status": "open",
+        "body": "Synthetic fixture only.",
+        "provenance": "synthetic"
+      },
+      "analysis_source": "fixture",
+      "analysis": {
+        "relevant": true,
+        "category": "other",
+        "problem": "每个片段分别发送通知。",
+        "mechanism": "汇集同轮通知后发送。",
+        "evidence_level": "proposal",
+        "performance_summary": null,
+        "limitations": [
+          "合成演示，没有真实测量。"
+        ],
+        "evidence_quotes": [
+          "Synthetic fixture only."
+        ]
+      },
+      "report_content": {
+        "chapter": "output",
+        "title_zh": "合并返回通知",
+        "problem": "每个片段分别发送通知。",
+        "optimization": "汇集同轮通知后发送。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 o-1",
+            "url": "https://example.invalid/source/o-1"
+          }
+        ],
+        "diagram_nodes": [
+          "output_return"
+        ]
+      }
+    },
+    {
+      "event": {
+        "event_id": "f-1",
+        "repository": "vllm-project/vllm",
+        "pr_number": 5,
+        "title": "[合成] 融合相邻计算",
+        "url": "https://example.invalid/pr/5",
+        "event_type": "opened",
+        "occurred_at": "2026-11-02T16:00:00Z",
+        "observed_at": "2026-11-03T01:00:00Z",
+        "status": "open",
+        "body": "Synthetic fixture only.",
+        "provenance": "synthetic"
+      },
+      "analysis_source": "fixture",
+      "analysis": {
+        "relevant": true,
+        "category": "other",
+        "problem": "相邻步骤反复写出和读取中间结果。",
+        "mechanism": "融合计算并在片内消费中间结果。",
+        "evidence_level": "proposal",
+        "performance_summary": null,
+        "limitations": [
+          "合成演示，没有真实测量。"
+        ],
+        "evidence_quotes": [
+          "Synthetic fixture only."
+        ]
+      },
+      "report_content": {
+        "chapter": "prefill",
+        "title_zh": "融合相邻计算",
+        "problem": "相邻步骤反复写出和读取中间结果。",
+        "optimization": "融合计算并在片内消费中间结果。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 f-1",
+            "url": "https://example.invalid/source/f-1"
+          }
+        ],
+        "diagram_nodes": [
+          "prefill",
+          "decode"
+        ]
+      }
+    },
+    {
+      "event": {
+        "event_id": "q-2",
+        "repository": "vllm-project/vllm",
+        "pr_number": 4,
+        "title": "[合成] 索引替代重复扫描",
+        "url": "https://example.invalid/pr/4",
+        "event_type": "opened",
+        "occurred_at": "2026-11-02T16:00:00Z",
+        "observed_at": "2026-11-03T01:00:00Z",
+        "status": "open",
+        "body": "Synthetic fixture only.",
+        "provenance": "synthetic"
+      },
+      "analysis_source": "fixture",
+      "analysis": {
+        "relevant": true,
+        "category": "other",
+        "problem": "每轮按请求重复扫描列表。",
+        "mechanism": "建立索引并直接查找。",
+        "evidence_level": "proposal",
+        "performance_summary": null,
+        "limitations": [
+          "合成演示，没有真实测量。"
+        ],
+        "evidence_quotes": [
+          "Synthetic fixture only."
+        ]
+      },
+      "report_content": {
+        "chapter": "scheduling",
+        "title_zh": "索引替代重复扫描",
+        "problem": "每轮按请求重复扫描列表。",
+        "optimization": "建立索引并直接查找。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 q-2",
+            "url": "https://example.invalid/source/q-2"
+          }
+        ],
+        "diagram_nodes": [
+          "scheduling"
+        ]
+      }
+    },
+    {
+      "event": {
+        "event_id": "q-1",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 3,
+        "title": "[合成] 连续输入只登记一次范围",
+        "url": "https://example.invalid/pr/3",
+        "event_type": "opened",
+        "occurred_at": "2026-11-02T16:00:00Z",
+        "observed_at": "2026-11-03T01:00:00Z",
+        "status": "open",
+        "body": "Synthetic fixture only.",
+        "provenance": "synthetic"
+      },
+      "analysis_source": "fixture",
+      "analysis": {
+        "relevant": true,
+        "category": "other",
+        "problem": "连续写入仍逐元素登记。",
+        "mechanism": "把连续写入登记为范围。",
+        "evidence_level": "proposal",
+        "performance_summary": null,
+        "limitations": [
+          "合成演示，没有真实测量。"
+        ],
+        "evidence_quotes": [
+          "Synthetic fixture only."
+        ]
+      },
+      "report_content": {
+        "chapter": "scheduling",
+        "title_zh": "连续输入只登记一次范围",
+        "problem": "连续写入仍逐元素登记。",
+        "optimization": "把连续写入登记为范围。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 q-1",
+            "url": "https://example.invalid/source/q-1"
+          }
+        ],
+        "diagram_nodes": [
+          "scheduling"
+        ]
+      }
+    },
+    {
+      "event": {
+        "event_id": "s-v",
+        "repository": "vllm-project/vllm",
+        "pr_number": 2,
+        "title": "[合成] 复用已交付的权重张量",
+        "url": "https://example.invalid/pr/2",
+        "event_type": "opened",
+        "occurred_at": "2026-11-02T16:00:00Z",
+        "observed_at": "2026-11-03T01:00:00Z",
+        "status": "open",
+        "body": "Synthetic fixture only.",
+        "provenance": "synthetic"
+      },
+      "analysis_source": "fixture",
+      "analysis": {
+        "relevant": true,
+        "category": "other",
+        "problem": "加载器已独立持有张量，调用方仍再复制一次。",
+        "mechanism": "支持独立持有时直接接收，旧格式保留复制。",
+        "evidence_level": "proposal",
+        "performance_summary": null,
+        "limitations": [
+          "合成演示，没有真实测量。"
+        ],
+        "evidence_quotes": [
+          "Synthetic fixture only."
+        ]
+      },
+      "report_content": {
+        "chapter": "startup",
+        "title_zh": "复用已交付的权重张量",
+        "problem": "加载器已独立持有张量，调用方仍再复制一次。",
+        "optimization": "支持独立持有时直接接收，旧格式保留复制。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 s-v",
+            "url": "https://example.invalid/source/s-v"
+          }
+        ],
+        "diagram_nodes": [
+          "startup"
+        ]
+      }
+    },
+    {
+      "event": {
+        "event_id": "s-a",
+        "repository": "vllm-project/vllm-ascend",
+        "pr_number": 1,
+        "title": "[合成] 延后建立缓存池",
+        "url": "https://example.invalid/pr/1",
+        "event_type": "opened",
+        "occurred_at": "2026-11-02T16:00:00Z",
+        "observed_at": "2026-11-03T01:00:00Z",
+        "status": "open",
+        "body": "Synthetic fixture only.",
+        "provenance": "synthetic"
+      },
+      "analysis_source": "fixture",
+      "analysis": {
+        "relevant": true,
+        "category": "other",
+        "problem": "缓存尚未注册就建立存储资源，会阻塞启动。",
+        "mechanism": "等缓存注册后，在首次使用时初始化。",
+        "evidence_level": "proposal",
+        "performance_summary": null,
+        "limitations": [
+          "合成演示，没有真实测量。"
+        ],
+        "evidence_quotes": [
+          "Synthetic fixture only."
+        ]
+      },
+      "report_content": {
+        "chapter": "startup",
+        "title_zh": "延后建立缓存池",
+        "problem": "缓存尚未注册就建立存储资源，会阻塞启动。",
+        "optimization": "等缓存注册后，在首次使用时初始化。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 s-a",
+            "url": "https://example.invalid/source/s-a"
+          }
+        ],
+        "diagram_nodes": [
+          "startup"
+        ]
+      }
+    }
+  ]
+}

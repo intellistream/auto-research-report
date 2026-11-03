@@ -6,6 +6,8 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.daily_report.cli import add_command as add_report_command
+from sage_vllm_daily.daily_report.cli import run_command as run_report_command
 from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_command
 from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
@@ -17,6 +19,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Generate reviewable daily drafts with SAGE")
     commands = parser.add_subparsers(dest="command", required=True)
     add_commands(commands)
+    add_report_command(commands)
     add_eval_command(commands)
     add_debug_command(commands)
     demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
@@ -43,6 +46,8 @@ def main() -> int:
             help="Skip automatic review; relevant cards remain pending verification",
         )
     args = parser.parse_args()
+    if args.command == "assemble-report":
+        return run_report_command(args)
     if args.command == "debug":
         return run_debug_command(args)
     if args.command == "eval":

@@ -18,3 +18,5 @@ CollectionBundle.example是failed合成空包：可正常展示审计保存，�
 CardMessage、Budget、GraphTrace和批次上下文是运行时Python对象，JSON输出仅为经过挑选的可读摘要，不是整个对象的序列化。报告auto_passed仍需人工审核，SaveRun的manifest保持needs_review。
 
 接口或案例相关修改必须同PR同步页面输入输出、案例函数、CASES登记和受影响fixture，并执行相应案例；完整文件清单与强制核对要求见[维护规范](../../docs/operators/maintenance.md)。现有CI没有自动运行本脚本，不能以CI通过代替案例验证。
+
+独立 `assemble-report` 的批次、响应及完整导出示例见[examples/daily-report](../daily-report/README.md)。它没有新增SAGE算子类，不计入本页CASES；本页18个节点案例已核对保持原行为。

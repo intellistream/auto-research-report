@@ -1,0 +1,88 @@
+"""CLI wiring for the report-only entry; production upstream is a separate handoff."""
+
+import json
+import sys
+from dataclasses import replace
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+from sage_vllm_daily.agents.harness import LLMClient, RoleConfig
+from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
+from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
+
+
+def add_command(commands):
+    parser = commands.add_parser(
+        "assemble-report", help="Group delivered Cards and assemble the ten-chapter daily report"
+    )
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument(
+        "--output", type=Path, required=True, help="A new output directory; never overwrite"
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--responses", type=Path, help="Frozen offline response fixture bound to the input hash"
+    )
+    mode.add_argument(
+        "--model",
+        action="store_true",
+        help="Call the configured personal model, once per nonempty engineering chapter plus summary",
+    )
+    parser.add_argument(
+        "--model-proxy",
+        help="Explicit HTTP(S) proxy for this model transport; credentials remain in environment",
+    )
+    parser.add_argument(
+        "--font-file",
+        action="append",
+        type=Path,
+        help="CJK font file for the fixed diagram; repeat to load multiple fonts",
+    )
+    parser.add_argument("--backend", choices=["a100", "a6000"])
+
+
+def run_command(args):
+    try:
+        if args.responses:
+            generator = ReplayGenerator(json.loads(args.responses.read_text(encoding="utf-8-sig")))
+            result = run_daily_report(args.input, args.output, generator, font_files=args.font_file)
+        else:
+            config = replace(ModelConfig.from_env(args.backend), max_tokens=8192)
+            if args.model_proxy:
+                proxy = urlsplit(args.model_proxy)
+                if (
+                    proxy.scheme not in {"http", "https"}
+                    or not proxy.hostname
+                    or proxy.username
+                    or proxy.password
+                    or proxy.query
+                    or proxy.fragment
+                ):
+                    raise ValueError("invalid proxy URL")
+            # One owned transport; same existing credential protection and safe trace.
+            with httpx.Client(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=config.timeout_seconds,
+                proxy=args.model_proxy,
+            ) as transport:
+                with LLMClient(
+                    config, client=transport, roles={"research": RoleConfig(temperature=0)}
+                ) as client:
+                    result = run_daily_report(
+                        args.input, args.output, ModelGenerator(client), font_files=args.font_file
+                    )
+    except DailyReportFailed as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(
+            f"Daily report configuration/input failed ({type(error).__name__}); no completed run.",
+            file=sys.stderr,
+        )
+        return 2
+    print(f"Program checks completed: {result / 'report.md'}; semantic quality was not assessed.")
+    return 0

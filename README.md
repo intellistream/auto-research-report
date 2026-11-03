@@ -196,3 +196,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 - [Qwen 模型说明](https://huggingface.co/Qwen/Qwen3.5-35B-A3B)：模型接口与思考模式参数。
 
 本仓库不收录个人密钥、群聊记录或非公开研究材料。开源范围与许可证由项目负责人另行确定。
+
+## 已交付 Card 的十章日报入口
+
+`assemble-report` 已接通目标交付文件到动态分组、程序验证、固定母版填号与 Markdown/Word 导出。见[运行说明](docs/daily-report-assembly.md)及[暂定接口](docs/contracts/daily-report.md)。旧上游尚未提供 report_content，新入口不从旧卡片猜造正文，也不经过旧报告复核链。

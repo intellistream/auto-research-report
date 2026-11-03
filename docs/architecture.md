@@ -388,3 +388,7 @@ report_review 和人工审核意见。没有自动发布、持久化循环恢复
 退出码 0 表示完成且无可比回归，1 表示指标回归，2 表示输入/配置或 case 执行失败；0 不是质量达标证明。
 仅签名匹配的模式、种子、守卫和模型配置等结果可比较。样本量小且同源变体相关，fixture 脚本修复也不代表真实 Research 能修好。
 详细定义见[评估说明](../examples/eval/README.md)；其中历史基线须按其日期/版本解读，当前结果以本次生成的报告为准。
+
+## 已交付Card的独立报告链
+
+`CLI assemble-report → orchestration/daily_report.run_daily_report → daily_report.adapter/assembly/generation/diagram/render` 已实现并可离线端到端运行。新链输入为含暂定 report_content 的Card交付文件，尚未连接旧采集/分析生产者；因此上面的当前SAGE算子图不增加未接通的节点。模型只生成同章动态分组、标题与本日归纳，程序完成排序、编号、检查和多格式导出。详见[接口与运行](daily-report-assembly.md)。

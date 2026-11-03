@@ -60,3 +60,7 @@ total_cards: int
 relevant_cards: int
 sections: list[ReportSection]
 ```
+
+## 独立十章日报产物
+
+新目标交付与结果使用[日报展示契约0.1](daily-report.md)和[运行清单](../daily-report-assembly.md)，不复用旧报告审查状态表示语义放行。原ReportBatch/StructuredReport契约不变。

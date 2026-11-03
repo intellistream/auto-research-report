@@ -1,0 +1,26 @@
+# 日报组装接口与示例同步清单
+
+核对日期 2026-11-03。范围为独立 assemble-report 入口，不添加SAGE算子、不修改旧Card事实模型，不把尚未合并的上游开发当生产接口。
+
+| 必查项 | 实际文件 | 结论与依据 |
+| --- | --- | --- |
+| 算子说明与字段 | docs/operators/report/render-draft.md、report-review-loop.md；docs/daily-report-assembly.md | 已更新新旧入口边界；新入口非算子。CollectCards/SaveRun仍仅用于旧报告链 |
+| CASES、示例与实际运行 | examples/operators/run_examples.py、README.md；examples/daily-report/input.json、responses.json、*.schema.json、report.expected.md、numbers.expected.json、flow.example.png | 18个旧节点案例已执行且无实现变化；新增完整目标批次与离线整链，模型传输用MockTransport回归，真实模型另行验证 |
+| 公共结构与全部受影响页 | contracts/daily_report.py；docs/contracts/daily-report.md、README.md、report-and-artifacts.md；旧schemas.py、contracts/stages.py和examples/workflow | 新交付/报告模型与Schema已更新并测试同步；旧Card与阶段接口、fixture、Schema已核对无变化。实际旧上游没有report_content，不改写其接口状态 |
+| 总索引、计数和图 | README.md、docs/README.md、docs/operators/README.md、docs/architecture.md；docs/images/current-operator-graph.svg | 已更新独立入口说明，18类算子及主链连接未改变，已有Mermaid与SVG已核对无变化，不把尚未接通生产者画成已接入节点 |
+| 模板与图母版 | docs/templates/daily-report/{README,fields-and-assembly,report-template}.md；flow/{README,fill_numbers,master.svg}；daily_report/{diagram.py,master.svg} | 模板已改三段和动态组；编号工具委托同一运行实现；两个母版字节一致，原始固定结构和编号位置检查通过，原PNG预览不改 |
+| 主责与接收评审 | docs/contributing/ownership.md、project-layout.md | 已登记报告领域入口、上游交付职责和评审方；用户接口审核/全局协作继续，未认领harness |
+| 安装和CI | pyproject.toml、.github/workflows/ci.yml | report可选依赖和包内提示词/母版已登记；CI启用report依赖和Linux CJK字体。本次实际执行为本地WSL，未声称远端CI已跑 |
+
+本地验证包括43个报告针对性测试、1282个全量pytest通过（2条既有warnings）、ruff check/format、18个旧算子示例、旧fixture demo、编译与diff检查。真实调用只用8项合成输入，5次请求5969 token；程序不证明语义质量。Word逐页查看是开发QA，运行清单仍如实记录运行时未做页面视觉检查。
+
+## 完整归纳增量核对
+
+- 已更新contracts/daily_report.py、DailyReport.schema.json、responses.json及报告契约说明；删除已废弃的SummaryReply.schema.json，归纳由完整字符串交付。
+- 已更新daily_report/{generation,assembly,render}.py及提示词，orchestration/daily_report.py保存0.2响应；Markdown整体插入，Word仅按空行格式化，正文不改写。
+- agents/harness.py仅增加complete(require_json=True)参数；默认JSON路径保持，归纳显式False，截断、凭据和预算保护继续执行。tests/test_daily_report.py覆盖纯文本交付、默认JSON行为、安全守卫和实际HTTP替身；原有harness测试实际运行。
+- 已核对RenderDraft、旧报告复核节点、18个算子CASES、所有旧阶段公共契约无变化；新入口的报告说明、模板及示例已同步。本次不新增SAGE节点或修改主链连接，原图及主责表无需改动。
+
+归纳因果关系修订：assembly.py改为逐项传原始章节/标题/三段，不发送生成的组标题；generation.py及summary.md同步，仍返回完整正文。调用输入测试核对无组标题污染；报告与响应0.2不变，已保存的旧运行不覆盖。
+
+草稿提交前核对：取消固定两段/字数限制并同步运行说明；上游尚未接通、语义生成问题和旧内嵌编号引用列入Draft限制。当前源码、Schema、合成fixture和示例纳入Git，个人key与实跑outputs不纳入。
