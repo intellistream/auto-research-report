@@ -7,10 +7,13 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from sage_vllm_daily.reporting import StructuredReport
 from sage_vllm_daily.schemas import (
-    AnalysisUnit,
+    AnalysisSubject,
     EvidenceCard,
     EvidenceItem,
     InputEvent,
+    PaperSubject,
+    PullRequestSubject,
+    RawEvent,
     Snapshot,
 )
 
@@ -42,6 +45,8 @@ class EvidenceAttachment(Handoff):
     to `Material -> RawResponse` without copying the collection into the handoff.
     """
 
+    # Compatibility field name: SearchEvents stores a PR subject_id here; the old
+    # snapshot path stores an event_id.
     event_id: str = Field(min_length=1)
     record_id: str = Field(min_length=1)
     material_id: str = Field(min_length=1)
@@ -82,6 +87,7 @@ class EvidenceGap(Handoff):
     exact predicate message from the selection step for humans.
     """
 
+    # Analysis-unit ID (PR subject_id for collection input, event_id otherwise).
     event_id: str = Field(min_length=1)
     record_id: str | None = None
     reason: GapReason
@@ -105,6 +111,7 @@ class OmittedMaterial(Handoff):
     list is what stops "some evidence" from being read as "complete evidence".
     """
 
+    # Analysis-unit ID; name retained for serialized checkpoint compatibility.
     event_id: str = Field(min_length=1)
     material_id: str = Field(min_length=1)
     cause: str = Field(min_length=1)
@@ -112,10 +119,10 @@ class OmittedMaterial(Handoff):
 
 class PreparedInput(Handoff):
     snapshot: Snapshot
+    # Compatibility event projection. Collection-backed analysis uses `subjects`
+    # as the card units while retaining these dated events for older consumers.
     events: list[InputEvent]
-    # Empty means the legacy one-event-one-analysis mapping. Non-empty means these
-    # units are the analysis targets and must partition `events` exactly.
-    units: list[AnalysisUnit] = Field(default_factory=list)
+    subjects: list[AnalysisSubject] = Field(default_factory=list)
     # Optional so old batches and checkpoints keep validating unchanged.
     evidence: list[EvidenceAttachment] = Field(default_factory=list)
     evidence_gaps: list[EvidenceGap] = Field(default_factory=list)
@@ -134,11 +141,47 @@ class PreparedInput(Handoff):
         known = {event.event_id: event for event in self.snapshot.events}
         if any(known.get(event.event_id) != event for event in self.events):
             raise ValueError("Selected event does not match snapshot")
+        subject_ids = [subject.subject_id for subject in self.subjects]
+        if len(subject_ids) != len(set(subject_ids)):
+            raise ValueError("Duplicate analysis subject")
+        if self.subjects:
+            selected_events = {event.event_id: event for event in self.events}
+            activity_ids = [
+                event.event_id for subject in self.subjects for event in subject.activity_events
+            ]
+            if len(activity_ids) != len(set(activity_ids)):
+                raise ValueError("One source event cannot belong to multiple analysis subjects")
+            if set(activity_ids) != set(ids):
+                raise ValueError("Analysis subjects must account for every selected event")
+            for subject in self.subjects:
+                for activity in subject.activity_events:
+                    event = selected_events[activity.event_id]
+                    if isinstance(subject, PullRequestSubject):
+                        if not isinstance(event, RawEvent) or (
+                            event.repository,
+                            event.pr_number,
+                        ) != (subject.repository, subject.pr_number):
+                            raise ValueError(
+                                "PR subject contains an event from another pull request"
+                            )
+                        if event.occurred_at != activity.occurred_at:
+                            raise ValueError(
+                                "PR activity timestamp does not match the selected event"
+                            )
+                    elif isinstance(subject, PaperSubject) and event != activity:
+                        raise ValueError("Paper subject event does not match the selected event")
         return self
+
+    def analysis_inputs(self) -> list[InputEvent | AnalysisSubject]:
+        """Return collection subjects, or legacy events when no subjects exist."""
+        return list(self.subjects or self.events)
+
+    def analysis_ids(self) -> set[str]:
+        return {item.event_id for item in self.analysis_inputs()}
 
     @model_validator(mode="after")
     def evidence_attached(self):
-        selected = {event.event_id for event in self.events}
+        selected = self.analysis_ids()
         by_material: dict[str, tuple[str, str]] = {}
         locators: set[tuple[str, str]] = set()
         for attachment in self.evidence:
@@ -156,7 +199,7 @@ class PreparedInput(Handoff):
 
     @model_validator(mode="after")
     def gaps_accounted(self):
-        selected = {event.event_id for event in self.events}
+        selected = self.analysis_ids()
         seen: set[str] = set()
         by_event = {attachment.event_id for attachment in self.evidence}
         for gap in self.evidence_gaps:
@@ -175,7 +218,7 @@ class PreparedInput(Handoff):
 
     @model_validator(mode="after")
     def omitted_accounted(self):
-        selected = {event.event_id for event in self.events}
+        selected = self.analysis_ids()
         attached = {(item.event_id, item.material_id) for item in self.evidence}
         gapped = {gap.event_id for gap in self.evidence_gaps}
         seen: set[tuple[str, str]] = set()
@@ -191,54 +234,6 @@ class PreparedInput(Handoff):
             if entry.event_id in gapped:
                 raise ValueError("An event with a gap already lists what it lacks")
         return self
-
-    @model_validator(mode="after")
-    def units_partition_events(self):
-        """Every selected event belongs to exactly one unit, and to no other.
-
-        This is the only place that can prove an aggregation did not drop an event
-        and did not merge two code versions, so it is checked on the handoff itself
-        rather than left to the operator that built it.
-        """
-        if not self.units:
-            return self
-        if len({unit.unit_id for unit in self.units}) != len(self.units):
-            raise ValueError("Duplicate analysis unit")
-        claimed = [event_id for unit in self.units for event_id in unit.event_ids]
-        if len(set(claimed)) != len(claimed):
-            raise ValueError("One event is claimed by more than one unit")
-        selected = {event.event_id for event in self.events}
-        if set(claimed) != selected:
-            raise ValueError("Units must cover every selected event and nothing else")
-        events = {event.event_id: event for event in self.events}
-        for unit in self.units:
-            for event_id in unit.event_ids:
-                event = events[event_id]
-                if not unit.accepts(event):
-                    raise ValueError(
-                        f"{unit.source_type} unit {unit.unit_id} cannot cover "
-                        f"{event.source_type} event {event_id}"
-                    )
-                # The unit describes the subject its events reported. Checking here,
-                # not in the model, because only the handoff can tell a real source
-                # URL from the deliberately synthetic ones fixtures use.
-                if str(unit.url).rstrip("/") != str(event.url).rstrip("/"):
-                    raise ValueError(
-                        f"Unit URL {unit.url} does not match event {event_id} ({event.url})"
-                    )
-        return self
-
-    def _cards_track_events(self, cards):
-        """A unit card may only restate the events this handoff handed it.
-
-        The card carries its own copy of the events so downstream does not need the
-        batch; this is the only object that holds both sides, so the identity check
-        belongs here rather than repeated in every consumer.
-        """
-        by_id = {event.event_id: event for event in self.events}
-        for card in cards:
-            if card.events != [by_id[event_id] for event_id in card.unit.event_ids]:
-                raise ValueError("Card event does not match the handoff input")
 
     def evidence_index(self) -> dict[str, list[EvidenceItem]]:
         """Internal index: event -> its evidence items, in declared order."""
@@ -257,17 +252,11 @@ class AnalyzedBatch(PreparedInput):
 
     @model_validator(mode="after")
     def cards_match(self):
-        if self.units:
-            if [card.unit for card in self.cards] != self.units:
-                raise ValueError("Cards must match the declared analysis units in order")
-            self._cards_track_events(self.cards)
-            return self
-        if any(card.unit is not None for card in self.cards):
-            raise ValueError("A batch without units cannot carry unit cards")
-        if [card.card_id for card in self.cards] != [event.event_id for event in self.events]:
-            raise ValueError("Card IDs must match selected events in order")
-        if any(card.event != event for card, event in zip(self.cards, self.events, strict=True)):
-            raise ValueError("Card event does not match input")
+        inputs = self.analysis_inputs()
+        if [card.card_id for card in self.cards] != [item.event_id for item in inputs]:
+            raise ValueError("Card IDs must match analysis inputs in order")
+        if any(card.event != item for card, item in zip(self.cards, inputs, strict=True)):
+            raise ValueError("Card input does not match prepared input")
         return self
 
 
@@ -296,7 +285,7 @@ class ReportBatch(RenderedBatch):
 
 class AnalysisFailure(Handoff):
     # The identity of the analysis that failed: an event ID for single-event cards,
-    # a unit ID for unit cards. Failure is reported per analysis, not per event,
+    # a subject ID for subject cards. Failure is reported per analysis, not per event,
     # because that is the granularity a rerun would address.
     event_id: str
     stage: Literal["analysis"] = "analysis"
@@ -314,14 +303,9 @@ class AnalysisCheckpoint(PreparedInput):
         failed = [failure.event_id for failure in self.failures]
         if not failed or len(set(success + failed)) != len(success + failed):
             raise ValueError("Failure checkpoint requires unique disjoint results and failures")
-        if self.units:
-            if sorted(success + failed) != sorted(unit.unit_id for unit in self.units):
-                raise ValueError("Failure checkpoint must account for every analysis unit")
-            self._cards_track_events(self.cards)
-            return self
-        if set(success + failed) != {event.event_id for event in self.events}:
-            raise ValueError("Failure checkpoint must account for every selected event")
-        events = {event.event_id: event for event in self.events}
-        if any(card.event != events[card.card_id] for card in self.cards):
-            raise ValueError("Checkpoint card does not match input event")
+        inputs = {item.event_id: item for item in self.analysis_inputs()}
+        if set(success + failed) != set(inputs):
+            raise ValueError("Failure checkpoint must account for every analysis input")
+        if any(card.event != inputs[card.card_id] for card in self.cards):
+            raise ValueError("Checkpoint card does not match analysis input")
         return self

@@ -36,6 +36,7 @@ from sage_vllm_daily.schemas import (
     EvidenceCardV2,
     EvidenceItem,
     NonEmptyText,
+    PullRequestSubject,
     RawEvent,
     ReviewIssue,
     RevisionNote,
@@ -109,6 +110,28 @@ def _numbers(value: JsonValue) -> set[str]:
         return set()
     text = unicodedata.normalize("NFKC", str(value))
     return set(_NUMBER.findall(text)) | set(_CHINESE_QUANTITY.findall(text))
+
+
+def _number_source(item: EvidenceItem) -> str:
+    """Exclude version identifiers from the numeric evidence surface."""
+    if item.source_type != "diff":
+        return item.text
+    try:
+        payload = json.loads(item.text)
+    except (TypeError, ValueError):
+        # Budget prefixes can cut the JSON mid-field. Strip complete or partial
+        # version-string values before numeric comparison in that case too.
+        return re.sub(
+            r'("(?:base_sha|head_sha)"\s*:\s*")[^"]*(?:"|$)',
+            r"\1<version>",
+            item.text,
+        )
+    if not isinstance(payload, dict):
+        return item.text
+    payload = dict(payload)
+    payload.pop("base_sha", None)
+    payload.pop("head_sha", None)
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
 def _revision_numbers(value):
@@ -379,7 +402,11 @@ class ResearchAgent:
             )
 
     def analyze(
-        self, event: RawEvent, evidence: Sequence[EvidenceItem] = (), *, body_fallback: bool = True
+        self,
+        event: RawEvent | PullRequestSubject,
+        evidence: Sequence[EvidenceItem] = (),
+        *,
+        body_fallback: bool = True,
     ) -> EvidenceCard:
         """Extract a v1 Analysis from the event and its initial evidence.
 
@@ -428,7 +455,7 @@ class ResearchAgent:
             for moment in (event.occurred_at, event.observed_at)
         ]
         if not _numbers(analysis.model_dump(mode="json")) <= _numbers(
-            [item.text for item in items.values()] + metadata
+            [_number_source(item) for item in items.values()] + metadata
         ):
             raise ValueError("Analysis introduced numbers absent from evidence")
         return EvidenceCard(

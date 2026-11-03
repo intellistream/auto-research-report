@@ -235,10 +235,165 @@ class PaperEvent(Contract):
         return self
 
 
-# A plain union, not a discriminated one: archives written before `source_type`
-# existed have no discriminator value, and the two models forbid extra fields with
-# mutually required keys, so the choice is still unambiguous.
+class PullRequestActivity(Contract):
+    """One dated source event retained on a PR-level analysis subject."""
+
+    event_id: NonEmptyText
+    event_type: Literal[
+        "opened",
+        "merged",
+        "closed",
+        "reopened",
+        "issue_comment",
+        "issue_comment_edited",
+        "review",
+        "review_comment",
+        "review_comment_edited",
+        "code_revision",
+    ]
+    occurred_at: AwareDatetime
+    response_id: NonEmptyText
+    locator: NonEmptyText
+    time_basis: NonEmptyText
+    version_sha: NonEmptyText | None = None
+    version_relation: Literal[
+        "selected_head",
+        "earlier_revision",
+        "pr_activity",
+    ] = "pr_activity"
+
+
+class PatchCoverage(Contract):
+    """What the archived GitHub files response exposes for the selected version."""
+
+    material_id: NonEmptyText
+    total_files: int = Field(ge=0, strict=True)
+    files_with_patch: int = Field(ge=0, strict=True)
+    unavailable: dict[NonEmptyText, Literal["binary_or_unavailable", "empty_patch"]] = Field(
+        default_factory=dict
+    )
+
+    @model_validator(mode="after")
+    def counts_match(self):
+        if self.files_with_patch + len(self.unavailable) != self.total_files:
+            raise ValueError("Patch coverage must account for every changed file")
+        return self
+
+
+class PullRequestVersion(Contract):
+    """Stable code version selected for one PR card in this report batch."""
+
+    base_sha: NonEmptyText
+    head_sha: NonEmptyText
+    selection: Literal[
+        "latest_admissible_archived_diff",
+        "observed_record_without_patch",
+    ]
+    patch: PatchCoverage | None = None
+
+    @model_validator(mode="after")
+    def patch_matches_selection(self):
+        if self.selection == "latest_admissible_archived_diff" and self.patch is None:
+            raise ValueError("Archived diff selection requires patch coverage")
+        if self.selection == "observed_record_without_patch" and self.patch is not None:
+            raise ValueError("A version without an archived patch cannot claim patch coverage")
+        return self
+
+
+class PullRequestSubject(Contract):
+    """One PR-level initial-analysis unit with its report-window activity."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    subject_type: Literal["github_pull_request"] = "github_pull_request"
+    subject_id: NonEmptyText
+    repository: Repository
+    pr_number: int = Field(gt=0)
+    title: NonEmptyText
+    url: HttpUrl
+    status: Literal["open", "merged", "closed"]
+    observed_at: AwareDatetime
+    body: str
+    provenance: Literal["github", "synthetic"]
+    version: PullRequestVersion
+    activity_events: list[PullRequestActivity] = Field(min_length=1)
+
+    @property
+    def event_id(self) -> str:
+        """Compatibility accessor for agents and budgets that consume an input ID."""
+        return self.subject_id
+
+    @property
+    def occurred_at(self):
+        """Earliest included activity; the full list remains authoritative."""
+        return min(event.occurred_at for event in self.activity_events)
+
+    @model_validator(mode="after")
+    def identity_and_activity(self):
+        expected_id = f"github:pull:{self.repository}:{self.pr_number}"
+        if self.subject_id != expected_id:
+            raise ValueError("PR subject_id must match repository and pr_number")
+        expected_url = f"https://github.com/{self.repository}/pull/{self.pr_number}"
+        if str(self.url).rstrip("/") != expected_url:
+            raise ValueError("PR subject URL must match repository and pr_number")
+        ids = [event.event_id for event in self.activity_events]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate activity event ID")
+        if any(event.occurred_at > self.observed_at for event in self.activity_events):
+            raise ValueError("PR activity cannot follow the selected observation")
+        selected_heads = [
+            event.version_sha
+            for event in self.activity_events
+            if event.version_relation == "selected_head"
+        ]
+        if any(sha != self.version.head_sha for sha in selected_heads):
+            raise ValueError("Selected-head activity must match the analyzed version")
+        return self
+
+
+class PaperSubject(Contract):
+    """One arXiv-version analysis subject with all report-window paper events."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    subject_type: Literal["arxiv_paper"] = "arxiv_paper"
+    subject_id: NonEmptyText
+    arxiv_id: NonEmptyText
+    version: NonEmptyText
+    title: NonEmptyText
+    url: HttpUrl
+    observed_at: AwareDatetime
+    provenance: Literal["arxiv", "synthetic"]
+    activity_events: list[PaperEvent] = Field(min_length=1)
+
+    @property
+    def event_id(self) -> str:
+        """Compatibility accessor for agents and budgets that consume an input ID."""
+        return self.subject_id
+
+    @property
+    def occurred_at(self):
+        return min(event.occurred_at for event in self.activity_events)
+
+    @model_validator(mode="after")
+    def identity_and_activity(self):
+        if self.subject_id != f"arxiv:{self.arxiv_id}@{self.version}":
+            raise ValueError("Paper subject_id must match arXiv identifier and version")
+        ids = [event.event_id for event in self.activity_events]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate paper activity event ID")
+        if any(
+            event.arxiv_id != self.arxiv_id or event.version != self.version
+            for event in self.activity_events
+        ):
+            raise ValueError("Paper activity must match the subject identifier and version")
+        if any(event.occurred_at > self.observed_at for event in self.activity_events):
+            raise ValueError("Paper activity cannot follow the selected observation")
+        return self
+
+
+# Archives written before paper support have no discriminator on RawEvent. The
+# models still have mutually required fields, so the plain unions are unambiguous.
 InputEvent = RawEvent | PaperEvent
+AnalysisSubject = PullRequestSubject | PaperSubject
 
 
 class Snapshot(Contract):
@@ -246,101 +401,6 @@ class Snapshot(Contract):
     collection_complete: bool
     collection_notes: list[str] = Field(default_factory=list)
     events: list[InputEvent]
-
-
-class AnalysisUnit(Contract):
-    """What one structured analysis is about: a source identity at one version.
-
-    A version may only be claimed when the handoff can prove which version the events
-    belong to. Only arXiv can: `PaperEvent.version` is the archived Atom version and
-    every event of the unit must carry it. No GitHub event reaching this handoff
-    carries a version at all -- `RawEvent` has no such field, and the archived
-    `code_revision` events are dropped upstream because their date membership is
-    `uncertain` -- so a GitHub unit stays unversioned and covers exactly one event.
-    Stage 3 owns the witness (an archived head commit) and the grouping that uses it.
-    """
-
-    unit_id: str = Field(min_length=1)
-    source_type: Literal["github", "arxiv"]
-    # "vllm-project/vllm#12345" or "2407.08608" -- the type lives in source_type.
-    source_identity: str = Field(min_length=1)
-    # "v2" when the source proves it; None otherwise. Never filled from a guess.
-    version_identity: str | None = None
-    event_ids: list[str] = Field(min_length=1)
-    # The subject's title and URL, because they belong to the analysed thing rather
-    # than to any one of the events that reported it.
-    title: str = Field(min_length=1)
-    url: HttpUrl
-
-    @classmethod
-    def create(cls, *, source_type, source_identity, version_identity, event_ids, title, url):
-        return cls(
-            unit_id=cls.canonical_id(
-                source_type, source_identity, version_identity, event_ids=event_ids
-            ),
-            source_type=source_type,
-            source_identity=source_identity,
-            version_identity=version_identity,
-            event_ids=list(event_ids),
-            title=title,
-            url=url,
-        )
-
-    @staticmethod
-    def canonical_id(source_type, source_identity, version_identity, *, event_ids):
-        """Stable identity. An unversioned unit is identified by its single event.
-
-        Two unproven analyses of one pull request are two different analyses, so they
-        must not share an ID; and they may not be merged into one, because nothing
-        proves they saw the same code.
-        """
-        if version_identity is not None:
-            return f"{source_type}:{source_identity}@{version_identity}"
-        return f"{source_type}:{source_identity}@unknown:{event_ids[0]}"
-
-    @model_validator(mode="after")
-    def check_identity(self):
-        if len(set(self.event_ids)) != len(self.event_ids):
-            raise ValueError("A unit cannot list the same event twice")
-        if self.version_identity is None:
-            if len(self.event_ids) != 1:
-                raise ValueError(
-                    "A unit without a proven version covers exactly one event: "
-                    "merging events requires a version witness (Stage 3)"
-                )
-        elif self.source_type == "github":
-            raise ValueError(
-                "A GitHub unit cannot claim a version: no event arriving here proves "
-                "which commit it belongs to; add the archived head witness (Stage 3)"
-            )
-        elif not (self.version_identity.startswith("v") and self.version_identity[1:].isdigit()):
-            raise ValueError("arXiv version identity must look like v1, v2, ...")
-        expected = self.canonical_id(
-            self.source_type,
-            self.source_identity,
-            self.version_identity,
-            event_ids=self.event_ids,
-        )
-        if self.unit_id != expected:
-            raise ValueError("unit_id must be derived from the source identity and version")
-        return self
-
-    def pull_request(self) -> tuple[str, int] | None:
-        """The PR this unit analyses, or None for a paper."""
-        if self.source_type != "github":
-            return None
-        repository, _, number = self.source_identity.partition("#")
-        return (repository, int(number)) if number.isdigit() else None
-
-    def accepts(self, event: InputEvent) -> bool:
-        """Whether this unit may cover the event: same source, identity and version."""
-        if isinstance(event, PaperEvent):
-            return (
-                self.source_type == "arxiv"
-                and self.source_identity == event.arxiv_id
-                and self.version_identity == event.version
-            )
-        return self.pull_request() == (event.repository, event.pr_number)
 
 
 class Analysis(Contract):
@@ -364,46 +424,26 @@ class Analysis(Contract):
 
 
 class EvidenceCard(ReviewState):
-    # Exactly one scope is set: a single event (legacy shape, unchanged) or a unit
-    # plus the events that selected it. Both are optional so archives written before
-    # units existed keep validating byte-for-byte.
-    event: RawEvent | None = None
-    unit: AnalysisUnit | None = None
-    events: list[InputEvent] = Field(default_factory=list)
+    event: InputEvent | AnalysisSubject
     analysis: Analysis
     analysis_source: Literal["fixture", "llm"]
     model: str | None = None
 
     @property
     def card_id(self) -> str:
-        """Legacy cards keep the event ID; unit cards take the versioned unit ID."""
-        return self.unit.unit_id if self.unit is not None else self.event.event_id
-
-    @model_validator(mode="after")
-    def scoped(self):
-        if self.unit is None:
-            if self.event is None:
-                raise ValueError("A card needs exactly one scope: an event or a unit")
-            if self.events:
-                raise ValueError("A single-event card must not also list unit events")
-            return self
-        if self.event is not None:
-            raise ValueError("A card needs exactly one scope: an event or a unit")
-        if [item.event_id for item in self.events] != self.unit.event_ids:
-            raise ValueError("Card events must match unit.event_ids in order")
-        if not all(self.unit.accepts(item) for item in self.events):
-            raise ValueError("Card event does not belong to the unit's source version")
-        return self
+        """Legacy cards use an event ID; subject cards use a stable subject ID."""
+        return self.event.event_id
 
     @model_validator(mode="after")
     def check_quotes(self):
         self.check_review_references(self.card_id)
-        # A unit card may only quote archived evidence: there is no single "original
-        # body" to fall back on, and picking one event's text would attribute the
-        # whole change to that moment.
+        # Collection subjects may quote only explicitly handed-off evidence. Legacy
+        # direct-event callers retain their verbatim body/abstract fallback.
         sources = [item.text for item in self.evidence_items]
-        if self.event is not None:
-            sources.append(self.event.body)
+        if isinstance(self.event, RawEvent):
+            sources.insert(0, self.event.body)
+        elif isinstance(self.event, PaperEvent):
+            sources.insert(0, self.event.abstract)
         for quote in self.analysis.evidence_quotes:
             if not quote.strip() or not any(quote in text for text in sources):
                 raise ValueError(
@@ -424,7 +464,7 @@ class EvidenceCardV2(BaseEvidenceCardV2, ReviewState):
 
 
 def card_pull_request(card) -> tuple[str, int] | None:
-    """The pull request a card belongs to, from its origin (v2), unit or event (v1).
+    """The pull request a card belongs to, from its origin or event/subject.
 
     Both live here because search and review must agree on what "this card's PR"
     means: an item found at another PR is another event's evidence.
@@ -432,9 +472,6 @@ def card_pull_request(card) -> tuple[str, int] | None:
     origin = getattr(card, "origin", None)
     if getattr(origin, "kind", None) == "github_pr":
         return origin.repository, origin.pr_number
-    unit = getattr(card, "unit", None)
-    if unit is not None:
-        return unit.pull_request()
     event = getattr(card, "event", None)
     repository = getattr(event, "repository", None)
     number = getattr(event, "pr_number", None)

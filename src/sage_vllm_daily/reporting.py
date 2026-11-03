@@ -18,7 +18,15 @@ from urllib.parse import quote
 from pydantic import Field
 
 from sage_vllm_daily.review.profile import ReportProfile as CardReportProfile
-from sage_vllm_daily.schemas import Contract, EvidenceCard, EvidenceCardV2, ReviewIssue
+from sage_vllm_daily.schemas import (
+    Contract,
+    EvidenceCard,
+    EvidenceCardV2,
+    PaperEvent,
+    PaperSubject,
+    PullRequestSubject,
+    ReviewIssue,
+)
 
 Card = EvidenceCard | EvidenceCardV2
 SectionKey = Literal["highlights", "ascend", "upstream", "publications", "pending"]
@@ -133,13 +141,9 @@ def relevance_counts(cards: list[Card], review_log: list[dict]) -> dict[str, int
 
 def card_section(card: Card) -> SectionKey:
     if isinstance(card, EvidenceCard):
-        if card.unit is not None:
-            pull_request = card.unit.pull_request()
-            if pull_request is None:
-                return "publications"
-            repository = pull_request[0]
-        else:
-            repository = card.event.repository
+        if isinstance(card.event, (PaperEvent, PaperSubject)):
+            return "publications"
+        repository = card.event.repository
     elif card.origin.kind == "github_pr":
         repository = card.origin.repository
     else:
@@ -178,16 +182,84 @@ def _pending_reasons(card: Card) -> list[str]:
     return reasons
 
 
-def _analysis_facts(card: EvidenceCard) -> dict[str, str]:
-    """The analysis half of the fact block, shared by event- and unit-scoped cards."""
-    analysis = card.analysis
+def _legacy_source_facts(card: EvidenceCard) -> dict[str, str]:
+    event = card.event
+    if isinstance(event, PaperSubject):
+        return {
+            "来源": "arXiv",
+            "标识": event.arxiv_id,
+            "版本": event.version,
+            "当日事件": json.dumps(
+                [
+                    {
+                        "event_id": activity.event_id,
+                        "event_type": activity.event_type,
+                        "occurred_at": activity.occurred_at.isoformat(),
+                    }
+                    for activity in event.activity_events
+                ],
+                ensure_ascii=False,
+            ),
+            "抓取时间": event.observed_at.isoformat(),
+        }
+    if isinstance(event, PaperEvent):
+        return {
+            "来源": "arXiv",
+            "标识": event.arxiv_id,
+            "版本": event.version or "未固定",
+            "事件": event.event_type,
+            "发生时间": event.occurred_at.isoformat(),
+            "抓取时间": event.observed_at.isoformat(),
+        }
+    facts = {
+        "仓库": event.repository,
+        "PR": f"#{event.pr_number}",
+        "抓取时状态": event.status,
+        "抓取时间": event.observed_at.isoformat(),
+    }
+    if not isinstance(event, PullRequestSubject):
+        return {
+            **facts,
+            "事件": event.event_type,
+            "发生时间": event.occurred_at.isoformat(),
+        }
+    patch = event.version.patch
+    delivered = (
+        next((item for item in card.evidence_items if item.item_id == patch.material_id), None)
+        if patch is not None
+        else None
+    )
     return {
-        "问题": analysis.problem,
-        "机制": analysis.mechanism,
-        "证据等级": analysis.evidence_level,
-        "性能证据": analysis.performance_summary or "未提供可引用的性能数据",
-        "限制": "；".join(analysis.limitations) or "未记录；请人工检查",
-        "分析方式": card.analysis_source,
+        **facts,
+        "当日事件": json.dumps(
+            [
+                {
+                    "event_id": activity.event_id,
+                    "event_type": activity.event_type,
+                    "occurred_at": activity.occurred_at.isoformat(),
+                    "locator": activity.locator,
+                    "version_relation": activity.version_relation,
+                }
+                for activity in event.activity_events
+            ],
+            ensure_ascii=False,
+        ),
+        "分析版本": f"{event.version.base_sha}..{event.version.head_sha}",
+        "版本选择": event.version.selection,
+        "Patch覆盖": (
+            json.dumps(patch.model_dump(mode="json"), ensure_ascii=False)
+            if patch is not None
+            else "未归档可用 patch；仅声明观察版本"
+        ),
+        "Patch交付": (
+            "未归档"
+            if patch is None
+            else "未进入本卡证据"
+            if delivered is None
+            else "预算截断前缀"
+            if delivered.truncated
+            else "已交付归档 API 片段"
+        ),
     }
 
 
@@ -195,8 +267,8 @@ def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> R
     """Verbatim projection; full limitations prevent selective overclaim."""
     legacy = isinstance(card, EvidenceCard)
     if legacy:
-        title = card.unit.title if card.unit is not None else card.event.title
-        url = str(card.unit.url if card.unit is not None else card.event.url)
+        title = card.event.title
+        url = str(card.event.url)
     else:
         title, url = card.title, str(card.origin.url)
     entry = ReportEntry(
@@ -205,37 +277,23 @@ def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> R
         source_url=url,
         status=card.review_status,
     )
+    source_facts = _legacy_source_facts(card) if legacy else {}
     if card.review_status != "auto_passed":
         entry.unresolved = _pending_reasons(card)
-        entry.facts = {"审查轮数": str(len(card.review_history))}
+        entry.facts = {**source_facts, "审查轮数": str(len(card.review_history))}
         if not legacy:
             entry.unresolved.extend(card.unknowns)
         return entry
-    if legacy and card.unit is not None:
-        # The events say what happened in the window; the unit says which version was
-        # analysed. Keeping both is what stops a whole pull request being attributed
-        # to the timestamp of one of its events.
+    if legacy:
+        analysis = card.analysis
         entry.facts = {
-            "来源": "论文" if card.unit.source_type == "arxiv" else "GitHub PR",
-            "标识": card.unit.source_identity,
-            "版本": card.unit.version_identity or "未确定",
-            "事件": "；".join(
-                f"{event.event_type} {event.occurred_at.isoformat()}" for event in card.events
-            ),
-            "抓取时间": max(event.observed_at for event in card.events).isoformat(),
-            **_analysis_facts(card),
-        }
-        entry.quotes = list(card.analysis.evidence_quotes)
-    elif legacy:
-        event, analysis = card.event, card.analysis
-        entry.facts = {
-            "仓库": event.repository,
-            "PR": f"#{event.pr_number}",
-            "事件": event.event_type,
-            "发生时间": event.occurred_at.isoformat(),
-            "抓取时状态": event.status,
-            "抓取时间": event.observed_at.isoformat(),
-            **_analysis_facts(card),
+            **source_facts,
+            "问题": analysis.problem,
+            "机制": analysis.mechanism,
+            "证据等级": analysis.evidence_level,
+            "性能证据": analysis.performance_summary or "未提供可引用的性能数据",
+            "限制": "；".join(analysis.limitations) or "未记录；请人工检查",
+            "分析方式": card.analysis_source,
         }
         entry.quotes = list(analysis.evidence_quotes)
     else:
