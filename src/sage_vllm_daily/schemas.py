@@ -327,7 +327,7 @@ def card_content_hash(card: EvidenceCard | BaseEvidenceCardV2) -> str:
 
     assignment = getattr(card, "report_section", None)
     if assignment is not None:
-        content["report_section"] = assignment.model_dump(exclude={"status"})
+        content["report_section"] = assignment.model_dump(exclude={"status", "verification"})
 
     def without_references(value):
         if isinstance(value, dict):

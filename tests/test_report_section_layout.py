@@ -84,6 +84,28 @@ def test_policy_must_match_layout():
         ReportProfile.model_validate(data)
 
 
+def test_stale_modern_receipt_blocks_report_even_when_status_is_confirmed(card):
+    from sage_vllm_daily.contracts.report_sections import (
+        SECTION_POLICY_REVISION,
+        SectionVerification,
+        section_input_digest,
+    )
+    from sage_vllm_daily.reporting import card_section
+
+    card.report_section.verification = SectionVerification(
+        policy_revision=SECTION_POLICY_REVISION,
+        model="test",
+        input_digest=section_input_digest(card, card.report_section),
+    )
+    assert len(body(compose([card]))) == 1
+    card.evidence_items[0].text += " Source correction."
+    with pytest.raises(ValueError, match="stale"):
+        card_section(card, ReportProfile.inference())
+    report = compose([card])
+    assert body(report) == []
+    assert "栏目复核记录与当前内容不一致。" in report.pending_entries[0].unresolved
+
+
 @pytest.mark.parametrize("status", [None, "proposed", "needs_review"])
 def test_unresolved_classification_is_audited_and_blocks_publication(card, status):
     card.report_section = (

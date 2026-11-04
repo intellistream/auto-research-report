@@ -89,6 +89,51 @@ class CoveredReviewer:
         )
 
 
+def test_reference_loop_discovers_independent_verifier_and_shares_budget(card):
+    from sage_vllm_daily.contracts.report_sections import (
+        SECTION_POLICY_REVISION,
+        SectionVerification,
+        section_input_digest,
+        valid_section_verification,
+    )
+
+    guard = LoopGuardConfig(
+        max_rounds=1, max_tokens_per_card=1000, max_tool_calls_per_card=4, max_seconds_per_card=60
+    )
+    budget = Budget.from_config(card.card_id, guard)
+    seen = []
+
+    class Independent:
+        def verify(self, current):
+            assert self.budget is budget
+            seen.append(current.card_id)
+            result = current.model_copy(deep=True)
+            result.report_section.status = "confirmed"
+            result.report_section.verification = SectionVerification(
+                policy_revision=SECTION_POLICY_REVISION,
+                model="test",
+                input_digest=section_input_digest(result, result.report_section),
+            )
+            return result
+
+    class Research(ScriptedResearcher):
+        def section_classifier(self, card_id):
+            assert card_id == card.card_id
+            return Independent()
+
+    result = run_review_loop(
+        card,
+        CompositeReviewer(CoveredReviewer(False)),
+        FixtureSearcher(),
+        Research(),
+        guard,
+        budget,
+    )
+    assert seen == [card.card_id]
+    assert valid_section_verification(result)
+    assert result.final_status == "passed"
+
+
 @pytest.mark.parametrize("graph", [False, True])
 @pytest.mark.parametrize("covered", [False, True])
 def test_production_loop_requires_explicit_classification_review(

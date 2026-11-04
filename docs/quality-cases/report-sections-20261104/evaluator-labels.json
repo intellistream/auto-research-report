@@ -1,0 +1,463 @@
+{
+  "schema_version": "section-evaluator-labels-1",
+  "documents": {
+    "2026-11-02": {
+      "path": "F:\\博士工作\\工作\\vllm性能更新日报\\性能优化日报_20261102.docx",
+      "sha256": "bcc07bdc730b0e65434861e9afa3994a5ad3013360c9e60045952b2ae93139de"
+    },
+    "2026-11-01": {
+      "path": "F:\\博士工作\\工作\\vllm性能更新日报\\性能优化日报_20261101.docx",
+      "sha256": "ed24c7a705a8575d0fc829d83f0c93e77f91e0d678715209bf09ef481d1b31bc"
+    }
+  },
+  "cases": [
+    {
+      "id": "2026-11-02-vllm-56492",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 56492,
+      "url": "https://github.com/vllm-project/vllm/pull/56492",
+      "expected_section": "startup_model_prep",
+      "entry": "V1 预热后按真实剩余显存确定缓存大小",
+      "source_paragraph": 19
+    },
+    {
+      "id": "2026-11-02-vllm-63440",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 63440,
+      "url": "https://github.com/vllm-project/vllm/pull/63440",
+      "expected_section": "speculative_decoding",
+      "entry": "V20 把验证轮次中的多段模型计算合为持续执行内核",
+      "source_paragraph": 193
+    },
+    {
+      "id": "2026-11-02-vllm-63927",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 63927,
+      "url": "https://github.com/vllm-project/vllm/pull/63927",
+      "expected_section": "request_scheduling",
+      "entry": "V21 让不会形成引用环的缓存事件记录免于循环扫描",
+      "source_paragraph": 81
+    },
+    {
+      "id": "2026-11-02-vllm-63971",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 63971,
+      "url": "https://github.com/vllm-project/vllm/pull/63971",
+      "expected_section": "pd_cache_handoff",
+      "entry": "V9 解码端保留已有注意力前缀只接收缺失后缀",
+      "source_paragraph": 113
+    },
+    {
+      "id": "2026-11-02-vllm-64659",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 64659,
+      "url": "https://github.com/vllm-project/vllm/pull/64659",
+      "expected_section": "decode",
+      "entry": "V11 让专家层直接消费按 token 切分的残差",
+      "source_paragraph": 136
+    },
+    {
+      "id": "2026-11-02-vllm-65004",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65004,
+      "url": "https://github.com/vllm-project/vllm/pull/65004",
+      "expected_section": "decode",
+      "entry": "V12 先缩小概率边界范围再筛选词表",
+      "source_paragraph": 163
+    },
+    {
+      "id": "2026-11-02-vllm-65007",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65007,
+      "url": "https://github.com/vllm-project/vllm/pull/65007",
+      "expected_section": "speculative_decoding",
+      "entry": "V19 按词表分摊草稿采样和主模型验证",
+      "source_paragraph": 187
+    },
+    {
+      "id": "2026-11-02-vllm-65013",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65013,
+      "url": "https://github.com/vllm-project/vllm/pull/65013",
+      "expected_section": "prefill",
+      "entry": "V13 只预写缓存时跳过不会使用的查询计算",
+      "source_paragraph": 99
+    },
+    {
+      "id": "2026-11-02-vllm-65016",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65016,
+      "url": "https://github.com/vllm-project/vllm/pull/65016",
+      "expected_section": "request_scheduling",
+      "entry": "V6 关闭处理缓存时并行准备多模态输入",
+      "source_paragraph": 65
+    },
+    {
+      "id": "2026-11-02-vllm-65026",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65026,
+      "url": "https://github.com/vllm-project/vllm/pull/65026",
+      "expected_section": "startup_model_prep",
+      "entry": "V2 跨进程重启复用 CuTe 编译结果",
+      "source_paragraph": 25
+    },
+    {
+      "id": "2026-11-02-vllm-65028",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65028,
+      "url": "https://github.com/vllm-project/vllm/pull/65028",
+      "expected_section": "output_reclamation",
+      "entry": "V18 先序列化完整片段再构造流式事件",
+      "source_paragraph": 206
+    },
+    {
+      "id": "2026-11-02-vllm-65030",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65030,
+      "url": "https://github.com/vllm-project/vllm/pull/65030",
+      "expected_section": "request_scheduling",
+      "entry": "V8 同一请求的多张图像合批编码",
+      "source_paragraph": 70
+    },
+    {
+      "id": "2026-11-02-vllm-65037",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65037,
+      "url": "https://github.com/vllm-project/vllm/pull/65037",
+      "expected_section": "output_reclamation",
+      "entry": "V17 流式文本追加不再反复复制全部历史",
+      "source_paragraph": 201
+    },
+    {
+      "id": "2026-11-02-vllm-65082",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65082,
+      "url": "https://github.com/vllm-project/vllm/pull/65082",
+      "expected_section": "request_scheduling",
+      "entry": "V5 一次广播生成各层缓存复制地址",
+      "source_paragraph": 59
+    },
+    {
+      "id": "2026-11-02-vllm-65084",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65084,
+      "url": "https://github.com/vllm-project/vllm/pull/65084",
+      "expected_section": "request_scheduling",
+      "entry": "V7 不同视觉执行图共享输入输出缓冲区",
+      "source_paragraph": 76
+    },
+    {
+      "id": "2026-11-02-vllm-65086",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65086,
+      "url": "https://github.com/vllm-project/vllm/pull/65086",
+      "expected_section": "request_scheduling",
+      "entry": "V4 缓存未命中时跳过整段不可能命中的窗口",
+      "source_paragraph": 43
+    },
+    {
+      "id": "2026-11-02-vllm-65102",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65102,
+      "url": "https://github.com/vllm-project/vllm/pull/65102",
+      "expected_section": "speculative_decoding",
+      "entry": "V16 验证时边读取边筛选并复用概率归一化",
+      "source_paragraph": 182
+    },
+    {
+      "id": "2026-11-02-vllm-65103",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65103,
+      "url": "https://github.com/vllm-project/vllm/pull/65103",
+      "expected_section": "speculative_decoding",
+      "entry": "V16 验证时边读取边筛选并复用概率归一化",
+      "source_paragraph": 182
+    },
+    {
+      "id": "2026-11-02-vllm-65128",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65128,
+      "url": "https://github.com/vllm-project/vllm/pull/65128",
+      "expected_section": "prefill",
+      "entry": "V14 交错两个输入微批以重叠专家通信",
+      "source_paragraph": 105
+    },
+    {
+      "id": "2026-11-02-vllm-65166",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65166,
+      "url": "https://github.com/vllm-project/vllm/pull/65166",
+      "expected_section": "request_scheduling",
+      "entry": "V3 普通嵌入输入先走匹配的校验分支",
+      "source_paragraph": 38
+    },
+    {
+      "id": "2026-11-02-vllm-65178",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65178,
+      "url": "https://github.com/vllm-project/vllm/pull/65178",
+      "expected_section": "decode",
+      "entry": "V10 直接读取通信结果原布局以省去重排",
+      "source_paragraph": 131
+    },
+    {
+      "id": "2026-11-02-vllm-65182",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65182,
+      "url": "https://github.com/vllm-project/vllm/pull/65182",
+      "expected_section": "request_scheduling",
+      "entry": "V15 多组 Mamba 状态索引直接作为执行图输入",
+      "source_paragraph": 54
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-17147",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 17147,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/17147",
+      "expected_section": "speculative_decoding",
+      "entry": "A12 利用相邻候选关系重排并行草稿",
+      "source_paragraph": 176
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-17489",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 17489,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/17489",
+      "expected_section": "decode",
+      "entry": "A6 复制查询投影权重以省去解码聚合通信",
+      "source_paragraph": 126
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-18447",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 18447,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/18447",
+      "expected_section": "decode",
+      "entry": "A7 为池化索引键增加 FP8 缓存格式",
+      "source_paragraph": 142
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-18915",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 18915,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/18915",
+      "expected_section": "startup_model_prep",
+      "entry": "A1 只传输检查点中发生变化的权重",
+      "source_paragraph": 30
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-20456",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20456,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20456",
+      "expected_section": "prefill",
+      "entry": "A4 无旋转位置维度时只计算实际注意力宽度",
+      "source_paragraph": 94
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-20567",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20567,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20567",
+      "expected_section": "decode",
+      "entry": "A8 把 INT8 索引键及缩放纳入缓存页管理",
+      "source_paragraph": 147
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-20574",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20574,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20574",
+      "expected_section": "decode",
+      "entry": "A9 跨数据并行设备分摊 KDA 投影权重",
+      "source_paragraph": 152
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-20613",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20613,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20613",
+      "expected_section": "request_scheduling",
+      "entry": "A2 稳定批次跨轮复用 GDN 执行信息",
+      "source_paragraph": 49
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-20615",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20615,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20615",
+      "expected_section": "speculative_decoding",
+      "entry": "A11 按请求容量保存验证临时状态",
+      "source_paragraph": 171
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-20629",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20629,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20629",
+      "expected_section": "prefill",
+      "entry": "A3 输入分块描述只生成一次供各层复用",
+      "source_paragraph": 89
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-20643",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20643,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20643",
+      "expected_section": "decode",
+      "entry": "A5 按请求直接计算短卷积并连续读取权重",
+      "source_paragraph": 121
+    },
+    {
+      "id": "2026-11-02-vllm-ascend-20668",
+      "day": "2026-11-02",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20668,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20668",
+      "expected_section": "decode",
+      "entry": "A10 让填充请求共用小型占位缓存环",
+      "source_paragraph": 157
+    },
+    {
+      "id": "2026-11-01-vllm-60618",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm",
+      "pr_number": 60618,
+      "url": "https://github.com/vllm-project/vllm/pull/60618",
+      "expected_section": "prefill",
+      "entry": "V5 稀疏索引边打分边筛选以省去大分数表",
+      "source_paragraph": 74
+    },
+    {
+      "id": "2026-11-01-vllm-63174",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm",
+      "pr_number": 63174,
+      "url": "https://github.com/vllm-project/vllm/pull/63174",
+      "expected_section": "startup_model_prep",
+      "entry": "V1 直接接收已独立持有的权重张量",
+      "source_paragraph": 19
+    },
+    {
+      "id": "2026-11-01-vllm-63842",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm",
+      "pr_number": 63842,
+      "url": "https://github.com/vllm-project/vllm/pull/63842",
+      "expected_section": "request_scheduling",
+      "entry": "V2 把长提示词的缓存指纹计算移到前端",
+      "source_paragraph": 54
+    },
+    {
+      "id": "2026-11-01-vllm-64898",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm",
+      "pr_number": 64898,
+      "url": "https://github.com/vllm-project/vllm/pull/64898",
+      "expected_section": "prefill",
+      "entry": "V6 合并长输入中的连接投影和门控混合",
+      "source_paragraph": 79
+    },
+    {
+      "id": "2026-11-01-vllm-64905",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm",
+      "pr_number": 64905,
+      "url": "https://github.com/vllm-project/vllm/pull/64905",
+      "expected_section": "decode",
+      "entry": "V11 让专家路由也能使用小批量快速矩阵乘",
+      "source_paragraph": 121
+    },
+    {
+      "id": "2026-11-01-vllm-64915",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm",
+      "pr_number": 64915,
+      "url": "https://github.com/vllm-project/vllm/pull/64915",
+      "expected_section": "speculative_decoding",
+      "entry": "V18 固定候选数也允许变长批次复用执行图",
+      "source_paragraph": 162
+    },
+    {
+      "id": "2026-11-01-vllm-64927",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm",
+      "pr_number": 64927,
+      "url": "https://github.com/vllm-project/vllm/pull/64927",
+      "expected_section": "request_scheduling",
+      "entry": "V4 短暂等待以集中处理一波新输入",
+      "source_paragraph": 60
+    },
+    {
+      "id": "2026-11-01-vllm-64975",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm",
+      "pr_number": 64975,
+      "url": "https://github.com/vllm-project/vllm/pull/64975",
+      "expected_section": "output_reclamation",
+      "entry": "V19 对话结束后优先回收已被新状态替代的旧状态",
+      "source_paragraph": 170
+    },
+    {
+      "id": "2026-11-01-vllm-ascend-20538",
+      "day": "2026-11-01",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20538,
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20538",
+      "expected_section": "startup_model_prep",
+      "entry": "A1 推迟缓存池初始化以避免启动阻塞",
+      "source_paragraph": 25
+    }
+  ],
+  "excluded_papers": [
+    {
+      "day": "2026-11-02",
+      "entry": "P1 HiState 混合模型的分层前缀缓存管理",
+      "source_paragraph": 209
+    },
+    {
+      "day": "2026-11-02",
+      "entry": "P2 Flide 通过精确状态分叉加速决策推理",
+      "source_paragraph": 214
+    },
+    {
+      "day": "2026-11-02",
+      "entry": "P3 ZHA 用层次树索引减少长上下文检索",
+      "source_paragraph": 219
+    }
+  ],
+  "usage": "Evaluator only: never pass document prose, headings or positions to model."
+}

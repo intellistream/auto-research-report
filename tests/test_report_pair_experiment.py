@@ -249,12 +249,18 @@ def test_all_initials_freeze_before_loop_with_explicit_budget_restart_and_no_sea
     def handler(request):
         requests.append(request)
         assert "response_format" not in json.loads(request.content)
+        if '"source_spans"' in json.loads(request.content)["messages"][1]["content"]:
+            payload = json.loads(request.content)["messages"][1]["content"]
+            result = {"section_id": None, "reason": "仅修改文档拼写。", "evidence_span_ids": []}
+            if "candidate" in payload:
+                result["decision"] = "insufficient"
+            return response(json.dumps(result))
         return response()
 
     def review(self, card, *, budget):
         # Stage separation is an explicit fresh experiment budget, not live resume.
-        assert budget.tokens == 0
-        assert len(requests) == 8
+        assert budget.tokens == 5
+        assert len(requests) == 17 + len(reviewed)
         reviewed.append(card.model_dump(mode="json"))
         budget.add_tokens(7)
         return ReviewVerdict(
@@ -272,7 +278,7 @@ def test_all_initials_freeze_before_loop_with_explicit_budget_restart_and_no_sea
         path, initial_output, CONFIG, guard(), KEY, transport=httpx.MockTransport(handler)
     )
     assert completed["status"] == "completed"
-    assert len(requests) == 8 and reviewed == []
+    assert len(requests) == 16 and reviewed == []
     output = tmp_path / "loop"
     completed = experiment.run(
         initial_output,
@@ -284,16 +290,16 @@ def test_all_initials_freeze_before_loop_with_explicit_budget_restart_and_no_sea
         transport=httpx.MockTransport(handler),
     )
     assert completed["status"] == "completed"
-    assert len(requests) == len(reviewed) == 8
+    assert len(requests) == 24 and len(reviewed) == 8
     for case in manifest["cases"]:
         row = experiment.read_json(output / "cases" / case["id"] / "result.json")
         assert row["initial_card"] == row["no_loop"]
         assert row["initial_card_sha256"] == row["loop_input_sha256"]
         assert row["no_loop"]["review_status"] == "needs_review"
         assert row["current_loop"]["review_status"] == "auto_passed"
-        assert row["usage"]["tokens"] == 7 and row["initial_usage"]["tokens"] == 5
-        assert row["combined_usage"]["tokens"] == 12 and row["budget_restarted_after_initial"]
-        assert row["search_calls"] == 0 and row["http_responses"] == 0
+        assert row["usage"]["tokens"] == 12 and row["initial_usage"]["tokens"] == 10
+        assert row["combined_usage"]["tokens"] == 22 and row["budget_restarted_after_initial"]
+        assert row["search_calls"] == 0 and row["http_responses"] == 1
         assert (output / "initial-snapshot/cases" / case["id"] / "raw-http/0001.json").exists()
         assert row["no_loop"]["analysis"] == row["current_loop"]["analysis"]
         assert any(r.get("node") == "ReviewAgentNode" for r in row["trace"])
@@ -324,7 +330,7 @@ def test_initial_failure_is_retained_and_never_retried_as_new_attempt(
         path, output, CONFIG, guard(), KEY, transport=httpx.MockTransport(handler)
     )
     assert result["status"] == "completed_with_failures"
-    assert len(requests) == len(result["failures"]) == 8
+    assert len(requests) == 16 and len(result["failures"]) == 8
     for case in manifest["cases"]:
         folder = output / "cases" / case["id"]
         row = experiment.read_json(folder / "result.json")
@@ -339,7 +345,7 @@ def test_initial_failure_is_retained_and_never_retried_as_new_attempt(
     ) == 4
     with pytest.raises(ValueError, match="already exists"):
         experiment.run(path, output, CONFIG, guard(), KEY, transport=httpx.MockTransport(handler))
-    assert len(requests) == 8
+    assert len(requests) == 16
     loop_output = tmp_path / "failed-loop"
     result = experiment.run(
         output,
@@ -350,7 +356,7 @@ def test_initial_failure_is_retained_and_never_retried_as_new_attempt(
         phase="loop",
         transport=httpx.MockTransport(handler),
     )
-    assert result["status"] == "completed_with_failures" and len(requests) == 8
+    assert result["status"] == "completed_with_failures" and len(requests) == 16
 
 
 def test_tampered_inputs_and_changed_implementation_fail_before_model(

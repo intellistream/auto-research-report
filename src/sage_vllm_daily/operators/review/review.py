@@ -7,12 +7,18 @@ from sage_vllm_daily.review.loop import (
 )
 from sage_vllm_daily.runtime.card import _AgentNode, _begin_round, _BudgetReviewer, _finish_round
 from sage_vllm_daily.schemas import (
+    EvidenceCard,
+    EvidenceCardV2,
     ReviewVerdict,
     card_content_hash,
 )
 
 
 class ReviewAgentNode(_AgentNode):
+    def __init__(self, *args, section_agent=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.section_agent = section_agent
+
     def make_agent(self, message):
         if self.demo:
             return CompositeReviewer(profile=self.profile)
@@ -33,6 +39,21 @@ class ReviewAgentNode(_AgentNode):
     def step(self, message):
         _begin_round(message)
         message.budget.check()
+        from sage_vllm_daily.agents.section import SectionClassifier
+        from sage_vllm_daily.contracts.report_sections import valid_section_verification
+
+        if (
+            isinstance(message.card, (EvidenceCard, EvidenceCardV2))
+            and not self.demo
+            and (self.section_agent is not None or self.config is not None)
+            and not valid_section_verification(message.card)
+        ):
+            classifier = self.section_agent or SectionClassifier(
+                self.config, budget=message.budget, trace=message.context.batch["trace"]
+            )
+            message.card = classifier.verify(message.card)
+            message.record["section_review"] = message.card.report_section.model_dump(mode="json")
+            message.budget.check()
         reviewer = self.agent(message)
         if not isinstance(reviewer, CompositeReviewer):
             reviewer = CompositeReviewer(reviewer, profile=self.profile)

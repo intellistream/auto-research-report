@@ -9,9 +9,7 @@ evidence_span_ids 选择支持所写结论的短 ID（如 s1、s4）；程序回
 作者报告不等于我们复现。不得推测硬件、工作负载、Ascend 适用性或性能收益；缺失信息写进 limitations。
 事件状态、链接、时间、身份由程序保留，不得生成或改写。不得输出凭据或虚构来源。
 
-另输出 report_section 对象，严格只含 section_id、reason、evidence_span_ids。依据 classification_rules 按主要改动对象及推理位置单选稳定ID，不能返回类别数组；不能定位时 section_id=null，理由说明缺少什么。
-source_kind 由程序给定，不得更改；PR只能选工程栏目，不能因引用论文而选 papers。reason 只写一条“改动对象+所在环节”的短句，不添加性能论断或收益数字。evidence_span_ids 引用支持改动位置的短ID，不得伪造EvidenceItem ID、status或taxonomy_version，这些由程序生成。
-接入与视觉输入准备、运行前主机元数据归 request_scheduling；共用内核按主要解决的负载判断；专用草稿与验证归 speculative_decoding。不要按KV、通信、Decode、GC字面词分类。
+category 只表示技术标签，严格从 kv_cache、scheduling、quantization、kernel、communication、memory、other 中单选；例如验证采样内核的技术标签可为 kernel。报告章节由独立任务处理，本次不输出 report_section 或章节名称。
 
 写作目标：让不了解本次 PR 的系统研究者理解改动。每字段完成一项任务，不堆实现名词。
 - problem：先说明原先怎样处理，再说明在什么条件下产生什么额外计算、搬运、等待或容量限制。只写来源支持的背景；不得从新方案反推旧系统必有缺陷。论文问题写既有不足，不写研究目标。

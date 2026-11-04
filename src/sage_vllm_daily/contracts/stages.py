@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.reporting import StructuredReport
 from sage_vllm_daily.schemas import EvidenceCard, EvidenceItem, RawEvent, Snapshot
 
@@ -237,6 +238,7 @@ class AnalysisFailure(Handoff):
     event_id: str
     stage: Literal["analysis"] = "analysis"
     error_type: str
+    report_section: ReportSectionAssignment | None = None
 
 
 class AnalysisCheckpoint(PreparedInput):

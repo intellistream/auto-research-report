@@ -1,0 +1,1455 @@
+{
+  "paired": {
+    "cases": [
+      {
+        "case_id": "2026-11-01-vllm-60618",
+        "expected": "prefill",
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 10436,
+          "tool_calls": 0,
+          "seconds": 17.017835799983004
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8bbde36f33ceb9f9019bfc7aa116337736b1868605bbbcff347b33bf5557b78e",
+            "after_sha256": "8bbde36f33ceb9f9019bfc7aa116337736b1868605bbbcff347b33bf5557b78e",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "fa24fcd8da96e584741e9d2870743d32cb7debd59309a66f54c22a641e0fe1da",
+            "after_sha256": "fa24fcd8da96e584741e9d2870743d32cb7debd59309a66f54c22a641e0fe1da",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "f10d1293a8fd3c4adedd154dc0f16e08c15097ea5a5e42ff92e7297fca5bc6f8",
+            "after_sha256": "f10d1293a8fd3c4adedd154dc0f16e08c15097ea5a5e42ff92e7297fca5bc6f8",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-63174",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 6690,
+          "tool_calls": 0,
+          "seconds": 15.662708200019551
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "09e92deedfc5de4a67fb303987c3eb348e962194a43ec110e6756dc41ba6880b",
+            "after_sha256": "09e92deedfc5de4a67fb303987c3eb348e962194a43ec110e6756dc41ba6880b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7bcfb7692490949035129655cf1101dd1d00791b2d7ef2a931a5597d0da6c905",
+            "after_sha256": "7bcfb7692490949035129655cf1101dd1d00791b2d7ef2a931a5597d0da6c905",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "516fa7028a125170c6329f7ddb343d205ba8395e47753e74051cdc218476901c",
+            "after_sha256": "516fa7028a125170c6329f7ddb343d205ba8395e47753e74051cdc218476901c",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-63842",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 7007,
+          "tool_calls": 0,
+          "seconds": 20.586721799976658
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "617aa4c72ae604729279144bf79f0bd27c092db140ac76b5935e80695c362087",
+            "after_sha256": "617aa4c72ae604729279144bf79f0bd27c092db140ac76b5935e80695c362087",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "707b3f81df742633aca2e8a323a84aabf1fea45be9fa6dbcdbd88007887390d6",
+            "after_sha256": "707b3f81df742633aca2e8a323a84aabf1fea45be9fa6dbcdbd88007887390d6",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "cde0160b36c516f5ec0e8b04dcc56fca666668175bb51174b0bfbc50d9ed2b3b",
+            "after_sha256": "cde0160b36c516f5ec0e8b04dcc56fca666668175bb51174b0bfbc50d9ed2b3b",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64898",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "final_section": null,
+        "section_status": null,
+        "receipt_valid": false,
+        "final_status": null,
+        "review_status": null,
+        "error": {
+          "type": "BudgetExceeded"
+        },
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 17269,
+          "tool_calls": 0,
+          "seconds": 18.49283779997495
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "21866688116548ac1a2f1a4dae0b7e81726c820083ac3df1506f8398b501a6ba",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "prose": {
+            "before_sha256": "cfc20aaa43b1804ea10079ef20609109c6da99b1a05125d88d30517f4488fad5",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "evidence": {
+            "before_sha256": "5c59a6962786f483c69b6b31ba091be72e4c24b60af1f9377d98f0a7fca9e889",
+            "after_sha256": null,
+            "preserved": null
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 5090,
+          "tool_calls": 0,
+          "seconds": 17.412696099985624
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "65ed62b9e8ea6215e75ec2bc0b59f893a9e5c6c925d66b4e740158cfee58448d",
+            "after_sha256": "65ed62b9e8ea6215e75ec2bc0b59f893a9e5c6c925d66b4e740158cfee58448d",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1244c5cd2f2720c11db4f882ff80a2aef3e5eed936793195390b761b32fe81b8",
+            "after_sha256": "1244c5cd2f2720c11db4f882ff80a2aef3e5eed936793195390b761b32fe81b8",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "011dcd7a140857e334ba3866912fee2b972aff0f594b2d0edc35436959105bb0",
+            "after_sha256": "011dcd7a140857e334ba3866912fee2b972aff0f594b2d0edc35436959105bb0",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-ascend-20538",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 5627,
+          "tool_calls": 0,
+          "seconds": 15.553518000000622
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "78e05a38c08200f1d5f77180841147a5afb875199c9f1bc37d9e1e5ed4ebd086",
+            "after_sha256": "78e05a38c08200f1d5f77180841147a5afb875199c9f1bc37d9e1e5ed4ebd086",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "da858a2c19e7876117f45511bf24965d2e7e040dc5a7a3df5740a8ce24c0873c",
+            "after_sha256": "da858a2c19e7876117f45511bf24965d2e7e040dc5a7a3df5740a8ce24c0873c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1c964f7c2ac559ad11fe06d0c6f53c8c3bcb74af09c9c1e6d93910251719333e",
+            "after_sha256": "1c964f7c2ac559ad11fe06d0c6f53c8c3bcb74af09c9c1e6d93910251719333e",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-56492",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 9761,
+          "tool_calls": 0,
+          "seconds": 22.02169779999531
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8a87547d70cdebc365c9b58ba8a834817ff1fba04292001792f47f1f1b5bd5f9",
+            "after_sha256": "8a87547d70cdebc365c9b58ba8a834817ff1fba04292001792f47f1f1b5bd5f9",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1216a5c04ea5ee29bdf4056cb04b5e8b0beb6fdc76637f980abfea5bb46f09f5",
+            "after_sha256": "1216a5c04ea5ee29bdf4056cb04b5e8b0beb6fdc76637f980abfea5bb46f09f5",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "e07c877fe31c1777b54ec55c4a4b0e41bbf59e2464a14fb5b9cd26d5f59dc3a4",
+            "after_sha256": "e07c877fe31c1777b54ec55c4a4b0e41bbf59e2464a14fb5b9cd26d5f59dc3a4",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-63927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 6715,
+          "tool_calls": 0,
+          "seconds": 21.18607489997521
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "c46e6ec19c55d07e5c0aa549919fd127268ddfc40ef6a939e586c1aae5b5835b",
+            "after_sha256": "c46e6ec19c55d07e5c0aa549919fd127268ddfc40ef6a939e586c1aae5b5835b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "fd3cda1eaee3e44d545b3fc95635a5e08bebcf14ec66a05c5f292c0265ec1483",
+            "after_sha256": "fd3cda1eaee3e44d545b3fc95635a5e08bebcf14ec66a05c5f292c0265ec1483",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "4bb4199f2f9f63a134819d553507b909ab024fd50791c9ffa6fceae603bad72f",
+            "after_sha256": "4bb4199f2f9f63a134819d553507b909ab024fd50791c9ffa6fceae603bad72f",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-63971",
+        "expected": "pd_cache_handoff",
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 7044,
+          "tool_calls": 0,
+          "seconds": 21.917630399984773
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "0ec9363ab51bc1b357c30ff43b4972903d30625ce67da5017425b4d3ed4457c7",
+            "after_sha256": "0ec9363ab51bc1b357c30ff43b4972903d30625ce67da5017425b4d3ed4457c7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "499068046dbf137fd967ca55bf7ba14587eea07c61d67003ba6fdad0c30aa0a7",
+            "after_sha256": "499068046dbf137fd967ca55bf7ba14587eea07c61d67003ba6fdad0c30aa0a7",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "cdad77817d7787a0e3399bef7a2227bd3d4195fad50f33ae3b2783a51655a16d",
+            "after_sha256": "cdad77817d7787a0e3399bef7a2227bd3d4195fad50f33ae3b2783a51655a16d",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65004",
+        "expected": "decode",
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "proposed",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 12615,
+          "tool_calls": 0,
+          "seconds": 24.387174300005427
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "de4f273a7b1f023c51bcd5b79655f5a0501ab770925f1ee96ecea11bf5a82c39",
+            "after_sha256": "de4f273a7b1f023c51bcd5b79655f5a0501ab770925f1ee96ecea11bf5a82c39",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "460fcbdbf1af128e8b0e7a9b04a3474cdd1324005760f24924cd397fc6935fbe",
+            "after_sha256": "460fcbdbf1af128e8b0e7a9b04a3474cdd1324005760f24924cd397fc6935fbe",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "30e60ee7ede412cc57aecdfe335eaa3a23f2fa1513cb93cd67b3e0c2cb9b1967",
+            "after_sha256": "30e60ee7ede412cc57aecdfe335eaa3a23f2fa1513cb93cd67b3e0c2cb9b1967",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65013",
+        "expected": "prefill",
+        "initial_section": "decode",
+        "final_section": null,
+        "section_status": null,
+        "receipt_valid": false,
+        "final_status": null,
+        "review_status": null,
+        "error": {
+          "type": "HarnessError"
+        },
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 7763,
+          "tool_calls": 0,
+          "seconds": 18.291620200005127
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8505cccb708a405d5a258c1a8d445d4409d8f61c2694f3bb8931f7243275c4d1",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "prose": {
+            "before_sha256": "778beb228f0fde1a48f274a23328ccf118b567e68faaef0aa72e44f2c595cb0c",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "evidence": {
+            "before_sha256": "0e6b65466a5511c2407cdc5a4fdd58f7a429239ad772eadecfb90f144d6fa4c7",
+            "after_sha256": null,
+            "preserved": null
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65016",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 4703,
+          "tool_calls": 0,
+          "seconds": 15.966293599980418
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "868e199635390e374d1473abd2aad8a69c6420e19edea2456ea6fccec61e41a2",
+            "after_sha256": "868e199635390e374d1473abd2aad8a69c6420e19edea2456ea6fccec61e41a2",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "191927e72772228189b22cbd72ae35c31ceba70ba3957809b706d8d8bfa09ac6",
+            "after_sha256": "191927e72772228189b22cbd72ae35c31ceba70ba3957809b706d8d8bfa09ac6",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "c3070d26d6294a83e0e767661f555e904b393a2798cf4581125bf42a9acc1169",
+            "after_sha256": "c3070d26d6294a83e0e767661f555e904b393a2798cf4581125bf42a9acc1169",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65030",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "proposed",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 11081,
+          "tool_calls": 0,
+          "seconds": 25.435009900014848
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "b6c624ee244c33e69609f2a99e8f0368fdd4b234fefb8ec0f7709c378336733f",
+            "after_sha256": "b6c624ee244c33e69609f2a99e8f0368fdd4b234fefb8ec0f7709c378336733f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "97cd2894f1ae01ce96244277e4f6fd57fc0ec96ad99a6f6643bc47cf6e50fb36",
+            "after_sha256": "97cd2894f1ae01ce96244277e4f6fd57fc0ec96ad99a6f6643bc47cf6e50fb36",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9a5721a3846e91ea1e87deffa9eedd08fb3b0b89c9f4f4b263e0ffe29917f451",
+            "after_sha256": "9a5721a3846e91ea1e87deffa9eedd08fb3b0b89c9f4f4b263e0ffe29917f451",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65037",
+        "expected": "output_reclamation",
+        "initial_section": "output_reclamation",
+        "final_section": "output_reclamation",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 6193,
+          "tool_calls": 0,
+          "seconds": 19.843930300005013
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "850edddb7b8b7daf3473d3b99e4a8ff3aa7050f98e98fc7feb2e3479420805c3",
+            "after_sha256": "850edddb7b8b7daf3473d3b99e4a8ff3aa7050f98e98fc7feb2e3479420805c3",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ff02a423b619d1e6d8d383f51de8078875c05d6584eeb16fc0f721736c973353",
+            "after_sha256": "ff02a423b619d1e6d8d383f51de8078875c05d6584eeb16fc0f721736c973353",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "4b775848c6630551daf29480f7f77646b39345ff688c1fa9d66319adaf2d5c3b",
+            "after_sha256": "4b775848c6630551daf29480f7f77646b39345ff688c1fa9d66319adaf2d5c3b",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65082",
+        "expected": "request_scheduling",
+        "initial_section": "decode",
+        "final_section": "request_scheduling",
+        "section_status": "proposed",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 9779,
+          "tool_calls": 0,
+          "seconds": 28.351779300021008
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "658f91a0b733fd697ed8e56eedeb89ef1ac0c6c0a81e35ee40b82025edbfe174",
+            "after_sha256": "658f91a0b733fd697ed8e56eedeb89ef1ac0c6c0a81e35ee40b82025edbfe174",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2310f0deb3eaf65b98755d99c12292fa533a9393bddbb64f91e0f712a43e0847",
+            "after_sha256": "2310f0deb3eaf65b98755d99c12292fa533a9393bddbb64f91e0f712a43e0847",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "719e370d2e79629f0a3d94d7ff4903bd680e488b015525b1d08f30fee2c4d1f9",
+            "after_sha256": "719e370d2e79629f0a3d94d7ff4903bd680e488b015525b1d08f30fee2c4d1f9",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65084",
+        "expected": "request_scheduling",
+        "initial_section": "startup_model_prep",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 14729,
+          "tool_calls": 0,
+          "seconds": 39.76996629999485
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "632f1ba1733f305ea7afa6664da7bfef838186437b589771a80a0c0352b5d7ee",
+            "after_sha256": "632f1ba1733f305ea7afa6664da7bfef838186437b589771a80a0c0352b5d7ee",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2e2b35254a11edfb2d036dcfa9875218bd9182634cfa9adb71ff95d52ce2383c",
+            "after_sha256": "2e2b35254a11edfb2d036dcfa9875218bd9182634cfa9adb71ff95d52ce2383c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "f4366147c8aad23d5769b9f75bc00480050861f6a0fc2ab3f0dcde3a2c19d75a",
+            "after_sha256": "f4366147c8aad23d5769b9f75bc00480050861f6a0fc2ab3f0dcde3a2c19d75a",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65086",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 8547,
+          "tool_calls": 0,
+          "seconds": 22.364093900017906
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "172df57dea659f8380d02d44ede7a094280e10af2dbe529898810a2b0c5626f7",
+            "after_sha256": "172df57dea659f8380d02d44ede7a094280e10af2dbe529898810a2b0c5626f7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ffeb9f27f6ea558ac18b5c3b0907b67d1eda835bb82b9e3693c5b52215ea4184",
+            "after_sha256": "ffeb9f27f6ea558ac18b5c3b0907b67d1eda835bb82b9e3693c5b52215ea4184",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "84c567451226aadc9566baa57561065af167291c3dcb1ffc87266332966220a4",
+            "after_sha256": "84c567451226aadc9566baa57561065af167291c3dcb1ffc87266332966220a4",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65128",
+        "expected": "prefill",
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 8482,
+          "tool_calls": 0,
+          "seconds": 24.45932000002358
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "99ac9b245bedd35183e1a3fcc9805bc15b158d1695d9c435e9c54fc9bfb5a605",
+            "after_sha256": "99ac9b245bedd35183e1a3fcc9805bc15b158d1695d9c435e9c54fc9bfb5a605",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "a15d9350ed9c6ba004c2f5d15116eb8f3d3e07570a90aecd001cc7ec3cfe036a",
+            "after_sha256": "a15d9350ed9c6ba004c2f5d15116eb8f3d3e07570a90aecd001cc7ec3cfe036a",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1db049721d800ac323f45b2bc5bcbf3941448fed56ef30e106afd3a323289fb4",
+            "after_sha256": "1db049721d800ac323f45b2bc5bcbf3941448fed56ef30e106afd3a323289fb4",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65166",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 6347,
+          "tool_calls": 0,
+          "seconds": 19.339875000005122
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "100ed397186cffa1f1f82a5666b459e4e44f57430710401653fe2aa02736b359",
+            "after_sha256": "100ed397186cffa1f1f82a5666b459e4e44f57430710401653fe2aa02736b359",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2799afe7270a36480fbfcf302445dac2a136babd5372518b80ca853566d92946",
+            "after_sha256": "2799afe7270a36480fbfcf302445dac2a136babd5372518b80ca853566d92946",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "63df41b8e867e288f624e5a1b4a1fbb44e92a1c11a98af88ad69518fcf23c412",
+            "after_sha256": "63df41b8e867e288f624e5a1b4a1fbb44e92a1c11a98af88ad69518fcf23c412",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65178",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 6981,
+          "tool_calls": 0,
+          "seconds": 21.931574799964437
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "633dd073b7eee84db46c5edac3dbd06d9d8f0bade90a32cf11c2f7e229aacf6f",
+            "after_sha256": "633dd073b7eee84db46c5edac3dbd06d9d8f0bade90a32cf11c2f7e229aacf6f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "aaee18b26a64ce49f70729408a4735576467a2748ab1547a84af34c0442cbe30",
+            "after_sha256": "aaee18b26a64ce49f70729408a4735576467a2748ab1547a84af34c0442cbe30",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9dadac573cef5fe7c6c809318d3610fa2d5aa5f67288d97b9d6227b66f66a1b8",
+            "after_sha256": "9dadac573cef5fe7c6c809318d3610fa2d5aa5f67288d97b9d6227b66f66a1b8",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65182",
+        "expected": "request_scheduling",
+        "initial_section": "speculative_decoding",
+        "final_section": "speculative_decoding",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 8735,
+          "tool_calls": 0,
+          "seconds": 22.269641899998533
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "0c16d42ae5c0dd363c39dbbbceadb41fa4d46b40329d29fa2c539e442f4c337c",
+            "after_sha256": "0c16d42ae5c0dd363c39dbbbceadb41fa4d46b40329d29fa2c539e442f4c337c",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "38b413892cc8b0991af96e7b46f1fdfb93dcb4e37f87ecdb07b45037bcb8d628",
+            "after_sha256": "38b413892cc8b0991af96e7b46f1fdfb93dcb4e37f87ecdb07b45037bcb8d628",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "90b88a3c8a13657c37f383460b30e6c1496ff09386e1bc7f2376bc224f01b8e0",
+            "after_sha256": "90b88a3c8a13657c37f383460b30e6c1496ff09386e1bc7f2376bc224f01b8e0",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-17489",
+        "expected": "decode",
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 5392,
+          "tool_calls": 0,
+          "seconds": 17.374782400002005
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "6ac1866d1e0eb12060d2e727ad5cbd08eb398f267fc35e683552c27d9a351ebf",
+            "after_sha256": "6ac1866d1e0eb12060d2e727ad5cbd08eb398f267fc35e683552c27d9a351ebf",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "73f09a640daa061f5b4806e16f69fbbbed2a0085ac9b83b07cfa4873de88ca96",
+            "after_sha256": "73f09a640daa061f5b4806e16f69fbbbed2a0085ac9b83b07cfa4873de88ca96",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "bfdfc11fabe57d033613b40fcaf1c967eca92c4489a2b27fcc120649b200203d",
+            "after_sha256": "bfdfc11fabe57d033613b40fcaf1c967eca92c4489a2b27fcc120649b200203d",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-18447",
+        "expected": "decode",
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 8522,
+          "tool_calls": 0,
+          "seconds": 23.394093000038993
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "6e8cf30eb8e4fce1f60bf03b21f328e36cceddefa2385bc9e9b0894402c38da7",
+            "after_sha256": "6e8cf30eb8e4fce1f60bf03b21f328e36cceddefa2385bc9e9b0894402c38da7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "802fbc5e51f76beb6348cf91281f7d9854f1bf6d1078855b20f4fad49cfadf8d",
+            "after_sha256": "802fbc5e51f76beb6348cf91281f7d9854f1bf6d1078855b20f4fad49cfadf8d",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "b9ac299f0e9dbf0c52673e89dc6005b7156adef218397466c784f3dcd80d0af7",
+            "after_sha256": "b9ac299f0e9dbf0c52673e89dc6005b7156adef218397466c784f3dcd80d0af7",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20456",
+        "expected": "prefill",
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 7236,
+          "tool_calls": 0,
+          "seconds": 18.337146199977724
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "34b6f306d04ba42d8d3df7146e67f404cd03589522dadf961159c8e09674198f",
+            "after_sha256": "34b6f306d04ba42d8d3df7146e67f404cd03589522dadf961159c8e09674198f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "961dc789eccfc1672be91619b89b9f7b3a1114fe9b67b5ac6dd12c40402443d8",
+            "after_sha256": "961dc789eccfc1672be91619b89b9f7b3a1114fe9b67b5ac6dd12c40402443d8",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9f2e0848d3d3b1a5fcc8f1a7bfd9cd4483b5f46b0594192ca8b7c958212d178d",
+            "after_sha256": "9f2e0848d3d3b1a5fcc8f1a7bfd9cd4483b5f46b0594192ca8b7c958212d178d",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20567",
+        "expected": "decode",
+        "initial_section": "prefill",
+        "final_section": "pd_cache_handoff",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 7658,
+          "tool_calls": 0,
+          "seconds": 21.54467730000033
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "bbe69698a92f0ba0e1a80d49b752acdc797e4c05a2dcc5b15c1b495ccf841ddb",
+            "after_sha256": "bbe69698a92f0ba0e1a80d49b752acdc797e4c05a2dcc5b15c1b495ccf841ddb",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7b6a4e09309afce4604addd5aec0b65453264a6268f850a96a42ecf828545286",
+            "after_sha256": "7b6a4e09309afce4604addd5aec0b65453264a6268f850a96a42ecf828545286",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3c3fd343cfb13d000ccf06861397fc14c08ea970e557e407ef442130ece7d94f",
+            "after_sha256": "3c3fd343cfb13d000ccf06861397fc14c08ea970e557e407ef442130ece7d94f",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20629",
+        "expected": "prefill",
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 7399,
+          "tool_calls": 0,
+          "seconds": 15.091757100017276
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "1949f7e71d3569e9f1e7295ec153e0c6b1cbddf5357546de10992901f9680e48",
+            "after_sha256": "1949f7e71d3569e9f1e7295ec153e0c6b1cbddf5357546de10992901f9680e48",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "cc2e8243efd824f3fdea032d1719ec4ea903a8a17f4b574943f234bbe23c97f3",
+            "after_sha256": "cc2e8243efd824f3fdea032d1719ec4ea903a8a17f4b574943f234bbe23c97f3",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "c26e828939020341ed615b679c8d1378e4b66b7ac41b96049bf16a3911564eec",
+            "after_sha256": "c26e828939020341ed615b679c8d1378e4b66b7ac41b96049bf16a3911564eec",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20643",
+        "expected": "decode",
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 7194,
+          "tool_calls": 0,
+          "seconds": 16.350768700009212
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "c670d01b8eabef1c29a4288bc4bb88249a244f9b4fb5ae1649ed5de158472ae5",
+            "after_sha256": "c670d01b8eabef1c29a4288bc4bb88249a244f9b4fb5ae1649ed5de158472ae5",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1a2ed9d6ed2b43aa65e65abeddf5d5cba7db52832d8d2b597393b009f61fb4f5",
+            "after_sha256": "1a2ed9d6ed2b43aa65e65abeddf5d5cba7db52832d8d2b597393b009f61fb4f5",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "6ef29de7e013d1584d25ca7af73b68e8d7fbf55203501643b4ae16d06d6af963",
+            "after_sha256": "6ef29de7e013d1584d25ca7af73b68e8d7fbf55203501643b4ae16d06d6af963",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20668",
+        "expected": "decode",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "proposed",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 7205,
+          "tool_calls": 0,
+          "seconds": 20.06076080002822
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8fba82ee3f2c1fbd8869a86fce5d0d1e3386a35ba1069f4cb30e1bc62c3fddf6",
+            "after_sha256": "8fba82ee3f2c1fbd8869a86fce5d0d1e3386a35ba1069f4cb30e1bc62c3fddf6",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "e7117a035741bb7855215d6a6b9aa7ecaf494b4c62902f627e6ab4067e1ab420",
+            "after_sha256": "e7117a035741bb7855215d6a6b9aa7ecaf494b4c62902f627e6ab4067e1ab420",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3e43391698e8104304e10731fbf44c30d9b6ec53db8ca9cc39167614cce84fca",
+            "after_sha256": "3e43391698e8104304e10731fbf44c30d9b6ec53db8ca9cc39167614cce84fca",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      }
+    ],
+    "final_status_counts": {
+      "pending": 26,
+      "no_card": 2
+    },
+    "outer_errors": {
+      "BudgetExceeded": 1,
+      "HarnessError": 1
+    },
+    "model_http_statuses": {
+      "200": 35
+    },
+    "section_trace_failures": {},
+    "sealed_artifacts_verified": 438
+  },
+  "production-r2": {
+    "cases": [
+      {
+        "case_id": "2026-11-01-vllm-60618",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 20921,
+          "tool_calls": 0,
+          "seconds": 31.456024299986893
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "d7d6fe6602f201a94a79f0dacb72f863c4c4fe3ff3d4245ce70749a46cc217b0",
+            "after_sha256": "c6b00f14d76f19fb1adde7c43e25cf0e72b4571617c9ac02dd3822305038ba80",
+            "preserved": false
+          },
+          "prose": {
+            "before_sha256": "47c84d979bd6d30d15f7e0385506280e22fc385386ecbe07b064a56903d19aea",
+            "after_sha256": "47c84d979bd6d30d15f7e0385506280e22fc385386ecbe07b064a56903d19aea",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "f10d1293a8fd3c4adedd154dc0f16e08c15097ea5a5e42ff92e7297fca5bc6f8",
+            "after_sha256": "f10d1293a8fd3c4adedd154dc0f16e08c15097ea5a5e42ff92e7297fca5bc6f8",
+            "preserved": true
+          }
+        },
+        "escalate_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-63174",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 16942,
+          "tool_calls": 0,
+          "seconds": 31.649477600003593
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "7516130e24a02c8ac222de6ca9a5734c630cdaa382cff7efd634576673993a32",
+            "after_sha256": "0286227a69acf31f044a5c1f1899933c6f7d6df59dc9c8736674f7df12ccf395",
+            "preserved": false
+          },
+          "prose": {
+            "before_sha256": "3d5219cb730490dfc8b97f4bcfac2f322e51769b84c943490e821405c0bf8d9e",
+            "after_sha256": "3d5219cb730490dfc8b97f4bcfac2f322e51769b84c943490e821405c0bf8d9e",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "516fa7028a125170c6329f7ddb343d205ba8395e47753e74051cdc218476901c",
+            "after_sha256": "516fa7028a125170c6329f7ddb343d205ba8395e47753e74051cdc218476901c",
+            "preserved": true
+          }
+        },
+        "escalate_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-63842",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 18127,
+          "tool_calls": 0,
+          "seconds": 32.072032200027024
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "b81913488b96ae570ec98e87cdbf2411f4f3af97a1b4ceb9a05fd7e8baa24b30",
+            "after_sha256": "2b703d2f1777f38b7e00bfb260c207840f624cc35d9a5bd0029c8cc2ddc5c5de",
+            "preserved": false
+          },
+          "prose": {
+            "before_sha256": "14360b17fc2a9b9a161ad1d214a352f1e2c00ae66fa2ed4fdffb8936af1c8e5b",
+            "after_sha256": "14360b17fc2a9b9a161ad1d214a352f1e2c00ae66fa2ed4fdffb8936af1c8e5b",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "cde0160b36c516f5ec0e8b04dcc56fca666668175bb51174b0bfbc50d9ed2b3b",
+            "after_sha256": "cde0160b36c516f5ec0e8b04dcc56fca666668175bb51174b0bfbc50d9ed2b3b",
+            "preserved": true
+          }
+        },
+        "escalate_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-64898",
+        "expected": "prefill",
+        "initial_section": null,
+        "final_section": null,
+        "section_status": null,
+        "receipt_valid": false,
+        "final_status": null,
+        "review_status": null,
+        "error": {
+          "stage": "initial",
+          "type": "InitialAnalysisFailed"
+        },
+        "analysis_failure": {
+          "schema_version": "1.0",
+          "event_id": "2026-11-01-vllm-64898",
+          "stage": "analysis",
+          "error_type": "BudgetExceeded",
+          "report_section": {
+            "taxonomy_version": "inference-v1",
+            "section_id": "prefill",
+            "reason": "该PR明确针对长上下文（≥1280 tokens）的Prefill阶段，通过融合HyperConnection上投影和门控混合算子来优化输入上下文处理的内核计算，且证据显示该优化仅在Prefill步骤中触发，Decode步骤保持原样。",
+            "evidence_item_ids": [
+              "archive:2026-11-01-vllm-64898:body:db2ee37b5704"
+            ],
+            "status": "proposed",
+            "verification": null
+          }
+        },
+        "usage": {
+          "tokens": 16611,
+          "tool_calls": 0,
+          "seconds": 22.028458199987654
+        },
+        "preservation": null,
+        "escalate_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64905",
+        "expected": "decode",
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 20594,
+          "tool_calls": 0,
+          "seconds": 33.16182119998848
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "863e9cf852b95ce969855b0e5dacabf54e7bdb8b619fe057bcc4d922f6ff54b8",
+            "after_sha256": "27ce22b8ca4f0bb65cd0a68586f70cb34035092bcd0ac06ab867f3b23e589b1d",
+            "preserved": false
+          },
+          "prose": {
+            "before_sha256": "844d87a939754601067872f0903ef415a46fe8eb93b75559a3c1baa3f330716b",
+            "after_sha256": "844d87a939754601067872f0903ef415a46fe8eb93b75559a3c1baa3f330716b",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "45db1a0b81de5bd20a35dd8c6478a32c76f18d854ccf55665c71c82f2fe9d270",
+            "after_sha256": "45db1a0b81de5bd20a35dd8c6478a32c76f18d854ccf55665c71c82f2fe9d270",
+            "preserved": true
+          }
+        },
+        "escalate_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-64915",
+        "expected": "speculative_decoding",
+        "initial_section": "speculative_decoding",
+        "final_section": "speculative_decoding",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 18732,
+          "tool_calls": 0,
+          "seconds": 44.58910390001256
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "9afb6d13687694b965dc6f3cfc83fe52f8ddbaaabfdf9c782ce5e0f1107f3c02",
+            "after_sha256": "29257db797d802d968ba29739fc83e8f4b4875bbb95bd15f83390148086d3cd6",
+            "preserved": false
+          },
+          "prose": {
+            "before_sha256": "782344d9f06414f134d962e621a1e7114f423cc736f7509e6406bd3d40415a94",
+            "after_sha256": "782344d9f06414f134d962e621a1e7114f423cc736f7509e6406bd3d40415a94",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "289cfed7371a99301cd8083de366d4b3e7ea969e065a0c9e8176d32004e8fddc",
+            "after_sha256": "289cfed7371a99301cd8083de366d4b3e7ea969e065a0c9e8176d32004e8fddc",
+            "preserved": true
+          }
+        },
+        "escalate_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-64927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 16777,
+          "tool_calls": 0,
+          "seconds": 43.68447889998788
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "39430a2b053980d6ff7935eef78cb0bb1dd810c3d653f0a9bedc7e2b644bc3d3",
+            "after_sha256": "1dccb57ab93ea90d1a67337ac59a862cc5f58ec8d180d362ed474cb101b31fea",
+            "preserved": false
+          },
+          "prose": {
+            "before_sha256": "45774caa7bb5627e8747d796c7961a6257bc708156de2259879e0dc1074c3505",
+            "after_sha256": "45774caa7bb5627e8747d796c7961a6257bc708156de2259879e0dc1074c3505",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "011dcd7a140857e334ba3866912fee2b972aff0f594b2d0edc35436959105bb0",
+            "after_sha256": "011dcd7a140857e334ba3866912fee2b972aff0f594b2d0edc35436959105bb0",
+            "preserved": true
+          }
+        },
+        "escalate_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-64975",
+        "expected": "output_reclamation",
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "proposed",
+        "receipt_valid": false,
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 17734,
+          "tool_calls": 0,
+          "seconds": 41.62455699997372
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "5e9f7056ea1e9efdd5d4dd48382353d7b757c43bccdb1e5f5158fa9f39333888",
+            "after_sha256": "4cdd79b658cd4c14c2fd4c3ab17f243f5749d978698b3bb83a1c9127f09b24cf",
+            "preserved": false
+          },
+          "prose": {
+            "before_sha256": "5ee5a60a82e8bcd427c14b65de23683038aab5799d1c6ec49f373e0ac8adea91",
+            "after_sha256": "5ee5a60a82e8bcd427c14b65de23683038aab5799d1c6ec49f373e0ac8adea91",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9efdf506c436a64408283e26b46aa01462ab8a5fc205d180c9eb7fbbc5a964fc",
+            "after_sha256": "9efdf506c436a64408283e26b46aa01462ab8a5fc205d180c9eb7fbbc5a964fc",
+            "preserved": true
+          }
+        },
+        "escalate_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-ascend-20538",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "receipt_valid": true,
+        "final_status": "passed",
+        "review_status": "auto_passed",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 14289,
+          "tool_calls": 0,
+          "seconds": 35.2439471000107
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "bc5fb4945abf890c3af5aba6bd9dd7466c0dd51d78961e8f3430fff1e09258d5",
+            "after_sha256": "241a4386a8d5e498a8059166344e13172129c950f1f777a9a129341ab13183f7",
+            "preserved": false
+          },
+          "prose": {
+            "before_sha256": "6b801dd17ebecf69587f456a953ea7eb0b6545617313ba5c7f19ddc2ea477880",
+            "after_sha256": "6b801dd17ebecf69587f456a953ea7eb0b6545617313ba5c7f19ddc2ea477880",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1c964f7c2ac559ad11fe06d0c6f53c8c3bcb74af09c9c1e6d93910251719333e",
+            "after_sha256": "1c964f7c2ac559ad11fe06d0c6f53c8c3bcb74af09c9c1e6d93910251719333e",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      }
+    ],
+    "final_status_counts": {
+      "escalated": 7,
+      "no_card": 1,
+      "passed": 1
+    },
+    "outer_errors": {
+      "InitialAnalysisFailed": 1
+    },
+    "model_http_statuses": {
+      "200": 41
+    },
+    "section_trace_failures": {},
+    "sealed_artifacts_verified": 260
+  },
+  "preservation-r2": {
+    "cases": [
+      {
+        "case_id": "github:pull:vllm-project/vllm:65300:opened:2026-11-03T04:24:38+00:00",
+        "expected": null,
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 2762,
+          "tool_calls": 0,
+          "seconds": 4.803936399985105
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "cd264562c389fd480afe02b2fb8fb1d69aed274dee4468a62dd4657be3d4a97c",
+            "after_sha256": "cd264562c389fd480afe02b2fb8fb1d69aed274dee4468a62dd4657be3d4a97c",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7be4c23b278b2fd95bf2fe0f8f0945fcab660afc5e90c49ad3513c2e3399c704",
+            "after_sha256": "7be4c23b278b2fd95bf2fe0f8f0945fcab660afc5e90c49ad3513c2e3399c704",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "fbc7320ea93ca9cd775f5fe93ffbe1faa9ebad0482121ac6a0898e4168d25496",
+            "after_sha256": "fbc7320ea93ca9cd775f5fe93ffbe1faa9ebad0482121ac6a0898e4168d25496",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm-ascend:20726:opened:2026-11-03T03:19:00+00:00",
+        "expected": null,
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 2710,
+          "tool_calls": 0,
+          "seconds": 5.702806999994209
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "ba45ec28b45896d246a534965a6f9019ca04b259dd27bbc5445d642ff71484bc",
+            "after_sha256": "ba45ec28b45896d246a534965a6f9019ca04b259dd27bbc5445d642ff71484bc",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "96cbfd060582d6fa243ec9576235c91581db267a4126104fa9e8d94ae7ed7837",
+            "after_sha256": "96cbfd060582d6fa243ec9576235c91581db267a4126104fa9e8d94ae7ed7837",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "446eb9331b3f404a4ff6a61a0c10305080a77e717c80791a41525708d5eed64e",
+            "after_sha256": "446eb9331b3f404a4ff6a61a0c10305080a77e717c80791a41525708d5eed64e",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65310:opened:2026-11-03T05:49:29+00:00",
+        "expected": null,
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "receipt_valid": false,
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "error": null,
+        "analysis_failure": null,
+        "usage": {
+          "tokens": 1842,
+          "tool_calls": 0,
+          "seconds": 4.471563400002196
+        },
+        "preservation": {
+          "non_section": {
+            "before_sha256": "094e2f8d2913383f576603fdba6a57dedd9d081f47fba110f966b88ef73132e1",
+            "after_sha256": "094e2f8d2913383f576603fdba6a57dedd9d081f47fba110f966b88ef73132e1",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "62dd3ce534797e7cbff9ddf9e571dd762189c7253ee37864b446f3d0a0a958fc",
+            "after_sha256": "62dd3ce534797e7cbff9ddf9e571dd762189c7253ee37864b446f3d0a0a958fc",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "6a6c1d7cb12b8517a00187092edf0e3081a55a1dc984f9e6872d8d3021f4cabc",
+            "after_sha256": "6a6c1d7cb12b8517a00187092edf0e3081a55a1dc984f9e6872d8d3021f4cabc",
+            "preserved": true
+          }
+        },
+        "escalate_reason": null
+      }
+    ],
+    "final_status_counts": {
+      "pending": 3
+    },
+    "outer_errors": {},
+    "model_http_statuses": {
+      "200": 3
+    },
+    "section_trace_failures": {},
+    "sealed_artifacts_verified": 170
+  }
+}

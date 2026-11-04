@@ -46,6 +46,7 @@ class _RecordingReviewer(CompositeReviewer):
             reviewer if isinstance(reviewer, CompositeReviewer) else CompositeReviewer(reviewer)
         )
         self.verdicts = []
+        self.profile = self.delegate.profile
 
     def review(self, card, round):
         verdict = self.delegate.review(card, round)

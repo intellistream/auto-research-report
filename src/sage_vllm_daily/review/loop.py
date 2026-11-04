@@ -116,6 +116,21 @@ def _merge_issues(issues: Iterable[ReviewIssue]) -> list[ReviewIssue]:
 
 def _gate(card: Card, verdict: ReviewVerdict, rules: list[ReviewIssue]) -> ReviewVerdict:
     """Fail closed on rule failures, omitted claims, unknown IDs and partial scope."""
+    from sage_vllm_daily.contracts.report_sections import valid_section_verification
+
+    if valid_section_verification(card):
+        section_check = ClaimCheck(
+            field="report_section",
+            claim=classification_claim(card.report_section),
+            verdict="supported",
+            evidence_item_ids=card.report_section.evidence_item_ids,
+        )
+        verdict = verdict.model_copy(
+            update={
+                "claim_checks": [c for c in verdict.claim_checks if c.field != "report_section"]
+                + [section_check],
+            }
+        )
     issues = list(rules) + list(verdict.issues)
     available = {item.item_id for item in card.evidence_items}
     limitations = card.analysis.limitations if isinstance(card, EvidenceCard) else card.limitations
@@ -407,6 +422,7 @@ def run_review_loop(
     budget: Budget,
     *,
     review_log: list[dict] | None = None,
+    section_classifier=None,
 ) -> Card:
     """Return a finalized copy; optionally append one replay record per round.
 
@@ -430,6 +446,19 @@ def run_review_loop(
         unique.setdefault(item.locator, item)
     card.evidence_items = list(unique.values())
     composite = reviewer if isinstance(reviewer, CompositeReviewer) else CompositeReviewer(reviewer)
+    if (
+        section_classifier is None
+        and hasattr(researcher, "section_classifier")
+        and (
+            card.report_section is not None
+            or getattr(getattr(composite, "profile", None), "required_report_taxonomy", None)
+            is not None
+        )
+    ):
+        section_classifier = researcher.section_classifier(card.card_id)
+        # Direct callers may construct a ResearchAgent without a budget. The
+        # reference loop must still charge its existing cumulative card budget.
+        section_classifier.budget = budget
     previous_fingerprints = None
     unchanged = 0
     seen_content = set()
@@ -451,6 +480,13 @@ def run_review_loop(
         node = "ReviewAgentNode"
         try:
             budget.check()
+            if section_classifier is not None:
+                from sage_vllm_daily.contracts.report_sections import valid_section_verification
+
+                if not valid_section_verification(card):
+                    card = section_classifier.verify(card)
+                    record["section_review"] = card.report_section.model_dump(mode="json")
+                    budget.check()
             verdict = composite.review(card, round)
             verdict = ReviewVerdict.model_validate(verdict.model_dump())
             record["review_verdict"] = verdict.model_dump(mode="json")

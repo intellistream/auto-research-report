@@ -332,7 +332,7 @@ def drive_card_loop(batch, config, guard, http, api_key):
         reviewer = CompositeReviewer(_BudgetReviewer(LLMReviewer(client), budget))
         nodes = (
             MergeRework(guard),
-            ReviewAgentNode(guard, agent=reviewer),
+            ReviewAgentNode(guard, agent=reviewer, section_agent=researcher.section_classifier()),
             SearchAgentNode(guard, agent=searcher),
             ResearchAgentNode(guard, agent=researcher),
         )

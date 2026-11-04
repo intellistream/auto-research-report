@@ -720,6 +720,17 @@
           ],
           "title": "Status",
           "type": "string"
+        },
+        "verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SectionVerification"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1193,6 +1204,37 @@
         "explanation"
       ],
       "title": "RevisionNote",
+      "type": "object"
+    },
+    "SectionVerification": {
+      "additionalProperties": false,
+      "description": "Program-issued audit receipt, not a signature or a model-authored assertion.",
+      "properties": {
+        "policy_revision": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Policy Revision",
+          "type": "string"
+        },
+        "model": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Model",
+          "type": "string"
+        },
+        "input_digest": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Input Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy_revision",
+        "model",
+        "input_digest"
+      ],
+      "title": "SectionVerification",
       "type": "object"
     },
     "Snapshot": {

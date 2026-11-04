@@ -142,11 +142,6 @@ def researcher_response(response):
 def test_false_irrelevance_full_reanalysis_and_normal_review(execute, gold):
     card = irrelevant(gold)
     response = gold.analysis.model_dump()
-    response["report_section"] = {
-        "section_id": "decode",
-        "reason": "优化常规模型计算内核。",
-        "evidence_span_ids": ["s1"],
-    }
     agent, requests = researcher_response(response)
 
     class SemanticReviewer:
@@ -162,8 +157,7 @@ def test_false_irrelevance_full_reanalysis_and_normal_review(execute, gold):
 
     result, log = execute(card, agent, CompositeReviewer(llm=SemanticReviewer()))
     assert result.analysis == gold.analysis and result.review_status == "auto_passed"
-    assert result.report_section.status == "confirmed"
-    assert any(check.field == "report_section" for check in result.review_history[-1].claim_checks)
+    assert result.report_section is None  # Legacy relevance-only caller, no placement task.
     assert [r["verdict"]["decision"] for r in log] == ["revise", "pass"]
     assert all(i["field"] == "relevance" for i in log[0]["verdict"]["issues"])
     assert result.event == card.event and result.evidence_items == card.evidence_items

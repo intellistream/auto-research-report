@@ -1,10 +1,14 @@
 # Agent Card → 报告生成：给 caozhe 的接口
 
-接口核对日期：2026-11-03。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
+接口核对日期：2026-11-04。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
 
 ## 固定一级栏目（已实现）
 
-Card新增`report_section`，包含`taxonomy_version="inference-v1"`、唯一`section_id`、`reason`、`evidence_item_ids`、`status`。AnalyzeEvents初始模型调用产生proposed候选；分类格式失败仅将分类降为needs_review，不删除已生成的Analysis。Review显式审查该单元后由控制器标confirmed。Research可以定向改类，分类调整不重写report_content；原分析或来源变化后重新确认。
+Card新增`report_section`，包含`taxonomy_version="inference-v1"`、唯一`section_id`、`reason`、`evidence_item_ids`、`status`及可空`verification`。AnalyzeEvents 先用独立短输入生成栏目候选，再分析正文；两个调用共用原有 Card 总预算，分类 Schema 不进入正文写作。正文分析失败时，`AnalysisCheckpoint.failures[].report_section`保留已产生的候选，不能将它当成完整 Card。
+
+Review 先独立核对栏目，最多提出一次修正后再复核一次；分类确认后再审查正文。新确认记录`verification`包含`policy_revision="stage-role-v2"`、`model`、`input_digest`，由程序生成。`valid_section_verification(card)`核对来源、正文、分类依据及规则版本是否仍匹配。`confirmed`字样本身不能跳过在线分类复核；该记录是审计凭据，不是数字签名。正文审查失败可保留仍有效的栏目确认，但不会让整卡放行。
+
+分类修订只修改`report_section`，不重写`analysis`或`report_content`。来源或正文变化后需要重新确认。报告端拒绝过期的新确认记录；旧卡没有`verification`时仍保持历史兼容，但经过新在线环路时必须补做独立复核。
 
 报告端读取`card.report_section.section_id`，标题及顺序来自`contracts.report_sections.SECTION_DEFINITIONS`，不能用旧analysis.category决定一级栏目。旧category仍是技术标签。
 
@@ -19,7 +23,7 @@ report = compose_report(day, cards, synthetic=False, profile=profile)
 
 新布局固定十章：一二为总览/流程图的汇总接口（本次不自动生成内容），三至十来自注册表。`StructuredReport.pending_entries`保留未放行或未确认分类条目，不新增正文第十一章；待处理项存在时报告审查不能通过。`event_chains`保留同一PR的事件ID链；分类一致且全部可用时选occurred_at、observed_at、card_id排序最新的Card展示，分类冲突则整组留待处理，不覆盖冲突。摘要引用不等于重复放置PR正文。
 
-Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。已完成[43个真实PR的在线初判与环路对照](../report-section-validation-20261103.md)：默认预算下仅1个案例完成正确分类确认并放行，当前功能尚未通过效果验收。Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)；其中33个工程条目涉及34个PR，3条为论文。不应把章标题或人工“环节定位”文本当作评测输入。
+Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。最新[独立分类复核结果](../report-section-validation-20261104.md)：同初稿新裁定口径14/28→17/28，但仍有3个错误确认，功能尚未通过效果验收。以下保留上一轮基线。已完成[43个真实PR的在线初判与环路对照](../report-section-validation-20261103.md)：默认预算下仅1个案例完成正确分类确认并放行，当前功能尚未通过效果验收。Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)；其中33个工程条目涉及34个PR，3条为论文。不应把章标题或人工“环节定位”文本当作评测输入。
 
 ## 直接读取什么
 

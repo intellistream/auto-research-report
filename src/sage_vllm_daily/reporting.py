@@ -17,7 +17,11 @@ from urllib.parse import quote
 
 from pydantic import Field, model_validator
 
-from sage_vllm_daily.contracts.report_sections import SECTION_DEFINITIONS, SectionId
+from sage_vllm_daily.contracts.report_sections import (
+    SECTION_DEFINITIONS,
+    SectionId,
+    valid_section_verification,
+)
 from sage_vllm_daily.review.profile import ReportProfile as CardReportProfile
 from sage_vllm_daily.schemas import (
     Contract,
@@ -188,6 +192,8 @@ def card_section(card: Card, profile: ReportProfile | None = None) -> SectionKey
         assignment = card.report_section
         if assignment is None or assignment.status != "confirmed" or assignment.section_id is None:
             raise ValueError("Report card requires confirmed classification")
+        if assignment.verification is not None and not valid_section_verification(card):
+            raise ValueError("Report classification verification is stale")
         return assignment.section_id
     if isinstance(card, EvidenceCard):
         repository = card.event.repository
@@ -399,6 +405,11 @@ def _compose_inference(day, cards, *, synthetic, collection_complete, collection
         assignments = [card.report_section for card in group]
         if any(a is None or a.status != "confirmed" for a in assignments):
             reasons.append("报告栏目缺失或尚未确认。")
+        if any(
+            a is not None and a.verification is not None and not valid_section_verification(c)
+            for c, a in zip(group, assignments, strict=True)
+        ):
+            reasons.append("栏目复核记录与当前内容不一致。")
         if len({a.section_id for a in assignments if a is not None and a.section_id}) > 1:
             reasons.append("同一 PR 的事件存在栏目冲突，需重新审查。")
         selected = max(group, key=_event_recency)

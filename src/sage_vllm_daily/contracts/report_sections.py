@@ -1,5 +1,6 @@
 """Fixed inference-report taxonomy; editorial placement, not technology tags."""
 
+import hashlib
 import json
 from typing import Literal
 
@@ -27,6 +28,15 @@ SECTION_DEFINITIONS = (
     ("output_reclamation", "九 输出返回与资源回收"),
     ("papers", "十 论文"),
 )
+SECTION_POLICY_REVISION = "stage-role-v2"
+
+
+class SectionVerification(Contract):
+    """Program-issued audit receipt, not a signature or a model-authored assertion."""
+
+    policy_revision: NonEmptyText
+    model: NonEmptyText
+    input_digest: NonEmptyText
 
 
 class ReportSectionAssignment(Contract):
@@ -35,6 +45,7 @@ class ReportSectionAssignment(Contract):
     reason: NonEmptyText
     evidence_item_ids: list[NonEmptyText] = Field(default_factory=list)
     status: Literal["proposed", "confirmed", "needs_review"] = "proposed"
+    verification: SectionVerification | None = None
 
     @model_validator(mode="after")
     def consistent(self):
@@ -49,10 +60,52 @@ class ReportSectionAssignment(Contract):
 
 def classification_claim(assignment: ReportSectionAssignment) -> str:
     return json.dumps(
-        assignment.model_dump(exclude={"status", "evidence_item_ids"}),
+        assignment.model_dump(exclude={"status", "evidence_item_ids", "verification"}),
         sort_keys=True,
         ensure_ascii=False,
         separators=(",", ":"),
+    )
+
+
+def section_input_digest(card, assignment: ReportSectionAssignment) -> str:
+    """Bind source identity/text and current facts without sending body prose to the model."""
+    data = card.model_dump(mode="json")
+    # Review-loop bookkeeping changes are not evidence changes.
+    for key in (
+        "report_section",
+        "round",
+        "review_history",
+        "revision_notes",
+        "final_status",
+        "review_status",
+        "analysis_source",
+        "model",
+    ):
+        data.pop(key, None)
+    payload = {
+        "policy_revision": SECTION_POLICY_REVISION,
+        "card": data,
+        "assignment": assignment.model_dump(mode="json", exclude={"status", "verification"}),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+
+
+def valid_section_verification(card) -> bool:
+    assignment = card.report_section
+    if assignment is None or assignment.status != "confirmed" or assignment.verification is None:
+        return False
+    receipt = assignment.verification
+    available = {item.item_id for item in card.evidence_items}
+    return bool(
+        assignment.section_id
+        and assignment.evidence_item_ids
+        and set(assignment.evidence_item_ids) <= available
+        and receipt.policy_revision == SECTION_POLICY_REVISION
+        and receipt.input_digest == section_input_digest(card, assignment)
     )
 
 
@@ -69,6 +122,11 @@ def classification_rules() -> str:
             "常规模型计算归decode；草稿与专用验证归speculative_decoding；"
             "输出流式返回及请求结束释放归output_reclamation。论文实体才归papers，PR引用论文仍是PR。"
             "视觉图共享缓冲区归接入准备；共用Mamba图输入索引归调度，不因帮助推测而归验证。"
-            "跨阶段以主要解决的负载和改动为准；无法定位返回null，不强行兜底。"
+            "决策策略stage-role-v2：先判主要功能职责，再判阶段。共享模型计算只有在当前改动"
+            "可归因的阶段证据表明主要收益或主要修改面向prefill时归prefill；历史profiling、"
+            "背景基准或范围外的旧prefill测试不能证明本次改动主要面向prefill。"
+            "来源明确证明通用模型计算且无当前主导阶段时归decode；不能证明职责或范围时返回null。"
+            "保留原文阶段标签、否定和共享范围限定，不把普通collective通信当成P/D缓存交接。"
+            "此策略修订语义裁决但保持inference-v1栏目ID和标题。"
         )
     )

@@ -129,7 +129,12 @@ def run_case(prepared, case_id, day, output, config, guard, api_key, github_key)
                 )
                 nodes = (
                     MergeRework(guard),
-                    ReviewAgentNode(guard, agent=reviewer, profile=profile),
+                    ReviewAgentNode(
+                        guard,
+                        agent=reviewer,
+                        profile=profile,
+                        section_agent=researcher.section_classifier(),
+                    ),
                     SearchAgentNode(guard, agent=searcher),
                     ResearchAgentNode(guard, agent=researcher),
                 )

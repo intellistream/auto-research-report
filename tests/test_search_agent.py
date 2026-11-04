@@ -455,11 +455,6 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
     card, snapshot, tmp_path, monkeypatch, mode, card_graph_runner
 ):
     initial = {
-        "report_section": {
-            "section_id": "decode",
-            "reason": "复用常规模型计算内核的缓冲区。",
-            "evidence_span_ids": ["s1"],
-        },
         "relevant": True,
         "category": "kernel",
         "problem": "A GPU kernel performs redundant copies.",
@@ -481,6 +476,13 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         wire = json.loads(request.content)
         source = wire["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
         payload = json.loads(html.unescape(source))
+        if "source_spans" in payload:
+            roles.append("section")
+            section = {"section_id": "decode", "reason": "常规模型内核的缓冲区复用。",
+                       "evidence_span_ids": [payload["source_spans"][0]["span_id"]]}
+            if "candidate" in payload:
+                section["decision"] = "supported"
+            return reply(section)
         if "event" in payload:
             roles.append("analyze")
             return reply(initial)
@@ -647,7 +649,7 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         assert all(note.status == "fixed" for note in result.revision_notes.values())
         check = next(c for c in result.review_history[-1].claim_checks if c.field == "mechanism")
         assert check.evidence_item_ids == ["new"]
-    groups = ["A1", "D1"]  # Classification is reviewed even without a limitations unit.
+    groups = ["A1"] if mode == "invalid_fixture" else ["A1", "D1"]
     rounds = (1, 2, 3) if mode == "invalid_fixture" else (1, 2)
     review_calls = [
         r for r in batch["trace"].records if r["kind"] == "llm" and r["role"] == "review"
@@ -661,8 +663,10 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
     )
     assert batch["review_log"][0]["added_evidence"][0]["item_id"] == "new"
     assert next(i for i in result.evidence_items if i.item_id == "new").retrieved_round == 1
-    expected_roles = ["analyze"]
+    expected_roles = ["section", "analyze"]
     for round in rounds:
+        if round <= 2:
+            expected_roles += ["section"]  # Source/prose changed after first review.
         expected_roles += ["review"] * len(groups)
         if round != rounds[-1]:
             if round == 1:
