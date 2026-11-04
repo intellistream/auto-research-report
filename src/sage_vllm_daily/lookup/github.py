@@ -39,6 +39,8 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 import httpx
 
+from sage_vllm_daily.github_urls import base_repository_id, pagination_url
+from sage_vllm_daily.lookup.body_observation import PRBodyObservation as PRBodyObservation
 from sage_vllm_daily.schemas import EvidenceItem, Repository
 
 API = "https://api.github.com"
@@ -275,6 +277,19 @@ class _Retrieval:
                 raise GitHubEvidenceError("Expected a GitHub object list")
             result.extend(data)
             url = response.links.get("next", {}).get("url")
+            if url and urlsplit(url).path != path:
+                try:
+                    parsed = urlsplit(url)
+                    if (
+                        parsed.scheme != "https"
+                        or parsed.netloc != "api.github.com"
+                        or not re.fullmatch(r"/repositories/[1-9]\d*/.+", parsed.path)
+                        or parsed.fragment
+                    ):
+                        raise ValueError("Not a repository alias")
+                    url = pagination_url(url, path, base_repository_id(self.pull(), self.repo))
+                except ValueError:
+                    raise GitHubEvidenceError("Disallowed pagination resource") from None
         return result
 
     def pull(self):
@@ -501,6 +516,22 @@ def _session(repo, number, retrieved_round, as_of, client, budget, report):
                 EvidenceCoverageWarning,
                 stacklevel=3,
             )
+
+
+def pr_body(
+    repo: Repository,
+    number: int,
+    *,
+    retrieved_round: int,
+    as_of: datetime | None = None,
+    client: httpx.Client | None = None,
+    budget: GitHubBudget | None = None,
+    report: RetrievalReport | None = None,
+) -> list[EvidenceItem]:
+    """Read the complete opening body, with the same historical cutoff as comments."""
+    with _session(repo, number, retrieved_round, as_of, client, budget, report) as session:
+        body = session.body()
+        return [session.item("pr_body", session.pr_url, body)] if body and body.strip() else []
 
 
 def pr_files(

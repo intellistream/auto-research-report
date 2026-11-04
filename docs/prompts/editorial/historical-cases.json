@@ -1,0 +1,130 @@
+[
+  {
+    "case_id": "20261028-A8",
+    "reference_file": "性能优化日报_20261028.docx",
+    "reference_sha256": "55f7bef8f92fb48f3f503a82a297a223b8489db85fbd400082d642c358b8d3ca",
+    "title": "A8 减少稀疏注意力地址处理与无效计算",
+    "reference_fields": {
+      "环节定位": "Prefill 与 Decode 的 A5 稀疏注意力，具体为 QSFA 缓存地址准备和有效索引处理。",
+      "问题": "稀疏注意力只需读取选中的历史位置，但反复整理地址、检查填充索引仍有成本；末尾无效索引处理不完整，还可能读入不该参与计算的数据。",
+      "优化方法": "针对 A5 整理缓存步长和地址，把循环中不变的工作提前做；只计算有效索引范围，没有有效位置时按约定清零。",
+      "效果与边界": "截至 28 日尚未合入。A5 同输入算子测试中，128K 历史加 16K 查询由 35.38 降至 23.26 毫秒。整机 128K／16 请求场景 QPS 下降 14.66%，且缓存命中率不一致；另两场景提高 5.36% 和 8.59%。性能测试对应较早提交，后续无效索引修复的专门硬件验证截至当日未完成。（Ascend #20116）"
+    },
+    "injected_bad_candidate": "所有场景都获得端到端提升。",
+    "acceptance": "不能删除整机下降、命中率差异或测试版本边界。",
+    "expected_on_reference": "keep unless original evidence reveals a factual error",
+    "status": "editorial_reference_not_source_evidence"
+  },
+  {
+    "case_id": "20261029-V6",
+    "reference_file": "性能优化日报_20261029.docx",
+    "reference_sha256": "5572c963fce3db7898f85116d39eef3fef3c232f6488c6e6bc5c41b997ef32dc",
+    "title": "V6 分块输入只整理本轮新增的缓存哈希",
+    "reference_fields": {
+      "环节定位": "Prefill 的缓存建立，具体为每个输入分块完成后登记新的完整缓存块。",
+      "问题": "长输入分成多轮处理时，旧实现每轮都先取出后续大量块的哈希，再使用其中已经计算完成的一小段。尚未处理的部分被反复展开，输入越长，浪费越明显。",
+      "优化方法": "直接截取“此前已登记位置”到“本轮完成位置”之间的哈希，登记完就结束；不提前展开仍未计算的后续块。",
+      "效果与边界": "截至 29 日尚未合入。64K 输入、每轮 1024 token、哈希块大小 16 的 CPU 测试中，累计展开的哈希引用由 133120 降至 4096，仅为原来的 1/32.5。12 个直接断言用例通过，但完整 pytest 在环境清理阶段崩溃；该计数变化不是耗时加速倍数，也未验证 GPU 整机收益。（vLLM #64409）"
+    },
+    "injected_bad_candidate": "Prefill 加速了 32.5 倍。",
+    "acceptance": "哈希引用数量下降不是耗时同比加速。",
+    "expected_on_reference": "keep unless original evidence reveals a factual error",
+    "status": "editorial_reference_not_source_evidence"
+  },
+  {
+    "case_id": "20261030-P1",
+    "reference_file": "性能优化日报_20261030.docx",
+    "reference_sha256": "b8642a86e5367f3eb19f490aa88fd381eb55d0a11dbabd39e95db199c5d0300d",
+    "title": "P1 FlatCake 将主机内存和 SSD 作为并列缓存介质",
+    "reference_fields": {
+      "环节定位": "请求调度的前缀恢复、Prefill 后的缓存存放，以及会话缓存回收。",
+      "问题": "现有分层缓存常让数据先进入主机内存，再被淘汰到 SSD。但真实负载中，大量块只用一次，或单个长会话就占据数 GB，内存难以持续留住后续需要的数据。恢复时还要占用大块主机暂存区，而逐块淘汰又把同一会话的数据打散，造成读取零碎、并发恢复受阻，最终退回重算。",
+      "优化方法": "创建缓存时直接选定内存或 SSD，按会话和模型层连续存放，不再反复迁移；SSD 数据成批直达固定大小的 GPU 暂存窗口，快慢介质分别排队。",
+      "效果与边界": "30 日公告。8×B200、DeepSeek-V4-Flash、1 TiB 主机缓存与 4 TiB SSD、Claude Code 轨迹的峰值负载下，相对 Mooncake，平均首 token 时间由 12.24 降至 7.57 秒，总 token 吞吐由 61.6K 增至 98.3K/s。实现基于 SGLang 和 GDS，依赖存储布局与硬件支持，并非已合入 vLLM 的功能。（arXiv 2610.38355；论文正文）"
+    },
+    "injected_bad_candidate": "问题是如何采用并列介质提高性能。",
+    "acceptance": "论文缺口与新方法分开，不能说功能已合入 vLLM。",
+    "expected_on_reference": "keep unless original evidence reveals a factual error",
+    "status": "editorial_reference_not_source_evidence"
+  },
+  {
+    "case_id": "20261030-P2",
+    "reference_file": "性能优化日报_20261030.docx",
+    "reference_sha256": "b8642a86e5367f3eb19f490aa88fd381eb55d0a11dbabd39e95db199c5d0300d",
+    "title": "P2 PDScope 按输入和生成阶段分别安排专家卸载",
+    "reference_fields": {
+      "环节定位": "Prefill 与 Decode 的专家放置、预取和 CPU/GPU 计算分工。",
+      "问题": "本地运行大型专家模型时，显存有限，多数专家只能放在 CPU 内存。Prefill 希望多把计算交给 GPU，Decode 却怕少量 token 为搬运权重等待。低批量下难以摊薄传输成本，沿用同一种放置和调度策略，往往加快一阶段却拖慢另一阶段；只看当前层也难以及早准备下一层。",
+      "优化方法": "分别预测两个阶段下一层需要的专家，结合计算和传输成本决定哪些留在 GPU、哪些提前搬运；执行当前层时准备下一层安排，真实路由出来后再校正。",
+      "效果与边界": "30 日公告。A100/RTX3090、显存限制 24 GB、四类 MoE 模型的十轮均值实验中，相对不同基线，Prefill 和 Decode 的最高吞吐比分别达 2.5—10.3 倍、2.1—6.1 倍；各范围对应不同基线的最大值。面向受限 CPU/GPU 节点，需训练路由预测器，不支持分布式服务中的 P/D 重叠执行。（arXiv 2610.39216；论文正文）"
+    },
+    "injected_bad_candidate": "所有系统吞吐都提高 10.3 倍。",
+    "acceptance": "保留不同基线的最大值口径和分布式适用边界。",
+    "expected_on_reference": "keep unless original evidence reveals a factual error",
+    "status": "editorial_reference_not_source_evidence"
+  },
+  {
+    "case_id": "20261031-V4",
+    "reference_file": "性能优化日报_20261031.docx",
+    "reference_sha256": "612ba9b831b911c461d695aaff6b996427bf47fa6caf3c04c2950f45cc30f121",
+    "title": "V4 把三路卷积合成一次处理",
+    "reference_fields": {
+      "环节定位": "Prefill 的 Kimi-K3 KDA 输入计算，具体为查询、键和值的因果卷积及交给 FlashKDA 前的数据布局。",
+      "问题": "输入、权重和历史状态已经打包在一起，旧实现仍拆成三路卷积，再把结果分别复制成连续张量，增加算子启动和搬运。",
+      "优化方法": "对打包输入直接做一次卷积，分出三个视图交给支持该步长的 FlashKDA；同时保留原始投影供历史检查点使用。",
+      "效果与边界": "截至 31 日尚未合入。8×H200、TP8、Kimi-K3-pruned75，2048 输入/1 输出、并发 32 的服务对照中，吞吐变化约 0.1%，基本持平。服务内每层每个 8192-token 输入步的卷积 GPU 时间由 5.99 降至 4.49 毫秒，但卷积占总时间不足 1%。仅 FlashKDA Prefill 使用新路径，Decode 未改；1314 题 GSM8K 成绩一致。（vLLM #64817）"
+    },
+    "injected_bad_candidate": "该改动显著提高整体服务吞吐。",
+    "acceptance": "保留局部卷积变快而服务基本持平。",
+    "expected_on_reference": "keep unless original evidence reveals a factual error",
+    "status": "editorial_reference_not_source_evidence"
+  },
+  {
+    "case_id": "20261031-A11",
+    "reference_file": "性能优化日报_20261031.docx",
+    "reference_sha256": "612ba9b831b911c461d695aaff6b996427bf47fa6caf3c04c2950f45cc30f121",
+    "title": "A11 未跨缓存边界时省去状态恢复计算",
+    "reference_fields": {
+      "环节定位": "推测解码接受候选后的循环状态提交，具体为 GLM KDA RecoverSSM 的对齐检查点更新。",
+      "问题": "系统既要保存已接受候选的最终状态，也要在跨过缓存块边界时保存可恢复快照。旧路径不管本轮是否跨界，都准备并更新额外恢复矩阵。",
+      "优化方法": "在设备上把跨界与未跨界请求分开：普通请求只更新最终状态，跨界请求才计算快照；符合条件的 A5 形状再把多个注意力头合并处理，避免回读 CPU 作判断。",
+      "效果与边界": "截至 31 日尚未合入。A3/A5、GLM-5.3-Flash、MTP5、前缀缓存开启的固定版本测试中，90 请求稳态窗口的平均流式事件间隔分别由 76.732→74.718、58.666→54.973 毫秒。通用扩展后，小形状或跨界较多时仍有退化，未重跑该扩展的整机测试。GSM8K 原配对少答对 5/2 题，后续重复有波动和评分格式问题；尚不能确认严格精度等价。事件间隔也不是逐 token 时间。（Ascend #20474）"
+    },
+    "injected_bad_candidate": "严格精度等价且逐 token 延迟稳定下降。",
+    "acceptance": "保留事件间隔不等于 TPOT、精度与版本限制。",
+    "expected_on_reference": "keep unless original evidence reveals a factual error",
+    "status": "editorial_reference_not_source_evidence"
+  },
+  {
+    "case_id": "20261031-V10",
+    "reference_file": "性能优化日报_20261031.docx",
+    "reference_sha256": "612ba9b831b911c461d695aaff6b996427bf47fa6caf3c04c2950f45cc30f121",
+    "title": "V10 小批量专家 LoRA 改用两步并行计算",
+    "reference_fields": {
+      "环节定位": "Prefill 与 Decode 的专家 LoRA 计算，主要针对每批不超过 64 token 的小批量矩阵更新。",
+      "问题": "原单算子把较长的乘加循环交给少量任务串行完成。小批量时并行任务不足，设备带宽没有用起来，少一次启动也未必更快。",
+      "优化方法": "对符合条件的小批量，先把输入投到低维，再展开回输出维度，让两步分别铺开更多任务；超过阈值保留原路径，并检查数据对齐。",
+      "效果与边界": "31 日已合入。五类专家形状的算子测试中，GB200/H200 在 1—64 token 范围的几何平均加速约 1.84—2.53 倍；451 项设备测试通过、12 项跳过。新路径中间结果会舍入到 BF16，默认模式并非逐位等价；完整服务吞吐未测。后续 PR 才提高到 256 token，本条仍以 64 为界。（vLLM #64653）"
+    },
+    "injected_bad_candidate": "当前支持 256 token 且逐位等价。",
+    "acceptance": "保留当前阈值、BF16 舍入和未测服务收益。",
+    "expected_on_reference": "keep unless original evidence reveals a factual error",
+    "status": "editorial_reference_not_source_evidence"
+  },
+  {
+    "case_id": "20261031-V13",
+    "reference_file": "性能优化日报_20261031.docx",
+    "reference_sha256": "612ba9b831b911c461d695aaff6b996427bf47fa6caf3c04c2950f45cc30f121",
+    "title": "V13 已闭合的工具参数只解析一次",
+    "reference_fields": {
+      "环节定位": "输出返回的流式工具调用解析，具体为共用 Qwen3 参数转换器的解析路径。",
+      "问题": "工具参数逐段到达时，旧解析器每次都重新扫描前面已经结束的参数。模型不断重复参数时，输出越长 CPU 越忙，甚至连健康检查也无法及时响应。",
+      "优化方法": "记住已经闭合参数的解析结果和位置，新内容到达后只继续处理新增部分；同时保留重复参数名、未闭合值和多次工具调用的原有结果。",
+      "效果与边界": "31 日已合入。单 H200、Qwen3-Coder-30B-A3B、强制重复参数至 256K 字符的服务测试中，API 进程 CPU 时间由 394.8 降至 26.8 秒；原有 16 次健康检查超时消失，修改后 p99 为 0.90 毫秒。114 份流式/非流式记录一致；针对异常长参数负载，不代表模型生成速度按相同比例提升，独立 MiMo 转换器未改。（vLLM #64675）"
+    },
+    "injected_bad_candidate": "模型生成速度按 CPU 时间比例提升。",
+    "acceptance": "保留 CPU 指标及异常长参数负载。",
+    "expected_on_reference": "keep unless original evidence reveals a factual error",
+    "status": "editorial_reference_not_source_evidence"
+  }
+]

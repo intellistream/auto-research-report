@@ -8,6 +8,7 @@ import pytest
 from sage_vllm_daily.agents import Budget
 from sage_vllm_daily.pipeline import run_pipeline
 from sage_vllm_daily.review import graph
+from sage_vllm_daily.review.evidence_completeness import completeness
 from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher, demo_agents
 from sage_vllm_daily.review.loop import CompositeReviewer, run_review_loop
 from sage_vllm_daily.schemas import (
@@ -362,3 +363,213 @@ def test_resources_close_all_nodes_even_if_one_close_fails():
     with pytest.raises(RuntimeError, match="cleanup"):
         resources.close()
     assert closed == [True, False] and resources.nodes == []
+
+
+def attachment_marked(card, *, truncated):
+    """One handoff attachment carrying the truncation flag the operator reads."""
+    import hashlib
+    from datetime import datetime, timezone
+
+    from sage_vllm_daily.contracts.stages import EvidenceAttachment
+    from sage_vllm_daily.schemas import EvidenceItem
+
+    text = "measured 12.5 tok/s"
+    return EvidenceAttachment(
+        event_id=card.card_id,
+        record_id="github:pull:example:1",
+        material_id="material-1",
+        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        item=EvidenceItem(
+            item_id="material-1",
+            source_type="pr_body",
+            locator="https://example.invalid/1",
+            text=text,
+            retrieved_at=datetime(2026, 10, 24, tzinfo=timezone.utc),
+            retrieved_round=0,
+            truncated=truncated,
+        ),
+        truncated=truncated,
+    )
+
+
+def test_missing_initial_evidence_blocks_an_automatic_pass(card_graph_runner, card, guard):
+    from sage_vllm_daily.contracts.stages import EvidenceGap
+
+    gap = EvidenceGap(
+        event_id=card.card_id,
+        record_id="github:pull:example:1",
+        reason="no_materials",
+        cause="Record has no archived material",
+    )
+    batch = card_graph_runner(
+        {
+            "cards": [card],
+            "budgets": {card.card_id: frozen_budget(card, guard)},
+            "evidence": [],
+            "evidence_gaps": [gap],
+        },
+        guard,
+        reviewer=RoundsReviewer(rounds=1),
+    )
+
+    final = batch["cards"][0]
+    assert final.final_status == "escalated", "an ungrounded card must reach human review"
+    assert batch["review_log"][-1]["guard"] == "evidence"
+    assert "no_materials" in batch["review_log"][-1]["verdict"]["escalate_reason"]
+    assert batch["review_log"][-1]["evidence_completeness"] == {
+        "gap": "no_materials",
+        "truncated": 0,
+        "omitted": 0,
+        "backfilled": 0,
+    }
+
+
+def test_truncated_evidence_is_recorded_without_blocking(card_graph_runner, card, guard):
+    batch = card_graph_runner(
+        {
+            "cards": [card],
+            "budgets": {card.card_id: frozen_budget(card, guard)},
+            "evidence": [attachment_marked(card, truncated=True)],
+            "evidence_gaps": [],
+        },
+        guard,
+        reviewer=RoundsReviewer(rounds=1),
+    )
+
+    assert batch["cards"][0].final_status == "passed", "a usable prefix may still pass"
+    assert batch["review_log"][-1]["evidence_completeness"] == {
+        "gap": None,
+        "truncated": 1,
+        "omitted": 0,
+        "backfilled": 0,
+    }
+
+
+@pytest.fixture
+def pr_card(snapshot):
+    """A card whose event really is a pull request, so attribution is decidable."""
+    import hashlib
+
+    event = snapshot.events[0]
+    text = "verified source text"
+    return EvidenceCard(
+        event=event,
+        analysis=Analysis(
+            relevant=True,
+            category="kernel",
+            problem="p",
+            mechanism="m",
+            evidence_level="proposal",
+            performance_summary=None,
+            limitations=[],
+            evidence_quotes=[text],
+            relevance_reason="r",
+        ),
+        analysis_source="fixture",
+        evidence_items=[
+            EvidenceItem(
+                item_id=f"github:pull:{event.repository}:{event.pr_number}:issue_comment:1:"
+                + hashlib.sha256(text.encode()).hexdigest(),
+                source_type="issue_comment",
+                locator=f"https://github.com/{event.repository}/pull/{event.pr_number}"
+                "#issuecomment-1",
+                text=text,
+                retrieved_at=event.observed_at,
+                retrieved_round=0,
+            )
+        ],
+    )
+
+
+def _pr(card):
+    """The card's pull request: v2 keeps it on the origin, v1 on the event."""
+    origin = getattr(card, "origin", None)
+    if getattr(origin, "kind", None) == "github_pr":
+        return origin.repository, origin.pr_number
+    return card.event.repository, card.event.pr_number
+
+
+def _gap_batch(card, **extra):
+    from sage_vllm_daily.contracts.stages import EvidenceGap
+
+    gap = EvidenceGap(
+        event_id=card.card_id,
+        record_id="github:pull:example:1",
+        reason="no_materials",
+        cause="Record has no archived material",
+    )
+    return {"evidence_gaps": [gap], "evidence": [], "omitted": [], **extra}
+
+
+def _backfilled(card, *, locator, item_id="review-added"):
+    return card.evidence_items[0].model_copy(
+        update={"item_id": item_id, "locator": locator, "retrieved_round": 1}
+    )
+
+
+def test_a_gap_without_added_evidence_keeps_blocking(pr_card):
+    blocked, note = completeness(_gap_batch(pr_card), pr_card)
+
+    assert blocked == "evidence:no_materials"
+    assert note == {"gap": "no_materials", "truncated": 0, "omitted": 0, "backfilled": 0}
+
+
+def test_evidence_from_elsewhere_does_not_clear_the_gap(pr_card):
+    raised = pr_card.model_copy(
+        update={
+            "evidence_items": [
+                *pr_card.evidence_items,
+                _backfilled(pr_card, locator="https://example.invalid/other"),
+            ]
+        }
+    )
+    blocked, note = completeness(_gap_batch(raised), raised)
+
+    assert blocked == "evidence:no_materials", "an unattributable locator proves nothing"
+    assert note["backfilled"] == 0
+
+
+def test_evidence_from_another_pull_request_does_not_clear_the_gap(pr_card):
+    repository, number = _pr(pr_card)
+    raised = pr_card.model_copy(
+        update={
+            "evidence_items": [
+                *pr_card.evidence_items,
+                _backfilled(
+                    pr_card,
+                    locator=f"https://github.com/{repository}/pull/{number + 1}#issuecomment-7",
+                ),
+            ]
+        }
+    )
+    blocked, note = completeness(_gap_batch(raised), raised)
+
+    assert blocked == "evidence:no_materials", "another PR is another event's evidence"
+    assert note["backfilled"] == 0
+
+
+def test_evidence_from_the_reported_pull_request_clears_the_gap(pr_card):
+    repository, number = _pr(pr_card)
+    raised = pr_card.model_copy(
+        update={
+            "evidence_items": [
+                *pr_card.evidence_items,
+                _backfilled(
+                    pr_card,
+                    locator=f"https://github.com/{repository}/pull/{number}#issuecomment-42",
+                ),
+            ]
+        }
+    )
+    blocked, note = completeness(_gap_batch(raised), raised)
+
+    assert blocked is None, "evidence from the same PR grounds the card"
+    assert note["backfilled"] == 1
+
+
+def test_an_item_from_the_handoff_alone_never_clears_a_gap(pr_card):
+    """Round-0 evidence is what the gap is about; only a later round can close it."""
+    blocked, note = completeness(_gap_batch(pr_card), pr_card)
+
+    assert blocked is not None
+    assert note["backfilled"] == 0

@@ -1,0 +1,132 @@
+{
+  "runs": [
+    {
+      "run": "a7-final",
+      "calls": 6,
+      "tokens": 30651,
+      "seconds": 19.42443419999836,
+      "structural_pass": false,
+      "experiments": 1,
+      "issue_codes": [
+        "missing_coverage",
+        "unbound_condition"
+      ],
+      "review_status": "needs_review"
+    },
+    {
+      "run": "a7-run1",
+      "calls": 7,
+      "tokens": 18586,
+      "seconds": 23.88166310000088,
+      "structural_pass": false,
+      "experiments": 1,
+      "issue_codes": [
+        "extraction_gap",
+        "missing_citation",
+        "missing_coverage",
+        "numbers_missing",
+        "scope_missing",
+        "unit_missing"
+      ],
+      "review_status": "needs_review"
+    },
+    {
+      "run": "a7-run2",
+      "calls": 2,
+      "tokens": 4694,
+      "seconds": 5.971188300001813,
+      "structural_pass": false,
+      "experiments": 0,
+      "issue_codes": [
+        "extraction_failed",
+        "extraction_gap",
+        "no_bound_experiment"
+      ],
+      "review_status": "needs_review"
+    },
+    {
+      "run": "a7-run3",
+      "calls": 6,
+      "tokens": 15583,
+      "seconds": 16.975640199998452,
+      "structural_pass": false,
+      "experiments": 1,
+      "issue_codes": [
+        "extraction_gap"
+      ],
+      "review_status": "needs_review"
+    },
+    {
+      "run": "a7-run4",
+      "calls": 6,
+      "tokens": 15139,
+      "seconds": 17.42252219999864,
+      "structural_pass": true,
+      "experiments": 2,
+      "issue_codes": [],
+      "review_status": "needs_review"
+    },
+    {
+      "run": "a7-run5",
+      "calls": 6,
+      "tokens": 15129,
+      "seconds": 15.596660399998655,
+      "structural_pass": true,
+      "experiments": 2,
+      "issue_codes": [],
+      "review_status": "needs_review"
+    },
+    {
+      "run": "transfer-final",
+      "calls": 4,
+      "tokens": 23892,
+      "seconds": 68.69688540000061,
+      "structural_pass": false,
+      "experiments": 0,
+      "issue_codes": [
+        "extraction_failed",
+        "group_limit",
+        "inherited_context_unbound",
+        "no_bound_experiment",
+        "numbers_missing",
+        "unit_missing"
+      ],
+      "review_status": "needs_review"
+    },
+    {
+      "run": "transfer-run1",
+      "calls": 4,
+      "tokens": 18540,
+      "seconds": 52.68937259999802,
+      "structural_pass": false,
+      "experiments": 0,
+      "issue_codes": [
+        "extraction_failed",
+        "extraction_gap",
+        "group_limit",
+        "no_bound_experiment",
+        "numbers_missing",
+        "unit_missing"
+      ],
+      "review_status": "needs_review"
+    },
+    {
+      "run": "transfer-run2",
+      "calls": 4,
+      "tokens": 19170,
+      "seconds": 51.291544600000634,
+      "structural_pass": false,
+      "experiments": 0,
+      "issue_codes": [
+        "extraction_failed",
+        "extraction_gap",
+        "no_bound_experiment",
+        "numbers_missing",
+        "unit_missing"
+      ],
+      "review_status": "needs_review"
+    }
+  ],
+  "total_calls": 45,
+  "total_tokens": 161384
+}

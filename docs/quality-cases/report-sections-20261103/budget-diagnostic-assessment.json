@@ -1,0 +1,251 @@
+{
+  "overall": {
+    "planned": 7,
+    "initial_correct": 0,
+    "final_correct": 0,
+    "confirmed_correct": 0,
+    "report_eligible_correct": 0,
+    "initial_failures": 6,
+    "final_missing": 6,
+    "unconfirmed": 7,
+    "wrong_to_correct": 0,
+    "initial_wrong_nonnull": 0,
+    "correct_to_wrong": 0,
+    "correct_to_missing": 0,
+    "prose_changed": 0,
+    "initial_accuracy": 0.0,
+    "final_accuracy": 0.0,
+    "correction_rate": null,
+    "damage_rate": null
+  },
+  "by_day": {
+    "2026-11-02": {
+      "planned": 7,
+      "initial_correct": 0,
+      "final_correct": 0,
+      "confirmed_correct": 0,
+      "report_eligible_correct": 0,
+      "initial_failures": 6,
+      "final_missing": 6,
+      "unconfirmed": 7,
+      "wrong_to_correct": 0,
+      "initial_wrong_nonnull": 0,
+      "correct_to_wrong": 0,
+      "correct_to_missing": 0,
+      "prose_changed": 0,
+      "initial_accuracy": 0.0,
+      "final_accuracy": 0.0,
+      "correction_rate": null,
+      "damage_rate": null
+    }
+  },
+  "rows": [
+    {
+      "case_id": "2026-11-02-vllm-56492",
+      "day": "2026-11-02",
+      "expected": "startup_model_prep",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": "needs_review",
+      "review_status": "escalated",
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": false,
+      "final_missing": false,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": null,
+      "usage": {
+        "tokens": 6977,
+        "tool_calls": 0,
+        "seconds": 17.120476899988716
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-63440",
+      "day": "2026-11-02",
+      "expected": "speculative_decoding",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 0,
+        "tool_calls": 0,
+        "seconds": 0.8378616999834776
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-63927",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 0,
+        "tool_calls": 0,
+        "seconds": 0.7658071000187192
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-63971",
+      "day": "2026-11-02",
+      "expected": "pd_cache_handoff",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 0,
+        "tool_calls": 0,
+        "seconds": 0.8174366000166629
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-65037",
+      "day": "2026-11-02",
+      "expected": "output_reclamation",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 0,
+        "tool_calls": 0,
+        "seconds": 0.7983951999922283
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "day": "2026-11-02",
+      "expected": "prefill",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 0,
+        "tool_calls": 0,
+        "seconds": 1.3096392000152264
+      },
+      "github_responses": 0
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20613",
+      "day": "2026-11-02",
+      "expected": "request_scheduling",
+      "initial_section": null,
+      "final_section": null,
+      "final_status": null,
+      "review_status": null,
+      "initial_correct": false,
+      "final_correct": false,
+      "confirmed_correct": false,
+      "eligible_correct": false,
+      "initial_failure": true,
+      "final_missing": true,
+      "unconfirmed": true,
+      "corrected": false,
+      "damaged": false,
+      "lost": false,
+      "prose_changed": false,
+      "error": {
+        "stage": "initial",
+        "type": "InitialAnalysisFailed"
+      },
+      "usage": {
+        "tokens": 7815,
+        "tool_calls": 0,
+        "seconds": 33.25596239999868
+      },
+      "github_responses": 0
+    }
+  ]
+}

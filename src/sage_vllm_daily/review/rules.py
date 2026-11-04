@@ -88,14 +88,15 @@ def _unit_name(unit: str) -> str:
 def extract_numbers(text: str) -> list[ExtractedNumber]:
     """Extract decimal/scientific numbers, %, x, time, rates and byte units."""
     result = []
-    for match in _NUMBER.finditer(text):
+    # Unicode minus is a sign, not punctuation to discard. Same width keeps offsets.
+    for match in _NUMBER.finditer(text.replace("−", "-")):
         literal = (match.group("value") or match.group("bare")).replace(",", "")
         value = Decimal(literal)
         result.append(
             ExtractedNumber(
                 value,
                 _unit_name(match.group("unit") or ""),
-                match.group().strip(),
+                text[match.start() : match.end()].strip(),
                 match.start(),
                 match.end(),
                 max(0, -value.as_tuple().exponent),
@@ -196,6 +197,70 @@ class _Pair:
     metric: str | None
 
 
+def _table_cells(text: str, profile: ReportProfile):
+    """Literal cells with units from their own column, never a neighbouring one.
+
+    Retain the complete row/header context for downstream semantic review. Blank
+    lines in archived CRLF text are harmless; other text ends the table. No unit
+    is inferred from a card, and ambiguous/multivalue cells are left unresolved.
+    """
+    header = None
+    caption = None
+    for line in text.replace("\r", "").splitlines():
+        if line.lstrip().startswith("#"):
+            caption = None
+        declaration = re.search(
+            r"\b(TTFT|TPOT|latency)\s+in\s+(seconds|milliseconds|microseconds|ms|us|s)\b",
+            line,
+            re.I,
+        )
+        if declaration:
+            caption = (
+                declaration[1].lower(),
+                {"seconds": "s", "milliseconds": "ms", "microseconds": "us"}.get(
+                    declaration[2].lower(), declaration[2].lower()
+                ),
+            )
+        if not line.strip():
+            continue
+        if "|" not in line:
+            header = None
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if all(re.fullmatch(r":?-+:?", c) for c in cells):
+            continue
+        if header is None:
+            header = cells
+            continue
+        if len(cells) != len(header):
+            header = None
+            continue
+        row = []
+        for column, cell in enumerate(cells):
+            cell = cell.strip("*")
+            numbers = extract_numbers(cell)
+            if len(numbers) != 1 or numbers[0].raw != cell.strip():
+                continue
+            number = numbers[0]
+            units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(header[column])}
+            cell_metric = _metric(header[column], profile)
+            if (
+                not units
+                and caption
+                and re.fullmatch(r"median|p\d+(?:\.\d+)?", header[column], re.I)
+            ):
+                cell_metric, caption_unit = caption
+                units = {caption_unit}
+            if not number.unit:
+                if len(units) != 1:
+                    continue
+                number = replace(number, unit=next(iter(units)))
+            elif units and units != {number.unit}:
+                continue
+            row.append((header[column], number, cell_metric))
+        yield row
+
+
 def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
     pairs = []
     for sentence in _assertions(text, profile):
@@ -225,9 +290,23 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
                 after = replace(after, unit=before.unit)
             if _canonical(before)[0] != _canonical(after)[0] or before.unit in {"%", "x"}:
                 continue
+            if not before.unit and _metric(prefix, profile) is None:
+                continue
             pairs.append(
                 _Pair(before, after, _metric(prefix, profile) or _metric(sentence, profile))
             )
+    for row in _table_cells(text, profile):
+        before = [(n, m) for h, n, m in row if re.search(r"\bbefore\b|\bbaseline\b", h, re.I)]
+        after = [(n, m) for h, n, m in row if re.search(r"\bafter\b|\bpatched\b", h, re.I)]
+        if len(before) == len(after) == 1:
+            b, bm = before[0]
+            a, am = after[0]
+            if (
+                b.unit not in {"%", "x"}
+                and _canonical(b)[0] == _canonical(a)[0]
+                and _compatible(bm, am)
+            ):
+                pairs.append(_Pair(b, a, bm or am))
     return pairs
 
 
@@ -254,6 +333,12 @@ def _number_supported(
     metric = _metric_at(sentence, number, profile)
     direction = _direction(sentence, metric)
     for text in texts:
+        if number.unit not in {"", "%", "x"} and any(
+            _equal(number, cell) and _compatible(metric, cell_metric)
+            for row in _table_cells(text, profile)
+            for _, cell, cell_metric in row
+        ):
+            return True
         for source_sentence in _assertions(text, profile):
             if _negated(source_sentence):
                 continue
@@ -318,6 +403,27 @@ _CONDITIONS = {
 
 
 def _has_condition(text: str, name: str) -> bool:
+    if name == "hardware" and any(
+        re.search(r"\b\d+\s*[x×]\s*[A-Za-z][\w.-]*\d[\w.-]*\b", s) and not _negated(s)
+        for s in _sentences(text)
+    ):
+        return True
+    if name == "baseline" and any(
+        re.search(r"\b(?:vs\.?|versus)\s+(?:the\s+)?(?:faster\s+)?stock\b|\bbase\s*\|", s, re.I)
+        and not _negated(s)
+        for s in _sentences(text)
+    ):
+        return True
+    if name == "model":
+        # Generic checkpoint identifiers inside an explicit experimental/model
+        # context. Do not grow a brand list or treat a source-code path as a model.
+        for sentence in _sentences(text):
+            if (
+                re.search(r"\b(?:model-level|checkpoint)\b", sentence, re.I)
+                and re.search(r"`[\w.-]+/[\w.-]+`", sentence)
+                and not _negated(sentence)
+            ):
+                return True
     # Restrict negation to the condition clause (not an unrelated limitation).
     return any(
         re.search(_CONDITIONS[name], clause, re.I)
@@ -414,27 +520,31 @@ def condition_absence_confirmed(card: EvidenceCard | EvidenceCardV2, name: str) 
         if source.scope == "full_text" and source.kind != "metadata"
     ):
         return False
-    return _has_complete_sources(card) or any(
-        verdict.round < card.round
-        and any(
-            issue.field == "conditions"
-            and issue.issue_type == "condition_missing"
-            and issue.target == "search"
-            and name in condition_names(issue.claim.rsplit("：", 1)[-1])
-            for issue in verdict.issues
-        )
-        for verdict in card.review_history
+    # An unsuccessful search (or a regex miss in a full body) cannot prove absence.
+    # Only an explicit source statement supports this factual limitation.
+    return any(
+        not item.truncated and condition_is_undisclosed(item.text, name)
+        for item in card.evidence_items
     )
 
 
 def _has_data(text: str, profile: ReportProfile, metric: str | None = None) -> bool:
-    return any(
-        not _negated(s)
-        and any(
-            n.unit and _compatible(metric, _metric_at(s, n, profile)) for n in extract_numbers(s)
+    return (
+        any(
+            not _negated(s)
+            and any(
+                n.unit and _compatible(metric, _metric_at(s, n, profile))
+                for n in extract_numbers(s)
+            )
+            for s in _assertions(text, profile)
         )
-        for s in _assertions(text, profile)
-    ) or any(_compatible(metric, pair.metric) for pair in _pairs(text, profile))
+        or any(_compatible(metric, pair.metric) for pair in _pairs(text, profile))
+        or any(
+            _compatible(metric, cell_metric)
+            for row in _table_cells(text, profile)
+            for _, _, cell_metric in row
+        )
+    )
 
 
 def _low_level_evidence(text: str, profile: ReportProfile) -> bool:
@@ -678,9 +788,15 @@ def rule_review(
     items = {item.item_id: item.text for item in card.evidence_items}
     legacy = isinstance(card, EvidenceCard)
     relevant = card.analysis.relevant if legacy else card.relevant
+    if not items:
+        add(
+            "relevance",
+            "缺少首轮证据，应先补查原始材料再分析相关性",
+            "evidence_gap",
+            target="search",
+            search_hint="pr_body 正文：补查机制和实验；论文先核对元数据",
+        )
     if not relevant:
-        if not items:
-            add("relevance", "不相关判定缺少可核实的 EvidenceItem", "unsupported")
         for text in items.values():
             signal = performance_signal(text)
             if signal:
@@ -693,6 +809,13 @@ def rule_review(
                 if issue.field == "relevance" and note and note.status == "cannot_fix":
                     add("relevance", issue.claim, "unsupported")
         return list(issues.values())
+    assignment = card.report_section
+    if assignment is None and profile.required_report_taxonomy is not None:
+        add("report_section", "缺少固定一级栏目分类", "format")
+    elif assignment is not None and (
+        assignment.section_id is None or not assignment.evidence_item_ids
+    ):
+        add("report_section", "栏目未确定或缺少定位依据；先核对现有材料", "format")
     spans = {} if legacy else {span.evidence_id: span for span in card.evidence}
     sources = {} if legacy else {source.source_id: source for source in card.sources}
     invalid_ids = set()
@@ -784,6 +907,17 @@ def rule_review(
         label, texts, conditions=None, written="", measurement_level=None, limitations=()
     ):
         for name in _CONDITIONS:
+            if (
+                name == "model"
+                and (measurement_level or level) == "microbenchmark"
+                and any(
+                    re.search(
+                        r"\bno model evaluation\b|\bmodel.free\b|不涉及模型|无需模型", text, re.I
+                    )
+                    for text in texts
+                )
+            ):
+                continue
             value = getattr(conditions, "baseline_revision" if name == "baseline" else name, None)
             not_applicable = bool(re.search(r"不适用|\bn/?a\b|not applicable", str(value), re.I))
             if not_applicable:
@@ -858,6 +992,42 @@ def rule_review(
         for sentence in _assertions(text, profile):
             if _negated(sentence):
                 continue
+            # A generic latency label is underspecified when the cited table
+            # identifies one particular latency metric. Ask for that label,
+            # rather than falsely telling Research to delete supported values.
+            table_metrics = {
+                m
+                for t in texts
+                for row in _table_cells(t, profile)
+                for _, _, m in row
+                if m in {"ttft", "tpot"}
+            }
+            if (
+                field == "performance"
+                and _metric(sentence, profile) == "latency"
+                and len(table_metrics) == 1
+            ):
+                specific = next(iter(table_metrics))
+                values = [n for n in extract_numbers(sentence) if _canonical(n)[0] == "time"]
+                if values and all(
+                    any(
+                        _equal(n, cell) and m == specific
+                        for t in texts
+                        for row in _table_cells(t, profile)
+                        for _, cell, m in row
+                    )
+                    for n in values
+                ):
+                    add(
+                        "performance",
+                        f"指标名称不完整：原表为 {specific.upper()}，请保留数值并明确指标：{sentence}",
+                        "condition_missing",
+                        "major",
+                        "research",
+                    )
+                    sentence = re.sub(
+                        r"latency|latencies|时延|延迟|耗时", specific, sentence, flags=re.I
+                    )
             numbers = _context_numbers(sentence, profile)
             if field == "performance":
                 for number in numbers:

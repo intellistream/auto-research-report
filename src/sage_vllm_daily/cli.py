@@ -6,33 +6,96 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.daily_report.cli import add_command as add_report_command
+from sage_vllm_daily.daily_report.cli import run_command as run_report_command
 from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_command
+from sage_vllm_daily.editorial.cli import add_editorial_command, run_editorial_command
 from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
 from sage_vllm_daily.orchestration.daily import run_pipeline
+from sage_vllm_daily.retrieval.arxiv_mapping import keyword_expression
 from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
+from sage_vllm_daily.retrieval.contracts import (
+    ArxivSource,
+    Budget,
+    GitHubSource,
+    RetrievalRequest,
+    Window,
+)
+
+
+def collection_request_for_run(args):
+    """Build the collection request behind `run --collect`.
+
+    The window comes from `--date`, so the command has one source of truth for the
+    reporting day; everything else reuses the shared retrieval contracts and the
+    default budget of `collect`.
+    """
+    if not getattr(args, "collect", False):
+        if args.repository or args.keyword or args.category:
+            raise ValueError("--repository, --keyword and --category require --collect")
+        return None
+    sources = []
+    if args.repository:
+        sources.append(GitHubSource(repositories=list(args.repository)))
+    if args.category and not args.keyword:
+        raise ValueError("--category requires --keyword")
+    if args.keyword:
+        sources.append(
+            ArxivSource(
+                queries=[keyword_expression(keyword) for keyword in args.keyword],
+                categories=list(args.category or []),
+            )
+        )
+    if not sources:
+        raise ValueError("--collect requires --repository, --keyword or --category")
+    return RetrievalRequest(window=Window.for_day(args.date), sources=sources, budget=Budget())
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate reviewable daily drafts with SAGE")
     commands = parser.add_subparsers(dest="command", required=True)
     add_commands(commands)
+    add_report_command(commands)
     add_eval_command(commands)
     add_debug_command(commands)
+    add_editorial_command(commands)
     demo = commands.add_parser("demo", help="Run explicitly synthetic examples from a checkout")
     demo.add_argument("--examples", type=Path, default=Path("examples"))
     demo.add_argument("--analyzer", choices=["fixture", "llm"], default="fixture")
-    live = commands.add_parser("run", help="Analyze a standardized GitHub snapshot")
-    live.add_argument("--input", type=Path, required=True)
+    live = commands.add_parser("run", help="Analyze a snapshot, a collection, or fresh collection")
+    source = live.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path, help="Standardized snapshot JSON")
+    source.add_argument("--collection", type=Path, help="Verified 1.1 collection archive")
+    source.add_argument(
+        "--collect",
+        action="store_true",
+        help="Collect this day's sources first, then analyze them in one command",
+    )
+    live.add_argument(
+        "--repository", action="append", choices=["vllm-project/vllm", "vllm-project/vllm-ascend"]
+    )
+    live.add_argument("--keyword", action="append", help='arXiv phrase; encoded as all:"..."')
+    live.add_argument("--category", action="append", help="arXiv category, repeatable")
+    live.add_argument("--collection-root", type=Path, default=Path("collections"))
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
     )
     validate.add_argument("--input", type=Path, required=True)
     for command in (demo, live):
+        command.add_argument(
+            "--daily-report",
+            action="store_true",
+            help="Generate grouped Markdown and Word after card review",
+        )
+        command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
         command.add_argument("--backend", choices=["a100", "a6000"])
         command.add_argument("--max-events", type=int, default=20)
+        command.add_argument(
+            "--report-layout", choices=["legacy", "inference-v1"], default="legacy"
+        )
         command.add_argument("--max-review-rounds", type=int, default=8)
         command.add_argument("--max-tokens-per-card", type=int, default=16384)
         command.add_argument("--max-tool-calls-per-card", type=int, default=16)
@@ -43,6 +106,10 @@ def main() -> int:
             help="Skip automatic review; relevant cards remain pending verification",
         )
     args = parser.parse_args()
+    if args.command == "write-entry":
+        return run_editorial_command(args)
+    if args.command == "assemble-report":
+        return run_report_command(args)
     if args.command == "debug":
         return run_debug_command(args)
     if args.command == "eval":
@@ -63,14 +130,20 @@ def main() -> int:
         return 0
     synthetic = args.command == "demo"
     snapshot_path = args.examples / "events.json" if synthetic else args.input
+    collection_path = None if synthetic else getattr(args, "collection", None)
     annotations = (
         args.examples / "annotations.json" if synthetic and args.analyzer == "fixture" else None
     )
     try:
+        from sage_vllm_daily.reporting import ReportProfile
+
         destination = run_pipeline(
             snapshot_path,
             args.date,
             args.output,
+            collection_path=collection_path,
+            collection_request=None if synthetic else collection_request_for_run(args),
+            collection_root=getattr(args, "collection_root", Path("collections")),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,
@@ -80,6 +153,11 @@ def main() -> int:
             max_tool_calls_per_card=args.max_tool_calls_per_card,
             max_seconds_per_card=args.max_seconds_per_card,
             no_review=args.no_review,
+            daily_report=args.daily_report,
+            daily_report_font_files=args.font_file,
+            report_profile=ReportProfile.inference()
+            if args.report_layout == "inference-v1"
+            else None,
         )
     except ValidationError:
         print(
@@ -97,5 +175,21 @@ def main() -> int:
             f"Run failed ({type(exc).__name__}); no completed draft was published.", file=sys.stderr
         )
         return 2
-    print(f"Draft ready for review: {destination / 'report.md'}")
+    report_path = (
+        destination / "daily-report" / "report.md"
+        if args.daily_report
+        else destination / "report.md"
+    )
+    if args.daily_report:
+        import json
+
+        status = json.loads((report_path.parent / "manifest.json").read_text(encoding="utf-8"))[
+            "status"
+        ]
+        if status == "no_cards":
+            print(f"No eligible cards; coverage and pending diagnostics: {report_path.parent}")
+            return 0
+    print(f"Draft ready for review: {report_path}")
+    if args.daily_report:
+        print(f"Word draft: {report_path.with_suffix('.docx')}")
     return 0

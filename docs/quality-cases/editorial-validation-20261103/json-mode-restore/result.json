@@ -1,0 +1,84 @@
+{
+  "reviews": [
+    {
+      "claim_id": "headline.1",
+      "comparisons": [
+        {
+          "segment_id": "s1",
+          "source_object": "a call's images",
+          "text_object": "单次调用中的多张图片",
+          "object_relation": "same",
+          "scope": "retained",
+          "result": "supported"
+        }
+      ],
+      "issue_code": "none",
+      "reason": "原文s1明确陈述'packs a call's images into shared passes'，与断言'将单次调用中的多张图片打包到共享路径中执行'完全一致。",
+      "verdict": "supported"
+    },
+    {
+      "claim_id": "location.1",
+      "comparisons": [
+        {
+          "segment_id": "s1",
+          "source_object": "run the ViT and aligner",
+          "text_object": "编码与对齐环节",
+          "object_relation": "same",
+          "scope": "retained",
+          "result": "supported"
+        }
+      ],
+      "issue_code": "none",
+      "reason": "原文s1指出'run the ViT and aligner'，断言将其翻译为'编码与对齐环节'（ViT和aligner的功能），且限定在'处理多张图片调用的'场景下，与原文'even when a call carries several images'一致。",
+      "verdict": "supported"
+    },
+    {
+      "claim_id": "problem.1",
+      "comparisons": [
+        {
+          "segment_id": "s1",
+          "source_object": "_process_image_input",
+          "text_object": "旧路径",
+          "object_relation": "same",
+          "scope": "retained",
+          "result": "supported"
+        },
+        {
+          "segment_id": "s2",
+          "source_object": "each one pays for its own kernel launches",
+          "text_object": "每次调用产生多次内核启动开销",
+          "object_relation": "same",
+          "scope": "retained",
+          "result": "supported"
+        }
+      ],
+      "issue_code": "none",
+      "reason": "原文s2明确说明'_process_image_input loops over images'（旧路径循环）导致'each one pays for its own kernel launches'（每个图片支付自己的内核启动开销），断言准确概括了这一因果关系。",
+      "verdict": "supported"
+    },
+    {
+      "claim_id": "method.1",
+      "comparisons": [
+        {
+          "segment_id": "s1",
+          "source_object": "a call's images",
+          "text_object": "一次调用中的多张图片",
+          "object_relation": "same",
+          "scope": "retained",
+          "result": "supported"
+        },
+        {
+          "segment_id": "s2",
+          "source_object": "the path V4.1's encoder CUDA graphs already use",
+          "text_object": "V4.1编码器CUDA图已使用的路径",
+          "object_relation": "same",
+          "scope": "retained",
+          "result": "supported"
+        }
+      ],
+      "issue_code": "none",
+      "reason": "原文s1陈述'packs a call's images into shared passes through `forward_packed`, the path V4.1's encoder CUDA graphs already use'，断言完整复述了打包动作及该路径是V4.1编码器CUDA图已使用的路径这一事实。",
+      "verdict": "supported"
+    }
+  ]
+}

@@ -1,0 +1,352 @@
+{
+  "cutoff": "2026-10-30T15:59:59+00:00",
+  "facts": [
+    {
+      "id": "F01",
+      "status": "author_report",
+      "statement": "  PLE host offload: PLE tables stay in CANN-registered host memory (DDR); the NPU gathers selected rows directly via a   masked Triton kernel. Preserves checkpoint loading and TP reduction. Retains host owners across graph teardown.",
+      "source": {
+        "span_id": "author:s3",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  PLE host offload: PLE tables stay in CANN-registered host memory (DDR); the NPU gathers selected rows directly via a   masked Triton kernel. Preserves checkpoint loading and TP reduction. Retains host owners across graph teardown."
+      }
+    },
+    {
+      "id": "F02",
+      "status": "author_report",
+      "statement": "  ETP sharding: Engram Tensor Parallel group construction for sharding the PLE embedding table across TP ranks, with EDP   member-ordering tests that lock the Ascend permute invariant ensuring collision-free shard assignments.",
+      "source": {
+        "span_id": "author:s4",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  ETP sharding: Engram Tensor Parallel group construction for sharding the PLE embedding table across TP ranks, with EDP   member-ordering tests that lock the Ascend permute invariant ensuring collision-free shard assignments."
+      }
+    },
+    {
+      "id": "F03",
+      "status": "author_report",
+      "statement": "  Ascend 910 (A3), TP8, BF16:",
+      "source": {
+        "span_id": "author:s11",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  Ascend 910 (A3), TP8, BF16:"
+      }
+    },
+    {
+      "id": "F04",
+      "status": "reviewer_report",
+      "statement": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared_memory` to `true` without revalidating the Engram invariants.",
+      "source": {
+        "span_id": "review:s33",
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "[P1] `DP` and `PP` are not checked here, although the documented contract requires `DP=PP=PCP=DCP=1`. For `DP>1`, `cpu_offload=true`, and `dp_shared_memory=false`, this validation passes; later `AscendConfig.derive_and_validate()` changes `dp_shared_memory` to `true` without revalidating the Engram invariants."
+      }
+    },
+    {
+      "id": "F05",
+      "status": "author_report",
+      "statement": "  Offload remains disabled by default. Requires Model Runner V2, BF16 PLE tables, PCP=DCP=1, ETP=TP. Shared tables, THP,   elastic EP, and ubatching are rejected.",
+      "source": {
+        "span_id": "author:s7",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  Offload remains disabled by default. Requires Model Runner V2, BF16 PLE tables, PCP=DCP=1, ETP=TP. Shared tables, THP,   elastic EP, and ubatching are rejected."
+      }
+    },
+    {
+      "id": "F06",
+      "status": "reviewer_report",
+      "statement": "        else:",
+      "source": {
+        "span_id": "review:s27",
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4422628934:eebe2bc6e50ebe46053f1289fba4e250928aec13d08b970e2fdad6c52cfaca95",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4422628934",
+        "text": "        else:"
+      }
+    },
+    {
+      "id": "F07",
+      "status": "author_report",
+      "statement": "  Yes. New opt-in cpu_offload engram config option. Disabled by default. Release note fragment included.",
+      "source": {
+        "span_id": "author:s9",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  Yes. New opt-in cpu_offload engram config option. Disabled by default. Release note fragment included."
+      }
+    },
+    {
+      "id": "F08",
+      "status": "reviewer_report",
+      "statement": "Please reject `DP != 1` and `PP != 1` for the current scope, and clear `engram_config` for the Qwen resident configuration to avoid unrelated Engram group initialization.",
+      "source": {
+        "span_id": "review:s34",
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950465:8fc9c130e52a7d4fee9a190449008df2aceacde0ab68ed5d4232df18103e9dfa",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950465",
+        "text": "Please reject `DP != 1` and `PP != 1` for the current scope, and clear `engram_config` for the Qwen resident configuration to avoid unrelated Engram group initialization."
+      }
+    },
+    {
+      "id": "F09",
+      "status": "reviewer_report",
+      "statement": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`.",
+      "source": {
+        "span_id": "review:s31",
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "[P1] This lifts the HC-SP gate, but the PR does not include the corresponding MTP/PLE SP padding and Ascend MoE reduction fixes. The current Ascend MTP forward still passes the full token axis to the decoder; a 4-token probe reaches it as `[4, 8]` instead of the TP-local `[2, 8]`."
+      }
+    },
+    {
+      "id": "F10",
+      "status": "reviewer_report",
+      "statement": "Please either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests.",
+      "source": {
+        "span_id": "review:s32",
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950453:80040edc2abb1ccce3603fc0cc52fefa5a817f41fa8fc66b569e53b34d437182",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950453",
+        "text": "Please either remove this override and reject HC-SP for Qwen offload, or restore the required runtime changes and regression tests."
+      }
+    },
+    {
+      "id": "F11",
+      "status": "reviewer_report",
+      "statement": "[P2] For the validated Qwen PLE configuration, `ETP == TP`, so this branch is never exercised. The added tests reconstruct the permutation independently rather than invoking `init_ascend_model_parallel()`.",
+      "source": {
+        "span_id": "review:s35",
+        "item_id": "github:pull:vllm-project/vllm-ascend:20370:review_comment:4423950474:d38718e4d8ffec9632946189b398f8da82d1710ffbadf606a0126e88873eb13a",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370#discussion_r4423950474",
+        "text": "[P2] For the validated Qwen PLE configuration, `ETP == TP`, so this branch is never exercised. The added tests reconstruct the permutation independently rather than invoking `init_ascend_model_parallel()`."
+      }
+    },
+    {
+      "id": "F12",
+      "status": "author_report",
+      "statement": "  - UT: 126 passed (test_engram.py + test_ple_offload.py)",
+      "source": {
+        "span_id": "author:s12",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  - UT: 126 passed (test_engram.py + test_ple_offload.py)"
+      }
+    },
+    {
+      "id": "F13",
+      "status": "author_report",
+      "statement": "  - E2E: BF16 TP8 correct output, 3 prompts verified",
+      "source": {
+        "span_id": "author:s13",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  - E2E: BF16 TP8 correct output, 3 prompts verified"
+      }
+    },
+    {
+      "id": "F14",
+      "status": "author_report",
+      "statement": "  Host lookup, FULL graph replay, owner cleanup: 3 passed",
+      "source": {
+        "span_id": "author:s21",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  Host lookup, FULL graph replay, owner cleanup: 3 passed"
+      }
+    },
+    {
+      "id": "F15",
+      "status": "author_report",
+      "statement": "  4-rank PLE all-reduce: all passed",
+      "source": {
+        "span_id": "author:s22",
+        "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+        "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+        "text": "  4-rank PLE all-reduce: all passed"
+      }
+    },
+    {
+      "id": "F16",
+      "status": "author_report",
+      "statement": {
+        "label": "Ascend 910 (A3) BF16 TP8 Offload Comparison",
+        "conditions": "Ascend 910 (A3), TP8, BF16, --engram-config '{\"cpu_offload\":true,\"dp_shared_memory\":false}'",
+        "protocol": "Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state)",
+        "span_ids": [
+          "measure:s11",
+          "measure:s14"
+        ]
+      },
+      "sources": [
+        {
+          "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+          "text": "  Ascend 910 (A3), TP8, BF16:"
+        },
+        {
+          "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+          "text": "  - Fair A/B comparison (independent cold start, 1 warmup + 5 steady-state):"
+        }
+      ]
+    },
+    {
+      "id": "F17",
+      "status": "author_report",
+      "statement": {
+        "name": "Weight NPU memory/card",
+        "kind": "comparison",
+        "unit": "GiB",
+        "scope": "per_device",
+        "before": "43.37",
+        "after": "31.45",
+        "value": null,
+        "reported_change": "-11.92 GiB",
+        "span_ids": [
+          "measure:s15"
+        ]
+      },
+      "sources": [
+        {
+          "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+          "text": "    - Weight NPU memory/card: 43.37 GiB → 31.45 GiB, -11.92 GiB"
+        }
+      ]
+    },
+    {
+      "id": "F18",
+      "status": "author_report",
+      "statement": {
+        "name": "KV cache/card",
+        "kind": "comparison",
+        "unit": "GiB",
+        "scope": "per_device",
+        "before": "9.88",
+        "after": "21.81",
+        "value": null,
+        "reported_change": "2.2x",
+        "span_ids": [
+          "measure:s16"
+        ]
+      },
+      "sources": [
+        {
+          "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+          "text": "    - KV cache/card: 9.88 GiB → 21.81 GiB, 2.2x"
+        }
+      ]
+    },
+    {
+      "id": "F19",
+      "status": "author_report",
+      "statement": {
+        "name": "Steady-state latency",
+        "kind": "comparison",
+        "unit": "s",
+        "scope": "unspecified",
+        "before": "2.48",
+        "after": "2.55",
+        "value": null,
+        "reported_change": "+2.8%",
+        "span_ids": [
+          "measure:s17"
+        ]
+      },
+      "sources": [
+        {
+          "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+          "text": "    - Steady-state latency: 2.48s → 2.55s, +2.8%"
+        }
+      ]
+    },
+    {
+      "id": "F20",
+      "status": "author_report",
+      "statement": {
+        "name": "Throughput",
+        "kind": "comparison",
+        "unit": "tok/s",
+        "scope": "unspecified",
+        "before": "111.8",
+        "after": "108.5",
+        "value": null,
+        "reported_change": "-3.0%",
+        "span_ids": [
+          "measure:s18"
+        ]
+      },
+      "sources": [
+        {
+          "item_id": "github:f0914fd2e9a8a6e69a4558010fb2cf7d65c82c15952008b1c109162a7390db3b",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20370",
+          "text": "    - Throughput: 111.8 tok/s → 108.5 tok/s, -3.0%"
+        }
+      ]
+    },
+    {
+      "id": "F21",
+      "status": "metadata",
+      "statement": {
+        "as_of": "2026-10-30T15:59:59+00:00",
+        "unmerged_at_cutoff": true
+      },
+      "source": {
+        "url": "https://api.github.com/repos/vllm-project/vllm-ascend/pulls/20370",
+        "body_sha256": "482c7da60292c97d88353358dc203fdd112ee1f7fcbc901e065eca77be812f79",
+        "merged_at": null
+      }
+    }
+  ],
+  "opening_plan": {
+    "location": [
+      "F01",
+      "F02",
+      "F03"
+    ],
+    "problem": [
+      "F04"
+    ],
+    "mechanism": [
+      "F01",
+      "F02",
+      "F05",
+      "F06"
+    ]
+  },
+  "writing_plan": {
+    "scope": [
+      "F05",
+      "F07",
+      "F04",
+      "F08"
+    ],
+    "delivery": [
+      "F21",
+      "F09",
+      "F10",
+      "F04"
+    ],
+    "attribution": [
+      "F11"
+    ],
+    "validation": [
+      "F12",
+      "F13",
+      "F14",
+      "F15"
+    ],
+    "measurement": [
+      "F16",
+      "F17",
+      "F18",
+      "F19",
+      "F20"
+    ]
+  },
+  "version_status": "not_attempted; source versions are not verified experiment revisions",
+  "selection_policy": "first experiment containing only paired comparisons; source selection by model; no oracle fact input"
+}

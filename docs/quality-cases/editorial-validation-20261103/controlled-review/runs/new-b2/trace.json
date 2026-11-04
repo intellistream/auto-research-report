@@ -1,0 +1,19 @@
+[
+  {
+    "step": 1,
+    "kind": "llm",
+    "role": "review",
+    "round": 0,
+    "card_id": "b2",
+    "request_hash": "a44ed5fc4579998970fefe10d45cc37f3bdc3d9e067e6a112eadc556d52180fe",
+    "tool": null,
+    "args": null,
+    "tokens": 4126,
+    "prompt_tokens": 3149,
+    "completion_tokens": 977,
+    "usage_estimated": false,
+    "elapsed_seconds": 9.00783849999425,
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "status": "validated"
+  }
+]

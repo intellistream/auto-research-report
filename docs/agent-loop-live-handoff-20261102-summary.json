@@ -1,0 +1,68 @@
+{
+  "baseline-frozen": {
+    "runs": 3,
+    "initial_success": 0,
+    "final_passed": 0,
+    "tokens": 15097,
+    "guards": {
+      "61025": [],
+      "63440": [],
+      "64522": []
+    }
+  },
+  "revised-frozen": {
+    "runs": 3,
+    "initial_success": 3,
+    "final_passed": 0,
+    "tokens": 125118,
+    "guards": {
+      "61025": [
+        null,
+        "budget"
+      ],
+      "63440": [
+        "budget"
+      ],
+      "64522": [
+        "budget"
+      ]
+    }
+  },
+  "authenticated-final": {
+    "runs": 3,
+    "initial_success": 2,
+    "final_passed": 0,
+    "tokens": 171816,
+    "guards": {
+      "61025": [
+        null,
+        "no_progress"
+      ],
+      "63440": [
+        "budget"
+      ],
+      "64522": []
+    }
+  },
+  "bounded-final": {
+    "runs": 3,
+    "initial_success": 3,
+    "final_passed": 0,
+    "tokens": 222527,
+    "guards": {
+      "61025": [
+        null,
+        null,
+        "budget"
+      ],
+      "63440": [
+        "budget"
+      ],
+      "64522": [
+        null,
+        "no_progress"
+      ]
+    }
+  },
+  "scope": "Development diagnostics, not controlled independent repetitions. Same frozen PreparedInput in these four groups. Model configuration, prompt/code, authentication differ across diagnostic iterations; human edit time not measured."
+}

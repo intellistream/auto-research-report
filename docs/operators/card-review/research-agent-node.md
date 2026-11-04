@@ -1,10 +1,16 @@
 # ResearchAgentNode：根据反馈修订卡片并返回复审
 
+2026-11-02 联调修复：旧版 Analysis 没有独立 conditions 单元，condition_missing 问题定向到 performance_summary；补条件时不允许删除已有数值结果。ReviewIssue.reason 传入具体评审理由，claim 保持原句。表格首轮引文保留所在 Markdown 小节，避免表前单位与表后限制被空行拆开。
+
 当前实现：[operators/review/research.py](../../../src/sage_vllm_daily/operators/review/research.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：卡片审查与修订。SAGE类型：_AgentNode（继承MapFunction）。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
 最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L387)。本文说明当前实现；示例使用合成输入和离线代理。
+
+## 2026-11-02 Prompt 校准
+
+局部修订只使用 research_revise.md，不再拼接首次分析 Prompt；明确保留已支持信息、条件与反例，无法安全修改时 cannot_fix。现有字段白名单和引用校验不变。 设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。本次离线回归不代表已验证真实模型质量提升。
 
 ## 图中位置
 
@@ -126,3 +132,9 @@ def research_agent_node():
 相关既有测试：[tests/test_research_agent.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_research_agent.py), [tests/test_review_graph.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_review_graph.py), [tests/test_relevance_review.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_relevance_review.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
 每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
+
+## 2026-11-02 有界修订
+
+每次模型请求最多包含两个 issue；每组失败项最多一次补问，共享原始单元定位、写入/删除记录与累计 Budget，后一组不能覆盖前组已接受的冲突修改。传入模型的卡片上下文去除 event.body、旧引用和证据全文副本，原始 EvidenceItem 单独提供一次。
+
+record_undisclosed 仅接受原始材料明确的未披露声明。完整正文里的正则未命中和历史搜索请求都不能证明未披露；模型不认识的品牌不能被写成“来源未说明 model”。小整数拼写、Unicode 负号与范围符号只作词面规范化，语义仍须复审。详见[真实联调](../../agent-loop-assisted-review-20261102.md)。

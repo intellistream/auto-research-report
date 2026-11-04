@@ -1,0 +1,106 @@
+[
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-bc454de199e0d6dd",
+      "object": "chat.completion",
+      "created": 1793615398,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"headline\": {\n    \"text\": \"DeepSeek V4/V4.1 视觉模型将多图调用打包至共享前向路径以提升推理速度\",\n    \"source_ids\": [\"s2\", \"s4\"]\n  },\n  \"location\": {\n    \"text\": \"在模型运行时的编码器前向传播阶段，针对包含多张图像的调用，将原本逐图处理的逻辑改为通过 forward_packed 路径统一处理。\",\n    \"source_ids\": [\"s2\", \"s20\"]\n  },\n  \"problem\": {\n    \"text\": \"旧做法对每张图像独立执行 ViT 和 aligner 的前向传播，导致每张图像都需单独触发内核启动，造成计算资源浪费。\",\n    \"source_ids\": [\"s2\", \"s20\"]\n  },\n  \"method\": {\n    \"text\": \"作者将单次调用中的多张图像打包，复用 V4.1 编码器 CUDA 图已使用的 forward_packed 路径进行共享前向传播；单图调用保留原有路径，FlashAttention 以外的后端及图管理器的 eager fallback 未改动。\",\n    \"source_ids\": [\"s2\", \"s6\", \"s21\"]\n  }\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 4479,
+        "total_tokens": 4755,
+        "completion_tokens": 276,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 169.135850854218,
+        "generation_time_ms": 2135.933093726635,
+        "queue_time_ms": 0.005784444510936737,
+        "mean_itl_ms": 7.767029431733218,
+        "tokens_per_second": 119.73611489967257,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-9c973ece90038143",
+      "object": "chat.completion",
+      "created": 1793615402,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"delivery\": null,\n  \"attribution\": {\n    \"text\": \"作者报告未测试全量权重服务、V4.1 服务、AMD 及多 GPU 场景，且测试仅在 H100 上运行，因此测量收益不能归因于这些未覆盖的独立分支。\",\n    \"source_ids\": [\n      \"s24\"\n    ]\n  }\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 4419,
+        "total_tokens": 4513,
+        "completion_tokens": 94,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 125.52653346210718,
+        "generation_time_ms": 819.332268089056,
+        "queue_time_ms": 0.047380104660987854,
+        "mean_itl_ms": 8.810024388054366,
+        "tokens_per_second": 99.48576427047232,
+        "speculative_decoding": null
+      }
+    }
+  }
+]

@@ -251,10 +251,12 @@ class RoleConfig:
     temperature: float = 0.7
     top_p: float = 0.8
     max_tokens: int | None = None
+    json_object: bool = False
 
     def __post_init__(self):
         if (
-            not math.isfinite(self.temperature)
+            type(self.json_object) is not bool
+            or not math.isfinite(self.temperature)
             or not 0 <= self.temperature <= 2
             or not math.isfinite(self.top_p)
             or not 0 < self.top_p <= 1
@@ -296,6 +298,8 @@ def _json(text: str) -> Any:
 class LLMClient:
     """OpenAI-compatible transport. Inject MockTransport for offline callers.
 
+    complete(require_json=False) accepts plain final text without JSON parsing.
+    The default remains JSON; finish, budget and credential guards apply to both.
     An injected httpx.Client is caller-owned and must itself be configured with
     trust_env=False if it uses a real transport. Redirects are disabled per request.
     """
@@ -350,7 +354,13 @@ class LLMClient:
         self.close()
 
     def complete(
-        self, role: Role, messages: list[dict], budget: Budget, *, tools: list[dict] | None = None
+        self,
+        role: Role,
+        messages: list[dict],
+        budget: Budget,
+        *,
+        tools: list[dict] | None = None,
+        require_json: bool = True,
     ) -> LLMResponse:
         if role not in self.roles:
             raise ValueError("Unknown agent role")
@@ -369,6 +379,9 @@ class LLMClient:
         }
         if tools:
             payload.update(tools=tools, tool_choice="auto")
+        elif settings.json_object:
+            # Constrain syntax only; strict parsing and schema validation still apply.
+            payload["response_format"] = {"type": "json_object"}
         if self.trace.contains_secret(payload):
             raise HarnessError("Request contains a credential; request was discarded")
         started = time.monotonic()
@@ -461,20 +474,23 @@ class LLMClient:
                 content = message.get("content")
                 if not isinstance(content, str) or not content.strip():
                     raise HarnessError("Model returned no final text")
-                # Accept only a whole fenced reply; never extract JSON from prose.
-                fenced = re.fullmatch(
-                    r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", content.strip(), re.S
-                )
-                if fenced:
-                    content = fenced[1]
-                try:
-                    parsed = _json(content)
-                except ValueError:
-                    status = "invalid_json"
-                    invalid_json_error = _InvalidFinalJSON()
-                    raise invalid_json_error from None
-                if self.trace.contains_secret(parsed):
-                    raise HarnessError("Model response contains a credential; output was discarded")
+                if require_json:
+                    # Accept only a whole fenced reply; never extract JSON from prose.
+                    fenced = re.fullmatch(
+                        r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", content.strip(), re.S
+                    )
+                    if fenced:
+                        content = fenced[1]
+                    try:
+                        parsed = _json(content)
+                    except ValueError:
+                        status = "invalid_json"
+                        invalid_json_error = _InvalidFinalJSON()
+                        raise invalid_json_error from None
+                    if self.trace.contains_secret(parsed):
+                        raise HarnessError(
+                            "Model response contains a credential; output was discarded"
+                        )
                 message = {"role": "assistant", "content": content}
             budget.check()
             status = "ok"

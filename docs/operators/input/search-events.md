@@ -1,0 +1,112 @@
+# SearchEvents：从已验证采集包生成首次分析输入
+
+当前实现：[operators/search/events.py](../../../src/sage_vllm_daily/operators/search/events.py)；接线见 [orchestration/search.py](../../../src/sage_vllm_daily/orchestration/search.py) 与 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
+
+分类：输入与筛选。SAGE类型：BatchFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
+
+最近核对：2026-10-31。本文说明当前实现；示例使用已提交的合成采集包，不发真实 HTTP 请求。
+
+## 图中位置
+
+默认链是 `SnapshotSource → SelectDailyEvents → AnalyzeEvents`，该链路保持不变。使用 `run --collection` 时，`SearchEvents` 取代前两个节点，直接产出 `PreparedInput` 批次；它尚未进入默认快照链，因此未画入[README 当前算子图](../../../README.md#当前算子图)。
+
+| 接入方式 | 输入 | 下游 |
+| --- | --- | --- |
+| `run --collect` | 现场采集得到的 `CollectionBundle`（先跑 `collect` 链） | `AnalyzeEvents` |
+| `run --collection <archive>` | 已验证的 1.1 `CollectionBundle` | `AnalyzeEvents` |
+| `run --input <snapshot>`（默认） | 快照 JSON | `SnapshotSource → SelectDailyEvents` |
+
+## 职责与流程位置
+
+本节点只做三件事：按日筛事件、按共享资格判定选材料、组装 `PreparedInput`。它不发现候选、不做相关性筛选、不取网络数据——采集仍由 `collect` 与 `SourceRetrieval` 负责。
+
+## 接口与初始化
+
+```python
+def __init__(self, collection, day, max_events=20, *,
+             max_chars_per_event=8000, max_total_chars=60000):
+    ...
+
+def execute(self):
+    ...
+```
+
+| 参数 | 类型/默认 | 用途 |
+| --- | --- | --- |
+| collection | `CollectionBundle`；必填 | 必须 `status=complete`，且已通过 `replay_collection` 校验 |
+| day | `date`；必填 | 报告日，用于事件筛选与截止时间 |
+| max_events | int，20 | 事件数量上限，超限直接失败 |
+| max_chars_per_event | int，8000 | 单个事件的证据字符上限 |
+| max_total_chars | int，60000 | 整批证据字符上限 |
+
+## 运行输入
+
+| 字段/对象 | 要求与含义 |
+| --- | --- |
+| 无 execute 参数 | 采集包在构造时提供 |
+| 事件资格 | 属于报告日窗口；`occurred_at <= 窗口结束` |
+| 材料资格 | 仅 `pr_body`/`issue_comment`/`review_comment`；内容非空；`created_at`/`updated_at` 不晚于窗口结束；`captured_at` 不早于截止时间 |
+| 缺口判定 | 与材料资格共用同一判定函数，因此不会选出随后被校验拒绝的材料 |
+| diff 资格 | `code_diff` 只在归档内存在同 head 的 `commit` 且其时间不晚于截止时才算证据；否则按原因拒绝 |
+| 去重 | 同一事件内按 locator 去重（同一评论可能同时映射为 issue_comment 与 review_comment） |
+
+## 运行输出
+
+| 字段/返回值 | 类型与语义 |
+| --- | --- |
+| `snapshot` | 由 `snapshot_v1(collection)` 导出的兼容快照 |
+| `events` | 当日事件，按发生时间排序 |
+| `evidence` | `EvidenceAttachment` 列表：携带 event/record/material/response 身份与 `sha256`；`truncated` 标记是否只保留了前缀 |
+| `evidence_gaps` | `EvidenceGap` 列表：**零可用首轮证据**的事件一条，说明原因（记录缺失 / 无材料 / 材料不合格 / 字符预算）与被排除的材料 |
+| `omitted` | `OmittedMaterial` 列表：已有证据的事件里，因预算、截止时间或资格规则没有交付的材料；与 `evidence_gaps` 互斥 |
+| `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
+| `search` | 运行期计数（`events`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`），不属于版本化交接 |
+| 后续调用 | `StopSignal("search-events-complete")` |
+
+## 异常与限制
+
+- 采集包不完整、或快照导出的 `collection_complete` 为假：直接失败，不生成草稿。
+- 事件数超过 `max_events`：失败，不静默截断。
+- 材料缺失或超字符预算**不再失败**：先按整份材料取舍，放不下的那一份保留前缀并置 `truncated`；连 200 字符前缀都放不下时整份丢弃。丢弃后该事件若仍有证据则记入 `omitted`，只有完全没有证据才生成 `evidence_gaps`（`char_budget`）。原先一处空 PR 正文拖垮整批的问题已修正。
+- 缺口事件进入分析时不再把拼接正文当 `pr_body`：`body_semantics=flattened_summary` 使 `ResearchAgent.analyze` 收到 `body_fallback=False`，`ExplodeCards` 也不再补 `#body` 条目。
+- 只投影 GitHub 事件；arXiv 论文未进入首次分析。
+
+## 状态与副作用
+
+仅修改实例 `done`；无网络、无模型、无写盘。
+
+## 输入输出示例
+
+```bash
+python examples/operators/run_examples.py --case SearchEvents
+```
+
+```json
+{
+  "SearchEvents": {
+    "events_in_1_1_example": 0,
+    "evidence_in_1_1_example": 0,
+    "failed_collection_guard": "ValueError"
+  }
+}
+```
+
+已提交的 1.1 示例没有事件，因此计数为 0；第二项演示不完整采集会被拒绝。带真实事件的路径见 `tests/test_search_events.py`。
+
+## 验证依据与维护
+
+测试：`tests/test_search_events.py`（选择、去重、空材料、四类缺口、字符预算不中断、partial 拒绝、SAGE 图联调）与 `tests/test_issue8_evidence_handoff.py`（交接契约、缺口校验、缺口事件的正文压制与 Review 边界）。
+
+每次修改都必须在同一 PR 同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响项也须列明核对依据。维护流程见[文档规范](../maintenance.md)。
+
+## 2026-11-02 真实交接补充
+
+`SearchEvents(..., as_of=None)` 默认保持全天结算。日内开发实验可传当日范围内、带时区的 `as_of`，同时筛去该时间之后的事件，并序列化为 `PreparedInput.evidence_as_of`。材料仍必须满足原有创建/更新时间及捕获时间判定，不能将提前捕获伪装为覆盖全天。
+
+真实 GitHub/Qwen 联调及接收边界见[逐项评测与真实交接](../../agent-loop-assisted-review-20261102.md)。`run --collect` 的全天入口和默认算子图未改；日内实验由手工脚本显式调用，不能当作完整日报。
+
+### 2026-11-02 A7 取材优先级
+
+同一事件内通过资格校验的材料现在按正文、行内评审、一般讨论、文件摘要的顺序分配字符预算，再按时间排序。这样早期长讨论不再先挤掉后来的实现异议。历史归档中指向 `#issuecomment-` 的重复 `review_comment` 仍按一般讨论处理，不通过改类型抬高优先级。该顺序不判断评审结论真假，也不区分评论者是否机器人。
+
+同一 PR 的多个事件仍各自占用批次预算，跨事件共享材料尚未实现。真实样本、剩余缺口和验证结果见 [A7 自动来源实验](../../agent-loop-auto-research-20261102.md)。公共 `PreparedInput`、`EvidenceAttachment` 和离线示例接口未变；回归场景为 `test_inline_review_survives_long_earlier_discussion`。

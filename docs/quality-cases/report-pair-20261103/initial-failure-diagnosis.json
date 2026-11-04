@@ -1,0 +1,29 @@
+[
+  {
+    "case": "2026-10-28-vllm-63819",
+    "http_status": 200,
+    "error": {
+      "type": "ValueError",
+      "message": "Analysis introduced numbers absent from evidence"
+    },
+    "numeric_difference": [
+      "2.6",
+      "2.7"
+    ],
+    "network_calls": 0,
+    "request_exact_match": true
+  },
+  {
+    "case": "2026-10-28-vllm-ascend-19304",
+    "http_status": 200,
+    "error": {
+      "type": "ValueError",
+      "message": "Analysis introduced numbers absent from evidence"
+    },
+    "numeric_difference": [
+      "两"
+    ],
+    "network_calls": 0,
+    "request_exact_match": true
+  }
+]

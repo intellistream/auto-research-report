@@ -83,3 +83,5 @@ SearchEvents 与 AnalyzeEvents 的具体分工由 MingXuan、shiwen 商定。Sea
 | 历史方案和验证记录 | `docs/superpowers/`、带日期的验证记录；不能作为当前路径索引 |
 
 每项改动先确定主责目录，再检查上游输入、下游验收和文档影响。公共契约由提供方和所有接收方共同评审；共享部分尚未明确的协调人继续标为待定。具体必查项遵循[算子维护规范](../operators/maintenance.md)。
+
+日报独立入口补充：`contracts/daily_report.py` 定义目标展示交付；`daily_report/` 实现集中适配、生成、组装及导出，`orchestration/daily_report.py` 负责执行与终态，`daily_report/cli.py` 仅组织参数和模型资源。它不替代旧 reporting.py 与旧报告阶段。见[运行说明](../daily-report-assembly.md)。

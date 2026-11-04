@@ -6,6 +6,8 @@
 
 [查看横向高清矢量图](../images/current-operator-graph.svg) · [架构与数据契约](../architecture.md) · [公共数据结构](../contracts/README.md) · [离线示例](../../examples/operators/README.md)
 
+2026-11-02 取材核对：[SearchEvents 材料优先级](input/search-events.md)、[SearchAgent 可选正文版本观测](card-review/search-agent-node.md)及 [A7 自动来源实验](../agent-loop-auto-research-20261102.md)。公共节点接口与图连接未改；新增底层可选观测不表示默认 CLI 已接通 GraphQL。
+
 ## 日报主链输入输出详图（固定版本）
 
 这张详图展示日报主链的输入输出、构造参数、字段变化、审查终态、直接汇总旁路和补查返工路径。矩形表示数据，斜框表示算子；它在算子之间展开数据对象及参数输入，因此图中的47条箭头不等于上方当前算子图的17条算子连接。
@@ -37,7 +39,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 `ReworkCards` 与 `ReworkCards_1`、`TerminalCards` 与 `TerminalCards_1` 分别是同一类的两处实例，所以日报主图的16个节点对应14个算子类页面。下面逐项保留当前图的实例名和中文标签。
 
-[旧 Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，`run_collection()` 当前调用3个类；`RequireComplete` 类另有实现，但该采集入口不调用它。采集包中的 `snapshot-v1.json` 交给日报 `run --input` 读取。加上这4个类，本手册共说明 **18个公共算子类**；内部基类、Agent服务和构图函数作为相关页的依赖说明。
+[旧 Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，`run_collection()` 当前调用3个类；`RequireComplete` 类另有实现，但该采集入口不调用它。采集包中的 `snapshot-v1.json` 交给日报 `run --input` 读取。加上这4个类和独立入口的 `SearchEvents`，本手册共说明 **19个公共算子类**；内部基类、Agent服务和构图函数作为相关页的依赖说明。
 
 ## 采集与归档
 
@@ -54,6 +56,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 | --- | --- | --- | --- |
 | [SnapshotSource](input/snapshot-source.md) | `SnapshotSource` | 读入快照 | 发送已解析的快照批次 |
 | [SelectDailyEvents](input/select-daily-events.md) | `SelectDailyEvents` | 筛选 · 去重 | 筛选当日事件、去重与数量检查 |
+| [SearchEvents](input/search-events.md) | `run --collection`，未入默认图 | 采集包 → 首次分析输入 | 按日筛事件、选合格材料并组装 `PreparedInput` |
 
 ## 事件分析与卡片生成
 
@@ -89,3 +92,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 新增说明使用[算子模板](../templates/operator.md)，负责人和接收评审方登记在[负责人表](../contributing/ownership.md)。**每次修改都必须在同一PR完整核对并同步接口文档和示例**；逐项执行[新增与修改文件清单、完整性要求和提交前必查表](maintenance.md)，不得遗漏相关页面、公共字段、案例、输出或链接。
 
 图示与位置核对日期：2026-10-29；基线：[main ce7209f](https://github.com/intellistream/auto-research-report/blob/ce7209f480de4016631cf316abb130e2ccc61343/README.md#当前算子图)。这是图示核对记录，各详情页的接口源码基线另行保留；模型案例为fake/fixture，不代表真实服务质量。
+
+## 独立报告交付入口
+
+[assemble-report](../daily-report-assembly.md) 直接消费已交付的目标 Card 文件，不是新增 SAGE 算子；现有18类算子及图中连接计数不变。它不经过 RenderDraft/ReportReviewLoopOperator；真实上游尚未输出新增展示字段。

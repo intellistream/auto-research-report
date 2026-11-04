@@ -15,7 +15,15 @@ from pathlib import Path
 from typing import Annotated, Literal, TypeVar
 
 import httpx
-from pydantic import Field, JsonValue, SkipValidation, StrictInt, ValidationError, field_serializer
+from pydantic import (
+    Field,
+    JsonValue,
+    SkipValidation,
+    StrictInt,
+    ValidationError,
+    create_model,
+    field_serializer,
+)
 
 from sage_vllm_daily.agents import (
     AgentHarness,
@@ -27,8 +35,16 @@ from sage_vllm_daily.agents import (
     Trace,
 )
 from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.contracts.report_sections import (
+    classification_claim,
+)
 from sage_vllm_daily.review.llm_reviewer import _claim_text, _input
-from sage_vllm_daily.review.rules import _CONDITIONS, _has_condition, condition_names
+from sage_vllm_daily.review.rules import (
+    _CONDITIONS,
+    _has_condition,
+    condition_absence_confirmed,
+    condition_names,
+)
 from sage_vllm_daily.schemas import (
     Analysis,
     Contract,
@@ -55,6 +71,41 @@ _CHINESE_QUANTITY = re.compile(
 class _Citation(Contract):
     evidence_item_id: NonEmptyText
     quote: NonEmptyText
+
+
+# Delay Analysis's quote-required validator until span IDs have been resolved.
+# The business contract remains unchanged and is validated immediately afterwards.
+_Extraction = create_model(
+    "_Extraction",
+    __base__=Contract,
+    **{name: (field.annotation, deepcopy(field)) for name, field in Analysis.model_fields.items()},
+    evidence_span_ids=(list[NonEmptyText], Field(default_factory=list)),
+)
+
+
+def _initial_spans(items):
+    spans = {}
+    evidence = []
+    for item in items.values():
+        blocks = []
+        # Keep a measurement section intact: captions, settings, tables and
+        # caveats must remain in the same verbatim quote. Never synthesize a
+        # quote by concatenating disjoint paragraphs from different sections.
+        sections = re.split(r"(?m)(?=^#{1,6} )", item.text)
+        chunks = []
+        for section in sections:
+            if re.search(r"(?m)^\s*\|?.*\|.*$", section):
+                chunks.append(section)
+            else:
+                chunks.extend(re.split(r"(?:\r*\n[ \t]*){2,}", section))
+        for text in chunks:
+            if not text.strip():
+                continue
+            key = f"s{len(spans) + 1}"
+            spans[key] = text
+            blocks.append({"span_id": key, "text": text})
+        evidence.append({**item.model_dump(mode="json", exclude={"text"}), "spans": blocks})
+    return evidence, spans
 
 
 class _Values(Contract):
@@ -107,8 +158,25 @@ def _numbers(value: JsonValue) -> set[str]:
         return set().union(*(_numbers(item) for item in value))
     if value is None or isinstance(value, bool):
         return set()
-    text = unicodedata.normalize("NFKC", str(value))
-    return set(_NUMBER.findall(text)) | set(_CHINESE_QUANTITY.findall(text))
+    text = unicodedata.normalize("NFKC", str(value)).replace("−", "-")
+    # A compact count range (1-3) does not introduce a negative count. Standalone
+    # signed changes and scientific exponents retain their signs.
+    text = re.sub(r"(?<=\d)[-–—](?=\d)", " ", text)
+    cardinals = dict(zip("零一二三四五六七八九十", range(11), strict=True))
+    english = dict(
+        zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
+    )
+    words = {
+        str(english[w.lower()])
+        for w in re.findall(
+            r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
+        )
+    }
+    return (
+        {str(Decimal(token.replace(",", "")).normalize()) for token in _NUMBER.findall(text)}
+        | {str(cardinals.get(token, token)) for token in _CHINESE_QUANTITY.findall(text)}
+        | words
+    )
 
 
 def _revision_numbers(value):
@@ -136,6 +204,14 @@ def _candidates(card, issues):
     result = {}
     for issue in issues:
         units = [u for u in payload["units"] if u["field"] == issue.field]
+        # Legacy Analysis has no conditions unit. Its measurement conditions
+        # belong to performance_summary; otherwise repairs have no valid target.
+        if (
+            isinstance(card, EvidenceCard)
+            and issue.field == "conditions"
+            and issue.issue_type == "condition_missing"
+        ):
+            units = [u for u in payload["units"] if u["field"] == "performance"]
         exact = [u for u in units if _claim_text(u["content"]) == issue.claim]
         result[issue.issue_id] = (
             [] if issue.target == "human" else exact if len(exact) == 1 else units
@@ -378,31 +454,68 @@ class ResearchAgent:
                 "research", system, json.dumps(payload, ensure_ascii=False), schema, budget
             )
 
-    def analyze(self, event: RawEvent, evidence: Sequence[EvidenceItem] = ()) -> EvidenceCard:
-        """Extract a v1 Analysis, retaining event identity and initial evidence."""
-        body = EvidenceItem(
-            item_id=event.event_id + ":body",
-            source_type="pr_body",
-            locator=str(event.url),
-            text=event.body,
-            retrieved_at=event.observed_at,
-            retrieved_round=0,
+    def analyze(
+        self, event: RawEvent, evidence: Sequence[EvidenceItem] = (), *, body_fallback: bool = True
+    ) -> EvidenceCard:
+        """Extract a v1 Analysis from the event and its initial evidence.
+
+        With explicit evidence the prompt uses only those items: the compatibility
+        snapshot flattens several materials into `event.body`, so re-labelling that
+        blob as the original PR body would both duplicate text and invent identity.
+        `body_fallback` keeps that synthesized body item for callers whose body is a
+        verbatim material; a handoff that declares a flattened body passes False, so
+        an event with no attached evidence is analyzed with no evidence at all.
+        """
+        items = [*evidence]
+        if not items and body_fallback:
+            items = [
+                EvidenceItem(
+                    item_id=event.event_id + ":body",
+                    source_type="pr_body",
+                    locator=str(event.url),
+                    text=event.body,
+                    retrieved_at=event.observed_at,
+                    retrieved_round=0,
+                )
+            ]
+        resolved = _evidence(items, 0)
+        return self._analyze(event, resolved, 0)
+
+    def section_classifier(self, card_id=None):
+        """Use the same transport, trace and cumulative card budget for placement."""
+        from sage_vllm_daily.agents.section import SectionClassifier
+
+        return SectionClassifier(
+            self.config,
+            budget=self.budget or Budget(card_id, max_seconds=self.config.timeout_seconds),
+            trace=self.trace,
+            client=self.client,
+            transport=self.transport,
+            api_key=self.api_key,
         )
-        items = _evidence([body, *evidence], 0)
-        return self._analyze(event, items, 0)
 
     def _analyze(self, event, items, round):
         """Shared complete analysis prompt, numeric checks and quote validation."""
+        evidence, spans = _initial_spans(items)
         analysis = self._run(
             event.event_id,
             round,
             SYSTEM_PROMPT,
             {
-                "event": event.model_dump(mode="json"),
-                "evidence": [item.model_dump(mode="json") for item in items.values()],
+                # The body is already represented by an evidence item when usable.
+                # A flattened body must not bypass the evidence selection boundary.
+                "event": event.model_dump(mode="json", exclude={"body"}),
+                "evidence": evidence,
             },
-            Analysis,
+            _Extraction,
         )
+        selected = getattr(analysis, "evidence_span_ids", [])
+        if any(key not in spans for key in selected):
+            raise ValueError("Unknown initial evidence span")
+        data = analysis.model_dump(mode="json", exclude={"evidence_span_ids"})
+        if selected:
+            data["evidence_quotes"] = list(dict.fromkeys(spans[key] for key in selected))
+        analysis = Analysis.model_validate(data)
         # Event metadata (title, PR number, timestamps) is also source material the
         # model may restate; performance numbers can still only come from evidence.
         metadata = [event.title, str(event.pr_number), event.repository]
@@ -434,6 +547,11 @@ class ResearchAgent:
             fresh = self._analyze(card.event, items, card.round)
             if fresh.analysis.relevant:
                 result.analysis = fresh.analysis
+                if result.report_section is not None:
+                    result.report_section.status = (
+                        "proposed" if result.report_section.section_id else "needs_review"
+                    )
+                    result.report_section.verification = None
                 result.analysis_source, result.model = fresh.analysis_source, fresh.model
                 status, explanation = "fixed", "重新分析：判定为性能相关"
             else:
@@ -467,49 +585,82 @@ class ResearchAgent:
         attached = _evidence(card.evidence_items, card.round)
         if any(attached.get(key) != item for key, item in items.items()):
             raise ValueError("ReviewLoop must attach evidence before research revision")
+        section_issues = [issue for issue in issues if issue.field == "report_section"]
+        if section_issues:
+            others = [issue for issue in issues if issue.field != "report_section"]
+            result = self._revise_section(card, section_issues, attached)
+            # Commit the small metadata patch even when a later prose repair fails.
+            # Unresolved sibling issues remain visible for the next whole-card review.
+            if others:
+                try:
+                    return self.revise(result, others, evidence)
+                except (BudgetExceeded, HarnessError):
+                    for issue in others:
+                        result.revision_notes[issue.issue_id] = RevisionNote(
+                            status="cannot_fix",
+                            explanation="栏目修订已保存；正文修订未完成，保留原文待复核。",
+                        )
+                    self.trace.record(
+                        kind="research_revision",
+                        status="partial_failure",
+                        card_id=card.card_id,
+                        round=card.round,
+                    )
+            return result
         if any(issue.field == "relevance" for issue in issues):
             return self._reanalyze_relevance(card, issues, attached)
         candidates = _candidates(card, issues)
         budget = self.budget or Budget(card.card_id, max_seconds=self.config.timeout_seconds)
         payload = {
-            "card": card.model_dump(mode="json", exclude={"revision_notes", "review_history"}),
+            "card": card.model_dump(
+                mode="json",
+                exclude={
+                    "revision_notes": True,
+                    "report_section": True,
+                    "review_history": True,
+                    "evidence_items": True,
+                    "event": {"body"},
+                    "analysis": {"evidence_quotes"},
+                    "sources": True,
+                    "evidence": True,
+                },
+            ),
             "issues": [issue.model_dump(mode="json") for issue in issues],
             "candidate_units": candidates,
             "evidence": [item.model_dump(mode="json") for item in items.values()],
         }
-        proposal = self._run(
-            card.card_id,
-            card.round,
-            SYSTEM_PROMPT + "\n" + REVISE_PROMPT,
-            payload,
-            _Proposal,
-            budget=budget,
-        )
-        state, failures = {}, {}
-        result = self._apply(card, issues, items, proposal, candidates, state, failures)
-        retry = [issue for issue in issues if issue.issue_id in failures]
-        if retry:
-            payload = {
+        state = {}
+        result = card.model_copy(deep=True)
+        # Bound output size, while keeping original anchors and a shared conflict
+        # ledger across batches. A later issue cannot silently overwrite an edit.
+        for offset in range(0, len(issues), 2):
+            group = list(issues[offset : offset + 2])
+            request = {
                 **payload,
-                "issues": [issue.model_dump(mode="json") for issue in retry],
-                "candidate_units": {i.issue_id: candidates[i.issue_id] for i in retry},
-                "retry_errors": failures,
-                "instruction": "只修复 retry_errors 中的问题；其他问题的成功修订已保留。此为唯一一次补问。",
+                "issues": [i.model_dump(mode="json") for i in group],
+                "candidate_units": {i.issue_id: candidates[i.issue_id] for i in group},
             }
+            proposal = self._run(
+                card.card_id, card.round, REVISE_PROMPT, request, _Proposal, budget=budget
+            )
+            failures = {}
+            result = self._apply(card, group, items, proposal, candidates, state, failures)
+            retry = [issue for issue in group if issue.issue_id in failures]
+            if not retry:
+                continue
+            request.update(
+                issues=[i.model_dump(mode="json") for i in retry],
+                candidate_units={i.issue_id: candidates[i.issue_id] for i in retry},
+                retry_errors=failures,
+                instruction="只修复 retry_errors 中的问题；成功修订已保留。此为本组唯一一次补问。",
+            )
             try:
                 proposal = self._run(
-                    card.card_id,
-                    card.round,
-                    SYSTEM_PROMPT + "\n" + REVISE_PROMPT,
-                    payload,
-                    _Proposal,
-                    budget=budget,
+                    card.card_id, card.round, REVISE_PROMPT, request, _Proposal, budget=budget
                 )
             except BudgetExceeded:
                 raise
             except HarnessError:
-                # The bounded follow-up failed; keep the accepted first-pass
-                # edits and the static cannot_fix notes for the failed issues.
                 self.trace.record(
                     kind="research_retry",
                     role="research",
@@ -519,9 +670,38 @@ class ResearchAgent:
                     reason="Follow-up request failed",
                     issue_ids=[i.issue_id for i in retry],
                 )
-                return result
+                continue
             result = self._apply(card, retry, items, proposal, candidates, state, {})
         return result
+
+    def _revise_section(self, card, issues, items):
+        """A classification-only patch cannot touch accepted prose or its packet."""
+        result = card.model_copy(deep=True)
+        eligible = [issue for issue in issues if issue.target == "research"]
+        for issue in issues:
+            result.revision_notes[issue.issue_id] = RevisionNote(
+                status="cannot_fix", explanation="栏目问题未路由至Research，保留待核实。"
+            )
+        if not eligible or not isinstance(card, EvidenceCard):
+            return result
+        assignment = self.section_classifier(card.card_id).propose(
+            card.event, list(items.values()), round=card.round
+        )
+        before = classification_claim(card.report_section) if card.report_section else "null"
+        result.report_section = assignment
+        for issue in eligible:
+            result.revision_notes[issue.issue_id] = RevisionNote(
+                status="fixed" if assignment.status == "proposed" else "cannot_fix",
+                explanation=(
+                    "report_section before="
+                    + before
+                    + "\nafter="
+                    + classification_claim(assignment)
+                    + "\nevidence_item_ids="
+                    + json.dumps(assignment.evidence_item_ids)
+                ),
+            )
+        return type(card).model_validate(result.model_dump(mode="json"))
 
     def _apply(self, card, issues, items, proposal, candidates, state, failures):
         by_id = {}
@@ -654,6 +834,12 @@ class ResearchAgent:
                     path = anchors[unit_id]
                     old = _at(original_content, path)
                     value = self._replacement(card, issue, revision, path, old)
+                    if (
+                        issue.issue_type == "condition_missing"
+                        and isinstance(old, str)
+                        and (not isinstance(value, str) or not _numbers(old) <= _numbers(value))
+                    ):
+                        raise _Rejected("Condition repair must retain existing numerical results")
                     if isinstance(value, dict) and path[0] == "measurements":
                         model = card.measurements[path[1]]
                         if path[-1] == "conditions":
@@ -801,6 +987,8 @@ class ResearchAgent:
             )
         ):
             raise _Rejected("条件在证据中可找到")
+        if not condition_absence_confirmed(card, name):
+            raise _Rejected("Evidence does not explicitly establish this condition as undisclosed")
         trial = card.model_dump(mode="json")
         content = trial["analysis"] if isinstance(card, EvidenceCard) else trial
         limitation = f"来源未说明 {name}"

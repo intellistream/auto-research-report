@@ -4,7 +4,11 @@
 
 分类：卡片审查与修订。SAGE类型：_AgentNode（继承MapFunction）。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L308)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-01；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L308)。本文说明当前实现；示例使用合成输入和离线代理。
+
+## 2026-11-02 Prompt 校准
+
+每个审查组新增只读 read_only_limitations（unit_id、text），仅包含当前 units 之外的限制，提供完整文字而非仅 160 字摘要，避免同一单元同时出现在待审与只读区域；限制仍为待核对声明，不作独立证据。units 审查范围及输出协议不变。 设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。真实模型开发集实验见[实测记录](../../agent-loop-experiment-20261102.md)；不能据此宣称质量已提高。
 
 ## 图中位置
 
@@ -48,6 +52,7 @@ def step(self, message):
 | --- | --- |
 | message | in_loop CardMessage；终态消息直接透传 |
 | message.card / budget / context.batch.trace | 卡片、累计预算和共享追踪 |
+| context.batch.evidence / evidence_gaps / omitted | 首轮证据、缺口（零可用首轮证据）与被舍弃材料；本节点据此决定能否自动放行 |
 
 ## 运行输出
 
@@ -56,12 +61,13 @@ def step(self, message):
 | message.verdict / record | 当前审查结果及本轮记录 |
 | message.status | 返工保持in_loop；放行passed；升级escalated |
 | 历史与守卫 | 更新fingerprint_history、unchanged、seen_content；终态写review_log |
+| record.evidence_completeness | 本轮 `{gap, truncated, omitted, backfilled}`；缺口阻止放行时 `guard=evidence` |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
 
 ## 异常与限制
 
-预算、连续相同问题、振荡、轮数或证据耗尽可升级。共享_AgentNode捕获代理初始化/执行异常，必要时回退无效卡并记录脱敏node_error，尽量转为终态；不保存异常正文。
+预算、连续相同问题、振荡、轮数或证据耗尽可升级。本事件有缺口、且卡上没有**属于同一 PR** 的补查证据（`retrieved_round>0` 且 locator 指向本事件的仓库与编号）时，`pass` 改判 `escalate`（`guard=evidence`，原因 `evidence:<reason>`）；满足条件才解除，仍记录在 `evidence_completeness`。别处的、其他 PR 的或无法归属的材料都不解除缺口。截断与被舍弃材料只记录，不阻止放行。共享_AgentNode捕获代理初始化/执行异常，必要时回退无效卡并记录脱敏node_error，尽量转为终态；不保存异常正文。
 
 ## 状态与副作用
 

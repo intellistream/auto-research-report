@@ -1,0 +1,36 @@
+[
+  {
+    "step": 1,
+    "kind": "llm",
+    "role": "research",
+    "round": 0,
+    "card_id": "A7-source-contracts",
+    "request_hash": "1fbda39bdd63226c0cde778cb8484d4b21daf57d76608f055fe72eb658140a3a",
+    "tool": null,
+    "args": null,
+    "tokens": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "usage_estimated": false,
+    "elapsed_seconds": 3.060543699990376,
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "status": "error"
+  },
+  {
+    "step": 2,
+    "kind": "llm",
+    "role": "research",
+    "round": 0,
+    "card_id": "A7-source-contracts",
+    "request_hash": "4dcdc9ba495c00242b42e9314f98942748f018da58d043207e4fe895cea30e39",
+    "tool": null,
+    "args": null,
+    "tokens": 0,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "usage_estimated": false,
+    "elapsed_seconds": 1.526198600011412,
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "status": "error"
+  }
+]

@@ -2,6 +2,7 @@ from sage.foundation import FlatMapFunction
 
 from sage_vllm_daily.agents import Budget
 from sage_vllm_daily.contracts.stages import AnalyzedBatch
+from sage_vllm_daily.evidence_upgrade import CONFLICT, merge_same_locator
 from sage_vllm_daily.review.fakes import demo_agents
 from sage_vllm_daily.runtime.card import CardBatch, CardMessage, EmptyBatch, GraphTrace, _fail
 from sage_vllm_daily.schemas import (
@@ -50,7 +51,11 @@ class ExplodeCards(FlatMapFunction):
                     budget.max_tool_calls, self.guard.max_tool_calls_per_card
                 )
                 budget.max_seconds = min(budget.max_seconds, self.guard.max_seconds_per_card)
-                if isinstance(card, EvidenceCard) and not card.evidence_items:
+                if (
+                    isinstance(card, EvidenceCard)
+                    and not card.evidence_items
+                    and batch.get("body_semantics", "single_material") == "single_material"
+                ):
                     card.evidence_items.append(
                         EvidenceItem(
                             item_id=f"{card.card_id}:body",
@@ -63,7 +68,13 @@ class ExplodeCards(FlatMapFunction):
                     )
                 unique = {}
                 for item in card.evidence_items:
-                    unique.setdefault(item.locator, item)
+                    current = unique.get(item.locator)
+                    if current is None:
+                        unique[item.locator] = item
+                        continue
+                    action, merged, _ = merge_same_locator(current, item)
+                    if action != CONFLICT:
+                        unique[item.locator] = merged
                 card.evidence_items = list(unique.values())
                 if self.demo and isinstance(card, EvidenceCard):
                     message.card = demo_agents(card, budget)[0]

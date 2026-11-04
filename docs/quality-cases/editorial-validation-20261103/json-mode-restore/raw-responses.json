@@ -1,0 +1,54 @@
+[
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-90fbc0a6c6e9e6fc",
+      "object": "chat.completion",
+      "created": 1793680587,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"headline.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"a call's images\",\n          \"text_object\": \"单次调用中的多张图片\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1明确陈述'packs a call's images into shared passes'，与断言'将单次调用中的多张图片打包到共享路径中执行'完全一致。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"location.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"run the ViT and aligner\",\n          \"text_object\": \"编码与对齐环节\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1指出'run the ViT and aligner'，断言将其翻译为'编码与对齐环节'（ViT和aligner的功能），且限定在'处理多张图片调用的'场景下，与原文'even when a call carries several images'一致。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"problem.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"_process_image_input\",\n          \"text_object\": \"旧路径\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"each one pays for its own kernel launches\",\n          \"text_object\": \"每次调用产生多次内核启动开销\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s2明确说明'_process_image_input loops over images'（旧路径循环）导致'each one pays for its own kernel launches'（每个图片支付自己的内核启动开销），断言准确概括了这一因果关系。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"method.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"a call's images\",\n          \"text_object\": \"一次调用中的多张图片\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"the path V4.1's encoder CUDA graphs already use\",\n          \"text_object\": \"V4.1编码器CUDA图已使用的路径\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1陈述'packs a call's images into shared passes through `forward_packed`, the path V4.1's encoder CUDA graphs already use'，断言完整复述了打包动作及该路径是V4.1编码器CUDA图已使用的路径这一事实。\",\n      \"verdict\": \"supported\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 3498,
+        "total_tokens": 4342,
+        "completion_tokens": 844,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 155.1254726946354,
+        "generation_time_ms": 4746.826690621674,
+        "queue_time_ms": 42.78746712952852,
+        "mean_itl_ms": 5.630873891603409,
+        "tokens_per_second": 172.17630280361814,
+        "speculative_decoding": null
+      }
+    }
+  }
+]

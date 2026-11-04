@@ -3,25 +3,31 @@
 import hashlib
 import json
 import unicodedata
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import AwareDatetime, Field, HttpUrl, model_validator
 
+from sage_vllm_daily.contracts.base import Contract as Contract
+from sage_vllm_daily.contracts.base import NonEmptyText as NonEmptyText
+from sage_vllm_daily.contracts.card_content import CardReportContent, report_input_digest
+from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.evidence import EvidenceCardV2 as BaseEvidenceCardV2
 
 Repository = Literal["vllm-project/vllm", "vllm-project/vllm-ascend"]
-NonEmptyText = Annotated[str, Field(min_length=1, pattern=r"\S")]
 ReviewField = Literal[
-    "problem", "mechanism", "performance", "conditions", "limitations", "format", "relevance"
+    "problem",
+    "mechanism",
+    "performance",
+    "conditions",
+    "limitations",
+    "format",
+    "relevance",
+    "report_section",
 ]
 IssueType = Literal[
     "unsupported", "overclaim", "number_mismatch", "condition_missing", "evidence_gap", "format"
 ]
 ReviewStatus = Literal["needs_review", "auto_passed", "escalated"]
-
-
-class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class EvidenceItem(Contract):
@@ -39,6 +45,9 @@ class EvidenceItem(Contract):
     text: NonEmptyText
     retrieved_at: AwareDatetime
     retrieved_round: int = Field(ge=0, strict=True)
+    # The text is a prefix of the material at `locator`, not the whole of it. A
+    # later observation may extend it in place; see evidence_upgrade.
+    truncated: bool = Field(default=False, strict=True)
 
 
 class ReviewIssue(Contract):
@@ -46,6 +55,7 @@ class ReviewIssue(Contract):
     card_id: NonEmptyText
     field: ReviewField
     claim: NonEmptyText
+    reason: NonEmptyText | None = None
     issue_type: IssueType
     target: Literal["search", "research", "human"]
     search_hint: NonEmptyText | None = None
@@ -145,11 +155,20 @@ class ReviewState(Contract):
     revision_notes: dict[NonEmptyText, RevisionNote] = Field(default_factory=dict)
     final_status: Literal["pending", "passed", "escalated"] = "pending"
     review_status: ReviewStatus = "needs_review"
+    report_section: ReportSectionAssignment | None = None
 
     def check_review_references(self, card_id: str) -> None:
         items = {item.item_id: item for item in self.evidence_items}
         if len(items) != len(self.evidence_items):
             raise ValueError("Duplicate evidence item IDs")
+        if self.report_section is not None:
+            if not set(self.report_section.evidence_item_ids) <= items.keys():
+                raise ValueError("Unknown classification evidence IDs")
+            origin = getattr(self, "origin", None)
+            is_paper = getattr(origin, "kind", None) == "paper"
+            section = self.report_section.section_id
+            if section is not None and (section == "papers") != is_paper:
+                raise ValueError("Classification conflicts with source kind")
         if any(item.retrieved_round > self.round for item in items.values()):
             raise ValueError("Evidence retrieved_round must not exceed card round")
         previous_round = -1
@@ -221,6 +240,7 @@ class EvidenceCard(ReviewState):
     analysis: Analysis
     analysis_source: Literal["fixture", "llm"]
     model: str | None = None
+    report_content: CardReportContent | None = None
 
     @property
     def card_id(self) -> str:
@@ -238,6 +258,21 @@ class EvidenceCard(ReviewState):
                 )
         return self
 
+    @model_validator(mode="after")
+    def check_report_content(self):
+        if self.report_content is None:
+            return self
+        content = self.report_content
+        if content.card_id != self.card_id:
+            raise ValueError("report_content belongs to another card")
+        if content.input_digest != report_input_digest(self.model_dump(mode="json")):
+            raise ValueError("report_content is stale for this event, analysis or evidence")
+        sources = {item.item_id: item.text for item in self.evidence_items}
+        for source_id, text in content.packet.sources.items():
+            if sources.get(source_id) != text:
+                raise ValueError("report_content source does not match card evidence_items")
+        return self
+
 
 class EvidenceCardV2(BaseEvidenceCardV2, ReviewState):
     """Add loop state without duplicating v2 claims, measurements or source validation."""
@@ -248,6 +283,23 @@ class EvidenceCardV2(BaseEvidenceCardV2, ReviewState):
     def check_review(self):
         self.check_review_references(self.card_id)
         return self
+
+
+def card_pull_request(card) -> tuple[str, int] | None:
+    """The pull request a card belongs to, from its origin (v2) or event (v1).
+
+    Both live here because search and review must agree on what "this card's PR"
+    means: an item found at another PR is another event's evidence.
+    """
+    origin = getattr(card, "origin", None)
+    if getattr(origin, "kind", None) == "github_pr":
+        return origin.repository, origin.pr_number
+    event = getattr(card, "event", None)
+    repository = getattr(event, "repository", None)
+    number = getattr(event, "pr_number", None)
+    if not repository or number is None:
+        return None
+    return repository, number
 
 
 def card_content_hash(card: EvidenceCard | BaseEvidenceCardV2) -> str:
@@ -272,6 +324,10 @@ def card_content_hash(card: EvidenceCard | BaseEvidenceCardV2) -> str:
         )
     else:
         raise TypeError("card_content_hash requires an EvidenceCard or EvidenceCardV2")
+
+    assignment = getattr(card, "report_section", None)
+    if assignment is not None:
+        content["report_section"] = assignment.model_dump(exclude={"status", "verification"})
 
     def without_references(value):
         if isinstance(value, dict):

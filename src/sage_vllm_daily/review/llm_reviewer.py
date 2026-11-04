@@ -135,6 +135,8 @@ def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
     for index, text in enumerate(sorted(limitations)):
         add(f"limitations.{index}", "limitations", text)
     content = card.analysis if isinstance(card, EvidenceCard) else card
+    # Placement has its own source-bound, short-input verification. Never put its
+    # enums or long policy into every prose/measurement review group.
     if not content.relevant:
         units, fields, limitations = [], {}, set()
         add(
@@ -187,6 +189,14 @@ def _group_payload(payload: dict, group: str, units: list[dict]) -> dict:
         **payload,
         "group": group,
         "units": units,
+        # Exact qualifications must remain visible to every group: the response
+        # validator requires a verbatim limitation_quote, not a truncated summary.
+        # These are card assertions to verify, never independent evidence.
+        "read_only_limitations": [
+            {"unit_id": unit["unit_id"], "text": _claim_text(unit["content"])}
+            for unit in payload["units"]
+            if unit["field"] == "limitations" and unit["unit_id"] not in ids
+        ],
         "read_only_context": [
             {
                 "unit_id": unit["unit_id"],
@@ -305,6 +315,10 @@ def _response_schema(card, units, limitations, previous, trace, budget):
                     raw = {**raw, "problem": None}  # Even malformed problems are irrelevant.
                 try:
                     unit = _UnitJudgment.model_validate(raw)
+                    if scope[unit_id]["field"] == "report_section" and unit.problem is not None:
+                        if unit.problem.issue_type != "evidence_gap":
+                            unit.problem.target = "research"
+                            unit.problem.search_hint = None
                     if scope[unit_id]["field"] == "relevance":
                         if unit.verdict == "partial":
                             raise ValueError("Relevance requires a binary judgment")
@@ -487,6 +501,7 @@ class LLMReviewer:
                             card_id=card.card_id,
                             field=field,
                             claim=claim,
+                            reason=problem.reason,
                             issue_type=problem.issue_type,
                             target=problem.target,
                             severity=problem.severity,

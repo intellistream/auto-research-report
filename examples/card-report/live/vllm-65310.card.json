@@ -1,0 +1,386 @@
+{
+  "evidence_items": [
+    {
+      "item_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+      "source_type": "pr_body",
+      "locator": "https://github.com/vllm-project/vllm/pull/65310",
+      "text": "## Purpose\n\nFor MiniMax-M3 checkpoints with FP8 attention projections, the decoder layer runs the input RMSNorm and then a separate per-token FP8 quantization of its output for `qkv_proj`. This fuses the two on ROCm: the RMSNorm kernel writes the per-token FP8 activation and scales directly. Adds a pytest in `tests/kernels/test_minimax_m3_amd_ops.py` against a torch per-token quant.\n\n## Test Result\n\n- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed.\n- Profile (TP4): norm + quant 14.2 → 11.1 ms per ~12.6k-token step (−1.5%); decode-64 steps about −2.2%. Full pass 118.1% of a B200 reference, MMMU 0.679.\n\nRelated: #62509 (MiniMax-M3.1 MXFP8 qkv input quant in the norm) and #61119 touch the same decoder-layer norm; whichever lands later rebases.\n",
+      "retrieved_at": "2026-11-03T06:22:13.512522Z",
+      "retrieved_round": 0,
+      "truncated": false
+    },
+    {
+      "item_id": "github:pull:vllm-project/vllm:65310:files:e79f26fe956fb0b657a9341df6cf077643046f02:3f1a4bfea07126c51d97b41c8f424bea58bcbe548e5d04dbb6ecfef55381b16e",
+      "source_type": "diff",
+      "locator": "https://github.com/vllm-project/vllm/pull/65310/files",
+      "text": "{\"base_sha\": \"a801d9ea3aa501be236c9e5f6e9c8f6c4335b057\", \"files\": [{\"additions\": 45, \"deletions\": 0, \"filename\": \"tests/kernels/test_minimax_m3_amd_ops.py\", \"status\": \"modified\"}, {\"additions\": 7, \"deletions\": 0, \"filename\": \"vllm/envs.py\", \"status\": \"modified\"}, {\"additions\": 38, \"deletions\": 1, \"filename\": \"vllm/models/minimax_m3/amd/model.py\", \"status\": \"modified\"}, {\"additions\": 2, \"deletions\": 0, \"filename\": \"vllm/models/minimax_m3/amd/ops/__init__.py\", \"status\": \"modified\"}, {\"additions\": 98, \"deletions\": 0, \"filename\": \"vllm/models/minimax_m3/amd/ops/gemma_rmsnorm.py\", \"status\": \"modified\"}], \"head_sha\": \"e79f26fe956fb0b657a9341df6cf077643046f02\"}",
+      "retrieved_at": "2026-11-03T06:22:17.997188Z",
+      "retrieved_round": 0,
+      "truncated": false
+    }
+  ],
+  "round": 0,
+  "review_history": [],
+  "revision_notes": {},
+  "final_status": "pending",
+  "review_status": "needs_review",
+  "event": {
+    "schema_version": "1.0",
+    "event_id": "github:pull:vllm-project/vllm:65310:opened:2026-11-03T05:49:29+00:00",
+    "repository": "vllm-project/vllm",
+    "pr_number": 65310,
+    "title": "[ROCm][MiniMax-M3] Fuse qkv_proj's per-token FP8 input quant into the input RMSNorm",
+    "url": "https://github.com/vllm-project/vllm/pull/65310",
+    "event_type": "opened",
+    "occurred_at": "2026-11-03T05:49:29Z",
+    "observed_at": "2026-11-03T06:22:13.512522Z",
+    "status": "open",
+    "body": "Source: https://github.com/vllm-project/vllm/pull/65310\nCaptured: 2026-11-03T06:22:13.512522+00:00\nTemporality: captured_state_only\n## Purpose\n\nFor MiniMax-M3 checkpoints with FP8 attention projections, the decoder layer runs the input RMSNorm and then a separate per-token FP8 quantization of its output for `qkv_proj`. This fuses the two on ROCm: the RMSNorm kernel writes the per-token FP8 activation and scales directly. Adds a pytest in `tests/kernels/test_minimax_m3_amd_ops.py` against a torch per-token quant.\n\n## Test Result\n\n- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed.\n- Profile (TP4): norm + quant 14.2 → 11.1 ms per ~12.6k-token step (−1.5%); decode-64 steps about −2.2%. Full pass 118.1% of a B200 reference, MMMU 0.679.\n\nRelated: #62509 (MiniMax-M3.1 MXFP8 qkv input quant in the norm) and #61119 touch the same decoder-layer norm; whichever lands later rebases.\n",
+    "provenance": "github"
+  },
+  "analysis": {
+    "relevant": true,
+    "relevance_reason": "该PR通过融合RMSNorm与FP8量化操作，减少了计算步骤和内存访问，直接针对推理性能优化。",
+    "category": "kernel",
+    "problem": "在MiniMax-M3检查点的FP8注意力投影中，解码层原本先执行输入RMSNorm，随后对输出进行独立的每令牌FP8量化，导致额外的计算和内存访问开销。",
+    "mechanism": "在ROCm平台上，将RMSNorm内核与每令牌FP8量化融合，使RMSNorm内核直接写入每令牌FP8激活值和缩放因子，从而消除中间步骤。",
+    "evidence_level": "microbenchmark",
+    "performance_summary": "在MI355X上，融合后的操作耗时从21.9 µs降至21.6 + 13.0 µs（M=1）和137 µs vs 150 + 57 µs（M=17,424）；在TP4上，norm + quant步骤从14.2 ms降至11.1 ms（约12.6k-token步骤，−1.5%），decode-64步骤约−2.2%。",
+    "limitations": [
+      "性能数据仅针对ROCm平台（MI355X和TP4），未提供其他硬件（如NVIDIA GPU）的测试结果。",
+      "端到端性能提升（如decode-64步骤−2.2%）基于特定配置，可能不适用于所有工作负载。",
+      "FP8值在最多14个元素中与基准测试存在差异，未明确说明对最终模型精度的影响。"
+    ],
+    "evidence_quotes": [
+      "For MiniMax-M3 checkpoints with FP8 attention projections, the decoder layer runs the input RMSNorm and then a separate per-token FP8 quantization of its output for `qkv_proj`. This fuses the two on ROCm: the RMSNorm kernel writes the per-token FP8 activation and scales directly. Adds a pytest in `tests/kernels/test_minimax_m3_amd_ops.py` against a torch per-token quant.",
+      "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed.\n- Profile (TP4): norm + quant 14.2 → 11.1 ms per ~12.6k-token step (−1.5%); decode-64 steps about −2.2%. Full pass 118.1% of a B200 reference, MMMU 0.679."
+    ]
+  },
+  "analysis_source": "llm",
+  "model": "Qwen/Qwen3.5-35B-A3B",
+  "report_content": {
+    "intro": "MiniMax-M3 的 FP8 attention 投影原先先执行 input RMSNorm，再进行独立的逐 token FP8 量化。本次在 ROCm 上将两步融合，由 RMSNorm 内核直接输出 FP8 激活值与缩放系数。",
+    "text": "MiniMax-M3 的 FP8 attention 投影原先先执行 input RMSNorm，再进行独立的逐 token FP8 量化。本次在 ROCm 上将两步融合，由 RMSNorm 内核直接输出 FP8 激活值与缩放系数。\n\n测试条件：MI355X单次调用测试。在M=1条件下，norm+quant的耗时从原有两步分离执行的34.6 μs（由21.6 μs+13.0 μs相加）变为融合执行的21.9 μs。在M=17,424条件下，norm+quant的耗时从原有两步分离执行的207 μs（由150 μs+57 μs相加）变为融合执行的137 μs。\n\n测试条件：TP4配置，每步约12.6k token。norm+quant阶段的耗时从原方案的14.2 ms变为修改后的11.1 ms；这里报告的是内核与阶段耗时，不能据此换算服务吞吐提升；不将口径尚未明确的其他百分比混入该对照。\n\n测试条件：MI355X正确性检查。residual与scales的一致性：逐位相等。FP8数值的一致性：在5200万个元素中最多14个不同。作者报告的pytest用例的通过数量为39 项。",
+    "spans": [
+      {
+        "unit_id": "m1",
+        "context_id": "kernel",
+        "start": 136,
+        "end": 209,
+        "text_digest": "11bc25742504a9ddfd40a97d059ca4fc11b2a89704db504ea2deea203ea117ee",
+        "unit_digest": "fbeb4669e383cc25c3e8449b63d5b266b268156008aae9b3fbe87d471c20073a",
+        "source_refs": [
+          {
+            "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+            "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+          }
+        ]
+      },
+      {
+        "unit_id": "m17424",
+        "context_id": "kernel",
+        "start": 209,
+        "end": 282,
+        "text_digest": "e109727eb338d41d846f310555ac7cf99b06dfd94bd33a088ab506f178ba4f07",
+        "unit_digest": "6e014b70b0deec22d164a69ebe23aeec5ecd5040adfa69bc86784d280390a1cc",
+        "source_refs": [
+          {
+            "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+            "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+          }
+        ]
+      },
+      {
+        "unit_id": "profile1",
+        "context_id": "profile",
+        "start": 310,
+        "end": 398,
+        "text_digest": "38f73955ed08042a3d5e83201ac73169730e51438208ff21dfcfc78c85b512dc",
+        "unit_digest": "556073d6668fa94226054a6507e4c4d830a377ec8c9d4ca7851a5f628f3e9aa4",
+        "source_refs": [
+          {
+            "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+            "quote": "- Profile (TP4): norm + quant 14.2 → 11.1 ms per ~12.6k-token step (−1.5%); decode-64 steps about −2.2%. Full pass 118.1% of a B200 reference, MMMU 0.679."
+          }
+        ]
+      },
+      {
+        "unit_id": "residual_scales",
+        "context_id": "correctness",
+        "start": 417,
+        "end": 442,
+        "text_digest": "f44a82cfb9d170cd046dd37defd663e6fa1ee3b93d5a7933c9798c0cb9421f8b",
+        "unit_digest": "6db24c2d9dba0377e76fe68ad313411c7537fee242b8998b33e1b9978e97b50d",
+        "source_refs": [
+          {
+            "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+            "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+          }
+        ]
+      },
+      {
+        "unit_id": "fp8",
+        "context_id": "correctness",
+        "start": 442,
+        "end": 470,
+        "text_digest": "969e27fa08413c3c373bf1de19b79496c14f7c1a7b1bd43e4526c7e9e95a5c13",
+        "unit_digest": "12a1433aee0f29e0abbff550579193da481cd7d779184644122a975e82aaaaf8",
+        "source_refs": [
+          {
+            "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+            "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+          }
+        ]
+      },
+      {
+        "unit_id": "pytest",
+        "context_id": "correctness",
+        "start": 470,
+        "end": 494,
+        "text_digest": "c27377988f8ac33f05e64bb5a3255106e1dd11c8ea2de48e40e79983231fd7ac",
+        "unit_digest": "6346e0ad57048c78278576c88dc1dd3621068ab5fbbee9fd035eacdf1e94694a",
+        "source_refs": [
+          {
+            "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+            "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+          }
+        ]
+      }
+    ],
+    "packet_digest": "ba4d02cff161d655816d6ac294ced2840c3b4390817513bface38a0e70570139",
+    "intro_digest": "ec103405a7b1db579408e663676aec771e7c5e587276351d7a88b1731523c227",
+    "schema_version": "1.0",
+    "card_id": "github:pull:vllm-project/vllm:65310:opened:2026-11-03T05:49:29+00:00",
+    "input_digest": "0ed4b236e1b8c0c92ab205d0b381fe347bd55e353f1f7e7e7e53f4be142e50e5",
+    "packet": {
+      "sources": {
+        "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29": "## Purpose\n\nFor MiniMax-M3 checkpoints with FP8 attention projections, the decoder layer runs the input RMSNorm and then a separate per-token FP8 quantization of its output for `qkv_proj`. This fuses the two on ROCm: the RMSNorm kernel writes the per-token FP8 activation and scales directly. Adds a pytest in `tests/kernels/test_minimax_m3_amd_ops.py` against a torch per-token quant.\n\n## Test Result\n\n- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed.\n- Profile (TP4): norm + quant 14.2 → 11.1 ms per ~12.6k-token step (−1.5%); decode-64 steps about −2.2%. Full pass 118.1% of a B200 reference, MMMU 0.679.\n\nRelated: #62509 (MiniMax-M3.1 MXFP8 qkv input quant in the norm) and #61119 touch the same decoder-layer norm; whichever lands later rebases.\n",
+        "github:pull:vllm-project/vllm:65310:files:e79f26fe956fb0b657a9341df6cf077643046f02:3f1a4bfea07126c51d97b41c8f424bea58bcbe548e5d04dbb6ecfef55381b16e": "{\"base_sha\": \"a801d9ea3aa501be236c9e5f6e9c8f6c4335b057\", \"files\": [{\"additions\": 45, \"deletions\": 0, \"filename\": \"tests/kernels/test_minimax_m3_amd_ops.py\", \"status\": \"modified\"}, {\"additions\": 7, \"deletions\": 0, \"filename\": \"vllm/envs.py\", \"status\": \"modified\"}, {\"additions\": 38, \"deletions\": 1, \"filename\": \"vllm/models/minimax_m3/amd/model.py\", \"status\": \"modified\"}, {\"additions\": 2, \"deletions\": 0, \"filename\": \"vllm/models/minimax_m3/amd/ops/__init__.py\", \"status\": \"modified\"}, {\"additions\": 98, \"deletions\": 0, \"filename\": \"vllm/models/minimax_m3/amd/ops/gemma_rmsnorm.py\", \"status\": \"modified\"}], \"head_sha\": \"e79f26fe956fb0b657a9341df6cf077643046f02\"}"
+      },
+      "contexts": [
+        {
+          "context_id": "kernel",
+          "conditions": [
+            "MI355X单次调用测试"
+          ],
+          "version_boundary": null
+        },
+        {
+          "context_id": "profile",
+          "conditions": [
+            "TP4配置，每步约12.6k token"
+          ],
+          "version_boundary": null
+        },
+        {
+          "context_id": "correctness",
+          "conditions": [
+            "MI355X正确性检查"
+          ],
+          "version_boundary": null
+        }
+      ],
+      "units": [
+        {
+          "kind": "comparison",
+          "unit_id": "m1",
+          "context_id": "kernel",
+          "subject": "norm+quant",
+          "metric": "耗时",
+          "conditions": [
+            "M=1"
+          ],
+          "source_refs": [
+            {
+              "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+              "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+            }
+          ],
+          "caveats": [],
+          "baseline": {
+            "label": "原有两步分离执行",
+            "value": {
+              "value": "34.6",
+              "unit": "μs",
+              "origin": "calculated",
+              "operands": [
+                {
+                  "value": "21.6",
+                  "unit": "μs",
+                  "origin": "observed",
+                  "operands": []
+                },
+                {
+                  "value": "13.0",
+                  "unit": "μs",
+                  "origin": "observed",
+                  "operands": []
+                }
+              ]
+            }
+          },
+          "candidate": {
+            "label": "融合执行",
+            "value": {
+              "value": "21.9",
+              "unit": "μs",
+              "origin": "observed",
+              "operands": []
+            }
+          },
+          "value": null,
+          "predicate": null
+        },
+        {
+          "kind": "comparison",
+          "unit_id": "m17424",
+          "context_id": "kernel",
+          "subject": "norm+quant",
+          "metric": "耗时",
+          "conditions": [
+            "M=17,424"
+          ],
+          "source_refs": [
+            {
+              "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+              "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+            }
+          ],
+          "caveats": [],
+          "baseline": {
+            "label": "原有两步分离执行",
+            "value": {
+              "value": "207",
+              "unit": "μs",
+              "origin": "calculated",
+              "operands": [
+                {
+                  "value": "150",
+                  "unit": "μs",
+                  "origin": "observed",
+                  "operands": []
+                },
+                {
+                  "value": "57",
+                  "unit": "μs",
+                  "origin": "observed",
+                  "operands": []
+                }
+              ]
+            }
+          },
+          "candidate": {
+            "label": "融合执行",
+            "value": {
+              "value": "137",
+              "unit": "μs",
+              "origin": "observed",
+              "operands": []
+            }
+          },
+          "value": null,
+          "predicate": null
+        },
+        {
+          "kind": "comparison",
+          "unit_id": "profile1",
+          "context_id": "profile",
+          "subject": "norm+quant阶段",
+          "metric": "耗时",
+          "conditions": [],
+          "source_refs": [
+            {
+              "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+              "quote": "- Profile (TP4): norm + quant 14.2 → 11.1 ms per ~12.6k-token step (−1.5%); decode-64 steps about −2.2%. Full pass 118.1% of a B200 reference, MMMU 0.679."
+            }
+          ],
+          "caveats": [
+            "这里报告的是内核与阶段耗时，不能据此换算服务吞吐提升；不将口径尚未明确的其他百分比混入该对照。"
+          ],
+          "baseline": {
+            "label": "原方案",
+            "value": {
+              "value": "14.2",
+              "unit": "ms",
+              "origin": "observed",
+              "operands": []
+            }
+          },
+          "candidate": {
+            "label": "修改后",
+            "value": {
+              "value": "11.1",
+              "unit": "ms",
+              "origin": "observed",
+              "operands": []
+            }
+          },
+          "value": null,
+          "predicate": null
+        },
+        {
+          "kind": "statement",
+          "unit_id": "residual_scales",
+          "context_id": "correctness",
+          "subject": "residual与scales",
+          "metric": "一致性",
+          "conditions": [],
+          "source_refs": [
+            {
+              "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+              "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+            }
+          ],
+          "caveats": [],
+          "baseline": null,
+          "candidate": null,
+          "value": null,
+          "predicate": "逐位相等。"
+        },
+        {
+          "kind": "statement",
+          "unit_id": "fp8",
+          "context_id": "correctness",
+          "subject": "FP8数值",
+          "metric": "一致性",
+          "conditions": [],
+          "source_refs": [
+            {
+              "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+              "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+            }
+          ],
+          "caveats": [],
+          "baseline": null,
+          "candidate": null,
+          "value": null,
+          "predicate": "在5200万个元素中最多14个不同。"
+        },
+        {
+          "kind": "observation",
+          "unit_id": "pytest",
+          "context_id": "correctness",
+          "subject": "作者报告的pytest用例",
+          "metric": "通过数量",
+          "conditions": [],
+          "source_refs": [
+            {
+              "source_id": "github:pull:vllm-project/vllm:65310:body:0c0cdad7257be8b5d60cce317f9664e1df0cfbd0083a6a1108706b6788f65e29",
+              "quote": "- Unit (MI355X): residual and scales bitwise equal; FP8 values differ in at most 14 of 52M elements; per call 21.9 µs vs 21.6 + 13.0 µs (M=1), 137 µs vs 150 + 57 µs (M=17,424). Pytest: 39 passed."
+            }
+          ],
+          "caveats": [],
+          "baseline": null,
+          "candidate": null,
+          "value": {
+            "value": "39",
+            "unit": "项",
+            "origin": "observed",
+            "operands": []
+          },
+          "predicate": null
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,155 @@
+{
+  "$defs": {
+    "SourceLink": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "url"
+      ],
+      "title": "SourceLink",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "chapter": {
+      "enum": [
+        "startup",
+        "scheduling",
+        "prefill",
+        "pd_transfer",
+        "decode",
+        "speculative",
+        "output",
+        "papers"
+      ],
+      "title": "Chapter",
+      "type": "string"
+    },
+    "title_zh": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Title Zh",
+      "type": "string"
+    },
+    "body": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Body"
+    },
+    "body_source": {
+      "anyOf": [
+        {
+          "enum": [
+            "assembled_report_content",
+            "analysis_projection"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Body Source"
+    },
+    "problem": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Problem"
+    },
+    "optimization": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Optimization"
+    },
+    "effects_and_limits": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Effects And Limits"
+    },
+    "source_links": {
+      "items": {
+        "$ref": "#/$defs/SourceLink"
+      },
+      "minItems": 1,
+      "title": "Source Links",
+      "type": "array"
+    },
+    "diagram_nodes": {
+      "items": {
+        "enum": [
+          "startup",
+          "scheduling",
+          "prefill",
+          "pd_transfer",
+          "decode",
+          "speculative",
+          "output_return",
+          "resource_reclaim"
+        ],
+        "type": "string"
+      },
+      "title": "Diagram Nodes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "chapter",
+    "title_zh",
+    "source_links",
+    "diagram_nodes"
+  ],
+  "title": "ReportContent",
+  "type": "object"
+}

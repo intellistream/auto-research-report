@@ -1,0 +1,10 @@
+{
+  "algorithm": "SHA-256",
+  "created_at_utc": "2026-11-03T05:41:49.198758+00:00",
+  "files": {
+    "pre-loop-assessment.json": "b99aea5447c1a54b5915639b75643206a0cb85956e1297a8ea3e828f6eb64132",
+    "pre-loop-assessment.md": "08b1027891f9abd763d9de7e31d2bc74287d7cbacae40992fcabc6b9ddcfefb8",
+    "post-loop-assessment.json": "33665c2a9d45ee54912e4bd48fa982b3fb24f3b4ffbeb6695d155ba5c0dd42f6",
+    "post-loop-assessment.md": "e5c74f02e0e5528be77a786c25f557ea16fd05cd38d579aff9e71e92ccdc3e70"
+  }
+}

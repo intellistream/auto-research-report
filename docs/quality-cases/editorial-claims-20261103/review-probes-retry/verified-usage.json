@@ -1,0 +1,53 @@
+{
+  "a7": {
+    "research": {
+      "requests": 5,
+      "prompt_tokens": 9996,
+      "completion_tokens": 1597,
+      "total_tokens": 11593,
+      "usage_estimated": false
+    },
+    "review": {
+      "requests": 2,
+      "prompt_tokens": 4351,
+      "completion_tokens": 715,
+      "total_tokens": 5066,
+      "usage_estimated": false
+    }
+  },
+  "transfer": {
+    "research": {
+      "requests": 2,
+      "prompt_tokens": 4854,
+      "completion_tokens": 791,
+      "total_tokens": 5645,
+      "usage_estimated": false
+    },
+    "review": {
+      "requests": 2,
+      "prompt_tokens": 5031,
+      "completion_tokens": 738,
+      "total_tokens": 5769,
+      "usage_estimated": false
+    }
+  },
+  "probe_retry": {
+    "requests": 2,
+    "http_status_codes": [
+      502,
+      502
+    ],
+    "server_token_usage_available": false,
+    "identifier_labels_absent_from_user_payloads": true,
+    "fingerprint_changes": [
+      {
+        "batch": 1,
+        "changed_files": []
+      },
+      {
+        "batch": 2,
+        "changed_files": []
+      }
+    ]
+  }
+}

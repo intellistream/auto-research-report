@@ -1,0 +1,89 @@
+[
+  {
+    "run": "a7-run1",
+    "attempts": 7,
+    "http_statuses": [
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200
+    ],
+    "usage": {
+      "tokens": 19538,
+      "tool_calls": 0,
+      "seconds": 39.82344930000545
+    },
+    "claims": 7,
+    "issues": [
+      "missing_field",
+      "missing_coverage"
+    ]
+  },
+  {
+    "run": "transfer-run1",
+    "attempts": 4,
+    "http_statuses": [
+      200,
+      200,
+      200,
+      200
+    ],
+    "usage": {
+      "tokens": 12337,
+      "tool_calls": 0,
+      "seconds": 22.823744599998463
+    },
+    "claims": 1,
+    "issues": [
+      "claim_review_failed",
+      "claim_review_failed",
+      "claim_review_failed",
+      "claim_review_failed",
+      "missing_field",
+      "missing_field"
+    ]
+  },
+  {
+    "run": "a7-run2",
+    "attempts": 7,
+    "http_statuses": [
+      200,
+      200,
+      200,
+      200,
+      200,
+      200,
+      200
+    ],
+    "usage": {
+      "tokens": 20182,
+      "tool_calls": 0,
+      "seconds": 34.229836900005466
+    },
+    "claims": 8,
+    "issues": [
+      "missing_field",
+      "missing_coverage"
+    ]
+  },
+  {
+    "run": "transfer-run2",
+    "attempts": 4,
+    "http_statuses": [
+      200,
+      200,
+      200,
+      200
+    ],
+    "usage": {
+      "tokens": 12075,
+      "tool_calls": 0,
+      "seconds": 22.837699699986842
+    },
+    "claims": 5,
+    "issues": []
+  }
+]

@@ -1,0 +1,33 @@
+{
+  "origin_run": "20261103T075354Z-975ac0fc-4cf4-449b-a3ce-2cccaf40a4da",
+  "cards": [
+    {
+      "card_id": "github:pull:vllm-project/vllm:65300:opened:2026-11-03T04:24:38+00:00",
+      "case": "vllm-65300",
+      "source_url": "https://github.com/vllm-project/vllm/pull/65300",
+      "call_id": "vllm-65300-r1-protected",
+      "creation": "new_card_from_archived_event_and_Codex_reviewed_outline",
+      "text_unchanged": true,
+      "final_status": "pending"
+    },
+    {
+      "card_id": "github:pull:vllm-project/vllm-ascend:20726:opened:2026-11-03T03:19:00+00:00",
+      "case": "vllm-ascend-20726",
+      "source_url": "https://github.com/vllm-project/vllm-ascend/pull/20726",
+      "call_id": "vllm-ascend-20726-r1-protected",
+      "creation": "attach_to_preserved_initial_card",
+      "text_unchanged": true,
+      "final_status": "pending"
+    },
+    {
+      "card_id": "github:pull:vllm-project/vllm:65310:opened:2026-11-03T05:49:29+00:00",
+      "case": "vllm-65310",
+      "source_url": "https://github.com/vllm-project/vllm/pull/65310",
+      "call_id": "vllm-65310-r1-protected",
+      "creation": "attach_to_preserved_initial_card",
+      "text_unchanged": true,
+      "final_status": "pending"
+    }
+  ],
+  "note": "Actual Qwen intro and protected results; no model rerun. GC lacked a successful initial Card and is explicitly imported from archived metadata and checked outline. Pending review states are not promoted to auto_passed."
+}

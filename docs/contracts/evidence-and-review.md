@@ -79,9 +79,14 @@ locator: NonEmptyText
 text: NonEmptyText
 retrieved_at: AwareDatetime
 retrieved_round: int = Field(ge=0, strict=True)
+truncated: bool = Field(default=False, strict=True)
 ```
 
+`truncated` 表示 `text` 只是 `locator` 处材料的前缀。两个标识不能互换：归档项的 `item_id` 以 `{record}:{object}:sha256(全文)` 结尾，标识材料**版本**；在线补查的 `item_id` 是 `github:sha256([kind,locator,text])`，标识**这次观测**。二者永不相等，因此 `merge_same_locator` 不以 ID 相等为前提，而以版本证明为前提：只有补查文本的 sha256 等于归档 ID 末尾的摘要（与归档版本逐字节一致）时，才就地补齐文本并保留归档 `item_id`——补齐后 ID 与文本重新一致，历史引文（前缀片段）仍在全文内可核对。评论被编辑过则摘要不同，判为另一版本并拒绝，绝不覆盖已观测证据；没有归档摘要的观测项无法证明版本，同样不得覆盖。
+
 ### ReviewIssue
+
+`reason: NonEmptyText | None = None` 保留评审对具体错误的解释，旧记录缺省为 null。`claim` 仍是原句；fingerprint 仍只依赖 field、issue_type、claim，不因理由改写而重置无进展检测。Research 读取 reason 定位问题，但必须以原始证据核验，不能把 reason 当作证据。
 
 定义：[ReviewIssue(Contract)](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/schemas.py#L44)。以下保留源码字段、默认值和Field约束；继承字段参照基类。
 

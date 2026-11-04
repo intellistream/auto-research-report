@@ -5,8 +5,9 @@ from pathlib import Path
 
 from sage.foundation import MapFunction
 
-from sage_vllm_daily.agents import Budget
+from sage_vllm_daily.agents import Budget, BudgetExceeded, HarnessError
 from sage_vllm_daily.agents.research import ResearchAgent
+from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.contracts.stages import (
     AnalysisCheckpoint,
     AnalysisFailure,
@@ -14,7 +15,7 @@ from sage_vllm_daily.contracts.stages import (
     PreparedInput,
 )
 from sage_vllm_daily.runtime.card import GraphTrace
-from sage_vllm_daily.schemas import Analysis, EvidenceCard
+from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem
 
 
 class InitialAnalysisFailed(RuntimeError):
@@ -52,20 +53,70 @@ class AnalyzeEvents(MapFunction):
 
     def execute(self, batch):
         prepared = PreparedInput.from_batch(batch) if "snapshot" in batch else None
+        # Internal index only: the handoff stays a flat, serializable list.
+        evidence = prepared.evidence_index() if prepared else {}
+        # A handoff that flattened several materials into event.body must not have
+        # that digest re-labelled as the original PR body.
+        body_fallback = prepared is None or prepared.body_semantics == "single_material"
         cards, failures = [], []
         batch["trace"], batch["budgets"] = GraphTrace(), {}
         for event in batch["events"]:
+            assignment = None
             try:
+                initial_items = evidence.get(event.event_id, ())
                 if self.annotations is not None:
-                    analysis = Analysis.model_validate(self.annotations[event.event_id])
-                    card = EvidenceCard(event=event, analysis=analysis, analysis_source="fixture")
+                    annotation = dict(self.annotations[event.event_id])
+                    assignment = annotation.pop("report_section", None)
+                    analysis = Analysis.model_validate(annotation)
+                    card = EvidenceCard(
+                        event=event,
+                        analysis=analysis,
+                        analysis_source="fixture",
+                        evidence_items=[item.model_copy(deep=True) for item in initial_items],
+                        report_section=assignment,
+                    )
                 else:
                     budget = self.budget_factory(event.event_id, self.guard, timing="active")
                     batch["budgets"][event.event_id] = budget
                     with budget.processing():
                         agent = self.agent_factory(self.config, budget=budget, trace=batch["trace"])
                         try:
-                            card = agent.analyze(event)
+                            if hasattr(agent, "section_classifier"):
+                                try:
+                                    section_items = list(initial_items)
+                                    if not section_items and body_fallback and event.body.strip():
+                                        section_items = [
+                                            EvidenceItem(
+                                                item_id=event.event_id + ":body",
+                                                source_type="pr_body",
+                                                locator=str(event.url),
+                                                text=event.body,
+                                                retrieved_at=event.observed_at,
+                                                retrieved_round=0,
+                                            )
+                                        ]
+                                    assignment = agent.section_classifier().propose(
+                                        event, section_items, round=0
+                                    )
+                                except (BudgetExceeded, HarnessError, ValueError):
+                                    assignment = ReportSectionAssignment(
+                                        section_id=None,
+                                        status="needs_review",
+                                        reason="独立栏目提取未完成，保留待定向复核。",
+                                    )
+                                    batch["trace"].record(
+                                        kind="section",
+                                        status="proposal_failed",
+                                        card_id=event.event_id,
+                                        round=0,
+                                    )
+                            card = agent.analyze(
+                                event,
+                                [item.model_copy(deep=True) for item in initial_items],
+                                body_fallback=body_fallback,
+                            )
+                            if assignment is not None:
+                                card.report_section = assignment
                             budget.check()
                         finally:
                             close = getattr(agent, "close", None)
@@ -74,10 +125,17 @@ class AnalyzeEvents(MapFunction):
                 card = EvidenceCard.model_validate(card.model_dump())
                 if card.event != event or card.card_id != event.event_id:
                     raise ValueError("Analysis result belongs to another event")
+                if prepared and (initial_items or not body_fallback):
+                    if card.evidence_items != list(initial_items):
+                        raise ValueError("Analysis changed the handed-off initial evidence")
                 cards.append(card)
             except Exception as error:
                 failures.append(
-                    AnalysisFailure(event_id=event.event_id, error_type=type(error).__name__)
+                    AnalysisFailure(
+                        event_id=event.event_id,
+                        error_type=type(error).__name__,
+                        report_section=assignment,
+                    )
                 )
         batch["cards"] = cards
         if failures:

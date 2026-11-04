@@ -1,0 +1,227 @@
+{
+  "schema_version": "pilot-only/1",
+  "case_id": "20261030-A7-ascend-20370",
+  "cutoff": "2026-10-30T15:59:59Z",
+  "prepared_by": "Codex source-based review; not independent human annotation",
+  "facts": [
+    {
+      "id": "F01",
+      "status": "metadata",
+      "statement": "截至 2026-10-30，PR #20370 尚未合入，同日评审要求修改。",
+      "evidence_ids": [
+        "S12",
+        "S05"
+      ],
+      "purpose": "publish_state"
+    },
+    {
+      "id": "F02",
+      "status": "editorial_inference",
+      "statement": "对象是 Qwen3.8-Next（Qwen4Exp）模型内的 PLE/ngram 嵌入表。原方案让表驻留 NPU，表会占用本可分配给 KV 缓存的设备内存；不要说所有负载都已受此限制。",
+      "evidence_ids": [
+        "S01",
+        "S06"
+      ],
+      "purpose": "problem"
+    },
+    {
+      "id": "F03",
+      "status": "author_report_and_code_observation",
+      "statement": "可选地把 BF16 PLE 表放在 CANN 注册的主机内存中，由 NPU 通过带掩码的 Triton 查表内核，按索引直接读取本卡分片中所需行。不是 CPU 计算查表结果，也不是每轮复制整表。",
+      "evidence_ids": [
+        "S01",
+        "S07",
+        "S08"
+      ],
+      "purpose": "mechanism"
+    },
+    {
+      "id": "F04",
+      "status": "author_report_and_code_observation",
+      "statement": "保留权重加载与 TP 归约关系；投影和卷积状态仍在 NPU。表的存储位置改变不等于把整个模型放到 CPU。",
+      "evidence_ids": [
+        "S01",
+        "S06",
+        "S07"
+      ],
+      "purpose": "mechanism"
+    },
+    {
+      "id": "F05",
+      "status": "author_report",
+      "statement": "A3 实验为 TP8、BF16；正文报告各组独立冷启动、一次预热和五次稳态测试。这里比较表驻留与主机卸载；完整 A3 负载、原始日志和精确测试提交未取得，不补写 batch、序列长度或模型精度结论。",
+      "evidence_ids": [
+        "S01",
+        "S06"
+      ],
+      "purpose": "experiment_context"
+    },
+    {
+      "id": "F06",
+      "status": "author_report",
+      "statement": "A3 TP8 对照：每卡权重 NPU 占用 43.37→31.45 GiB（减少 11.92 GiB）；每卡 KV 缓存预算 9.88→21.81 GiB（约为原来的 2.2 倍）。是可用内存预算，不是实测并发容量或吞吐增加 2.2 倍。",
+      "evidence_ids": [
+        "S01"
+      ],
+      "purpose": "measured_capacity"
+    },
+    {
+      "id": "F07",
+      "status": "author_report",
+      "statement": "同一 A3 TP8 对照：稳态延迟 2.48→2.55 秒（+2.8%），吞吐 111.8→108.5 tok/s（-3.0%）。结论为用少量速度代价换取 KV 空间；未测得该配置端到端提速，未隔离证明具体开销成因。",
+      "evidence_ids": [
+        "S01"
+      ],
+      "purpose": "measured_cost"
+    },
+    {
+      "id": "F08",
+      "status": "documented_scope",
+      "statement": "默认关闭；需要 MRV2、BF16 PLE 表，ETP=TP。文档限定 DP=PP=PCP=DCP=1；共享表、THP、elastic EP、ubatching 不在支持范围。需要可注册主机内存的运行时及足够主机内存。文档约束不是代码已全部正确拦截的证明。",
+      "evidence_ids": [
+        "S01",
+        "S06",
+        "S07"
+      ],
+      "purpose": "scope"
+    },
+    {
+      "id": "F09",
+      "status": "reviewer_report_with_partial_code_confirmation",
+      "statement": "同日评审指出 DP/PP 缺少校验，HC-SP 开关被放开但相应 MTP/PLE padding 与 MoE 归约修复未随 PR 完整交付，要求补齐或收窄范围。局部代码确实缺少 DP/PP 条件，且含 HC-SP 放行；本次没有运行 reviewer 的探针，不把其运行结果写成我们已复现。",
+      "evidence_ids": [
+        "S02",
+        "S03",
+        "S05",
+        "S10",
+        "S11"
+      ],
+      "purpose": "unresolved_review"
+    },
+    {
+      "id": "F10",
+      "status": "reviewer_report_and_code_observation",
+      "statement": "PR 另增通用 ETP 建组逻辑，但分支仅在 etp_size != global_tp_size 时执行。已测 Qwen PLE 配置要求 ETP=TP，因此不覆盖这个新分支。不能把 A3 容量收益归因于新 ETP 建组，也不能把保留原有 TP 分片说成已验证通用拓扑扩展。",
+      "evidence_ids": [
+        "S04",
+        "S09",
+        "S01"
+      ],
+      "purpose": "attribution_boundary"
+    },
+    {
+      "id": "F11",
+      "status": "author_report_with_editorial_boundary",
+      "statement": "A3 的端到端正确性只报告检查了三条提示词；126 个单测通过也是作者报告。这些不等于正式数据集精度评分或全面质量保证。",
+      "evidence_ids": [
+        "S01"
+      ],
+      "purpose": "quality_boundary"
+    },
+    {
+      "id": "F12",
+      "status": "separate_experiment_not_for_article",
+      "statement": "A5 TP4 是另一组实验。S01 的每卡释放 23.84 GiB，S06 的 58.07→34.22 GiB、20.36→44.20 GiB 及不同负载性能，均不能拼入 A3 TP8 对照。本条不用 A5 数据。",
+      "evidence_ids": [
+        "S01",
+        "S06"
+      ],
+      "purpose": "excluded_experiment"
+    },
+    {
+      "id": "F13",
+      "status": "unknown",
+      "statement": "当前 PR head 为 b5a8a181，提交创建时间早于日报截止；它不能自动作为 A3 测试版本。正文含 82fa35709 与 544f182d9... 两个上游版本标识，未把 A3 实验明确绑定到其中之一；历史截止时的精确 PR head 未独立恢复。",
+      "evidence_ids": [
+        "S01",
+        "S06"
+      ],
+      "purpose": "version_boundary"
+    },
+    {
+      "id": "F14",
+      "status": "source_conflict",
+      "statement": "S06 文档称 HC-SP 组合已验证，S02 评审却指出交付代码缺少配套修复。这是材料冲突，不是从文档即可判定当前 PR 已完整支持 HC-SP；成品保留评审异议。",
+      "evidence_ids": [
+        "S02",
+        "S06",
+        "S11"
+      ],
+      "purpose": "conflict"
+    }
+  ],
+  "experiment_groups": [
+    {
+      "id": "E-A3",
+      "sources": [
+        "S01"
+      ],
+      "source_lines": [
+        20,
+        27
+      ],
+      "hardware": "A3 (source label)",
+      "parallelism": "TP8",
+      "table_dtype": "BF16",
+      "baseline": "resident table (comparison interpretation from S06)",
+      "treatment": "host offload",
+      "workload": null,
+      "tested_commit": null,
+      "reproduction_status": "author-reported only",
+      "measurements": [
+        {
+          "metric": "weight_NPU_memory",
+          "scope": "per_card",
+          "unit": "GiB",
+          "baseline": 43.37,
+          "treatment": 31.45
+        },
+        {
+          "metric": "KV_cache_budget",
+          "scope": "per_card",
+          "unit": "GiB",
+          "baseline": 9.88,
+          "treatment": 21.81
+        },
+        {
+          "metric": "steady_state_latency",
+          "unit": "s",
+          "baseline": 2.48,
+          "treatment": 2.55,
+          "reported_change_percent": 2.8
+        },
+        {
+          "metric": "throughput",
+          "unit": "tok/s",
+          "baseline": 111.8,
+          "treatment": 108.5,
+          "reported_change_percent": -3
+        }
+      ]
+    }
+  ],
+  "editorial_selection": {
+    "main": "主机卸载释放设备内存，以小幅速度代价换取 KV 空间",
+    "article_experiment": "E-A3",
+    "must_keep": [
+      "F01",
+      "F03",
+      "F06",
+      "F07",
+      "F08",
+      "F09",
+      "F10",
+      "F11"
+    ],
+    "optional": [
+      "F04",
+      "F05",
+      "F13"
+    ],
+    "exclude": [
+      "F12"
+    ],
+    "note": "F14 informs F09 wording; do not duplicate entire review discussion."
+  },
+  "source_packet": "evidence-packet.json"
+}

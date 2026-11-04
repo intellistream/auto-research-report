@@ -17,10 +17,14 @@ from sage_vllm_daily.operators.report.save import SaveRun
 from sage_vllm_daily.orchestration.analysis import build_analysis_stage
 from sage_vllm_daily.orchestration.report import build_report_stage
 from sage_vllm_daily.orchestration.review import build_card_review_graph
-from sage_vllm_daily.orchestration.search import build_search_stage
+from sage_vllm_daily.orchestration.search import (
+    build_collection_search_stage,
+    build_search_stage,
+)
 from sage_vllm_daily.reporting import (
     ReportProfile,
 )
+from sage_vllm_daily.retrieval.storage import replay_collection, snapshot_v1
 from sage_vllm_daily.review.report_loop import (
     ReportComposer,
     ReportReviewer,
@@ -30,10 +34,14 @@ from sage_vllm_daily.schemas import LoopGuardConfig
 
 
 def run_pipeline(
-    snapshot_path: Path,
+    snapshot_path: Path | None,
     day: date,
     output_root: Path,
     *,
+    collection_path: Path | None = None,
+    collection_request=None,
+    collection_root: Path = Path("collections"),
+    collector=None,
     annotations_path: Path | None = None,
     synthetic: bool = False,
     backend: str | None = None,
@@ -46,7 +54,12 @@ def run_pipeline(
     report_reviewer: ReportReviewer | None = None,
     report_composer: ReportComposer | None = None,
     report_profile: ReportProfile | None = None,
+    daily_report: bool = False,
+    daily_report_generator=None,
+    daily_report_font_files=None,
 ) -> Path:
+    if daily_report:
+        report_profile = ReportProfile.inference()
     if max_events < 1:
         raise ValueError("--max-events must be positive")
     guard = LoopGuardConfig(
@@ -55,7 +68,36 @@ def run_pipeline(
         max_tool_calls_per_card=max_tool_calls_per_card,
         max_seconds_per_card=max_seconds_per_card,
     )
-    snapshot = read_snapshot(snapshot_path)
+    given = [
+        snapshot_path is not None,
+        collection_path is not None,
+        collection_request is not None,
+    ]
+    if sum(given) != 1:
+        raise ValueError(
+            "Provide exactly one of a snapshot path, a verified collection, or a collection request"
+        )
+    collected = collection_request is not None
+    if collected:
+        # A collection can take minutes; never spend it on a run that cannot analyze.
+        if annotations_path is None:
+            personal_api_key()
+        from sage_vllm_daily.retrieval.pipeline import run_collection
+
+        collection_path = run_collection(collection_request, collection_root, collector=collector)
+    collection = None
+    if collection_path is not None:
+        collection = replay_collection(collection_path)
+        if collection.status != "complete":
+            raise ValueError(
+                "Collection is incomplete; no normal draft will be generated. "
+                f"Inspect the archive at {collection_path}"
+            )
+        snapshot = snapshot_v1(collection)
+        source_digest = hashlib.sha256((collection_path / "manifest.json").read_bytes()).hexdigest()
+    else:
+        snapshot = read_snapshot(snapshot_path)
+        source_digest = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
     if not snapshot.collection_complete:
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
     expected = "synthetic" if synthetic else "github"
@@ -82,7 +124,13 @@ def run_pipeline(
         "window_start": start.isoformat(),
         "window_end_exclusive": end.isoformat(),
         "mode": mode,
-        "source_sha256": hashlib.sha256(snapshot_path.read_bytes()).hexdigest(),
+        "source_sha256": source_digest,
+        "source_mode": "collected"
+        if collected
+        else "collection"
+        if collection is not None
+        else "snapshot",
+        "collection_run_id": collection.run_id if collection is not None else None,
         "sage_version": version("isage"),
         "model": config.model if config else None,
         "base_url": config.base_url if config else None,
@@ -98,7 +146,11 @@ def run_pipeline(
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     resources = CardGraphResources()
     try:
-        batches = build_search_stage(env, snapshot, day, max_events)
+        batches = (
+            build_collection_search_stage(env, collection, day, max_events)
+            if collection is not None
+            else build_search_stage(env, snapshot, day, max_events)
+        )
         analyzed = build_analysis_stage(
             batches,
             annotations,
@@ -116,6 +168,7 @@ def run_pipeline(
             config=config,
             as_of=end - timedelta(microseconds=1),
             resources=resources,
+            profile=report_profile,
         )
         build_report_stage(
             reviewed,
@@ -134,4 +187,54 @@ def run_pipeline(
             env.close()
     if not (destination / "manifest.json").is_file():
         raise RuntimeError("SAGE finished without a complete output manifest")
+    if daily_report:
+        from contextlib import ExitStack
+        from dataclasses import replace
+
+        from sage_vllm_daily.agents.harness import LLMClient, RoleConfig
+        from sage_vllm_daily.daily_report.generation import ModelGenerator
+        from sage_vllm_daily.orchestration.daily_report import run_daily_report
+
+        try:
+            with ExitStack() as stack:
+                generator = daily_report_generator
+                if generator is None:
+                    report_config = replace(
+                        config or ModelConfig.from_env(backend), max_tokens=8192
+                    )
+                    client = stack.enter_context(
+                        LLMClient(report_config, roles={"research": RoleConfig(temperature=0)})
+                    )
+                    generator = ModelGenerator(client)
+                run_daily_report(
+                    destination / "cards.jsonl",
+                    destination / "daily-report",
+                    generator,
+                    day=day,
+                    synthetic=synthetic,
+                    collection_complete=snapshot.collection_complete,
+                    collection_notes=snapshot.collection_notes,
+                    font_files=daily_report_font_files,
+                )
+            daily_manifest = json.loads(
+                (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")
+            )
+            manifest_path = destination / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest.update(
+                daily_report_path="daily-report", daily_report_status=daily_manifest["status"]
+            )
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+        except Exception as error:
+            manifest_path = destination / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest.update(
+                status="daily_report_failed", daily_report_error_type=type(error).__name__
+            )
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            raise
     return destination

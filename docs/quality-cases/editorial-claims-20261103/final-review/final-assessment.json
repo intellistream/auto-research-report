@@ -1,0 +1,40 @@
+{
+  "assessment_type": "Codex model-assisted archived-source review, not human-blind or independent human truth",
+  "grading_model_requests": 0,
+  "last_reviewable_run": 4,
+  "latest_implementation_run": 5,
+  "latest_online_semantic_validation": "not_obtained",
+  "latest_online_failure_reason": "run5 stopped during extraction/opening service failures, before any claim_review",
+  "offline_validation_interpretation": "Offline tests and schema changes are not evidence that the observed online semantic failures have been fixed.",
+  "run4": {
+    "a7": {
+      "raw_supported": 5,
+      "raw_unsupported": 2,
+      "raw_uncertain": 0,
+      "independent_judgment_agreement": 5,
+      "false_supports": 0,
+      "false_rejections": 2,
+      "accepted_claims": 0,
+      "withheld_due_to_batch_comparison_failure": 7,
+      "pre_review_invalid_binding": 1
+    },
+    "transfer": {
+      "raw_supported": 7,
+      "raw_unsupported": 0,
+      "raw_uncertain": 0,
+      "independent_judgment_agreement": 6,
+      "false_supports": 1,
+      "false_rejections": 0,
+      "accepted_claims": 7,
+      "pre_review_invalid_binding": 1,
+      "false_supported_claim": "headline.1: reusing the function path used by CUDA graphs was changed into reusing CUDA graphs"
+    }
+  },
+  "run5": {
+    "a7": {"attempted_calls": 2, "http_502": 1, "no_archived_http_response": 1, "review_calls": 0, "generated_claims": 0},
+    "transfer": {"attempted_calls": 1, "http_502": 1, "no_archived_http_response": 0, "review_calls": 0, "generated_claims": 0}
+  },
+  "probe_status": "Two attempts, four HTTP 502 requests, zero opinions; the same eight constructed cases were attempted twice. Retry used neutral identifiers to remove the original identifier label leakage.",
+  "further_online_retries": "none",
+  "scope_of_writes": "Diagnostic files only; no production or test changes"
+}

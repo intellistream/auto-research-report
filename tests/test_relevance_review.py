@@ -15,12 +15,13 @@ from sage_vllm_daily.eval.seeds import analysis, load_gold
 from sage_vllm_daily.reporting import compose_report, relevance_counts, render_structured_report
 from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher
 from sage_vllm_daily.review.graph import ExplodeCards, is_terminal
-from sage_vllm_daily.review.loop import CompositeReviewer, run_review_loop
+from sage_vllm_daily.review.loop import CompositeReviewer, _claims, run_review_loop
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.review.report_loop import rule_review_report
 from sage_vllm_daily.review.rules import rule_review
 from sage_vllm_daily.schemas import (
     Analysis,
+    ClaimCheck,
     EvidenceCard,
     EvidenceItem,
     LoopGuardConfig,
@@ -140,9 +141,27 @@ def researcher_response(response):
 
 def test_false_irrelevance_full_reanalysis_and_normal_review(execute, gold):
     card = irrelevant(gold)
-    agent, requests = researcher_response(gold.analysis.model_dump())
-    result, log = execute(card, agent)
+    response = gold.analysis.model_dump()
+    agent, requests = researcher_response(response)
+
+    class SemanticReviewer:
+        def review(self, card, round):
+            # This fixture explicitly approves each semantic claim, including placement.
+            # Rule-only review must never promote a new proposal to confirmed.
+            return ReviewVerdict(
+                card_id=card.card_id,
+                round=round,
+                decision="pass",
+                issues=[],
+                claim_checks=[
+                    ClaimCheck(field=field, claim=claim, verdict="supported", evidence_item_ids=ids)
+                    for field, claim, ids in _claims(card)
+                ],
+            )
+
+    result, log = execute(card, agent, CompositeReviewer(llm=SemanticReviewer()))
     assert result.analysis == gold.analysis and result.review_status == "auto_passed"
+    assert result.report_section is None  # Legacy relevance-only caller, no placement task.
     assert [r["verdict"]["decision"] for r in log] == ["revise", "pass"]
     assert all(i["field"] == "relevance" for i in log[0]["verdict"]["issues"])
     assert result.event == card.event and result.evidence_items == card.evidence_items

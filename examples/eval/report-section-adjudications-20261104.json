@@ -1,0 +1,28 @@
+{
+  "decision_policy_revision": "stage-role-v2",
+  "previous_labels": "report-sections-20261102.json",
+  "purpose": "Versioned editorial adjudication before new online runs. Never feed case labels or PR-specific decisions to the model.",
+  "cases": [
+    {
+      "case_id": "2026-11-02-vllm-65178",
+      "previous_section": "decode",
+      "section": "prefill",
+      "reason": "当前移除重排复制的改动在同环境前后验证中体现为长输入 Prefill 收益；上游 Decode 未测。按当前主要负载归类，不代表该内核仅用于 Prefill。",
+      "source_body_sha256": "0df2b2528f57e451120f95960bbcb9f46d85b5e7dcea60d6b565fa3ad58f4fbd"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20567",
+      "previous_section": "decode",
+      "section": "decode",
+      "reason": "主要职责是 INT8 PoolKeyIndexer、量化及缓存格式；所附 Prefill profiling 属于历史服务路径，不是当前改动的阶段收益对照。常规模型执行支持按 decode 归组，不宣称 Decode-only。",
+      "source_body_sha256": "376100fea7d815c193d5af8a2b0afbe5a98c6728535a1cc04c4cc049e9c1fbbe"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "previous_section": "prefill",
+      "section": "prefill",
+      "reason": "保留反例：共用内核当前改动的匹配前后测试及长输入回放支持 Prefill 主负载，不能采用共用内核一律归 Decode 的规则。",
+      "source_body_sha256": "60465dae15ef53f64d218c9e4f26dbbd480f6a6d15d34b137ab9b01033a516dc"
+    }
+  ]
+}

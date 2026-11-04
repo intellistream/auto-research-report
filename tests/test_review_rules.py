@@ -45,19 +45,15 @@ def missing_condition(card, name, *, full=True):
 @pytest.mark.parametrize("name", list(_CONDITIONS))
 @pytest.mark.parametrize("disclosed", [True, False])
 @pytest.mark.parametrize("full", [True, False])
-def test_absent_conditions_require_completeness_and_disclosure(card, name, disclosed, full):
+def test_complete_text_or_card_disclaimer_does_not_prove_absence(card, name, disclosed, full):
     missing_condition(card, name, full=full)
     if disclosed:
         card.limitations.append(f"来源未说明 {name}")
     found = issues_of(card, "condition_missing")
     assert len(found) == 1
-    assert found[0].severity == ("minor" if full and disclosed else "major")
-    assert found[0].target == ("research" if full else "search")
-    assert bool(found[0].search_hint) is not full
-    if full:
-        assert f"来源未说明 {name}" in found[0].claim
-        if not disclosed:
-            assert "在 limitations 写明" in found[0].claim
+    assert found[0].severity == "major"
+    assert found[0].target == "search"
+    assert found[0].search_hint
 
 
 @pytest.mark.parametrize("name", list(_CONDITIONS))
@@ -66,6 +62,7 @@ def test_measurement_limitation_can_disclose_only_its_own_gap(card, name):
     card.measurements.append(
         card.measurements[0].model_copy(update={"measurement_id": "second"}, deep=True)
     )
+    evidence(card, card.evidence_items[0].text + f" {name} is undisclosed.")
     card.measurements[0].limitations.append(f"来源未说明 {name}")
     found = issues_of(card, "condition_missing")
     assert [i.severity for i in found] == ["minor", "major"]
@@ -91,7 +88,7 @@ def test_uncited_evidence_prevents_absence_waiver(card, name, disclosed):
     "kind", ["previous", "current", "wrong_name", "wrong_type", "wrong_target", "wrong_field"]
 )
 @pytest.mark.parametrize("disclosed", [True, False])
-def test_search_history_is_condition_specific_and_must_be_prior(card, kind, disclosed):
+def test_search_request_history_never_proves_absence(card, kind, disclosed):
     missing_condition(card, "model", full=False)
     card.round = 2
     prior = ReviewIssue(
@@ -117,8 +114,8 @@ def test_search_history_is_condition_specific_and_must_be_prior(card, kind, disc
     if disclosed:
         card.limitations.append("模型未披露")
     found = issues_of(card, "condition_missing")[0]
-    assert found.target == ("research" if kind == "previous" else "search")
-    assert found.severity == ("minor" if kind == "previous" and disclosed else "major")
+    assert found.target == "search"
+    assert found.severity == "major"
 
 
 @pytest.mark.parametrize(
@@ -164,7 +161,7 @@ def test_full_text_must_cover_all_source_snapshots(card):
     card.sources.append(other)
     assert not condition_absence_confirmed(card, "model")
     other.url = card.sources[0].url
-    assert condition_absence_confirmed(card, "model")
+    assert not condition_absence_confirmed(card, "model")
     other.content = "An excerpt absent from the full snapshot."
     assert not condition_absence_confirmed(card, "model")
 
@@ -876,3 +873,70 @@ def test_table_rows_quote_supports_each_numeric_cell():
         assert _table_number_supported(number, metric, [(quote, body)], profile) is expected
     wrong_unit = extract_numbers("request throughput 1703 ms")[-1]
     assert not _table_number_supported(wrong_unit, metric, [(quote, body)], profile)
+
+
+def test_legacy_table_header_supplies_only_its_own_unit():
+    from sage_vllm_daily.review.rules import _number_supported
+
+    source = (
+        "Prompt | Before ms | After ms | Memory GB\n---|---|---|---\n65536 | 2.9512 | 0.6226 | 8"
+    )
+    profile = ReportProfile()
+    for text, expected in [
+        ("Latency 2.9512 ms", True),
+        ("Latency 0.6226 ms", True),
+        ("Latency 2.9512 s", False),
+        ("Latency 8 ms", False),
+    ]:
+        number = extract_numbers(text)[0]
+        assert _number_supported(number, text, [source], profile) is expected
+
+
+def test_unicode_minus_retains_sign_and_original_offsets():
+    text = "Latency change −10.3%"
+    n = extract_numbers(text)[0]
+    assert n.value == Decimal("-10.3") and text[n.start : n.end].strip() == n.raw
+
+
+def test_table_caption_unit_does_not_leak_into_compile_counts():
+    from sage_vllm_daily.review.rules import _number_supported
+
+    source = "## Serving\nTTFT in seconds; compiles counts compilations.\n**Greedy**\n| arm | requests | p99 | compiles |\n|---|---|---|---|\n|base|20|3.15|2|\n|fix|20|**1.68**|0|"
+    for text, expected in [
+        ("TTFT 3.15 s", True),
+        ("TTFT 1.68 s", True),
+        ("TTFT 20 s", False),
+        ("TTFT 2 s", False),
+    ]:
+        assert (
+            _number_supported(extract_numbers(text)[0], text, [source], ReportProfile()) is expected
+        )
+
+
+def test_table_caption_is_measurement_data_but_not_an_unrelated_metric():
+    from sage_vllm_daily.review.rules import _has_data
+
+    source = "TTFT in seconds.\n\n|arm|p99|compiles|\n|---|---|---|\n|base|3.15|2|\n|fix|1.68|0|"
+    assert _has_data(source, ReportProfile(), "ttft")
+    assert not _has_data(source, ReportProfile(), "tpot")
+    assert not _has_data(source, ReportProfile(), "throughput")
+
+
+def test_untyped_version_numbers_are_not_measurement_pairs():
+    from sage_vllm_daily.review.rules import _pairs
+
+    assert not _pairs("before version 3 to 1.5", ReportProfile())
+    assert _pairs("latency from 3 to 1.5 ms", ReportProfile())
+
+
+def test_latency_label_gap_does_not_become_false_number_mismatch(card):
+    evidence(card, "TTFT in seconds.\n\n|arm|p99|\n|---|---|\n|base|3.15|\n|fix|1.68|")
+    no_measurements(card)
+    effect(card, "p99 latency from 3.15 s to 1.68 s.")
+    found = rule_review(card, profile=ReportProfile())
+    assert not any(i.issue_type == "number_mismatch" for i in found)
+    assert any(i.issue_type == "condition_missing" and "TTFT" in i.claim for i in found)
+    effect(card, "p99 latency from 3.15 s to 1.69 s.")
+    assert any(
+        i.issue_type == "number_mismatch" for i in rule_review(card, profile=ReportProfile())
+    )

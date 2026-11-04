@@ -1,0 +1,210 @@
+[
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-b903b9463c45412e",
+      "object": "chat.completion",
+      "created": 1793679947,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"headline\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"PR packs a call's images\",\n      \"action\": \"into shared passes through forward_packed\",\n      \"outcome\": null,\n      \"text\": \"将单次调用中的多张图片打包到共享路径中执行。\"\n    }\n  ],\n  \"location\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"DeepSeek V4 and V4.1 Vision\",\n      \"action\": \"run the ViT and aligner\",\n      \"outcome\": null,\n      \"text\": \"在视觉模型处理多张图片调用的编码与对齐环节。\"\n    }\n  ],\n  \"problem\": [\n    {\n      \"source_id\": \"s20\",\n      \"subject\": \"_process_image_input\",\n      \"action\": \"loops over images\",\n      \"outcome\": \"each one pays for its own kernel launches\",\n      \"text\": \"旧路径对每张图片单独循环，导致每次调用产生多次内核启动开销。\"\n    }\n  ],\n  \"method\": [\n    {\n      \"source_id\": \"s2\",\n      \"subject\": \"forward_packed\",\n      \"action\": \"runs them together\",\n      \"outcome\": null,\n      \"text\": \"复用V4.1编码器已有的CUDA图路径，将多张图片合并执行。\"\n    },\n    {\n      \"source_id\": \"s22\",\n      \"subject\": \"Cap of 8 images per pass\",\n      \"action\": \"levels off\",\n      \"outcome\": \"the increase\",\n      \"text\": \"限制每批处理8张图片，防止峰值内存随调用图片数无限增长。\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 3918,
+        "total_tokens": 4318,
+        "completion_tokens": 400,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 584.0305909514427,
+        "generation_time_ms": 3053.770740516484,
+        "queue_time_ms": 0.010008923709392548,
+        "mean_itl_ms": 7.653560753174145,
+        "tokens_per_second": 109.95652691088326,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-ae6c2bbbf1cd1b0b",
+      "object": "chat.completion",
+      "created": 1793679953,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\"proposal\": {\"source_id\": \"s1\", \"subject\": \"forward_packed\", \"action\": \"packs a call's images into shared passes\", \"outcome\": null, \"text\": \"将一次调用中的多张图片打包到共享路径中，该路径是V4.1编码器CUDA图已使用的路径。\"}}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 959,
+        "total_tokens": 1029,
+        "completion_tokens": 70,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 88.97240366786718,
+        "generation_time_ms": 408.05977024137974,
+        "queue_time_ms": 0.0291578471660614,
+        "mean_itl_ms": 5.913909713643185,
+        "tokens_per_second": 140.8359532330422,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-a244e77da03b6192",
+      "object": "chat.completion",
+      "created": 1793679955,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"headline.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"a call's images\",\n          \"text_object\": \"单次调用中的多张图片\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1明确陈述\"This PR packs a call's images into shared passes\"，与断言“将单次调用中的多张图片打包到共享路径中执行”完全一致，对象和动作均无偏差。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"location.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"DeepSeek V4 and V4.1 Vision\",\n          \"text_object\": \"视觉模型\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1指出\"DeepSeek V4 and V4.1 Vision run the ViT and aligner\"，断言将其概括为“在视觉模型处理多张图片调用的编码与对齐环节”，准确对应了原文中的模型名称及执行的动作（ViT和aligner），未扩大范围。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"problem.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"_process_image_input\",\n          \"text_object\": \"旧路径\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"each one pays for its own kernel launches\",\n          \"text_object\": \"每次调用产生多次内核启动开销\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s2明确说明\"_process_image_input loops over images, so each one pays for its own kernel launches\"，断言将“旧路径”对应为循环逻辑，将“每个图片支付自己的内核启动”概括为“多次内核启动开销”，因果和事实均得到原文直接支持。\",\n      \"verdict\": \"supported\"\n    },\n    {\n      \"claim_id\": \"method.1\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"a call's images\",\n          \"text_object\": \"一次调用中的多张图片\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"the path V4.1's encoder CUDA graphs already use\",\n          \"text_object\": \"V4.1编码器CUDA图已使用的路径\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1陈述\"This PR packs a call's images into shared passes through `forward_packed`, the path V4.1's encoder CUDA graphs already use\"，断言完整复述了打包动作及该路径是V4.1编码器CUDA图已使用的路径这一事实，无拼接或越界。\",\n      \"verdict\": \"supported\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 3498,
+        "total_tokens": 4378,
+        "completion_tokens": 880,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 357.6093642041087,
+        "generation_time_ms": 6247.999764978886,
+        "queue_time_ms": 0.005824491381645203,
+        "mean_itl_ms": 7.108077093263806,
+        "tokens_per_second": 133.22011381391582,
+        "speculative_decoding": null
+      }
+    }
+  },
+  {
+    "status_code": 200,
+    "body": {
+      "id": "chatcmpl-9350a2690f8cffe2",
+      "object": "chat.completion",
+      "created": 1793679964,
+      "model": "Qwen/Qwen3.5-35B-A3B",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "{\n  \"reviews\": [\n    {\n      \"claim_id\": \"method.2\",\n      \"comparisons\": [\n        {\n          \"segment_id\": \"s1\",\n          \"source_object\": \"Cap of 8 images per pass\",\n          \"text_object\": \"限制每批处理8张图片\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        },\n        {\n          \"segment_id\": \"s2\",\n          \"source_object\": \"Without a cap, peak memory keeps growing with the call\",\n          \"text_object\": \"防止峰值内存随调用图片数无限增长\",\n          \"object_relation\": \"same\",\n          \"scope\": \"retained\",\n          \"result\": \"supported\"\n        }\n      ],\n      \"issue_code\": \"none\",\n      \"reason\": \"原文s1明确陈述了设置8张图片的Cap，并指出若无此限制，峰值内存会随调用增长（keeps growing），而设置后增长会趋于平缓（levels off）。断言准确复述了原文关于限制图片数量以防止内存无限增长的因果关系。\",\n      \"verdict\": \"supported\"\n    }\n  ]\n}",
+            "refusal": null,
+            "annotations": null,
+            "audio": null,
+            "function_call": null,
+            "reasoning": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop",
+          "stop_reason": null,
+          "token_ids": null,
+          "routed_experts": null
+        }
+      ],
+      "service_tier": null,
+      "system_fingerprint": "vllm-0.1.dev20738+g7c82451c0-tp2-fdeaccb0",
+      "usage": {
+        "prompt_tokens": 2340,
+        "total_tokens": 2612,
+        "completion_tokens": 272,
+        "prompt_tokens_details": null,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "prompt_logprobs": null,
+      "prompt_token_ids": null,
+      "prompt_text": null,
+      "kv_transfer_params": null,
+      "ec_transfer_params": null,
+      "metrics": {
+        "time_to_first_token_ms": 270.87886445224285,
+        "generation_time_ms": 1734.203228726983,
+        "queue_time_ms": 0.05101505666971207,
+        "mean_itl_ms": 6.3992739067416355,
+        "tokens_per_second": 135.65529357888843,
+        "speculative_decoding": null
+      }
+    }
+  }
+]

@@ -27,7 +27,7 @@ SearchEvents 负责主流程入口的事件发现与取材；SearchAgent 负责�
 
 SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards 属于分析；六种审查节点属于审查；CollectCards/RenderDraft/ReportReviewLoopOperator/SaveRun 属于报告。反馈子图负责连接拆卡与汇总节点，节点实现仍由对应主责维护，构图调用不改变代码所有权。
 
-当前搜索阶段接收标准快照，未来 SearchEvents 接入由 MingXuan、shiwen 共同负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由 Ruicheng 牵头的审查组评审。另一开发线的采集能力不在本次重构中重复实现或删除。
+搜索阶段接受标准快照或已验证采集包：`SearchEvents` 已接入 `run --collection` / `run --collect`，仍由 MingXuan、shiwen 共同负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由 Ruicheng 牵头的审查组评审。另一开发线的采集能力不在本次重构中重复实现或删除。
 
 ## 共享部分
 
@@ -63,3 +63,7 @@ SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards
 4. 从 main 创建短 feature 分支，一个 PR 聚焦一个子流程或一项公共契约变更。公共契约优先合入，依赖方随后更新；堆叠 PR 标注依赖顺序，不把长期共享分支当作 main。
 
 本表约定评审职责，不代表 GitHub 已配置审批权限。人员认领后再决定 CODEOWNERS；技术交接不替代日报最终人工审核。
+
+## 日报聚类与组装增量
+
+Ziao Wang 负责 `daily_report/`、`contracts/daily_report.py` 与 `orchestration/daily_report.py` 的目标Card接收、章内动态分组和日报组装；上游一级章节、标题、三段正文及图位置由上游提供。交接评审方为分析/审查组。该入口不承接上游语义审核或 harness 改造；用户原接口审核与全局协作职责继续并行。独立入口不是新增算子，既有算子主责表不变。

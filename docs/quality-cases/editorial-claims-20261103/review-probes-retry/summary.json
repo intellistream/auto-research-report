@@ -1,0 +1,98 @@
+{
+  "evaluation_type": "constructed_challenge_cases_not_heldout_estimate_or_independent_human_truth",
+  "confusion": {
+    "supported": {
+      "supported": 0,
+      "unsupported": 0,
+      "uncertain": 0,
+      "error": 4
+    },
+    "unsupported": {
+      "supported": 0,
+      "unsupported": 0,
+      "uncertain": 0,
+      "error": 4
+    }
+  },
+  "failures": [
+    {
+      "batch": 1,
+      "case_id": "probe01",
+      "status": "error",
+      "expected_verdict": "supported",
+      "error_type": "HarnessError",
+      "error": "Model request failed with HTTP 502",
+      "validation_details": []
+    },
+    {
+      "batch": 1,
+      "case_id": "probe04",
+      "status": "error",
+      "expected_verdict": "unsupported",
+      "error_type": "HarnessError",
+      "error": "Model request failed with HTTP 502",
+      "validation_details": []
+    },
+    {
+      "batch": 1,
+      "case_id": "probe05",
+      "status": "error",
+      "expected_verdict": "supported",
+      "error_type": "HarnessError",
+      "error": "Model request failed with HTTP 502",
+      "validation_details": []
+    },
+    {
+      "batch": 1,
+      "case_id": "probe08",
+      "status": "error",
+      "expected_verdict": "unsupported",
+      "error_type": "HarnessError",
+      "error": "Model request failed with HTTP 502",
+      "validation_details": []
+    },
+    {
+      "batch": 2,
+      "case_id": "probe02",
+      "status": "error",
+      "expected_verdict": "unsupported",
+      "error_type": "HarnessError",
+      "error": "Model request failed with HTTP 502",
+      "validation_details": []
+    },
+    {
+      "batch": 2,
+      "case_id": "probe03",
+      "status": "error",
+      "expected_verdict": "supported",
+      "error_type": "HarnessError",
+      "error": "Model request failed with HTTP 502",
+      "validation_details": []
+    },
+    {
+      "batch": 2,
+      "case_id": "probe06",
+      "status": "error",
+      "expected_verdict": "unsupported",
+      "error_type": "HarnessError",
+      "error": "Model request failed with HTTP 502",
+      "validation_details": []
+    },
+    {
+      "batch": 2,
+      "case_id": "probe07",
+      "status": "error",
+      "expected_verdict": "supported",
+      "error_type": "HarnessError",
+      "error": "Model request failed with HTTP 502",
+      "validation_details": []
+    }
+  ],
+  "requests": 2,
+  "all_eight_attempted": true,
+  "budget": {
+    "tokens": 0,
+    "tool_calls": 0,
+    "seconds": 9.37576710000576
+  }
+}

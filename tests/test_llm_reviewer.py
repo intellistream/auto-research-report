@@ -283,6 +283,7 @@ def test_issues_routing_and_derived_fields(card, issue_type, target):
     assert (issue.issue_type, issue.target, issue.source) == (issue_type, target, "llm")
     assert (issue.card_id, issue.field, issue.claim) == (card.card_id, "problem", card.problem.text)
     assert issue.issue_id == "A1:problem"
+    assert issue.reason == bad["problem"]["reason"]
     assert issue.fingerprint == issue.make_fingerprint(issue.field, issue.issue_type, issue.claim)
     assert verdict.decision == ("escalate" if target == "human" else "revise")
     assert verdict.escalate_reason == (bad["problem"]["reason"] if target == "human" else None)
@@ -1070,3 +1071,22 @@ def test_alias_does_not_validate_a_mistyped_long_id(card):
     card.evidence_items.append(card.evidence_items[0].model_copy(update={"item_id": long_id}))
     with pytest.raises(HarnessError):
         run(card, [mistyped] * 4, max_retries=0)
+
+
+def test_full_qualification_available_across_groups_without_expanding_review_scope(card):
+    qualification = "Only this workload was tested. " * 12 + "No service speedup established."
+    card.limitations.append(qualification)
+    original = card.model_dump(mode="json")
+    verdict, requests = run(card, [supported] * 4)
+    assert verdict.decision == "pass"
+    for request in requests:
+        payload = request_payload(request)
+        visible = [x["text"] for x in payload["read_only_limitations"]]
+        visible += [x["content"] for x in payload["units"] if x["field"] == "limitations"]
+        assert qualification in visible
+        assert not {x["unit_id"] for x in payload["units"]} & {
+            x["unit_id"] for x in payload["read_only_limitations"]
+        }
+        if payload["group"].startswith("A"):
+            assert all(x["field"] != "limitations" for x in payload["units"])
+    assert card.model_dump(mode="json") == original

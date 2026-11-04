@@ -1,0 +1,36 @@
+[
+  {
+    "step": 1,
+    "kind": "llm",
+    "role": "research",
+    "round": 0,
+    "card_id": "transfer-65030",
+    "request_hash": "d4a3ba3c81998f4c386b11429547584d9187dc004b08d001a185c0b0cf487a19",
+    "tool": null,
+    "args": null,
+    "tokens": 4345,
+    "prompt_tokens": 3918,
+    "completion_tokens": 427,
+    "usage_estimated": false,
+    "elapsed_seconds": 7.773478799994336,
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "status": "validated"
+  },
+  {
+    "step": 2,
+    "kind": "llm",
+    "role": "review",
+    "round": 0,
+    "card_id": "transfer-65030",
+    "request_hash": "ff818bd78973d345310b332ea71d3bbeb89a8acd1b4ae700538e2b468b2047b3",
+    "tool": null,
+    "args": null,
+    "tokens": 2556,
+    "prompt_tokens": 2297,
+    "completion_tokens": 259,
+    "usage_estimated": false,
+    "elapsed_seconds": 4.031310899998061,
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "status": "validated"
+  }
+]

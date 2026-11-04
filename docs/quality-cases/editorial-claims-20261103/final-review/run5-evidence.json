@@ -1,0 +1,207 @@
+{
+  "version": 5,
+  "assessment": "Codex model-assisted archived-source review; not human-blind",
+  "grading_model_requests": 0,
+  "cases": {
+    "a7": {
+      "folder": "F:\\博士工作\\工作\\vllm性能更新日报\\research\\2026-11-03-claim-loop\\a7-run5",
+      "sha256": {
+        "input.json": "f4ebf0d6d76d7746c35c61b74df5e1fcf32a8c80e8480b0fa6e8e2f59dd876a3",
+        "result.json": "69328a6382e8dc931dfb8b4f158bc02eae3002a16be3c56edf651541a8ed215e",
+        "trace.json": "5c82df9795749fa91fc0d0fa206f803439cb52f4a5cfb6c6b72107ca7e5de6f4",
+        "usage.json": "2b3e329045645be08811f5c670c001f35c838e29e956ec364e8fb28da7c664ab",
+        "run.json": "7f084fae91c77e755e7d7b4c452c8e467ce1f943cb8b10b646c32932d08c9fc9",
+        "raw-responses.json": "18425de7ebab91ef6d7aefb51f3a991396fe831076e5ab62b30faf0acf0de4de"
+      },
+      "missing_artifacts": [
+        "draft.md"
+      ],
+      "baselines": {
+        "1": {
+          "input_json_equal": true,
+          "deterministic_fields_equal": {
+            "measurement": false,
+            "interpretation": false,
+            "scope": false,
+            "validation": false
+          }
+        },
+        "2": {
+          "input_json_equal": true,
+          "deterministic_fields_equal": {
+            "measurement": false,
+            "interpretation": false,
+            "scope": false,
+            "validation": false
+          }
+        },
+        "4": {
+          "input_json_equal": true,
+          "deterministic_fields_equal": {
+            "measurement": false,
+            "interpretation": false,
+            "scope": false,
+            "validation": false
+          }
+        }
+      },
+      "issues": [
+        {
+          "issue_id": "group0:extraction_failed",
+          "target_field": "group0",
+          "code": "extraction_failed",
+          "message": "HarnessError",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "group1:extraction_failed",
+          "target_field": "group1",
+          "code": "extraction_failed",
+          "message": "HarnessError",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "measurement:no_bound_experiment",
+          "target_field": "measurement",
+          "code": "no_bound_experiment",
+          "message": "No source-bound experiment available; prose generation skipped",
+          "requirement_id": null
+        }
+      ],
+      "structural_pass": false,
+      "claims": [],
+      "claim_reviews": [],
+      "raw_opinions": [],
+      "failed_review_attempts": [],
+      "raw_verdict_counts": {},
+      "review_status_counts": {},
+      "attempt_task_counts": {
+        "extract": 2
+      },
+      "usage": {
+        "tokens": 0,
+        "tool_calls": 0,
+        "seconds": 4.686340900007053
+      },
+      "usage_by_role": {
+        "research": {
+          "requests": 2,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "total_tokens": 0,
+          "usage_estimated": false
+        },
+        "review": {
+          "requests": 0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "total_tokens": 0,
+          "usage_estimated": false
+        }
+      }
+    },
+    "transfer": {
+      "folder": "F:\\博士工作\\工作\\vllm性能更新日报\\research\\2026-11-03-claim-loop\\transfer-run5",
+      "sha256": {
+        "input.json": "5d280b13ed5bbcfc0cc3deba6bb074e4a23a5315cd32a1832f4390360182353d",
+        "result.json": "e433c7616dfce5345a6e8246135454a685e8e87c306e150a12ed95a1e874a469",
+        "draft.md": "72a82b555c46c6d87c00e15893d620388e50af2230f9c54f3c4f7956a0f9d6c6",
+        "trace.json": "70a0a7b62bf50328af096e0deed361bd656c8f42cb4b16a0551f3dd15c433ab6",
+        "usage.json": "18548e1cffc557a9d1e96487e319f4253cdc9572f2fb1e6ea2cb98ea22320b99",
+        "run.json": "ca80a9d4ff0f5ea24f9f07ef71976fe668223e90295d30753ae02c9338c89e8c",
+        "raw-responses.json": "c6fbc759f521c50d3d98b0ba92325a441e4b913058b3f3561e3888a58eab1627"
+      },
+      "missing_artifacts": [],
+      "baselines": {
+        "1": {
+          "input_json_equal": true,
+          "deterministic_fields_equal": {
+            "measurement": true,
+            "interpretation": true,
+            "scope": true,
+            "validation": true
+          }
+        },
+        "2": {
+          "input_json_equal": true,
+          "deterministic_fields_equal": {
+            "measurement": true,
+            "interpretation": true,
+            "scope": true,
+            "validation": true
+          }
+        },
+        "4": {
+          "input_json_equal": true,
+          "deterministic_fields_equal": {
+            "measurement": true,
+            "interpretation": true,
+            "scope": true,
+            "validation": true
+          }
+        }
+      },
+      "issues": [
+        {
+          "issue_id": "opening:claim_writing_failed:",
+          "target_field": "opening",
+          "code": "claim_writing_failed",
+          "message": "HarnessError",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "location:missing_field",
+          "target_field": "location",
+          "code": "missing_field",
+          "message": "Missing source-supported explanatory field",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "problem:missing_field",
+          "target_field": "problem",
+          "code": "missing_field",
+          "message": "Missing source-supported explanatory field",
+          "requirement_id": null
+        },
+        {
+          "issue_id": "method:missing_field",
+          "target_field": "method",
+          "code": "missing_field",
+          "message": "Missing source-supported explanatory field",
+          "requirement_id": null
+        }
+      ],
+      "structural_pass": false,
+      "claims": [],
+      "claim_reviews": [],
+      "raw_opinions": [],
+      "failed_review_attempts": [],
+      "raw_verdict_counts": {},
+      "review_status_counts": {},
+      "attempt_task_counts": {
+        "opening": 1
+      },
+      "usage": {
+        "tokens": 0,
+        "tool_calls": 0,
+        "seconds": 3.896570299999439
+      },
+      "usage_by_role": {
+        "research": {
+          "requests": 1,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "total_tokens": 0,
+          "usage_estimated": false
+        },
+        "review": {
+          "requests": 0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "total_tokens": 0,
+          "usage_estimated": false
+        }
+      }
+    }
+  }
+}

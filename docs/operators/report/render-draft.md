@@ -18,6 +18,8 @@
 
 CollectCards → RenderDraft → ReportReviewLoopOperator。compose_report按来源和状态组织五栏，render_structured_report只渲染。放行且相关的卡进入正文；升级或未获放行的相关卡列待核实；确认不相关的卡不进正文。重点排序依据profile，不添加新证据。
 
+2026-11-03新增：带`report_content`的Card将完整正文投影到`ReportEntry.body`，报告直接渲染该正文；旧卡仍从analysis投影。完整字段、读写示例与Schema见[Agent→报告接口](../../contracts/agent-report-handoff.md)。
+
 ## 接口与初始化
 
 ```python
@@ -108,3 +110,7 @@ def render_draft():
 相关既有测试：[tests/test_report_loop.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_report_loop.py), [tests/test_pipeline.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_pipeline.py), [tests/test_relevance_review.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_relevance_review.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
 
 每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
+
+## 新十章格式的边界
+
+本页 RenderDraft 保持旧 Card 与 StructuredReport 接口。新十章格式使用独立 [assemble-report](../../daily-report-assembly.md) 入口，直接接收含暂定 report_content 的已交付Card，不从本算子的旧事实投影重新分类或生成三段。新入口不调用旧报告复核节点。

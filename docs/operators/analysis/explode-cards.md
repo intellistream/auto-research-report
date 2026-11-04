@@ -6,7 +6,7 @@
 
 分类：事件分析与卡片生成。SAGE类型：FlatMapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L138)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-01；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L138)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
@@ -43,6 +43,7 @@ def execute(self, batch):
 | --- | --- |
 | batch.cards | list[Card]；卡ID必须唯一 |
 | batch.trace / budgets | 可缺省；使用已有追踪和每卡预算 |
+| batch.body_semantics | `single_material`（默认）或 `flattened_summary`；后者不再用拼接正文补证据 |
 
 ## 运行输出
 
@@ -51,12 +52,13 @@ def execute(self, batch):
 | 非空批次 | list[CardMessage]，每卡深复制；共享一个CardBatch上下文 |
 | 空批次 | [EmptyBatch(context)]，仍产生一条用于收齐的消息 |
 | batch.review_log | 初始化为空列表 |
+| 卡内证据 | 按 locator 归并：仅当补查内容能证明与归档版本一致（sha256 相同）时才补齐前缀，否则视为冲突并保留已交付项 |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
 
 ## 异常与限制
 
-重复card_id在逐卡保护之外抛ValueError。启用审查时的卡状态/预算身份异常尽量转升级消息；no_review提前透传，不执行该组新鲜卡检查。
+只有 `single_material` 且卡片无证据时才补 `#body`；`flattened_summary` 下零证据卡片保持零证据。重复card_id在逐卡保护之外抛ValueError。启用审查时的卡状态/预算身份异常尽量转升级消息；no_review提前透传，不执行该组新鲜卡检查。
 
 ## 状态与副作用
 

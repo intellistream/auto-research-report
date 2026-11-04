@@ -1,0 +1,35 @@
+{
+  "initial": {
+    "cases": 8,
+    "tokens_reported": 0,
+    "seconds": 46.03650839999318,
+    "http_statuses": {
+      "502": 8
+    },
+    "valid_initials": 0,
+    "changed_analysis": 0,
+    "search_calls": 0
+  },
+  "a6000-initial": {
+    "cases": 8,
+    "tokens_reported": 34568,
+    "seconds": 105.2322845000017,
+    "http_statuses": {
+      "200": 8
+    },
+    "valid_initials": 6,
+    "changed_analysis": 0,
+    "search_calls": 0
+  },
+  "a6000-loop": {
+    "cases": 8,
+    "tokens_reported": 83440,
+    "seconds": 127.90968910000811,
+    "http_statuses": {
+      "200": 16
+    },
+    "valid_initials": 6,
+    "changed_analysis": 0,
+    "search_calls": 0
+  }
+}
