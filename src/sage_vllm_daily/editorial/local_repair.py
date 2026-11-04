@@ -21,7 +21,7 @@ REPAIR_PROMPT = (
     "caveats、triggers、boundaries或已有before/after/outcome。不能修复则保留待核实。"
     "mechanism:ID:字段表示只修该机制字段，其他已通过字段必须逐字保留；用mechanisms返回完整该单元。"
     "机制单元只填mechanisms，非机制单元只填units；未拒绝intro时intro=null。"
-    "source_refs使用s1等别名和逐字引用；不得新增来源、计算新收益或重写整卡。"
+    "source_refs只选择材料中的span_id；不得新增来源、计算新收益或重写整卡。"
 )
 
 

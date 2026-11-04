@@ -59,11 +59,24 @@ def writing_recovery(card, error_code):
         "source_coverage_protocol",
         "source_coverage_unknown_unit",
         "untranslated_narrative",
+        "unknown_span",
+        "span_only_reference_required",
+        "global_context_forbidden",
+        "object_scope_mismatch",
+        "packet_span_missing",
+        "catalog_source_binding",
+        "missing_unit_identity",
+        "span_collision",
     }:
         route, reason = "protocol", "检查结构、别名、引用与审查协议；不属于原材料缺口。"
     elif error_code in {"unsupported_table", "unused_context"}:
         route, reason = "parser", "保留完整材料，修复表格或条件解析，不重复采集相同来源。"
-    elif error_code in {"BudgetExceeded", "call_budget_exceeded", "source_budget_exceeded"}:
+    elif error_code in {
+        "BudgetExceeded",
+        "call_budget_exceeded",
+        "source_budget_exceeded",
+        "span_catalog_budget",
+    }:
         route, reason = "budget", "预算不足；调整有界处理方案，不能靠搜索绕过预算。"
     return {
         "route": route,

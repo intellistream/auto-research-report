@@ -1,6 +1,36 @@
 import pytest
 
 
+def test_new_error_cannot_be_offset_by_fixing_another_fact():
+    from sage_vllm_daily.editorial.fidelity_eval import FidelityAssessment, summarize
+
+    sheet = FidelityAssessment(
+        case_id="same",
+        input_digest="a" * 64,
+        baseline_digest="b" * 64,
+        candidate_digest="c" * 64,
+        reviewer_kind="assistant",
+        reviewer="audit",
+        facts=[
+            {
+                "fact_id": "fixed",
+                "required": True,
+                "before": "incorrect",
+                "after": "correct",
+                "evidence": "fixed",
+            },
+            {
+                "fact_id": "invented",
+                "required": False,
+                "before": "missing",
+                "after": "incorrect",
+                "evidence": "new unsupported condition",
+            },
+        ],
+    )
+    assert summarize([sheet])["non_regression"] is False
+
+
 def test_fidelity_metrics_count_damage_and_missing_without_faking_human_time():
     from sage_vllm_daily.editorial import fidelity_eval
 

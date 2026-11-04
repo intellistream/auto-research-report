@@ -1,5 +1,6 @@
 """Production writer tested through the real OpenAI transport protocol, offline."""
 
+import copy
 import json
 
 import httpx
@@ -11,6 +12,76 @@ from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.operators.report.write_content import WriteReportCards, valid_writing_receipt
 
 card = content_fixtures.card
+
+
+def reference_rows(payload):
+    data = json.loads(payload["messages"][1]["content"])
+    return data.get("source", data)["prose"]
+
+
+def readable_request(payload):
+    """Legacy fixture assertions inspect resolved input; HTTP remains span-only."""
+    rows = reference_rows(payload)
+    refs = {
+        r["span_id"]: {"source_id": r["source_id"], "quote": r["text"]}
+        for r in rows
+        if "span_id" in r
+    }
+
+    def visit(v):
+        if isinstance(v, list):
+            return [visit(x) for x in v]
+        if isinstance(v, dict):
+            if set(v) == {"span_id"}:
+                return refs.get(v["span_id"], v)
+            return {k: visit(x) for k, x in v.items()}
+        return v
+
+    out = copy.deepcopy(payload)
+    out["messages"][1]["content"] = json.dumps(visit(json.loads(payload["messages"][1]["content"])))
+    return out
+
+
+def wire_reply(payload, result):
+    """Encode fixture intentions in the actual production wire protocol."""
+    rows = reference_rows(payload)
+    if not any("span_id" in r for r in rows):
+        return result
+
+    def visit(v):
+        if isinstance(v, list):
+            return [visit(x) for x in v]
+        if isinstance(v, dict):
+            if set(v) == {"source_id", "quote"}:
+                found = next(
+                    (
+                        r["span_id"]
+                        for r in rows
+                        if r["source_id"] == v["source_id"] and v["quote"] in r["text"]
+                    ),
+                    "invalid-span",
+                )
+                return {"span_id": found}
+            return {k: visit(x) for k, x in v.items()}
+        return v
+
+    result = visit(copy.deepcopy(result))
+    if "contexts" in result:
+        contexts = {c["context_id"]: c for c in result["contexts"]}
+        units = [
+            u
+            for k in ("qualitative_findings", "comparisons", "numeric_measurements", "mechanisms")
+            for u in result.get(k, [])
+        ]
+        if {u["context_id"] for u in units} != contexts.keys():
+            return result
+        for unit in units:
+            ctx = contexts[unit.pop("context_id")]
+            if ctx.get("conditions"):
+                unit["conditions"] = [*ctx["conditions"], *unit.get("conditions", [])]
+            unit["version_boundary"] = ctx.get("version_boundary")
+        result.pop("contexts")
+    return result
 
 
 def protocol_response(payload):
@@ -126,7 +197,7 @@ def writing_client():
     def handle(request):
         payload = json.loads(request.content)
         requests.append(payload)
-        result = protocol_response(payload)
+        result = wire_reply(payload, protocol_response(readable_request(payload)))
         return httpx.Response(
             200,
             json={
@@ -444,7 +515,7 @@ def test_orphan_context_rejected_before_intro(card, writing_client, monkeypatch)
     monkeypatch.setattr("test_production_writer.protocol_response", respond)
     result = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
     receipt = result["writing_audit"][0]
-    assert receipt["status"] == "failed" and receipt["error_code"] == "unused_context"
+    assert receipt["status"] == "failed" and receipt["error_code"] == "global_context_forbidden"
     assert receipt["calls"] == 1
     assert result["cards"][0].report_content is None
 
@@ -549,10 +620,14 @@ def test_review_wire_uses_exact_targets_and_count(card, writing_client):
     batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
     content = batch["cards"][0].report_content
     targets = semantic_targets(content)
-    assert [target["target"] for target in targets] == ["intro", "unit:latency", "context:micro"]
+    assert [target["target"] for target in targets] == [
+        "intro",
+        "unit:latency",
+        "context:unit:latency",
+    ]
     assert targets[0]["text"] == content.intro
     assert "100 us" in targets[1]["text"]
-    assert "孤立微基准" in targets[2]["text"] and "PR仍处于打开状态" in targets[2]["text"]
+    assert "孤立微基准" in targets[1]["text"] and "PR仍处于打开状态" in targets[2]["text"]
     schema = semantic_review_schema(content).model_json_schema()
     assert schema["properties"]["checks"]["minItems"] == 3
     assert schema["properties"]["checks"]["maxItems"] == 3

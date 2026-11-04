@@ -170,7 +170,9 @@ def test_mechanism_end_to_end_repairs_only_wrong_object(card, writing_client, mo
         system = payload["messages"][0]["content"]
         if "局部修复" in system:
             assert set(data["failed_targets"]) == {"unit:dense", "mechanism:dense:after"}
-            return {"intro": None, "units": [], "mechanisms": [mechanism()]}
+            fixed = mechanism()
+            fixed["context_id"] = "unit:dense"
+            return {"intro": None, "units": [], "mechanisms": [fixed]}
         if "只写简短中文引言" in system:
             return {"text": "此项修改涉及不同模型的初始化行为。"}
         if "反向覆盖审查" in system:

@@ -179,3 +179,13 @@ Card.report_content / UnitPacket 的业务接口保持不变，机制账本在�
 `recovery.search_issues` 仅为原始材料缺失/截断生成当前 Card 的 evidence_gap 请求，可交给 SearchAgent；补齐材料后必须返回上游分析审查。正文生产器不绕过审查自行补搜。SearchAgent 入口拒绝非 evidence_gap 和格式问题。`research`、`protocol`、`parser`、`budget`、`human` 分别指向对应处理责任，不能把重复搜索当作恢复策略。
 
 同材料对照与验收边界见 [写作保真验证](../writing-fidelity.md)。
+
+## 来源片段协议（span-scoped-v4）
+
+当前生产写作者使用 `span-scoped-v4`。模型协议的 `source_refs` 只接受 `{ "span_id": "材料提供的ID" }`；程序回填精确的 `source_id` 和 `quote`。来源变更使片段 ID 和回执中的 `span_catalog_digest` 失效。审计 `attempts[].response` 保留模型的片段选择，`resolved_response` 保留回填后的结构，便于区分选择错误与原文复制错误。
+
+提取协议不再允许共享 `contexts` 或 `context_id`。每个结果独立返回条件和 `version_boundary`，机制条件使用 `triggers`；程序生成 `unit:<unit_id>` 上下文，条件留在结果本身。读者核验一对一归属、片段目录和引用。模型仍可能把某项条件错误分配给对象，所以最终语义审查与反向覆盖仍必需。
+
+`Card.report_content`、`UnitPacket` 与报告端读正文的业务接口不变，报告端继续只读取已核验的 `report_content.text`，无需消费内部 span_id 或重写正文。v4 回执新增目录摘要；生产器不直接复用 v1/v3 旧凭据，读者仍按各自版本规则验证历史 v1/v3，v2 仍拒绝。
+
+未知片段、手抄引文、共享上下文属于 protocol，片段目录超预算属于 budget；这些故障不向 SearchAgent 伪造 evidence_gap。线上候选只有最终审查与来源覆盖全部通过才写入 Card，不能把未发布候选接入报告组稿。

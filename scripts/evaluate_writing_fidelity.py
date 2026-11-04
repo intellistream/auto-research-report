@@ -6,15 +6,16 @@ summarizes separately supplied human/assistant fact judgments, not LLM pass flag
 
 import argparse
 import hashlib
-import importlib.util
+import io
 import json
+import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.editorial.card_output import assemble_report_card
-from sage_vllm_daily.editorial.fidelity_eval import FidelityAssessment, summarize
 from sage_vllm_daily.editorial.protected_results import UnitPacket
 from sage_vllm_daily.operators.report import write_content
 from sage_vllm_daily.runtime.card import GraphTrace
@@ -76,33 +77,32 @@ def run(args):
     implementation = out / "implementation"
     implementation.mkdir()
     baseline_bytes = subprocess.run(
-        [
-            "git",
-            "show",
-            f"{args.baseline_ref}:src/sage_vllm_daily/operators/report/write_content.py",
-        ],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
+        ["git", "archive", args.baseline_ref, "src"], cwd=ROOT, check=True, capture_output=True
     ).stdout
-    baseline_path = implementation / "baseline_writer.py"
-    baseline_path.write_bytes(baseline_bytes)
-    spec = importlib.util.spec_from_file_location("fidelity_baseline_writer", baseline_path)
-    baseline = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = baseline
-    spec.loader.exec_module(baseline)
+    baseline_root = implementation / "baseline"
+    with tarfile.open(fileobj=io.BytesIO(baseline_bytes)) as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            target = (baseline_root / member.name).resolve()
+            if not target.is_relative_to((baseline_root / "src").resolve()):
+                raise ValueError("archive path outside source tree")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.extractfile(member).read())
     # Capture the complete current source dependency tree by content, not just git HEAD.
     hashes = {}
     for path in (ROOT / "src").rglob("*"):
-        if path.suffix not in {".py", ".md"}:
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
             continue
         relative = path.relative_to(ROOT)
-        target = implementation / relative
+        target = implementation / "candidate" / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(path.read_bytes())
-        hashes[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        content = path.read_bytes()
+        target.write_bytes(content)
+        hashes[relative.as_posix()] = hashlib.sha256(content).hexdigest()
     manifest = {
         "baseline_ref": args.baseline_ref,
+        "dependency_isolation": "full_source_subprocess",
         "current_source_hashes": hashes,
         "input_sha256": hashlib.sha256(raw).hexdigest(),
         "scope": "identical archived upstream-reviewed Cards, no discovery or upstream rerun",
@@ -111,54 +111,93 @@ def run(args):
         "human_edit_seconds": None,
     }
     save(out / "manifest.json", manifest)
-    for name, module in (("baseline", baseline), ("candidate", write_content)):
-        directory = out / name
-        directory.mkdir()
-        trace = GraphTrace()
-        node = module.WriteReportCards(config=ModelConfig.from_env(args.backend))
-        try:
-            batch = node.execute(
-                {"cards": [c.model_copy(deep=True) for c in cards], "trace": trace}
-            )
-        finally:
-            node.close()
-        for old, new in zip(cards, batch["cards"], strict=True):
-            assert old.model_dump(exclude={"report_content"}) == new.model_dump(
-                exclude={"report_content"}
-            )
-        (directory / "cards.jsonl").write_text(
-            "".join(c.model_dump_json() + "\n" for c in batch["cards"]), encoding="utf-8"
+    for name in ("baseline", "candidate"):
+        source_root = (implementation / name / "src").resolve()
+        env = dict(os.environ, PYTHONPATH=str(source_root), PYTHONIOENCODING="utf-8")
+        subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "_worker",
+                "--cards",
+                str(out / "original-cards.jsonl"),
+                "--output",
+                str(out / name),
+                "--source-root",
+                str(source_root),
+                "--backend",
+                args.backend,
+            ],
+            env=env,
+            cwd=out,
+            check=True,
         )
-        save(directory / "writing-audit.json", batch["writing_audit"])
-        trace.write_jsonl(directory / "trace.jsonl")
-        candidates = {
-            c.card_id: unpublished(module, c, r)
-            for c, r in zip(batch["cards"], batch["writing_audit"], strict=True)
-        }
-        save(directory / "unpublished-candidates.json", candidates)
-        manifest["variants"][name] = [
-            {
-                "card_id": r["card_id"],
-                "input_digest": r["input_digest"],
-                "status": r["status"],
-                "calls": r["calls"],
-                "usage": r["usage"],
-                "error_code": r["error_code"],
-                "candidate_digest": digest(candidates[r["card_id"]])
-                if candidates[r["card_id"]]
-                else None,
-            }
-            for r in batch["writing_audit"]
-        ]
+        manifest["variants"][name] = json.loads(
+            (out / name / "results.json").read_text(encoding="utf-8")
+        )
         save(out / "manifest.json", manifest)
-        print(
-            name,
-            [(r["card_id"], r["status"], r["error_code"]) for r in batch["writing_audit"]],
-            flush=True,
+
+
+def worker(args):
+    module = write_content
+    directory = args.output
+    directory.mkdir(exist_ok=False)
+    cards = [
+        EvidenceCard.model_validate_json(line)
+        for line in args.cards.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    loaded = {
+        key: str(Path(m.__file__).resolve())
+        for key, m in sys.modules.items()
+        if key.startswith("sage_vllm_daily") and getattr(m, "__file__", None)
+    }
+    if any(not Path(path).is_relative_to(args.source_root.resolve()) for path in loaded.values()):
+        raise ValueError("baseline dependencies escaped snapshot")
+    save(directory / "loaded-modules.json", loaded)
+    trace = GraphTrace()
+    node = module.WriteReportCards(config=ModelConfig.from_env(args.backend))
+    try:
+        batch = node.execute({"cards": [c.model_copy(deep=True) for c in cards], "trace": trace})
+    finally:
+        node.close()
+    for old, new in zip(cards, batch["cards"], strict=True):
+        assert old.model_dump(exclude={"report_content"}) == new.model_dump(
+            exclude={"report_content"}
         )
+    (directory / "cards.jsonl").write_text(
+        "".join(c.model_dump_json() + "\n" for c in batch["cards"]), encoding="utf-8"
+    )
+    save(directory / "writing-audit.json", batch["writing_audit"])
+    trace.write_jsonl(directory / "trace.jsonl")
+    candidates = {
+        c.card_id: unpublished(module, c, r)
+        for c, r in zip(batch["cards"], batch["writing_audit"], strict=True)
+    }
+    save(directory / "unpublished-candidates.json", candidates)
+    results = [
+        {
+            "card_id": r["card_id"],
+            "input_digest": r["input_digest"],
+            "status": r["status"],
+            "calls": r["calls"],
+            "usage": r["usage"],
+            "error_code": r["error_code"],
+            "candidate_digest": digest(candidates[r["card_id"]])
+            if candidates[r["card_id"]]
+            else None,
+        }
+        for r in batch["writing_audit"]
+    ]
+    save(directory / "results.json", results)
+    print(
+        directory.name, [(r["card_id"], r["status"], r["error_code"]) for r in results], flush=True
+    )
 
 
 def score(args):
+    from sage_vllm_daily.editorial.fidelity_eval import FidelityAssessment, summarize
+
     manifest = json.loads((args.run / "manifest.json").read_text(encoding="utf-8"))
     if (
         hashlib.sha256((args.run / "original-cards.jsonl").read_bytes()).hexdigest()
@@ -203,14 +242,19 @@ def main():
     online = sub.add_parser("run")
     online.add_argument("--cards", type=Path, required=True)
     online.add_argument("--output", type=Path, required=True)
-    online.add_argument("--baseline-ref", default="5768acf")
+    online.add_argument("--baseline-ref", default="7a3d3cf")
     online.add_argument("--backend", choices=["a6000", "a100"], default="a6000")
     scoring = sub.add_parser("score")
     scoring.add_argument("--run", type=Path, required=True)
     scoring.add_argument("--assessments", type=Path, required=True)
     scoring.add_argument("--output", type=Path, required=True)
+    internal = sub.add_parser("_worker")
+    internal.add_argument("--cards", type=Path, required=True)
+    internal.add_argument("--output", type=Path, required=True)
+    internal.add_argument("--source-root", type=Path, required=True)
+    internal.add_argument("--backend", choices=["a6000", "a100"], default="a6000")
     args = parser.parse_args()
-    (run if args.command == "run" else score)(args)
+    {"run": run, "score": score, "_worker": worker}[args.command](args)
 
 
 if __name__ == "__main__":

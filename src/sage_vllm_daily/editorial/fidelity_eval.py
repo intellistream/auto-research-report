@@ -62,6 +62,9 @@ def summarize(assessments):
     protected = [f for a in paired for f in a.facts if f.before == "correct"]
     damage = sum(f.after in {"incorrect", "missing"} for f in protected)
     result["correct_content_damage_rate"] = ratio(damage, len(protected))
+    result["new_incorrect_facts"] = sum(
+        f.after == "incorrect" and f.before != "incorrect" for f in facts
+    )
     result["correct_content_preservation_rate"] = ratio(
         sum(f.after == "correct" for f in protected), len(protected)
     )
@@ -77,6 +80,7 @@ def summarize(assessments):
         if unknown
         else (
             damage == 0
+            and result["new_incorrect_facts"] == 0
             and sum(f.after == "incorrect" for f in facts)
             <= sum(f.before == "incorrect" for f in facts)
             and sum(f.required and f.after == "correct" for f in facts)
