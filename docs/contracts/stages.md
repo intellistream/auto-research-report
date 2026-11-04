@@ -36,7 +36,7 @@
 
 `evidence_gaps` 只表示**该分析单元没有任何可用首轮证据**；已有证据、但部分材料因预算、截止时间、版本隔离或资格规则没有交付时，记入 `omitted`（`OmittedMaterial`：event_id、material_id、cause）。两者互斥，避免把“有一些证据”读成“证据已经完整”。
 
-缺口会阻止卡片自动通过：审查节点在本卡存在缺口、且卡上没有属于同一 subject 的补查证据时把 `pass` 改为 `escalate`；GitHub 按仓库/PR 号、arXiv 按论文 ID 校验 locator。补查成功后才解除。多事件 subject 只按 subject ID 记一条缺口，不会重复阻止或重复清除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
+缺口会阻止卡片自动通过：审查节点在本卡存在缺口、且卡上没有属于同一 subject 的补查证据时把 `pass` 改为 `escalate`；GitHub 按完整仓库/PR 号边界及 GitHub 证据类型、arXiv 要求同一论文 ID 和显式固定版本的 abs/pdf/html locator；无版本、其他版本或其他来源类型不能解除缺口。补查成功后才解除。多事件 subject 只按 subject ID 记一条缺口，不会重复阻止或重复清除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
 
 采集包入口使用统一的 `subjects`：GitHub 为 `PullRequestSubject`，论文为 `PaperSubject`。两者都直接放在 `EvidenceCard.event` 兼容字段中，不再另设 `AnalysisUnit`/`unit/events` 平行卡片模型。每个 subject 自带其 `activity_events`，并必须恰好覆盖入选事件一次；`AnalyzedBatch` 与失败检查点按 subject ID 对齐。
 

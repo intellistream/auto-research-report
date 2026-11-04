@@ -22,6 +22,8 @@
 
 MergeRework → ReviewAgentNode → TerminalCards或ReworkCards_1。开始轮次时同步card和budget轮数。CompositeReviewer合并规则与可选LLM；调用前后检查预算。pass/escalate或守卫命中时结束本轮；否则把verdict交给补查和修订。无blocker/major是放行必要条件，引用与ClaimCheck还须满足gate。不相关卡同样审查；确认不相关后可auto_passed但不进正文。提示词：review/prompts/review_system.md。
 
+论文 subject 的证据缺口只接受同一 arXiv ID 和显式版本的 abs/pdf/html 来源定位；无版本链接不能证明历史版本。详细规则见[阶段契约](../../contracts/stages.md)。
+
 ## 接口与初始化
 
 构造函数和 execute 继承 [_AgentNode](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L235)；以下同时列出继承接口与本类step。

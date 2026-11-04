@@ -8,7 +8,7 @@ clears it".
 A gap is created the way production creates one: an abstract updated after the
 report cutoff cannot be attributed to that day, so `SearchEvents` records
 `material_excluded` and hands analysis an event with no evidence. Only a later item
-from the same paper (a higher arXiv version of the same ID) may clear it; the loop
+from the same paper at its explicitly pinned version may clear it; the loop
 must keep the card out of the verified body for anything else, including a search
 that finds nothing or runs out of budget.
 """
@@ -293,14 +293,7 @@ def test_budget_exhaustion_stops_the_loop_with_its_own_reason(tmp_path, card_gra
 
 
 def test_the_clearing_rule_is_the_same_paper_at_the_same_archived_version(tmp_path):
-    """Attribution is per paper *and* version, which is stricter than "same paper ID".
-
-    The module docstring says "the same arXiv paper ID"; the implementation strips the
-    subject's own version suffix, so `abs/IDv1` and unversioned `abs/ID` match while
-    `abs/IDv2` does not. That is the safer reading — a later version's abstract is not
-    the text the report day saw — and it is what this test pins. The docstring wording
-    is left to the Review maintainers.
-    """
+    """Only the same paper and explicitly pinned version can clear a gap."""
     batch = gapped_batch(tmp_path)
     card = gapped_card(batch)
     (subject,) = batch["subjects"]
@@ -308,8 +301,8 @@ def test_the_clearing_rule_is_the_same_paper_at_the_same_archived_version(tmp_pa
 
     for locator in (
         "https://arxiv.org/abs/2610.00001v1",
-        "https://arxiv.org/abs/2610.00001",
         "https://www.arxiv.org/pdf/2610.00001v1.pdf",
+        "https://arxiv.org/html/2610.00001v1#S1",
     ):
         cleared = card.model_copy(
             update={"evidence_items": [item(locator).model_copy(update={"retrieved_round": 1})]}
@@ -318,7 +311,9 @@ def test_the_clearing_rule_is_the_same_paper_at_the_same_archived_version(tmp_pa
 
     for locator in (
         "https://arxiv.org/abs/2610.00001v2",
+        "https://arxiv.org/abs/2610.00001",
         "https://arxiv.org/abs/2610.00002v1",
+        "https://arxiv.org.evil.example/abs/2610.00001v1",
     ):
         uncleared = card.model_copy(
             update={"evidence_items": [item(locator).model_copy(update={"retrieved_round": 1})]}
@@ -330,3 +325,21 @@ def test_the_clearing_rule_is_the_same_paper_at_the_same_archived_version(tmp_pa
 def _trace_type_available():
     """Guard against an accidental import of a trace stub instead of the real class."""
     assert GraphTrace is not None
+
+
+def test_unversioned_arxiv_locator_does_not_clear_a_pinned_gap(tmp_path):
+    batch = gapped_batch(tmp_path)
+    card = gapped_card(batch)
+    unpinned = item("https://arxiv.org/abs/2610.00001").model_copy(update={"retrieved_round": 1})
+    card = card.model_copy(update={"evidence_items": [unpinned]})
+    assert completeness(batch, card)[0] == "evidence:material_excluded"
+
+
+def test_pinned_paper_gap_does_not_accept_other_source_type(tmp_path):
+    batch = gapped_batch(tmp_path)
+    card = gapped_card(batch)
+    forged = item("https://arxiv.org/abs/2610.00001v1").model_copy(
+        update={"retrieved_round": 1, "source_type": "diff"}
+    )
+    card = card.model_copy(update={"evidence_items": [forged]})
+    assert completeness(batch, card)[0] == "evidence:material_excluded"

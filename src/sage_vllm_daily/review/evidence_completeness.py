@@ -10,7 +10,7 @@ Three different losses are kept apart, because they mean different things:
   by budget, cutoff or eligibility. That is a coverage note, not an ungrounded card.
 
 A gap can be cleared by the review loop, but only by evidence that belongs to the
-same subject: the same GitHub PR or the same arXiv paper ID. "Some content arrived"
+same subject: the same GitHub PR or the same explicitly pinned arXiv ID and version. "Some content arrived"
 is not "the missing evidence arrived"; an unrelated locator leaves the gap blocking.
 
 This block/clear boundary is a candidate rule for the Review maintainers to sign
@@ -19,11 +19,11 @@ back to, and what the code does whenever attribution is uncertain.
 """
 
 import re
+from urllib.parse import urlsplit
 
 from sage_vllm_daily.schemas import PaperEvent, PaperSubject, card_pull_request
 
-_PR_LOCATOR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/(?:pull|issues)/(\d+)")
-_ARXIV_LOCATOR = re.compile(r"^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/([^/?#]+)")
+_PR_LOCATOR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/(?:pull|issues)/(\d+)(?=$|[/?#])")
 
 
 def _belongs_to_event(item, card) -> bool:
@@ -33,11 +33,27 @@ def _belongs_to_event(item, card) -> bool:
         event = getattr(card, "event", None)
         if not isinstance(event, (PaperEvent, PaperSubject)):
             return False
-        match = _ARXIV_LOCATOR.match(item.locator)
-        if not match:
+        if item.source_type not in {"arxiv_abstract", "arxiv_section", "arxiv_table"}:
             return False
-        located = match.group(1).removesuffix(".pdf")
-        return located.removesuffix(event.version or "") == event.arxiv_id
+        if not event.version or not re.fullmatch(r"v[1-9]\d*", event.version):
+            return False
+        try:
+            url = urlsplit(item.locator)
+        except ValueError:
+            return False
+        if url.scheme not in {"http", "https"} or url.netloc not in {"arxiv.org", "www.arxiv.org"}:
+            return False
+        if url.query:
+            return False
+        pinned = event.arxiv_id + event.version
+        return url.path in {
+            f"/abs/{pinned}",
+            f"/pdf/{pinned}",
+            f"/pdf/{pinned}.pdf",
+            f"/html/{pinned}",
+        }
+    if item.source_type not in {"pr_body", "review_comment", "issue_comment", "diff"}:
+        return False
     repository, number = pull
     match = _PR_LOCATOR.match(item.locator)
     return bool(match) and match.group(1) == repository and int(match.group(2)) == number

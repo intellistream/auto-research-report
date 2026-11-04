@@ -37,7 +37,7 @@
 
 证据、缺口与 omitted 的历史字段 `event_id` 在 subject 输入时承载 `subject_id`。每个 subject 有独立预算；同一材料身份不能携带不同文本。
 
-Review 的缺口和补证也按 subject ID 记账：多事件 subject 只阻止一次、清除一次。GitHub 补证 locator 必须属于同一 PR；arXiv 补证 locator 必须属于同一论文 ID。
+Review 的缺口和补证也按 subject ID 记账：多事件 subject 只阻止一次、清除一次。GitHub 补证须是 GitHub 证据类型且 locator 按完整编号边界属于同一 PR；arXiv 补证必须使用同一论文 ID 和固定版本的 abs/pdf/html locator；无版本 URL 不能证明归档版本，不能解除缺口。
 
 Report 必须保留来源身份、分析版本、当日活动、实际交付证据、截断/缺失状态。PR 展示 base/head 与 patch 覆盖/交付；论文展示 arXiv ID、版本和论文活动。
 

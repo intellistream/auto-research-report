@@ -245,3 +245,15 @@ CLI smoke：
 **READY_FOR_COOPERATOR_REVIEW**：本轮补齐了两个测试缺口（Review 缺口生命周期、Subject → 卡片 →
 十章日报），并发现、修复了 D5，全部有失败先行记录。集成在本地可合并、可运行、全绿；
 分支不合并到 main，也不取代三条 Draft，只提供可复用的修复与测试。
+
+
+## 10. 2026-11-04 P1 审查后修复
+
+- `agents/search.py` 的 v1 `PaperEvent` / `PaperSubject` 原先被 `_origin` 提前判为 unsupported，真实 SearchAgent 无法注册论文工具。新增真实 SearchAgent + MockTransport 测试，修复前 PaperEvent 和 PaperSubject 均因没有 HTTP 请求失败；修复后固定版本 `paper_meta` 可达，包含有/无 cutoff，未固定版本在工具调用前失败。GitHub 和 v2 论文路径保持回归。
+- `review/evidence_completeness.py` 原先用 `removesuffix`，无版本链接也能解除固定版本缺口。本轮先用无版本反例验证旧实现错误解除，再修复为同 arXiv ID、显式同版本、允许的 abs/pdf/html 路径及论文来源类型。无版本、异版本、异论文和伪造来源不解除。第 5 节原有“更严格”的描述只准确覆盖异版本，未覆盖无版本链接；以本节为准。
+- 进一步审查发现 GitHub 补查 locator 的 PR 编号只做前缀匹配，`/pull/1extra` 会被误认为 PR 1；新增失败先行测试后加编号边界，并拒绝跨来源类型。
+- 本次无 SAGE API Key，不声称真实模型、真实 Review 或最终日报验收；在线 arXiv 单次返回 HTTP 200 空结果及真实 Atom 离线回放见 `docs/issue8-live-validation-20261103.md`。合并/公共契约仍待相关负责人确认。
+
+本轮候选树离线验证：`python -m pytest` **2033 passed / 3 skipped**；3 项跳过均因本机缺少未随仓库分发的用户日报 DOCX。`ruff check .`、`ruff format --check .`、`compileall`、`git diff --check`、全部算子示例和离线 demo 通过。`tests/test_issue8_daily_report_chain.py`、`test_issue8_main_integration.py`、`test_card_report_content.py` 合计 28 通过，覆盖合成 GitHub/论文的报告章节、Markdown/Word、待核实和 schema 兼容；不构成真实模型报告验收。最终 CI 以 PR 最新提交检查页为准。
+
+本次算子文档与示例同步：`docs/operators/card-review/search-agent-node.md` 和 `review-agent-node.md` 已更新论文补查及缺口归属；`docs/contracts/stages.md` 与 `docs/issue8-analysis-unit-contract.md` 已更新版本语义。`examples/operators/run_examples.py` 和 `examples/operators/README.md` 的既有案例不变，全量示例通过；`docs/operators/README.md`、`docs/contributing/ownership.md`、`schemas/` 与相关 fixture 的结构未改，schema 回归通过。人员签收、真实模型/来源与报告验收仍待完成。

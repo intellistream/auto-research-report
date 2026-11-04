@@ -42,3 +42,16 @@
 - PR #28：arXiv、混合输入、Review/Report 统一主链及本记录中的事实边界修复。
 - 正确合并顺序为 #22 → #27 → #28。PR #25 与 Research/Review/Prompt 有共享代码，已同步其 span-ID 初次分析方案；其余编辑链改动应在上述主链合并后 rebase，不应整包并入 #28。
 - Review/Report 负责人签收、真实 arXiv complete 复跑、最终 CI 和 Issue #8 清单更新仍是合并 main 前的外部 gate；本分支不能代替负责人确认。
+
+
+## 2026-11-04 有界补充验证
+
+当前进程、用户及机器环境均未设置 `SAGE_CODEX_API_KEY`；没有执行认证、模型可用性、结构化输出或真实模型调用，`LOCAL_API_READY=BLOCKED`。未记录或输出密钥。
+
+执行一次 arXiv 来源 SAGE 采集：`--date 2026-10-21 --query 'id:2610.31034' --page-size 1 --max-requests 1 --max-pages 1 --max-records 1 --max-elapsed-seconds 30`。归档 `collections/live-issue8-feasibility-20261104/2026-10-21/collect-15210f8811ab`：2026-11-04 14:38:21 UTC 一次请求 HTTP 200，查询 total=0，0 record/0 event，来源与采集状态 complete；完整归档离线回放通过。这只证明本查询范围成功返回空结果，不证明 ID 查询规划正确、论文样本存在、真实论文分析或双来源 complete。未进行第二次请求。此前文中指定的真实 GitHub 和 arXiv 归档在本 worktree 与主工作区未找到。
+
+该真实请求的采集开始和结束时间分别为 `2026-11-04T14:38:20.467534Z` 和 `2026-11-04T14:38:21.720303Z`，共 1 次请求、1 页、801 raw bytes；manifest SHA-256 `2b4ed09df33e3f073f8a9e0044e3cf8512e330776c78f4462e3943da42e488b7`。这次没有模型调用，故无模型 token 数。
+
+另用仓库记录的真实 Atom fixture `tests/fixtures/arxiv/2407.08608v2.atom.xml`，通过 MockTransport 运行正式来源适配器、保存并回放，得到 1 record / 1 event、`arxiv:2407.08608@v2`，状态 complete；归档 `collections/offline-real-atom-20261104/81a6a67a9596`，manifest SHA-256 `4d4ce3bbf9e814c99c2999906608ee3090f8343af3c9ffe8523a58e4f7034dd2`。这是**离线夹具回放**，请求 URL 是本次模拟采集生成的，不能称为在线检索成功或历史首版摘要。
+
+仓库内 `docs/quality-cases/agent-report-integration-20261104/artifacts.json.gz` 的压缩包哈希及 49 个所列文件哈希在本轮逐项核对通过，包含历史 snapshot、Card、Markdown 和 Word；它们是之前的真实运行产物，不是本轮真实模型执行，也不代表新增事实核验。
