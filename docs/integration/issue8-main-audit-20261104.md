@@ -174,7 +174,7 @@ D1–D3、D5 已用"先回退、再运行"确认对应测试确实变红（`KeyE
 ## 6. 结果
 
 ```
-pytest                    2024 passed, 3 skipped（合并前 main 1959）
+pytest                    2025 passed, 3 skipped（合并前 main 1959）
 ruff check .              All checks passed
 ruff format --check .     222 files already formatted
 run_examples.py --all     exit 0
@@ -182,6 +182,10 @@ sage-daily demo --date 2026-11-06     Draft ready
 compileall src tests examples scripts exit 0
 git diff --check          clean
 ```
+
+远端 CI：PR #30 的 ubuntu 3.11 / ubuntu 3.13 / windows 3.13 三平台全部 pass，结论以 PR 检查页上
+**最新一次**运行为准（本文档自身也在该分支上，钉死 SHA 会立刻过期）。此前在 `913d4d9` 的三绿记录
+只说明代码树通过，不作为最终结论。
 
 CLI smoke：
 
