@@ -1,0 +1,160 @@
+# Issue #8 × main 集成审计（2026-11-04）
+
+一次性的集成兼容性审计，不是新的长期契约。结论与现场都在这里；契约本身仍由
+`docs/contracts/stages.md` 与 `docs/issue8-analysis-unit-contract.md` 表述。
+
+## 1. 范围与方法
+
+审计对象是三条堆叠分支与当前主线的三方合并：
+
+```
+main(c3c0cbd) ──┐
+                ├── 合并 ──> test/issue8-main-integration-20261104
+#28(888ff49) ───┘        (含 #22、#27)
+```
+
+三条分支与 main 的共同祖先是 `c7f770d`。Issue #8 在该点之后把"事件"换成"分析主题"，
+#25/#26 在 main 上独立演进同一批文件（受保护正文、栏目分类、十章日报）。两侧都从同一
+起点各改一遍，所以冲突不是文档搬家，而是同一接口的两种实现。
+
+方法：
+
+1. 在独立 worktree 中把 `origin/feat/issue8-arxiv-input` 三方合并进 `origin/main`；
+2. 逐个冲突判定类型，能"组合"的不"选边"，无法组合的记录并升级；
+3. 合并后用真实归档跑完整测试与算子示例，按失败簇定位缺陷；
+4. 每个缺陷先写出可复现的失败，再改最小处，并回退验证测试确实会红。
+
+## 2. 基线
+
+| 对象 | SHA | 说明 |
+| --- | --- | --- |
+| `main` | `c3c0cbd` | 已含 #25、#26 |
+| PR #22 `codex/issue8-analyze-events` | `2e437aaa` | Draft；相对 main 仅剩 `2e437aa` 一个提交 |
+| PR #27 `feat/issue8-analysis-unit` | `a29d0686` | Draft；已用 merge commit 吸收 #22 |
+| PR #28 `feat/issue8-arxiv-input` | `888ff49` | Draft；已用 merge commit 吸收 #27 |
+| 共同祖先 | `c7f770d` | #24 合入 #22 后的头 |
+
+环境：Windows 11 + Git Bash，conda env `auto-research`，Python 3.12.16，pytest 9.1.1，
+ruff 0.14.14，依赖按 `pyproject.toml`（`markdown-it-py==4.0.0` 及 `report` extras 需另行安装，
+否则 6 个测试文件在收集期即报 `ModuleNotFoundError`）。
+
+基线（未合并的 main）：`1959 passed, 3 skipped`，`ruff check` 与 `ruff format --check` 干净。
+
+## 3. 冲突审计
+
+七个文件、十三个冲突块。判定标准不是"Git 能否自动合并"，而是"合并后两侧语义是否都还在"。
+
+| 文件 | main 侧 | PR 侧 | 类型 | 处理 |
+| --- | --- | --- | --- | --- |
+| `contracts/stages.py` | `events: list[RawEvent]`，新增 `evidence_as_of` | `events: list[InputEvent]` + `subjects` | 兼容性新增 | 组合：保留 `subjects` 并补回 `evidence_as_of` |
+| `operators/search/events.py` | `plan_evidence(ids)` + 日内 cutoff | `_subjects()` + `plan_subject_evidence()` | 同接口、不同粒度 | 组合：按 subject 取材，同时把 `cutoff = self.as_of or cutoff` 与 `evidence_as_of` 写回 |
+| `operators/analysis/analyze.py` | 逐事件 + 栏目分类 + 失败携带 `report_section` | `analysis_inputs()` 循环 + `_event_card` | **行为冲突** | 组合：循环按 subject，栏目分类下沉进卡片构造，赋值经 `attempt` 传出 |
+| `agents/research.py`（6 块） | 度量段落整体成片 + 内联解析 + `_analyze` 返回卡片 | 段落切分 + `_resolve_extraction` + `_check_numbers`/`_event_analysis`/`_paper_analysis` | 同接口重叠 + **行为冲突**（切片粒度） | 采用 main 的度量段落切分（更保守，且 PR 侧未刻意不同），保留 PR 的函数拆分 |
+| `agents/prompts/research_system.md` | #25 强化后的质量规则（测量句式、机制核对、截断不许补全） | subject 事件列表、base/head、diff 边界 | **实质提示词冲突** | 只增不删：保留 main 全文，改写首句描述新载荷，追加 PR 的两条 diff/归属规则 |
+| `reporting.py` | `report_content` 重校验 + 事实栏 | subject 标题/URL + `_legacy_source_facts` | 兼容性新增 | 组合：重校验放进读取 `report_content` 的分支，标题/URL 统一读 `card.event` |
+| `docs/operators/analysis/analyze-events.md` | 示例输出与维护段 | 一句话同步要求 | 纯文档 | 保留 main 正文 + PR 的同步要求，JSON 输出按真实示例重生成 |
+
+需要负责人判断、本轮只记录不改的语义点：
+
+1. **提示词合并**：`research_system.md` 现在同时承载 #25 的质量规则与 #28 的 subject/diff 规则。
+   文本本身没有冲突主张，但它是 #9/#25 提示词负责人的资产，合并后的措辞应由其复核。
+2. **主链粒度**：`PreparedInput` 同时保留 `events`（当天发生了什么）与 `subjects`（分析什么）。
+   两套信息都在，但 `subjects` 才是卡片单位；若 Report/Review 仍按 `events` 计数，会重复计数。
+3. **合并顺序建议已过期**：#28 说明里的"#22 → #27 → #28，#25 在此后 rebase"已经不成立——
+   #25/#26 已在 main。可执行的顺序只有两种：按 #22→#27→#28 依次合并后解决与 main 的冲突
+   （即本分支的成果），或直接合并 #28（其已包含前两者），再单独关闭 #22/#27。
+
+## 4. 合并后暴露的缺陷
+
+四个缺陷都不是任何单侧分支上的既有 bug：它们在合并前分别被两侧的局部事实掩盖。
+
+### D1 论文材料在证据排序处崩溃
+
+- 失败：`KeyError: 'paper_abstract'`（`_sort_key`），任何含 arXiv 材料的采集包在
+  `SearchEvents` 即中断。
+- 根因：main 为"提案/评论优先"加入 `_sort_key`，其分组表只覆盖当时的四种材料；
+  #28 之后把 `paper_abstract` 加进 `EVIDENCE_KINDS` 白名单。白名单与顺序表各写一份，必然漂移。
+- 修复：分组表补 `paper_abstract: 0`（与 `pr_body` 同组：都是主题自身的正文），
+  并注明该表必须对 `EVIDENCE_KINDS` 全域成立。
+
+### D2 v1 论文卡无法携带论文栏目
+
+- 失败：`Value error, Classification conflicts with source kind`。
+- 根因：`ReviewState.check_review_references` 只用 `origin.kind == "paper"` 判断来源，
+  而 `origin` 只有 v2 卡才有；#28 的论文卡是 v1 卡 + `PaperSubject`。
+- 修复：同时接受 `event` 为 `PaperEvent`/`PaperSubject`。这条规则的原意就是"栏目必须与来源相符"，
+  不改判定方向，只让它对 v1 论文卡真正生效。
+
+### D3 已发布卡片的受保护正文全部失效
+
+- 失败：`report_content is stale for this event, analysis or evidence`
+  （`examples/card-report/live/cards.jsonl` 三张归档卡全部无法加载）。
+- 根因：`RawEvent` 新增 `source_type: Literal["github"] = "github"`。字段本身无害，但
+  `report_input_digest` 对 `event` 整体做规范化 JSON 哈希，多一个键就换一个摘要，
+  于是历史上所有带正文的卡片都被判为"正文与卡片不符"。
+- 修复：摘要计算排除该兼容标签（对类型恒定、不含任何被保护的事实）。
+  另一种"删字段"的修法会破坏依赖 `event.source_type` 的调用方，未采用。
+
+### D4 失败检查点丢失已提出的栏目
+
+- 失败：`test_body_failure_keeps_classification_in_durable_checkpoint[False/True]`，
+  `failure["report_section"]` 为 `None`。
+- 根因：合并时把 main 的内联循环抽成 `_event_card` 后，`assignment` 变成函数局部变量，
+  分析阶段抛错时调用方拿不到它。
+- 修复：由调用方传入 `attempt` 容器，卡片构造一旦提出栏目即写入，失败记录照旧取用。
+
+D1–D3 已用"先回退、再运行"确认对应测试确实变红（`KeyError`、`source kind`、摘要不等），
+D4 由 main 自带的两条测试在修复前直接失败。
+
+## 5. 验证矩阵
+
+新增 `tests/test_issue8_main_integration.py`（10 项）。归档由真实适配器经
+`save_collection` / `replay_collection` 产生，断言对象是生产算子，不是复刻逻辑。
+
+| 场景 | 覆盖测试 | 关键断言 |
+| --- | --- | --- |
+| GitHub 多事件 PR | `test_a_multi_event_pull_request_becomes_one_card_with_every_activity` | 一个 `PullRequestSubject`、活动事件与入选事件逐一对应、`base/head` 与选择原因明确、只出一张卡 |
+| arXiv 论文 | `test_two_papers_become_two_pinned_subjects` | 两个独立 subject、版本固定为 `@v1`、不伪造 PR 字段 |
+| Search → Analyze → Review | `test_a_subject_gap_blocks_review_once_and_clears_only_with_same_pr_evidence` | subject 级缺口按主题阻塞一次，不按活动重复 |
+| Card → 十章日报 | `test_the_ten_chapter_report_places_a_paper_card_in_the_papers_section` | 论文进"十 论文"章，事实栏保留标识/版本/限制，不含 PR 措辞 |
+| Failed / Escalated | `test_a_failed_subject_never_becomes_a_card_and_stays_out_of_the_report`、`test_an_escalated_subject_card_carries_no_verified_prose` | 失败不产卡、只落检查点；escalated 卡不进正文，`body is None` |
+| 缺陷回归 | `test_every_evidence_kind_has_an_order_group`、`test_a_paper_card_may_only_carry_the_paper_placement`、`test_a_published_card_digest_ignores_the_compatibility_discriminator`、`test_a_paper_subject_uses_the_paper_classification_input` | D1–D3 与栏目载荷 |
+
+同时有两处既有测试因口径变化做了最小调整（不是放宽事实）：
+
+- `tests/test_search_events.py::test_inline_review_survives_long_earlier_discussion`
+  原本用 `events[0].event_id` 取证据；采集包证据现按 subject 记账，改为
+  `analysis_inputs()[0].event_id`。
+- `tests/test_arxiv_input_chain.py` 的两条模型测试依赖"每个 subject 恰好一次模型调用"；
+  合并后每张卡多一次栏目分类调用，改为按载荷类型筛选分析调用，并让假模型一并回答分类请求，
+  使真实分类路径被覆盖而不是被打成失败。
+
+## 6. 结果
+
+```
+pytest                    2014 passed, 3 skipped（基线 1959）
+ruff check .              All checks passed
+ruff format --check .     220 files already formatted
+run_examples.py --all     exit 0
+sage-daily demo --date 2026-10-24   Draft ready
+compileall src tests examples scripts   exit 0
+git diff --check          clean
+```
+
+`schemas/evidence-card-v1.schema.json` 与 `schemas/reviewed-batch-v1.schema.json` 重新生成：
+`EvidenceCard.event` 由单一 `RawEvent` 变为 `InputEvent | AnalysisSubject`。
+
+## 7. 未解决与需签收
+
+1. **已发布 schema 变宽**（上节两个文件）。消费方若按"`event` 一定是 RawEvent"取值会失败。
+   需要 Review/Report 负责人确认是否接受，或要求另出 v2 schema。
+2. **提示词合并**需 #9/#25 提示词负责人复核（第 3 节第 1 条）。
+3. **`subjects` 与 `events` 并存**的双计数风险需 Report 组确认（第 3 节第 2 条）。
+4. 真实 arXiv Atom 仍受 429 限制（#28 已记录），本轮未复测；真实 Qwen 端点本轮未调用。
+5. 三条分支仍是 Draft，合并顺序与关闭策略需三位负责人共同决定（第 3 节第 3 条）。
+
+## 8. 结论
+
+**TESTS_ONLY**：集成在本地可合并、可运行、全绿，缺陷已修复并有回归测试；不提议把本分支直接
+合并到 main，因为它同时取代 #22/#27/#28 三条待评审分支，属协作决策而非技术结论。
+本分支作为验证现场保留，供三条 PR 的负责人在合并顺序上取用。

@@ -97,7 +97,16 @@ python examples/operators/run_examples.py --case AnalyzeEvents
   "analysis_source": "fixture",
   "budget_entries": 0,
   "handed_off_evidence_items": 1,
-  "missing_annotation": "InitialAnalysisFailed"
+  "events_grouped_into_pr_card": 2,
+  "pr_cards": 1,
+  "missing_annotation": "InitialAnalysisFailed",
+  "paper_cards": 1,
+  "paper_event_counts": [
+    2
+  ],
+  "paper_ids": [
+    "arxiv:2407.00001@v1"
+  ]
 }
 ```
 
