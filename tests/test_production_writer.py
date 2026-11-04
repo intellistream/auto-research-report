@@ -26,12 +26,30 @@ def protocol_response(payload):
     source_id = source["prose"][0]["source_id"]
     quote = source["prose"][0]["text"]
     refs = [{"source_id": source_id, "quote": quote}]
+    if "反向覆盖审查" in system:
+        return {
+            "source_checks": [
+                {
+                    "target": t["target"],
+                    "covered": True,
+                    "unit_ids": [
+                        u["unit_id"]
+                        for u in data["packet"]["units"]
+                        if any(
+                            r["source_id"] == t["source_id"]
+                            and (
+                                t.get("table") or r["quote"] in t["text"] or t["text"] in r["quote"]
+                            )
+                            for r in u["source_refs"]
+                        )
+                    ],
+                    "reason": "此段事实对应单元完整保留。",
+                }
+                for t in data["source_targets"]
+            ]
+        }
     if "独立语义审查" in system:
-        targets = (
-            ["intro"]
-            + ["unit:" + u["unit_id"] for u in data["packet"]["units"]]
-            + ["context:" + c["context_id"] for c in data["packet"]["contexts"]]
-        )
+        targets = [t["target"] for t in data["required_targets"]]
         return {
             "checks": [
                 {
@@ -47,11 +65,18 @@ def protocol_response(payload):
             "omissions": [],
         }
     if "latency changed" in quote:
+        extra_conditions = []
+        for row in source["prose"]:
+            if row["text"].startswith("SYNTHETIC supplementary fixture"):
+                refs.append({"source_id": row["source_id"], "quote": row["text"]})
+                extra_conditions.append(
+                    "合成补充材料：synthetic GPU、synthetic model、synthetic workload；基线fixture-before，并非真实基准"
+                )
         return {
             "contexts": [
                 {
                     "context_id": "micro",
-                    "conditions": ["孤立微基准"],
+                    "conditions": ["孤立微基准", *extra_conditions],
                     "version_boundary": "PR仍处于打开状态。",
                 }
             ],
@@ -131,7 +156,7 @@ def test_producer_creates_bound_body_and_reuses_receipt(card, writing_client):
     result = batch["cards"][0]
     receipt = batch["writing_audit"][0]
     assert receipt["status"] == "written", receipt
-    assert len(writing_client.requests) == 3
+    assert len(writing_client.requests) == 4
     assert "100 us" in result.report_content.text and "80 us" in result.report_content.text
     assert "孤立微基准" in result.report_content.text
     assert "未提供端到端吞吐、真实模型负载或Ascend结果。" in result.report_content.text
@@ -140,7 +165,7 @@ def test_producer_creates_bound_body_and_reuses_receipt(card, writing_client):
     assert valid_writing_receipt(result, receipt)
     WriteReportCards(client=writing_client).execute(batch)
     assert batch["writing_audit"][0]["status"] == "reused"
-    assert len(writing_client.requests) == 3
+    assert len(writing_client.requests) == 4
     receipt["body_digest"] = "0" * 64
     assert not valid_writing_receipt(result, receipt)
 
@@ -192,7 +217,7 @@ def test_semantic_failures_close_per_card(card, writing_client, monkeypatch, mod
     assert batch["writing_audit"][0]["status"] == "failed"
     assert batch["cards"][0].report_content is None
     assert batch["cards"][0].final_status == "passed"
-    assert len(batch["writing_audit"][0]["attempts"]) == 3
+    assert len(batch["writing_audit"][0]["attempts"]) == (4 if mode == "unsupported" else 3)
 
 
 def test_stale_body_stripped_and_receipt_cannot_be_reused(card, writing_client):
@@ -204,7 +229,7 @@ def test_stale_body_stripped_and_receipt_cannot_be_reused(card, writing_client):
     result = WriteReportCards(client=writing_client).execute(batch)
     assert result["writing_audit"][0]["status"] == "failed"
     assert result["cards"][0].report_content is None
-    assert len(writing_client.requests) == 3
+    assert len(writing_client.requests) == 4
 
 
 def test_failure_does_not_suppress_other_card(card, writing_client):
@@ -284,7 +309,7 @@ def test_failed_transport_attempt_persists_safe_metadata(card, monkeypatch, mode
             200,
             json={
                 "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-                "usage": {"total_tokens": 24001 if mode == "budget" else 30},
+                "usage": {"total_tokens": 40001 if mode == "budget" else 30},
             },
         )
 
@@ -333,14 +358,14 @@ def test_post_transport_budget_failure_keeps_guarded_response(card, writing_clie
 def test_reuse_retains_original_generation_accounting(card, writing_client):
     batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
     receipt = json.loads(json.dumps(batch["writing_audit"][0]))
-    assert receipt["usage"]["tokens"] == 90 and receipt["calls"] == 3
+    assert receipt["usage"]["tokens"] == 120 and receipt["calls"] == 4
     WriteReportCards(client=writing_client).execute(batch)
     reused = batch["writing_audit"][0]
     assert reused["status"] == "reused"
     assert reused["usage"] == receipt["usage"]
     assert reused["calls"] == receipt["calls"]
     assert reused["attempts"] == receipt["attempts"]
-    assert len(writing_client.requests) == 3
+    assert len(writing_client.requests) == 4
 
 
 def test_extraction_wire_schema_exposes_separate_shapes():
@@ -352,6 +377,7 @@ def test_extraction_wire_schema_exposes_separate_shapes():
         "qualitative_findings",
         "comparisons",
         "numeric_measurements",
+        "mechanisms",
     }
     expected = {
         "ComparisonUnit": {"baseline", "candidate"},
@@ -575,7 +601,11 @@ def test_correct_targets_preserve_substantive_semantic_rejection(card, writing_c
         return result
 
     monkeypatch.setattr("test_production_writer.protocol_response", respond)
-    batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
+    from sage_vllm_daily.operators.report.write_content import WritingLimits
+
+    batch = WriteReportCards(client=writing_client, limits=WritingLimits(max_repairs=0)).execute(
+        {"cards": [passed(card)]}
+    )
     receipt = batch["writing_audit"][0]
     assert receipt["status"] == "failed" and receipt["error_code"] == "semantic_rejected"
     assert "eager" in receipt["semantic_review"]["checks"][1]["reason"]
@@ -616,7 +646,7 @@ def test_primary_plus_review_retained_through_every_stage(card, writing_client, 
     assert batch["writing_audit"][0]["status"] == "written"
     assert "评审评论指出：该测试路径未覆盖多流同步。" in result.report_content.text
     assert result.report_content.packet.sources["review-limitation"] == card.evidence_items[1].text
-    assert len(writing_client.requests) == 3
+    assert len(writing_client.requests) == 4
     for request in writing_client.requests:
         data = json.loads(request["messages"][1]["content"])
         source = data.get("source", data)
@@ -683,8 +713,10 @@ def test_bot_comment_exclusion_recorded_without_discarding_other_comments(card, 
     )
     batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
     receipt = batch["writing_audit"][0]
-    assert receipt["status"] == "written"
+    assert receipt["status"] == "failed"
+    assert receipt["error_code"] == "source_coverage_rejected"
     assert receipt["source_exclusions"][0]["source_id"] == "bot-review"
     assert receipt["source_exclusions"][0]["reason"] == "known_bot_marker"
-    assert set(batch["cards"][0].report_content.packet.sources) == {"body", "review-limitation"}
+    assert batch["cards"][0].report_content is None
+    assert set(receipt["candidates"][-1]["packet"]["sources"]) == {"body", "review-limitation"}
     assert len(batch["cards"][0].evidence_items) == 3

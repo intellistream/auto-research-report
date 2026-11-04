@@ -260,7 +260,7 @@ def test_single_production_graph_to_word(
     ]
     receipts = json.loads((out / "writing-audit.json").read_text("utf-8"))
     written = [c for c in saved_cards if c.report_content is not None]
-    assert len(writing_client.requests) == 3 * len(written)
+    assert len(writing_client.requests) == 4 * len(written)
     for c in written:
         assert valid_writing_receipt(c, next(r for r in receipts if r["card_id"] == c.card_id))
         with ZipFile(out / "daily-report/report.docx") as archive:

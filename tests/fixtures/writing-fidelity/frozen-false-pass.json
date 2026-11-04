@@ -1,0 +1,474 @@
+{
+  "intro": "本提案针对稀疏索引器模型（如GLM-5.x SFA）在Fabric内存（Mooncake）或Device SDMA（Memcache）部署中，因KV Pool Store在构造函数中过早初始化而导致的启动挂起/失败问题。修改目的是将Store初始化延迟至首次put()调用，使稀疏索引器路径与压缩模型路径（#9771）保持一致。该行为变更仅影响支持lazy_init的后端，其他部署无变化。",
+  "text": "本提案针对稀疏索引器模型（如GLM-5.x SFA）在Fabric内存（Mooncake）或Device SDMA（Memcache）部署中，因KV Pool Store在构造函数中过早初始化而导致的启动挂起/失败问题。修改目的是将Store初始化延迟至首次put()调用，使稀疏索引器路径与压缩模型路径（#9771）保持一致。该行为变更仅影响支持lazy_init的后端，其他部署无变化。\n\n测试条件：v0.26-based production chain；GLM-5.x with c8_enable_reshape_optim；packed indexer-KV pool path；ASCEND_ENABLE_USE_FABRIC_MEM enabled。在store set up eagerly at KVPoolWorker construction、before the KV caches are registered条件下，GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path的启动行为：启动挂起或失败。在turning c8_enable_reshape_optim off、eager setup unchanged条件下，GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path的启动行为：避免失败。在deferring the store setup to the first put()条件下，GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path的启动行为：修复启动问题。在store set up eagerly at KVPoolWorker construction before the KV caches are registered条件下，GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path：修改后：KV Pool startup hangs/fails；结果：启动挂起或失败；turning c8_enable_reshape_optim off avoids the failure。在deferring the store setup to the first put()条件下，GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path：原行为：KV Pool startup hangs/fails；修改后：fixes it, with the packed path untouched；结果：启动修复成功；deferral alone was the remedy。v0.26-based deployment。\n\n测试条件：sparse-indexer models (use_sparse, e.g. GLM-5.x SFA)；fabric-memory (Mooncake) or device_sdma (Memcache) deployments。在PR 实施后条件下，sparse-indexer models on fabric-memory or device_sdma deployments的KV Pool store 初始化行为：改为在首次使用时懒初始化。在backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache)条件下，non-fabric-memory and non-device_sdma deployments的行为变化：无行为变化。在since #9771条件下，lazy semantics的行为变化：保持未变。在backend_kwargs[\"lazy_init\"] = self.use_compress or self.use_sparse条件下，sparse-indexer models on fabric-memory or device_sdma deployments：原行为：store set up eagerly at startup；修改后：KV Pool store is now initialized lazily on first use；结果：behavioral fix；backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache)；other deployments see no behavior change。vLLM main。",
+  "spans": [
+    {
+      "unit_id": "qf1",
+      "context_id": "c1",
+      "start": 333,
+      "end": 501,
+      "text_digest": "e07ac74b170193868983330b57f4ed8f36d4f8fd9f8c012ed9d1bde076047702",
+      "unit_digest": "3e16b0e9ba3bb384ba665586977309fe4841cd85406b855ab59d06bebea5cfc7",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "with the store set up eagerly at KVPoolWorker construction — before the KV caches are registered — KV Pool startup hangs/fails."
+        }
+      ]
+    },
+    {
+      "unit_id": "qf2",
+      "context_id": "c1",
+      "start": 501,
+      "end": 638,
+      "text_digest": "f409d38f2814f7d0dedb93070aa97c3a4829820f391052be1ed6e28d32286bf3",
+      "unit_digest": "3f72c003d5588879fa8533977b34f5a3ea09a6c49f2b455a60a4dd95ec593d92",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "turning c8_enable_reshape_optim off (eager setup unchanged) avoids the failure;"
+        }
+      ]
+    },
+    {
+      "unit_id": "qf3",
+      "context_id": "c1",
+      "start": 638,
+      "end": 764,
+      "text_digest": "03777d92d6a0fe48c7350bf43663ee650332a9765216e5899f802b5d196bb344",
+      "unit_digest": "1e9faa52d1f2fcf6ff7cb250a69a5afbd99c637394a8d250e368189144db6611",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "deferring the store setup to the first put() — exactly what the compressed path has done since #9771 — fixes it, with the packed path untouched."
+        }
+      ]
+    },
+    {
+      "unit_id": "m1",
+      "context_id": "c1",
+      "start": 764,
+      "end": 1017,
+      "text_digest": "e6fc8fe8b07f3355b4d041fff3cedfed0dec38126f48e0b7ed6c629a99930cce",
+      "unit_digest": "ee89fe7ecc14d153affe629a773b7db9b9d36380fc3bd029288105a30a3aa0f4",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "GLM-5.x with c8_enable_reshape_optim runs the packed indexer-KV pool path"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "with the store set up eagerly at KVPoolWorker construction — before the KV caches are registered"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "KV Pool startup hangs/fails"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "turning c8_enable_reshape_optim off (eager setup unchanged) avoids the failure;"
+        }
+      ]
+    },
+    {
+      "unit_id": "m2",
+      "context_id": "c1",
+      "start": 1017,
+      "end": 1248,
+      "text_digest": "93f6277093f4b4c6f0ffce9ca4b396f35947f7eed2e4068a73e076ba3de0e62c",
+      "unit_digest": "9b4be76bf98ef7b703ffcd47408f6db654f9ce4d01e37ad9293d515e1285c921",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "GLM-5.x with c8_enable_reshape_optim runs the packed indexer-KV pool path"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "deferring the store setup to the first put()"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "KV Pool startup hangs/fails"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "fixes it, with the packed path untouched."
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "fixes it"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "Note that the deferral alone was the remedy"
+        }
+      ]
+    },
+    {
+      "unit_id": "qf4",
+      "context_id": "c2",
+      "start": 1394,
+      "end": 1504,
+      "text_digest": "86845b61836f70980935442b6717354022916d9608594ad95ccd0798e46c102d",
+      "unit_digest": "102104f318240ef4067c2ce36e4d04bf812d001a6d14faabe1aa953f94dfeee1",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "Yes, a behavioral fix: for sparse-indexer models on fabric-memory (Mooncake) or device_sdma (Memcache) deployments, the KV Pool store is now initialized lazily on first use instead of eagerly at startup, matching the compressed-model behavior from #9771."
+        }
+      ]
+    },
+    {
+      "unit_id": "qf5",
+      "context_id": "c2",
+      "start": 1504,
+      "end": 1655,
+      "text_digest": "b587ae5c39731413608ad96646fdfe229ce403ca441404649614f4f2f079a5f1",
+      "unit_digest": "d12d41861f599b79173b305cfb60c5ba5c1d86834c5116b7eb689094ee64696e",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache), so other deployments see no behavior change"
+        }
+      ]
+    },
+    {
+      "unit_id": "qf6",
+      "context_id": "c2",
+      "start": 1655,
+      "end": 1696,
+      "text_digest": "996f40c228539d6f8d470eac852a573cfe0befb7cbaf837db88f37d6e484368c",
+      "unit_digest": "624f59f682b3d01195c0931897699f4c5b301283496b8e6753c222350a1f054d",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "the lazy semantics (exists() reports misses before init, put() triggers initialization) are unchanged since #9771."
+        }
+      ]
+    },
+    {
+      "unit_id": "m3",
+      "context_id": "c2",
+      "start": 1696,
+      "end": 2071,
+      "text_digest": "ab114b8e8773dd9e0f9dc1867e5cf47886cd11102aad2408ac359c21b75716ee",
+      "unit_digest": "d4026bce3f08013458eebccf914b7700935416da19c276fc45074af156be20ed",
+      "source_refs": [
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "for sparse-indexer models on fabric-memory (Mooncake) or device_sdma (Memcache) deployments"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "backend_kwargs[\"lazy_init\"] = self.use_compress or self.use_sparse"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "the backend always set the store up eagerly in its constructor."
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "the KV Pool store is now initialized lazily on first use"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "Yes, a behavioral fix"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache)"
+        },
+        {
+          "source_id": "2026-11-01-vllm-ascend-20538:body",
+          "quote": "so other deployments see no behavior change"
+        }
+      ]
+    }
+  ],
+  "packet_digest": "b34d5486a9ec0df8c80be6166925b477369b6238804a2ae8af6c174b8f36250b",
+  "intro_digest": "78c0c1b0d5a9f3b83831a81539e1941683ba90f2c6c70bfa114b1e3c112dfe47",
+  "schema_version": "1.0",
+  "card_id": "2026-11-01-vllm-ascend-20538",
+  "input_digest": "6d874b60c6d8de57b6608b0b43c11321076d2d253474caab0e980bf63c6a7c3f",
+  "packet": {
+    "sources": {
+      "2026-11-01-vllm-ascend-20538:body": "### What this PR does / why we need it?\n\nKVPoolWorker requests lazy_init from the storage backend only for compressed models (use_compress, DSV4 compress_ratios) — the deferral introduced for that family in #9771. Sparse-indexer models (use_sparse, e.g. GLM-5.x SFA) route their indexer KV through the pool the same way but were never covered by that request, so the backend always set the store up eagerly in its constructor.\n\nThe v0.26-based production chain shows what that ordering costs on fabric memory (ASCEND_ENABLE_USE_FABRIC_MEM): GLM-5.x with c8_enable_reshape_optim runs the packed indexer-KV pool path, and with the store set up eagerly at KVPoolWorker construction — before the KV caches are registered — KV Pool startup hangs/fails. Two observations bracket the trigger:\n\n- turning c8_enable_reshape_optim off (eager setup unchanged) avoids the failure;\n- deferring the store setup to the first put() — exactly what the compressed path has done since #9771 — fixes it, with the packed path untouched.\n\nIn other words, the sparse-indexer pool path needs the same store-setup ordering that #9771 established for the compressed path. Note that the deferral alone was the remedy — the packed path itself was untouched — so the request belongs at the model-family level rather than at a version-specific fast-path knob: on main the sparse-indexer pool path is native (indexer_kpool) and the optional c8 knob no longer exists, so the deferral should not depend on it:\n\n```python\nbackend_kwargs[\"lazy_init\"] = self.use_compress or self.use_sparse\n```\n\nBlast radius is narrow: backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache), so other deployments see no behavior change, and the lazy semantics (exists() reports misses before init, put() triggers initialization) are unchanged since #9771.\n\n### Does this PR introduce _any_ user-facing change?\n\nYes, a behavioral fix: for sparse-indexer models on fabric-memory (Mooncake) or device_sdma (Memcache) deployments, the KV Pool store is now initialized lazily on first use instead of eagerly at startup, matching the compressed-model behavior from #9771.\n\n### How was this patch tested?\n\n- Unit test added in `tests/ut/distributed/ascend_store/test_pool_worker.py` (`TestLazyInitGate`): dense models request eager init, sparse and compressed models request lazy init.\n- Production chain on a v0.26-based deployment (GLM-5.x SFA + packed c8 indexer KV + Mooncake fabric-memory KV Pool): eager startup store setup fails as described above; with the deferral the deployment starts and pool operations initialize the store on first use.\n\n- vLLM main: https://github.com/vllm-project/vllm/commit/544f182d9f0c9bfe8bd7645525951d5e3692a542\n"
+    },
+    "contexts": [
+      {
+        "context_id": "c1",
+        "conditions": [
+          "v0.26-based production chain",
+          "GLM-5.x with c8_enable_reshape_optim",
+          "packed indexer-KV pool path",
+          "ASCEND_ENABLE_USE_FABRIC_MEM enabled"
+        ],
+        "version_boundary": "v0.26-based deployment"
+      },
+      {
+        "context_id": "c2",
+        "conditions": [
+          "sparse-indexer models (use_sparse, e.g. GLM-5.x SFA)",
+          "fabric-memory (Mooncake) or device_sdma (Memcache) deployments"
+        ],
+        "version_boundary": "vLLM main"
+      }
+    ],
+    "units": [
+      {
+        "kind": "statement",
+        "unit_id": "qf1",
+        "context_id": "c1",
+        "subject": "GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path",
+        "metric": "启动行为",
+        "conditions": [
+          "store set up eagerly at KVPoolWorker construction",
+          "before the KV caches are registered"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "with the store set up eagerly at KVPoolWorker construction — before the KV caches are registered — KV Pool startup hangs/fails."
+          }
+        ],
+        "caveats": [],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "启动挂起或失败"
+      },
+      {
+        "kind": "statement",
+        "unit_id": "qf2",
+        "context_id": "c1",
+        "subject": "GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path",
+        "metric": "启动行为",
+        "conditions": [
+          "turning c8_enable_reshape_optim off",
+          "eager setup unchanged"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "turning c8_enable_reshape_optim off (eager setup unchanged) avoids the failure;"
+          }
+        ],
+        "caveats": [],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "避免失败"
+      },
+      {
+        "kind": "statement",
+        "unit_id": "qf3",
+        "context_id": "c1",
+        "subject": "GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path",
+        "metric": "启动行为",
+        "conditions": [
+          "deferring the store setup to the first put()"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "deferring the store setup to the first put() — exactly what the compressed path has done since #9771 — fixes it, with the packed path untouched."
+          }
+        ],
+        "caveats": [],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "修复启动问题"
+      },
+      {
+        "kind": "statement",
+        "unit_id": "qf4",
+        "context_id": "c2",
+        "subject": "sparse-indexer models on fabric-memory or device_sdma deployments",
+        "metric": "KV Pool store 初始化行为",
+        "conditions": [
+          "PR 实施后"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "Yes, a behavioral fix: for sparse-indexer models on fabric-memory (Mooncake) or device_sdma (Memcache) deployments, the KV Pool store is now initialized lazily on first use instead of eagerly at startup, matching the compressed-model behavior from #9771."
+          }
+        ],
+        "caveats": [],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "改为在首次使用时懒初始化"
+      },
+      {
+        "kind": "statement",
+        "unit_id": "qf5",
+        "context_id": "c2",
+        "subject": "non-fabric-memory and non-device_sdma deployments",
+        "metric": "行为变化",
+        "conditions": [
+          "backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache)"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache), so other deployments see no behavior change"
+          }
+        ],
+        "caveats": [],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "无行为变化"
+      },
+      {
+        "kind": "statement",
+        "unit_id": "qf6",
+        "context_id": "c2",
+        "subject": "lazy semantics",
+        "metric": "行为变化",
+        "conditions": [
+          "since #9771"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "the lazy semantics (exists() reports misses before init, put() triggers initialization) are unchanged since #9771."
+          }
+        ],
+        "caveats": [],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "保持未变"
+      },
+      {
+        "kind": "statement",
+        "unit_id": "m1",
+        "context_id": "c1",
+        "subject": "GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path",
+        "metric": "结果",
+        "conditions": [
+          "store set up eagerly at KVPoolWorker construction before the KV caches are registered"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "GLM-5.x with c8_enable_reshape_optim runs the packed indexer-KV pool path"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "with the store set up eagerly at KVPoolWorker construction — before the KV caches are registered"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "KV Pool startup hangs/fails"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "turning c8_enable_reshape_optim off (eager setup unchanged) avoids the failure;"
+          }
+        ],
+        "caveats": [
+          "turning c8_enable_reshape_optim off avoids the failure"
+        ],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "修改后：KV Pool startup hangs/fails；结果：启动挂起或失败"
+      },
+      {
+        "kind": "statement",
+        "unit_id": "m2",
+        "context_id": "c1",
+        "subject": "GLM-5.x with c8_enable_reshape_optim packed indexer-KV pool path",
+        "metric": "结果",
+        "conditions": [
+          "deferring the store setup to the first put()"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "GLM-5.x with c8_enable_reshape_optim runs the packed indexer-KV pool path"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "deferring the store setup to the first put()"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "KV Pool startup hangs/fails"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "fixes it, with the packed path untouched."
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "fixes it"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "Note that the deferral alone was the remedy"
+          }
+        ],
+        "caveats": [
+          "deferral alone was the remedy"
+        ],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "原行为：KV Pool startup hangs/fails；修改后：fixes it, with the packed path untouched；结果：启动修复成功"
+      },
+      {
+        "kind": "statement",
+        "unit_id": "m3",
+        "context_id": "c2",
+        "subject": "sparse-indexer models on fabric-memory or device_sdma deployments",
+        "metric": "结果",
+        "conditions": [
+          "backend_kwargs[\"lazy_init\"] = self.use_compress or self.use_sparse"
+        ],
+        "source_refs": [
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "for sparse-indexer models on fabric-memory (Mooncake) or device_sdma (Memcache) deployments"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "backend_kwargs[\"lazy_init\"] = self.use_compress or self.use_sparse"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "the backend always set the store up eagerly in its constructor."
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "the KV Pool store is now initialized lazily on first use"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "Yes, a behavioral fix"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache)"
+          },
+          {
+            "source_id": "2026-11-01-vllm-ascend-20538:body",
+            "quote": "so other deployments see no behavior change"
+          }
+        ],
+        "caveats": [
+          "backends only honor lazy_init under fabric memory (Mooncake) / device_sdma (Memcache)",
+          "other deployments see no behavior change"
+        ],
+        "baseline": null,
+        "candidate": null,
+        "value": null,
+        "predicate": "原行为：store set up eagerly at startup；修改后：KV Pool store is now initialized lazily on first use；结果：behavioral fix"
+      }
+    ]
+  }
+}
