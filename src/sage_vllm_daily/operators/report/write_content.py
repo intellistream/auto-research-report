@@ -14,13 +14,31 @@ from sage_vllm_daily.agents import Budget, LLMClient, RoleConfig
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
 from sage_vllm_daily.contracts.card_content import report_input_digest
 from sage_vllm_daily.contracts.editorial import SourceRef
+from sage_vllm_daily.editorial.bound_translation import (
+    TRANSLATION_PROMPT,
+    apply_translations,
+    translate_literals,
+    translation_schema,
+    translation_targets,
+)
 from sage_vllm_daily.editorial.card_output import assemble_report_card
 from sage_vllm_daily.editorial.local_repair import (
     REPAIR_PROMPT,
     LocalRevision,
     apply_local_revision,
 )
-from sage_vllm_daily.editorial.mechanisms import MechanismUnit, validate_mechanisms
+from sage_vllm_daily.editorial.mechanisms import AtomicBehavior, MechanismUnit, validate_mechanisms
+from sage_vllm_daily.editorial.object_review import (
+    OBJECT_REVIEW_PROMPT,
+    ObjectReview,
+    accepted_clauses,
+    expand_review,
+    field_target,
+    object_groups,
+    object_schema,
+    reusable_groups,
+    review_chunks,
+)
 from sage_vllm_daily.editorial.protected_results import UnitPacket, bounded_decimal
 from sage_vllm_daily.editorial.reference_protocol import (
     ReferenceProtocol,
@@ -47,8 +65,9 @@ from sage_vllm_daily.schemas import EvidenceCard
 class WritingLimits(Contract):
     max_tokens: int = Field(default=40000, gt=0)
     max_seconds: float = Field(default=300, gt=0)
+    request_timeout_seconds: float = Field(default=90, gt=0)
     max_source_characters: int = Field(default=32000, gt=0)
-    max_calls: int = Field(default=6, ge=3, le=6)
+    max_calls: int = Field(default=10, ge=3, le=12)
     max_repairs: int = Field(default=1, ge=0, le=1)
 
 
@@ -133,7 +152,17 @@ class Introduction(Contract):
     text: ChineseText = Field(max_length=1500)
 
 
-class QualitativeExtraction(Extraction):
+class WireExtraction(Extraction):
+    mechanisms: list[AtomicBehavior] = Field(default_factory=list, max_length=16)
+
+    def normalized(self):
+        data = self.model_dump(mode="json")
+        data["mechanisms"] = [m.mechanism().model_dump(mode="json") for m in self.mechanisms]
+        return Extraction.model_validate(data)
+
+
+class QualitativeExtraction(WireExtraction):
+    qualitative_findings: list[dict] = Field(max_length=0)
     comparisons: list[dict] = Field(max_length=0)
     numeric_measurements: list[dict] = Field(max_length=0)
 
@@ -148,7 +177,7 @@ def extraction_schema(material):
     text = re.sub(r"https?://\S+|#\d+", "", text)
     text = re.sub(r"\b[A-Za-z]\w*(?:[-.]\w+)+", "", text)
     return (
-        Extraction
+        WireExtraction
         if material["tables"]["tables"] or re.search(r"(?<![\w#])\d", text)
         else QualitativeExtraction
     )
@@ -191,8 +220,14 @@ REVIEW_PROMPT = (
 )
 
 
-def semantic_targets(content, mechanisms=(), *, scoped=False):
+def semantic_targets(content, mechanisms=(), *, scoped=False, relations=False):
     """Concrete IDs and frozen text supplied to this candidate's reviewer."""
+    if relations:
+        return [
+            {"target": field_target(group, field), "text": value}
+            for group in object_groups(content, mechanisms)
+            for field, value in group["fields"].items()
+        ]
     spans = {span.unit_id: span for span in content.spans}
     targets = [{"target": "intro", "text": content.intro}]
     for unit in content.packet.units:
@@ -255,9 +290,16 @@ class WritingReceipt(Contract):
     recovery: dict | None = None
     source_coverage: SourceCoverage | None = None
     span_catalog_digest: str | None = None
+    object_review: ObjectReview | None = None
+    literal_translations: list[dict] = Field(default_factory=list)
+    review_reuse: list[dict] = Field(default_factory=list)
     policy: Literal[
-        "primary-protected-v1", "relation-protected-v2", "relation-protected-v3", "span-scoped-v4"
-    ] = "span-scoped-v4"
+        "primary-protected-v1",
+        "relation-protected-v2",
+        "relation-protected-v3",
+        "span-scoped-v4",
+        "object-relations-v5",
+    ] = "object-relations-v5"
 
 
 class WritingFailure(ValueError):
@@ -365,7 +407,7 @@ def validate_rendered_contexts(packet):
         raise WritingFailure("unused_context")
 
 
-def make_reference_protocol(sources, material):
+def make_reference_protocol(sources, material, *, short_ids=True):
     aliases = {key: f"s{index}" for index, key in enumerate(sources, 1)}
     catalog_aliases = material.get("source_aliases", {})
 
@@ -383,12 +425,17 @@ def make_reference_protocol(sources, material):
 
     aliased = rename(material)
     aliased.pop("source_aliases", None)
-    return ReferenceProtocol({aliases[key]: text for key, text in sources.items()}, aliased)
+    return ReferenceProtocol(
+        {aliases[key]: text for key, text in sources.items()}, aliased, short_ids=short_ids
+    )
 
 
-def validate_semantics(review, content, mechanisms=(), *, scoped=False):
+def validate_semantics(review, content, mechanisms=(), *, scoped=False, relations=False):
     validate_rendered_contexts(content.packet)
-    targets = {t["target"] for t in semantic_targets(content, mechanisms, scoped=scoped)}
+    targets = {
+        t["target"]
+        for t in semantic_targets(content, mechanisms, scoped=scoped, relations=relations)
+    }
     if len(review.checks) != len(targets) or {c.target for c in review.checks} != targets:
         raise WritingFailure("semantic_coverage_missing")
     for check in review.checks:
@@ -432,21 +479,43 @@ def valid_writing_receipt(card, receipt):
             receipt.semantic_review,
             card.report_content,
             receipt.mechanisms
-            if receipt.policy in {"relation-protected-v3", "span-scoped-v4"}
+            if receipt.policy in {"relation-protected-v3", "span-scoped-v4", "object-relations-v5"}
             else (),
-            scoped=receipt.policy == "span-scoped-v4",
+            scoped=receipt.policy in {"span-scoped-v4", "object-relations-v5"},
+            relations=receipt.policy == "object-relations-v5",
         )
         validate_mechanisms(receipt.mechanisms, card.report_content.packet)
-        if receipt.policy in {"relation-protected-v3", "span-scoped-v4"}:
+        if receipt.policy in {"relation-protected-v3", "span-scoped-v4", "object-relations-v5"}:
             if receipt.source_coverage is None:
                 return False
             validate_chinese_narrative(card.report_content, receipt.mechanisms)
             validate_source_coverage(
                 receipt.source_coverage, source_targets(material), card.report_content.packet
             )
-        if receipt.policy == "span-scoped-v4":
+        if receipt.policy == "object-relations-v5":
+            if receipt.object_review is None or any(
+                f.behavior_role == "legacy_change"
+                or f.before is not None
+                or f.outcome is not None
+                or f.after is None
+                for f in receipt.mechanisms
+            ):
+                return False
+            if (
+                SemanticReview.model_validate(
+                    expand_review(
+                        receipt.object_review,
+                        object_groups(card.report_content, receipt.mechanisms),
+                    )
+                )
+                != receipt.semantic_review
+            ):
+                return False
+        if receipt.policy in {"span-scoped-v4", "object-relations-v5"}:
             validate_object_scopes(card.report_content.packet)
-            protocol = make_reference_protocol(sources, material)
+            protocol = make_reference_protocol(
+                sources, material, short_ids=receipt.policy == "object-relations-v5"
+            )
             if receipt.span_catalog_digest != protocol.digest():
                 return False
             allowed = list(protocol.spans.values())
@@ -463,7 +532,7 @@ def valid_writing_receipt(card, receipt):
 
 
 class WriteReportCards(MapFunction):
-    """Three calls plus at most one local edit/review pair; no status mutation."""
+    """Bounded extraction, object reviews and coverage; no upstream status mutation."""
 
     def __init__(self, config=None, resources=None, client=None, limits=None):
         super().__init__()
@@ -486,11 +555,15 @@ class WriteReportCards(MapFunction):
             raise WritingFailure("call_budget_exceeded")
         receipt.calls += 1
         attempt = {"stage": schema.__name__, "status": "started", "error_type": None}
+        if "required_groups" in material:
+            attempt["targets"] = [g["target"] for g in material["required_groups"]]
         receipt.attempts.append(attempt)
         trace_start = len(self.client.trace.records)
         try:
             wire_schema = (
-                scoped_schema(schema.model_json_schema()) if scoped else schema.model_json_schema()
+                scoped_schema(schema.model_json_schema(), relations=True)
+                if scoped
+                else schema.model_json_schema()
             )
             if protocol is not None:
                 wire_schema = protocol.schema(wire_schema)
@@ -523,7 +596,7 @@ class WriteReportCards(MapFunction):
             if protocol is not None:
                 parsed = protocol.resolve(parsed)
             if scoped:
-                parsed = restore_scopes(parsed)
+                parsed = restore_scopes(parsed, relations=True)
             attempt["resolved_response"] = self.client.trace.clean(parsed)
             result = schema.model_validate(parsed)
             attempt["status"] = "validated"
@@ -600,7 +673,14 @@ class WriteReportCards(MapFunction):
                     if self.config is None:
                         raise WritingFailure("missing_writer_config")
                     self.client = LLMClient(
-                        replace(self.config, max_tokens=6000),
+                        replace(
+                            self.config,
+                            max_tokens=6000,
+                            timeout_seconds=min(
+                                self.limits.request_timeout_seconds,
+                                self.limits.max_seconds,
+                            ),
+                        ),
                         trace=batch.get("trace"),
                         roles={
                             "research": RoleConfig(temperature=0.1, json_object=True),
@@ -630,16 +710,30 @@ class WriteReportCards(MapFunction):
                     extraction_schema(material),
                     "从原始材料提取完整的中文事实。所有描述字段（含mechanisms.text）用中文，"
                     "仅代码标识符、单位和逐字引文保留原文。不要用英文句子填描述。\n"
-                    "1. 按不同对象分开写机制：触发、原行为before、修改后after、结果outcome、边界。"
-                    "每个字段引用明确属于该对象的原文；没有说明的行为填null，不推测。"
-                    "修复前的故障不能写在after；保持不变须明确写仍保持。\n"
-                    "2. qualitative_findings仅写其余定性事实，不重复机制。成功、失败、挂起都是文字事实，"
+                    "1. 按不同对象与阶段分开写机制：对象subject、触发triggers、动作action、边界boundaries。"
+                    "每个字段引用明确属于该对象的原文；没有说明的行为不添加，不推测。"
+                    "每条机制只写一个对象、一个阶段、一个action，不输出before/after/outcome。"
+                    "修改前故障与本次修改分成两个对象阶段单元，故障的触发条件不能复制到修复生效条件。"
+                    "每个机制必须选择behavior_role：prior_behavior=修改前行为，"
+                    "pr_change=本次实际代码修改，unchanged=明确保持不变，workaround=临时绕过，"
+                    "existing_behavior=既有背景，validation=验证行为，proposal=仅提出尚未落实。"
+                    "角色不同必须拆开；本次修改不等于提案，PR即使未合并也可以描述已实现的代码变化。"
+                    "关闭开关避开故障与修复代码必须分别写；不能把绕过方法写成PR修改。"
+                    "一个subject只对应自己的行为/结果，不把相邻对象的保持不变写成该对象结果。\n"
+                    "2. 若qualitative_findings的maxItems=0，全部定性事实用上述单动作机制表达；"
+                    "否则该数组仅写其余非行为事实，不重复机制。成功、失败、挂起都是文字事实，"
                     "绝不能放进数值value。无计时不等于提案；已观察的正确性结果保持已观察。\n"
                     "3. 只有精确数值结果才可使用comparisons/numeric_measurements；若schema限制maxItems=0，"
                     "这两个数组必须为空。表格按编译结构逐行读，保留数值、单位、基线、条件，不新增计算。\n"
                     "4. 按来源段落检查覆盖，尤其是测试中每个对象各自的结果、否定、未改变行为、版本区别、"
-                    "开关是否仍存在和未覆盖的路径。不能用一句笼统总结代替这些事实。条件只作用于所属对象。\n"
+                    "开关是否仍存在和未覆盖的路径。不能用一句笼统总结代替这些事实。条件只作用于所属对象。"
+                    "先找对象在原文各段的位置，再核对哪个限定词修饰哪个动作；"
+                    "triggers必须是该行为的前提，测试配置放validation，别把本次修改的后端范围加给其他对象。"
+                    "同一事实只写一次，机制已覆盖的不要再写定性发现；保持版本区别及每个测试对象的结果。\n"
                     "5. source_refs只选择材料中的span_id，不手抄原文；不输出kind或未定义字段。"
+                    "所有conditions、triggers和行为说明使用中文短句；只保留代码/模型/后端标识符，"
+                    "不要把完整英文句子放进中文字段。一个action只表达当前subject的一个动作或结果；"
+                    "若需描述另一对象保持不变，建立该对象的独立机制，禁止用逗号拼到当前对象结果后。"
                     + SOURCE_ROLE_RULES,
                     material,
                     budget,
@@ -647,6 +741,11 @@ class WriteReportCards(MapFunction):
                     protocol=protocol,
                     scoped=True,
                 )
+                extracted = extracted.normalized()
+                translated_literals, receipt.literal_translations = translate_literals(
+                    extracted.model_dump(mode="json")
+                )
+                extracted = Extraction.model_validate(translated_literals)
 
                 def restore_refs(value):
                     if isinstance(value, list):
@@ -673,49 +772,131 @@ class WriteReportCards(MapFunction):
                 validate_numeric_render_bounds(packet)
                 validate_rendered_contexts(packet)
                 validate_object_scopes(packet)
+                slots = translation_targets(extracted.model_dump(mode="json"))
                 intro = self.call(
                     "research",
-                    Introduction,
-                    "只写简短中文引言，说明问题与修改目的。机制细节由冻结单元呈现，不再次改写前后行为；"
-                    "不重复结果数值，不宣称结果以外收益，不改变提案/已测量状态。保留必要范围和限定词。"
-                    + SOURCE_ROLE_RULES,
-                    {
-                        "source": material,
-                        "packet": alias_refs(extracted.packet_data()),
-                        "mechanisms": [f.model_dump(mode="json") for f in extracted.mechanisms],
-                    },
+                    translation_schema(slots) if slots else Introduction,
+                    TRANSLATION_PROMPT
+                    if slots
+                    else (
+                        "只写简短中文引言，说明问题与修改目的。机制细节由冻结单元呈现，不再次改写前后行为；"
+                        "不重复结果数值，不宣称结果以外收益，不改变提案/已测量状态。保留必要范围和限定词。"
+                        + SOURCE_ROLE_RULES
+                    ),
+                    (
+                        {
+                            "source": material,
+                            "translation_targets": [
+                                {
+                                    "target": t["target"],
+                                    "original": t["original"],
+                                    "slot": t["path"][-2:],
+                                }
+                                for t in slots
+                            ],
+                        }
+                        if slots
+                        else {
+                            "source": material,
+                            "packet": alias_refs(extracted.packet_data()),
+                            "mechanisms": [f.model_dump(mode="json") for f in extracted.mechanisms],
+                        }
+                    ),
                     budget,
                     receipt,
                     protocol=protocol,
                 )
+                if slots:
+                    extracted = Extraction.model_validate(
+                        apply_translations(
+                            extracted.model_dump(mode="json"),
+                            slots,
+                            [t.model_dump(mode="json") for t in intro.translations],
+                        )
+                    )
+                    packet = UnitPacket(sources=sources, **restore_refs(extracted.packet_data()))
+                    frames = [
+                        MechanismUnit.model_validate(restore_refs(f.model_dump(mode="json")))
+                        for f in extracted.mechanisms
+                    ]
+                    receipt.mechanisms = frames
+                    validate_mechanisms(frames, packet)
+                    main_actor = next(
+                        (f.subject.text for f in frames if f.behavior_role == "pr_change"),
+                        frames[0].subject.text if frames else None,
+                    )
+                    intro = Introduction(
+                        text=f"本PR涉及{main_actor}。"
+                        if main_actor
+                        else "本PR的结果与适用条件如下。"
+                    )
                 candidate = assemble_report_card(card, intro=intro.text, packet=packet)
+                prior_review, prior_groups = None, []
                 for iteration in range(self.limits.max_repairs + 1):
                     receipt.candidates.append(candidate.report_content.model_dump(mode="json"))
                     wire_packet = alias_refs(packet.model_dump(mode="json", exclude={"sources"}))
-                    review = self.call(
-                        "review",
-                        semantic_review_schema(candidate.report_content, frames, scoped=True),
-                        REVIEW_PROMPT,
-                        {
-                            "source": material,
-                            "packet": wire_packet,
-                            "mechanisms": alias_refs([f.model_dump(mode="json") for f in frames]),
-                            "intro": candidate.report_content.intro,
-                            "rendered": candidate.report_content.text,
-                            "required_targets": semantic_targets(
-                                candidate.report_content, frames, scoped=True
-                            ),
-                        },
-                        budget,
-                        receipt,
-                        protocol=protocol,
+                    groups = object_groups(candidate.report_content, frames)
+                    reused = reusable_groups(prior_review, prior_groups, groups)
+                    reused_ids = {g.target for g in reused}
+                    if reused:
+                        receipt.review_reuse.append(
+                            {
+                                "iteration": iteration,
+                                "targets": sorted(reused_ids),
+                                "group_digests": {
+                                    g["target"]: hashlib.sha256(
+                                        json.dumps(g, ensure_ascii=False, sort_keys=True).encode()
+                                    ).hexdigest()
+                                    for g in groups
+                                    if g["target"] in reused_ids
+                                },
+                                "source_catalog_digest": receipt.span_catalog_digest,
+                            }
+                        )
+                    reviews = []
+                    for chunk in review_chunks(
+                        [g for g in groups if g["target"] not in reused_ids]
+                    ):
+                        ids = {
+                            g["target"].removeprefix("unit:")
+                            for g in chunk
+                            if g["target"].startswith("unit:")
+                        }
+                        chunk_packet = {
+                            **wire_packet,
+                            "units": [u for u in wire_packet["units"] if u["unit_id"] in ids],
+                        }
+                        result = self.call(
+                            "review",
+                            object_schema(chunk),
+                            OBJECT_REVIEW_PROMPT + SOURCE_ROLE_RULES,
+                            {
+                                "source": material,
+                                "required_groups": alias_refs(chunk),
+                                "packet": chunk_packet,
+                            },
+                            budget,
+                            receipt,
+                            protocol=protocol,
+                        )
+                        result = ObjectReview.model_validate(
+                            restore_refs(result.model_dump(mode="json"))
+                        )
+                        expand_review(result, chunk)  # Reject missing/foreign targets per batch.
+                        reviews.append(result)
+                    object_review = ObjectReview(
+                        groups=[*reused, *(g for r in reviews for g in r.groups)],
+                        coverage_complete=all(r.coverage_complete for r in reviews),
+                        coverage_reason="；".join(r.coverage_reason for r in reviews),
+                        omissions=[o for r in reviews for o in r.omissions],
                     )
-                    review = SemanticReview.model_validate(
-                        restore_refs(review.model_dump(mode="json"))
-                    )
+                    receipt.object_review = object_review
+                    review = SemanticReview.model_validate(expand_review(object_review, groups))
                     receipt.semantic_review = review
                     try:
-                        validate_semantics(review, candidate.report_content, frames, scoped=True)
+                        validate_semantics(
+                            review, candidate.report_content, frames, scoped=True, relations=True
+                        )
                         break
                     except WritingFailure as error:
                         failed = [c.target for c in review.checks if not c.supported]
@@ -735,6 +916,7 @@ class WriteReportCards(MapFunction):
                         "frozen_preserved": False,
                     }
                     receipt.repairs.append(record)
+                    prior_review, prior_groups = object_review, groups
                     revision = self.call(
                         "research",
                         LocalRevision,
@@ -747,9 +929,9 @@ class WriteReportCards(MapFunction):
                             "failed_targets": failed,
                             "rejections": alias_refs(
                                 [
-                                    c.model_dump(mode="json")
-                                    for c in review.checks
-                                    if not c.supported
+                                    g.model_dump(mode="json")
+                                    for g in object_review.groups
+                                    if g.unsupported_fields
                                 ]
                             ),
                         },
@@ -767,7 +949,16 @@ class WriteReportCards(MapFunction):
                         failed,
                         revision,
                         frozen_targets=[c.target for c in review.checks if c.supported],
+                        frozen_clauses=accepted_clauses(object_review, groups),
                     )
+                    if any(
+                        f.behavior_role == "legacy_change"
+                        or f.before is not None
+                        or f.outcome is not None
+                        or f.after is None
+                        for f in frames
+                    ):
+                        raise WritingFailure("behavior_role_required")
                     validate_numeric_render_bounds(packet)
                     candidate = assemble_report_card(card, intro=new_intro, packet=packet)
                     receipt.mechanisms = frames

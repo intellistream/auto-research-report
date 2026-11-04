@@ -38,7 +38,24 @@ def readable_request(payload):
         return v
 
     out = copy.deepcopy(payload)
-    out["messages"][1]["content"] = json.dumps(visit(json.loads(payload["messages"][1]["content"])))
+    data = visit(json.loads(payload["messages"][1]["content"]))
+    if "required_groups" in data:
+        from sage_vllm_daily.editorial.object_review import field_target
+
+        data["required_targets"] = [
+            {"target": field_target(g, k), "text": v}
+            for g in data["required_groups"]
+            for k, v in g["fields"].items()
+        ]
+        data["mechanisms"] = [
+            {
+                "unit_id": g["target"].removeprefix("unit:"),
+                **{k: v for k, v in g["fields"].items() if k != "unit"},
+            }
+            for g in data["required_groups"]
+            if "subject" in g["fields"]
+        ]
+    out["messages"][1]["content"] = json.dumps(data)
     return out
 
 
@@ -66,6 +83,35 @@ def wire_reply(payload, result):
         return v
 
     result = visit(copy.deepcopy(result))
+    data = json.loads(payload["messages"][1]["content"])
+    if "checks" in result and "required_groups" in data:
+        from sage_vllm_daily.editorial.object_review import field_target
+
+        expected = {field_target(g, k) for g in data["required_groups"] for k in g["fields"]}
+        checks = {c["target"]: c for c in result["checks"]}
+        if len(result["checks"]) != len(expected) or checks.keys() != expected:
+            result.pop("checks")
+            result["groups"] = []  # Preserve invalid-coverage fixture intent on the new wire.
+            return result
+        result["groups"] = [
+            {
+                "target": g["target"],
+                "unsupported_fields": [
+                    k for k in g["fields"] if not checks[field_target(g, k)]["supported"]
+                ],
+                "reason": next(
+                    (
+                        checks[field_target(g, k)]["reason"]
+                        for k in g["fields"]
+                        if not checks[field_target(g, k)]["supported"]
+                    ),
+                    result["checks"][0]["reason"],
+                ),
+                "source_refs": checks[field_target(g, next(iter(g["fields"])))]["source_refs"],
+            }
+            for g in data["required_groups"]
+        ]
+        result.pop("checks")
     if "contexts" in result:
         contexts = {c["context_id"]: c for c in result["contexts"]}
         units = [
@@ -81,6 +127,30 @@ def wire_reply(payload, result):
                 unit["conditions"] = [*ctx["conditions"], *unit.get("conditions", [])]
             unit["version_boundary"] = ctx.get("version_boundary")
         result.pop("contexts")
+    if "AtomicBehavior" in payload["messages"][0]["content"] and "qualitative_findings" in result:
+        result.setdefault("mechanisms", [])
+        for m in result["mechanisms"]:
+            m["action"] = m.pop("after", None) or m.get("outcome") or m.get("before")
+            m.pop("before", None)
+            m.pop("outcome", None)
+        if '"title": "QualitativeExtraction"' in payload["messages"][0]["content"]:
+            for u in result.pop("qualitative_findings", []):
+
+                def fact(text):
+                    return {"text": text, "source_refs": u["source_refs"]}
+
+                result["mechanisms"].append(
+                    {
+                        "unit_id": u["unit_id"],
+                        "version_boundary": u.get("version_boundary"),
+                        "behavior_role": "proposal",
+                        "subject": fact(u["subject"]),
+                        "action": fact(u["predicate"]),
+                        "triggers": [fact(t) for t in u.get("conditions", [])],
+                        "boundaries": [fact(t) for t in u.get("caveats", [])],
+                    }
+                )
+            result["qualitative_findings"] = []
     return result
 
 
@@ -399,7 +469,7 @@ def test_failed_transport_attempt_persists_safe_metadata(card, monkeypatch, mode
     assert receipt["status"] == "failed" and receipt["calls"] == 1
     assert len(receipt["attempts"]) == 1
     attempt = receipt["attempts"][0]
-    assert attempt["stage"] == "Extraction" and attempt["status"] == "failed"
+    assert attempt["stage"] == "WireExtraction" and attempt["status"] == "failed"
     assert attempt["error_type"]
     assert attempt["transport"] and attempt["transport"][0]["status"] != "ok"
     assert "response" not in attempt
@@ -635,8 +705,25 @@ def test_review_wire_uses_exact_targets_and_count(card, writing_client):
         t["target"] for t in targets
     ]
     review_payload = writing_client.requests[2]
-    assert json.loads(review_payload["messages"][1]["content"])["required_targets"] == targets
-    assert review_payload["messages"][0]["content"].startswith(REVIEW_PROMPT)
+    from sage_vllm_daily.editorial.object_review import (
+        OBJECT_REVIEW_PROMPT,
+        object_groups,
+        object_schema,
+    )
+
+    groups = object_groups(content, [])
+    sent = json.loads(review_payload["messages"][1]["content"])["required_groups"]
+    assert [(g["target"], g["fields"]) for g in sent] == [
+        (g["target"], g["fields"]) for g in groups
+    ]
+    assert all(set(ref) == {"span_id"} for g in sent for ref in g.get("source_refs", []))
+    wire_schema = object_schema(groups).model_json_schema()
+    assert wire_schema["properties"]["groups"]["minItems"] == len(groups)
+    assert [
+        wire_schema["$defs"][f"ObjectCheck{i}"]["properties"]["target"]["const"]
+        for i in range(len(groups))
+    ] == [t["target"] for t in targets]
+    assert review_payload["messages"][0]["content"].startswith(OBJECT_REVIEW_PROMPT)
     assert "intro/unit:<id>/context:<id>" not in REVIEW_PROMPT
 
 
@@ -659,9 +746,7 @@ def test_review_target_failures_never_publish(card, writing_client, monkeypatch,
     batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
     receipt = batch["writing_audit"][0]
     assert receipt["status"] == "failed"
-    assert receipt["error_code"] == (
-        "semantic_coverage_missing" if mode == "duplicate" else "ValidationError"
-    )
+    assert receipt["error_code"] == "ValidationError"
     assert batch["cards"][0].report_content is None
 
 

@@ -182,10 +182,28 @@ Card.report_content / UnitPacket 的业务接口保持不变，机制账本在�
 
 ## 来源片段协议（span-scoped-v4）
 
-当前生产写作者使用 `span-scoped-v4`。模型协议的 `source_refs` 只接受 `{ "span_id": "材料提供的ID" }`；程序回填精确的 `source_id` 和 `quote`。来源变更使片段 ID 和回执中的 `span_catalog_digest` 失效。审计 `attempts[].response` 保留模型的片段选择，`resolved_response` 保留回填后的结构，便于区分选择错误与原文复制错误。
+`span-scoped-v4` 为上一版策略，当前 v5 继续沿用其来源绑定原则。模型协议的 `source_refs` 只接受 `{ "span_id": "材料提供的ID" }`；程序回填精确的 `source_id` 和 `quote`。来源变更使片段 ID 和回执中的 `span_catalog_digest` 失效。审计 `attempts[].response` 保留模型的片段选择，`resolved_response` 保留回填后的结构，便于区分选择错误与原文复制错误。
 
 提取协议不再允许共享 `contexts` 或 `context_id`。每个结果独立返回条件和 `version_boundary`，机制条件使用 `triggers`；程序生成 `unit:<unit_id>` 上下文，条件留在结果本身。读者核验一对一归属、片段目录和引用。模型仍可能把某项条件错误分配给对象，所以最终语义审查与反向覆盖仍必需。
 
 `Card.report_content`、`UnitPacket` 与报告端读正文的业务接口不变，报告端继续只读取已核验的 `report_content.text`，无需消费内部 span_id 或重写正文。v4 回执新增目录摘要；生产器不直接复用 v1/v3 旧凭据，读者仍按各自版本规则验证历史 v1/v3，v2 仍拒绝。
 
 未知片段、手抄引文、共享上下文属于 protocol，片段目录超预算属于 budget；这些故障不向 SearchAgent 伪造 evidence_gap。线上候选只有最终审查与来源覆盖全部通过才写入 Card，不能把未发布候选接入报告组稿。
+
+## 对象与行为角色（object-relations-v5）
+
+当前生产策略为 `object-relations-v5`，继续保持 Card.report_content / UnitPacket 的业务接口。内部机制账本新增 `behavior_role`：`prior_behavior`（修改前）、`pr_change`（本次修改）、`unchanged`（保持不变）、`workaround`（绕过方法）、`existing_behavior`（既有行为）、`validation`（验证行为）、`proposal`（拟议修改）。程序按角色生成正文标签，不能把关闭开关的绕过办法统一呈现为“修改后”。`legacy_change` 仅用于读取旧账本，v5 生产提取与交接不接受此值。
+
+生产提取采用 `AtomicBehavior`：一个对象、一个阶段、一个 action，携带本动作的 triggers、boundaries 和各字段来源。修改前故障与修复行为必须分开，避免共享故障触发条件。纯定性材料不再提供自由拼接的 qualitative_findings 槽位；数值记录仍走原结构化数值协议。程序将 action 放入兼容账本的 after 槽位，before/outcome 固定为空；实际显示“修改前/本次修改/保持不变”等由 role 决定，after 的存储位置不代表所有行为都发生在修改后。报告端不应自行解释这个内部字段。
+
+提取中出现英文自然语言时，用定向中文转换替代原引言调用，不额外添加全卡改写调用。模型只返回每个固定文字槽的中文值，程序锁定对象、条件、角色、数值及引用所在位置；已有中文保持不变，标识符/版本/数字/反引号代码的变化会被拒绝。部分常见动作使用精确短语映射，记录于 `literal_translations`。转换路径的引言由主要修改对象生成，避免输出翻译任务说明。该保护只保证结构与受保护标记，转换是否等义仍由后续来源审查核对。审计保留原提取与翻译结果，不能把翻译成功当成事实正确。
+
+每次语义请求最多四个对象组，保留完整原始来源，检查当前组的完整结果、对象、条件、动作、边界与角色。单动作在审查协议中使用 action 和中文阶段标签，避免模型误解兼容存储槽 after。复合结果的分句定位同时携带完整句子、所属对象和引用；时间前提仍在完整句中，不把逗号前的状语当成独立事实。模型返回各组 `unsupported_fields`，程序展开为逐字段凭据；同一字段任一分句不支持，则整字段不通过。后续独立来源覆盖审查继续检查全卡遗漏。
+
+`writing-audit.json` 新增 `object_review`；读者重建对象组、展开判断，并核对它与 `semantic_review` 完全一致。每组只能返回该组的字段名枚举。每个审查调用的 `attempts[].targets` 记录当前批次。局部修复继续冻结已通过的对象/条件/角色等字段，以及失败字段中已通过的分句，最多一次。修复后重审变化或被拒绝的组；已通过且内容、引用完全不变的组可在本事务中复用，`review_reuse` 保存组摘要和来源目录摘要。不会因为前一批通过就提前写入 Card。
+
+模型只选择本次目录的短别名 `p1`、`p2`；内部仍保留与完整来源绑定的内容 ID，`span_catalog_digest` 同时绑定原文目录和别名映射。短 ID 不能脱离目录、输入摘要及策略版本复用，不做拼写纠错或模糊引用匹配。v4 仍按旧长 ID 目录校验，v5 生产器不直接复用旧策略凭据。
+
+默认上限为单卡 40000 tokens、300 秒、10 次调用及一次局部修复；单请求默认 90 秒，并受剩余总时限约束。`WritingLimits.request_timeout_seconds` 可配置；调用数可配置为 3～12。注入自有 `writing_client` 时沿用该客户端的请求配置，单卡总预算仍生效。分批增加请求数但不增加默认总 token/时间预算，超预算保留待核实。
+
+被明确拒绝的 `mechanism:<ID>:triggers/boundaries` 允许逐槽纠正条件文本及依据，不能减少条目；否则无法修正已有的错误条件。只拒绝整个 unit 不构成任意修改条件的许可，已通过字段仍冻结。程序检查条目保留不等于条件语义保留，修正结果必须重新接受来源审查。非机制条件继续使用原有包含检查。

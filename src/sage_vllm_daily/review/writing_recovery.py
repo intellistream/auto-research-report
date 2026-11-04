@@ -67,6 +67,11 @@ def writing_recovery(card, error_code):
         "catalog_source_binding",
         "missing_unit_identity",
         "span_collision",
+        "behavior_role_required",
+        "object_review_coverage",
+        "object_review_unknown_field",
+        "translation_scope_mismatch",
+        "translation_identifier_changed",
     }:
         route, reason = "protocol", "检查结构、别名、引用与审查协议；不属于原材料缺口。"
     elif error_code in {"unsupported_table", "unused_context"}:

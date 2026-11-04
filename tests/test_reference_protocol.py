@@ -38,6 +38,27 @@ def test_span_id_cannot_survive_changed_source():
         after.resolve({"source_refs": [{"span_id": old_id}]})
 
 
+def test_short_wire_ids_keep_catalog_binding_and_exact_quotes():
+    from sage_vllm_daily.editorial.reference_protocol import ReferenceProtocol
+
+    def catalog(text):
+        return ReferenceProtocol(
+            {"s1": text},
+            {"prose": [{"source_id": "s1", "line": 1, "text": text}], "tables": {"tables": []}},
+            short_ids=True,
+        )
+
+    old, new = catalog("dense `eager`"), catalog("dense `lazy`")
+    assert old.material["prose"][0]["span_id"] == "p1"
+    assert old.digest() != new.digest(), "Local IDs cannot be used without the bound catalogue"
+    assert (
+        old.resolve({"source_refs": [{"span_id": "p1"}]})["source_refs"][0]["quote"]
+        == "dense `eager`"
+    )
+    with pytest.raises(ValueError, match="unknown_span"):
+        old.resolve({"source_refs": [{"span_id": "p01"}]})
+
+
 def test_table_cells_are_selectable_without_flattening_markdown(card):
     from sage_vllm_daily.operators.report.write_content import (
         WritingLimits,
@@ -79,7 +100,20 @@ def test_scoped_extraction_cannot_spread_conditions():
         restore_scopes({"contexts": [{"conditions": ["开关开启"]}]})
 
 
-@pytest.mark.parametrize("fault", [None, "unknown_id", "manual_quote", "global_context"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "unknown_id",
+        "manual_quote",
+        "global_context",
+        "review_field",
+        "review_duplicate",
+        "english",
+        "translation_drop",
+        "translation_identifier",
+    ],
+)
 def test_production_span_only_transport_without_fixture_adapter(card, fault):
     from sage_vllm_daily.agents import LLMClient
     from sage_vllm_daily.config import ModelConfig
@@ -100,23 +134,44 @@ def test_production_span_only_transport_without_fixture_adapter(card, fault):
         source = data.get("source", data)
         span = source["prose"][0]["span_id"]
         ref = {"span_id": span}
-        if "只写简短中文引言" in system:
+        if "只写简短中文引言" in system or "只做定向中文转换" in system:
             result = {"text": "测试覆盖 dense 模型的初始化行为。"}
+            if "translation_targets" in data:
+                result.pop("text")
+                translations = {
+                    "Dense models": "dense 模型",
+                    "Requests eager init in `pool.py`.": "在 `pool.py` 请求立即初始化",
+                    "Tests cover dense models": "测试覆盖 dense 模型",
+                }
+                result["translations"] = [
+                    {"target": t["target"], "text": translations[t["original"]]}
+                    for t in data["translation_targets"]
+                ]
+                if fault == "translation_drop":
+                    result["translations"].pop()
+                if fault == "translation_identifier":
+                    next(t for t in result["translations"] if "pool.py" in t["text"])["text"] = (
+                        "请求立即初始化"
+                    )
         elif "独立语义审查" in system:
             result = {
-                "checks": [
+                "groups": [
                     {
                         "target": t["target"],
-                        "supported": True,
+                        "unsupported_fields": [],
                         "reason": "源文支持。",
                         "source_refs": [ref],
                     }
-                    for t in data["required_targets"]
+                    for t in data["required_groups"]
                 ],
                 "coverage_complete": True,
                 "coverage_reason": "完整。",
                 "omissions": [],
             }
+            if fault == "review_field":
+                result["groups"][0]["unsupported_fields"] = ["invented"]
+            if fault == "review_duplicate":
+                result["groups"][1] = result["groups"][0]
         elif "反向覆盖审查" in system:
             result = {
                 "source_checks": [
@@ -135,23 +190,28 @@ def test_production_span_only_transport_without_fixture_adapter(card, fault):
             if fault == "manual_quote":
                 ref = {"source_id": "s1", "quote": text.replace("`", "")}
             result = {
-                "qualitative_findings": [
+                "qualitative_findings": [],
+                "mechanisms": [
                     {
                         "unit_id": "dense",
-                        "subject": "dense 模型",
-                        "metric": "初始化行为",
-                        "conditions": ["测试覆盖 dense 模型"],
+                        "behavior_role": "validation",
+                        "subject": {"text": "dense 模型", "source_refs": [ref]},
+                        "action": {"text": "请求立即初始化", "source_refs": [ref]},
+                        "triggers": [{"text": "测试覆盖 dense 模型", "source_refs": [ref]}],
+                        "boundaries": [],
                         "version_boundary": None,
-                        "predicate": "请求立即初始化",
-                        "source_refs": [ref],
                     }
                 ],
                 "comparisons": [],
                 "numeric_measurements": [],
-                "mechanisms": [],
             }
             if fault == "global_context":
                 result["contexts"] = [{"context_id": "all"}]
+            if fault == "english" or (fault and fault.startswith("translation_")):
+                m = result["mechanisms"][0]
+                m["subject"]["text"] = "Dense models"
+                m["action"]["text"] = "Requests eager init in `pool.py`."
+                m["triggers"][0]["text"] = "Tests cover dense models"
         return httpx.Response(
             200,
             json={
@@ -168,9 +228,11 @@ def test_production_span_only_transport_without_fixture_adapter(card, fault):
         batch = WriteReportCards(client=client).execute({"cards": [passed(card)]})
     result = batch["cards"][0]
     receipt = batch["writing_audit"][0]
-    if fault:
+    if fault and fault != "english":
         assert result.report_content is None
-        assert receipt["status"] == "failed" and receipt["calls"] == 1
+        assert receipt["status"] == "failed" and receipt["calls"] == (
+            3 if fault.startswith("review_") else 2 if fault.startswith("translation_") else 1
+        )
         assert receipt["recovery"]["route"] == "protocol"
     else:
         assert receipt["status"] == "written", receipt
@@ -178,7 +240,12 @@ def test_production_span_only_transport_without_fixture_adapter(card, fault):
         assert result.report_content.packet.contexts[0].conditions == []
         assert "测试覆盖 dense 模型" in result.report_content.packet.units[0].conditions
         assert valid_writing_receipt(result, receipt)
+        from copy import deepcopy
+
+        altered = deepcopy(receipt)
+        altered["object_review"]["groups"][0]["unsupported_fields"] = ["text"]
+        assert not valid_writing_receipt(result, altered)
         review_input = json.loads(requests[2]["messages"][1]["content"])
-        assert not any(t["target"].startswith("context:") for t in review_input["required_targets"])
+        assert not any(t["target"].startswith("context:") for t in review_input["required_groups"])
         receipt["span_catalog_digest"] = "0" * 64
         assert not valid_writing_receipt(result, receipt)

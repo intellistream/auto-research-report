@@ -12,11 +12,17 @@ class ReferenceProtocolError(ValueError):
 UNIT_ARRAYS = ("qualitative_findings", "comparisons", "numeric_measurements", "mechanisms")
 
 
-def scoped_schema(schema):
+def scoped_schema(schema, *, relations=False):
     result = copy.deepcopy(schema)
     result["properties"].pop("contexts", None)
     result["required"] = [key for key in result.get("required", []) if key != "contexts"]
-    for name in ("StatementUnit", "ComparisonUnit", "ObservationUnit", "MechanismUnit"):
+    for name in (
+        "StatementUnit",
+        "ComparisonUnit",
+        "ObservationUnit",
+        "MechanismUnit",
+        "AtomicBehavior",
+    ):
         definition = result.get("$defs", {}).get(name)
         if definition is None:
             continue
@@ -30,16 +36,28 @@ def scoped_schema(schema):
         }
     # Unused definition can confuse small models into recreating global contexts.
     result.get("$defs", {}).pop("WritingContext", None)
+    if relations and "MechanismUnit" in result.get("$defs", {}):
+        definition = result["$defs"]["MechanismUnit"]
+        role = definition["properties"]["behavior_role"]
+        role.pop("default", None)
+        role["enum"] = [v for v in role["enum"] if v != "legacy_change"]
+        definition["required"].append("behavior_role")
     return result
 
 
-def restore_scopes(response):
+def restore_scopes(response, *, relations=False):
     result = copy.deepcopy(response)
     if "contexts" in result:
         raise ReferenceProtocolError("global_context_forbidden")
     contexts = []
     for array in UNIT_ARRAYS:
         for unit in result.get(array, []):
+            if (
+                relations
+                and array == "mechanisms"
+                and unit.get("behavior_role", "legacy_change") == "legacy_change"
+            ):
+                raise ReferenceProtocolError("behavior_role_required")
             if "context_id" in unit:
                 raise ReferenceProtocolError("global_context_forbidden")
             key = unit.get("unit_id")
@@ -69,9 +87,12 @@ def validate_object_scopes(packet):
 
 
 class ReferenceProtocol:
-    def __init__(self, sources, material):
+    def __init__(self, sources, material, *, short_ids=False):
         self.sources = sources
         self.spans = {}
+        self.short_ids = short_ids
+        self.wire_to_span = {}
+        self.span_to_wire = {}
         self.material = copy.deepcopy(material)
         for row in self.material["prose"]:
             row["span_id"] = self.add(row["source_id"], row["text"])
@@ -88,7 +109,11 @@ class ReferenceProtocol:
         if key in self.spans and self.spans[key] != ref:
             raise ReferenceProtocolError("span_collision")
         self.spans[key] = ref
-        return key
+        if key not in self.span_to_wire:
+            wire = f"p{len(self.wire_to_span) + 1}" if self.short_ids else key
+            self.wire_to_span[wire] = key
+            self.span_to_wire[key] = wire
+        return self.span_to_wire[key]
 
     def _table_refs(self, value):
         if isinstance(value, list):
@@ -107,7 +132,7 @@ class ReferenceProtocol:
                 "description": "复制材料中准确的span_id，不抄写quote或source_id。",
             }
             if len(self.spans) <= 64:
-                span["enum"] = list(self.spans)
+                span["enum"] = list(self.wire_to_span)
             result["$defs"]["SourceRef"] = {
                 "type": "object",
                 "additionalProperties": False,
@@ -133,15 +158,20 @@ class ReferenceProtocol:
                 if not isinstance(ref, dict) or set(ref) != {"span_id"}:
                     raise ReferenceProtocolError("span_only_reference_required")
                 span_id = ref["span_id"]
-                if not isinstance(span_id, str) or span_id not in self.spans:
+                if not isinstance(span_id, str) or span_id not in self.wire_to_span:
                     raise ReferenceProtocolError("unknown_span")
-                refs.append(copy.deepcopy(self.spans[span_id]))
+                refs.append(copy.deepcopy(self.spans[self.wire_to_span[span_id]]))
             result[key] = refs
         return result
 
     def digest(self):
+        bound = (
+            {"spans": self.spans, "wire_to_span": self.wire_to_span}
+            if self.short_ids
+            else self.spans
+        )
         return hashlib.sha256(
-            json.dumps(self.spans, ensure_ascii=False, sort_keys=True).encode()
+            json.dumps(bound, ensure_ascii=False, sort_keys=True).encode()
         ).hexdigest()
 
     def project(self, value):
@@ -160,7 +190,7 @@ class ReferenceProtocol:
                     )
                     if found is None:
                         raise ReferenceProtocolError("packet_span_missing")
-                    result[key].append({"span_id": found})
+                    result[key].append({"span_id": self.span_to_wire[found]})
             else:
                 result[key] = self.project(v)
         return result

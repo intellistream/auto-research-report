@@ -20,6 +20,7 @@ def mechanism():
     return {
         "unit_id": "dense",
         "context_id": "model",
+        "behavior_role": "unchanged",
         "subject": fact("dense 模型", "Dense models still request eager init."),
         "triggers": [],
         "before": fact("请求立即初始化", "Dense models still request eager init."),
@@ -33,7 +34,7 @@ def test_mechanism_fields_render_and_bind_separately():
     assert hasattr(writer, "MechanismUnit"), "Mechanism relations need a typed contract"
     frame = writer.MechanismUnit.model_validate(mechanism())
     unit = frame.result_unit()
-    assert "原行为" in unit.predicate and "修改后" in unit.predicate
+    assert "原行为" in unit.predicate and "保持不变" in unit.predicate
     assert "仍请求立即初始化" in unit.predicate
     assert unit.caveats == ["没有性能测量"]
     assert unit.subject == "dense 模型"
@@ -68,7 +69,9 @@ def test_local_repair_preserves_good_units_and_rechecks(card, writing_client, mo
     assert receipt["status"] == "written", receipt
     assert receipt["calls"] == 6
     assert len(reviews) == 2
-    assert reviews[0]["packet"] == reviews[1]["packet"]
+    assert [g["target"] for g in reviews[1]["required_groups"]] == ["intro"]
+    assert "unit:latency" in receipt["review_reuse"][0]["targets"]
+    assert receipt["repairs"][0]["before"]["packet"] == receipt["repairs"][0]["after"]["packet"]
     assert receipt["repairs"][0]["frozen_preserved"] is True
     assert writer.valid_writing_receipt(batch["cards"][0], receipt)
 
@@ -172,6 +175,8 @@ def test_mechanism_end_to_end_repairs_only_wrong_object(card, writing_client, mo
             assert set(data["failed_targets"]) == {"unit:dense", "mechanism:dense:after"}
             fixed = mechanism()
             fixed["context_id"] = "unit:dense"
+            fixed["before"] = None
+            fixed["outcome"] = None
             return {"intro": None, "units": [], "mechanisms": [fixed]}
         if "只写简短中文引言" in system:
             return {"text": "此项修改涉及不同模型的初始化行为。"}
@@ -213,9 +218,14 @@ def test_mechanism_end_to_end_repairs_only_wrong_object(card, writing_client, mo
     receipt = batch["writing_audit"][0]
     assert receipt["status"] == "written", receipt
     result = batch["cards"][0]
-    assert "修改后：仍请求立即初始化" in result.report_content.text
-    assert "修改后：请求惰性初始化" in result.report_content.text
-    assert review_packets[0]["mechanisms"][1] == review_packets[1]["mechanisms"][1]
+    assert "保持不变：仍请求立即初始化" in result.report_content.text
+    assert "保持不变：请求惰性初始化" in result.report_content.text
+    assert [g["target"] for g in review_packets[1]["required_groups"]] == ["unit:dense"]
+    assert "unit:sparse" in receipt["review_reuse"][0]["targets"]
+    assert (
+        receipt["repairs"][0]["before"]["packet"]["units"][1]
+        == receipt["repairs"][0]["after"]["packet"]["units"][1]
+    )
     assert writer.valid_writing_receipt(result, receipt)
     receipt["mechanisms"][0]["after"]["text"] = "请求惰性初始化"
     assert not writer.valid_writing_receipt(result, receipt)
@@ -349,7 +359,7 @@ def test_qualitative_schema_does_not_offer_numeric_shapes():
     numeric = writer.extraction_schema(
         {"prose": [{"text": "Latency 100 us to 80 us"}], "tables": {"tables": []}}
     )
-    assert numeric is writer.Extraction
+    assert numeric is writer.WireExtraction
 
 
 def test_real_frozen_false_pass_cannot_hide_uncovered_dense_test():
