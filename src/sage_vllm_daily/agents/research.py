@@ -145,6 +145,35 @@ class _Rejected(ValueError):
     """Static, safe rejection reason; never include model/source content."""
 
 
+def _canonical_number(token):
+    """Exact decimal identity without context rounding or exponent expansion."""
+    token = token.replace(",", "").lower()
+    # The numeric regex accepts Unicode decimal digits, as Decimal did before.
+    token = "".join(str(unicodedata.decimal(char)) if char.isdecimal() else char for char in token)
+    sign = "-" if token.startswith("-") else ""
+    token = token.lstrip("+-")
+    mantissa, _, power = token.partition("e")
+    exponent = int(power or "0")
+    whole, _, fraction = mantissa.partition(".")
+    digits = (whole + fraction).lstrip("0")
+    if not digits:
+        return sign + "0"
+    exponent -= len(fraction)
+    trimmed = digits.rstrip("0")
+    exponent += len(digits) - len(trimmed)
+    digits = trimmed
+    adjusted = exponent + len(digits) - 1
+    if exponent <= 0 and adjusted >= -6:
+        # Plain formatting is bounded by input digits plus at most six zeroes.
+        point = len(digits) + exponent
+        value = (
+            (digits[:point] + "." + digits[point:]) if point > 0 else "0." + "0" * -point + digits
+        )
+        return sign + (digits if exponent == 0 else value)
+    coefficient = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
+    return sign + coefficient + "E" + ("+" if adjusted >= 0 else "") + str(adjusted)
+
+
 def _numbers(value: JsonValue) -> set[str]:
     if isinstance(value, dict):
         return set().union(
@@ -173,19 +202,19 @@ def _numbers(value: JsonValue) -> set[str]:
         )
     }
     return (
-        {str(Decimal(token.replace(",", "")).normalize()) for token in _NUMBER.findall(text)}
+        {_canonical_number(token) for token in _NUMBER.findall(text)}
         | {str(cardinals.get(token, token)) for token in _CHINESE_QUANTITY.findall(text)}
         | words
     )
 
 
 def _revision_numbers(value):
-    # JSON numbers cannot retain thousands separators; compare numeric spellings
-    # by value while preserving _numbers' Chinese-quantity and token boundaries.
-    return {
-        Decimal(token.replace(",", "")) if _NUMBER.fullmatch(token) else token
-        for token in _numbers(value)
+    # Canonicalize quantity words too, without Decimal context/exponent limits.
+    canonical = {
+        _canonical_number(token) if _NUMBER.fullmatch(token) else token for token in _numbers(value)
     }
+    # Revision comparison previously used Decimal equality, where -0 equals 0.
+    return {"0" if token == "-0" else token for token in canonical}
 
 
 def _evidence(items: Sequence[EvidenceItem], round: int) -> dict[str, EvidenceItem]:

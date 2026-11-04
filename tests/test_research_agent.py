@@ -1486,3 +1486,48 @@ def test_revision_batches_keep_one_conflict_ledger(card):
     assert result.analysis.performance_summary == "Consistent revision."
     assert result.revision_notes["i2"].status == "cannot_fix"
     assert all(len(request_payload(r)["issues"]) <= 2 for r in requests)
+
+
+def test_numeric_guard_handles_hash_exponents_without_rounding_or_expansion():
+    from sage_vllm_daily.agents.research import _numbers, _revision_numbers
+
+    actual_identifier = "2884b42bafa8e59f349009aeb23888196d52511c8974e6232290bc0"
+    # Real archived PR body identifier previously triggered decimal.Overflow.
+    assert _numbers(actual_identifier)
+    assert _numbers("8974e6232290") == _numbers("8.974e6232293")
+    assert _numbers("1.2e3") == _numbers("1200")
+    assert _numbers("1e-1000000000000000000000000000000") == {"1E-1000000000000000000000000000000"}
+    assert _numbers("1e1000000000000000000000000000000") == {"1E+1000000000000000000000000000000"}
+    assert _revision_numbers("1e1000000000000000000000000000000") == _numbers(
+        "1e1000000000000000000000000000000"
+    )
+    assert _numbers("1234567890123456789012345678901") != _numbers(
+        "1234567890123456789012345678902"
+    )
+    assert not _numbers("1.3e3") <= _numbers("1.2e3")
+    assert not _numbers("2e1000000000000000000000000000000") <= _numbers(
+        "1e1000000000000000000000000000000"
+    )
+
+
+def test_revision_numeric_guard_preserves_signed_zero_equality():
+    from sage_vllm_daily.agents.research import _numbers, _revision_numbers
+
+    assert _numbers("-0") == {"-0"}
+    assert _numbers("0") == {"0"}
+    for spelling in ("-0", "-0.00", "-0e1000000000000000000000000000000", "+0.00", "0"):
+        assert _revision_numbers(spelling) == {"0"}
+    assert not _revision_numbers("-0.001") <= _revision_numbers("0")
+    assert not _revision_numbers("1") <= _revision_numbers("-0")
+
+
+def test_numeric_guard_preserves_unicode_decimal_digit_equivalence():
+    from sage_vllm_daily.agents.research import _numbers, _revision_numbers
+
+    assert _numbers("١") == _numbers("1")
+    assert _numbers("٠") == _numbers("0")
+    assert _numbers("-٠.٠٠") == _numbers("-0.00")
+    assert _revision_numbers("-٠.٠٠") == _revision_numbers("0")
+    assert _numbers("١.٢e٣") == _numbers("1.2e3") == _numbers("1200")
+    assert _numbers("١.٢e-٣") == _numbers("0.0012")
+    assert not _numbers("١.٣e٣") <= _numbers("1.2e3")
