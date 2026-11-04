@@ -33,7 +33,8 @@ main(c3c0cbd) ──┐
 | PR #27 `feat/issue8-analysis-unit` | `a29d0686` | Draft；已用 merge commit 吸收 #22 |
 | PR #28 `feat/issue8-arxiv-input` | `888ff49` | Draft；已用 merge commit 吸收 #27 |
 | 共同祖先 | `c7f770d` | #24 合入 #22 后的头 |
-| 本分支 | `9ba6b37`（`b706772` 之上） | 验证分支；不含对三条 PR 分支的修改 |
+| 验证分支 | `test/issue8-main-integration-20261104` @ `6703d7f` | 证据与回退点 |
+| 候选分支 | `feat/issue8-integrated-candidate` @ `913d4d9` | 正式 Draft PR #30（base `main`） |
 
 环境：Windows 11 + Git Bash，conda env `auto-research`，Python 3.12.16，pytest 9.1.1，
 ruff 0.14.14，依赖按 `pyproject.toml`（`markdown-it-py==4.0.0` 及 `report` extras 需另行安装，
@@ -136,7 +137,7 @@ D1–D3、D5 已用"先回退、再运行"确认对应测试确实变红（`KeyE
 | 断言 | 测试 |
 | --- | --- |
 | 缺口卡的放行被拒，节点同时记录自己的证据判定 | `test_an_ungrounded_card_is_recorded_as_a_gap_and_never_auto_passed` |
-| 同论文补查经真实 search 轮进入卡片，随后谓词解除阻塞 | `test_the_same_paper_backfill_reaches_the_card_and_clears_the_gap` |
+| 同论文补查经真实 search 轮进入卡片，节点在**重分析后的卡**上重新判定，证据类意见消失 | `test_the_same_paper_backfill_is_re_judged_by_the_node_not_just_the_predicate` |
 | 别的论文的证据被保留，但不会解除阻塞 | `test_another_papers_evidence_is_kept_but_never_clears_the_gap` |
 | 空搜索不造证据、状态如实保留 | `test_a_search_that_finds_nothing_keeps_the_gap_and_its_real_outcome` |
 | 预算耗尽以自己的 guard 原因终止 | `test_budget_exhaustion_stops_the_loop_with_its_own_reason` |
@@ -150,6 +151,16 @@ D1–D3、D5 已用"先回退、再运行"确认对应测试确实变红（`KeyE
 | escalated 卡只出现在 pending 与"待核实"，正文无其内容 | `test_an_escalated_card_is_reported_as_pending_and_kept_out_of_the_body` |
 | 未确认栏目不被交付（不是静默丢弃） | `test_an_unconfirmed_placement_is_not_delivered` |
 | 同一路径经 CLI `assemble-report` 得到相同结果 | `test_the_cli_entry_reports_the_same_result` |
+
+一事一议的两条工程决议（都在本轮落地，不是待办）：
+
+- **计数语义**：失败清单原有 `successful_events` 存的是**分析数**，在逐事件阶段两者相等，
+  PR 聚合后会读成"选了 3 个、成功 1 个"。现改为 `selected_events` + `selected_analyses` +
+  `successful_analyses`，一个名字一个含义；旧路径测试同步断言 3/2 而不是假装相等
+  （`test_a_failed_analysis_manifest_separates_events_from_analyses`）。
+- **补证后的判定**：测试不再停在 `completeness()` 谓词，而是断言真实节点在第 2 轮对重分析后的
+  卡片重新出意见（证据类意见消失、内容类意见出现）。**刻意不断言 `passed`**：合成测试的重分析
+  只有两句话，规则层判它无支撑是对的；为了凑绿而放松规则不在此列。
 
 同时有两处既有测试因口径变化做了最小调整（不是放宽事实）：
 
