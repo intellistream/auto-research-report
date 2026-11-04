@@ -27,6 +27,16 @@ def add_command(commands):
     )
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument(
+        "--writing-audit",
+        type=Path,
+        help="Writer receipts; defaults to adjacent writing-audit.json",
+    )
+    parser.add_argument(
+        "--allow-legacy-analysis",
+        action="store_true",
+        help="Explicit legacy compatibility; no production writing assurance",
+    )
+    parser.add_argument(
         "--analysis-failures", type=Path, help="Initial failure audit JSON from the source run"
     )
     parser.add_argument(
@@ -65,6 +75,10 @@ def run_command(args):
                 font_files=args.font_file,
                 day=args.date,
                 synthetic=args.synthetic,
+                writing_audit=json.loads(args.writing_audit.read_text("utf-8-sig"))
+                if args.writing_audit
+                else None,
+                allow_legacy_analysis=args.allow_legacy_analysis,
                 analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
                 if args.analysis_failures
                 else None,
@@ -99,6 +113,10 @@ def run_command(args):
                         font_files=args.font_file,
                         day=args.date,
                         synthetic=args.synthetic,
+                        writing_audit=json.loads(args.writing_audit.read_text("utf-8-sig"))
+                        if args.writing_audit
+                        else None,
+                        allow_legacy_analysis=args.allow_legacy_analysis,
                         analysis_failures=json.loads(
                             args.analysis_failures.read_text(encoding="utf-8-sig")
                         )

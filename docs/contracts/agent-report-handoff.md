@@ -29,7 +29,7 @@ Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。最�
 
 Agent在Card顶层新增可空字段 `report_content`，其中 `schema_version="1.0"`。新写作路径应使用 `assemble_report_card` 输出Card；已有装配结果用 `attach_report_content` 写入。报告生成可直接读取 `card.report_content.text`，不必再从analysis重新组织一遍正文。
 
-旧Card不含该字段时按null读取，报告仍兼容原有analysis投影。旧分析入口不会凭空生成结构化packet；调用新写作出口才会填充report_content。字段存在不修改审查状态，报告现有的相关性和放行规则继续使用。
+生产日报要求有效的 `report_content` 与绑定当前输入及正文的 `writing-audit.json` 凭据。缺失或过期时停止交接，不能自动投影 analysis。旧卡只有显式使用 `assemble-report --allow-legacy-analysis` 才允许兼容投影；该模式在覆盖说明与 manifest 标记为 legacy。字段存在不修改上游审查状态。
 
 | 要做的事 | 接口字段 |
 |---|---|
@@ -107,27 +107,29 @@ cards = [EvidenceCard.model_validate_json(line)
          for line in Path("cards.jsonl").read_text(encoding="utf-8").splitlines()
          if line.strip()]
 
-for card in cards:
-    if not card.analysis.relevant or card.review_status != "auto_passed":
-        continue
-    if card.report_content is not None:
-        body = card.report_content.text
-        units = card.report_content.packet.units
-        contexts = {c.context_id: c for c in card.report_content.packet.contexts}
-        # caozhe在此决定关联、栏目、排序和版式。
-    else:
-        # 旧Card按现有analysis字段组稿；不要假定packet已经存在。
-        body = card.analysis.performance_summary
+# 推荐直接使用严格适配器；先依据栏目与上游状态选卡，再核验全部凭据。
+import json
+from datetime import date
+from sage_vllm_daily.daily_report.production import production_input
+
+receipts = json.loads(Path("writing-audit.json").read_text(encoding="utf-8"))
+batch, selection = production_input(cards, date(2026, 11, 4), writing_audit=receipts)
+for delivered in batch.cards:
+    body = delivered["display_content"]["body"]
+    # 排版只能保留原正文，不重新推导结果。
+
+# 生产命令会将 selection 与完整审计记录保存到 diagnostics.json / diagnostics.md。
+# 写作失败项见 selection.pending_entries；不得从 analysis 补回正文。
 ```
 
-当前实际路径已接通：`CollectCards → ReviewedBatch.cards → RenderDraft → ReportEntry.body → ReportReviewLoopOperator → SaveRun`。
+当前实际路径已接通：`CollectCards → WriteReportCards（daily-report）→ ReviewedBatch.cards → RenderDraft → ReportEntry.body → ReportReviewLoopOperator → SaveRun`。
 
 - `cards.jsonl`：每行完整Card，包括正文、packet、spans与全部原有字段。
 - `report.json`：`sections[].entries[].body`保留已放行卡片正文。正文已有时不再把旧analysis的问题/机制/性能/限制重复投影为另一套正文；来源、日期等元数据仍保留。
 - `report.md`：渲染body并进行必要的Markdown/HTML转义。
 - `review_log.jsonl` / `trace.jsonl`：运行过程与调用追踪，供排查问题，不作为业务正文。
 
-报告审查检查body与Card是否一致；正文被改写时会像其他字段一样触发修复。没有report_content的旧卡保持原路径。`CardMessage`是进程内对象，不作为JSON接口传给报告环节。
+报告审查检查body与Card是否一致；正文被改写时会像其他字段一样触发修复。生产日报没有有效 report_content 与写作凭据时停止。独立日报组稿的旧分析兼容必须显式传 `--allow-legacy-analysis`（Python 为 `allow_legacy_analysis=True`）；不启用 `--daily-report` 的旧根报告属于独立历史路径，不作为生产日报交接。`CardMessage`是进程内对象，不作为JSON接口传给报告环节。
 
 ## 可下载的契约与联调样例
 
@@ -153,6 +155,14 @@ sage-daily assemble-report --input outputs/2026-11-01/live-ID/cards.jsonl --date
 
 复用 `compose_report(..., profile=ReportProfile.inference())` 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_reclamation→output、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。输出回收栏目不推测返回/回收子位置，论文不进入执行流程图。
 
-适配后的 `display_content` 与原 Card 的 `report_content` 分开。优先逐字读取 `report_content.text`，`body_source=assembled_report_content`；缺失时仅投影已有问题、机制、性能证据、完整限制/条件/未知项，标记 `analysis_projection`，不声称运行过新写作 Agent。模型分组与摘要读取同一 body。JSON 保留正文原文；Markdown 对特殊符号转义并保留段落，Word 保留对应可见文字。完整 Card、证据和审查历史保存在 `cards.jsonl`；不向展示正文混入审计元数据。
+生产图在 CollectCards 之后执行 `WriteReportCards`，再进入根报告与日报组稿。每张符合上游审查条件的 Card 最多三次模型调用：主来源结果提取、中文引言、独立语义审查；无重试。默认预算为 24000 tokens、180 秒、32000 来源字符。结果和条件通过结构化 packet 绑定，结果正文由程序渲染；完整来源截断、来源不足、语义拒绝或预算耗尽均失败关闭。Python 可注入 `writing_client` 与 `writing_limits`，不应手工填充正文来替代生产验收。
 
-主链先保存上游结果，再在运行目录的 `daily-report/` 生成日报。独立入口要求 `.jsonl` 文件与 `--date`，合成材料可加 `--synthetic`；v1 输入中任意 Card 已标记 synthetic 时，程序会自动将整份报告标为合成，包含混合或全部待处理批次，不能通过省略参数隐藏该来源。旧 JSON 输入及冻结响应继续兼容。日报目录保存 `input.json`、`normalized-cards.json`、`selection.json`、`pending.json`、`event-chains.json`、生成响应、图、MD、Word 和清单。完整 pending 原因同时出现在开篇覆盖说明。运行完成只代表程序结构检查，不代表语义审核通过；无入选 Card 的状态为 `no_cards`。生成失败保留上游 cards 与失败 manifest，CLI 返回非零；主链根清单记录日报路径/状态或 `daily_report_failed`。
+`writing-audit.json` 每张卡一条：`card_id`、`input_digest`、`status`（written/reused/failed/skipped）、`body_digest`、`semantic_review`、`limits`、`usage`、`model`、`calls`、`attempts`、`error_code` 与 `policy`。`valid_writing_receipt` 核对输入、正文摘要、主来源与语义审查覆盖。凭据是审计记录，不是数字签名，也不证明模型语义判断必然正确。来源或正文改变后旧凭据失效；重复、未知身份和过期凭据均拒绝。
+
+适配后的 `display_content` 与原 Card 的 `report_content` 分开。严格模式逐字读取 `report_content.text`，`body_source=assembled_report_content`，禁止自动回退。有效 failed 凭据对应的卡保留原身份与审查状态，移入 pending，旧正文也不得复用。根报告审查升级，报告修复器不能将它恢复为正文。尚未放行或栏目未确认的卡不会因写作成功而晋升。
+
+主链先保存上游结果，再在运行目录的 `daily-report/` 生成日报。独立入口要求 `.jsonl` 与 `--date`，默认发现输入旁的 `writing-audit.json`，也可用 `--writing-audit PATH` 指定。`run --daily-report` 始终严格；`--allow-legacy-analysis` 仅属于独立组稿命令。旧 `DailyReportInput` JSON envelope 保留独立 typed legacy 路径，不代表经过新 Card 生产写作阶段。
+
+日报目录保存原始字节不变的 `cards.jsonl`、写作凭据、`analysis-failures.json`、`selection.json`、`pending.json`、`event-chains.json` 和完整 `diagnostics.json` / `diagnostics.md`。Word 开篇仅显示中文数量及有限输入范围说明；完整采集备注、事件 ID、待核实原因、初始失败及写作诊断保留在独立文件。已知 synthetic 来源会自动保留合成警示，不能通过省略参数隐藏。
+
+正文有成功项且存在初始或写作失败时状态为 `partial_draft`；全部无可用正文为 `no_cards`，不表示今日没有更新。缺失/无效交接失败在模型组稿前终止，CLI 返回非零且保留失败 manifest。完整 Card、证据与审查历史不因组稿修改。导语、分组、总览仍由模型产生，运行完成只代表程序检查，`semantic_quality=not_assessed`、`review_status=needs_review` 不因单卡写作审查而升级。

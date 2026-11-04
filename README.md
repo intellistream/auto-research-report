@@ -214,9 +214,9 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 全日运行可显式启用 `run --one-event-per-work --continue-on-analysis-error --daily-report`：前者在日期/截止时间筛选后，每个仓库 PR 只分析最新事件，`--max-events` 此时按工作数计；完整输入保留在 `snapshot.json`，合并映射与原始事件数写入 `search.json`。该模式仍保持每卡 8000 字符上限，仅将全批证据容量扩展到所选工作数乘以每卡上限，避免先到事件用尽全局额度。
 
-`--continue-on-analysis-error` 保留成功卡片进入原审查图；初始失败不伪造卡片，也不放宽审查规则。失败 checkpoint 和 trace 留在同名 `.failed` 目录，运行根目录及日报目录均写出 `analysis-failures.json`，报告正文/JSON明确列出失败事件与错误类型。存在初始失败时根报告为 `partial_draft` 且报告审查升级；日报有可用卡片时为 `partial_draft`，全部无可用卡片时为 `no_cards`。默认仍遇初始分析失败即停止。单独重新组装时可传 `assemble-report --analysis-failures PATH` 保留该范围说明；卡片本身不变。
+`--continue-on-analysis-error` 保留成功卡片进入原审查图；初始失败不伪造卡片，也不放宽审查规则。失败 checkpoint 和 trace 留在同名 `.failed` 目录，运行根目录及日报目录均写出 `analysis-failures.json`，独立 diagnostics.json / diagnostics.md 保留全部失败事件与错误类型，Word 开篇仅显示中文数量。存在初始失败时根报告为 `partial_draft` 且报告审查升级；日报有可用卡片时为 `partial_draft`，全部无可用卡片时为 `no_cards`。默认仍遇初始分析失败即停止。单独重新组装时可传 `assemble-report --analysis-failures PATH` 保留该范围说明；卡片本身不变。
 
-`assemble-report` 已接通目标交付文件到当天章首导语、动态分组、程序验证、固定母版填号与 Markdown/Word 导出。见[运行说明](docs/daily-report-assembly.md)及[暂定接口](docs/contracts/daily-report.md)。生产入口已接通：`run --daily-report` 或 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model`。完整正文优先采用 Card.report_content.text，缺失时明确标记已有分析投影。见[生产接口](docs/contracts/agent-report-handoff.md#2026-11-04-生产链集成)。
+`assemble-report` 已接通目标交付文件到当天章首导语、动态分组、程序验证、固定母版填号与 Markdown/Word 导出。见[运行说明](docs/daily-report-assembly.md)及[暂定接口](docs/contracts/daily-report.md)。生产入口已接通：`run --daily-report` 或 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model`。生产图在 CollectCards 后自动执行有预算的受约束写作与独立语义审查，写入 Card.report_content 和 writing-audit.json。生产组稿严格要求绑定输入/正文的有效凭据，缺失、过期、重复或未知凭据停止交接；有效写作失败保留卡片并转入待核实，不能使用旧正文。独立组稿默认发现相邻 writing-audit.json，也可传 --writing-audit PATH；只有 assemble-report --allow-legacy-analysis 显式允许旧分析投影并标记 legacy。Word 开篇显示简短中文覆盖计数，完整诊断保存为 diagnostics.json / diagnostics.md。每卡最多三次模型调用，无重试，默认 24000 tokens / 180 秒 / 32000 来源字符；导语与总览仍需人工语义审核。见[生产接口](docs/contracts/agent-report-handoff.md#2026-11-04-生产链集成)。
 
 初版输入0.1、报告/冻结响应0.3。正文只按交付章节收录，图中多位置不复制正文；输入的跨条目引用使用稳定PR身份。分组、标题、导语及归纳仍有语义质量问题，详见运行说明中的已知限制；当前保持Draft。
 

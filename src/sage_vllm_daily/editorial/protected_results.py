@@ -10,11 +10,19 @@ import json
 from decimal import Decimal, localcontext
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from sage_vllm_daily.contracts.base import Contract
 from sage_vllm_daily.contracts.base import NonEmptyText as Text
 from sage_vllm_daily.contracts.editorial import SourceRef
+
+
+def bounded_decimal(value: Decimal) -> Decimal:
+    """Bound fixed-point rendering and exact arithmetic without rounding."""
+    parts = value.as_tuple()
+    if not value.is_finite() or len(parts.digits) > 128 or abs(parts.exponent) > 128:
+        raise ValueError("numeric_render_bound")
+    return value
 
 
 class ResultValue(Contract):
@@ -22,6 +30,11 @@ class ResultValue(Contract):
     unit: Text
     origin: Literal["observed", "calculated", "author_estimate"]
     operands: list["ResultValue"] = Field(default_factory=list)
+
+    @field_validator("value")
+    @classmethod
+    def bounded_value(cls, value):
+        return bounded_decimal(value)
 
     @model_validator(mode="after")
     def exact_sum(self):
@@ -142,7 +155,7 @@ def _contract_digest(value: Contract) -> str:
 
 
 def _number(value: Decimal) -> str:
-    return format(value, "f")
+    return format(bounded_decimal(value), "f")
 
 
 def _value(value: ResultValue) -> str:

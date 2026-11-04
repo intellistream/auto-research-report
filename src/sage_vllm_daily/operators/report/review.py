@@ -37,6 +37,23 @@ class ReportReviewLoopOperator(MapFunction):
             + failure_notes(batch.get("analysis_failures", [])),
             profile=self.profile,
         )
+        if "writing_audit" in batch:
+            from sage_vllm_daily.daily_report.production import enforce_writing_handoff
+
+            enforce_writing_handoff(reference, batch["cards"], batch["writing_audit"])
+            if any(r["status"] == "failed" for r in batch["writing_audit"]):
+                # A writer failure is terminal for this batch; a report composer cannot repair it.
+                batch["report_structured"] = reference
+                batch["report_review"] = "escalated"
+                batch["report_review_reason"] = "writing_failures"
+                batch["report_review_issues"] = [
+                    {"code": "writing_failures", "message": "正文生成失败，相关条目已转入待核实。"}
+                ]
+                batch["report_review_log"] = []
+                batch["report"] = render_structured_report(
+                    reference, escalated=True, escalate_reason="writing_failures"
+                )
+                return batch
         result = run_report_review_loop(
             draft,
             batch["cards"],
@@ -65,6 +82,10 @@ class ReportReviewLoopOperator(MapFunction):
             for note in failure_notes(batch["analysis_failures"]):
                 if note not in result.report.collection_notes:
                     result.report.collection_notes.append(note)
+        if "writing_audit" in batch:
+            from sage_vllm_daily.daily_report.production import enforce_writing_handoff
+
+            enforce_writing_handoff(result.report, batch["cards"], batch["writing_audit"])
         batch["report"] = render_structured_report(
             result.report,
             escalated=batch["report_review"] == "escalated",

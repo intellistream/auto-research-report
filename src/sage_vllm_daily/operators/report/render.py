@@ -29,5 +29,11 @@ class RenderDraft(MapFunction):
             + failure_notes(batch.get("analysis_failures", [])),
             profile=self.profile,
         )
+        if "writing_audit" in batch:
+            from sage_vllm_daily.daily_report.production import enforce_writing_handoff
+
+            enforce_writing_handoff(
+                batch["report_structured"], batch["cards"], batch["writing_audit"]
+            )
         batch["report"] = render_structured_report(batch["report_structured"])
         return RenderedBatch.from_batch(batch).apply_to(batch)

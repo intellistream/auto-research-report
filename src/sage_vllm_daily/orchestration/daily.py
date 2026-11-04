@@ -59,6 +59,8 @@ def run_pipeline(
     daily_report: bool = False,
     daily_report_generator=None,
     daily_report_font_files=None,
+    writing_client=None,
+    writing_limits=None,
 ) -> Path:
     if daily_report:
         report_profile = ReportProfile.inference()
@@ -145,6 +147,7 @@ def run_pipeline(
         if annotations is not None
         else "rule_and_llm",
         "review_guard": guard.model_dump(),
+        "writing_enabled": daily_report,
         "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
     }
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
@@ -179,6 +182,16 @@ def run_pipeline(
             resources=resources,
             profile=report_profile,
         )
+        if daily_report:
+            from sage_vllm_daily.operators.report.write_content import WriteReportCards
+
+            reviewed = reviewed.map(
+                WriteReportCards,
+                config or ModelConfig.from_env(backend),
+                resources,
+                writing_client,
+                writing_limits,
+            )
         build_report_stage(
             reviewed,
             day,
@@ -224,6 +237,9 @@ def run_pipeline(
                     collection_complete=snapshot.collection_complete,
                     collection_notes=snapshot.collection_notes,
                     font_files=daily_report_font_files,
+                    writing_audit=json.loads(
+                        (destination / "writing-audit.json").read_text(encoding="utf-8")
+                    ),
                     analysis_failures=json.loads(
                         (destination / "analysis-failures.json").read_text(encoding="utf-8")
                     ),

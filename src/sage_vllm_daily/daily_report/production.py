@@ -57,8 +57,70 @@ def measurement_prose(measurements):
     return "\n\n".join(paragraphs) or "未提供测量"
 
 
+class WritingHandoffError(ValueError):
+    """Safe failure code; never include evidence or model responses."""
+
+
+def enforce_writing_handoff(selected, cards, writing_audit):
+    from sage_vllm_daily.operators.report.write_content import (
+        WritingReceipt,
+        valid_writing_receipt,
+        writing_input_digest,
+    )
+
+    by_id = {c.card_id: c for c in cards}
+    if len(by_id) != len(cards):
+        raise WritingHandoffError("duplicate_card_identity")
+    receipts = {}
+    for raw in writing_audit or []:
+        try:
+            receipt = WritingReceipt.model_validate(raw)
+        except (ValueError, TypeError):
+            raise WritingHandoffError("invalid_writing_receipt") from None
+        if receipt.card_id in receipts:
+            raise WritingHandoffError("duplicate_writing_receipt")
+        card = by_id.get(receipt.card_id)
+        if card is None:
+            raise WritingHandoffError("unknown_writing_receipt")
+        if receipt.input_digest != writing_input_digest(card):
+            raise WritingHandoffError("stale_writing_receipt")
+        if receipt.status in {"written", "reused"} and not valid_writing_receipt(card, raw):
+            raise WritingHandoffError("invalid_writing_receipt")
+        if receipt.status == "failed" and not receipt.error_code:
+            raise WritingHandoffError("invalid_failed_receipt")
+        receipts[receipt.card_id] = receipt
+    for section in selected.sections:
+        kept = []
+        for entry in section.entries:
+            receipt = receipts.get(entry.card_id)
+            if receipt is None or receipt.status == "skipped":
+                raise WritingHandoffError("missing_writing_receipt")
+            if receipt.status == "failed":
+                entry.body = None
+                entry.facts = {}
+                entry.quotes = []
+                entry.unresolved.append("正文生成失败：" + receipt.error_code)
+                if not any(e.card_id == entry.card_id for e in selected.pending_entries):
+                    selected.pending_entries.append(entry)
+            else:
+                entry.body = by_id[entry.card_id].report_content.text
+                kept.append(entry)
+        section.entries = kept
+    if any(r.status == "failed" for r in receipts.values()):
+        selected.notice = "部分正文生成失败，相关条目列入待核实；报告仍需人工审核。"
+    return selected
+
+
 def production_input(
-    cards, day, *, synthetic=False, collection_complete=None, collection_notes=None
+    cards,
+    day,
+    *,
+    synthetic=False,
+    collection_complete=None,
+    collection_notes=None,
+    writing_audit=None,
+    allow_legacy_analysis=False,
+    initial_failure_count=0,
 ):
     """Return full selected cards plus a separately named display projection and audit."""
     # A caller flag may add a synthetic warning, but cannot erase known provenance.
@@ -74,6 +136,8 @@ def production_input(
         collection_notes=collection_notes,
         profile=ReportProfile.inference(),
     )
+    if not allow_legacy_analysis or writing_audit:
+        enforce_writing_handoff(selected, cards, writing_audit)
     by_id = {c.card_id: c for c in cards}
     delivered = []
     for section in selected.sections:
@@ -103,15 +167,23 @@ def production_input(
                 "diagram_nodes": [] if chapter in {"output", "papers"} else [chapter],
             }
             delivered.append(original)
-    notice = selected.notice + " 来源范围仅限本次输入卡片；不代表全量更新。"
+    pending_ids = {entry.card_id for entry in selected.pending_entries}
+    writing_failures = sum(
+        r["status"] == "failed" and r["card_id"] in pending_ids for r in (writing_audit or [])
+    )
+    notice = (
+        f"本次正文 {len(delivered)} 项，待核实 {len(selected.pending_entries)} 项"
+        f"（其中正文生成失败 {writing_failures} 项）；初始分析失败 {initial_failure_count} 项。"
+        "仅覆盖本次输入材料，不代表全量更新；仍需人工审核。"
+    )
+    if collection_complete is False:
+        notice += "采集不完整。"
+    elif collection_complete is None:
+        notice += "采集完整性未确认。"
     if synthetic:
         notice = "【合成测试材料，不是真实性能结果】" + notice
-    if selected.collection_notes:
-        notice += " " + "；".join(selected.collection_notes)
-    if selected.pending_entries:
-        notice += "\n\n待核实（不进入正文）：\n" + "\n".join(
-            f"{e.card_id}：" + "；".join(e.unresolved) for e in selected.pending_entries
-        )
+    if allow_legacy_analysis:
+        notice = "【旧分析兼容模式，正文未经过生产写作校验】" + notice
     return DailyReportInput(
         schema_version="daily-report-input/0.1",
         day=day,

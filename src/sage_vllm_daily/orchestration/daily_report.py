@@ -57,6 +57,8 @@ def run_daily_report(
     collection_complete=None,
     collection_notes=None,
     analysis_failures=None,
+    writing_audit=None,
+    allow_legacy_analysis=False,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
@@ -86,8 +88,28 @@ def run_daily_report(
         responses[kind] = value
         write_json(output / "responses.json", responses)
 
+    diagnostics = {
+        "source_input_path": str(Path(input_path).resolve()),
+        "collection_notes": collection_notes or [],
+        "analysis_failures": [
+            f.model_dump(mode="json") if hasattr(f, "model_dump") else f
+            for f in (analysis_failures or [])
+        ],
+        "writing_audit": writing_audit or [],
+        "selection": None,
+    }
+
+    def save_diagnostics():
+        write_json(output / "diagnostics.json", diagnostics)
+        (output / "diagnostics.md").write_text(
+            "# 运行诊断\n\n完整来源、待核实与失败记录：\n\n```json\n"
+            + json.dumps(diagnostics, ensure_ascii=False, indent=2)
+            + "\n```\n",
+            encoding="utf-8",
+        )
+
     try:
-        from sage_vllm_daily.analysis_coverage import failure_notes
+        save_diagnostics()
         from sage_vllm_daily.contracts.stages import AnalysisFailure
 
         failures = [AnalysisFailure.model_validate(f) for f in (analysis_failures or [])]
@@ -98,7 +120,19 @@ def run_daily_report(
             from sage_vllm_daily.daily_report.production import production_input
             from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2
 
-            (output / "cards.jsonl").write_text(raw, encoding="utf-8")
+            (output / "cards.jsonl").write_bytes(Path(input_path).read_bytes())
+            if writing_audit is None:
+                adjacent = Path(input_path).with_name("writing-audit.json")
+                writing_audit = (
+                    json.loads(adjacent.read_text("utf-8-sig")) if adjacent.exists() else []
+                )
+            diagnostics["writing_audit"] = writing_audit
+            save_diagnostics()
+            write_json(output / "writing-audit.json", writing_audit)
+            manifest["writing_failures"] = sum(r.get("status") == "failed" for r in writing_audit)
+            manifest["handoff_mode"] = (
+                "legacy_analysis" if allow_legacy_analysis else "strict_writer"
+            )
             if day is None:
                 raise ValueError("production cards.jsonl requires --date")
             values = [json.loads(line) for line in raw.splitlines() if line.strip()]
@@ -112,6 +146,9 @@ def run_daily_report(
                 synthetic=synthetic,
                 collection_complete=collection_complete,
                 collection_notes=collection_notes,
+                writing_audit=writing_audit,
+                allow_legacy_analysis=allow_legacy_analysis,
+                initial_failure_count=len(failures),
             )
             write_json(output / "selection.json", selection.model_dump(mode="json"))
             write_json(
@@ -124,10 +161,13 @@ def run_daily_report(
             manifest["review_status"] = "needs_review"
         else:
             batch = DailyReportInput.model_validate_json(raw)
-        if failures:
-            batch.coverage_notice = "\n\n".join(
-                filter(None, [batch.coverage_notice, *failure_notes(failures)])
-            )
+            manifest["handoff_mode"] = "legacy_typed_input"
+            if failures:
+                warning = f"初始分析失败 {len(failures)} 项；仅覆盖本次输入材料，不代表全量更新，仍需人工审核。"
+                batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, warning]))
+        if Path(input_path).suffix == ".jsonl":
+            diagnostics["selection"] = selection.model_dump(mode="json")
+        save_diagnostics()
         manifest["synthetic"] = batch.synthetic
         fingerprint = input_hash(batch)
         manifest["input_sha256"] = fingerprint
@@ -167,13 +207,23 @@ def run_daily_report(
         manifest["checks"]["word_figure_alignment"] = "passed"
         manifest["checks"]["page_layout"] = "not_checked_by_runtime"
         manifest["status"] = (
-            ("partial_draft" if failures else "completed_program_checks") if cards else "no_cards"
+            (
+                "partial_draft"
+                if failures or manifest.get("writing_failures")
+                else "completed_program_checks"
+            )
+            if cards
+            else "no_cards"
         )
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__
         from pydantic import ValidationError
 
+        from sage_vllm_daily.daily_report.production import WritingHandoffError
+
+        if isinstance(error, WritingHandoffError):
+            manifest["error_code"] = str(error)
         if isinstance(error, ReportCheckFailed):
             manifest["error_code"] = error.code
             manifest["check_details"] = error.details
