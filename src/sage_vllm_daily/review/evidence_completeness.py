@@ -10,9 +10,8 @@ Three different losses are kept apart, because they mean different things:
   by budget, cutoff or eligibility. That is a coverage note, not an ungrounded card.
 
 A gap can be cleared by the review loop, but only by evidence that belongs to the
-same pull request: "some content arrived" is not "the missing evidence arrived". An
-item found at another PR, or at a locator that cannot be attributed to this event,
-leaves the gap blocking.
+same subject: the same GitHub PR or the same arXiv paper ID. "Some content arrived"
+is not "the missing evidence arrived"; an unrelated locator leaves the gap blocking.
 
 This block/clear boundary is a candidate rule for the Review maintainers to sign
 off. The conservative default — keep blocking — is what a missing sign-off falls
@@ -21,34 +20,46 @@ back to, and what the code does whenever attribution is uncertain.
 
 import re
 
-from sage_vllm_daily.schemas import card_pull_request
+from sage_vllm_daily.schemas import PaperEvent, PaperSubject, card_pull_request
 
 _PR_LOCATOR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/(?:pull|issues)/(\d+)")
+_ARXIV_LOCATOR = re.compile(r"^https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/([^/?#]+)")
 
 
 def _belongs_to_event(item, card) -> bool:
     """Whether an item can be attributed to the card's event, not merely to its repo."""
     pull = card_pull_request(card)
     if pull is None:
-        # No PR identity means nothing can be attributed: keep the gap closed.
-        return False
+        event = getattr(card, "event", None)
+        if not isinstance(event, (PaperEvent, PaperSubject)):
+            return False
+        match = _ARXIV_LOCATOR.match(item.locator)
+        if not match:
+            return False
+        located = match.group(1).removesuffix(".pdf")
+        return located.removesuffix(event.version or "") == event.arxiv_id
     repository, number = pull
     match = _PR_LOCATOR.match(item.locator)
     return bool(match) and match.group(1) == repository and int(match.group(2)) == number
 
 
+def _covered_events(card) -> set[str]:
+    """Loss accounting follows the card/subject ID, not each activity event."""
+    return {card.card_id}
+
+
 def completeness(batch, card):
     """Return `(blocking_reason, record_note)` for one card, both optional."""
-    card_id = card.card_id
-    gaps = batch.get("evidence_gaps") or []
+    covered = _covered_events(card)
+    gaps = [item for item in (batch.get("evidence_gaps") or []) if item.event_id in covered]
     attachments = batch.get("evidence") or []
     omitted = batch.get("omitted") or []
 
-    gap = next((item for item in gaps if item.event_id == card_id), None)
+    gap = gaps[0] if gaps else None
     truncated = sum(
-        1 for attachment in attachments if attachment.event_id == card_id and attachment.truncated
+        1 for attachment in attachments if attachment.event_id in covered and attachment.truncated
     )
-    omitted_here = sum(1 for entry in omitted if entry.event_id == card_id)
+    omitted_here = sum(1 for entry in omitted if entry.event_id in covered)
     backfilled = sum(
         1
         for item in card.evidence_items

@@ -320,7 +320,7 @@ def _revise_round(card, verdict, researcher, budget):
     if type(revised) is not type(card) or revised.card_id != card.card_id:
         raise ValueError("Researcher changed the card identity/type")
     if isinstance(card, EvidenceCard) and revised.event != card.event:
-        raise ValueError("Researcher changed the original event")
+        raise ValueError("Researcher changed the original event or analysis subject")
     revised = revised.model_copy(deep=True)
     if isinstance(card, EvidenceCard):
         revised.report_content = card.report_content if revised.analysis == card.analysis else None

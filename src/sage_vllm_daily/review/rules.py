@@ -490,6 +490,11 @@ def _has_complete_sources(card: EvidenceCard | EvidenceCardV2) -> bool:
     qualify by themselves; a section may itself be a selected excerpt.
     """
     if isinstance(card, EvidenceCard):
+        if card.event is None:
+            # A unit card has no single verbatim body, so v1 cannot certify that the
+            # attached evidence covers the whole analysed version. Stay conservative:
+            # an unproven corpus must not waive a "condition not reported" claim.
+            return False
         return any(
             item.source_type == "pr_body"
             and item.text == card.event.body
@@ -826,6 +831,22 @@ def rule_review(
             for key, text in items.items()
             if any(q and q in text for q in analysis.evidence_quotes)
         ]
+        if (
+            analysis.performance_summary
+            and selected
+            and all(
+                item.source_type == "diff"
+                for item in card.evidence_items
+                if item.item_id in selected
+            )
+        ):
+            add(
+                "performance",
+                analysis.performance_summary,
+                "overclaim",
+                "major",
+                "research",
+            )
         quotes = [(quote, selected) for quote in analysis.evidence_quotes]
         claims = [
             ("problem", analysis.problem, selected),

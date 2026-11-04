@@ -6,8 +6,8 @@
 
 | 文档 | 对象与源码 |
 | --- | --- |
-| [四段业务交接](stages.md) | PreparedInput、AnalyzedBatch、ReviewedBatch、ReportBatch、AnalysisCheckpoint；contracts/stages.py |
-| [日报批次](daily-batch.md) | dict、Snapshot、RawEvent；pipeline.py、schemas.py |
+| [四段业务交接](stages.md) | PullRequestSubject、PaperSubject、PreparedInput、AnalyzedBatch、ReviewedBatch、ReportBatch、AnalysisCheckpoint；schemas.py、contracts/stages.py |
+| [日报批次](daily-batch.md) | dict、Snapshot、RawEvent、PaperEvent；pipeline.py、schemas.py |
 | [单卡消息](card-message.md) | CardBatch、CardMessage、EmptyBatch；runtime/card.py，review/graph.py 保留兼容导出 |
 | [证据与审查](evidence-and-review.md) | v1/v2卡、ReviewState、问题/结果、预算配置；schemas.py、evidence.py |
 | [报告与产物](report-and-artifacts.md) | StructuredReport、栏目/条目、运行文件；reporting.py、pipeline.py |

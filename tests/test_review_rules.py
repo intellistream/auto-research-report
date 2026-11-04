@@ -587,6 +587,36 @@ def test_legacy_card_uses_quotes_to_select_items(card, snapshot):
     assert {"overclaim", "number_mismatch"} <= kinds
 
 
+def test_legacy_card_cannot_use_diff_alone_as_performance_evidence(card, snapshot):
+    raw = "@@ -1 +1 @@\n-old_path()\n+fast_path()\n# benchmark reports 20%"
+    legacy = EvidenceCard(
+        event=snapshot.events[0].model_copy(update={"body": raw}),
+        analysis=Analysis(
+            relevant=True,
+            category="kernel",
+            problem="旧路径存在额外调用。",
+            mechanism="patch替换了调用路径。",
+            evidence_level="microbenchmark",
+            performance_summary="性能提升20%。",
+            limitations=[],
+            evidence_quotes=[raw],
+        ),
+        analysis_source="fixture",
+        evidence_items=[
+            EvidenceItem(
+                item_id="diff-only",
+                source_type="diff",
+                locator=str(snapshot.events[0].url) + "/files",
+                text=raw,
+                retrieved_at=snapshot.events[0].observed_at,
+                retrieved_round=0,
+            )
+        ],
+    )
+    issues = review(legacy)
+    assert any(issue.field == "performance" and issue.issue_type == "overclaim" for issue in issues)
+
+
 def test_rejects_untyped_input():
     with pytest.raises(TypeError):
         review({})

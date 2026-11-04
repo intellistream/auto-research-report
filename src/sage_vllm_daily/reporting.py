@@ -27,6 +27,9 @@ from sage_vllm_daily.schemas import (
     Contract,
     EvidenceCard,
     EvidenceCardV2,
+    PaperEvent,
+    PaperSubject,
+    PullRequestSubject,
     ReviewIssue,
     card_pull_request,
 )
@@ -196,6 +199,8 @@ def card_section(card: Card, profile: ReportProfile | None = None) -> SectionKey
             raise ValueError("Report classification verification is stale")
         return assignment.section_id
     if isinstance(card, EvidenceCard):
+        if isinstance(card.event, (PaperEvent, PaperSubject)):
+            return "publications"
         repository = card.event.repository
     elif card.origin.kind == "github_pr":
         repository = card.origin.repository
@@ -235,32 +240,116 @@ def _pending_reasons(card: Card) -> list[str]:
     return reasons
 
 
+def _legacy_source_facts(card: EvidenceCard) -> dict[str, str]:
+    event = card.event
+    if isinstance(event, PaperSubject):
+        return {
+            "来源": "arXiv",
+            "标识": event.arxiv_id,
+            "版本": event.version,
+            "当日事件": json.dumps(
+                [
+                    {
+                        "event_id": activity.event_id,
+                        "event_type": activity.event_type,
+                        "occurred_at": activity.occurred_at.isoformat(),
+                    }
+                    for activity in event.activity_events
+                ],
+                ensure_ascii=False,
+            ),
+            "抓取时间": event.observed_at.isoformat(),
+        }
+    if isinstance(event, PaperEvent):
+        return {
+            "来源": "arXiv",
+            "标识": event.arxiv_id,
+            "版本": event.version or "未固定",
+            "事件": event.event_type,
+            "发生时间": event.occurred_at.isoformat(),
+            "抓取时间": event.observed_at.isoformat(),
+        }
+    facts = {
+        "仓库": event.repository,
+        "PR": f"#{event.pr_number}",
+        "抓取时状态": event.status,
+        "抓取时间": event.observed_at.isoformat(),
+    }
+    if not isinstance(event, PullRequestSubject):
+        return {
+            **facts,
+            "事件": event.event_type,
+            "发生时间": event.occurred_at.isoformat(),
+        }
+    patch = event.version.patch
+    delivered = (
+        next((item for item in card.evidence_items if item.item_id == patch.material_id), None)
+        if patch is not None
+        else None
+    )
+    return {
+        **facts,
+        "当日事件": json.dumps(
+            [
+                {
+                    "event_id": activity.event_id,
+                    "event_type": activity.event_type,
+                    "occurred_at": activity.occurred_at.isoformat(),
+                    "locator": activity.locator,
+                    "version_relation": activity.version_relation,
+                }
+                for activity in event.activity_events
+            ],
+            ensure_ascii=False,
+        ),
+        "分析版本": f"{event.version.base_sha}..{event.version.head_sha}",
+        "版本选择": event.version.selection,
+        "Patch覆盖": (
+            json.dumps(patch.model_dump(mode="json"), ensure_ascii=False)
+            if patch is not None
+            else "未归档可用 patch；仅声明观察版本"
+        ),
+        "Patch交付": (
+            "未归档"
+            if patch is None
+            else "未进入本卡证据"
+            if delivered is None
+            else "预算截断前缀"
+            if delivered.truncated
+            else "已交付归档 API 片段"
+        ),
+    }
+
+
 def entry_from_card(card: Card, *, highlight: bool, profile: ReportProfile) -> ReportEntry:
     """Verbatim projection; full limitations prevent selective overclaim."""
     legacy = isinstance(card, EvidenceCard)
-    if legacy and card.report_content is not None:
-        card = EvidenceCard.model_validate(card.model_dump(mode="json"))
+    if legacy:
+        # Re-validate so a card whose report_content went stale for this event,
+        # analysis or evidence is rejected before its prose is projected.
+        if card.report_content is not None:
+            card = EvidenceCard.model_validate(card.model_dump(mode="json"))
+        title = card.event.title
+        url = str(card.event.url)
+    else:
+        title, url = card.title, str(card.origin.url)
     entry = ReportEntry(
         card_id=card.card_id,
-        title=card.event.title if legacy else card.title,
-        source_url=str(card.event.url if legacy else card.origin.url),
+        title=title,
+        source_url=url,
         status=card.review_status,
     )
+    source_facts = _legacy_source_facts(card) if legacy else {}
     if card.review_status != "auto_passed":
         entry.unresolved = _pending_reasons(card)
-        entry.facts = {"审查轮数": str(len(card.review_history))}
+        entry.facts = {**source_facts, "审查轮数": str(len(card.review_history))}
         if not legacy:
             entry.unresolved.extend(card.unknowns)
         return entry
     if legacy:
-        event, analysis = card.event, card.analysis
+        analysis = card.analysis
         entry.facts = {
-            "仓库": event.repository,
-            "PR": f"#{event.pr_number}",
-            "事件": event.event_type,
-            "发生时间": event.occurred_at.isoformat(),
-            "抓取时状态": event.status,
-            "抓取时间": event.observed_at.isoformat(),
+            **source_facts,
             "问题": analysis.problem,
             "机制": analysis.mechanism,
             "证据等级": analysis.evidence_level,

@@ -4,7 +4,7 @@
 
 分类：汇总与报告输出。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L93)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-02；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L93)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
@@ -16,7 +16,7 @@
 
 ## 职责与流程位置
 
-CollectCards → RenderDraft → ReportReviewLoopOperator。compose_report按来源和状态组织五栏，render_structured_report只渲染。放行且相关的卡进入正文；升级或未获放行的相关卡列待核实；确认不相关的卡不进正文。重点排序依据profile，不添加新证据。
+CollectCards → RenderDraft → ReportReviewLoopOperator。compose_report按来源和状态组织五栏，render_structured_report只渲染。放行且相关的卡进入正文；升级或未获放行的相关卡列待核实；确认不相关的卡不进正文。PR subject卡无论通过或待核实，均确定性投影“当日事件”、分析base/head、版本选择、归档patch覆盖及本卡实际交付状态，避免把归档范围误写成模型已见范围，也避免把整份代码变化归因到单一事件。重点排序依据profile，不添加新证据。
 
 2026-11-03新增：带`report_content`的Card将完整正文投影到`ReportEntry.body`，报告直接渲染该正文；旧卡仍从analysis投影。完整字段、读写示例与Schema见[Agent→报告接口](../../contracts/agent-report-handoff.md)。
 
@@ -40,14 +40,14 @@ def execute(self, batch):
 
 | 字段/对象 | 要求与含义 |
 | --- | --- |
-| batch.cards | 已收齐的Card列表 |
+| batch.cards | 已收齐的Card列表；v1卡的event可为RawEvent或PullRequestSubject |
 | batch.snapshot | 读取collection_complete和collection_notes |
 
 ## 运行输出
 
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
-| batch.report_structured | StructuredReport，确定性卡片投影 |
+| batch.report_structured | StructuredReport，确定性卡片投影；PR卡facts含当日事件、分析版本、版本选择、Patch覆盖和Patch交付 |
 | batch.report | Markdown字符串；其余字段透传 |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
@@ -99,7 +99,9 @@ def render_draft():
     "pending"
   ],
   "markdown_type": "str",
-  "duplicate_card": "ValidationError"
+    "duplicate_card": "ValidationError",
+    "pr_report_events": 2,
+    "pr_report_version": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb..aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }
 ```
 

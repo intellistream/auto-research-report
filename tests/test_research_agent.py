@@ -155,6 +155,50 @@ def test_analyze_and_legacy_delegate(snapshot, annotation, monkeypatch):
     assert requests[-1]["temperature"] == 0.25
 
 
+def test_initial_span_ids_resolve_to_exact_source_quotes(snapshot, annotation):
+    response = {**annotation, "evidence_quotes": [], "evidence_span_ids": ["s1"]}
+    agent, requests = agent_for(response)
+
+    result = agent.analyze(snapshot.events[0])
+
+    assert result.analysis.evidence_quotes
+    assert result.analysis.evidence_quotes[0] in snapshot.events[0].body
+    assert "evidence_span_ids" not in result.analysis.model_dump()
+    payload = request_payload(requests[0])
+    assert payload["evidence"][0]["spans"][0]["span_id"] == "s1"
+    assert "text" not in payload["evidence"][0]
+
+
+def test_code_selected_diff_span_does_not_treat_quoted_sha_as_a_claim(snapshot, annotation):
+    event = snapshot.events[0]
+    diff = EvidenceItem(
+        item_id="diff",
+        source_type="diff",
+        locator=str(event.url) + "/files",
+        text=json.dumps(
+            {
+                "base_sha": "b2a9480dc7aa2e8e6aacd09df1a375c34c55f5b5",
+                "head_sha": "ed6d358003702fda8ffb7fdcf7dec36176ce840f",
+                "files": [{"filename": "kernel.py", "patch": "@@ old -> fast @@"}],
+            }
+        ),
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+    response = {
+        **annotation,
+        "performance_summary": None,
+        "evidence_level": "proposal",
+        "evidence_quotes": [],
+        "evidence_span_ids": ["s1"],
+    }
+    agent, _ = agent_for(response)
+
+    result = agent.analyze(event, [diff])
+
+    assert result.analysis.evidence_quotes == [diff.text]
+
+
 def test_analyze_uses_supplementary_evidence(card, annotation):
     extra = card.evidence_items[0].model_copy(
         update={"item_id": "comment", "text": "Latency: 60 us."}
@@ -184,6 +228,49 @@ def test_analyze_still_rejects_invented_numbers_after_metadata_allowance(
     agent, _ = agent_for(annotation)
     with pytest.raises(ValueError, match="numbers"):
         agent.analyze(snapshot.events[0], [])
+
+
+@pytest.mark.parametrize(
+    "diff_text,quote",
+    [
+        (
+            json.dumps(
+                {
+                    "base_sha": "1234567890abcdef",
+                    "head_sha": "abcdef1234567890",
+                    "files": [
+                        {
+                            "filename": "kernel.py",
+                            "patch_status": "available_fragment",
+                            "patch": "@@ old_path -> fast_path @@",
+                        }
+                    ],
+                }
+            ),
+            "fast_path",
+        ),
+        ('{"base_sha": "1234567890', "base_sha"),
+    ],
+)
+def test_analyze_does_not_treat_diff_sha_digits_as_numeric_evidence(
+    snapshot, annotation, diff_text, quote
+):
+    event = snapshot.events[0]
+    diff = EvidenceItem(
+        item_id="diff",
+        source_type="diff",
+        locator=str(event.url) + "/files",
+        text=diff_text,
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+    annotation.update(
+        limitations=["结果为 1234567890。"],
+        evidence_quotes=[quote],
+    )
+    agent, _ = agent_for(annotation)
+    with pytest.raises(ValueError, match="numbers"):
+        agent.analyze(event, [diff])
 
 
 def test_analyze_allows_article_yi_and_event_metadata(snapshot, annotation):

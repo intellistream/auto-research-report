@@ -135,7 +135,7 @@ def demo_agents(
 ) -> tuple[EvidenceCard, FixtureSearcher, ScriptedResearcher]:
     """Only the two shipped synthetic IDs receive the deliberate demo scenarios."""
     card = card.model_copy(deep=True)
-    if card.event.provenance != "synthetic":
+    if card.event is None or card.event.provenance != "synthetic":
         raise ValueError("Demo agents require synthetic input")
     if card.card_id == "synthetic-kernel-1":
         text = (

@@ -345,7 +345,7 @@ def test_batch_validates_unknown_event_and_empty_selection_limits(tmp_path):
     staging = tmp_path / "staging"
     bundle = collect(staging)
     archive = save_collection(bundle, staging, tmp_path / "archive")
-    with pytest.raises(ValueError, match="GitHub event"):
+    with pytest.raises(ValueError, match="exactly one event"):
         initial_evidence_batch_from_archive(
             archive, {"unknown": []}, as_of=NOW, max_chars=500, max_total_chars=500
         )
