@@ -32,6 +32,8 @@ Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/a
 | 日报聚类与组装初版 | [十章格式、字段拼接与优化位置图母版](templates/daily-report/README.md)；已接通生产 Card，参见 [集成命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成) |
 | 评估 | [examples/eval](../examples/eval/README.md) |
 | 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
+| 分析单位与论文事件契约（Issue #8 Stage 1，待接收方确认） | [issue8-analysis-unit-contract](issue8-analysis-unit-contract.md) |
+| Issue #8 与主线的集成审计（一次性，2026-11-04） | [冲突判定、四个合并缺陷与验证矩阵](integration/issue8-main-audit-20261104.md) |
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |
 | 历史分工 | [student-tasks](student-tasks.md)；当前文档维护认领填负责人表 |
 

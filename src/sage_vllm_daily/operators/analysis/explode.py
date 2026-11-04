@@ -53,6 +53,9 @@ class ExplodeCards(FlatMapFunction):
                 budget.max_seconds = min(budget.max_seconds, self.guard.max_seconds_per_card)
                 if (
                     isinstance(card, EvidenceCard)
+                    # Only a single-event card has one verbatim body to fall back on.
+                    # A unit card must quote archived evidence, never one event's text.
+                    and card.event is not None
                     and not card.evidence_items
                     and batch.get("body_semantics", "single_material") == "single_material"
                 ):

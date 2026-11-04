@@ -17,6 +17,13 @@ from sage_vllm_daily.editorial.protected_results import (
 def report_input_digest(data: dict) -> str:
     """Bind prose to the event, analysis, and evidence; review bookkeeping may change."""
     payload = {name: data[name] for name in ("event", "analysis", "evidence_items")}
+    # `source_type` is a compatibility tag on RawEvent: constant for the type, absent
+    # from every card published before the analysis-subject work, and carrying no
+    # fact the digest is meant to protect. Hashing it would invalidate the prose of
+    # every archived card, so it stays out of the canonical form.
+    payload["event"] = {
+        key: value for key, value in payload["event"].items() if key != "source_type"
+    }
     text = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

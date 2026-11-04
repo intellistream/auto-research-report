@@ -70,4 +70,6 @@ manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 GitHub 1.1 离线回放支持历史仓库优先和当前限定符优先两种完整根计划；均从请求重建，并校验窗口、拆分树、预算及归档 URL。顺序无法单独证明采集器版本或归档真实性。
 
-`GitHubSource.archive_pull_files`（默认 `false`）会在每个 PR 上额外请求一次 `/files`，并归档该响应。归档结果是一条 `Material(kind="code_diff")`：内容为文件清单摘要与 `base_sha`/`head_sha`，`object_id` 以 head 提交为版本键，因此同一 PR 换 head 会得到新材料而不是覆盖旧材料；它不产生生命周期事件，自身也没有创建时间，因此只有归档内存在同一 head 的 commit 时才能被判定为某日证据。开启后每个 PR 多一次请求，`pages`/`requests` 统计与回放校验随之变化；不开启时归档与旧版本完全一致。
+`GitHubSource.archive_pull_files`（默认 `false`）会在每个 PR 上额外请求 `/files` 并归档响应；`run --collect` 为首次分析自动将它设为 `true`，独立 `collect` 需显式传 `--archive-pull-files` 或在配置中开启。归档结果是一条 `Material(kind="code_diff")`：内容含 `base_sha`/`head_sha`、每个文件的路径/状态/增删统计、`patch_status` 及 GitHub 返回的实际 patch/hunk 文本。`patch_scope=github_files_api_fragments_may_be_truncated` 明确这些是 API 片段，不能声称完整；缺少 patch 时记为 `binary_or_unavailable`，空字符串记为 `empty_patch`，不猜测缺失代码。
+
+`object_id` 以 head 提交为版本键，因此同一 PR 换 head 会得到新材料而不是覆盖旧材料；diff 不产生生命周期事件，自身也没有创建时间。归档中的 commit 即使早于报告窗口也保留为版本证明，但只有其时间不晚于截止点时相应 diff 才能用于首次分析；在窗口内的 commit 另生成 `code_revision` 事件。开启后每个 PR 多一次请求，`pages`/`requests` 统计与回放校验随之变化；不开启时旧归档仍可分析，但只可声明观察版本，不能声称已检查 patch。

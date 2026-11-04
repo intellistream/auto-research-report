@@ -20,7 +20,7 @@
 
 ## 职责与流程位置
 
-ReworkCards_1 → SearchAgentNode → ResearchAgentNode。没有搜索问题时不初始化SearchAgent，直接透传。每个问题需对应一个SearchOutcome；按locator去重，补查到旧材料不算新证据。evidence_gap连续无新证据达到限制时升级。真实SearchAgent使用lookup/github.py与lookup/arxiv.py，必要时由模型选择工具；提示词为agents/prompts/search_system.md。
+ReworkCards_1 → SearchAgentNode → ResearchAgentNode。没有搜索问题时不初始化SearchAgent，直接透传。每个问题需对应一个SearchOutcome；按locator去重，补查到旧材料不算新证据。evidence_gap连续无新证据达到限制时升级。真实SearchAgent使用lookup/github.py与lookup/arxiv.py，必要时由模型选择工具；提示词为agents/prompts/search_system.md。v1 的 `PaperEvent` / `PaperSubject` 与 v2 论文卡均按固定版本路由到 arXiv 工具；缺少有效版本时明确失败，不查最新版本。
 
 ## 接口与初始化
 

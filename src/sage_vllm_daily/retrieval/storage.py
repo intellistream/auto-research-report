@@ -13,6 +13,12 @@ from sage_vllm_daily.retrieval.replay_github import replay_github
 from sage_vllm_daily.schemas import RawEvent, Snapshot
 
 REPLAY_ADAPTERS = {"github": replay_github, "arxiv": replay_arxiv}
+# Notes shared by the GitHub-only compatibility export and the typed projection.
+LOSSY_EXPORT_NOTE = (
+    "v1 compatibility export loses typed event metadata; use collection.json for research."
+)
+GITHUB_ONLY_NOTE = "Only GitHub records are exported; arXiv papers are not represented as RawEvent."
+CURRENT_TEXT_NOTE = "Current source text must not be represented as historical cutoff text."
 SOURCE_PROTOCOLS = {"github": API_VERSION, "arxiv": "arxiv-atom-v1"}
 
 
@@ -50,9 +56,9 @@ def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
         collection_complete=bundle.status == "complete",
         collection_notes=[
             *bundle.coverage_limitations,
-            "v1 compatibility export loses typed event metadata; use collection.json for research.",
-            "Only GitHub records are exported; arXiv papers are not represented as RawEvent.",
-            "Current source text must not be represented as historical cutoff text.",
+            LOSSY_EXPORT_NOTE,
+            GITHUB_ONLY_NOTE,
+            CURRENT_TEXT_NOTE,
         ],
         events=events,
     )

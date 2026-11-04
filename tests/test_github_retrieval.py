@@ -498,6 +498,9 @@ def test_pull_files_are_archived_and_versioned_by_head(tmp_path):
         "csrc/attention.cpp",
         "csrc/kernel.cu",
     ]
+    assert payload["patch_scope"] == "github_files_api_fragments_may_be_truncated"
+    assert all(entry["patch_status"] == "available_fragment" for entry in payload["files"])
+    assert payload["files"][0]["patch"] == "@@ -1 +1 @@"
     assert f":files:{'a' * 40}:" in diffs[0].material_id
     assert diffs[0].temporality == "versioned_record"
     # A diff shows content; it must not be invented into a lifecycle event.

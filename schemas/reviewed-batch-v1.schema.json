@@ -322,7 +322,21 @@
           "default": null
         },
         "event": {
-          "$ref": "#/$defs/RawEvent"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RawEvent"
+            },
+            {
+              "$ref": "#/$defs/PaperEvent"
+            },
+            {
+              "$ref": "#/$defs/PullRequestSubject"
+            },
+            {
+              "$ref": "#/$defs/PaperSubject"
+            }
+          ],
+          "title": "Event"
         },
         "analysis": {
           "$ref": "#/$defs/Analysis"
@@ -568,6 +582,460 @@
       "title": "OmittedMaterial",
       "type": "object"
     },
+    "PaperEvent": {
+      "additionalProperties": false,
+      "description": "A paper submission observed at one arXiv version.\n\nIt is a separate type rather than a `RawEvent` with empty PR fields: a paper has\nno repository, no pull request and no status, so expressing it as a GitHub event\nwith blanks would make every consumer carry a \"maybe missing\" branch on the\nmajority path. `abstract` is deliberately not called `body`: the archived text of\na paper is its abstract, and treating it as full text is the overclaim this\nproject keeps having to correct.",
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source_type": {
+          "const": "arxiv",
+          "default": "arxiv",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "event_id": {
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "arxiv_id": {
+          "minLength": 1,
+          "title": "Arxiv Id",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "event_type": {
+          "enum": [
+            "first_submission",
+            "version_update"
+          ],
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "abstract": {
+          "minLength": 1,
+          "title": "Abstract",
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "arxiv",
+            "synthetic"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "arxiv_id",
+        "title",
+        "url",
+        "event_type",
+        "occurred_at",
+        "observed_at",
+        "abstract",
+        "provenance"
+      ],
+      "title": "PaperEvent",
+      "type": "object"
+    },
+    "PaperSubject": {
+      "additionalProperties": false,
+      "description": "One arXiv-version analysis subject with all report-window paper events.",
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "subject_type": {
+          "const": "arxiv_paper",
+          "default": "arxiv_paper",
+          "title": "Subject Type",
+          "type": "string"
+        },
+        "subject_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Subject Id",
+          "type": "string"
+        },
+        "arxiv_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Arxiv Id",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Version",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "arxiv",
+            "synthetic"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "activity_events": {
+          "items": {
+            "$ref": "#/$defs/PaperEvent"
+          },
+          "minItems": 1,
+          "title": "Activity Events",
+          "type": "array"
+        }
+      },
+      "required": [
+        "subject_id",
+        "arxiv_id",
+        "version",
+        "title",
+        "url",
+        "observed_at",
+        "provenance",
+        "activity_events"
+      ],
+      "title": "PaperSubject",
+      "type": "object"
+    },
+    "PatchCoverage": {
+      "additionalProperties": false,
+      "description": "What the archived GitHub files response exposes for the selected version.",
+      "properties": {
+        "material_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Material Id",
+          "type": "string"
+        },
+        "total_files": {
+          "minimum": 0,
+          "title": "Total Files",
+          "type": "integer"
+        },
+        "files_with_patch": {
+          "minimum": 0,
+          "title": "Files With Patch",
+          "type": "integer"
+        },
+        "unavailable": {
+          "patternProperties": {
+            "\\S": {
+              "enum": [
+                "binary_or_unavailable",
+                "empty_patch"
+              ],
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "minLength": 1
+          },
+          "title": "Unavailable",
+          "type": "object"
+        }
+      },
+      "required": [
+        "material_id",
+        "total_files",
+        "files_with_patch"
+      ],
+      "title": "PatchCoverage",
+      "type": "object"
+    },
+    "PullRequestActivity": {
+      "additionalProperties": false,
+      "description": "One dated source event retained on a PR-level analysis subject.",
+      "properties": {
+        "event_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "enum": [
+            "opened",
+            "merged",
+            "closed",
+            "reopened",
+            "issue_comment",
+            "issue_comment_edited",
+            "review",
+            "review_comment",
+            "review_comment_edited",
+            "code_revision"
+          ],
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "response_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Response Id",
+          "type": "string"
+        },
+        "locator": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Locator",
+          "type": "string"
+        },
+        "time_basis": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Time Basis",
+          "type": "string"
+        },
+        "version_sha": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version Sha"
+        },
+        "version_relation": {
+          "default": "pr_activity",
+          "enum": [
+            "selected_head",
+            "earlier_revision",
+            "pr_activity"
+          ],
+          "title": "Version Relation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "response_id",
+        "locator",
+        "time_basis"
+      ],
+      "title": "PullRequestActivity",
+      "type": "object"
+    },
+    "PullRequestSubject": {
+      "additionalProperties": false,
+      "description": "One PR-level initial-analysis unit with its report-window activity.",
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "subject_type": {
+          "const": "github_pull_request",
+          "default": "github_pull_request",
+          "title": "Subject Type",
+          "type": "string"
+        },
+        "subject_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Subject Id",
+          "type": "string"
+        },
+        "repository": {
+          "enum": [
+            "vllm-project/vllm",
+            "vllm-project/vllm-ascend"
+          ],
+          "title": "Repository",
+          "type": "string"
+        },
+        "pr_number": {
+          "exclusiveMinimum": 0,
+          "title": "Pr Number",
+          "type": "integer"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "merged",
+            "closed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "github",
+            "synthetic"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/PullRequestVersion"
+        },
+        "activity_events": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActivity"
+          },
+          "minItems": 1,
+          "title": "Activity Events",
+          "type": "array"
+        }
+      },
+      "required": [
+        "subject_id",
+        "repository",
+        "pr_number",
+        "title",
+        "url",
+        "status",
+        "observed_at",
+        "body",
+        "provenance",
+        "version",
+        "activity_events"
+      ],
+      "title": "PullRequestSubject",
+      "type": "object"
+    },
+    "PullRequestVersion": {
+      "additionalProperties": false,
+      "description": "Stable code version selected for one PR card in this report batch.",
+      "properties": {
+        "base_sha": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Base Sha",
+          "type": "string"
+        },
+        "head_sha": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Head Sha",
+          "type": "string"
+        },
+        "selection": {
+          "enum": [
+            "latest_admissible_archived_diff",
+            "observed_record_without_patch"
+          ],
+          "title": "Selection",
+          "type": "string"
+        },
+        "patch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PatchCoverage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "base_sha",
+        "head_sha",
+        "selection"
+      ],
+      "title": "PullRequestVersion",
+      "type": "object"
+    },
     "RawEvent": {
       "additionalProperties": false,
       "properties": {
@@ -575,6 +1043,12 @@
           "const": "1.0",
           "default": "1.0",
           "title": "Schema Version",
+          "type": "string"
+        },
+        "source_type": {
+          "const": "github",
+          "default": "github",
+          "title": "Source Type",
           "type": "string"
         },
         "event_id": {
@@ -1259,7 +1733,14 @@
         },
         "events": {
           "items": {
-            "$ref": "#/$defs/RawEvent"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RawEvent"
+              },
+              {
+                "$ref": "#/$defs/PaperEvent"
+              }
+            ]
           },
           "title": "Events",
           "type": "array"
@@ -1351,9 +1832,30 @@
     },
     "events": {
       "items": {
-        "$ref": "#/$defs/RawEvent"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RawEvent"
+          },
+          {
+            "$ref": "#/$defs/PaperEvent"
+          }
+        ]
       },
       "title": "Events",
+      "type": "array"
+    },
+    "subjects": {
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PullRequestSubject"
+          },
+          {
+            "$ref": "#/$defs/PaperSubject"
+          }
+        ]
+      },
+      "title": "Subjects",
       "type": "array"
     },
     "evidence_as_of": {

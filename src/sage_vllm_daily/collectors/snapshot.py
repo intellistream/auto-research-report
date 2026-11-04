@@ -2,7 +2,7 @@ import json
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
-from sage_vllm_daily.schemas import RawEvent, Snapshot
+from sage_vllm_daily.schemas import InputEvent, Snapshot
 
 REPORT_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 
@@ -16,9 +16,9 @@ def daily_window(day: date) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=1)
 
 
-def select_events(events: list[RawEvent], day: date) -> list[RawEvent]:
+def select_events(events: list[InputEvent], day: date) -> list[InputEvent]:
     start, end = daily_window(day)
-    selected: dict[str, RawEvent] = {}
+    selected: dict[str, InputEvent] = {}
     for event in events:
         if not start <= event.occurred_at < end:
             continue

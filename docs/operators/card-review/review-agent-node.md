@@ -22,6 +22,8 @@
 
 MergeRework → ReviewAgentNode → TerminalCards或ReworkCards_1。开始轮次时同步card和budget轮数。CompositeReviewer合并规则与可选LLM；调用前后检查预算。pass/escalate或守卫命中时结束本轮；否则把verdict交给补查和修订。无blocker/major是放行必要条件，引用与ClaimCheck还须满足gate。不相关卡同样审查；确认不相关后可auto_passed但不进正文。提示词：review/prompts/review_system.md。
 
+论文 subject 的证据缺口只接受同一 arXiv ID 和显式版本的 abs/pdf/html 来源定位；无版本链接不能证明历史版本。详细规则见[阶段契约](../../contracts/stages.md)。
+
 ## 接口与初始化
 
 构造函数和 execute 继承 [_AgentNode](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L235)；以下同时列出继承接口与本类step。
@@ -67,7 +69,9 @@ def step(self, message):
 
 ## 异常与限制
 
-预算、连续相同问题、振荡、轮数或证据耗尽可升级。本事件有缺口、且卡上没有**属于同一 PR** 的补查证据（`retrieved_round>0` 且 locator 指向本事件的仓库与编号）时，`pass` 改判 `escalate`（`guard=evidence`，原因 `evidence:<reason>`）；满足条件才解除，仍记录在 `evidence_completeness`。别处的、其他 PR 的或无法归属的材料都不解除缺口。截断与被舍弃材料只记录，不阻止放行。共享_AgentNode捕获代理初始化/执行异常，必要时回退无效卡并记录脱敏node_error，尽量转为终态；不保存异常正文。
+预算、连续相同问题、振荡、轮数或证据耗尽可升级。当前卡（旧入口为事件卡，采集包入口为PR卡）有缺口、且卡上没有**属于同一 PR** 的补查证据（`retrieved_round>0` 且 locator 指向该仓库与编号）时，`pass` 改判 `escalate`（`guard=evidence`，原因 `evidence:<reason>`）；满足条件才解除，仍记录在 `evidence_completeness`。别处的、其他 PR 的或无法归属的材料都不解除缺口。截断、版本隔离及被舍弃材料只记录，不阻止放行。共享_AgentNode捕获代理初始化/执行异常，必要时回退无效卡并记录脱敏node_error，尽量转为终态；不保存异常正文。
+
+规则层另拒绝“性能结论只引用diff”的卡：代码变化可以支撑机制解释，但不能单独证明收益；这种情况生成performance/overclaim major并进入修订。正文、评论或测试材料仍需接受既有数字、方向、条件与证据范围检查。
 
 ## 状态与副作用
 

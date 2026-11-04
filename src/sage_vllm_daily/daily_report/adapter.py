@@ -32,12 +32,20 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
                 raise ValueError("unsupported origin kind for this report template")
         else:
             event = raw["event"]
-            card_id = raw.get("card_id", event["event_id"])
-            repository, number = event["repository"], event["pr_number"]
-            if type(number) is not int or number < 1:
-                raise ValueError("invalid PR identity")
-            source_type = REPOSITORIES[repository]
-            work_id = f"github:{repository}#{number}"
+            # A v1 card's `event` is either a legacy RawEvent or an analysis subject
+            # (PullRequestSubject / PaperSubject); only the legacy event names its ID
+            # `event_id`, and a default argument would be evaluated even when
+            # `card_id` is present, so the lookup is explicit.
+            card_id = raw.get("card_id") or event.get("subject_id") or event["event_id"]
+            if event.get("subject_type") == "arxiv_paper":
+                source_type = "paper"
+                work_id = "paper:" + event["arxiv_id"]
+            else:
+                repository, number = event["repository"], event["pr_number"]
+                if type(number) is not int or number < 1:
+                    raise ValueError("invalid PR identity")
+                source_type = REPOSITORIES[repository]
+                work_id = f"github:{repository}#{number}"
         if (source_type == "paper") != (content.chapter == "papers"):
             raise ValueError("paper identity and delivered chapter disagree")
         result.append(

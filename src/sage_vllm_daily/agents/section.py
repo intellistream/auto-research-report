@@ -18,6 +18,7 @@ from sage_vllm_daily.contracts.report_sections import (
     classification_rules,
     section_input_digest,
 )
+from sage_vllm_daily.schemas import PaperEvent, PaperSubject
 
 PRSectionId = Literal[tuple(section for section in get_args(SectionId) if section != "papers")]
 
@@ -64,7 +65,13 @@ def compact_section_input(event_or_card, evidence=None):
     event = getattr(card, "event", None) if card is not None else event_or_card
     items = list(card.evidence_items if card is not None else evidence or ())
     origin = getattr(card, "origin", None)
-    kind = "paper" if getattr(origin, "kind", None) == "paper" else "pr"
+    # Paper detection covers both card generations: v2 carries it on the origin, and
+    # the v1 analysis subject is the paper itself. Without this a paper is classified
+    # by the PR taxonomy.
+    paper = getattr(origin, "kind", None) == "paper" or isinstance(
+        event, (PaperEvent, PaperSubject)
+    )
+    kind = "paper" if paper else "pr"
     title = getattr(card, "title", None) or getattr(event, "title", "")
     candidates, omitted, truncated = [], False, len(items) > 12
     for item_index, item in enumerate(items[:12]):

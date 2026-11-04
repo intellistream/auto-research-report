@@ -832,3 +832,114 @@ def test_context_budget_cannot_reset_on_same_round_reentry(card, monkeypatch):
     card.evidence_items.extend(first)
     second, _ = search.search(card, [issue(card, "diff")], 1)
     assert len(first) == 1 and not second
+
+
+@pytest.mark.parametrize("subject", [False, True])
+@pytest.mark.parametrize("historical", [False, True])
+def test_v1_paper_routes_real_search_to_versioned_arxiv_tool(subject, historical):
+    from sage_vllm_daily.schemas import PaperEvent, PaperSubject
+
+    event = PaperEvent(
+        event_id="arxiv:2407.08608:submitted",
+        arxiv_id="2407.08608",
+        version="v2",
+        title="Paper",
+        url="https://arxiv.org/abs/2407.08608v2",
+        event_type="first_submission",
+        occurred_at=datetime(2024, 7, 10, tzinfo=timezone.utc),
+        observed_at=CUTOFF,
+        abstract="A paper abstract.",
+        provenance="arxiv",
+    )
+    input_event = (
+        PaperSubject(
+            subject_id="arxiv:2407.08608@v2",
+            arxiv_id=event.arxiv_id,
+            version=event.version,
+            title=event.title,
+            url=event.url,
+            observed_at=event.observed_at,
+            provenance="arxiv",
+            activity_events=[event],
+        )
+        if subject
+        else event
+    )
+    card = EvidenceCard(
+        event=input_event,
+        analysis=Analysis(
+            relevant=False,
+            category="other",
+            problem="unknown",
+            mechanism="unknown",
+            evidence_level="none",
+            performance_summary=None,
+            limitations=[],
+            evidence_quotes=[],
+        ),
+        analysis_source="fixture",
+    )
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, content=(FIXTURES / "arxiv/2407.08608v2.atom.xml").read_bytes())
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        reader = arxiv.ArxivClient(client=client)
+        search = agent(
+            card,
+            arxiv_client=reader,
+            as_of=CUTOFF if historical else None,
+            max_tool_calls_per_round=1,
+        )
+        items, outcomes = search.search(card, [issue(card, "abstract")], 1)
+    assert requests and requests[0].url.params["id_list"] == "2407.08608v2"
+    assert any(row.get("tool") == "paper_meta" for row in search.trace.records)
+    assert items and outcomes[0].found and all("2407.08608v2" in i.locator for i in items)
+
+
+def test_unpinned_v1_paper_fails_before_search_or_network():
+    from sage_vllm_daily.schemas import PaperEvent
+
+    event = PaperEvent(
+        event_id="arxiv:2407.08608:submitted",
+        arxiv_id="2407.08608",
+        version=None,
+        title="Paper",
+        url="https://arxiv.org/abs/2407.08608",
+        event_type="first_submission",
+        occurred_at=datetime(2024, 7, 10, tzinfo=timezone.utc),
+        observed_at=CUTOFF,
+        abstract="A paper abstract.",
+        provenance="arxiv",
+    )
+    card = EvidenceCard(
+        event=event,
+        analysis=Analysis(
+            relevant=False,
+            category="other",
+            problem="unknown",
+            mechanism="unknown",
+            evidence_level="none",
+            performance_summary=None,
+            limitations=[],
+            evidence_quotes=[],
+        ),
+        analysis_source="fixture",
+    )
+    search = agent(card, max_tool_calls_per_round=1)
+    with pytest.raises(ValueError, match="explicit arXiv version"):
+        search.search(card, [issue(card, "abstract")], 1)
+    assert search.budget.tool_calls == 0
+
+
+def test_pr_evidence_locator_rejects_number_prefix_spoof(card):
+    from sage_vllm_daily.review.evidence_completeness import _belongs_to_event
+
+    url = f"https://github.com/{card.event.repository}/pull/{card.event.pr_number}"
+    valid = item(locator=url + "#discussion_r42")
+    forged = item(locator=url + "extra")
+    assert _belongs_to_event(valid, card)
+    assert not _belongs_to_event(forged, card)
+    assert not _belongs_to_event(valid.model_copy(update={"source_type": "arxiv_abstract"}), card)

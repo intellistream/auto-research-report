@@ -196,7 +196,10 @@ def test_whole_graph_failure_checkpoint_has_no_report(examples, tmp_path):
     assert len(manifests) == 1
     manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
     assert manifest["status"] == "failed"
-    assert manifest["successful_events"] == 2
+    # Renamed with the analysis-subject work: on a legacy snapshot the two counts
+    # coincide, but on a grouped pull request they do not.
+    assert manifest["selected_analyses"] == 3
+    assert manifest["successful_analyses"] == 2
     assert not list((tmp_path / "runs").rglob("report.md"))
 
 

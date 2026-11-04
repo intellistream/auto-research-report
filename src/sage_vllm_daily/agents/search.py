@@ -34,6 +34,8 @@ from sage_vllm_daily.schemas import (
     EvidenceCard,
     EvidenceCardV2,
     EvidenceItem,
+    PaperEvent,
+    PaperSubject,
     ReviewIssue,
     SearchOutcome,
     card_pull_request,
@@ -80,18 +82,22 @@ def _origin(card: Card) -> tuple[str, dict]:
         repository, number = pull
         return "pr", {"repo": repository, "number": number}
     if isinstance(card, EvidenceCard):
+        if not isinstance(card.event, (PaperEvent, PaperSubject)):
+            return "unsupported", {}
+        identifier, version = card.event.arxiv_id, card.event.version
+    elif card.origin.kind == "paper":
+        identifier, version = card.origin.identifier, card.origin.version
+    else:
         return "unsupported", {}
-    if card.origin.kind == "paper":
-        # Do not infer an identity/version from untrusted source links or hints.
-        identifier = card.origin.identifier.removeprefix("arXiv:").strip()
-        version = card.origin.version.removeprefix("v")
-        if not re.fullmatch(r"[1-9]\d*", version):
-            raise ValueError("Search requires an explicit arXiv version")
-        suffix = re.search(r"v([1-9]\d*)$", identifier)
-        if suffix and suffix[1] != version:
-            raise ValueError("Conflicting arXiv versions")
-        return "paper", {"arxiv_id": identifier, "version": int(version)}
-    return "unsupported", {}
+    # Do not infer an identity/version from untrusted source links or hints.
+    identifier = identifier.removeprefix("arXiv:").strip()
+    version = (version or "").removeprefix("v")
+    if not re.fullmatch(r"[1-9]\d*", version):
+        raise ValueError("Search requires an explicit arXiv version")
+    suffix = re.search(r"v([1-9]\d*)$", identifier)
+    if suffix and suffix[1] != version:
+        raise ValueError("Conflicting arXiv versions")
+    return "paper", {"arxiv_id": identifier, "version": int(version)}
 
 
 def _route(kind: str, hint: str) -> list[str]:
