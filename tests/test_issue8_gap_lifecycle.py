@@ -158,10 +158,38 @@ def test_an_ungrounded_card_is_recorded_as_a_gap_and_never_auto_passed(tmp_path,
     assert records[-1]["evidence_completeness"]["backfilled"] == 0
 
 
-def test_the_same_paper_backfill_reaches_the_card_and_clears_the_gap(tmp_path, card_graph_runner):
+BACKFILL = "The cache is now paged and prefetched instead of rebuilt per request."
+
+
+def reanalysis(text=BACKFILL):
+    """The analysis a re-run would produce once the backfilled abstract is evidence."""
+    return {
+        "relevant": True,
+        "relevance_reason": "补查材料描述了缓存的组织方式。",
+        "category": "kv_cache",
+        "problem": "rebuild per request was replaced",
+        "mechanism": "paged and prefetched",
+        "evidence_level": "proposal",
+        "performance_summary": None,
+        "limitations": ["摘要未给出实验条件"],
+        "evidence_quotes": [text],
+    }
+
+
+def test_the_same_paper_backfill_is_re_judged_by_the_node_not_just_the_predicate(
+    tmp_path, card_graph_runner
+):
+    """After the search round the node reviews the *revised* card, not the old one.
+
+    Round 1 blocks on the handoff gap. The backfilled abstract then reaches the card,
+    the researcher re-analyses it, and round 2 judges that new analysis: the evidence
+    complaint disappears (the gap is satisfied) and what remains is a content
+    objection about the new claims. The card still does not pass, because the mock
+    re-analysis is a two-word restatement and rule review requires grounded claims —
+    that is the review doing its job, not a fixture failure.
+    """
     batch = gapped_batch(tmp_path)
     card = gapped_card(batch)
-    text = "Later version: the cache is paged and prefetched."
 
     result = run(
         card_graph_runner,
@@ -169,19 +197,32 @@ def test_the_same_paper_backfill_reaches_the_card_and_clears_the_gap(tmp_path, c
         card,
         reviewer=GapThenPassReviewer("later-version"),
         searcher=FixtureSearcher(
-            {"later-version": [item("https://arxiv.org/abs/2610.00001v1", text)]}
+            {"later-version": [item("https://arxiv.org/abs/2610.00001v1", BACKFILL)]}
         ),
-        researcher=ScriptedResearcher(
-            [{"analysis": {"relevant": True, "evidence_quotes": [text]}}]
-        ),
+        researcher=ScriptedResearcher(reanalysis=reanalysis()),
     )
     reviewed = result["cards"][0]
+    log = result["review_log"]
 
     backfilled = [i for i in reviewed.evidence_items if i.retrieved_round > 0]
     assert [i.locator for i in backfilled] == ["https://arxiv.org/abs/2610.00001v1"]
-    assert result["review_log"][0]["added_evidence"], "the item arrived through a real search round"
-    # The gap is gone: the predicate clears the card, so a later pass is not blocked.
+    assert log[0]["evidence_completeness"]["gap"] == "material_excluded"
+
+    # The predicate clears. The note keeps naming the gap the handoff declared —
+    # that is a record of what was missing, not a still-blocking verdict — but the
+    # backfill count now proves the subject was satisfied.
     assert completeness(batch, reviewed)[0] is None
+    assert [r["evidence_completeness"]["backfilled"] for r in log] == [0, 1, 1]
+
+    # The node judged the revised analysis, not the one it started with.
+    assert reviewed.analysis.evidence_quotes == [BACKFILL]
+    assert any(issue["claim"] for record in log[1:] for issue in record["verdict"]["issues"])
+    assert not any(
+        issue["issue_type"] == "evidence_gap"
+        for record in log[1:]
+        for issue in record["verdict"]["issues"]
+    ), "the evidence complaint must be gone once the gap is satisfied"
+    assert reviewed.review_status != "auto_passed"
 
 
 def test_another_papers_evidence_is_kept_but_never_clears_the_gap(tmp_path, card_graph_runner):
