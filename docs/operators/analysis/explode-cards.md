@@ -41,7 +41,7 @@ def execute(self, batch):
 
 | 字段/对象 | 要求与含义 |
 | --- | --- |
-| batch.cards | list[Card]；卡ID必须唯一。卡可以是单事件卡或单位卡（`unit` + `events`） |
+| batch.cards | list[Card]；卡 ID 必须唯一。旧快照为单事件卡；采集包为 `PullRequestSubject` / `PaperSubject` 主题卡，身份保存在 `EvidenceCard.event`，不再使用 `unit` + `events` 平行模型 |
 | batch.trace / budgets | 可缺省；使用已有追踪和每卡预算 |
 | batch.body_semantics | `single_material`（默认）或 `flattened_summary`；后者不再用拼接正文补证据 |
 
