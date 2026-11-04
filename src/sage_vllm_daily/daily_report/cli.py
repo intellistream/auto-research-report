@@ -27,6 +27,9 @@ def add_command(commands):
     )
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument(
+        "--analysis-failures", type=Path, help="Initial failure audit JSON from the source run"
+    )
+    parser.add_argument(
         "--output", type=Path, required=True, help="A new output directory; never overwrite"
     )
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -62,6 +65,9 @@ def run_command(args):
                 font_files=args.font_file,
                 day=args.date,
                 synthetic=args.synthetic,
+                analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
+                if args.analysis_failures
+                else None,
             )
         else:
             config = replace(ModelConfig.from_env(args.backend), max_tokens=8192)
@@ -93,6 +99,11 @@ def run_command(args):
                         font_files=args.font_file,
                         day=args.date,
                         synthetic=args.synthetic,
+                        analysis_failures=json.loads(
+                            args.analysis_failures.read_text(encoding="utf-8-sig")
+                        )
+                        if args.analysis_failures
+                        else None,
                     )
     except DailyReportFailed as error:
         print(str(error), file=sys.stderr)

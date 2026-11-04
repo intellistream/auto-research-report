@@ -2,6 +2,7 @@ from datetime import date
 
 from sage.foundation import MapFunction
 
+from sage_vllm_daily.analysis_coverage import failure_notes
 from sage_vllm_daily.contracts.stages import RenderedBatch, ReviewedBatch
 from sage_vllm_daily.reporting import (
     ReportProfile,
@@ -24,7 +25,8 @@ class RenderDraft(MapFunction):
             batch["cards"],
             synthetic=self.synthetic,
             collection_complete=batch["snapshot"].collection_complete,
-            collection_notes=batch["snapshot"].collection_notes,
+            collection_notes=batch["snapshot"].collection_notes
+            + failure_notes(batch.get("analysis_failures", [])),
             profile=self.profile,
         )
         batch["report"] = render_structured_report(batch["report_structured"])

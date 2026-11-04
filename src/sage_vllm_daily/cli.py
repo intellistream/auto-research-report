@@ -31,13 +31,29 @@ def collection_request_for_run(args):
     reporting day; everything else reuses the shared retrieval contracts and the
     default budget of `collect`.
     """
+    performance = getattr(args, "performance_candidates", None)
+    if performance is not None and (
+        performance < 1 or not getattr(args, "collect", False) or not args.repository
+    ):
+        raise ValueError(
+            "--performance-candidates requires --collect --repository and a positive limit"
+        )
     if not getattr(args, "collect", False):
         if args.repository or args.keyword or args.category:
             raise ValueError("--repository, --keyword and --category require --collect")
         return None
     sources = []
     if args.repository:
-        sources.append(GitHubSource(repositories=list(args.repository)))
+        sources.append(
+            GitHubSource(
+                repositories=list(args.repository),
+                **(
+                    {"candidate_policy": "performance-v1", "candidate_limit": performance}
+                    if performance
+                    else {}
+                ),
+            )
+        )
     if args.category and not args.keyword:
         raise ValueError("--category requires --keyword")
     if args.keyword:
@@ -49,7 +65,15 @@ def collection_request_for_run(args):
         )
     if not sources:
         raise ValueError("--collect requires --repository, --keyword or --category")
-    return RetrievalRequest(window=Window.for_day(args.date), sources=sources, budget=Budget())
+    return RetrievalRequest(
+        window=Window.for_day(args.date),
+        sources=sources,
+        budget=(
+            Budget(max_requests=2000, max_pages=800, max_query_splits=128, max_elapsed_seconds=1800)
+            if performance
+            else Budget()
+        ),
+    )
 
 
 def main() -> int:
@@ -77,6 +101,11 @@ def main() -> int:
     )
     live.add_argument("--keyword", action="append", help='arXiv phrase; encoded as all:"..."')
     live.add_argument("--category", action="append", help="arXiv category, repeatable")
+    live.add_argument(
+        "--performance-candidates",
+        type=int,
+        help="Opt-in title/label performance preselection, bounded total PRs before details",
+    )
     live.add_argument("--collection-root", type=Path, default=Path("collections"))
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
@@ -93,6 +122,16 @@ def main() -> int:
         command.add_argument("--output", type=Path, default=Path("outputs"))
         command.add_argument("--backend", choices=["a100", "a6000"])
         command.add_argument("--max-events", type=int, default=20)
+        command.add_argument(
+            "--one-event-per-work",
+            action="store_true",
+            help="Analyze latest same-day event per PR; retain event chain audit",
+        )
+        command.add_argument(
+            "--continue-on-analysis-error",
+            action="store_true",
+            help="Continue successful Cards as a partial draft; retain initial failures",
+        )
         command.add_argument(
             "--report-layout", choices=["legacy", "inference-v1"], default="legacy"
         )
@@ -148,6 +187,8 @@ def main() -> int:
             synthetic=synthetic,
             backend=args.backend,
             max_events=args.max_events,
+            one_event_per_work=args.one_event_per_work,
+            continue_analysis_failures=args.continue_on_analysis_error,
             max_review_rounds=args.max_review_rounds,
             max_tokens_per_card=args.max_tokens_per_card,
             max_tool_calls_per_card=args.max_tool_calls_per_card,

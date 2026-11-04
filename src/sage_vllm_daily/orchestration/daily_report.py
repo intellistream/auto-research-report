@@ -56,6 +56,7 @@ def run_daily_report(
     synthetic=False,
     collection_complete=None,
     collection_notes=None,
+    analysis_failures=None,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
@@ -86,6 +87,12 @@ def run_daily_report(
         write_json(output / "responses.json", responses)
 
     try:
+        from sage_vllm_daily.analysis_coverage import failure_notes
+        from sage_vllm_daily.contracts.stages import AnalysisFailure
+
+        failures = [AnalysisFailure.model_validate(f) for f in (analysis_failures or [])]
+        write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
+        manifest["analysis_failures"] = len(failures)
         raw = Path(input_path).read_text(encoding="utf-8-sig")
         if Path(input_path).suffix == ".jsonl":
             from sage_vllm_daily.daily_report.production import production_input
@@ -117,6 +124,10 @@ def run_daily_report(
             manifest["review_status"] = "needs_review"
         else:
             batch = DailyReportInput.model_validate_json(raw)
+        if failures:
+            batch.coverage_notice = "\n\n".join(
+                filter(None, [batch.coverage_notice, *failure_notes(failures)])
+            )
         manifest["synthetic"] = batch.synthetic
         fingerprint = input_hash(batch)
         manifest["input_sha256"] = fingerprint
@@ -155,7 +166,9 @@ def run_daily_report(
         manifest["checks"]["word_font_settings"] = "passed"
         manifest["checks"]["word_figure_alignment"] = "passed"
         manifest["checks"]["page_layout"] = "not_checked_by_runtime"
-        manifest["status"] = "completed_program_checks" if cards else "no_cards"
+        manifest["status"] = (
+            ("partial_draft" if failures else "completed_program_checks") if cards else "no_cards"
+        )
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__

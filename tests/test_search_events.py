@@ -655,3 +655,25 @@ def test_intraday_cutoff_is_explicit_and_serialized(tmp_path):
     assert PreparedInput.model_validate_json(prepared.model_dump_json()).evidence_as_of == cutoff
     with pytest.raises(ValueError):
         SearchEvents(bundle, DAY, as_of=cutoff.replace(tzinfo=None))
+
+
+def test_one_event_per_work_preserves_all_materials_and_audit(tmp_path):
+    bundle = collect(tmp_path)
+    original = SearchEvents(bundle, DAY).execute()
+    collapsed = SearchEvents(bundle, DAY, max_events=1, one_event_per_work=True).execute()
+    assert len(collapsed["events"]) == 1
+    selected = collapsed["events"][0]
+    assert selected == max(original["events"], key=lambda e: (e.occurred_at, e.event_id))
+    assert collapsed["snapshot"] == original["snapshot"]
+    assert set(collapsed["search"]["event_chains"][selected.event_id]) == {
+        e.event_id for e in original["events"]
+    }
+    assert {a.material_id for a in collapsed["evidence"]} == {
+        a.material_id for a in original["evidence"]
+    }
+    assert collapsed["search"]["raw_events"] == len(original["events"])
+    small = SearchEvents(
+        bundle, DAY, max_events=1, one_event_per_work=True, max_total_chars=1
+    ).execute()
+    assert small["search"]["max_total_chars"] == 8000
+    assert not small["omitted"]

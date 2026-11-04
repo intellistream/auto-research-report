@@ -38,6 +38,11 @@ def add_commands(commands):
     collect.add_argument("--keyword", action="append", help='Phrase; encoded as all:"..."')
     collect.add_argument("--query", action="append", help="Raw arXiv API expression")
     collect.add_argument("--category", action="append", help="arXiv category, repeatable")
+    collect.add_argument(
+        "--performance-candidates",
+        type=int,
+        help="Opt-in title/label preselection limit before GitHub detail retrieval",
+    )
     collect.add_argument("--page-size", type=int, default=100)
     collect.add_argument("--cache-dir", type=Path, help="Persistent arXiv response cache")
     collect.add_argument("--cache-ttl", type=float, default=3600.0)
@@ -80,10 +85,14 @@ def collection_request(args):
     overrides = {
         key: getattr(args, key) for key in Budget.model_fields if getattr(args, key) is not None
     }
+    performance = getattr(args, "performance_candidates", None)
     requested = args.source or ["github"]
+    if performance is not None and (performance < 1 or "github" not in requested):
+        raise ValueError("--performance-candidates requires GitHub and a positive limit")
     if args.config:
         if (
             args.end
+            or performance is not None
             or args.repository
             or overrides
             or args.source
@@ -109,10 +118,25 @@ def collection_request(args):
     for source_type in requested:
         if source_type == "github":
             sources.append(
-                GitHubSource(**({"repositories": args.repository} if args.repository else {}))
+                GitHubSource(
+                    **({"repositories": args.repository} if args.repository else {}),
+                    **(
+                        {"candidate_policy": "performance-v1", "candidate_limit": performance}
+                        if performance
+                        else {}
+                    ),
+                )
             )
         else:
             sources.append(_arxiv_source(args, args.keyword, args.query))
+    if performance:
+        overrides = {
+            "max_requests": 2000,
+            "max_pages": 800,
+            "max_query_splits": 128,
+            "max_elapsed_seconds": 1800,
+            **overrides,
+        }
     return RetrievalRequest(window=window, sources=sources, budget=Budget(**overrides))
 
 

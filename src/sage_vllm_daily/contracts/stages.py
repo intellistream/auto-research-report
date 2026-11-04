@@ -199,14 +199,31 @@ class PreparedInput(Handoff):
         return {gap.event_id: gap for gap in self.evidence_gaps}
 
 
+class AnalysisFailure(Handoff):
+    event_id: str
+    stage: Literal["analysis"] = "analysis"
+    error_type: str
+    report_section: ReportSectionAssignment | None = None
+
+
 class AnalyzedBatch(PreparedInput):
     cards: list[EvidenceCard]
 
+    analysis_failures: list[AnalysisFailure] = Field(default_factory=list)
+
     @model_validator(mode="after")
     def cards_match(self):
-        if [card.card_id for card in self.cards] != [event.event_id for event in self.events]:
-            raise ValueError("Card IDs must match selected events in order")
-        if any(card.event != event for card, event in zip(self.cards, self.events, strict=True)):
+        success = [card.card_id for card in self.cards]
+        failed = [failure.event_id for failure in self.analysis_failures]
+        expected = [event.event_id for event in self.events]
+        if len(set(success + failed)) != len(success + failed) or set(success + failed) != set(
+            expected
+        ):
+            raise ValueError("Card IDs and analysis failures must partition selected events")
+        if success != [event_id for event_id in expected if event_id not in failed]:
+            raise ValueError("Card IDs must match successful selected events in order")
+        events = {event.event_id: event for event in self.events}
+        if any(card.event != events[card.card_id] for card in self.cards):
             raise ValueError("Card event does not match input")
         return self
 
@@ -233,12 +250,11 @@ class ReportBatch(RenderedBatch):
     report_review_reason: str | None
     report_review_log: list[dict]
 
-
-class AnalysisFailure(Handoff):
-    event_id: str
-    stage: Literal["analysis"] = "analysis"
-    error_type: str
-    report_section: ReportSectionAssignment | None = None
+    @model_validator(mode="after")
+    def incomplete_analysis_cannot_pass(self):
+        if self.analysis_failures and self.report_review == "auto_passed":
+            raise ValueError("Initial analysis failures require an escalated partial draft")
+        return self
 
 
 class AnalysisCheckpoint(PreparedInput):

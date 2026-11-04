@@ -107,6 +107,21 @@
           "default": false,
           "title": "Archive Pull Files",
           "type": "boolean"
+        },
+        "candidate_policy": {
+          "default": "all",
+          "enum": [
+            "all",
+            "performance-v1"
+          ],
+          "title": "Candidate Policy",
+          "type": "string"
+        },
+        "candidate_limit": {
+          "default": 24,
+          "minimum": 1,
+          "title": "Candidate Limit",
+          "type": "integer"
         }
       },
       "title": "GitHubSource",

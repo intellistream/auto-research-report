@@ -46,6 +46,8 @@ def run_pipeline(
     synthetic: bool = False,
     backend: str | None = None,
     max_events: int = 20,
+    one_event_per_work: bool = False,
+    continue_analysis_failures: bool = False,
     max_review_rounds: int = 8,
     max_tokens_per_card: int = 16384,
     max_tool_calls_per_card: int = 16,
@@ -134,6 +136,8 @@ def run_pipeline(
         "sage_version": version("isage"),
         "model": config.model if config else None,
         "base_url": config.base_url if config else None,
+        "one_event_per_work": one_event_per_work,
+        "continue_analysis_failures": continue_analysis_failures,
         "review_enabled": not no_review,
         "review_mode": "disabled"
         if no_review
@@ -147,15 +151,20 @@ def run_pipeline(
     resources = CardGraphResources()
     try:
         batches = (
-            build_collection_search_stage(env, collection, day, max_events)
+            build_collection_search_stage(
+                env, collection, day, max_events, one_event_per_work=one_event_per_work
+            )
             if collection is not None
-            else build_search_stage(env, snapshot, day, max_events)
+            else build_search_stage(
+                env, snapshot, day, max_events, one_event_per_work=one_event_per_work
+            )
         )
         analyzed = build_analysis_stage(
             batches,
             annotations,
             config,
             guard,
+            continue_analysis_failures=continue_analysis_failures,
             checkpoint_path=destination.with_name(destination.name + ".failed") / "analysis.json",
         )
         reviewed = build_card_review_graph(
@@ -215,6 +224,9 @@ def run_pipeline(
                     collection_complete=snapshot.collection_complete,
                     collection_notes=snapshot.collection_notes,
                     font_files=daily_report_font_files,
+                    analysis_failures=json.loads(
+                        (destination / "analysis-failures.json").read_text(encoding="utf-8")
+                    ),
                 )
             daily_manifest = json.loads(
                 (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")

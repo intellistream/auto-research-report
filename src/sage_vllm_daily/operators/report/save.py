@@ -22,6 +22,19 @@ class SaveRun(SinkFunction):
         # A unique staging directory prevents a failed run from looking complete.
         staging = self.destination.with_name(self.destination.name + ".pending")
         staging.mkdir(parents=True, exist_ok=False)
+        failures = [
+            failure.model_dump(mode="json") for failure in batch.get("analysis_failures", [])
+        ]
+        (staging / "analysis-failures.json").write_text(
+            json.dumps(failures, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        (staging / "search.json").write_text(
+            json.dumps(batch.get("search", {}), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (staging / "snapshot.json").write_text(
+            batch["snapshot"].model_dump_json(indent=2) + "\n", encoding="utf-8"
+        )
         (staging / "events.jsonl").write_text(
             "".join(event.model_dump_json() + "\n" for event in batch["events"]), encoding="utf-8"
         )
@@ -45,7 +58,8 @@ class SaveRun(SinkFunction):
         )
         manifest = {
             **self.metadata,
-            "status": "draft_ready",
+            "status": "partial_draft" if failures else "draft_ready",
+            "analysis_failures": failures,
             "review_status": "needs_review",
             "report_review": batch["report_review"],
             "report_review_issues": batch["report_review_issues"],

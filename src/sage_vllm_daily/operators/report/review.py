@@ -1,5 +1,6 @@
 from sage.foundation import MapFunction
 
+from sage_vllm_daily.analysis_coverage import failure_notes
 from sage_vllm_daily.reporting import (
     ReportProfile,
     compose_report,
@@ -32,7 +33,8 @@ class ReportReviewLoopOperator(MapFunction):
             batch["cards"],
             synthetic=draft.synthetic,
             collection_complete=batch["snapshot"].collection_complete,
-            collection_notes=batch["snapshot"].collection_notes,
+            collection_notes=batch["snapshot"].collection_notes
+            + failure_notes(batch.get("analysis_failures", [])),
             profile=self.profile,
         )
         result = run_report_review_loop(
@@ -50,10 +52,23 @@ class ReportReviewLoopOperator(MapFunction):
         batch["report_review_issues"] = [issue.model_dump(mode="json") for issue in verdict.issues]
         batch["report_review_reason"] = verdict.escalate_reason
         batch["report_review_log"] = result.review_log
+        if batch.get("analysis_failures"):
+            batch["report_review"] = "escalated"
+            batch["report_review_reason"] = "initial_analysis_failures"
+            batch["report_review_issues"].append(
+                {
+                    "code": "initial_analysis_failures",
+                    "message": failure_notes(batch["analysis_failures"])[0],
+                }
+            )
+            # Review composition must not erase the explicit coverage limitation.
+            for note in failure_notes(batch["analysis_failures"]):
+                if note not in result.report.collection_notes:
+                    result.report.collection_notes.append(note)
         batch["report"] = render_structured_report(
             result.report,
-            escalated=result.status == "escalated",
+            escalated=batch["report_review"] == "escalated",
             issues=verdict.issues,
-            escalate_reason=verdict.escalate_reason,
+            escalate_reason=batch["report_review_reason"],
         )
         return batch

@@ -153,8 +153,13 @@ def test_generation_failure_preserves_upstream_cards(card, tmp_path):
     )
 
 
-@pytest.mark.parametrize("fail_generation", [False, True])
-def test_single_production_graph_to_word(examples, tmp_path, monkeypatch, fail_generation):
+@pytest.mark.parametrize(
+    "fail_generation,initial_failures",
+    [(False, None), (True, None), (False, "some"), (False, "all")],
+)
+def test_single_production_graph_to_word(
+    examples, tmp_path, monkeypatch, fail_generation, initial_failures
+):
     from sage_vllm_daily.operators.analysis import explode
 
     original_demo = explode.demo_agents
@@ -187,6 +192,15 @@ def test_single_production_graph_to_word(examples, tmp_path, monkeypatch, fail_g
         return original_step(self, message)
 
     monkeypatch.setattr(ReviewAgentNode, "step", verified_fixture_step)
+    annotations_path = examples / "annotations.json"
+    failed_ids = []
+    if initial_failures:
+        annotations = json.loads(annotations_path.read_text(encoding="utf-8"))
+        failed_ids = list(annotations) if initial_failures == "all" else [list(annotations)[1]]
+        for event_id in failed_ids:
+            annotations.pop(event_id)
+        annotations_path = tmp_path / "partial-annotations.json"
+        annotations_path.write_text(json.dumps(annotations), encoding="utf-8")
     generator = Generator()
     if fail_generation:
 
@@ -199,7 +213,8 @@ def test_single_production_graph_to_word(examples, tmp_path, monkeypatch, fail_g
                 examples / "events.json",
                 DAY,
                 tmp_path / "runs",
-                annotations_path=examples / "annotations.json",
+                annotations_path=annotations_path,
+                continue_analysis_failures=bool(initial_failures),
                 synthetic=True,
                 daily_report=True,
                 daily_report_generator=generator,
@@ -214,7 +229,8 @@ def test_single_production_graph_to_word(examples, tmp_path, monkeypatch, fail_g
         examples / "events.json",
         DAY,
         tmp_path / "runs",
-        annotations_path=examples / "annotations.json",
+        annotations_path=annotations_path,
+        continue_analysis_failures=bool(initial_failures),
         synthetic=True,
         daily_report=True,
         daily_report_generator=generator,
@@ -223,8 +239,37 @@ def test_single_production_graph_to_word(examples, tmp_path, monkeypatch, fail_g
     assert (out / "daily-report/report.md").is_file()
     assert (out / "daily-report/report.docx").is_file()
     manifest = json.loads((out / "daily-report/manifest.json").read_text(encoding="utf-8"))
-    assert manifest["selected_cards"] > 0
-    assert manifest["status"] == "completed_program_checks"
+    assert (
+        manifest["selected_cards"] > 0
+        if initial_failures != "all"
+        else manifest["selected_cards"] == 0
+    )
+    assert manifest["status"] == (
+        "no_cards"
+        if initial_failures == "all"
+        else "partial_draft"
+        if initial_failures
+        else "completed_program_checks"
+    )
+    if initial_failures:
+        root = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        assert root["status"] == "partial_draft" and root["report_review"] == "escalated"
+        assert {f["event_id"] for f in root["analysis_failures"]} == set(failed_ids)
+        for event_id in failed_ids:
+            assert event_id in (out / "report.json").read_text(encoding="utf-8")
+            assert event_id in (out / "daily-report/report.json").read_text(encoding="utf-8")
+        assert (out / "analysis-failures.json").read_bytes() == (
+            out / "daily-report/analysis-failures.json"
+        ).read_bytes()
+        checkpoint = out.with_name(out.name + ".failed") / "analysis.json"
+        assert checkpoint.is_file() and checkpoint.with_suffix(".trace.jsonl").is_file()
+        assert (out / "search.json").is_file()
+        cards = [
+            json.loads(line)
+            for line in (out / "cards.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        assert not set(failed_ids) & {c["event"]["event_id"] for c in cards}
+        assert (out / "cards.jsonl").read_bytes() == (out / "daily-report/cards.jsonl").read_bytes()
 
 
 def test_body_is_plain_prose_with_paragraph_boundaries(card):

@@ -36,6 +36,7 @@ class AnalyzeEvents(MapFunction):
         checkpoint_path=None,
         agent_factory=None,
         budget_factory=None,
+        continue_analysis_failures=False,
     ):
         super().__init__()
         if annotations is None and config is None and agent_factory is None:
@@ -43,6 +44,7 @@ class AnalyzeEvents(MapFunction):
         if annotations is not None and not isinstance(annotations, dict):
             raise ValueError("Fixture annotations must be an object")
         self.annotations, self.config, self.guard = annotations, config, guard
+        self.continue_analysis_failures = continue_analysis_failures
         self.checkpoint_path = checkpoint_path
         if checkpoint_path is not None:
             path = Path(checkpoint_path)
@@ -130,6 +132,12 @@ class AnalyzeEvents(MapFunction):
                         raise ValueError("Analysis changed the handed-off initial evidence")
                 cards.append(card)
             except Exception as error:
+                batch["trace"].record(
+                    kind="analysis",
+                    status="failed",
+                    card_id=event.event_id,
+                    error_type=type(error).__name__,
+                )
                 failures.append(
                     AnalysisFailure(
                         event_id=event.event_id,
@@ -162,7 +170,9 @@ class AnalyzeEvents(MapFunction):
                     json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
                 )
                 batch["trace"].write_jsonl(path.with_suffix(".trace.jsonl"))
-            raise InitialAnalysisFailed(checkpoint)
+            if not self.continue_analysis_failures:
+                raise InitialAnalysisFailed(checkpoint)
+        batch["analysis_failures"] = failures
         if prepared:
             AnalyzedBatch.from_batch(batch).apply_to(batch)
         return batch

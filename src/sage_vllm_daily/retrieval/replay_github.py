@@ -220,12 +220,12 @@ def _rebuild_trace(saved, raws, root, failures):
     return rebuilt, seen_items, False
 
 
-def _status_of(rebuilt, seen_items, has_children, failures):
+def _status_of(rebuilt, seen_items, has_children, failures, split_threshold=1000):
     if has_children:
         if (
             rebuilt.pages != 1
             or rebuilt.total_count is None
-            or not (rebuilt.total_count > 1000 or rebuilt.incomplete_results)
+            or not (rebuilt.total_count > split_threshold or rebuilt.incomplete_results)
         ):
             raise ValueError("GitHub split has no truncated search evidence")
         return "split"
@@ -270,7 +270,11 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         )
         if not terminal:
             rebuilt.status = _status_of(
-                rebuilt, seen_items, children.get(saved.query_id), failures_by_scope[saved.query_id]
+                rebuilt,
+                seen_items,
+                children.get(saved.query_id),
+                failures_by_scope[saved.query_id],
+                100 if source.candidate_policy == "performance-v1" else 1000,
             )
         saved_fields = saved.model_dump()
         rebuilt_fields = rebuilt.model_dump()
@@ -318,6 +322,9 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
 
     # Candidates reserved before detail fetch: one record per unique pull request.
     candidates = candidate_queries(view, root)
+    from sage_vllm_daily.retrieval.candidate_policy import select_candidates
+
+    candidates, _ = select_candidates(view, root, candidates)
     remaining = max(0, bundle.request.budget.max_records - context.reserved_before)
     reserved = min(len(candidates), remaining)
 

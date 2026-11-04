@@ -52,7 +52,10 @@ def candidate_queries(bundle: CollectionBundle, root: Path):
 def normalize(bundle: CollectionBundle, root: Path):
     import httpx
 
+    from sage_vllm_daily.retrieval.candidate_policy import select_candidates
+
     candidates = candidate_queries(bundle, root)
+    _, decisions = select_candidates(bundle, root, candidates)
     by_path = {}
     for raw in bundle.raw_responses:
         if raw.status_code == 200 and raw.error is None and raw.body_sha256:
@@ -60,11 +63,27 @@ def normalize(bundle: CollectionBundle, root: Path):
     records, materials, events, discoveries, failures = [], [], [], [], []
     for (repository, number), queries in sorted(candidates.items()):
         record_id = f"github:pull:{repository}:{number}"
+        decision = decisions.get((repository, number))
+        if decision is not None and not decision.selected:
+            discoveries.append(
+                Discovery(
+                    record_id=record_id,
+                    query_ids=sorted(queries),
+                    resolution="excluded_by_policy",
+                    candidate_decision=decision,
+                )
+            )
+            continue
         path = f"/repos/{repository}/pulls/{number}"
         detail_raws = by_path.get(path, [])
         if not detail_raws:
             discoveries.append(
-                Discovery(record_id=record_id, query_ids=sorted(queries), resolution="fetch_failed")
+                Discovery(
+                    record_id=record_id,
+                    query_ids=sorted(queries),
+                    resolution="fetch_failed",
+                    candidate_decision=decision,
+                )
             )
             continue
         try:
@@ -82,7 +101,12 @@ def normalize(bundle: CollectionBundle, root: Path):
                 )
             )
             discoveries.append(
-                Discovery(record_id=record_id, query_ids=sorted(queries), resolution="fetch_failed")
+                Discovery(
+                    record_id=record_id,
+                    query_ids=sorted(queries),
+                    resolution="fetch_failed",
+                    candidate_decision=decision,
+                )
             )
             continue
         records.append(record)
@@ -92,6 +116,7 @@ def normalize(bundle: CollectionBundle, root: Path):
             Discovery(
                 record_id=record_id,
                 query_ids=sorted(queries),
+                candidate_decision=decision,
                 resolution=(
                     "supported_events_found"
                     if any(e.date_membership == "in_window" for e in item_events)

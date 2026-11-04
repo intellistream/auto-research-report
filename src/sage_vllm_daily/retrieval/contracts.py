@@ -61,6 +61,8 @@ class GitHubSource(Contract):
     credential_env: str = Field(default="GITHUB_TOKEN", pattern=r"^[A-Z][A-Z0-9_]*$")
     # Off by default: one extra request per PR, and the payload can be large.
     archive_pull_files: bool = False
+    candidate_policy: Literal["all", "performance-v1"] = "all"
+    candidate_limit: int = Field(default=24, ge=1)
 
     @model_validator(mode="after")
     def unique(self):
@@ -230,10 +232,31 @@ class SourceEvent(Contract):
     date_note: Text
 
 
+class CandidateDecision(Contract):
+    policy: Literal["performance-v1"] = "performance-v1"
+    title: str
+    labels: list[str]
+    score: int
+    signals: list[str]
+    lifecycle: bool
+    selected: bool
+    rank: int | None = None
+    reason: Literal[
+        "selected",
+        "rank_limit",
+        "no_title_label_signal",
+        "created_after_window",
+        "nonruntime_title_scope",
+    ]
+
+
 class Discovery(Contract):
     record_id: Text
     query_ids: list[Text]
-    resolution: Literal["supported_events_found", "no_supported_event_found", "fetch_failed"]
+    resolution: Literal[
+        "supported_events_found", "no_supported_event_found", "fetch_failed", "excluded_by_policy"
+    ]
+    candidate_decision: CandidateDecision | None = None
 
 
 class QueryTrace(Contract):
@@ -388,7 +411,7 @@ class CollectionBundle(Contract):
             if not set(discovery.query_ids) <= indexes["queries"]:
                 raise ValueError("Discovery has a dangling query reference")
             if (
-                discovery.resolution != "fetch_failed"
+                discovery.resolution not in ("fetch_failed", "excluded_by_policy")
                 and discovery.record_id not in indexes["records"]
             ):
                 raise ValueError("Discovery has a dangling record reference")
