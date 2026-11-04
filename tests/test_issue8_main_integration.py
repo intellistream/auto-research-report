@@ -386,3 +386,28 @@ def _paper_activity():
 
 def _paper_abstract():
     return "Abstract text"
+
+
+def test_a_failed_analysis_manifest_separates_events_from_analyses(tmp_path):
+    """A pull request is several events but one analysis; the manifest must say so.
+
+    Before PR aggregation the two counts were interchangeable, so `successful_events`
+    was harmless. With subjects they differ, and a manifest reading "2 selected, 0
+    successful" is a silent loss report rather than a true one.
+    """
+    batch = github_batch(tmp_path)
+    assert len(batch["events"]) > len(batch["subjects"]) == 1, (
+        "the fixture must exercise several events folded into one analysis"
+    )
+
+    with pytest.raises(InitialAnalysisFailed):
+        AnalyzeEvents(
+            {}, None, guard(), checkpoint_path=tmp_path / "failed" / "analysis.json"
+        ).execute(batch)
+
+    manifest = json.loads((tmp_path / "failed" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["status"] == "failed"
+    assert manifest["selected_events"] == len(batch["events"])
+    assert manifest["selected_analyses"] == len(batch["subjects"])
+    assert manifest["successful_analyses"] == 0
+    assert "successful_events" not in manifest, "the ambiguous name is gone, not aliased"

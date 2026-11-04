@@ -95,8 +95,12 @@ class AnalyzeEvents(MapFunction):
                 manifest = {
                     "status": "failed",
                     "failed_stage": "analysis",
+                    # Events and analyses are different counts once a pull request's
+                    # activity is grouped into one subject; naming both keeps the
+                    # manifest from reading "3 selected, 1 successful" as a silent loss.
                     "selected_events": len(batch["events"]),
-                    "successful_events": len(cards),
+                    "selected_analyses": len(inputs),
+                    "successful_analyses": len(cards),
                     "failures": [failure.model_dump(mode="json") for failure in failures],
                     "checkpoint": path.name,
                 }
