@@ -88,7 +88,6 @@ def _evidence_aliases(card: Card) -> dict[str, str]:
 
 
 def _input(card: Card) -> tuple[dict, dict[str, str], set[str]]:
-
     units = []
     fields = {}
 

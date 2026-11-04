@@ -149,10 +149,14 @@ def test_false_irrelevance_full_reanalysis_and_normal_review(execute, gold):
             # This fixture explicitly approves each semantic claim, including placement.
             # Rule-only review must never promote a new proposal to confirmed.
             return ReviewVerdict(
-                card_id=card.card_id, round=round, decision="pass", issues=[],
-                claim_checks=[ClaimCheck(field=field, claim=claim, verdict="supported",
-                                         evidence_item_ids=ids)
-                              for field, claim, ids in _claims(card)],
+                card_id=card.card_id,
+                round=round,
+                decision="pass",
+                issues=[],
+                claim_checks=[
+                    ClaimCheck(field=field, claim=claim, verdict="supported", evidence_item_ids=ids)
+                    for field, claim, ids in _claims(card)
+                ],
             )
 
     result, log = execute(card, agent, CompositeReviewer(llm=SemanticReviewer()))

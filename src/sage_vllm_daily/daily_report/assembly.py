@@ -1,0 +1,217 @@
+"""Program owns chapter boundaries, ordering, numbering, and reference checks."""
+
+import re
+import unicodedata
+from collections import Counter
+
+from sage_vllm_daily.contracts.daily_report import DailyChapter, DailyEntry, DailyGroup, DailyReport
+from sage_vllm_daily.daily_report.adapter import adapt_cards
+
+CHAPTERS = {
+    "startup": "三 服务启动与模型准备",
+    "scheduling": "四 请求接入与调度",
+    "prefill": "五 Prefill 输入上下文处理",
+    "pd_transfer": "六 P/D 分离部署的缓存交接",
+    "decode": "七 Decode 常规生成",
+    "speculative": "八 推测解码",
+    "output": "九 输出返回与资源回收",
+    "papers": "十 论文",
+}
+NODE_CHAPTER = {k: k for k in CHAPTERS if k not in {"papers", "output"}}
+NODE_CHAPTER.update(output_return="output", resource_reclaim="output")
+PREFIX = {"ascend": "A", "upstream": "V", "paper": "P"}
+
+
+class ReportCheckFailed(ValueError):
+    """Safe program-owned diagnostics; never a semantic Card verdict."""
+
+    def __init__(self, code, details):
+        self.code, self.details = code, details
+        super().__init__(code)
+
+
+def normalized_title(title):
+    return " ".join(unicodedata.normalize("NFKC", title).split()).casefold()
+
+
+def validate_groups(reply, cards):
+    expected = {c.card_id for c in cards}
+    members = [i for g in reply.groups for i in g.card_ids]
+    if set(members) != expected or any(n != 1 for n in Counter(members).values()):
+        raise ReportCheckFailed(
+            "group_members_not_exact_partition",
+            {
+                "missing_card_ids": sorted(expected - set(members)),
+                "unknown_card_ids": sorted(set(members) - expected),
+                "duplicate_card_ids": sorted(i for i, n in Counter(members).items() if n > 1),
+            },
+        )
+    titles = [normalized_title(g.title) for g in reply.groups]
+    if len(set(titles)) != len(titles):
+        raise ValueError("duplicate normalized group titles")
+    for g in reply.groups:
+        if re.search(
+            r"[\r\n#*`]|^\s*(?:[（(][一二三四五六七八九十0-9]+[)）]|[一二三四五六七八九十0-9]+[、.]\s*|[-+>]\s+)",
+            g.title,
+        ):
+            raise ValueError("group title must not contain Markdown or numbering")
+    rank = {c.card_id: i for i, c in enumerate(cards)}
+    groups = [
+        g.model_copy(update={"card_ids": sorted(g.card_ids, key=rank.__getitem__)})
+        for g in reply.groups
+    ]
+    return sorted(groups, key=lambda g: rank[g.card_ids[0]])
+
+
+def validate_summary(summary):
+    if not isinstance(summary, str) or not summary.strip():
+        raise ValueError("summary must be a nonempty complete body string")
+    if (
+        summary.lstrip().startswith(("{", "["))
+        or "```" in summary
+        or re.search(r"(?m)^\s*#{1,6}\s", summary)
+    ):
+        raise ValueError("summary must be plain prose without JSON, heading, or code fence")
+
+
+def validate_intro(intro):
+    validate_summary(intro)
+    if "\n" in intro or "\r" in intro:
+        raise ValueError("chapter introduction must be one plain paragraph")
+
+
+def prose_payload(content):
+    if content.body is not None:
+        return {"body": content.body}
+    return {k: getattr(content, k) for k in ("problem", "optimization", "effects_and_limits")}
+
+
+def assemble(batch, generator, *, checkpoint=None):
+    cards = adapt_cards(batch)
+    by_id = {c.card_id: c for c in cards}
+    counts = Counter()
+    numbers, chapters, replies = {}, [], {}
+    for key, title in CHAPTERS.items():
+        current = [c for c in cards if c.content.chapter == key]
+        intro = ""
+        if not current:
+            groups = []
+        else:
+            payload = [
+                {
+                    "card_id": c.card_id,
+                    "work_id": c.work_id,
+                    **prose_payload(c.content),
+                }
+                for c in current
+            ]
+            if checkpoint:
+                checkpoint("phase", ("intro:" if key == "papers" else "group:") + key)
+            reply = generator.group(key, payload)
+            validate_intro(reply.intro)
+            intro = reply.intro
+            if key == "papers":
+                # Papers need a daily introduction, but retain direct P entries.
+                from sage_vllm_daily.contracts.daily_report import Group
+
+                if reply.groups:
+                    raise ValueError("paper introduction must not create subgroups")
+                groups = [Group(title="论文", card_ids=[c.card_id for c in current])]
+            else:
+                groups = validate_groups(reply, current)
+            replies[key] = {"intro": intro, "groups": [g.model_dump() for g in groups]}
+            if key == "papers":
+                replies[key]["groups"] = []
+            if checkpoint:
+                checkpoint("groups", replies)
+        rendered_groups = []
+        for group in groups:
+            entries = []
+            for card_id in group.card_ids:
+                card = by_id[card_id]
+                prefix = PREFIX[card.source_type]
+                counts[prefix] += 1
+                numbers[card_id] = prefix + str(counts[prefix])
+                entries.append(DailyEntry(number=numbers[card_id], card=card))
+            rendered_groups.append(DailyGroup(title=group.title, entries=entries))
+        chapters.append(DailyChapter(key=key, title=title, groups=rendered_groups, intro=intro))
+    entries = [e for chapter in chapters for group in chapter.groups for e in group.entries]
+    summary = ""
+    if entries:
+        if checkpoint:
+            checkpoint("phase", "summary")
+        summary = generator.summarize(
+            [
+                {
+                    "chapter": chapter.title,
+                    "title": e.card.content.title_zh,
+                    **prose_payload(e.card.content),
+                }
+                for chapter in chapters
+                for group in chapter.groups
+                for e in group.entries
+            ]
+        )
+        validate_summary(summary)
+        if checkpoint:
+            checkpoint("summary", summary)
+    diagram = {node: [] for node in NODE_CHAPTER}
+    for entry in entries:
+        for node in entry.card.content.diagram_nodes:
+            diagram[node].append(entry.number)
+    report = DailyReport(
+        day=batch.day,
+        synthetic=batch.synthetic,
+        coverage_notice=batch.coverage_notice,
+        summary=summary,
+        chapters=chapters,
+        numbers=numbers,
+        diagram_numbers=diagram,
+    )
+    validate_report(report, cards)
+    return report
+
+
+def validate_report(report, cards):
+    if [(c.key, c.title) for c in report.chapters] != list(CHAPTERS.items()):
+        raise ValueError("chapter template mismatch")
+    for chapter in report.chapters:
+        if any(not g.entries for g in chapter.groups):
+            raise ValueError("empty report group")
+        first_keys = [g.entries[0].card.work_id for g in chapter.groups]
+        if first_keys != sorted(first_keys):
+            raise ValueError("report group order mismatch")
+        for group in chapter.groups:
+            keys = [e.card.work_id for e in group.entries]
+            if keys != sorted(keys):
+                raise ValueError("report member order mismatch")
+    entries = [(ch, e) for ch in report.chapters for g in ch.groups for e in g.entries]
+    actual = [e.card.card_id for _, e in entries]
+    if Counter(actual) != Counter(c.card_id for c in cards):
+        raise ValueError("report coverage mismatch")
+    originals = {c.card_id: c for c in cards}
+    counts = Counter()
+    expected_numbers = {}
+    expected_diagram = {node: [] for node in NODE_CHAPTER}
+    for chapter, entry in entries:
+        card = entry.card
+        if card != originals[card.card_id] or chapter.key != card.content.chapter:
+            raise ValueError("original text, sources, or chapter changed")
+        prefix = PREFIX[card.source_type]
+        counts[prefix] += 1
+        if entry.number != prefix + str(counts[prefix]):
+            raise ValueError("display numbering mismatch")
+        expected_numbers[card.card_id] = entry.number
+        for node in card.content.diagram_nodes:
+            expected_diagram[node].append(entry.number)
+    if report.numbers != expected_numbers or report.diagram_numbers != expected_diagram:
+        raise ValueError("number or diagram mapping mismatch")
+    for chapter in report.chapters:
+        if chapter.groups:
+            validate_intro(chapter.intro)
+        elif chapter.intro:
+            raise ValueError("empty chapter must not invent an introduction")
+    if cards:
+        validate_summary(report.summary)
+    elif report.summary:
+        raise ValueError("empty report must not invent a summary")

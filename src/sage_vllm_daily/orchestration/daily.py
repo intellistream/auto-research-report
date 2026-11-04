@@ -54,7 +54,12 @@ def run_pipeline(
     report_reviewer: ReportReviewer | None = None,
     report_composer: ReportComposer | None = None,
     report_profile: ReportProfile | None = None,
+    daily_report: bool = False,
+    daily_report_generator=None,
+    daily_report_font_files=None,
 ) -> Path:
+    if daily_report:
+        report_profile = ReportProfile.inference()
     if max_events < 1:
         raise ValueError("--max-events must be positive")
     guard = LoopGuardConfig(
@@ -182,4 +187,54 @@ def run_pipeline(
             env.close()
     if not (destination / "manifest.json").is_file():
         raise RuntimeError("SAGE finished without a complete output manifest")
+    if daily_report:
+        from contextlib import ExitStack
+        from dataclasses import replace
+
+        from sage_vllm_daily.agents.harness import LLMClient, RoleConfig
+        from sage_vllm_daily.daily_report.generation import ModelGenerator
+        from sage_vllm_daily.orchestration.daily_report import run_daily_report
+
+        try:
+            with ExitStack() as stack:
+                generator = daily_report_generator
+                if generator is None:
+                    report_config = replace(
+                        config or ModelConfig.from_env(backend), max_tokens=8192
+                    )
+                    client = stack.enter_context(
+                        LLMClient(report_config, roles={"research": RoleConfig(temperature=0)})
+                    )
+                    generator = ModelGenerator(client)
+                run_daily_report(
+                    destination / "cards.jsonl",
+                    destination / "daily-report",
+                    generator,
+                    day=day,
+                    synthetic=synthetic,
+                    collection_complete=snapshot.collection_complete,
+                    collection_notes=snapshot.collection_notes,
+                    font_files=daily_report_font_files,
+                )
+            daily_manifest = json.loads(
+                (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")
+            )
+            manifest_path = destination / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest.update(
+                daily_report_path="daily-report", daily_report_status=daily_manifest["status"]
+            )
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+        except Exception as error:
+            manifest_path = destination / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest.update(
+                status="daily_report_failed", daily_report_error_type=type(error).__name__
+            )
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            raise
     return destination

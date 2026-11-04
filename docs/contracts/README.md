@@ -15,3 +15,5 @@
 | [单条写作约束](../editorial-entry.md) | SourceCatalog、ExperimentRecord、CoverageRequirement、EditorialDocument、ScopedPatch；contracts/editorial.py。仅用于 opt-in write-entry，不改变默认阶段协议 |
 
 字段声明摘自手册所核对的源码版本，校验器仍以源码为准。不要由Python字段表推定全部对象能直接JSON序列化，也不要将内容轮次视为schema版本。修改类型时，在同一PR同步调用方、相应页面和样例。
+
+- [日报展示交付0.1](daily-report.md)：暂定 report_content 扩展、章内模型 JSON 与最终组装接口；独立入口已实现，旧上游生产交接未接通。

@@ -47,6 +47,7 @@ class Pacer:
 
 def paced_client_class(original, pacer):
     """Keep Client a type while installing request pacing before lazy imports."""
+
     class PacedClient(original):
         def __init__(self, *args, **kwargs):
             hooks = {key: list(value) for key, value in kwargs.pop("event_hooks", {}).items()}
@@ -60,7 +61,9 @@ def select_initials(archive):
     effective = read_json(archive / "effective-assessment.json")
     selection = {r["case_id"]: r["effective"] for r in effective["attempt_selection"]}
     cases = read_json(archive / "production/inputs/manifest.json")["cases"]
-    manifests = {name: read_json(archive / name / "manifest.json") for name in ("production", "recovery")}
+    manifests = {
+        name: read_json(archive / name / "manifest.json") for name in ("production", "recovery")
+    }
     rows = []
     for case in cases:
         attempt = selection.get(case["id"], "production")
@@ -74,9 +77,17 @@ def select_initials(archive):
         if result.get("initial") is not None:
             if not result.get("initial_usage"):
                 raise ValueError("Missing initial budget usage")
-            rows.append(dict(case_id=case["id"], day=case["day"], attempt=attempt,
-                             initial=result["initial"], initial_usage=result["initial_usage"],
-                             source_result_sha256=digest(path.read_bytes()), archived_old=result))
+            rows.append(
+                dict(
+                    case_id=case["id"],
+                    day=case["day"],
+                    attempt=attempt,
+                    initial=result["initial"],
+                    initial_usage=result["initial_usage"],
+                    source_result_sha256=digest(path.read_bytes()),
+                    archived_old=result,
+                )
+            )
     if len(rows) != 28:
         raise ValueError(f"Expected exactly 28 selected initial cards, got {len(rows)}")
     return rows
@@ -98,23 +109,33 @@ def freeze(source, target):
 
 
 def preservation(before, after):
-    groups = {"non_section": lambda c: {k: v for k, v in c.items() if k != "report_section"},
-              "prose": lambda c: {k: c.get(k) for k in ("analysis", "report_content")},
-              "evidence": lambda c: c.get("evidence_items")}
+    groups = {
+        "non_section": lambda c: {k: v for k, v in c.items() if k != "report_section"},
+        "prose": lambda c: {k: c.get(k) for k in ("analysis", "report_content")},
+        "evidence": lambda c: c.get("evidence_items"),
+    }
     result = {}
     for name, getter in groups.items():
         a = object_digest(getter(before))
         b = object_digest(getter(after)) if after is not None else None
-        result[name] = {"before_sha256": a, "after_sha256": b,
-                        "preserved": a == b if b is not None else None}
+        result[name] = {
+            "before_sha256": a,
+            "after_sha256": b,
+            "preserved": a == b if b is not None else None,
+        }
     return result
 
 
 def restore_budget(card_id, usage):
     from sage_vllm_daily.agents import Budget
+
     if any(type(usage[k]) is not int or usage[k] < 0 for k in ("tokens", "tool_calls")):
         raise ValueError("Invalid historical token/tool usage")
-    if not isinstance(usage["seconds"], (int, float)) or not math.isfinite(usage["seconds"]) or usage["seconds"] < 0:
+    if (
+        not isinstance(usage["seconds"], (int, float))
+        or not math.isfinite(usage["seconds"])
+        or usage["seconds"] < 0
+    ):
         raise ValueError("Invalid historical elapsed time")
     # Already exhausted budgets remain exhausted; never cap or reset old usage.
     budget = Budget(card_id, max_tokens=16384, max_tool_calls=16, max_seconds=120)
@@ -130,6 +151,7 @@ def receipt_valid(raw):
     except ImportError:
         return False  # Legacy confirmation is reported separately, never a modern receipt.
     from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2
+
     if raw is None:
         return False
     for schema in (EvidenceCard, EvidenceCardV2):
@@ -147,6 +169,7 @@ def worker(root, output, variant, backend):
     from sage_vllm_daily.agents.section import SectionClassifier
     from sage_vllm_daily.config import ModelConfig, personal_api_key
     from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2
+
     config, key = ModelConfig.from_env(backend), personal_api_key()
     row = read_json(output / "input.json")
     raw = row["initial"]
@@ -155,45 +178,71 @@ def worker(root, output, variant, backend):
     archive = HTTPArchive(output / variant / "model-http", trace)
     archive.phase = "section_verify"
     budget = restore_budget(card.card_id, row["initial_usage"])
-    result = dict(case_id=row["case_id"], initial=raw, final=None, error=None,
-                  initial_usage=row["initial_usage"], valid_section_verification=False)
+    result = dict(
+        case_id=row["case_id"],
+        initial=raw,
+        final=None,
+        error=None,
+        initial_usage=row["initial_usage"],
+        valid_section_verification=False,
+    )
     try:
-        with httpx.Client(trust_env=False, follow_redirects=False,
-                          event_hooks={"request": [Pacer(root / "pacing.txt")],
-                                       "response": [archive]}) as http:
-            final = SectionClassifier(config, budget=budget, trace=trace,
-                                      client=http, api_key=key).verify(card)
+        with httpx.Client(
+            trust_env=False,
+            follow_redirects=False,
+            event_hooks={"request": [Pacer(root / "pacing.txt")], "response": [archive]},
+        ) as http:
+            final = SectionClassifier(
+                config, budget=budget, trace=trace, client=http, api_key=key
+            ).verify(card)
             result["final"] = final.model_dump(mode="json")
             result["valid_section_verification"] = receipt_valid(result["final"])
     except Exception as error:
         result["error"] = {"type": type(error).__name__}
-    result.update(usage=budget.used, model_responses=archive.count,
-                  preservation=preservation(raw, result["final"]))
+    result.update(
+        usage=budget.used,
+        model_responses=archive.count,
+        preservation=preservation(raw, result["final"]),
+    )
     write_json(output / variant / "result.json", trace.clean(result))
     trace.write_jsonl(output / variant / "trace.jsonl")
 
 
 def start(output, mode, backend, old=None):
     from sage_vllm_daily.config import ModelConfig
+
     output.mkdir(parents=True, exist_ok=False)
     implementations = {"new": freeze(ROOT, output / "implementation/new")}
     if old is not None:
         implementations["old"] = freeze(old, output / "implementation/old")
     drivers = {}
-    for name in ("evaluate_section_repair.py", "evaluate_report_sections.py", "evaluate_report_pair.py"):
+    for name in (
+        "evaluate_section_repair.py",
+        "evaluate_report_sections.py",
+        "evaluate_report_pair.py",
+    ):
         raw = (ROOT / "scripts" / name).read_bytes()
         dest = output / "driver" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(raw)
         drivers[name] = digest(raw)
-    manifest = dict(status="running", mode=mode, implementation_sha256=implementations,
-                    driver_sha256=drivers, config=asdict(ModelConfig.from_env(backend)),
-                    pacing={"request_hook": True, "minimum_start_interval_seconds": 6,
-                            "serial": True, "pacing_wait_charged_to_budget": True},
-                    budget={"tokens": 16384, "tool_calls": 16, "seconds": 120},
-                    budget_semantics="Frozen initial tokens/tool_calls/seconds restored; reconstructed wall timer starts at worker verification. Historical queue/downtime excluded; new request pacing and verification charged.",
-                    retries="No evaluator retry of failed HTTP200 answers; production classifier may independently audit a reclassification.",
-                    scope="Section placement only; pending whole cards do not imply report readiness.")
+    manifest = dict(
+        status="running",
+        mode=mode,
+        implementation_sha256=implementations,
+        driver_sha256=drivers,
+        config=asdict(ModelConfig.from_env(backend)),
+        pacing={
+            "request_hook": True,
+            "minimum_start_interval_seconds": 6,
+            "serial": True,
+            "pacing_wait_charged_to_budget": True,
+        },
+        budget={"tokens": 16384, "tool_calls": 16, "seconds": 120},
+        budget_semantics="Frozen initial tokens/tool_calls/seconds restored; reconstructed wall timer starts at worker verification. Historical queue/downtime excluded; new request pacing and verification charged.",
+        retries="No evaluator retry of failed HTTP200 answers; production classifier may independently audit a reclassification.",
+        scope="Section placement only; pending whole cards do not imply report readiness.",
+    )
     write_json(output / "manifest.json", manifest)
     return manifest
 
@@ -202,7 +251,9 @@ def finish(output, manifest):
     manifest["status"] = "completed"
     manifest["artifacts_sha256"] = {
         p.relative_to(output).as_posix(): digest(p.read_bytes())
-        for p in sorted(output.rglob("*")) if p.is_file() and p != output / "manifest.json"}
+        for p in sorted(output.rglob("*"))
+        if p.is_file() and p != output / "manifest.json"
+    }
     write_json(output / "manifest.json", manifest)
 
 
@@ -210,16 +261,32 @@ def run(archive, output, backend="a6000"):
     rows = select_initials(archive)
     manifest = start(output, "paired", backend, archive / "production/implementation")
     manifest["selection_sha256"] = digest((archive / "effective-assessment.json").read_bytes())
-    manifest["comparison"] = "Archived actual old final versus new verification of same frozen initial; no old model rerun."
-    manifest["cases"] = [{k: v for k, v in r.items() if k not in {"initial", "initial_usage", "archived_old"}} for r in rows]
+    manifest["comparison"] = (
+        "Archived actual old final versus new verification of same frozen initial; no old model rerun."
+    )
+    manifest["cases"] = [
+        {k: v for k, v in r.items() if k not in {"initial", "initial_usage", "archived_old"}}
+        for r in rows
+    ]
     write_json(output / "manifest.json", manifest)
     for row in rows:
         case = output / "cases" / row["case_id"]
         archived = row.pop("archived_old")
         write_json(case / "old/result.json", archived)
         write_json(case / "input.json", row)
-        subprocess.run([sys.executable, str(output / "driver/evaluate_section_repair.py"),
-                        "worker", str(output), str(case), "new", "--backend", backend], check=True)
+        subprocess.run(
+            [
+                sys.executable,
+                str(output / "driver/evaluate_section_repair.py"),
+                "worker",
+                str(output),
+                str(case),
+                "new",
+                "--backend",
+                backend,
+            ],
+            check=True,
+        )
         print(row["case_id"], "new", flush=True)
     finish(output, manifest)
 
@@ -234,8 +301,18 @@ def production(inputs, output, backend="a6000"):
     (output / "inputs").mkdir()
     (output / "inputs/manifest.json").write_bytes(source_raw)
     write_json(output / "manifest.json", manifest)
-    subprocess.run([sys.executable, str(output / "driver/evaluate_section_repair.py"),
-                    "production-worker", str(inputs), str(output), "--backend", backend], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            str(output / "driver/evaluate_section_repair.py"),
+            "production-worker",
+            str(inputs),
+            str(output),
+            "--backend",
+            backend,
+        ],
+        check=True,
+    )
     finish(output, manifest)
 
 
@@ -246,6 +323,7 @@ def production_worker(inputs, output, backend):
     from sage_vllm_daily.config import ModelConfig, personal_api_key
     from sage_vllm_daily.contracts.stages import PreparedInput
     from sage_vllm_daily.schemas import LoopGuardConfig
+
     source = read_json(inputs / "manifest.json")
     cases = [r for r in source["cases"] if r["day"] == "2026-11-01"]
     if len(cases) != 9:
@@ -269,12 +347,25 @@ def production_worker(inputs, output, backend):
             dest = output / "inputs" / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(raw)
-            result = evaluator.run_case(PreparedInput.model_validate_json(raw), case["id"],
-                case["day"], output / "cases" / case["id"], ModelConfig.from_env(backend),
-                LoopGuardConfig(max_rounds=8, max_tokens_per_card=16384,
-                                max_tool_calls_per_card=16, max_seconds_per_card=120), key, github_key)
+            result = evaluator.run_case(
+                PreparedInput.model_validate_json(raw),
+                case["id"],
+                case["day"],
+                output / "cases" / case["id"],
+                ModelConfig.from_env(backend),
+                LoopGuardConfig(
+                    max_rounds=8,
+                    max_tokens_per_card=16384,
+                    max_tool_calls_per_card=16,
+                    max_seconds_per_card=120,
+                ),
+                key,
+                github_key,
+            )
             result["valid_section_verification"] = receipt_valid(result["final"])
-            result["preservation"] = preservation(result["initial"], result["final"]) if result["initial"] else None
+            result["preservation"] = (
+                preservation(result["initial"], result["final"]) if result["initial"] else None
+            )
             write_json(output / "cases" / case["id"] / "result.json", result)
             print(case["id"], result["error"], flush=True)
     finally:
@@ -282,12 +373,27 @@ def production_worker(inputs, output, backend):
 
 
 def metrics(rows, labels):
-    result = dict(planned=len(rows), correct=0, confirmed_correct=0, wrong_to_correct=0,
-                  correct_to_wrong=0, correct_to_null=0, null_to_correct=0, null=0,
-                  failures=0, pending_whole_cards=0, initial_correct=0, initial_wrong_nonnull=0,
-                  confirmed_total=0, confirmed_wrong=0, legacy_confirmed_status=0,
-                  missing_outputs=0, non_section_preserved=0, prose_preserved=0,
-                  evidence_preserved=0)
+    result = dict(
+        planned=len(rows),
+        correct=0,
+        confirmed_correct=0,
+        wrong_to_correct=0,
+        correct_to_wrong=0,
+        correct_to_null=0,
+        null_to_correct=0,
+        null=0,
+        failures=0,
+        pending_whole_cards=0,
+        initial_correct=0,
+        initial_wrong_nonnull=0,
+        confirmed_total=0,
+        confirmed_wrong=0,
+        legacy_confirmed_status=0,
+        missing_outputs=0,
+        non_section_preserved=0,
+        prose_preserved=0,
+        evidence_preserved=0,
+    )
     for row in rows:
         expected = labels[row["case_id"]]
         old = ((row.get("initial") or {}).get("report_section") or {}).get("section_id")
@@ -297,7 +403,9 @@ def metrics(rows, labels):
         result["initial_wrong_nonnull"] += old is not None and old != expected
         result["confirmed_total"] += bool(row.get("valid_section_verification"))
         result["confirmed_wrong"] += bool(row.get("valid_section_verification")) and not correct
-        result["legacy_confirmed_status"] += ((row.get("final") or {}).get("report_section") or {}).get("status") == "confirmed"
+        result["legacy_confirmed_status"] += (
+            (row.get("final") or {}).get("report_section") or {}
+        ).get("status") == "confirmed"
         result["missing_outputs"] += row.get("final") is None
         if row.get("initial") is not None:
             preservation_result = preservation(row["initial"], row.get("final"))
@@ -312,11 +420,21 @@ def metrics(rows, labels):
         result["null"] += new is None
         result["failures"] += row.get("error") is not None
         final = row.get("final")
-        result["pending_whole_cards"] += final is not None and (final.get("final_status") == "pending" or final.get("review_status") != "auto_passed")
+        result["pending_whole_cards"] += final is not None and (
+            final.get("final_status") == "pending" or final.get("review_status") != "auto_passed"
+        )
     result["accuracy"] = result["correct"] / len(rows) if rows else None
     result["initial_accuracy"] = result["initial_correct"] / len(rows) if rows else None
-    result["correction_rate"] = result["wrong_to_correct"] / result["initial_wrong_nonnull"] if result["initial_wrong_nonnull"] else None
-    result["damage_rate"] = result["correct_to_wrong"] / result["initial_correct"] if result["initial_correct"] else None
+    result["correction_rate"] = (
+        result["wrong_to_correct"] / result["initial_wrong_nonnull"]
+        if result["initial_wrong_nonnull"]
+        else None
+    )
+    result["damage_rate"] = (
+        result["correct_to_wrong"] / result["initial_correct"]
+        if result["initial_correct"]
+        else None
+    )
     return result
 
 
@@ -336,23 +454,41 @@ def score(output, labels_path, adjudications):
     for variant in variants:
         pattern = f"*/{variant}/result.json" if variant != "production" else "*/result.json"
         rows = [read_json(p) for p in sorted((output / "cases").glob(pattern))]
-        validation = subprocess.run([sys.executable, str(output / "driver/evaluate_section_repair.py"),
-                                    "receipts", str(output), variant], capture_output=True,
-                                   text=True, encoding="utf-8", check=True)
+        validation = subprocess.run(
+            [
+                sys.executable,
+                str(output / "driver/evaluate_section_repair.py"),
+                "receipts",
+                str(output),
+                variant,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
         receipts = json.loads(validation.stdout)
         for row in rows:
             row["valid_section_verification"] = receipts[row["case_id"]]
         collected[variant] = rows
-        scores[variant] = {"original_labels": metrics(rows, labels), "adjudicated_labels": metrics(rows, revised)}
+        scores[variant] = {
+            "original_labels": metrics(rows, labels),
+            "adjudicated_labels": metrics(rows, revised),
+        }
     if manifest["mode"] == "paired":
         previous = {r["case_id"]: r for r in collected["old"]}
         paired = [dict(r, initial=previous[r["case_id"]]["final"]) for r in collected["new"]]
-        scores["old_final_to_new_final"] = {"original_labels": metrics(paired, labels),
-                                             "adjudicated_labels": metrics(paired, revised)}
-    return {"scores": scores, "labels_sha256": digest(labels_path.read_bytes()),
-            "adjudications_sha256": digest(adjudications.read_bytes()),
-            "receipt_validation": "Scorer recomputes valid_section_verification in subprocesses using each frozen implementation.",
-            "scope": manifest["scope"]}
+        scores["old_final_to_new_final"] = {
+            "original_labels": metrics(paired, labels),
+            "adjudicated_labels": metrics(paired, revised),
+        }
+    return {
+        "scores": scores,
+        "labels_sha256": digest(labels_path.read_bytes()),
+        "adjudications_sha256": digest(adjudications.read_bytes()),
+        "receipt_validation": "Scorer recomputes valid_section_verification in subprocesses using each frozen implementation.",
+        "scope": manifest["scope"],
+    }
 
 
 def main():
@@ -384,11 +520,17 @@ def main():
     elif args.command == "receipts":
         variant = "new" if args.variant == "production" else args.variant
         sys.path.insert(0, str(args.output / "implementation" / variant / "src"))
-        pattern = f"*/{args.variant}/result.json" if args.variant != "production" else "*/result.json"
+        pattern = (
+            f"*/{args.variant}/result.json" if args.variant != "production" else "*/result.json"
+        )
         rows = [read_json(p) for p in (args.output / "cases").glob(pattern)]
         print(json.dumps({r["case_id"]: receipt_valid(r.get("final")) for r in rows}))
     else:
-        print(json.dumps(score(args.output, args.labels, args.adjudications), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                score(args.output, args.labels, args.adjudications), ensure_ascii=False, indent=2
+            )
+        )
 
 
 if __name__ == "__main__":

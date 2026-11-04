@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+report = ["python-docx==1.2.0", "resvg-py==0.5.0", "Pillow==13.0.0"]
 dev = ["pytest==9.1.1", "ruff==0.14.14"]
 
 [project.scripts]
@@ -25,6 +26,7 @@ sage-daily = "sage_vllm_daily.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"sage_vllm_daily.daily_report" = ["*.md", "master.svg"]
 "sage_vllm_daily.agents" = ["prompts/*.md"]
 "sage_vllm_daily.review" = ["prompts/*.md"]
 

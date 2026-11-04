@@ -21,7 +21,7 @@ report = compose_report(day, cards, synthetic=False, profile=profile)
 
 完整生产命令可在原有`sage-daily run ...`后添加`--report-layout inference-v1`。该选项同时传递单卡审查策略和报告策略。默认legacy保留原五栏兼容行为；旧卡的null分类在新布局中不会被猜测归类。
 
-新布局固定十章：一二为总览/流程图的汇总接口（本次不自动生成内容），三至十来自注册表。`StructuredReport.pending_entries`保留未放行或未确认分类条目，不新增正文第十一章；待处理项存在时报告审查不能通过。`event_chains`保留同一PR的事件ID链；分类一致且全部可用时选occurred_at、observed_at、card_id排序最新的Card展示，分类冲突则整组留待处理，不覆盖冲突。摘要引用不等于重复放置PR正文。
+原有 StructuredReport 布局固定十章：一二保留总览/流程图接口，三至十来自注册表。使用下文 `--daily-report` 时，新增组稿单元会生成总览和流程图。`StructuredReport.pending_entries`保留未放行或未确认分类条目，不新增正文第十一章；待处理项存在时报告审查不能通过。`event_chains`保留同一PR的事件ID链；分类一致且全部可用时选occurred_at、observed_at、card_id排序最新的Card展示，分类冲突则整组留待处理，不覆盖冲突。摘要引用不等于重复放置PR正文。
 
 Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。最新[主要职责与空候选实验](../report-section-primary-role-20261104.md)：同初稿类别正确17/28→20/28，错确认3→0，但仍有正确候选误改、格式失败和预算限制；9条生产输入本轮无整卡放行。以下保留上一轮记录。最新[独立分类复核结果](../report-section-validation-20261104.md)：同初稿新裁定口径14/28→17/28，但仍有3个错误确认，功能尚未通过效果验收。以下保留上一轮基线。已完成[43个真实PR的在线初判与环路对照](../report-section-validation-20261103.md)：默认预算下仅1个案例完成正确分类确认并放行，当前功能尚未通过效果验收。Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)；其中33个工程条目涉及34个PR，3条为论文。不应把章标题或人工“环节定位”文本当作评测输入。
 
@@ -138,3 +138,21 @@ for card in cards:
 - [上一轮三个PR正文已写入的Card](../../examples/card-report/live/cards.jsonl)及[来源说明](../../examples/card-report/live/provenance.json)
 
 三个真实正文逐字沿用上一轮的实际输出，没有再次调用模型。其原Card状态未伪造为自动通过；GC原初始分析未成功，因此该Card明确由归档事件与已核对提纲导入。带通过状态、可直接执行报告全链的样例由离线程序使用合成材料生成，两者不能混作真实模型放行记录。
+
+## 2026-11-04 生产链集成
+
+PR25 的真实 `EvidenceCard` / `ReviewedBatch` 已通过显式适配器接入十章组装。完整运行：
+
+```bash
+sage-daily run --input snapshot.json --date 2026-11-01 --output outputs --daily-report
+sage-daily demo --date 2026-10-24 --output outputs --daily-report
+sage-daily assemble-report --input outputs/2026-11-01/live-ID/cards.jsonl --date 2026-11-01 --output reports/new-run --model
+```
+
+安装需包含 `pip install -e '.[report]'`。`run/demo --daily-report` 强制采用 inference-v1 审查/选卡策略，图与 Word 可传 `--font-file`；未指定该选项时旧运行行为保持兼容。demo 的 Card 分析可使用 fixture，但日报导语/分组/归纳默认仍调用配置模型，需要模型凭据；没有确认栏目或没有放行 Card 时只输出明确的 `no_cards`，不推测分类。Python `run_pipeline(..., daily_report=True, daily_report_generator=...)` 可注入离线测试生成器。
+
+复用 `compose_report(..., profile=ReportProfile.inference())` 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_reclamation→output、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。输出回收栏目不推测返回/回收子位置，论文不进入执行流程图。
+
+适配后的 `display_content` 与原 Card 的 `report_content` 分开。优先逐字读取 `report_content.text`，`body_source=assembled_report_content`；缺失时仅投影已有问题、机制、性能证据、完整限制/条件/未知项，标记 `analysis_projection`，不声称运行过新写作 Agent。模型分组与摘要读取同一 body。JSON 保留正文原文；Markdown 对特殊符号转义并保留段落，Word 保留对应可见文字。完整 Card、证据和审查历史保存在 `cards.jsonl`；不向展示正文混入审计元数据。
+
+主链先保存上游结果，再在运行目录的 `daily-report/` 生成日报。独立入口要求 `.jsonl` 文件与 `--date`，合成材料可加 `--synthetic`；v1 输入中任意 Card 已标记 synthetic 时，程序会自动将整份报告标为合成，包含混合或全部待处理批次，不能通过省略参数隐藏该来源。旧 JSON 输入及冻结响应继续兼容。日报目录保存 `input.json`、`normalized-cards.json`、`selection.json`、`pending.json`、`event-chains.json`、生成响应、图、MD、Word 和清单。完整 pending 原因同时出现在开篇覆盖说明。运行完成只代表程序结构检查，不代表语义审核通过；无入选 Card 的状态为 `no_cards`。生成失败保留上游 cards 与失败 manifest，CLI 返回非零；主链根清单记录日报路径/状态或 `daily_report_failed`。

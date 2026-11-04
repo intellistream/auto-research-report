@@ -20,15 +20,21 @@ spec.loader.exec_module(module)
 def test_word_identity_comes_from_hyperlink_not_display_text(tmp_path):
     path = tmp_path / "source.docx"
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("word/document.xml", f'''<w:document xmlns:w="{module.NS['w']}"
+        archive.writestr(
+            "word/document.xml",
+            f'''<w:document xmlns:w="{module.NS["w"]}"
           xmlns:r="{module.REL}"><w:body>
           <w:p><w:r><w:t>七 Decode 常规生成</w:t></w:r></w:p>
           <w:p><w:r><w:t>V1 Editorial secret</w:t></w:r></w:p>
           <w:p><w:hyperlink r:id="pr"><w:r><w:t>#999</w:t></w:r></w:hyperlink></w:p>
-          </w:body></w:document>''')
-        archive.writestr("word/_rels/document.xml.rels", '''<Relationships>
+          </w:body></w:document>''',
+        )
+        archive.writestr(
+            "word/_rels/document.xml.rels",
+            """<Relationships>
           <Relationship Id="pr" Target="https://github.com/vllm-project/vllm/pull/12"/>
-          </Relationships>''')
+          </Relationships>""",
+        )
     labels, papers = module.word_labels(path, "2026-11-02")
     assert set(labels) == {("vllm", 12)}
     assert labels[("vllm", 12)]["expected_section"] == "decode"
@@ -61,8 +67,9 @@ def test_real_source_fidelity_and_no_editorial_input(real_workspace, tmp_path):
     labels = json.loads((output / "evaluator_labels.json").read_text(encoding="utf8"))["cases"]
     assert len([r for r in labels if r["day"] == "2026-11-02"]) == 34
     assert len({r["entry"] for r in labels if r["day"] == "2026-11-02"}) == 33
-    manual = json.loads((ROOT / "examples/eval/report-sections-20261102.json").read_text(
-        encoding="utf8"))
+    manual = json.loads(
+        (ROOT / "examples/eval/report-sections-20261102.json").read_text(encoding="utf8")
+    )
     expected = {r["entry"]: r["expected_section"] for r in manual["cases"]}
     for label in labels:
         if label["day"] == "2026-11-02":
@@ -71,8 +78,13 @@ def test_real_source_fidelity_and_no_editorial_input(real_workspace, tmp_path):
     for day in module.DAYS:
         text = (output / f"inputs/{day}.json").read_text(encoding="utf8")
         prepared = module.PreparedInput.model_validate_json(text)
-        source = module.indexed(json.loads((real_workspace / "research" / day /
-                    f"selected-asof-{day.replace('-', '')}.json").read_text(encoding="utf8")))
+        source = module.indexed(
+            json.loads(
+                (
+                    real_workspace / "research" / day / f"selected-asof-{day.replace('-', '')}.json"
+                ).read_text(encoding="utf8")
+            )
+        )
         identities[day] = {(e.repository, e.pr_number) for e in prepared.events}
         assert "expected_section" not in text
         assert "source_paragraph" not in text
@@ -109,11 +121,17 @@ def test_source_failure_is_retained(real_workspace, tmp_path, monkeypatch):
 
 def test_archive_adapter_rejects_changed_body(real_workspace):
     directory = real_workspace / "research/2026-11-02"
-    selected, candidates, history = [module.indexed(json.loads((directory / name).read_text(
-        encoding="utf8"))) for name in (
-            "selected-asof-20261102.json", "candidates.json", "history-raw.json")]
+    selected, candidates, history = [
+        module.indexed(json.loads((directory / name).read_text(encoding="utf8")))
+        for name in ("selected-asof-20261102.json", "candidates.json", "history-raw.json")
+    ]
     key = ("vllm", 56492)
     changed = dict(selected[key], body=selected[key]["body"] + " invented")
     with pytest.raises(ValueError, match="verbatim"):
-        module.adapt_case("2026-11-02", changed, candidates[key], history[key],
-                          module.datetime.now(module.timezone.utc))
+        module.adapt_case(
+            "2026-11-02",
+            changed,
+            candidates[key],
+            history[key],
+            module.datetime.now(module.timezone.utc),
+        )

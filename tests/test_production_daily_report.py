@@ -1,0 +1,367 @@
+"""Real production contracts and graph feeding the grouped report exporter, offline."""
+
+import json
+from datetime import date, timedelta
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+import pytest
+import test_card_report_content as content_fixtures
+
+from sage_vllm_daily.contracts.daily_report import GroupReply
+from sage_vllm_daily.contracts.report_sections import (
+    SECTION_POLICY_REVISION,
+    ReportSectionAssignment,
+    SectionVerification,
+    section_input_digest,
+)
+from sage_vllm_daily.daily_report.adapter import adapt_cards
+from sage_vllm_daily.daily_report.assembly import assemble
+from sage_vllm_daily.daily_report.production import SECTION_CHAPTER, production_input
+from sage_vllm_daily.editorial.card_output import assemble_report_card
+from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
+from sage_vllm_daily.pipeline import run_pipeline
+
+card = content_fixtures.card
+packet = content_fixtures.packet
+
+DAY = date(2026, 10, 24)
+
+
+class Generator:
+    def __init__(self):
+        self.payloads = []
+
+    def group(self, chapter, cards):
+        self.payloads.extend(cards)
+        return GroupReply(
+            intro="合成测试导语。",
+            groups=[]
+            if chapter == "papers"
+            else [{"title": "合成分组", "card_ids": [c["card_id"] for c in cards]}],
+        )
+
+    def summarize(self, entries):
+        self.payloads.extend(entries)
+        return "合成测试归纳，不是真实性能结果。"
+
+
+def passed(card, section="request_scheduling"):
+    card.review_status, card.final_status = "auto_passed", "passed"
+    card.report_section = ReportSectionAssignment(
+        section_id=section, reason="合成测试定位", evidence_item_ids=["body"], status="confirmed"
+    )
+    return card
+
+
+def export(tmp_path, cards, generator=None):
+    source = tmp_path / "cards.jsonl"
+    source.write_text("".join(c.model_dump_json() + "\n" for c in cards), encoding="utf-8")
+    return run_daily_report(
+        source, tmp_path / "report", generator or Generator(), day=DAY, synthetic=True
+    )
+
+
+def test_assembled_body_survives_both_exports_and_generation(card, packet, tmp_path):
+    card = passed(assemble_report_card(card, intro="保留完整正文。", packet=packet))
+    original = card.model_dump(mode="json")
+    generator = Generator()
+    out = export(tmp_path, [card], generator)
+    body = card.report_content.text
+    from sage_vllm_daily.daily_report.render import escape
+
+    assert "\n\n".join(escape(p) for p in body.split("\n\n")) in (out / "report.md").read_text(
+        encoding="utf-8"
+    )
+    with ZipFile(out / "report.docx") as archive:
+        root = ET.fromstring(archive.read("word/document.xml"))
+        texts = [
+            "".join(p.itertext())
+            for p in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p")
+        ]
+        assert body.replace("\n", "") in "".join(texts)
+    assert all(p["body"] == body and "problem" not in p for p in generator.payloads)
+    saved = json.loads((out / "cards.jsonl").read_text(encoding="utf-8"))
+    assert saved == original
+    assert (
+        json.loads((out / "normalized-cards.json").read_text(encoding="utf-8"))[0]["content"][
+            "chapter"
+        ]
+        == "scheduling"
+    )
+
+
+@pytest.mark.parametrize(
+    "section,chapter", [(s, c) for s, c in SECTION_CHAPTER.items() if s != "papers"]
+)
+def test_taxonomy_and_conservative_diagram_mapping(card, section, chapter):
+    batch, selection = production_input([passed(card, section)], DAY, synthetic=True)
+    content = adapt_cards(batch)[0].content
+    assert content.chapter == chapter
+    assert content.diagram_nodes == ([] if chapter == "output" else [chapter])
+    assert content.body_source == "analysis_projection"
+    assert card.analysis.problem in content.body
+    assert "分析方式" not in content.body
+
+
+@pytest.mark.parametrize("mode", ["proposed", "stale", "unreviewed"])
+def test_pending_not_promoted_and_visible(card, tmp_path, mode):
+    passed(card)
+    if mode == "proposed":
+        card.report_section.status = "proposed"
+    elif mode == "stale":
+        card.report_section.verification = SectionVerification(
+            policy_revision=SECTION_POLICY_REVISION,
+            model="test",
+            input_digest=section_input_digest(card, card.report_section),
+        )
+        card.analysis.mechanism += " changed"
+    else:
+        card.review_status, card.final_status = "needs_review", "pending"
+    out = export(tmp_path, [card])
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["status"] == "no_cards" and manifest["pending_cards"] == 1
+    assert manifest["semantic_quality"] == "not_assessed"
+    assert card.card_id.replace("-", "\\-") in (out / "report.md").read_text(encoding="utf-8")
+    assert json.loads((out / "pending.json").read_text(encoding="utf-8"))[0]["unresolved"]
+
+
+def test_event_dedup_and_conflicts(card):
+    passed(card)
+    later = card.model_copy(deep=True)
+    later.event.event_id = "later-event"
+    later.event.occurred_at += timedelta(minutes=1)
+    batch, selection = production_input([card, later], DAY)
+    assert len(batch.cards) == 1 and batch.cards[0]["card_id"] == later.card_id
+    assert selection.event_chains[later.card_id] == [card.card_id, later.card_id]
+    later.report_section.section_id = "decode"
+    batch, selection = production_input([card, later], DAY)
+    assert not batch.cards and len(selection.pending_entries) == 2
+
+
+def test_generation_failure_preserves_upstream_cards(card, tmp_path):
+    class Broken(Generator):
+        def group(self, *args):
+            raise RuntimeError("model unavailable")
+
+    with pytest.raises(DailyReportFailed):
+        export(tmp_path, [passed(card)], Broken())
+    assert (tmp_path / "report/cards.jsonl").is_file()
+    assert (
+        json.loads((tmp_path / "report/manifest.json").read_text(encoding="utf-8"))["status"]
+        == "failed"
+    )
+
+
+@pytest.mark.parametrize("fail_generation", [False, True])
+def test_single_production_graph_to_word(examples, tmp_path, monkeypatch, fail_generation):
+    from sage_vllm_daily.operators.analysis import explode
+
+    original_demo = explode.demo_agents
+
+    def classified_demo(card, budget):
+        prepared, searcher, researcher = original_demo(card, budget)
+        if prepared.analysis.relevant:
+            prepared.report_section = ReportSectionAssignment(
+                section_id="request_scheduling",
+                reason="合成测试定位",
+                status="confirmed",
+                evidence_item_ids=[prepared.evidence_items[0].item_id],
+            )
+        return prepared, searcher, researcher
+
+    monkeypatch.setattr(explode, "demo_agents", classified_demo)
+    from sage_vllm_daily.operators.review.review import ReviewAgentNode
+
+    original_step = ReviewAgentNode.step
+
+    def verified_fixture_step(self, message):
+        assignment = message.card.report_section
+        if assignment is not None:
+            assignment.status = "confirmed"
+            assignment.verification = SectionVerification(
+                policy_revision=SECTION_POLICY_REVISION,
+                model="synthetic-classifier",
+                input_digest=section_input_digest(message.card, assignment),
+            )
+        return original_step(self, message)
+
+    monkeypatch.setattr(ReviewAgentNode, "step", verified_fixture_step)
+    generator = Generator()
+    if fail_generation:
+
+        def fail(*args):
+            raise RuntimeError("synthetic generation failure")
+
+        generator.group = fail
+        with pytest.raises(DailyReportFailed):
+            run_pipeline(
+                examples / "events.json",
+                DAY,
+                tmp_path / "runs",
+                annotations_path=examples / "annotations.json",
+                synthetic=True,
+                daily_report=True,
+                daily_report_generator=generator,
+            )
+        saved = next((tmp_path / "runs").glob("*/*/cards.jsonl"))
+        assert saved.read_text(encoding="utf-8")
+        root = json.loads((saved.parent / "manifest.json").read_text(encoding="utf-8"))
+        assert root["status"] == "daily_report_failed"
+        assert (saved.parent / "daily-report/manifest.json").is_file()
+        return
+    out = run_pipeline(
+        examples / "events.json",
+        DAY,
+        tmp_path / "runs",
+        annotations_path=examples / "annotations.json",
+        synthetic=True,
+        daily_report=True,
+        daily_report_generator=generator,
+    )
+    assert (out / "cards.jsonl").is_file()
+    assert (out / "daily-report/report.md").is_file()
+    assert (out / "daily-report/report.docx").is_file()
+    manifest = json.loads((out / "daily-report/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["selected_cards"] > 0
+    assert manifest["status"] == "completed_program_checks"
+
+
+def test_body_is_plain_prose_with_paragraph_boundaries(card):
+    from sage_vllm_daily.daily_report.render import escape, markdown, word_blocks
+
+    body = '<img src="x">\n# heading\n[x](https://example.invalid) *emphasis* `code`\n\n第二段。'
+    batch, _ = production_input([passed(card)], DAY)
+    batch.cards[0]["display_content"]["body"] = body
+    report = assemble(batch, Generator())
+    output = markdown(report)
+    assert "\n\n".join(escape(p) for p in body.split("\n\n")) in output
+    assert "<img" not in output and "\n# heading" not in output
+    assert report.chapters[1].groups[0].entries[0].card.content.body == body
+    paragraphs = [b.text for b in word_blocks(report)]
+    assert all(p in paragraphs for p in body.split("\n\n"))
+
+
+def test_production_paper_has_no_execution_diagram_position(examples):
+    from sage_vllm_daily.schemas import EvidenceCardV2
+
+    paper = EvidenceCardV2.model_validate_json(
+        (examples / "review/correct.json").read_text(encoding="utf-8")
+    )
+    paper.review_status, paper.final_status = "auto_passed", "passed"
+    paper.report_section = ReportSectionAssignment(
+        section_id="papers", reason="论文实体", evidence_item_ids=["excerpt"], status="confirmed"
+    )
+    batch, _ = production_input([paper], DAY, synthetic=True)
+    content = adapt_cards(batch)[0].content
+    assert content.chapter == "papers" and content.diagram_nodes == []
+
+
+def test_v2_measurement_projection_preserves_business_facts_without_internal_ids(examples):
+    from sage_vllm_daily.schemas import EvidenceCardV2
+
+    paper = EvidenceCardV2.model_validate_json(
+        (examples / "review/correct.json").read_text(encoding="utf-8")
+    )
+    paper.review_status, paper.final_status = "auto_passed", "passed"
+    paper.report_section = ReportSectionAssignment(
+        section_id="papers", reason="论文实体", evidence_item_ids=["excerpt"], status="confirmed"
+    )
+    original = paper.model_dump(mode="json")
+    batch, _ = production_input([paper], DAY, synthetic=True)
+    content = adapt_cards(batch)[0].content
+    measurement = paper.measurements[0]
+    assert "measurement_id" not in content.body and "evidence_ids" not in content.body
+    assert "excerpt" not in content.body
+    for key in (
+        "metric",
+        "unit",
+        "level",
+        "direction",
+        "baseline",
+        "optimized",
+        "comparison",
+        "attribution",
+        "statistic",
+    ):
+        assert str(getattr(measurement, key)) in content.body
+    for value in measurement.conditions.model_dump().values():
+        assert str(value) in content.body
+    for limitation in measurement.limitations + paper.limitations:
+        assert limitation in content.body
+    assert "基线版本：fixture-before" in content.body
+    assert "候选版本：fixture-after" in content.body
+    assert paper.model_dump(mode="json") == original
+    assert batch.cards[0]["measurements"] == original["measurements"]
+
+
+def test_measurement_projection_does_not_round_or_recalculate_ratios():
+    from decimal import Decimal
+
+    from sage_vllm_daily.daily_report.production import measurement_prose
+    from sage_vllm_daily.evidence import Measurement
+
+    measurement = Measurement(
+        measurement_id="internal-measurement",
+        metric="throughput",
+        unit="tokens/s",
+        level="end_to_end",
+        direction="higher",
+        comparison="reported_ratio",
+        ratio_min=Decimal("1.23456789012345678900"),
+        ratio_max=Decimal("2.00000000000000000001"),
+        attribution="combined",
+        statistic="reported range",
+        conditions=dict.fromkeys(
+            (
+                "hardware",
+                "model",
+                "precision",
+                "parallelism",
+                "workload",
+                "baseline_revision",
+                "candidate_revision",
+                "repetitions",
+            )
+        ),
+        evidence_ids=["internal-evidence"],
+        limitations=["Combined changes; no isolated attribution."],
+    )
+    text = measurement_prose([measurement])
+    assert "1.23456789012345678900" in text and "2.00000000000000000001" in text
+    assert "internal-measurement" not in text and "internal-evidence" not in text
+    assert "combined" in text and "Combined changes; no isolated attribution." in text
+    assert "硬件：未提供" in text and "基线值：未提供" in text
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_known_synthetic_provenance_cannot_be_erased_by_default_flag(card, tmp_path, pending):
+    passed(card)
+    if pending:
+        card.report_section.status = "proposed"
+    source = tmp_path / "cards.jsonl"
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    out = run_daily_report(source, tmp_path / "report", Generator(), day=DAY)
+    for filename in ("input.json", "report.json", "manifest.json"):
+        assert json.loads((out / filename).read_text(encoding="utf-8"))["synthetic"] is True
+    assert "合成测试材料" in (out / "report.md").read_text(encoding="utf-8")
+
+
+def test_mixed_provenance_marks_entire_report_and_real_only_stays_real(card):
+    from pydantic import HttpUrl
+
+    synthetic_card = passed(card)
+    real_card = synthetic_card.model_copy(deep=True)
+    real_card.event.event_id = "real-event"
+    real_card.event.provenance = "github"
+    real_card.event.pr_number += 1
+    real_card.event.url = HttpUrl(
+        f"https://github.com/{real_card.event.repository}/pull/{real_card.event.pr_number}"
+    )
+    batch, selection = production_input([real_card], DAY)
+    assert batch.synthetic is False and selection.synthetic is False
+    synthetic_card.report_section.status = "proposed"
+    batch, selection = production_input([real_card, synthetic_card], DAY)
+    assert batch.synthetic is True and selection.synthetic is True
+    assert len(batch.cards) == 1
+    assert len(selection.pending_entries) == 1

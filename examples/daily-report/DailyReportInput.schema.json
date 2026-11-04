@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "daily-report-input/0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "day": {
+      "format": "date",
+      "title": "Day",
+      "type": "string"
+    },
+    "synthetic": {
+      "title": "Synthetic",
+      "type": "boolean"
+    },
+    "coverage_notice": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Coverage Notice"
+    },
+    "cards": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Cards",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "day",
+    "synthetic",
+    "coverage_notice",
+    "cards"
+  ],
+  "title": "DailyReportInput",
+  "type": "object"
+}

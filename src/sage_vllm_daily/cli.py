@@ -6,6 +6,8 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.daily_report.cli import add_command as add_report_command
+from sage_vllm_daily.daily_report.cli import run_command as run_report_command
 from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_command
 from sage_vllm_daily.editorial.cli import add_editorial_command, run_editorial_command
 from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
@@ -54,6 +56,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Generate reviewable daily drafts with SAGE")
     commands = parser.add_subparsers(dest="command", required=True)
     add_commands(commands)
+    add_report_command(commands)
     add_eval_command(commands)
     add_debug_command(commands)
     add_editorial_command(commands)
@@ -80,6 +83,12 @@ def main() -> int:
     )
     validate.add_argument("--input", type=Path, required=True)
     for command in (demo, live):
+        command.add_argument(
+            "--daily-report",
+            action="store_true",
+            help="Generate grouped Markdown and Word after card review",
+        )
+        command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
         command.add_argument("--backend", choices=["a100", "a6000"])
@@ -99,6 +108,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "write-entry":
         return run_editorial_command(args)
+    if args.command == "assemble-report":
+        return run_report_command(args)
     if args.command == "debug":
         return run_debug_command(args)
     if args.command == "eval":
@@ -142,6 +153,8 @@ def main() -> int:
             max_tool_calls_per_card=args.max_tool_calls_per_card,
             max_seconds_per_card=args.max_seconds_per_card,
             no_review=args.no_review,
+            daily_report=args.daily_report,
+            daily_report_font_files=args.font_file,
             report_profile=ReportProfile.inference()
             if args.report_layout == "inference-v1"
             else None,
@@ -162,5 +175,21 @@ def main() -> int:
             f"Run failed ({type(exc).__name__}); no completed draft was published.", file=sys.stderr
         )
         return 2
-    print(f"Draft ready for review: {destination / 'report.md'}")
+    report_path = (
+        destination / "daily-report" / "report.md"
+        if args.daily_report
+        else destination / "report.md"
+    )
+    if args.daily_report:
+        import json
+
+        status = json.loads((report_path.parent / "manifest.json").read_text(encoding="utf-8"))[
+            "status"
+        ]
+        if status == "no_cards":
+            print(f"No eligible cards; coverage and pending diagnostics: {report_path.parent}")
+            return 0
+    print(f"Draft ready for review: {report_path}")
+    if args.daily_report:
+        print(f"Word draft: {report_path.with_suffix('.docx')}")
     return 0

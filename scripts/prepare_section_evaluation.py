@@ -58,10 +58,14 @@ def word_labels(path, day):
             repo, number = match.group(1), int(match.group(2))
             identity = (repo, number)
             row = {
-                "id": f"{day}-{repo}-{number}", "day": day,
-                "repository": "vllm-project/" + repo, "pr_number": number,
+                "id": f"{day}-{repo}-{number}",
+                "day": day,
+                "repository": "vllm-project/" + repo,
+                "pr_number": number,
                 "url": f"https://github.com/vllm-project/{repo}/pull/{number}",
-                "expected_section": section, "entry": entry, "source_paragraph": position,
+                "expected_section": section,
+                "entry": entry,
+                "source_paragraph": position,
             }
             if identity in labels and labels[identity]["entry"] != entry:
                 raise ValueError(f"Repeated PR assigned to different Word entries: {identity}")
@@ -72,9 +76,11 @@ def word_labels(path, day):
 def select_heldout(labels, diagnostic, count=9):
     """Round robin sections, ascending repo/PR within each; no source-success filtering."""
     pools = {
-        section: sorted(k for k, v in labels.items()
-                        if k not in diagnostic and v["expected_section"] == section)
-        for section, _ in SECTION_DEFINITIONS if section != "papers"
+        section: sorted(
+            k for k, v in labels.items() if k not in diagnostic and v["expected_section"] == section
+        )
+        for section, _ in SECTION_DEFINITIONS
+        if section != "papers"
     }
     result = []
     while len(result) < count and any(pools.values()):
@@ -101,8 +107,11 @@ def prepare(workspace, output, heldout_count=9):
     artifacts, cases, labels, sources = {}, [], [], {}
     for day in DAYS:
         archives = []
-        for name in (f"selected-asof-{day.replace('-', '')}.json",
-                     "candidates.json", "history-raw.json"):
+        for name in (
+            f"selected-asof-{day.replace('-', '')}.json",
+            "candidates.json",
+            "history-raw.json",
+        ):
             path = workspace / "research" / day / name
             raw = path.read_bytes()
             sources[f"{day}/{name}"] = {"path": str(path.resolve()), "sha256": digest(raw)}
@@ -124,36 +133,49 @@ def prepare(workspace, output, heldout_count=9):
                 case.update(provenance)
                 case.update(status="ready", prepared=relative)
             except (KeyError, ValueError) as error:
-                case.update(status="source_failure", prepared=None,
-                            error=f"{type(error).__name__}: {error}")
+                case.update(
+                    status="source_failure", prepared=None, error=f"{type(error).__name__}: {error}"
+                )
             cases.append(case)
         prepared = PreparedInput(
-            snapshot=Snapshot(collection_complete=True, events=events,
-                              collection_notes=["Frozen finite archived PR evaluation sample; "
-                                                "complete only for available selected bodies, "
-                                                "not full-day discovery."]),
-            events=events, evidence=evidence, body_semantics="single_material",
+            snapshot=Snapshot(
+                collection_complete=True,
+                events=events,
+                collection_notes=[
+                    "Frozen finite archived PR evaluation sample; "
+                    "complete only for available selected bodies, "
+                    "not full-day discovery."
+                ],
+            ),
+            events=events,
+            evidence=evidence,
+            body_semantics="single_material",
         )
         artifacts[relative] = (prepared.model_dump_json(indent=2) + "\n").encode("utf-8")
     evaluator = {
-        "schema_version": "section-evaluator-labels-1", "documents": documents,
-        "cases": labels, "excluded_papers": excluded_papers,
+        "schema_version": "section-evaluator-labels-1",
+        "documents": documents,
+        "cases": labels,
+        "excluded_papers": excluded_papers,
         "usage": "Evaluator only: never pass document prose, headings or positions to model.",
     }
     artifacts["evaluator_labels.json"] = (
         json.dumps(evaluator, ensure_ascii=False, indent=2) + "\n"
     ).encode("utf-8")
     manifest = {
-        "schema_version": "section-evaluation-1", "cases": cases,
+        "schema_version": "section-evaluation-1",
+        "cases": cases,
         "observed_at": observed_at.isoformat(),
         "observation_time_basis": "Local archive reread, not original HTTP capture time.",
         "source_state_basis": "history-raw archived state, no current GitHub refresh.",
         "selection": "All diagnostic PRs; heldout round-robin taxonomy sections, ascending repo/PR; "
-                     "exclude diagnostic identities; select before source validation.",
+        "exclude diagnostic identities; select before source validation.",
         "scope": "PR runtime only; papers excluded. Diagnostic date informed taxonomy development. "
-                 "Heldout date is identity-disjoint but not an unbiased generalization benchmark.",
-        "coverage": {day: dict(Counter(r["expected_section"] for r in labels if r["day"] == day))
-                     for day in DAYS},
+        "Heldout date is identity-disjoint but not an unbiased generalization benchmark.",
+        "coverage": {
+            day: dict(Counter(r["expected_section"] for r in labels if r["day"] == day))
+            for day in DAYS
+        },
         "excluded_paper_count": len(excluded_papers),
         "source_failures_in_denominator": True,
         "sources": sources,
@@ -177,6 +199,14 @@ if __name__ == "__main__":
     parser.add_argument("--heldout-count", type=int, default=9)
     args = parser.parse_args()
     result = prepare(args.workspace.resolve(), args.output.resolve(), args.heldout_count)
-    print(json.dumps({"cases": len(result["cases"]), "coverage": result["coverage"],
-                      "failures": [c for c in result["cases"] if c["status"] != "ready"]},
-                     ensure_ascii=True, indent=2))
+    print(
+        json.dumps(
+            {
+                "cases": len(result["cases"]),
+                "coverage": result["coverage"],
+                "failures": [c for c in result["cases"] if c["status"] != "ready"],
+            },
+            ensure_ascii=True,
+            indent=2,
+        )
+    )

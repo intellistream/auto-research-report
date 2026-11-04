@@ -29,6 +29,7 @@ Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/a
 | 逐断言绑定与分句审查 | [同源提取、前提保留与有限修订](agent-loop-claims-20261103.md)，区分模型误判、程序验收和服务失败 |
 | 冻结版本与整稿对照 | [同材料复测及完整阅读稿评估](agent-loop-validation-20261103.md)，区分诊断收益与日报质量，不再按少数失败样例叠加规则 |
 | 一级栏目分类在线验证 | [43 个真实 PR 的初判与环路对照](report-section-validation-20261103.md)，含限流恢复、预算失败、漏字段和标签争议；当前未通过上线效果验收 |
+| 日报聚类与组装初版 | [十章格式、字段拼接与优化位置图母版](templates/daily-report/README.md)；已接通生产 Card，参见 [集成命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成) |
 | 评估 | [examples/eval](../examples/eval/README.md) |
 | 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |
@@ -43,3 +44,4 @@ Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/a
 | [AscendNPU IR 分享材料](references/2026-10-30-AscendNPU_IR.pptx) | yanbo | 2026-10-30 | 昇腾 NPU 编程与编译优化背景，涉及 Triton、Cube/Vector 协同、Tile 与多 NPU 编译。 |
 
 - [逐项评测、PR #22 接收与真实 Search 联调](agent-loop-assisted-review-20261102.md)
+- [Card动态聚类与日报组装](daily-report-assembly.md)：用户确认的初版基准、独立可执行入口、目标交付接口、示例与检查边界。

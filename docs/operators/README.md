@@ -92,3 +92,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 新增说明使用[算子模板](../templates/operator.md)，负责人和接收评审方登记在[负责人表](../contributing/ownership.md)。**每次修改都必须在同一PR完整核对并同步接口文档和示例**；逐项执行[新增与修改文件清单、完整性要求和提交前必查表](maintenance.md)，不得遗漏相关页面、公共字段、案例、输出或链接。
 
 图示与位置核对日期：2026-10-29；基线：[main ce7209f](https://github.com/intellistream/auto-research-report/blob/ce7209f480de4016631cf316abb130e2ccc61343/README.md#当前算子图)。这是图示核对记录，各详情页的接口源码基线另行保留；模型案例为fake/fixture，不代表真实服务质量。
+
+## 独立报告交付入口
+
+[assemble-report](../daily-report-assembly.md) 直接消费已交付的目标 Card 文件，不是新增 SAGE 算子；现有18类算子及图中连接计数不变。它不经过 RenderDraft/ReportReviewLoopOperator；真实上游尚未输出新增展示字段。

@@ -209,3 +209,11 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 - [Qwen 模型说明](https://huggingface.co/Qwen/Qwen3.5-35B-A3B)：模型接口与思考模式参数。
 
 本仓库不收录个人密钥、群聊记录或非公开研究材料。开源范围与许可证由项目负责人另行确定。
+
+## 已交付 Card 的十章日报初版
+
+`assemble-report` 已接通目标交付文件到当天章首导语、动态分组、程序验证、固定母版填号与 Markdown/Word 导出。见[运行说明](docs/daily-report-assembly.md)及[暂定接口](docs/contracts/daily-report.md)。生产入口已接通：`run --daily-report` 或 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model`。完整正文优先采用 Card.report_content.text，缺失时明确标记已有分析投影。见[生产接口](docs/contracts/agent-report-handoff.md#2026-11-04-生产链集成)。
+
+初版输入0.1、报告/冻结响应0.3。正文只按交付章节收录，图中多位置不复制正文；输入的跨条目引用使用稳定PR身份。分组、标题、导语及归纳仍有语义质量问题，详见运行说明中的已知限制；当前保持Draft。
+
+2026-11-03，图片与图题居中、动态章首导语及精简开篇归纳的当前实测效果经用户确认为初版基准。旧输入/报告协议保持兼容，2026-11-04 已加入真实上游适配；模型能力限制继续保留；固定离线案例仍用于程序回归，不替代真实模型质量验收。

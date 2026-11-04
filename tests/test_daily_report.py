@@ -1,0 +1,658 @@
+"""Report-only chain regressions. Fixtures are synthetic; no personal key or HTTP."""
+
+import copy
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from sage_vllm_daily.agents.harness import LLMClient
+from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.contracts.daily_report import DailyReportInput, GroupReply
+from sage_vllm_daily.daily_report.adapter import adapt_cards
+from sage_vllm_daily.daily_report.assembly import assemble, validate_report
+from sage_vllm_daily.daily_report.diagram import fill
+from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
+from sage_vllm_daily.daily_report.render import blocks, markdown, verify_exports
+from sage_vllm_daily.orchestration.daily_report import (
+    DailyReportFailed,
+    input_hash,
+    run_daily_report,
+    verify_diagram,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+INPUT = ROOT / "examples/daily-report/input.json"
+RESPONSES = ROOT / "examples/daily-report/responses.json"
+MASTER = ROOT / "src/sage_vllm_daily/daily_report/master.svg"
+
+
+def fixture():
+    batch = DailyReportInput.model_validate_json(INPUT.read_text(encoding="utf-8"))
+    replies = json.loads(RESPONSES.read_text(encoding="utf-8"))
+    return batch, replies
+
+
+def test_ordering_chapter_isolation_numbering_and_source_preservation():
+    batch, replies = fixture()
+    original = batch.model_dump(mode="json")
+    generator = ReplayGenerator(replies)
+    report = assemble(batch, generator)
+    cards = adapt_cards(batch)
+    for key, ids in generator.calls:
+        assert ids == [c.card_id for c in cards if c.content.chapter == key]
+    assert len(generator.calls) == 5  # four grouping calls plus a paper-introduction call
+    assert report.chapters[0].groups[0].title == "省去权重重复复制"
+    assert [e.card.card_id for e in report.chapters[1].groups[0].entries] == ["q-2", "q-1"]
+    assert report.numbers == {
+        "s-v": "V1",
+        "s-a": "A1",
+        "q-2": "V2",
+        "q-1": "A2",
+        "f-1": "V3",
+        "o-1": "V4",
+        "o-2": "A3",
+        "p-1": "P1",
+    }
+    assert report.diagram_numbers["output_return"] == ["V4"]
+    assert report.diagram_numbers["resource_reclaim"] == ["A3"]
+    assert report.diagram_numbers["decode"] == ["V3", "P1"]
+    assert not report.chapters[4].groups and not report.chapters[4].intro
+    assert "见七 Decode" not in markdown(report)
+    field_blocks = [b for b in blocks(report) if b.kind == "field"]
+    assert len(field_blocks) == 3 * len(cards)
+    assert "环节定位" not in markdown(report)
+    assert batch.model_dump(mode="json") == original
+    reversed_batch = batch.model_copy(update={"cards": list(reversed(batch.cards))})
+    assert input_hash(reversed_batch) == input_hash(batch)
+    assert assemble(reversed_batch, ReplayGenerator(replies)) == report
+    # Model permutations must not affect the final order.
+    for value in replies["groups"].values():
+        value["groups"].reverse()
+        for group in value["groups"]:
+            group["card_ids"].reverse()
+    assert assemble(batch, ReplayGenerator(replies)) == report
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda r: r["groups"].pop(),
+        lambda r: r["groups"][0]["card_ids"].append("s-v"),
+        lambda r: r["groups"][0]["card_ids"].append("q-1"),
+        lambda r: r["groups"][0]["card_ids"].append("invented"),
+        lambda r: r["groups"][0].update(title="   "),
+        lambda r: r["groups"][0].update(title="# 标题"),
+        lambda r: r["groups"][0].update(title="1. 标题"),
+        lambda r: r["groups"][0].update(title="一、标题"),
+        lambda r: r["groups"][0].update(title="（一）标题"),
+        lambda r: r["groups"][0].update(body="forbidden"),
+        lambda r: r["groups"][0].update(card_ids="s-v"),
+        lambda r: r["groups"][0].update(card_ids=[3]),
+        lambda r: r.update(chapter="startup"),
+        lambda r: r["groups"][1].update(title=r["groups"][0]["title"]),
+        lambda r: r["groups"][1].update(title="  " + r["groups"][0]["title"] + "  "),
+    ],
+)
+def test_invalid_model_groups_fail_without_silently_dropping_cards(mutate):
+    batch, replies = fixture()
+    mutate(replies["groups"]["startup"])
+    with pytest.raises(ValueError):
+        assemble(batch, ReplayGenerator(replies))
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("chapter", "unknown"),
+        ("diagram_nodes", []),
+        ("diagram_nodes", ["output"]),
+        ("diagram_nodes", ["decode", "decode"]),
+        ("problem", ""),
+        ("source_links", [{"label": "bad", "url": "javascript:alert(1)"}]),
+    ],
+)
+def test_provisional_handoff_rejects_unreadable_structure(field, value):
+    batch, _ = fixture()
+    batch.cards[0]["report_content"][field] = value
+    with pytest.raises(ValueError):
+        adapt_cards(batch)
+
+
+def test_no_fabricated_extension_or_merging_duplicate_work():
+    batch, _ = fixture()
+    del batch.cards[0]["report_content"]
+    with pytest.raises(KeyError):
+        adapt_cards(batch)
+    batch, _ = fixture()
+    duplicate = copy.deepcopy(batch.cards[-1])
+    duplicate["event"]["event_id"] = "other-version"
+    batch.cards.append(duplicate)
+    with pytest.raises(ValueError, match="one work"):
+        adapt_cards(batch)
+
+
+@pytest.mark.parametrize(
+    "change", ["original", "number", "diagram", "chapter", "intro", "group_order"]
+)
+def test_report_validation_detects_mutation(change):
+    batch, replies = fixture()
+    report = assemble(batch, ReplayGenerator(replies))
+    if change == "original":
+        report.chapters[0].groups[0].entries[0].card.content.effects_and_limits += "改变"
+    elif change == "number":
+        report.chapters[0].groups[0].entries[0].number = "V9"
+    elif change == "diagram":
+        report.diagram_numbers["decode"].pop()
+    elif change == "chapter":
+        report.chapters.reverse()
+    elif change == "group_order":
+        report.chapters[0].groups.reverse()
+    else:
+        report.chapters[4].intro = "不应从图中位置复制正文条目。"
+    with pytest.raises(ValueError):
+        validate_report(report, adapt_cards(batch))
+
+
+@pytest.mark.parametrize(
+    "bad_summary",
+    [
+        " ",
+        None,
+        {"paragraphs": []},
+        "## 一 本日归纳\n正文",
+        "```json\n{}\n```",
+        '{"summary":"正文"}',
+    ],
+)
+def test_summary_is_complete_plain_body(bad_summary):
+    batch, replies = fixture()
+    replies["summary"] = bad_summary
+    with pytest.raises(ValueError):
+        assemble(batch, ReplayGenerator(replies))
+
+
+def test_empty_batch_has_no_model_calls_and_keeps_all_ten_sections():
+    batch, replies = fixture()
+    batch.cards = []
+
+    class NeverCall:
+        def group(self, *args):
+            pytest.fail("empty chapter called model")
+
+        def summarize(self, *args):
+            pytest.fail("empty batch called model")
+
+    report = assemble(batch, NeverCall())
+    assert markdown(report).count("\n## ") == 10
+    assert not report.numbers and all(not ids for ids in report.diagram_numbers.values())
+    assert "来源范围见报告开头说明" in markdown(report)
+    batch.coverage_notice = None
+    batch.synthetic = False
+    assert "本日未收录新的相关论文。" in markdown(assemble(batch, NeverCall()))
+
+
+def test_same_card_can_be_regrouped_for_changed_peer_batch():
+    batch, replies = fixture()
+    first = assemble(batch, ReplayGenerator(replies))
+    # This tests no permanent categories/cache, not the model's semantic judgment.
+    second_batch = batch.model_copy(deep=True)
+    second_batch.cards = [
+        raw for raw in second_batch.cards if raw.get("event", {}).get("event_id") != "q-2"
+    ]
+    replies["groups"]["scheduling"] = {
+        "intro": "本节关注连续登记范围的组织。",
+        "groups": [{"title": "压缩连续登记范围", "card_ids": ["q-1"]}],
+    }
+    second = assemble(second_batch, ReplayGenerator(replies))
+    assert first.chapters[1].groups[0].title != second.chapters[1].groups[0].title
+    assert first.chapters[1].intro != second.chapters[1].intro
+    assert "## 四 请求接入与调度\n\n" + second.chapters[1].intro in markdown(second)
+
+
+def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
+    batch, replies = fixture()
+    requests = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        text = payload["messages"][1]["content"]
+        if "daily-summary" in text:
+            result = replies["summary"]
+        else:
+            key = next(
+                key for key in replies["groups"] if "group:" + key in text or "intro:" + key in text
+            )
+            result = replies["groups"][key]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": result
+                            if isinstance(result, str)
+                            else json.dumps(result, ensure_ascii=False),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"total_tokens": 10, "prompt_tokens": 5, "completion_tokens": 5},
+            },
+        )
+
+    with LLMClient(
+        ModelConfig("https://model.invalid/v1", "fake"),
+        transport=httpx.MockTransport(respond),
+        api_key="offline-key",
+    ) as client:
+        report = assemble(batch, ModelGenerator(client))
+        assert len(requests) == 6
+        assert all("tools" not in p for p in requests)
+        assert report.summary == replies["summary"]
+        assert "Final JSON schema" not in requests[-1]["messages"][0]["content"]
+        assert "支持身份" not in requests[-1]["messages"][1]["content"]
+        import html
+
+        supplied = json.loads(
+            html.unescape(
+                requests[-1]["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
+            )
+        )
+        assert set(supplied) == {"entries"}
+        assert len(supplied["entries"]) == len(batch.cards)
+        assert set(supplied["entries"][0]) == {
+            "chapter",
+            "title",
+            "problem",
+            "optimization",
+            "effects_and_limits",
+        }
+        # The summary sees original per-card causal context, never generated group titles.
+        assert report.chapters[0].groups[0].title not in json.dumps(supplied, ensure_ascii=False)
+        assert "offline-key" not in client.trace.to_jsonl()
+    with pytest.raises(ValueError):
+        GroupReply.model_validate_json('```json {"groups": []} ```')
+
+
+def test_diagram_capacity_static_structure_and_wrong_position(tmp_path):
+    batch, replies = fixture()
+    report = assemble(batch, ReplayGenerator(replies))
+    numbers = tmp_path / "numbers.json"
+    numbers.write_text(json.dumps(report.diagram_numbers), encoding="utf-8")
+    before = MASTER.read_bytes()
+    generated = tmp_path / "flow.svg"
+    fill(MASTER, numbers, generated)
+    verify_diagram(MASTER, generated, report.diagram_numbers)
+    assert MASTER.read_bytes() == before
+    wrong = copy.deepcopy(report.diagram_numbers)
+    wrong["decode"].pop()
+    with pytest.raises(ValueError):
+        verify_diagram(MASTER, generated, wrong)
+    numbers.write_text(
+        json.dumps({"pd_transfer": ["V" + str(i) for i in range(1, 80)]}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="fit"):
+        fill(MASTER, numbers, tmp_path / "overflow.svg")
+    with pytest.raises(ValueError, match="exists"):
+        fill(MASTER, numbers, generated)
+
+
+def test_end_to_end_offline_exports_failure_status_and_no_overwrite(tmp_path, monkeypatch):
+    pytest.importorskip("docx")
+    pytest.importorskip("resvg_py")
+    batch, replies = fixture()
+    output = tmp_path / "ok"
+    run_daily_report(INPUT, output, ReplayGenerator(replies))
+    status = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert status["status"] == "completed_program_checks"
+    assert status["semantic_quality"] == "not_assessed"
+    assert status["checks"]["page_layout"] == "not_checked_by_runtime"
+    assert status["checks"]["word_font_settings"] == "passed"
+    assert status["checks"]["word_figure_alignment"] == "passed"
+    report = assemble(batch, ReplayGenerator(replies))
+    verify_exports(report, output)
+    with pytest.raises(FileExistsError):
+        run_daily_report(INPUT, output, ReplayGenerator(replies))
+    (output / "report.md").write_text("tampered", encoding="utf-8")
+    with pytest.raises(ValueError, match="Markdown"):
+        verify_exports(report, output)
+    import sage_vllm_daily.orchestration.daily_report as chain
+
+    def broken(*args):
+        raise OSError("secret model response must never be logged")
+
+    monkeypatch.setattr(chain, "word", broken)
+    failed = tmp_path / "failed"
+    with pytest.raises(DailyReportFailed, match="word"):
+        run_daily_report(INPUT, failed, ReplayGenerator(replies))
+    manifest = json.loads((failed / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["status"] == "failed" and manifest["stage"] == "word"
+    assert (failed / "report.md").is_file() and not (failed / "report.docx").exists()
+    assert "secret model" not in (failed / "manifest.json").read_text(encoding="utf-8")
+
+
+def test_invalid_replay_and_input_have_terminal_failure_manifest(tmp_path):
+    _, replies = fixture()
+    replies["input_sha256"] = "other-version"
+    with pytest.raises(DailyReportFailed, match="input"):
+        run_daily_report(INPUT, tmp_path / "wrong-version", ReplayGenerator(replies))
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("not json", encoding="utf-8")
+    with pytest.raises(DailyReportFailed, match="input"):
+        run_daily_report(invalid, tmp_path / "invalid", ReplayGenerator(replies))
+    assert (
+        json.loads((tmp_path / "invalid/manifest.json").read_text(encoding="utf-8"))["status"]
+        == "failed"
+    )
+
+
+def test_json_schemas_and_packaged_master_are_synchronized():
+    from sage_vllm_daily.contracts.daily_report import DailyReport, ReportContent
+
+    for model in (DailyReportInput, ReportContent, DailyReport, GroupReply):
+        stored = json.loads(
+            (ROOT / f"examples/daily-report/{model.__name__}.schema.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert stored == model.model_json_schema()
+    assert (
+        MASTER.read_bytes() == (ROOT / "docs/templates/daily-report/flow/master.svg").read_bytes()
+    )
+
+
+def test_frozen_model_response_replay_and_multiline_source_round_trip(tmp_path):
+    pytest.importorskip("docx")
+    pytest.importorskip("resvg_py")
+    batch, replies = fixture()
+    card = batch.cards[-1]["report_content"]
+    card["problem"] = "第一行 & <文本> **原文**\n第二行 [条件](来源)\t制表"
+    card["source_links"].append(
+        {"label": "第二来源 & 边界", "url": "https://example.invalid/details?x=1&y=2"}
+    )
+    batch = DailyReportInput.model_validate(batch.model_dump(mode="json"))
+    replies["input_sha256"] = input_hash(batch)
+    source = tmp_path / "input.json"
+    source.write_text(batch.model_dump_json(), encoding="utf-8")
+    first = tmp_path / "first"
+    run_daily_report(source, first, ReplayGenerator(replies))
+    frozen = json.loads((first / "responses.json").read_text(encoding="utf-8"))
+    second = tmp_path / "second"
+    run_daily_report(source, second, ReplayGenerator(frozen))
+    assert (first / "report.md").read_bytes() == (second / "report.md").read_bytes()
+    assert (first / "numbers.json").read_bytes() == (second / "numbers.json").read_bytes()
+    assert (first / "report.json").read_bytes() == (second / "report.json").read_bytes()
+
+
+def test_cli_is_wired_to_real_offline_chain_and_returns_failure_code(tmp_path, monkeypatch, capsys):
+    from sage_vllm_daily.cli import main
+
+    args = [
+        "sage-daily",
+        "assemble-report",
+        "--input",
+        str(INPUT),
+        "--responses",
+        str(RESPONSES),
+        "--output",
+        str(tmp_path / "cli"),
+    ]
+    monkeypatch.setattr("sys.argv", args)
+    assert main() == 0
+    assert (tmp_path / "cli/report.docx").is_file()
+    monkeypatch.setattr("sys.argv", args)
+    assert main() == 2
+    assert "no completed run" in capsys.readouterr().err
+
+
+def test_partition_failure_records_specific_members_and_finishes(tmp_path):
+    _, replies = fixture()
+    replies["groups"]["startup"] = {
+        "intro": "本节关注启动准备中的重复工作。",
+        "groups": [{"title": "错误成员示例", "card_ids": ["s-v", "s-v", "unknown"]}],
+    }
+    with pytest.raises(DailyReportFailed):
+        run_daily_report(INPUT, tmp_path / "failed-partition", ReplayGenerator(replies))
+    manifest = json.loads((tmp_path / "failed-partition/manifest.json").read_text(encoding="utf-8"))
+    assert manifest["stage"] == "group:startup"
+    assert manifest["error_code"] == "group_members_not_exact_partition"
+    assert manifest["check_details"] == {
+        "missing_card_ids": ["s-a"],
+        "unknown_card_ids": ["unknown"],
+        "duplicate_card_ids": ["s-v"],
+    }
+    assert not (tmp_path / "failed-partition/report.md").exists()
+
+
+def test_plain_summary_is_inserted_whole_without_support_id_processing():
+    batch, replies = fixture()
+    replies["summary"] = "第一段：减少重复工作。\n\n第二段：保留已说明的验证边界。"
+    report = assemble(batch, ReplayGenerator(replies))
+    assert report.summary == replies["summary"]
+    body = markdown(report).split("## 一 本日归纳\n\n", 1)[1].split("\n## 二 ", 1)[0]
+    assert body == replies["summary"] + "\n"
+    assert isinstance(report.model_dump()["summary"], str)
+
+
+def test_previous_structured_summary_replay_is_explicitly_rejected():
+    _, replies = fixture()
+    replies.pop("schema_version")
+    replies["summary"] = {"paragraphs": [{"text": "旧正文", "card_ids": ["s-v"]}]}
+    with pytest.raises(ValueError, match="0.3"):
+        ReplayGenerator(replies)
+
+
+@pytest.mark.parametrize(
+    "require_json,content,finish,passes",
+    [
+        (False, "完整正文。\n\n第二段。", "stop", True),
+        (True, "完整正文。", "stop", False),
+        (False, "被截断的正文", "length", False),
+        (False, "泄露 offline-key", "stop", False),
+    ],
+)
+def test_shared_transport_plain_mode_retains_stop_and_credential_guards(
+    require_json, content, finish, passes
+):
+    from sage_vllm_daily.agents.harness import Budget, HarnessError
+
+    def respond(request):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"role": "assistant", "content": content}, "finish_reason": finish}
+                ],
+                "usage": {"total_tokens": 5},
+            },
+        )
+
+    with LLMClient(
+        ModelConfig("https://model.invalid/v1", "fake"),
+        transport=httpx.MockTransport(respond),
+        api_key="offline-key",
+    ) as client:
+
+        def action():
+            return client.complete(
+                "research",
+                [{"role": "user", "content": "正文"}],
+                Budget("summary"),
+                require_json=require_json,
+            )
+
+        if passes:
+            assert action().message["content"] == content
+        else:
+            with pytest.raises(HarnessError):
+                action()
+        assert "offline-key" not in client.trace.to_jsonl()
+
+
+@pytest.mark.parametrize("target", ["defaults", "heading", "linked_heading", "text_run"])
+def test_word_font_theme_overrides_are_rejected(tmp_path, target):
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile
+
+    pytest.importorskip("docx")
+    pytest.importorskip("resvg_py")
+    batch, replies = fixture()
+    output = tmp_path / "fonts"
+    run_daily_report(INPUT, output, ReplayGenerator(replies))
+    report = assemble(batch, ReplayGenerator(replies))
+    path = output / "report.docx"
+    with ZipFile(path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    part = "word/document.xml" if target == "text_run" else "word/styles.xml"
+    root = ET.fromstring(parts[part])
+    selectors = {
+        "defaults": f"{w}docDefaults/{w}rPrDefault/{w}rPr/{w}rFonts",
+        "heading": f"{w}style[@{w}styleId='Heading3']/{w}rPr/{w}rFonts",
+        "linked_heading": f"{w}style[@{w}styleId='Heading3Char']/{w}rPr/{w}rFonts",
+        "text_run": f".//{w}r/{w}rPr/{w}rFonts",
+    }
+    # An explicit font alongside eastAsiaTheme reproduces the original defect:
+    # office applications can choose the theme font instead of Microsoft YaHei.
+    fonts = root.find(selectors[target])
+    assert fonts is not None and fonts.get(w + "eastAsia") == "Microsoft YaHei"
+    fonts.set(w + "eastAsiaTheme", "majorEastAsia")
+    parts[part] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    with ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    with pytest.raises(ValueError, match="Word font"):
+        verify_exports(report, output)
+
+
+def test_chinese_report_round_trip_with_legacy_windows_encoding(tmp_path, monkeypatch):
+    pytest.importorskip("docx")
+    pytest.importorskip("resvg_py")
+    original_open = Path.open
+
+    def legacy_open(path, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+        if "b" not in mode and encoding in (None, "locale"):
+            encoding = "cp1252"
+        return original_open(path, mode, buffering, encoding, errors, newline)
+
+    monkeypatch.setattr(Path, "open", legacy_open)
+    # Prove that the simulated default reproduces the Windows CI failure.
+    with pytest.raises(UnicodeDecodeError):
+        with INPUT.open(encoding="locale") as stream:
+            stream.read()
+    batch, replies = fixture()
+    problem = "中文编码样例：第一行\n第二行"
+    batch.cards[-1]["report_content"]["problem"] = problem
+    replies["input_sha256"] = input_hash(batch)
+    source = tmp_path / "input.json"
+    source.write_text(batch.model_dump_json(), encoding="utf-8")
+    output = tmp_path / "report"
+    run_daily_report(source, output, ReplayGenerator(replies))
+    report = assemble(batch, ReplayGenerator(replies))
+    verify_exports(report, output)
+    assert "中文编码样例" in (output / "report.md").read_text(encoding="utf-8")
+    assert json.loads((output / "manifest.json").read_text(encoding="utf-8"))["status"] == (
+        "completed_program_checks"
+    )
+
+
+@pytest.mark.parametrize("intro", [" ", "第一句。\n第二句。", "## 章标题", '{"intro":"正文"}'])
+def test_chapter_introduction_must_be_nonempty_plain_paragraph(intro):
+    batch, replies = fixture()
+    replies["groups"]["startup"]["intro"] = intro
+    with pytest.raises(ValueError):
+        assemble(batch, ReplayGenerator(replies))
+
+
+def test_papers_have_daily_introduction_without_subgroups():
+    batch, replies = fixture()
+    report = assemble(batch, ReplayGenerator(replies))
+    assert report.chapters[-1].intro == replies["groups"]["papers"]["intro"]
+    paper_text = markdown(report).split("## 十 论文", 1)[1]
+    assert "P1 " in paper_text and "### （" not in paper_text
+    replies["groups"]["papers"]["groups"] = [{"title": "不应创建的分组", "card_ids": ["p-1"]}]
+    with pytest.raises(ValueError, match="subgroups"):
+        assemble(batch, ReplayGenerator(replies))
+
+
+def test_stable_pr_reference_survives_display_renumbering():
+    batch, replies = fixture()
+    raw = next(card for card in batch.cards if card.get("event", {}).get("event_id") == "f-1")
+    source, target, earlier = (copy.deepcopy(raw) for _ in range(3))
+    for card, identity, number in (
+        (source, "reference-source", 64983),
+        (target, "reference-target", 64980),
+        (earlier, "earlier-work", 60000),
+    ):
+        card["event"].update(event_id=identity, pr_number=number)
+    source["report_content"]["effects_and_limits"] = "在 vLLM PR #64980 的合成前置改动基础上验证。"
+    batch.cards = [source, target]
+    replies["groups"] = {
+        "prefill": {
+            "intro": "本节关注减少合成计算中的重复工作。",
+            "groups": [{"title": "合成方法", "card_ids": ["reference-source", "reference-target"]}],
+        }
+    }
+    first = assemble(batch, ReplayGenerator(replies))
+    batch.cards.append(earlier)
+    replies["groups"]["prefill"]["groups"] = [
+        {"title": "合成条目" + str(i), "card_ids": [identity]}
+        for i, identity in enumerate(["reference-source", "reference-target", "earlier-work"])
+    ]
+    second = assemble(batch, ReplayGenerator(replies))
+    assert first.numbers["reference-target"] == "V1"
+    assert second.numbers["reference-target"] == "V2"
+    for report in (first, second):
+        entry = next(
+            e
+            for ch in report.chapters
+            for g in ch.groups
+            for e in g.entries
+            if e.card.card_id == "reference-source"
+        )
+        assert (
+            entry.card.content.effects_and_limits == source["report_content"]["effects_and_limits"]
+        )
+        assert r"PR \#64980" in markdown(report)
+        assert not report.chapters[4].groups and not report.chapters[4].intro
+        assert "见七 Decode" not in markdown(report)
+        assert report.numbers["reference-target"] in report.diagram_numbers["prefill"]
+        assert report.numbers["reference-target"] in report.diagram_numbers["decode"]
+
+
+@pytest.mark.parametrize("target", ["image", "caption"])
+def test_word_figure_and_caption_must_be_centered(tmp_path, target):
+    from xml.etree import ElementTree as ET
+    from zipfile import ZipFile
+
+    pytest.importorskip("docx")
+    pytest.importorskip("resvg_py")
+    batch, replies = fixture()
+    output = tmp_path / "alignment"
+    run_daily_report(INPUT, output, ReplayGenerator(replies))
+    report = assemble(batch, ReplayGenerator(replies))
+    path = output / "report.docx"
+    with ZipFile(path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    root = ET.fromstring(parts["word/document.xml"])
+    for paragraph in root.iter(w + "p"):
+        is_image = paragraph.find(".//" + w + "drawing") is not None
+        text = "".join(t.text or "" for t in paragraph.iter(w + "t"))
+        if (target == "image" and is_image) or (target == "caption" and text.startswith("图 1 ")):
+            alignment = paragraph.find(w + "pPr/" + w + "jc")
+            assert alignment is not None and alignment.get(w + "val") == "center"
+            alignment.set(w + "val", "left")
+            break
+    else:
+        pytest.fail("expected figure/caption not found")
+    parts["word/document.xml"] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    with ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    with pytest.raises(ValueError, match="not centered"):
+        verify_exports(report, output)
