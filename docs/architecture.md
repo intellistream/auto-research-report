@@ -14,7 +14,7 @@
 
 最近核对：**2026-11-03，PR/论文统一 subject 与版本化证据交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件；`run --collection` / `run --collect` 将 GitHub 事件按 PR 聚合、将 arXiv 事件按论文 ID+固定版本聚合，每个 subject 生成一张分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
-采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把GitHub采集、回放、按PR聚合、首次分析和出稿串联，并默认归档实际patch；arXiv仍未进入首次分析。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
+采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collection` / `run --collect` 已将归档的 GitHub PR 和固定版本 arXiv 论文接入统一首次分析链：分别生成 `PullRequestSubject` 与 `PaperSubject`，保留证据身份和失败状态；`run --collect` 对 GitHub 默认归档实际 patch。真实来源是否完整以各次采集归档的状态为准，不能用离线通过代替真实 arXiv 成功验收。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
 
 ![当前算子图：主流程从左向右，旁路在上、返工循环在下](images/current-operator-graph.svg)
 
