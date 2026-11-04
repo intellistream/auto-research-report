@@ -41,6 +41,9 @@ def agent_for(outputs):
 
 def proposal(**changes):
     return {
+        "primary_change": "Common model compute",
+        "primary_span_id": "s1",
+        "context_only": "None",
         "section_id": "decode",
         "reason": "Common model compute.",
         "evidence_span_ids": ["s1"],
@@ -92,7 +95,7 @@ def test_live_two_calls_isolate_schema_and_share_budget(snapshot, annotation):
     short_system = calls[0]["messages"][0]["content"]
     body_system = calls[1]["messages"][0]["content"]
     assert "performance_summary" not in short_system and '"category"' not in short_system
-    assert '"report_section"' not in body_system and "stage-role-v2" not in body_system
+    assert '"report_section"' not in body_system and "stage-role-v4" not in body_system
     assert payload_of(calls[0])["source_kind"] == "pr"
     assert "source_spans" not in payload_of(calls[1])
     assert calls[0]["max_tokens"] == 512

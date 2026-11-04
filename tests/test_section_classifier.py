@@ -72,12 +72,102 @@ def classifier(card, outputs, max_tokens=10000):
 
 
 def response(decision="supported", section_id="papers", refs=None):
+    raw = role_response(section_id, refs=refs)
+    raw.pop("section_id")
+    raw["supported"] = decision == "supported"
+    return raw
+
+
+def role_response(section_id="papers", primary="s1", refs=None):
     return dict(
-        decision=decision,
+        primary_change="Primary source operation",
+        primary_span_id=primary,
+        context_only="No distinct incidental capability",
         section_id=section_id,
-        reason="Source supports role",
+        reason="Source establishes the primary responsibility",
         evidence_span_ids=["s1"] if refs is None else refs,
     )
+
+
+@pytest.mark.parametrize("missing", ["absent", "null"])
+def test_empty_candidate_uses_proposal_then_review_without_status_protocol(card, missing):
+    card.report_section = (
+        None
+        if missing == "absent"
+        else ReportSectionAssignment(
+            section_id=None, reason="Placement missing", status="needs_review"
+        )
+    )
+    agent, requests = classifier(card, [role_response(), response()])
+    result = agent.verify(card)
+    assert valid_section_verification(result)
+    first = json.loads(requests[0]["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
+    second = json.loads(requests[1]["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
+    assert "candidate" not in first
+    assert second["candidate"] == {"section_id": "papers"}
+    assert "decision" not in requests[0]["messages"][0]["content"]
+    assert agent.budget.tokens == 40
+
+
+def test_primary_evidence_must_be_selected_and_cited(pr_card):
+    bad = response(section_id="prefill")
+    bad["primary_span_id"] = "invented"
+    agent, requests = classifier(pr_card, [bad])
+    result = agent.verify(pr_card)
+    assert not valid_section_verification(result)
+    assert len(requests) == 1
+
+
+def test_review_cannot_anchor_on_old_rationale(pr_card):
+    pr_card.report_section.reason = "Unfounded decoder-only rationale"
+    agent, requests = classifier(pr_card, [response(section_id="prefill")])
+    result = agent.verify(pr_card)
+    assert valid_section_verification(result)
+    assert "Unfounded decoder-only rationale" not in json.dumps(requests)
+
+
+def test_rejected_existing_class_is_reproposed_not_immediately_confirmed(pr_card):
+    denied = role_response()
+    denied.pop("section_id")
+    denied["supported"] = False
+    agent, requests = classifier(pr_card, [denied, role_response("decode")])
+    result = agent.verify(pr_card)
+    assert result.report_section.section_id == "decode"
+    assert result.report_section.status == "proposed"
+    assert not valid_section_verification(result)
+    assert len(requests) == 2
+
+
+def test_approval_cannot_select_a_different_class(pr_card):
+    raw = role_response("decode")
+    raw["supported"] = True
+    agent, requests = classifier(pr_card, [raw])
+    with pytest.raises(HarnessError):
+        agent.verify(pr_card)
+    assert pr_card.report_section.section_id == "prefill"
+    assert len(requests) == 1
+
+
+def test_rejected_candidate_survives_reproposal_budget_failure(pr_card):
+    before = pr_card.model_dump(exclude={"report_section"})
+    agent, requests = classifier(pr_card, [response("reclassify")], max_tokens=20)
+    result = agent.verify(pr_card)
+    assert result.report_section.section_id == pr_card.report_section.section_id
+    assert result.report_section.status == "proposed"
+    assert not valid_section_verification(result)
+    assert result.model_dump(exclude={"report_section"}) == before
+    assert len(requests) == 1
+    assert agent.trace.records[-1]["reason"] == "BudgetExceeded"
+
+
+@pytest.mark.parametrize("unsupported_boolean", ["false", 1, None])
+def test_approval_requires_real_boolean(card, unsupported_boolean):
+    raw = response()
+    raw["supported"] = unsupported_boolean
+    agent, requests = classifier(card, [raw])
+    with pytest.raises(HarnessError):
+        agent.verify(card)
+    assert len(requests) == 1
 
 
 def test_receipt_and_only_placement_changes(card):
@@ -94,26 +184,26 @@ def test_receipt_and_only_placement_changes(card):
     assert "category" not in wire
 
 
-@pytest.mark.parametrize(
-    "bad", [response(section_id="decode"), response(section_id="prefill", refs=["missing"])]
-)
-def test_invalid_support_cannot_confirm(pr_card, bad):
-    card = pr_card
-    agent, requests = classifier(card, [bad])
-    result = agent.verify(card)
+def test_invalid_support_cannot_confirm(pr_card):
+    agent, requests = classifier(pr_card, [response(refs=["missing"])])
+    result = agent.verify(pr_card)
     assert not valid_section_verification(result)
     assert result.report_section.status != "confirmed"
     assert len(requests) == 1
 
 
-def test_correction_independently_verified(pr_card):
+def test_correction_requires_later_independent_approval(pr_card):
     agent, requests = classifier(
-        pr_card, [response("reclassify", "decode"), response(section_id="decode")]
+        pr_card, [response("reclassify"), role_response("decode"), response()]
     )
-    result = agent.verify(pr_card)
-    assert result.report_section.section_id == "decode"
-    assert valid_section_verification(result)
+    revised = agent.verify(pr_card)
+    assert revised.report_section.section_id == "decode"
+    assert revised.report_section.status == "proposed"
+    assert not valid_section_verification(revised)
     assert len(requests) == 2
+    result = agent.verify(revised)
+    assert valid_section_verification(result)
+    assert len(requests) == 3
     assert result.model_dump(exclude={"report_section"}) == pr_card.model_dump(
         exclude={"report_section"}
     )
@@ -134,8 +224,7 @@ def test_same_section_replaces_unsupported_exclusive_reason(pr_card):
 
 
 def test_proposal_short_schema_and_shared_budget(pr_card):
-    raw = response(section_id="prefill")
-    raw.pop("decision")
+    raw = role_response("prefill")
     agent, requests = classifier(pr_card, [raw])
     result = agent.propose(pr_card.event, pr_card.evidence_items)
     assert result.status == "proposed"
@@ -165,7 +254,7 @@ def test_proposal_requires_all_fields_and_no_writer_fields(pr_card):
 
 
 def test_empty_source_cannot_be_classified(pr_card):
-    raw = dict(section_id="prefill", reason="Unsupported guess", evidence_span_ids=["s1"])
+    raw = role_response("prefill")
     agent, requests = classifier(pr_card, [raw])
     result = agent.propose(pr_card.event, [])
     assert result.section_id is None and result.status == "needs_review"
@@ -221,12 +310,12 @@ def test_second_transport_failure_retains_candidate(card):
     calls = []
 
     def run(payload, **kwargs):
-        from sage_vllm_daily.agents.section import _PaperVerification
+        from sage_vllm_daily.agents.section import _PaperProposal
 
         calls.append(payload)
         if len(calls) == 2:
             raise httpx.ReadTimeout("offline failure")
-        return _PaperVerification(**response("reclassify"))
+        return _PaperProposal(**role_response())
 
     agent._run = run
     result = agent.verify(card)
@@ -237,7 +326,7 @@ def test_second_transport_failure_retains_candidate(card):
 
 def test_missing_candidate_requires_independent_support(card):
     card.report_section = None
-    agent, requests = classifier(card, [response("reclassify"), response()])
+    agent, requests = classifier(card, [role_response(), response()])
     result = agent.verify(card)
     assert valid_section_verification(result)
     assert len(requests) == 2
@@ -245,7 +334,7 @@ def test_missing_candidate_requires_independent_support(card):
 
 def test_second_call_budget_failure_retains_proposal(card):
     card.report_section = None
-    agent, requests = classifier(card, [response("reclassify")], max_tokens=20)
+    agent, requests = classifier(card, [role_response()], max_tokens=20)
     result = agent.verify(card)
     assert result.report_section.section_id == "papers"
     assert result.report_section.status == "proposed"
@@ -283,3 +372,14 @@ def test_compact_sources_exact_bounded_and_omission_visible(card):
     assert all("|" not in s["text"] and "print" not in s["text"] for s in spans)
     assert payload["omitted"] and payload["truncated"]
     assert owners == {"s1": "excerpt"}
+
+
+def test_change_heading_keeps_implementation_list_in_compact_source(card):
+    implementation = (
+        "This change:\r\n\r\n- Bind shared graph input indices.\r\n- Reuse buffers for all groups."
+    )
+    card.evidence_items[0].text = "Current background " + "x" * 4830 + "\r\n\r\n" + implementation
+    payload, _ = compact_section_input(card)
+    assert any(implementation in span["text"] for span in payload["source_spans"])
+    assert all(span["text"] in card.evidence_items[0].text for span in payload["source_spans"])
+    assert sum(len(span["text"]) for span in payload["source_spans"]) <= 5000

@@ -28,7 +28,7 @@ SECTION_DEFINITIONS = (
     ("output_reclamation", "九 输出返回与资源回收"),
     ("papers", "十 论文"),
 )
-SECTION_POLICY_REVISION = "stage-role-v2"
+SECTION_POLICY_REVISION = "stage-role-v4"
 
 
 class SectionVerification(Contract):
@@ -122,11 +122,11 @@ def classification_rules() -> str:
             "常规模型计算归decode；草稿与专用验证归speculative_decoding；"
             "输出流式返回及请求结束释放归output_reclamation。论文实体才归papers，PR引用论文仍是PR。"
             "视觉图共享缓冲区归接入准备；共用Mamba图输入索引归调度，不因帮助推测而归验证。"
-            "决策策略stage-role-v2：先判主要功能职责，再判阶段。共享模型计算只有在当前改动"
+            "决策策略stage-role-v4：先判主要功能职责，再判阶段。共享模型计算只有在当前改动"
             "可归因的阶段证据表明主要收益或主要修改面向prefill时归prefill；历史profiling、"
             "背景基准或范围外的旧prefill测试不能证明本次改动主要面向prefill。"
             "来源明确证明通用模型计算且无当前主导阶段时归decode；不能证明职责或范围时返回null。"
             "保留原文阶段标签、否定和共享范围限定，不把普通collective通信当成P/D缓存交接。"
-            "此策略修订语义裁决但保持inference-v1栏目ID和标题。"
+            "主要改动对象的直接职责优先于执行位置、收益场景和附带兼容能力。在D端拉取P端KV仍属P/D交接，不是因为运行在decode就归decode；图输入与索引的整理、持久缓冲区绑定属调度准备，不因支持推测而归草稿验证。量化算子和缓存格式即使顺带由现有P/D链路传输，也不等于改动主体是P/D交接。此策略修订判断流程但保持inference-v1栏目ID和标题及既有裁定。"
         )
     )

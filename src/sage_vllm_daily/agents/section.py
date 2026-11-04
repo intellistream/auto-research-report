@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import httpx
+from pydantic import StrictBool
 
 from sage_vllm_daily.agents import AgentHarness, Budget, HarnessError, LLMClient, RoleConfig, Trace
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
@@ -21,25 +22,36 @@ from sage_vllm_daily.contracts.report_sections import (
 PRSectionId = Literal[tuple(section for section in get_args(SectionId) if section != "papers")]
 
 
-class _Proposal(Contract):
+class _RoleEvidence(Contract):
+    primary_change: NonEmptyText
+    primary_span_id: NonEmptyText | None
+    context_only: NonEmptyText
+    reason: NonEmptyText
+    evidence_span_ids: list[NonEmptyText]
+
+
+class _Proposal(_RoleEvidence):
     section_id: PRSectionId | None
-    reason: NonEmptyText
-    evidence_span_ids: list[NonEmptyText]
 
 
-class _Verification(_Proposal):
-    decision: Literal["supported", "reclassify", "insufficient"]
-
-
-# Papers are entity types; this separate schema cannot let a PR become a paper.
-class _PaperProposal(Contract):
+class _PaperProposal(_RoleEvidence):
     section_id: Literal["papers"] | None
-    reason: NonEmptyText
-    evidence_span_ids: list[NonEmptyText]
 
 
-class _PaperVerification(_PaperProposal):
-    decision: Literal["supported", "reclassify", "insufficient"]
+class _Approval(_RoleEvidence):
+    supported: StrictBool
+
+
+_SECTION_CHECKS = {
+    "startup_model_prep": "直接改动是否是加载、初始化、编译预热或权重更新？运行中的内核优化不是启动。",
+    "request_scheduling": "直接改动是否为输入校验、视觉编码、调度GC、CPU执行计划或图输入索引准备？P/D专用交接、模型内核计算和设备内存优化不是此类。",
+    "prefill": "是否直接优化输入上下文的模型计算，或本次匹配证据证明共用计算的主要收益在Prefill？视觉编码属于接入；历史profiling和通用内核名不能证明本次阶段侧重。",
+    "pd_cache_handoff": "是否直接改变P/D两端KV交接的选块、拉取、传输或同步？普通CPU/GPU卸载不是P/D；仅新格式能够被现有P/D链路携带也不是。",
+    "decode": "是否直接改动模型算子、量化、常规模型执行或其设备内存管理？D端从P拉取KV和复用前缀是交接职责，不因位于Decode进程而成为常规模型计算；主机元数据准备和视觉编码也不属于此类。",
+    "speculative_decoding": "是否直接改变草稿生成或专用验证算法？共享图输入索引、缓冲区绑定和通用采样，即使支持推测或在推测场景收益高，也不能仅因此归本类。",
+    "output_reclamation": "是否直接改变输出返回、流式响应或请求结束的资源回收？执行前的调度GC不是结束回收。",
+    "papers": "来源是否是论文实体？PR引用论文不能归入论文。",
+}
 
 
 def compact_section_input(event_or_card, evidence=None):
@@ -74,7 +86,27 @@ def compact_section_input(event_or_card, evidence=None):
                 fenced = not fenced
         blocks.append("".join(lines))
         for block in blocks:
-            for para in re.split(r"(?:\r?\n[ \t]*){2,}", block):
+            # Keep a heading and its first explanation/list as one verbatim
+            # unit. Include original separators so provenance stays exact.
+            parts = re.split(r"((?:\r?\n[ \t]*){2,})", block)
+            paragraphs = []
+            index = 0
+            while index < len(parts):
+                para = parts[index]
+                heading = para.strip()
+                if (
+                    len(heading) < 160
+                    and "\n" not in heading
+                    and (heading.startswith("#") or heading.endswith((":", "：")))
+                    and index + 2 < len(parts)
+                    and parts[index + 2].strip()
+                    and not parts[index + 2].lstrip().startswith("#")
+                ):
+                    para += parts[index + 1] + parts[index + 2]
+                    index += 2
+                paragraphs.append(para)
+                index += 2
+            for para in paragraphs:
                 para = para.strip()
                 if not para:
                     continue
@@ -98,6 +130,12 @@ def compact_section_input(event_or_card, evidence=None):
                         )
                     )
                 )
+                if re.match(
+                    r"(?:#+\s*)?(?:this change|changes|implementation|what changed)\s*[:：]?\s*\r?\n",
+                    para,
+                    re.I,
+                ):
+                    priority = 2
                 candidates.append((-priority, item_index, len(candidates), item.item_id, para))
     selected, size = [], 0
     for entry in sorted(candidates):
@@ -130,13 +168,11 @@ class SectionClassifier:
 
     def _run(self, payload, *, verify=False):
         paper = payload["source_kind"] == "paper"
-        schema = (
-            (_PaperVerification if paper else _Verification)
-            if verify
-            else (_PaperProposal if paper else _Proposal)
-        )
+        schema = _Approval if verify else (_PaperProposal if paper else _Proposal)
         prompt_file = "section_verify.md" if verify else "section_classify.md"
         system = (Path(__file__).with_name("prompts") / prompt_file).read_text("utf-8")
+        if verify:
+            system += "\n本次必须核对的问题：" + _SECTION_CHECKS[payload["candidate"]["section_id"]]
         with LLMClient(
             self.config,
             client=self.client,
@@ -156,6 +192,12 @@ class SectionClassifier:
     def _assignment(self, raw, owners):
         if any(ref not in owners for ref in raw.evidence_span_ids):
             raise ValueError("Unknown classification span")
+        if raw.primary_span_id is not None and (
+            raw.primary_span_id not in owners or raw.primary_span_id not in raw.evidence_span_ids
+        ):
+            raise ValueError("Primary responsibility must cite a selected source span")
+        if raw.section_id is not None and raw.primary_span_id is None:
+            raise ValueError("Classification requires primary responsibility evidence")
         refs = list(dict.fromkeys(owners[ref] for ref in raw.evidence_span_ids))
         if raw.section_id is not None and not refs:
             raise ValueError("Classification needs actual source spans")
@@ -196,13 +238,27 @@ class SectionClassifier:
         if candidate is not None:
             candidate.verification = None
             candidate.status = "proposed" if candidate.section_id else "needs_review"
+        needs_proposal = candidate is None or candidate.section_id is None
         for attempt in range(2):
-            payload["candidate"] = (
-                candidate.model_dump(exclude={"status", "verification"}) if candidate else None
-            )
+            has_candidate = not needs_proposal
+            # An empty placement is a proposal task, not an approval task.
+            # The old rationale is not evidence and must not anchor the reviewer.
+            if has_candidate:
+                payload["candidate"] = {"section_id": candidate.section_id}
+            else:
+                payload.pop("candidate", None)
             try:
-                raw = self._run(payload, verify=True)
-                reviewed = self._assignment(raw, owners)
+                raw = self._run(payload, verify=has_candidate)
+                if has_candidate:
+                    data = raw.model_dump(exclude={"supported"})
+                    schema = _PaperProposal if payload["source_kind"] == "paper" else _Proposal
+                    # Validate primary references even when the auditor rejects.
+                    reviewed = self._assignment(
+                        schema(**data, section_id=candidate.section_id if raw.supported else None),
+                        owners,
+                    )
+                else:
+                    reviewed = self._assignment(raw, owners)
             except (HarnessError, httpx.HTTPError, ValueError) as error:
                 if not attempt and not isinstance(error, ValueError):
                     raise
@@ -213,28 +269,29 @@ class SectionClassifier:
                     reason=type(error).__name__,
                 )
                 break
-            if raw.decision == "supported":
-                if (
-                    candidate is not None
-                    and reviewed.section_id is not None
-                    and candidate.section_id == reviewed.section_id
-                ):
-                    # Confirm the independently audited rationale, not an old unsupported claim.
-                    candidate.reason = reviewed.reason
-                    candidate.evidence_item_ids = reviewed.evidence_item_ids
-                    candidate.status = "confirmed"
-                    candidate.verification = SectionVerification(
+            if has_candidate:
+                if raw.supported:
+                    result.report_section = reviewed
+                    reviewed.status = "confirmed"
+                    reviewed.verification = SectionVerification(
                         policy_revision=SECTION_POLICY_REVISION,
                         model=self.config.model,
-                        input_digest=section_input_digest(result, candidate),
+                        input_digest=section_input_digest(result, reviewed),
                     )
-                break
-            if raw.decision == "insufficient" or reviewed.section_id is None:
-                result.report_section = ReportSectionAssignment(
-                    section_id=None, reason=raw.reason, status="needs_review"
+                    break
+                self.trace.record(
+                    kind="section_verification",
+                    card_id=card.card_id,
+                    status="rejected",
+                    reason="primary_role_not_supported",
                 )
-                break
-            candidate = reviewed
-            result.report_section = candidate
-            # A correction is never confirmation, including the final allowed call.
+                # Preserve the unconfirmed candidate if reproposal fails; a
+                # rejection must not silently remove existing correct content.
+                needs_proposal = True
+            else:
+                result.report_section = candidate = reviewed
+                if candidate.section_id is None:
+                    break
+                needs_proposal = False
+            # At most two calls. A proposal on the final call is never confirmation.
         return result

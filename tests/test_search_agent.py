@@ -478,10 +478,19 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         payload = json.loads(html.unescape(source))
         if "source_spans" in payload:
             roles.append("section")
-            section = {"section_id": "decode", "reason": "常规模型内核的缓冲区复用。",
-                       "evidence_span_ids": [payload["source_spans"][0]["span_id"]]}
+            section = {
+                "section_id": "decode",
+                "reason": "常规模型内核的缓冲区复用。",
+                "evidence_span_ids": [payload["source_spans"][0]["span_id"]],
+            }
+            section.update(
+                primary_change="Graph input metadata preparation",
+                primary_span_id=payload["source_spans"][0]["span_id"],
+                context_only="None",
+            )
             if "candidate" in payload:
-                section["decision"] = "supported"
+                section.pop("section_id")
+                section["supported"] = True
             return reply(section)
         if "event" in payload:
             roles.append("analyze")

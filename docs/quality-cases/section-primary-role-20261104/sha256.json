@@ -1,0 +1,18 @@
+{
+  "selection-artifacts.json.gz": {
+    "sha256": "4b308b5dbe79ae86e86fbc4d007de270c4e29b806930744f379ff3af964d0fdb",
+    "files": 444
+  },
+  "approval-artifacts.json.gz": {
+    "sha256": "d3410ea7df496a4ba43950ac24c32af4e43103edc301716685e8d221a0d411f3",
+    "files": 449
+  },
+  "production-artifacts.json.gz": {
+    "sha256": "771e2005989a3148465325a9cc869fcb7f9537257db911b87ddb7efb2ab12f00",
+    "files": 262
+  },
+  "preservation-artifacts.json.gz": {
+    "sha256": "8d9fcdfb087708a216b3054be66dd2305c52b45b07ca90f433bd11dab81f023f",
+    "files": 174
+  }
+}

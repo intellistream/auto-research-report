@@ -250,10 +250,10 @@ def test_all_initials_freeze_before_loop_with_explicit_budget_restart_and_no_sea
         requests.append(request)
         assert "response_format" not in json.loads(request.content)
         if '"source_spans"' in json.loads(request.content)["messages"][1]["content"]:
-            payload = json.loads(request.content)["messages"][1]["content"]
             result = {"section_id": None, "reason": "仅修改文档拼写。", "evidence_span_ids": []}
-            if "candidate" in payload:
-                result["decision"] = "insufficient"
+            result.update(
+                primary_change="Documentation spelling", primary_span_id=None, context_only="None"
+            )
             return response(json.dumps(result))
         return response()
 

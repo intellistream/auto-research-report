@@ -2,3 +2,4 @@
 # Frozen evaluation records and their byte-level hashes must survive checkout.
 docs/quality-cases/report-sections-20261103/** -text whitespace=cr-at-eol
 docs/quality-cases/report-sections-20261104/** -text whitespace=cr-at-eol
+docs/quality-cases/section-primary-role-20261104/** -text whitespace=cr-at-eol

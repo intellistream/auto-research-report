@@ -1,0 +1,2418 @@
+{
+  "previous": {
+    "cases": [
+      {
+        "case_id": "2026-11-01-vllm-60618",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": null,
+        "section_status": "needs_review",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10436,
+          "tool_calls": 0,
+          "seconds": 17.017835799983004
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-63174",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6690,
+          "tool_calls": 0,
+          "seconds": 15.662708200019551
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-63842",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7007,
+          "tool_calls": 0,
+          "seconds": 20.586721799976658
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64898",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "error": {
+          "type": "BudgetExceeded"
+        },
+        "preservation": null,
+        "usage": {
+          "tokens": 17269,
+          "tool_calls": 0,
+          "seconds": 18.49283779997495
+        },
+        "final_status": null,
+        "review_status": null,
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5090,
+          "tool_calls": 0,
+          "seconds": 17.412696099985624
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-ascend-20538",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5627,
+          "tool_calls": 0,
+          "seconds": 15.553518000000622
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-56492",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9761,
+          "tool_calls": 0,
+          "seconds": 22.02169779999531
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-63927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6715,
+          "tool_calls": 0,
+          "seconds": 21.18607489997521
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-63971",
+        "expected": "pd_cache_handoff",
+        "initial_section": "decode",
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7044,
+          "tool_calls": 0,
+          "seconds": 21.917630399984773
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65004",
+        "expected": "decode",
+        "initial_section": null,
+        "section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 12615,
+          "tool_calls": 0,
+          "seconds": 24.387174300005427
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65013",
+        "expected": "prefill",
+        "initial_section": "decode",
+        "section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "error": {
+          "type": "HarnessError"
+        },
+        "preservation": null,
+        "usage": {
+          "tokens": 7763,
+          "tool_calls": 0,
+          "seconds": 18.291620200005127
+        },
+        "final_status": null,
+        "review_status": null,
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65016",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 4703,
+          "tool_calls": 0,
+          "seconds": 15.966293599980418
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65030",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 11081,
+          "tool_calls": 0,
+          "seconds": 25.435009900014848
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65037",
+        "expected": "output_reclamation",
+        "initial_section": "output_reclamation",
+        "section": "output_reclamation",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6193,
+          "tool_calls": 0,
+          "seconds": 19.843930300005013
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65082",
+        "expected": "request_scheduling",
+        "initial_section": "decode",
+        "section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9779,
+          "tool_calls": 0,
+          "seconds": 28.351779300021008
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65084",
+        "expected": "request_scheduling",
+        "initial_section": "startup_model_prep",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 14729,
+          "tool_calls": 0,
+          "seconds": 39.76996629999485
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65086",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8547,
+          "tool_calls": 0,
+          "seconds": 22.364093900017906
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65128",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": null,
+        "section_status": "needs_review",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8482,
+          "tool_calls": 0,
+          "seconds": 24.45932000002358
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65166",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6347,
+          "tool_calls": 0,
+          "seconds": 19.339875000005122
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65178",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6981,
+          "tool_calls": 0,
+          "seconds": 21.931574799964437
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65182",
+        "expected": "request_scheduling",
+        "initial_section": "speculative_decoding",
+        "section": "speculative_decoding",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8735,
+          "tool_calls": 0,
+          "seconds": 22.269641899998533
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-17489",
+        "expected": "decode",
+        "initial_section": "decode",
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5392,
+          "tool_calls": 0,
+          "seconds": 17.374782400002005
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-18447",
+        "expected": "decode",
+        "initial_section": null,
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8522,
+          "tool_calls": 0,
+          "seconds": 23.394093000038993
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20456",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": null,
+        "section_status": "needs_review",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7236,
+          "tool_calls": 0,
+          "seconds": 18.337146199977724
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20567",
+        "expected": "decode",
+        "initial_section": "prefill",
+        "section": "pd_cache_handoff",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7658,
+          "tool_calls": 0,
+          "seconds": 21.54467730000033
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20629",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": null,
+        "section_status": "needs_review",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7399,
+          "tool_calls": 0,
+          "seconds": 15.091757100017276
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20643",
+        "expected": "decode",
+        "initial_section": null,
+        "section": null,
+        "section_status": "needs_review",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7194,
+          "tool_calls": 0,
+          "seconds": 16.350768700009212
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20668",
+        "expected": "decode",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7205,
+          "tool_calls": 0,
+          "seconds": 20.06076080002822
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      }
+    ],
+    "planned": 28,
+    "labeled": 28,
+    "valid_receipts": 17,
+    "correct": 17,
+    "confirmed_correct": 14,
+    "confirmed_wrong": 3,
+    "non_section_preserved": 26,
+    "final_statuses": {
+      "pending": 26,
+      "no_card": 2
+    },
+    "model_http": {
+      "200": 35
+    },
+    "trace_results": {},
+    "source_requests_checked": 35,
+    "verified_artifacts": 438
+  },
+  "selection": {
+    "cases": [
+      {
+        "case_id": "2026-11-01-vllm-60618",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 13764,
+          "tool_calls": 0,
+          "seconds": 22.851283899974078
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-63174",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6872,
+          "tool_calls": 0,
+          "seconds": 15.68512379997992
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-63842",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7197,
+          "tool_calls": 0,
+          "seconds": 20.499058199988212
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64898",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "error": {
+          "type": "BudgetExceeded"
+        },
+        "preservation": null,
+        "usage": {
+          "tokens": 17625,
+          "tool_calls": 0,
+          "seconds": 20.546126200002618
+        },
+        "final_status": null,
+        "review_status": null,
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5203,
+          "tool_calls": 0,
+          "seconds": 15.507753399986541
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-ascend-20538",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5896,
+          "tool_calls": 0,
+          "seconds": 18.37447000000975
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-56492",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9808,
+          "tool_calls": 0,
+          "seconds": 23.92606369999703
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-63927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6948,
+          "tool_calls": 0,
+          "seconds": 21.921775499969954
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-63971",
+        "expected": "pd_cache_handoff",
+        "initial_section": "decode",
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7279,
+          "tool_calls": 0,
+          "seconds": 22.451814300002297
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65004",
+        "expected": "decode",
+        "initial_section": null,
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 12937,
+          "tool_calls": 0,
+          "seconds": 24.457869200006826
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65013",
+        "expected": "prefill",
+        "initial_section": "decode",
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 11029,
+          "tool_calls": 0,
+          "seconds": 24.096758400002727
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65016",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 4882,
+          "tool_calls": 0,
+          "seconds": 16.12454499999876
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65030",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 11425,
+          "tool_calls": 0,
+          "seconds": 26.15304790000664
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65037",
+        "expected": "output_reclamation",
+        "initial_section": "output_reclamation",
+        "section": "output_reclamation",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6421,
+          "tool_calls": 0,
+          "seconds": 20.515683999983594
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65082",
+        "expected": "request_scheduling",
+        "initial_section": "decode",
+        "section": "pd_cache_handoff",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10147,
+          "tool_calls": 0,
+          "seconds": 27.970680300000822
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65084",
+        "expected": "request_scheduling",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 12406,
+          "tool_calls": 0,
+          "seconds": 35.68732739999541
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65086",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8743,
+          "tool_calls": 0,
+          "seconds": 21.72413910002797
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65128",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 11913,
+          "tool_calls": 0,
+          "seconds": 31.383084300003247
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65166",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6544,
+          "tool_calls": 0,
+          "seconds": 19.981752399995457
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65178",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7146,
+          "tool_calls": 0,
+          "seconds": 19.907637999975123
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65182",
+        "expected": "request_scheduling",
+        "initial_section": "speculative_decoding",
+        "section": "speculative_decoding",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9180,
+          "tool_calls": 0,
+          "seconds": 23.817376099992543
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-17489",
+        "expected": "decode",
+        "initial_section": "decode",
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5616,
+          "tool_calls": 0,
+          "seconds": 17.506271399994148
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-18447",
+        "expected": "decode",
+        "initial_section": null,
+        "section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8795,
+          "tool_calls": 0,
+          "seconds": 23.6438609000179
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20456",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10547,
+          "tool_calls": 0,
+          "seconds": 24.353898400004255
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20567",
+        "expected": "decode",
+        "initial_section": "prefill",
+        "section": "prefill",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8079,
+          "tool_calls": 0,
+          "seconds": 23.45116009999765
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20629",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10470,
+          "tool_calls": 0,
+          "seconds": 21.120550899999216
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20643",
+        "expected": "decode",
+        "initial_section": null,
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10215,
+          "tool_calls": 0,
+          "seconds": 22.24803280000924
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20668",
+        "expected": "decode",
+        "initial_section": "request_scheduling",
+        "section": "prefill",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8032,
+          "tool_calls": 0,
+          "seconds": 20.354216300009284
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      }
+    ],
+    "planned": 28,
+    "labeled": 28,
+    "valid_receipts": 24,
+    "correct": 20,
+    "confirmed_correct": 19,
+    "confirmed_wrong": 5,
+    "non_section_preserved": 27,
+    "final_statuses": {
+      "pending": 27,
+      "no_card": 1
+    },
+    "model_http": {
+      "200": 40
+    },
+    "trace_results": {},
+    "source_requests_checked": 40,
+    "verified_artifacts": 443
+  },
+  "approval": {
+    "cases": [
+      {
+        "case_id": "2026-11-01-vllm-60618",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 13568,
+          "tool_calls": 0,
+          "seconds": 21.50690300000133
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-63174",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6695,
+          "tool_calls": 0,
+          "seconds": 16.05373710001004
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-63842",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7024,
+          "tool_calls": 0,
+          "seconds": 20.88761189999059
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64898",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "error": {
+          "type": "BudgetExceeded"
+        },
+        "preservation": null,
+        "usage": {
+          "tokens": 17374,
+          "tool_calls": 0,
+          "seconds": 18.97971599997254
+        },
+        "final_status": null,
+        "review_status": null,
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-64927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5090,
+          "tool_calls": 0,
+          "seconds": 16.339852599980077
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-01-vllm-ascend-20538",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5681,
+          "tool_calls": 0,
+          "seconds": 16.957059800013667
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-56492",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9600,
+          "tool_calls": 0,
+          "seconds": 22.083823499968275
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-63927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "output_reclamation",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9176,
+          "tool_calls": 0,
+          "seconds": 27.596965999982785
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-63971",
+        "expected": "pd_cache_handoff",
+        "initial_section": "decode",
+        "section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9532,
+          "tool_calls": 0,
+          "seconds": 27.942926399991848
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65004",
+        "expected": "decode",
+        "initial_section": null,
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 12745,
+          "tool_calls": 0,
+          "seconds": 24.13838969997596
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65013",
+        "expected": "prefill",
+        "initial_section": "decode",
+        "section": "prefill",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10709,
+          "tool_calls": 0,
+          "seconds": 23.314694400003646
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65016",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 4753,
+          "tool_calls": 0,
+          "seconds": 18.64893419999862
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65030",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "error": {
+          "type": "HarnessError"
+        },
+        "preservation": null,
+        "usage": {
+          "tokens": 8773,
+          "tool_calls": 0,
+          "seconds": 25.16939589998219
+        },
+        "final_status": null,
+        "review_status": null,
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65037",
+        "expected": "output_reclamation",
+        "initial_section": "output_reclamation",
+        "section": "output_reclamation",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8393,
+          "tool_calls": 0,
+          "seconds": 24.03523710000445
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65082",
+        "expected": "request_scheduling",
+        "initial_section": "decode",
+        "section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9863,
+          "tool_calls": 0,
+          "seconds": 28.650509800034342
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65084",
+        "expected": "request_scheduling",
+        "initial_section": "startup_model_prep",
+        "section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 14760,
+          "tool_calls": 0,
+          "seconds": 40.349382000014884
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65086",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8558,
+          "tool_calls": 0,
+          "seconds": 21.99985250001191
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65128",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 11750,
+          "tool_calls": 0,
+          "seconds": 31.326989299996058
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65166",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 6343,
+          "tool_calls": 0,
+          "seconds": 18.211489299981622
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65178",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "section": "prefill",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 9288,
+          "tool_calls": 0,
+          "seconds": 26.38733629998751
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-65182",
+        "expected": "request_scheduling",
+        "initial_section": "speculative_decoding",
+        "section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 11781,
+          "tool_calls": 0,
+          "seconds": 29.153469499986386
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-17489",
+        "expected": "decode",
+        "initial_section": "decode",
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5557,
+          "tool_calls": 0,
+          "seconds": 18.974545200006105
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-18447",
+        "expected": "decode",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 8683,
+          "tool_calls": 0,
+          "seconds": 22.626104099996155
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20456",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10319,
+          "tool_calls": 0,
+          "seconds": 23.18266930000391
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20567",
+        "expected": "decode",
+        "initial_section": "prefill",
+        "section": "pd_cache_handoff",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7774,
+          "tool_calls": 0,
+          "seconds": 22.87336470000446
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20629",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10272,
+          "tool_calls": 0,
+          "seconds": 20.617828599992208
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20643",
+        "expected": "decode",
+        "initial_section": null,
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 10048,
+          "tool_calls": 0,
+          "seconds": 22.215315599984024
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": true,
+        "guard_reason": null
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20668",
+        "expected": "decode",
+        "initial_section": "request_scheduling",
+        "section": "pd_cache_handoff",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 7763,
+          "tool_calls": 0,
+          "seconds": 21.64785990002565
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      }
+    ],
+    "planned": 28,
+    "labeled": 28,
+    "valid_receipts": 14,
+    "correct": 20,
+    "confirmed_correct": 14,
+    "confirmed_wrong": 0,
+    "non_section_preserved": 26,
+    "final_statuses": {
+      "pending": 26,
+      "no_card": 2
+    },
+    "model_http": {
+      "200": 45
+    },
+    "trace_results": {
+      "primary_role_not_supported": 12,
+      "HarnessError": 1
+    },
+    "source_requests_checked": 45,
+    "verified_artifacts": 448
+  },
+  "production": {
+    "cases": [
+      {
+        "case_id": "2026-11-01-vllm-60618",
+        "expected": "prefill",
+        "initial_section": "prefill",
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": false
+        },
+        "usage": {
+          "tokens": 21318,
+          "tool_calls": 0,
+          "seconds": 32.147378599998774
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "correct": true,
+        "guard_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-63174",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": false
+        },
+        "usage": {
+          "tokens": 17325,
+          "tool_calls": 0,
+          "seconds": 32.30841549998149
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "correct": true,
+        "guard_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-63842",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": false
+        },
+        "usage": {
+          "tokens": 18488,
+          "tool_calls": 0,
+          "seconds": 31.118693399999756
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "correct": true,
+        "guard_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-64898",
+        "expected": "prefill",
+        "initial_section": null,
+        "section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "error": {
+          "stage": "initial",
+          "type": "InitialAnalysisFailed"
+        },
+        "preservation": null,
+        "usage": {
+          "tokens": 17105,
+          "tool_calls": 0,
+          "seconds": 21.86852530000033
+        },
+        "final_status": null,
+        "review_status": null,
+        "correct": false,
+        "guard_reason": null,
+        "analysis_failure": [
+          {
+            "schema_version": "1.0",
+            "event_id": "2026-11-01-vllm-64898",
+            "stage": "analysis",
+            "error_type": "BudgetExceeded",
+            "report_section": {
+              "taxonomy_version": "inference-v1",
+              "section_id": "prefill",
+              "reason": "主要改动是面向预填充（prefill）阶段的大规模输入计算内核融合，旨在优化长上下文预填充时的计算性能",
+              "evidence_item_ids": [
+                "archive:2026-11-01-vllm-64898:body:db2ee37b5704"
+              ],
+              "status": "proposed",
+              "verification": null
+            }
+          }
+        ]
+      },
+      {
+        "case_id": "2026-11-01-vllm-64905",
+        "expected": "decode",
+        "initial_section": "decode",
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": false
+        },
+        "usage": {
+          "tokens": 20756,
+          "tool_calls": 0,
+          "seconds": 33.44752489999519
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "correct": true,
+        "guard_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-64915",
+        "expected": "speculative_decoding",
+        "initial_section": "speculative_decoding",
+        "section": "speculative_decoding",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": false
+        },
+        "usage": {
+          "tokens": 18707,
+          "tool_calls": 0,
+          "seconds": 41.79687830002513
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "correct": true,
+        "guard_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-64927",
+        "expected": "request_scheduling",
+        "initial_section": "request_scheduling",
+        "section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": false
+        },
+        "usage": {
+          "tokens": 17210,
+          "tool_calls": 0,
+          "seconds": 45.7032271999924
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "correct": true,
+        "guard_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-64975",
+        "expected": "output_reclamation",
+        "initial_section": "pd_cache_handoff",
+        "section": "pd_cache_handoff",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": false
+        },
+        "usage": {
+          "tokens": 18239,
+          "tool_calls": 0,
+          "seconds": 40.59979259999818
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "correct": false,
+        "guard_reason": "budget: tokens limit reached"
+      },
+      {
+        "case_id": "2026-11-01-vllm-ascend-20538",
+        "expected": "startup_model_prep",
+        "initial_section": "startup_model_prep",
+        "section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": false
+        },
+        "usage": {
+          "tokens": 17830,
+          "tool_calls": 0,
+          "seconds": 44.29336830001557
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "correct": true,
+        "guard_reason": "budget: tokens limit reached"
+      }
+    ],
+    "planned": 9,
+    "labeled": 9,
+    "valid_receipts": 7,
+    "correct": 7,
+    "confirmed_correct": 7,
+    "confirmed_wrong": 0,
+    "non_section_preserved": 0,
+    "final_statuses": {
+      "escalated": 8,
+      "no_card": 1
+    },
+    "model_http": {
+      "200": 42
+    },
+    "trace_results": {
+      "primary_role_not_supported": 1
+    },
+    "source_requests_checked": 0,
+    "verified_artifacts": 261
+  },
+  "preservation": {
+    "cases": [
+      {
+        "case_id": "github:pull:vllm-project/vllm:65300:opened:2026-11-03T04:24:38+00:00",
+        "expected": null,
+        "initial_section": null,
+        "section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5760,
+          "tool_calls": 0,
+          "seconds": 9.545828200003598
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm-ascend:20726:opened:2026-11-03T03:19:00+00:00",
+        "expected": null,
+        "initial_section": null,
+        "section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 5839,
+          "tool_calls": 0,
+          "seconds": 12.324881200009258
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65310:opened:2026-11-03T05:49:29+00:00",
+        "expected": null,
+        "initial_section": null,
+        "section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "error": null,
+        "preservation": {
+          "analysis": true,
+          "report_content": true,
+          "evidence": true,
+          "all_non_section": true
+        },
+        "usage": {
+          "tokens": 3987,
+          "tool_calls": 0,
+          "seconds": 10.511722100025509
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "correct": false,
+        "guard_reason": null
+      }
+    ],
+    "planned": 3,
+    "labeled": 0,
+    "valid_receipts": 2,
+    "correct": null,
+    "confirmed_correct": 0,
+    "confirmed_wrong": 0,
+    "non_section_preserved": 3,
+    "final_statuses": {
+      "pending": 3
+    },
+    "model_http": {
+      "200": 6
+    },
+    "trace_results": {
+      "primary_role_not_supported": 1
+    },
+    "source_requests_checked": 6,
+    "verified_artifacts": 173
+  }
+}
