@@ -33,6 +33,7 @@ main(c3c0cbd) ──┐
 | PR #27 `feat/issue8-analysis-unit` | `a29d0686` | Draft；已用 merge commit 吸收 #22 |
 | PR #28 `feat/issue8-arxiv-input` | `888ff49` | Draft；已用 merge commit 吸收 #27 |
 | 共同祖先 | `c7f770d` | #24 合入 #22 后的头 |
+| 本分支 | `9ba6b37`（`b706772` 之上） | 验证分支；不含对三条 PR 分支的修改 |
 
 环境：Windows 11 + Git Bash，conda env `auto-research`，Python 3.12.16，pytest 9.1.1，
 ruff 0.14.14，依赖按 `pyproject.toml`（`markdown-it-py==4.0.0` 及 `report` extras 需另行安装，
@@ -66,7 +67,8 @@ ruff 0.14.14，依赖按 `pyproject.toml`（`markdown-it-py==4.0.0` 及 `report`
 
 ## 4. 合并后暴露的缺陷
 
-四个缺陷都不是任何单侧分支上的既有 bug：它们在合并前分别被两侧的局部事实掩盖。
+五个缺陷都不是任何单侧分支上的既有 bug：D1–D4 只在两侧合并后互相触达，D5 只在主题卡第一次
+进入生产日报入口时出现。
 
 ### D1 论文材料在证据排序处崩溃
 
@@ -103,13 +105,22 @@ ruff 0.14.14，依赖按 `pyproject.toml`（`markdown-it-py==4.0.0` 及 `report`
   分析阶段抛错时调用方拿不到它。
 - 修复：由调用方传入 `attempt` 容器，卡片构造一旦提出栏目即写入，失败记录照旧取用。
 
-D1–D3 已用"先回退、再运行"确认对应测试确实变红（`KeyError`、`source kind`、摘要不等），
-D4 由 main 自带的两条测试在修复前直接失败。
+### D5 主题卡无法进入十章日报
+
+- 失败：`daily report failed at input (KeyError)`；`assemble-report` 无法读取任何
+  Issue #8 卡片。
+- 根因两处：`adapt_cards` 用 `raw.get("card_id", event["event_id"])` 取身份，而默认参数会被
+  **急切求值**，即使 `card_id` 存在也会读 `event["event_id"]`；同时论文身份只从 v2 的
+  `origin` 识别，`PaperSubject` 既无 `event_id` 也无 `repository/pr_number`。
+- 修复：身份显式读取（论文按 `subject_type` 取 arXiv ID，PR 取仓库与编号），v2 分支未动。
+
+D1–D3、D5 已用"先回退、再运行"确认对应测试确实变红（`KeyError: 'paper_abstract'`、
+`source kind`、摘要不等、`failed at input (KeyError)`），D4 由 main 自带的两条测试在修复前直接失败。
 
 ## 5. 验证矩阵
 
-新增 `tests/test_issue8_main_integration.py`（10 项）。归档由真实适配器经
-`save_collection` / `replay_collection` 产生，断言对象是生产算子，不是复刻逻辑。
+三个测试文件、20 项。归档一律由真实适配器经 `save_collection` / `replay_collection` 产生，
+断言对象是生产算子（含真实 Review 图与 `assemble-report`），不是复刻逻辑。
 
 | 场景 | 覆盖测试 | 关键断言 |
 | --- | --- | --- |
@@ -119,6 +130,26 @@ D4 由 main 自带的两条测试在修复前直接失败。
 | Card → 十章日报 | `test_the_ten_chapter_report_places_a_paper_card_in_the_papers_section` | 论文进"十 论文"章，事实栏保留标识/版本/限制，不含 PR 措辞 |
 | Failed / Escalated | `test_a_failed_subject_never_becomes_a_card_and_stays_out_of_the_report`、`test_an_escalated_subject_card_carries_no_verified_prose` | 失败不产卡、只落检查点；escalated 卡不进正文，`body is None` |
 | 缺陷回归 | `test_every_evidence_kind_has_an_order_group`、`test_a_paper_card_may_only_carry_the_paper_placement`、`test_a_published_card_digest_ignores_the_compatibility_discriminator`、`test_a_paper_subject_uses_the_paper_classification_input` | D1–D3 与栏目载荷 |
+
+`tests/test_issue8_gap_lifecycle.py`（6 项）把缺口送进真实 Review 图：
+
+| 断言 | 测试 |
+| --- | --- |
+| 缺口卡的放行被拒，节点同时记录自己的证据判定 | `test_an_ungrounded_card_is_recorded_as_a_gap_and_never_auto_passed` |
+| 同论文补查经真实 search 轮进入卡片，随后谓词解除阻塞 | `test_the_same_paper_backfill_reaches_the_card_and_clears_the_gap` |
+| 别的论文的证据被保留，但不会解除阻塞 | `test_another_papers_evidence_is_kept_but_never_clears_the_gap` |
+| 空搜索不造证据、状态如实保留 | `test_a_search_that_finds_nothing_keeps_the_gap_and_its_real_outcome` |
+| 预算耗尽以自己的 guard 原因终止 | `test_budget_exhaustion_stops_the_loop_with_its_own_reason` |
+| 解除条件是"同 ID 且同归档版本"，比模块 docstring 的"同一论文 ID"更严格 | `test_the_clearing_rule_is_the_same_paper_at_the_same_archived_version` |
+
+`tests/test_issue8_daily_report_chain.py`（4 项）把主题卡送进 `assemble-report`：
+
+| 断言 | 测试 |
+| --- | --- |
+| PR 与论文各自进入所属章节，产出 Markdown + Word，work 身份、受保护正文、测量条件与限制保留 | `test_both_subject_kinds_reach_their_own_chapter_with_markdown_and_word` |
+| escalated 卡只出现在 pending 与"待核实"，正文无其内容 | `test_an_escalated_card_is_reported_as_pending_and_kept_out_of_the_body` |
+| 未确认栏目不被交付（不是静默丢弃） | `test_an_unconfirmed_placement_is_not_delivered` |
+| 同一路径经 CLI `assemble-report` 得到相同结果 | `test_the_cli_entry_reports_the_same_result` |
 
 同时有两处既有测试因口径变化做了最小调整（不是放宽事实）：
 
@@ -132,19 +163,60 @@ D4 由 main 自带的两条测试在修复前直接失败。
 ## 6. 结果
 
 ```
-pytest                    2014 passed, 3 skipped（基线 1959）
+pytest                    2024 passed, 3 skipped（合并前 main 1959）
 ruff check .              All checks passed
-ruff format --check .     220 files already formatted
+ruff format --check .     222 files already formatted
 run_examples.py --all     exit 0
-sage-daily demo --date 2026-10-24   Draft ready
-compileall src tests examples scripts   exit 0
+sage-daily demo --date 2026-11-06     Draft ready
+compileall src tests examples scripts exit 0
 git diff --check          clean
 ```
+
+CLI smoke：
+
+| 命令 | 结果 |
+| --- | --- |
+| `demo --date 2026-11-06` | exit 0，生成 `report.md` |
+| `demo --daily-report --report-layout inference-v1` | 卡与 `report.md` 已生成，随后在章节写作阶段停止：`SAGE_CODEX_API_KEY is missing`。属外部服务缺口，不是装配缺陷；离线装配由 `assemble-report --responses` 覆盖（见上节） |
 
 `schemas/evidence-card-v1.schema.json` 与 `schemas/reviewed-batch-v1.schema.json` 重新生成：
 `EvidenceCard.event` 由单一 `RawEvent` 变为 `InputEvent | AnalysisSubject`。
 
-## 7. 未解决与需签收
+## 7. 三条 PR 的吸收路径
+
+**先纠正一个直觉**：五个缺陷都只在"main × #28"的合并树上存在。`contracts/base.py`、
+`daily_report/`、`agents/section.py` 等模块是 main 独有，`_sort_key`、`adapt_cards` 也在 main 一侧，
+所以 #28 单独运行时根本走不到这些代码。已实测：把本分支的修复导出成补丁在 #28 树上
+`git apply --check` **通过**，但应用后无法导入（补丁带入了 main 独有模块）。
+**因此不存在"先 cherry-pick 到 #28"的路径**，吸收方式取决于 main 与 #28 怎么相遇。
+
+两条可行路径：
+
+**A. 按 #22 → #27 → #28 依次合并（#28 作者建议的顺序）**
+
+前两次合并由 GitHub 自动完成；合并 #28 时会撞上第 3 节的 7 个文件，按该节的表逐项解析。
+解析完成后仍需落实五个缺陷的修复，每处只有 1–6 行，位置见第 4 节：
+
+| 缺陷 | 文件 | 改动 |
+| --- | --- | --- |
+| D1 | `operators/search/_initial_evidence.py` | 分组表补 `paper_abstract: 0` |
+| D2 | `schemas.py` | `is_paper` 同时识别 `PaperEvent` / `PaperSubject` |
+| D3 | `contracts/card_content.py` | 摘要排除 `source_type` |
+| D4 | `operators/analysis/analyze.py` | 栏目赋值经 `attempt` 传出 |
+| D5 | `daily_report/adapter.py` | 身份显式读取，补论文分支 |
+
+**B. 直接取本分支的合并结果**
+
+本分支就是"main + #28 + 修复"，合并提交 `30c1c41` 即合并现场；`9ba6b37`（D5 + 两组测试）
+只改合并后才存在的文件，可在任何等价合并结果上 `git cherry-pick 9ba6b37`。
+代价是本分支同时取代三条 Draft，需要三位负责人同意才可用。
+
+无论哪条路径，测试文件（三个 `tests/test_issue8_*.py`）都只能在合并后的树上使用。
+
+**需要负责人选择语义的三处**（本轮不替他们决定）：提示词合并文本、`subjects`/`events` 双计数、
+已发布 schema 变宽。
+
+## 8. 未解决与需签收
 
 1. **已发布 schema 变宽**（上节两个文件）。消费方若按"`event` 一定是 RawEvent"取值会失败。
    需要 Review/Report 负责人确认是否接受，或要求另出 v2 schema。
@@ -153,8 +225,8 @@ git diff --check          clean
 4. 真实 arXiv Atom 仍受 429 限制（#28 已记录），本轮未复测；真实 Qwen 端点本轮未调用。
 5. 三条分支仍是 Draft，合并顺序与关闭策略需三位负责人共同决定（第 3 节第 3 条）。
 
-## 8. 结论
+## 9. 结论
 
-**TESTS_ONLY**：集成在本地可合并、可运行、全绿，缺陷已修复并有回归测试；不提议把本分支直接
-合并到 main，因为它同时取代 #22/#27/#28 三条待评审分支，属协作决策而非技术结论。
-本分支作为验证现场保留，供三条 PR 的负责人在合并顺序上取用。
+**READY_FOR_COOPERATOR_REVIEW**：本轮补齐了两个测试缺口（Review 缺口生命周期、Subject → 卡片 →
+十章日报），并发现、修复了 D5，全部有失败先行记录。集成在本地可合并、可运行、全绿；
+分支不合并到 main，也不取代三条 Draft，只提供可复用的修复与测试。
