@@ -297,7 +297,8 @@
           "enum": [
             "supported_events_found",
             "no_supported_event_found",
-            "fetch_failed"
+            "fetch_failed",
+            "skipped_by_profile"
           ],
           "title": "Resolution",
           "type": "string"
@@ -511,6 +512,15 @@
           "default": false,
           "title": "Archive Pull Files",
           "type": "boolean"
+        },
+        "performance_profile": {
+          "default": "off",
+          "enum": [
+            "off",
+            "performance"
+          ],
+          "title": "Performance Profile",
+          "type": "string"
         }
       },
       "title": "GitHubSource",
