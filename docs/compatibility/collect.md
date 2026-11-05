@@ -43,11 +43,21 @@ sage-daily run --collect --date 2026-10-27 \
 正常日报只需要推理性能相关的 PR，而深抓一个 PR 要 6–7 次请求（详情、timeline、评论、review、review 评论、commits，可选 files）。`--performance-profile performance` 在深抓之前用搜索响应里已有的元数据筛一次：
 
 ```bash
+# 正常日报（run --collect）也可以开；两种入口语义相同
+sage-daily run --date 2026-11-03 --collect --repository vllm-project/vllm \
+  --performance-profile performance --output outputs
 sage-daily collect --date 2026-11-03 --performance-profile performance --output collections
 # 或在 config 文件的 GitHubSource 里写 "performance_profile": "performance"
 ```
 
-只跳过标题里已声明为文档 / CI / 测试 / 打包 / 前端工具链的候选；判不准的一律保留。被跳过的候选记在 `discoveries.jsonl` 的 `skipped_by_profile` 里并附计数说明，`complete` 只覆盖筛选后的范围。默认 `off` 与旧行为完全一致，历史归档和回放不受影响。实测与规则见[采集契约](../contracts/collection.md)，对照脚本 `scripts/measure_performance_gate.py`。
+只跳过标题里已声明为文档 / CI / 测试 / 打包 / 前端工具链的候选；判不准的一律保留。被跳过的候选记在 `discoveries.jsonl` 的 `skipped_by_profile` 里并附计数说明，`complete` 只覆盖筛选后的范围。默认 `off` 与旧行为完全一致，历史归档和回放不受影响。
+
+有两点容易被忽略，都在这条命令下成立：
+
+- **它改变的是当天语料，不只是抓取计划。** 被跳过的 PR 若当天确实有事件（例如当天新建的文档 PR），这些事件根本不会生成。2026-11-03 vllm 的冻结样本上：事件 **214 → 188**（少 26 个，约 12%），**24 个 PR** 因此失去全部事件，全部属已声明的非运行时段范围；保留下来的 171 个 PR 的事件与开启前逐条相同。所以开启后当天事件数、卡片数会系统性偏少，跨天对比不要把差异读成"活跃度下降"。
+- **`complete` 的含义随之收窄。** 它只表示"声明的（已筛选）范围"完成，既不能说"该仓库当天没有别的更新"，也不能说"被跳过的 PR 都不重要"。逐条理由在 `discoveries.jsonl` 与 `retrieval/relevance.py` 的规则里可查。
+
+实测与规则见[采集契约](../contracts/collection.md)，离线复现脚本 `scripts/measure_performance_gate.py`。
 
 `--collect` 与 `--input`、`--collection` 三选一；`--repository`/`--keyword`/`--category` 只在 `--collect` 下有效。它会先检查模型配置，缺少 `SAGE_CODEX_API_KEY` 时直接失败，不会先花十几分钟采集。采集结果为 `partial` 时仍按既有规则拒绝出草稿，并报出归档路径供核对。
 

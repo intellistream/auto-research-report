@@ -237,10 +237,12 @@ def pr_payload(row):
         "user": {"login": "dev"},
         "draft": False,
         "state": "closed",
-        "merged_at": "2026-11-03T08:00:00Z",
-        "closed_at": "2026-11-03T08:00:00Z",
-        "created_at": "2026-11-03T01:00:00Z",
-        "updated_at": "2026-11-03T09:00:00Z",
+        # Real timestamps when the candidate came from the frozen day, so the events a
+        # skip can cost are the ones a real run would have produced.
+        "merged_at": row.get("merged_at", "2026-11-03T08:00:00Z"),
+        "closed_at": row.get("closed_at", "2026-11-03T08:00:00Z"),
+        "created_at": row.get("created_at", "2026-11-03T01:00:00Z"),
+        "updated_at": row.get("updated_at", "2026-11-03T09:00:00Z"),
         "labels": [{"name": name} for name in row["labels"]],
         "head": {"sha": "a" * 40},
         "base": {"sha": "b" * 40},
@@ -354,3 +356,96 @@ def test_the_gate_costs_fewer_requests_on_a_real_candidate_slice(tmp_path, froze
     # Nothing that looks like performance work was dropped from this slice.
     fetched = {record.record_id.rsplit(":", 1)[-1] for record in gated.records}
     assert {"41446", "41944"} <= fetched, "kernel optimizations in the slice stay fetched"
+
+
+# --- the daily entry --------------------------------------------------------
+
+
+def run_args(**overrides):
+    from types import SimpleNamespace
+
+    base = dict(
+        collect=True,
+        date=date(2026, 11, 3),
+        repository=None,
+        keyword=None,
+        category=None,
+        performance_profile="off",
+    )
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def test_the_daily_entry_can_ask_for_the_gate():
+    """`run --collect` is the path the daily report actually uses.
+
+    Without this the profile would only be reachable from the standalone `collect`
+    command, which is not what a normal daily run executes.
+    """
+    from sage_vllm_daily.cli import collection_request_for_run
+
+    request = collection_request_for_run(
+        run_args(repository=[REPO], performance_profile="performance")
+    )
+    assert request.sources[0].performance_profile == "performance"
+
+
+def test_the_daily_entry_still_collects_everything_by_default():
+    from sage_vllm_daily.cli import collection_request_for_run
+
+    request = collection_request_for_run(run_args(repository=[REPO]))
+    assert request.sources[0].performance_profile == "off"
+
+
+def test_the_daily_entry_rejects_a_profile_it_cannot_apply():
+    """A gate that silently does nothing is worse than an error."""
+    from sage_vllm_daily.cli import collection_request_for_run
+
+    with pytest.raises(ValueError, match="requires --collect"):
+        collection_request_for_run(run_args(collect=False, performance_profile="performance"))
+    with pytest.raises(ValueError, match="requires --repository"):
+        collection_request_for_run(
+            run_args(keyword=["KV cache"], performance_profile="performance")
+        )
+
+
+# --- what the skip costs the report day -------------------------------------
+
+
+def events_by_record(bundle):
+    grouped = {}
+    for event in bundle.events:
+        grouped.setdefault(event.record_id, []).append(event.event_id)
+    return grouped
+
+
+def test_a_skip_removes_only_events_from_out_of_scope_pull_requests(tmp_path, frozen):
+    """The honest cost of the gate: it changes the day's corpus, not just the fetch plan.
+
+    A skipped pull request can still have an in-window event — a docs change opened that
+    day is an event like any other. So the gap between the two runs is measured event by
+    event, and every lost event must belong to a candidate the classifier called out of
+    scope. If a runtime change ever loses an event here, the gate is wrong.
+    """
+    rows = frozen["items"]
+    roomy = Budget(max_requests=20000, max_pages=20000, max_records=5000)
+
+    wide, _ = collected(tmp_path, "off", rows=rows, budget=roomy)
+    gated, _ = collected(tmp_path, "performance", rows=rows, budget=roomy)
+
+    skipped = {row["number"] for row in rows if classify(row).skip}
+    wide_events, gated_events = events_by_record(wide), events_by_record(gated)
+    lost = {
+        record_id: ids for record_id, ids in wide_events.items() if record_id not in gated_events
+    }
+
+    assert lost, "the fixture must exercise at least one skipped pull request with events"
+    assert all(ids for ids in lost.values()), "a lost record must have had events"
+    lost_numbers = {int(record_id.rsplit(":", 1)[-1]) for record_id in lost}
+    assert lost_numbers <= skipped, (
+        "an event was lost from a pull request the gate did not skip: "
+        f"{sorted(lost_numbers - skipped)}"
+    )
+    # Everything the gate kept is unchanged: same events, same count.
+    for record_id, ids in gated_events.items():
+        assert wide_events[record_id] == ids

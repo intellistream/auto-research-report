@@ -123,13 +123,26 @@ def main():
 
     print(f"fixture: {provenance['repository']} {provenance['day']} ({provenance['source']})")
     print(f"candidates: {len(rows)}  verdicts: {verdicts}")
+    bundles = {}
     for mode in ("off", "performance"):
         bundle, counts, details = run(rows, mode, args.root)
+        bundles[mode] = bundle
         print(
             f"  {mode:<12} records={len(bundle.records):4} detail_requests={details:5} "
             f"requests={bundle.statistics['requests']:5} pages={bundle.statistics['pages_reserved']:5} "
-            f"resolutions={dict(sorted(counts.items()))}"
+            f"events={len(bundle.events):5} resolutions={dict(sorted(counts.items()))}"
         )
+
+    wide, gated = bundles["off"], bundles["performance"]
+    wide_records = {event.record_id for event in wide.events}
+    gated_records = {event.record_id for event in gated.events}
+    dropped = wide_records - gated_records
+    print(
+        f"\nevents: {len(wide.events)} -> {len(gated.events)}; "
+        f"pull requests losing every event: {len(dropped)} of {len(wide_records)}"
+    )
+    print("  a skip changes the day's corpus, not just the fetch plan: those records")
+    print("  are listed below and every one of them is an out-of-scope declaration.")
 
     print("\nskipped candidates and why:")
     for row in rows:
