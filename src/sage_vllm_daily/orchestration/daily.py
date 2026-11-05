@@ -64,6 +64,7 @@ def run_pipeline(
     screen_performance=False,
     reuse_collections=(),
     search_plan_directory=None,
+    analysis_checkpoint: Path | None = None,
 ) -> Path:
     if daily_report:
         report_profile = ReportProfile.inference()
@@ -174,6 +175,19 @@ def run_pipeline(
         "writing_enabled": daily_report,
         "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
     }
+    if analysis_checkpoint is not None:
+        from sage_vllm_daily.contracts.stages import AnalysisCheckpoint
+
+        analysis_checkpoint = Path(analysis_checkpoint).resolve()
+        checkpoint_bytes = analysis_checkpoint.read_bytes()
+        prior_analysis = AnalysisCheckpoint.model_validate_json(checkpoint_bytes)
+        metadata["initial_analysis_reuse"] = {
+            "checkpoint": str(analysis_checkpoint),
+            "sha256": hashlib.sha256(checkpoint_bytes).hexdigest(),
+            "reused_cards": len(prior_analysis.cards),
+            "retry_events": len(prior_analysis.failures),
+            "mode": "reuse_initial_cards_new_downstream_run",
+        }
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     resources = CardGraphResources()
     try:
@@ -193,6 +207,7 @@ def run_pipeline(
             guard,
             continue_analysis_failures=continue_analysis_failures,
             checkpoint_path=destination.with_name(destination.name + ".failed") / "analysis.json",
+            reuse_checkpoint=analysis_checkpoint,
         )
         reviewed = build_card_review_graph(
             env,

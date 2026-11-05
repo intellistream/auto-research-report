@@ -50,6 +50,22 @@ def chinese_number(number):
     return str(number)
 
 
+def compact_numbers(labels):
+    parts = []
+    for prefix in ("A", "V", "P"):
+        values = sorted(int(label[1:]) for label in labels if label.startswith(prefix))
+        if not values:
+            continue
+        start = end = values[0]
+        for value in [*values[1:], None]:
+            if value is not None and value == end + 1:
+                end = value
+                continue
+            parts.append(f"{prefix}{start}" + (f"—{prefix}{end}" if end != start else ""))
+            start = end = value
+    return "、".join(parts)
+
+
 def blocks(report):
     result = [
         Block("title", TITLE),
@@ -75,6 +91,17 @@ def blocks(report):
             ),
         ]
     )
+    if report.coverage_notice and report.coverage_notice.startswith("【未审核预览】"):
+        positions = [
+            chapter.title
+            + "："
+            + compact_numbers([entry.number for group in chapter.groups for entry in group.entries])
+            for chapter in report.chapters
+            if chapter.groups
+        ]
+        result.append(
+            Block("text", "本次预览的初步栏目与编号对应如下：" + "；".join(positions) + "。")
+        )
     for chapter in report.chapters:
         result.append(Block("h1", chapter.title))
         if chapter.intro:
