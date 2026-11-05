@@ -89,7 +89,7 @@ def run_pipeline(
     if collected:
         # A collection can take minutes; never spend it on a run that cannot analyze.
         if annotations_path is None:
-            personal_api_key()
+            personal_api_key(ModelConfig.from_env(backend))
         from sage_vllm_daily.retrieval.pipeline import make_default_collector, run_collection
 
         reuse_roots = list(reuse_collections)
@@ -138,8 +138,8 @@ def run_pipeline(
     )
     config = None
     if annotations is None:
-        personal_api_key()  # Fail before submitting the graph; never persist the key.
         config = ModelConfig.from_env(backend)
+        personal_api_key(config)  # Fail before submitting the graph; never persist the key.
     start, end = daily_window(day)
     run_id = uuid4().hex[:12]
     mode = "fixture_demo" if annotations is not None else ("llm_demo" if synthetic else "live")

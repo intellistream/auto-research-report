@@ -20,6 +20,8 @@ def test_both_variants_load_complete_isolated_source_trees(tmp_path):
             str(out),
             "--baseline-ref",
             "HEAD",
+            "--backend",
+            "a6000",
         ],
         cwd=root,
         check=True,

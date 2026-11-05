@@ -315,7 +315,7 @@ class LLMClient:
         trace: Trace | None = None,
     ):
         self.config = config
-        self._key = personal_api_key() if api_key is None else api_key
+        self._key = personal_api_key(config) if api_key is None else api_key
         if not self._key:
             raise ValueError("API key is missing")
         if client is not None and transport is not None:
@@ -375,11 +375,15 @@ class LLMClient:
             "temperature": settings.temperature,
             "top_p": settings.top_p,
             "stream": False,
-            "chat_template_kwargs": {"enable_thinking": False},
         }
+        if self.config.provider == "longcat":
+            payload["thinking"] = {"type": "enabled" if self.config.thinking else "disabled"}
+            payload["temperature"] = 1.0 if self.config.thinking else 0.7
+        else:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             payload.update(tools=tools, tool_choice="auto")
-        elif settings.json_object:
+        elif settings.json_object and self.config.provider != "longcat":
             # Constrain syntax only; strict parsing and schema validation still apply.
             payload["response_format"] = {"type": "json_object"}
         if self.trace.contains_secret(payload):
@@ -660,7 +664,16 @@ class AgentHarness:
             raise ValueError("max_steps must be positive")
         messages = self._messages(system, user, schema, budget)
         definitions = tools.definitions()
-        native = bool(definitions)
+        # LongCat's documented chat API does not specify native tools/JSON mode.
+        # Use the existing validated JSON tool protocol without a failed probe.
+        native = bool(definitions) and self.client.config.provider != "longcat"
+        if definitions and not native:
+            messages[0]["content"] += (
+                '\nTo request a tool return only {"tool": "registered_name", "args": {...}}. '
+                'Otherwise return the final JSON. If final JSON has a "tool" field, wrap it '
+                'as {"final": {...}}. Available tools: '
+                + json.dumps(definitions, ensure_ascii=False)
+            )
         retries = 0
         final_only = False
         for _ in range(max_steps):

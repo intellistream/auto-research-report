@@ -741,7 +741,7 @@ def main(argv=None):
         default="initial",
         help="initial consumes prepare output; loop consumes a completed initial run",
     )
-    execute.add_argument("--backend", choices=["a100", "a6000"], default="a100")
+    execute.add_argument("--backend", choices=["longcat", "a100", "a6000"], default=None)
     execute.add_argument("--max-rounds", type=int, default=2)
     execute.add_argument("--max-tokens", type=int, default=32000)
     execute.add_argument("--max-seconds", type=int, default=120)
@@ -776,7 +776,7 @@ def main(argv=None):
                 max_seconds_per_card=args.max_seconds,
             )
             result = run(
-                args.input, args.output, config, guard, personal_api_key(), phase=args.phase
+                args.input, args.output, config, guard, personal_api_key(config), phase=args.phase
             )
             return 0 if result["status"] == "completed" else 2
     except Exception as error:

@@ -119,7 +119,7 @@ def add_editorial_command(commands):
         required=True,
         help="A new directory for all inputs, attempts and draft",
     )
-    command.add_argument("--backend", choices=["a100", "a6000"])
+    command.add_argument("--backend", choices=["longcat", "a100", "a6000"])
     command.add_argument("--max-tokens", type=int, default=36000)
     command.add_argument("--max-seconds", type=int, default=150)
     command.add_argument("--max-groups", type=int, default=4)

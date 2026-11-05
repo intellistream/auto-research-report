@@ -1,6 +1,6 @@
 """Manual live review of one T1 synthetic fixture; never invoked by CI.
 
-From the checkout, with SAGE_CODEX_API_KEY already in the environment:
+From the checkout, with LONGCAT_API_KEY already in the environment:
     python scripts/try_llm_reviewer.py --fixture correct
     python scripts/try_llm_reviewer.py --fixture overclaim
 This reviews synthetic text; it does not reproduce a performance experiment.
@@ -27,7 +27,7 @@ def main() -> int:
     parser.add_argument(
         "--fixture", choices=("correct", "overclaim", "number_mismatch"), default="correct"
     )
-    parser.add_argument("--backend", choices=("a100", "a6000"))
+    parser.add_argument("--backend", choices=["longcat", "a100", "a6000"])
     parser.add_argument("--max-units-per-group", type=int, default=6)
     parser.add_argument("--max-retries", type=int, default=1)
     args = parser.parse_args()
@@ -52,7 +52,7 @@ def main() -> int:
         return 1
     except ValueError:
         print(
-            "Review configuration invalid; check model settings and SAGE_CODEX_API_KEY.",
+            "Review configuration invalid; check model settings and LONGCAT_API_KEY.",
             file=sys.stderr,
         )
         return 1

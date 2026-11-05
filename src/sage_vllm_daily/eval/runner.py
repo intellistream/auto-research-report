@@ -186,7 +186,7 @@ def run_suite(
     if mode == "llm":
         config = config or ModelConfig.from_env()
         if agent_factory is None:
-            trace.add_secret(personal_api_key())  # Fail before starting any cards.
+            trace.add_secret(personal_api_key(config))  # Fail before starting any cards.
             trace.add_secret(os.getenv("GITHUB_TOKEN", ""))
     factory = agent_factory or (
         fixture_agents
@@ -238,7 +238,7 @@ def add_eval_command(commands) -> None:
     parser.add_argument("--mode", choices=["fixture", "llm"], default="fixture")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--previous", type=Path)
-    parser.add_argument("--backend", choices=["a100", "a6000"])
+    parser.add_argument("--backend", choices=["longcat", "a100", "a6000"])
     parser.add_argument("--max-review-rounds", type=int, default=8)
     parser.add_argument("--max-tokens-per-card", type=int, default=16384)
     parser.add_argument("--max-tool-calls-per-card", type=int, default=16)

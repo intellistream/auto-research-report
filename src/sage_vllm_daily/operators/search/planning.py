@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import timezone
 from pathlib import Path
 from typing import Literal
@@ -85,13 +85,22 @@ class ModelScreen:
         self.config, self.directory = config, Path(directory)
 
     def __call__(self, rows):
+        inference = asdict(self.config)
         digest = hashlib.sha256(
-            json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()
+            json.dumps(
+                {"input": rows, "prompt": SCREEN_PROMPT, "inference": inference},
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode()
         ).hexdigest()
         path = self.directory / f"screen-{digest}.json"
         if path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))
-            if saved["input"] != rows or saved["prompt"] != SCREEN_PROMPT:
+            if (
+                saved["input"] != rows
+                or saved["prompt"] != SCREEN_PROMPT
+                or saved.get("inference") != inference
+            ):
                 raise ValueError("Screening checkpoint changed")
             return validate_screen(rows, saved["verdicts"])
         budget = Budget("daily-performance-screen", max_tokens=30000, max_seconds=120)
@@ -141,6 +150,7 @@ class ModelScreen:
                         "verdicts": verdicts,
                         "usage": budget.used,
                         "model": self.config.model,
+                        "inference": inference,
                     },
                     ensure_ascii=False,
                     indent=2,

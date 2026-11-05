@@ -5,10 +5,17 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 BACKENDS = {
+    "longcat": "https://api.longcat.chat/openai/v1",
     "a100": "https://a100-engine.sage.org.ai/v1",
     "a6000": "https://a6000-engine.sage.org.ai/v1",
 }
-DEFAULT_MODEL = "Qwen/Qwen3.5-35B-A3B"
+DEFAULT_BACKEND = "longcat"
+DEFAULT_MODEL = "LongCat-2.5"
+BACKEND_MODELS = {
+    "longcat": DEFAULT_MODEL,
+    "a100": "Qwen/Qwen3.5-35B-A3B",
+    "a6000": "Qwen/Qwen3.5-35B-A3B",
+}
 
 
 @dataclass(frozen=True)
@@ -17,23 +24,52 @@ class ModelConfig:
     model: str
     timeout_seconds: float = 60
     max_tokens: int = 1536
+    provider: str = "sage"
+    thinking: bool = False
+
+    @property
+    def api_key_env(self):
+        return "LONGCAT_API_KEY" if self.provider == "longcat" else "SAGE_CODEX_API_KEY"
 
     @classmethod
     def from_env(cls, backend: str | None = None):
-        selected = backend or os.getenv("SAGE_DAILY_BACKEND", "a100")
+        selected = backend or os.getenv("SAGE_DAILY_BACKEND", DEFAULT_BACKEND)
         if selected not in BACKENDS:
-            raise ValueError("SAGE_DAILY_BACKEND must be a100 or a6000")
+            raise ValueError("SAGE_DAILY_BACKEND must be " + ", ".join(BACKENDS))
         base = os.getenv("SAGE_DAILY_BASE_URL", BACKENDS[selected]).rstrip("/")
         parsed = urlsplit(base)
         if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
             raise ValueError("Model base URL must be HTTPS without embedded credentials")
         if parsed.query or parsed.fragment:
             raise ValueError("Model base URL must not contain query parameters or fragments")
-        return cls(base_url=base, model=os.getenv("SAGE_DAILY_MODEL", DEFAULT_MODEL))
+        # Normalize the SDK-style endpoint in the user example for our HTTP client.
+        if (
+            selected == "longcat"
+            and parsed.hostname == "api.longcat.chat"
+            and parsed.path == "/openai"
+        ):
+            base += "/v1"
+        if (
+            selected == "longcat"
+            and parsed.hostname in {"a100-engine.sage.org.ai", "a6000-engine.sage.org.ai"}
+        ) or (selected != "longcat" and parsed.hostname == "api.longcat.chat"):
+            raise ValueError("Backend and endpoint provider differ; check SAGE_DAILY_BASE_URL")
+        thinking = (
+            os.getenv("LONGCAT_THINKING", "disabled") if selected == "longcat" else "disabled"
+        )
+        if thinking not in {"enabled", "disabled"}:
+            raise ValueError("LONGCAT_THINKING must be enabled or disabled")
+        return cls(
+            base_url=base,
+            model=os.getenv("SAGE_DAILY_MODEL", BACKEND_MODELS[selected]),
+            provider="longcat" if selected == "longcat" else "sage",
+            thinking=thinking == "enabled",
+        )
 
 
-def personal_api_key() -> str:
-    key = os.getenv("SAGE_CODEX_API_KEY", "").strip()
+def personal_api_key(config: ModelConfig | None = None) -> str:
+    name = (config or ModelConfig.from_env()).api_key_env
+    key = os.getenv(name, "").strip()
     if not key:
-        raise ValueError("SAGE_CODEX_API_KEY is missing; configure your personal key")
+        raise ValueError(f"{name} is missing; configure your personal key")
     return key

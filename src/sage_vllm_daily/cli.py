@@ -145,7 +145,7 @@ def main() -> int:
         command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
-        command.add_argument("--backend", choices=["a100", "a6000"])
+        command.add_argument("--backend", choices=["longcat", "a100", "a6000"])
         command.add_argument("--max-events", type=int, default=20)
         command.add_argument(
             "--one-event-per-work",

@@ -63,6 +63,7 @@ def unpublished(module, card, receipt):
 
 
 def run(args):
+    args.backend = args.backend or os.getenv("SAGE_DAILY_BACKEND", "longcat")
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     raw = args.cards.read_bytes()
@@ -243,7 +244,7 @@ def main():
     online.add_argument("--cards", type=Path, required=True)
     online.add_argument("--output", type=Path, required=True)
     online.add_argument("--baseline-ref", default="7a3d3cf")
-    online.add_argument("--backend", choices=["a6000", "a100"], default="a6000")
+    online.add_argument("--backend", choices=["longcat", "a100", "a6000"], default=None)
     scoring = sub.add_parser("score")
     scoring.add_argument("--run", type=Path, required=True)
     scoring.add_argument("--assessments", type=Path, required=True)
@@ -252,7 +253,7 @@ def main():
     internal.add_argument("--cards", type=Path, required=True)
     internal.add_argument("--output", type=Path, required=True)
     internal.add_argument("--source-root", type=Path, required=True)
-    internal.add_argument("--backend", choices=["a6000", "a100"], default="a6000")
+    internal.add_argument("--backend", choices=["longcat", "a100", "a6000"], default=None)
     args = parser.parse_args()
     {"run": run, "score": score, "_worker": worker}[args.command](args)
 

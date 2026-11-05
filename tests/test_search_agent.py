@@ -615,7 +615,7 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         source.write_text(json.dumps(data), encoding="utf-8")
         monkeypatch.setattr(
             "sage_vllm_daily.orchestration.daily.personal_api_key",
-            lambda: "offline-test-credential",
+            lambda config=None: "offline-test-credential",
         )
         monkeypatch.setattr(ModelConfig, "from_env", lambda backend: CONFIG)
         destination = pipeline.run_pipeline(

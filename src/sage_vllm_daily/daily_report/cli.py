@@ -61,7 +61,7 @@ def add_command(commands):
         type=Path,
         help="CJK font file for the fixed diagram; repeat to load multiple fonts",
     )
-    parser.add_argument("--backend", choices=["a100", "a6000"])
+    parser.add_argument("--backend", choices=["longcat", "a100", "a6000"])
 
 
 def run_command(args):

@@ -583,9 +583,10 @@ def test_collect_mode_fails_fast_before_spending_the_collection(tmp_path, monkey
     from sage_vllm_daily.cli import collection_request_for_run
     from sage_vllm_daily.orchestration.daily import run_pipeline
 
-    monkeypatch.delenv("SAGE_CODEX_API_KEY", raising=False)
+    monkeypatch.delenv("LONGCAT_API_KEY", raising=False)
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "longcat")
     root = tmp_path / "collections"
-    with pytest.raises(ValueError, match="SAGE_CODEX_API_KEY"):
+    with pytest.raises(ValueError, match="LONGCAT_API_KEY"):
         run_pipeline(
             None,
             DAY,
@@ -601,7 +602,8 @@ def test_collect_mode_reports_the_partial_archive_it_just_wrote(tmp_path, monkey
     from sage_vllm_daily.cli import collection_request_for_run
     from sage_vllm_daily.orchestration.daily import run_pipeline
 
-    monkeypatch.setenv("SAGE_CODEX_API_KEY", "test-key")
+    monkeypatch.setenv("LONGCAT_API_KEY", "test-key")
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "longcat")
     root = tmp_path / "collections"
     with pytest.raises(ValueError, match="incomplete") as error:
         run_pipeline(
@@ -626,7 +628,8 @@ def test_complete_collection_reaches_analysis_and_reports_the_model_failure(tmp_
     from sage_vllm_daily.operators.analysis.analyze import InitialAnalysisFailed
     from sage_vllm_daily.orchestration.daily import run_pipeline
 
-    monkeypatch.setenv("SAGE_CODEX_API_KEY", "test-key")
+    monkeypatch.setenv("LONGCAT_API_KEY", "test-key")
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "longcat")
     # No model endpoint is reachable in tests, so analysis must fail closed while the
     # checkpoint keeps the selected events and their evidence.
     with pytest.raises((InitialAnalysisFailed, OSError, RuntimeError)) as error:

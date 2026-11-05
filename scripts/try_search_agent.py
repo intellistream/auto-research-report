@@ -1,6 +1,6 @@
 """Manual one-PR lookup; uses the network and is never run by CI.
 
-Set SAGE_CODEX_API_KEY in the environment (never on the command line), then run:
+Set LONGCAT_API_KEY in the environment (never on the command line), then run:
     python scripts/try_search_agent.py --repo vllm-project/vllm --number 63444
 Use --as-of with an aware ISO timestamp to test historical evidence filtering.
 """
@@ -31,11 +31,11 @@ def main() -> int:
     parser.add_argument("--as-of", type=datetime.fromisoformat)
     parser.add_argument("--max-tool-calls", type=int, default=3)
     parser.add_argument("--max-tokens", type=int, default=16384)
-    parser.add_argument("--backend", choices=("a100", "a6000"))
+    parser.add_argument("--backend", choices=["longcat", "a100", "a6000"])
     args = parser.parse_args()
     try:
-        key = personal_api_key()
         config = ModelConfig.from_env(args.backend)
+        key = personal_api_key(config)
         if args.number < 1 or (args.as_of is not None and args.as_of.tzinfo is None):
             raise ValueError("Invalid PR number or naive cutoff")
         with httpx.Client(trust_env=False, follow_redirects=False, timeout=20) as client:

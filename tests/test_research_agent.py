@@ -146,7 +146,7 @@ def test_analyze_and_legacy_delegate(snapshot, annotation, monkeypatch):
     assert "<untrusted_source" in requests[0]["messages"][1]["content"]
     assert "tools" not in requests[0]
     monkeypatch.setattr(
-        "sage_vllm_daily.analyzers.llm.personal_api_key", lambda: "offline-placeholder"
+        "sage_vllm_daily.analyzers.llm.personal_api_key", lambda config=None: "offline-placeholder"
     )
     with httpx.Client(transport=agent.transport) as client:
         legacy = analyze_event(event, CONFIG, client=client, temperature=0.25)

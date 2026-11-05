@@ -138,18 +138,18 @@ sage-daily demo --date 2026-10-24
 
 GitHub 的 `run --collect` 现在默认先确认报告日范围、筛选性能相关性，再补齐选中 PR 的缺失材料。可用 `--reuse-collection PATH` 复用现成或中断归档；不再默认先对全部候选完整取材。范围、筛选理由与缓存边界见 [SearchEvents 分阶段取材](docs/search-events-planning.md)。`--search-scope all` 显式选择全量详细取材，旧 `--performance-candidates N` 保留为兼容限额策略。
 
-默认模型 `Qwen/Qwen3.5-35B-A3B`；默认地址 A100 `https://a100-engine.sage.org.ai/v1`，备用 A6000 `https://a6000-engine.sage.org.ai/v1`。把个人密钥放在 `SAGE_CODEX_API_KEY` 环境变量中；密钥不得进入 Git、命令参数、样例或日志，CLI 不会读取 `.env`。
+默认后端 `longcat`、模型 `LongCat-2.5`，HTTP 基地址为 `https://api.longcat.chat/openai/v1`。密钥只从 `LONGCAT_API_KEY` 环境变量读取，CLI 不会读取 `.env`。旧 Qwen 后端可显式选择 `--backend a100` 或 `--backend a6000`，使用独立的 `SAGE_CODEX_API_KEY`。迁移时清理旧 `SAGE_DAILY_MODEL` 和 `SAGE_DAILY_BASE_URL` 覆盖；详见 [LongCat 配置与验证边界](docs/longcat.md)。
 
 ```bash
 # 真实模型分析合成输入（输出仍标注合成样例）
-sage-daily demo --date 2026-10-24 --analyzer llm --backend a100
+sage-daily demo --date 2026-10-24 --analyzer llm --backend longcat
 
 # 分析真实快照；真实运行建议显式放宽每卡预算（见下）
-sage-daily run --input data/snapshot.json --date 2026-10-24 --backend a100 \
+sage-daily run --input data/snapshot.json --date 2026-10-24 --backend longcat \
   --max-tokens-per-card 200000 --max-seconds-per-card 900
 ```
 
-**每卡预算**：默认 16384 token、16 次工具调用、120 秒。真实模型实测每卡约 50–80k token、30–40 秒，默认值会让多数卡因预算升级，所以真实运行需显式放宽（`--max-tokens-per-card`、`--max-tool-calls-per-card`、`--max-seconds-per-card`）。轮数兜底默认 8，可用 `--max-review-rounds` 调整；`--no-review` 跳过卡片审查。默认每次最多 20 个事件（`--max-events`），超过会明确失败。`SAGE_DAILY_BASE_URL` 会覆盖 `--backend`。
+**每卡预算**：默认 16384 token、16 次工具调用、120 秒。此前 Qwen 实测每卡约 50–80k token（不是 LongCat 实测）、30–40 秒，默认值会让多数卡因预算升级，所以真实运行需显式放宽（`--max-tokens-per-card`、`--max-tool-calls-per-card`、`--max-seconds-per-card`）。轮数兜底默认 8，可用 `--max-review-rounds` 调整；`--no-review` 跳过卡片审查。默认每次最多 20 个事件（`--max-events`），超过会明确失败。`SAGE_DAILY_BASE_URL` 会覆盖 `--backend`。
 
 ## 评估与证据校验
 
