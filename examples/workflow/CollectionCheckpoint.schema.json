@@ -452,6 +452,14 @@
           ],
           "title": "Resolution",
           "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
         }
       },
       "required": [
