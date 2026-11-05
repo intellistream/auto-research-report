@@ -16,6 +16,7 @@ from sage_vllm_daily.retrieval.github_normalize import (
     skipped_from,
 )
 from sage_vllm_daily.retrieval.http import ArchivedHTTP, CollectionError, next_link, utcnow
+from sage_vllm_daily.retrieval.relevance import RULE_VERSION
 
 LIMITATIONS = [
     "complete means the declared request plan completed, not exhaustive historical GitHub coverage.",
@@ -251,7 +252,8 @@ class GitHubCollector:
         if skipped:
             self.session.coverage_limitations.append(
                 f"Performance profile skipped {len(skipped)} of {len(candidates)} discovered "
-                "pull requests before deep retrieval; `complete` covers that gated scope, "
+                f"pull requests before deep retrieval (rule {RULE_VERSION}); each skip records "
+                "its reason in discoveries.jsonl, and `complete` covers that gated scope, "
                 "not every update in the repository."
             )
         self.session.authentication_mode = self.http.authentication_mode

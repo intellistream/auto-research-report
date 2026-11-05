@@ -246,6 +246,10 @@ class Discovery(Contract):
         # a gate decision is never reported as a retrieval error.
         "skipped_by_profile",
     ]
+    # Why the gate decided this, one term per line (e.g. "scope:docs"). Empty for
+    # candidates that were fetched; recorded for skips so the decision can be audited
+    # from the archive alone.
+    reasons: list[Text] = Field(default_factory=list)
 
 
 class QueryTrace(Contract):

@@ -57,10 +57,15 @@ def scan_candidates(bundle, root: Path):
 
 
 def skipped_from(request, items):
-    """Candidates the performance profile declines to fetch, decided from the same bytes."""
+    """Candidates the performance profile declines to fetch, decided from the same bytes.
+
+    Returns key -> reason terms, so the archive records *why* a candidate was skipped
+    instead of only that it was.
+    """
     if performance_profile(request) != "performance":
-        return set()
-    return {key for key, item in items.items() if classify(item).skip}
+        return {}
+    decided = {key: classify(item) for key, item in items.items()}
+    return {key: result.reasons for key, result in decided.items() if result.skip}
 
 
 def normalize(bundle: CollectionBundle, root: Path):
@@ -85,6 +90,7 @@ def normalize(bundle: CollectionBundle, root: Path):
                     resolution=(
                         "skipped_by_profile" if (repository, number) in skipped else "fetch_failed"
                     ),
+                    reasons=list(skipped.get((repository, number), ())),
                 )
             )
             continue
