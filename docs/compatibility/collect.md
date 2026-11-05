@@ -38,6 +38,17 @@ sage-daily run --collect --date 2026-10-27 \
   --collection-root collections --output outputs
 ```
 
+### 性能筛选（可选，默认关闭）
+
+正常日报只需要推理性能相关的 PR，而深抓一个 PR 要 6–7 次请求（详情、timeline、评论、review、review 评论、commits，可选 files）。`--performance-profile performance` 在深抓之前用搜索响应里已有的元数据筛一次：
+
+```bash
+sage-daily collect --date 2026-11-03 --performance-profile performance --output collections
+# 或在 config 文件的 GitHubSource 里写 "performance_profile": "performance"
+```
+
+只跳过标题里已声明为文档 / CI / 测试 / 打包 / 前端工具链的候选；判不准的一律保留。被跳过的候选记在 `discoveries.jsonl` 的 `skipped_by_profile` 里并附计数说明，`complete` 只覆盖筛选后的范围。默认 `off` 与旧行为完全一致，历史归档和回放不受影响。实测与规则见[采集契约](../contracts/collection.md)，对照脚本 `scripts/measure_performance_gate.py`。
+
 `--collect` 与 `--input`、`--collection` 三选一；`--repository`/`--keyword`/`--category` 只在 `--collect` 下有效。它会先检查模型配置，缺少 `SAGE_CODEX_API_KEY` 时直接失败，不会先花十几分钟采集。采集结果为 `partial` 时仍按既有规则拒绝出草稿，并报出归档路径供核对。
 
 模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。

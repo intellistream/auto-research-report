@@ -70,4 +70,8 @@ manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 GitHub 1.1 离线回放支持历史仓库优先和当前限定符优先两种完整根计划；均从请求重建，并校验窗口、拆分树、预算及归档 URL。顺序无法单独证明采集器版本或归档真实性。
 
+`GitHubSource.performance_profile`（默认 `off`）在**深度抓取之前**按候选自身的搜索元数据做一次判定，取值 `performance` 时启用。判定只读 `title`、`body`、`labels` 与时间戳这些发现阶段已有的字段，不额外请求；启用后每个被跳过的候选零请求、零 `max_records` 占用。判定结果为 `relevant` / `uncertain` / `irrelevant`，只有 `irrelevant` 会被跳过，`uncertain` 默认保留——漏掉一次真实优化比多抓一个无关 PR 代价高。规则与词表见 [retrieval/relevance.py](../../src/sage_vllm_daily/retrieval/relevance.py)：标题里作者声明的 scope（`docs:`、`[CI]`、`[Test]`、`[Docker]`、`chore:` 等）是决定性的；label 只用于把候选**升级**为性能相关，从不用于判定无关，因为本仓库把 `documentation` 当兜底标签贴在 kernel 改动上。
+
+被跳过的候选在 `discoveries` 里记为 `resolution="skipped_by_profile"`，与 `fetch_failed` 区分：前者是决策，后者是故障，二者都允许没有对应 `records` 条目。同时 `coverage_limitations` 会追加一条带计数的说明。因此启用该 profile 时，`status="complete"` 只表示**声明的（已筛选）范围**完成，不能读成"该仓库当天没有其他更新"，也不能读成"被跳过的 PR 都不重要"——逐条理由在 `discoveries.jsonl` 与 `[retrieval/relevance.py]` 的规则里可查。回放从同一份归档重算同一判定，因此 `reserved` 记录数、`requests`/`pages` 统计与原始运行一致；`off` 时归档与旧版本完全相同。
+
 `GitHubSource.archive_pull_files`（默认 `false`）会在每个 PR 上额外请求一次 `/files`，并归档该响应。归档结果是一条 `Material(kind="code_diff")`：内容为文件清单摘要与 `base_sha`/`head_sha`，`object_id` 以 head 提交为版本键，因此同一 PR 换 head 会得到新材料而不是覆盖旧材料；它不产生生命周期事件，自身也没有创建时间，因此只有归档内存在同一 head 的 commit 时才能被判定为某日证据。开启后每个 PR 多一次请求，`pages`/`requests` 统计与回放校验随之变化；不开启时归档与旧版本完全一致。
