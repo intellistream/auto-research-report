@@ -60,7 +60,7 @@ class ReportContent(Contract):
             (self.problem, self.optimization, self.effects_and_limits)
         ):
             raise ValueError("body or all legacy prose fields are required")
-        if self.body is None and not self.diagram_nodes:
+        if self.body is None and not self.diagram_nodes and self.body_source is None:
             raise ValueError("legacy content requires diagram positions")
         if len(set(self.diagram_nodes)) != len(self.diagram_nodes):
             raise ValueError("duplicate diagram position")

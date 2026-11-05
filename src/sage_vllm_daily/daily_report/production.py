@@ -139,6 +139,7 @@ def production_input(
     if not allow_legacy_analysis or writing_audit:
         enforce_writing_handoff(selected, cards, writing_audit)
     by_id = {c.card_id: c for c in cards}
+    audits = {r["card_id"]: r for r in (writing_audit or [])}
     delivered = []
     for section in selected.sections:
         for entry in section.entries:
@@ -156,16 +157,41 @@ def production_input(
                     for k in ("问题", "机制", "性能证据", "测量及条件", "限制", "未知项")
                     if k in facts
                 )
+            identity = original.get("event", original.get("origin", {}))
+            repository = identity.get("repository")
+            label = (
+                ("Ascend" if repository == "vllm-project/vllm-ascend" else "vLLM")
+                + f" #{identity['pr_number']}"
+                if repository in {"vllm-project/vllm", "vllm-project/vllm-ascend"}
+                else "论文原文"
+            )
             original["display_content"] = {
                 "chapter": chapter,
                 "title_zh": entry.title,
                 "body": body,
                 "body_source": source,
-                "source_links": [{"label": "原始条目", "url": entry.source_url}],
+                "source_links": [{"label": label, "url": entry.source_url}],
                 # The output chapter combines two positions; its assignment proves neither.
                 # Papers do not occupy a request execution position.
                 "diagram_nodes": [] if chapter in {"output", "papers"} else [chapter],
             }
+            if not allow_legacy_analysis or writing_audit:
+                from sage_vllm_daily.daily_report.prose import three_field_prose
+                from sage_vllm_daily.editorial.mechanisms import MechanismUnit
+
+                fields, mapping = three_field_prose(
+                    by_id[entry.card_id].report_content,
+                    [
+                        MechanismUnit.model_validate(f)
+                        for f in audits[entry.card_id].get("mechanisms", [])
+                    ],
+                )
+                original["display_content"].update(body=None, **fields)
+                original["display_provenance"] = {
+                    "policy": "three-fields/1.0",
+                    "unit_ids": mapping,
+                    "intro_field": "problem",
+                }
             delivered.append(original)
     pending_ids = {entry.card_id for entry in selected.pending_entries}
     writing_failures = sum(

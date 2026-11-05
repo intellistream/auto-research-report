@@ -12,7 +12,7 @@ INTRO = "本报告按推理流程整理 vLLM 与 vLLM Ascend 的性能优化，�
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 WORD_FONT = "Microsoft YaHei"
-WORD_STYLES = ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3", "Caption")
+WORD_STYLES = ("Normal", "Title", "Subtitle", "Heading 1", "Heading 2", "Heading 3", "Caption")
 
 
 def set_word_font(properties):
@@ -51,7 +51,11 @@ def chinese_number(number):
 
 
 def blocks(report):
-    result = [Block("title", TITLE), Block("text", report.day.isoformat()), Block("text", INTRO)]
+    result = [
+        Block("title", TITLE),
+        Block("date", f"{report.day.year} 年 {report.day.month} 月 {report.day.day} 日"),
+        Block("text", INTRO),
+    ]
     if report.coverage_notice:
         result.append(Block("text", report.coverage_notice))
     result.append(Block("h1", "一 本日归纳"))
@@ -64,6 +68,11 @@ def blocks(report):
             Block("h1", "二 推理流程与优化位置"),
             Block("image", "flow.png"),
             Block("caption", "图 1 单个请求的推理主线与优化位置"),
+            Block("text", "推测解码：准备候选草稿 → 主模型批量验证 → 接受或拒绝候选并输出。"),
+            Block(
+                "text",
+                "常规生成与推测解码是可选分支。图中 A、V 对应工程条目，P 对应论文；正文每项工作只展开一次。",
+            ),
         ]
     )
     for chapter in report.chapters:
@@ -153,13 +162,13 @@ def word(report, output, image):
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
-    from docx.shared import Inches, Pt, RGBColor
+    from docx.shared import Cm, Inches, Pt, RGBColor
 
     doc = Document()
     section = doc.sections[0]
     section.page_width, section.page_height = Inches(8.27), Inches(11.69)
-    section.top_margin = section.bottom_margin = Inches(0.75)
-    section.left_margin = section.right_margin = Inches(0.8)
+    section.top_margin = section.bottom_margin = Cm(1.8)
+    section.left_margin = section.right_margin = Cm(2.0)
     defaults = doc.styles.element.find(W + "docDefaults/" + W + "rPrDefault/" + W + "rPr")
     set_word_font(defaults)
     for name in WORD_STYLES:
@@ -171,15 +180,20 @@ def word(report, output, image):
             set_word_font(target.get_or_add_rPr())
         style.font.color.rgb = RGBColor(0, 0, 0)
         style.font.size = Pt(
-            {"Title": 20, "Heading 1": 15, "Heading 2": 12, "Heading 3": 11}.get(name, 10.5)
+            {"Title": 19, "Heading 1": 14, "Heading 2": 11.5, "Heading 3": 11}.get(name, 10.5)
         )
         style.paragraph_format.space_after = Pt(5)
+        if name.startswith("Heading"):
+            style.paragraph_format.space_before = Pt(12 if name == "Heading 1" else 8)
         for border in list(style.element.findall(".//" + qn("w:pBdr"))):
             border.getparent().remove(border)
     doc.styles["Normal"].paragraph_format.line_spacing = 1.15
+    doc.styles["Title"].paragraph_format.space_after = Pt(8)
+    doc.styles["Title"].paragraph_format.line_spacing = 1.0
     for b in word_blocks(report):
         style = {
             "title": "Title",
+            "date": "Subtitle",
             "h1": "Heading 1",
             "h2": "Heading 2",
             "h3": "Heading 3",
@@ -190,7 +204,7 @@ def word(report, output, image):
             para.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if b.kind == "image":
             para.paragraph_format.keep_with_next = True
-            para.add_run().add_picture(str(image), width=Inches(5.5))
+            para.add_run().add_picture(str(image), width=Inches(6.6))
             continue
         if b.kind == "caption":
             para.paragraph_format.keep_with_next = False

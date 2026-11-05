@@ -265,7 +265,11 @@ def test_single_production_graph_to_word(
         assert valid_writing_receipt(c, next(r for r in receipts if r["card_id"] == c.card_id))
         with ZipFile(out / "daily-report/report.docx") as archive:
             document = ET.fromstring(archive.read("word/document.xml"))
-            assert c.report_content.text.replace("\n", "") in "".join(document.itertext())
+            text = "".join(document.itertext())
+            assert all(label in text for label in ("问题：", "优化方法：", "效果与边界："))
+            assert c.report_content.intro in text
+            for span in c.report_content.spans:
+                assert c.report_content.text[span.start:span.end] in text
     if initial_failures != "all":
         assert written
         kernel = next(c for c in written if c.card_id == "synthetic-kernel-1")
@@ -515,7 +519,10 @@ def test_writer_failure_excluded_with_diagnostics_and_raw_bytes(
         assert failed.card_id not in text and "truncated_primary_evidence" not in text
         assert "正文生成失败 1 项" in text
         if mixed:
-            assert batch["cards"][0].report_content.text.replace("\n", "") in text
+            content = batch["cards"][0].report_content
+            assert content.intro in text
+            assert all(content.text[s.start:s.end] in text for s in content.spans)
+            assert all(label in text for label in ("问题：", "优化方法：", "效果与边界："))
 
 
 def test_failed_receipt_never_reuses_existing_body(card, writing_client):
