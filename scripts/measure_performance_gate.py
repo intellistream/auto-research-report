@@ -36,19 +36,21 @@ from sage_vllm_daily.retrieval.contracts import (  # noqa: E402
 from sage_vllm_daily.retrieval.github import collect_github  # noqa: E402
 from sage_vllm_daily.retrieval.relevance import classify  # noqa: E402
 
-REPO = "vllm-project/vllm"
+FIXTURES = {
+    "vllm": ("vllm-project/vllm", "candidates-20261103.json"),
+    "ascend": ("vllm-project/vllm-ascend", "candidates-20261103-ascend.json"),
+}
 STRICT_BUDGET = Budget(max_requests=20000, max_pages=20000, max_records=5000)
 
 
-def load(limit=None):
-    fixture = json.loads(
-        (ROOT / "tests/fixtures/github/candidates-20261103.json").read_text(encoding="utf-8")
-    )
+def load(limit=None, repo="vllm"):
+    name, filename = FIXTURES[repo]
+    fixture = json.loads((ROOT / "tests/fixtures/github" / filename).read_text(encoding="utf-8"))
     rows = fixture["items"]
-    return (rows[:limit] if limit else rows), fixture["provenance"]
+    return (rows[:limit] if limit else rows), fixture["provenance"], name
 
 
-def run(rows, mode, tmp):
+def run(rows, mode, tmp, repo):
     by_number = {row["number"]: row for row in rows}
     seen = {"detail": 0}
 
@@ -88,7 +90,7 @@ def run(rows, mode, tmp):
 
     request = RetrievalRequest(
         window=Window.for_day(date(2026, 11, 3)),
-        sources=[GitHubSource(repositories=[REPO], performance_profile=mode)],
+        sources=[GitHubSource(repositories=[repo], performance_profile=mode)],
         budget=STRICT_BUDGET,
     )
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
@@ -109,9 +111,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--root", type=Path, default=Path("/tmp/perf-gate"))
+    parser.add_argument(
+        "--repo",
+        choices=sorted(FIXTURES),
+        default="vllm",
+        help="which frozen day to measure: vllm (306 candidates) or ascend (232)",
+    )
     args = parser.parse_args()
 
-    rows, provenance = load(args.limit)
+    rows, provenance, repo = load(args.limit, args.repo)
     import shutil
 
     shutil.rmtree(args.root, ignore_errors=True)
@@ -122,10 +130,12 @@ def main():
         verdicts[classify(row).verdict] += 1
 
     print(f"fixture: {provenance['repository']} {provenance['day']} ({provenance['source']})")
+    if provenance.get("note"):
+        print(f"  note: {provenance['note']}")
     print(f"candidates: {len(rows)}  verdicts: {verdicts}")
     bundles = {}
     for mode in ("off", "performance"):
-        bundle, counts, details = run(rows, mode, args.root)
+        bundle, counts, details = run(rows, mode, args.root, repo)
         bundles[mode] = bundle
         print(
             f"  {mode:<12} records={len(bundle.records):4} detail_requests={details:5} "

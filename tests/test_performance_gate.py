@@ -22,11 +22,18 @@ from sage_vllm_daily.retrieval.relevance import classify
 REPO = "vllm-project/vllm"
 NOW = datetime(2026, 11, 5, tzinfo=timezone.utc)
 FIXTURE = Path(__file__).parent / "fixtures" / "github" / "candidates-20261103.json"
+FIXTURE_ASCEND = Path(__file__).parent / "fixtures" / "github" / "candidates-20261103-ascend.json"
 
 
 @pytest.fixture(scope="module")
 def frozen():
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def frozen_ascend():
+    """The same day in the other repository, so the rules are not tuned to one voice."""
+    return json.loads(FIXTURE_ASCEND.read_text(encoding="utf-8"))
 
 
 def item(title, body="", labels=(), number=1):
@@ -195,6 +202,55 @@ def test_the_frozen_day_yields_the_same_verdicts_every_time(frozen):
     first = {row["number"]: classify(row) for row in frozen["items"]}
     second = {row["number"]: classify(dict(row)) for row in reversed(frozen["items"])}
     assert first == second
+
+
+# The same day in `vllm-ascend`, hand-picked before the gate ran: explicit tags,
+# implicit mechanism-only titles, and correctness fixes on the hot path. This repository
+# writes far more documentation, which is why its skip rate is much higher.
+PERFORMANCE_ASCEND = {
+    14858,  # [Performance] Cache cos/sin in native MRoPE path
+    15626,  # [Performance] Fuse build_dspark_swa_indices into a single AscendC kernel
+    19926,  # [Performance][DSv4.1][no piecewise] Trim the last KV-source layer
+    20433,  # [Performance] Shard KPool indexer prefill query rows across TP ranks
+    20797,  # [Performance][Spec Decode] split-vocabulary Triton argmax
+    11469,  # [DSv4][A3] Static host-backed C128 KV tiering
+    14449,  # feat(moe): add A5 MegaMoE fused backend
+    16465,  # [BugFix][Attention] Avoid DSpark length synchronization and padded FIA copies
+    18546,  # [Refactor][Ops] Replace custom MoeGatingTopK with CANN native operator
+    20724,  # [Refactor] Reuse upstream pool bookkeeping in CaMemAllocator
+    20793,  # [BugFix][Attention] Skip redundant attn mask in FIA decode paths
+    14165,  # [WIP]Switch commtype from all2all to allgather for a5  -> uncertain, kept
+    5435,  # [bugfix] fix typo of _skip_all_reduce_across_dp_group     -> uncertain, kept
+}
+
+
+def test_no_performance_pull_request_is_skipped_in_the_second_repository(frozen_ascend):
+    skipped = {row["number"] for row in frozen_ascend["items"] if classify(row).skip}
+    lost = PERFORMANCE_ASCEND & skipped
+    assert not lost, f"the gate dropped performance work: {sorted(lost)}"
+    # The two weakest cases are kept for the right reason, not by luck.
+    for number in (14165, 5435):
+        row = next(r for r in frozen_ascend["items"] if r["number"] == number)
+        assert classify(row).verdict == "uncertain"
+
+
+def test_the_second_repository_skips_only_declared_scopes(frozen_ascend):
+    reasons = {
+        row["number"]: classify(row).reasons[0].split(":", 1)[0]
+        for row in frozen_ascend["items"]
+        if classify(row).skip
+    }
+    assert len(reasons) == 76, len(reasons)
+    assert set(reasons.values()) <= {"scope", "peripheral"}
+    # `vllm-ascend` is documentation-heavy: 75 of the 76 are declared scopes.
+    assert list(reasons.values()).count("scope") == 75
+
+
+def test_both_repositories_reach_the_same_verdicts_every_time(frozen, frozen_ascend):
+    for fixture in (frozen, frozen_ascend):
+        first = {row["number"]: classify(row) for row in fixture["items"]}
+        second = {row["number"]: classify(dict(row)) for row in reversed(fixture["items"])}
+        assert first == second
 
 
 def test_the_skip_set_on_the_frozen_day_is_declared_scopes_and_peripherals(frozen):
