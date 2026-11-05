@@ -38,6 +38,12 @@ def add_commands(commands):
     collect.add_argument("--keyword", action="append", help='Phrase; encoded as all:"..."')
     collect.add_argument("--query", action="append", help="Raw arXiv API expression")
     collect.add_argument("--category", action="append", help="arXiv category, repeatable")
+    collect.add_argument(
+        "--performance-profile",
+        choices=["off", "performance"],
+        default="off",
+        help=("GitHub candidate gate before deep retrieval; 'off' keeps the wide collection"),
+    )
     collect.add_argument("--page-size", type=int, default=100)
     collect.add_argument("--cache-dir", type=Path, help="Persistent arXiv response cache")
     collect.add_argument("--cache-ttl", type=float, default=3600.0)
@@ -90,6 +96,7 @@ def collection_request(args):
             or args.keyword
             or args.query
             or args.category
+            or args.performance_profile != "off"
         ):
             raise ValueError(
                 "Configuration file cannot be combined with window, source, query or budget overrides"
@@ -109,7 +116,10 @@ def collection_request(args):
     for source_type in requested:
         if source_type == "github":
             sources.append(
-                GitHubSource(**({"repositories": args.repository} if args.repository else {}))
+                GitHubSource(
+                    **({"repositories": args.repository} if args.repository else {}),
+                    performance_profile=args.performance_profile,
+                )
             )
         else:
             sources.append(_arxiv_source(args, args.keyword, args.query))

@@ -31,13 +31,22 @@ def collection_request_for_run(args):
     reporting day; everything else reuses the shared retrieval contracts and the
     default budget of `collect`.
     """
+    profile = getattr(args, "performance_profile", "off")
     if not getattr(args, "collect", False):
         if args.repository or args.keyword or args.category:
             raise ValueError("--repository, --keyword and --category require --collect")
+        if profile != "off":
+            raise ValueError("--performance-profile requires --collect")
         return None
     sources = []
     if args.repository:
-        sources.append(GitHubSource(repositories=list(args.repository)))
+        sources.append(
+            GitHubSource(repositories=list(args.repository), performance_profile=profile)
+        )
+    elif profile != "off":
+        # The profile is a GitHub collection setting; asking for it without a GitHub
+        # source means the caller expects a filtered run that cannot happen.
+        raise ValueError("--performance-profile requires --repository")
     if args.category and not args.keyword:
         raise ValueError("--category requires --keyword")
     if args.keyword:
@@ -77,6 +86,15 @@ def main() -> int:
     )
     live.add_argument("--keyword", action="append", help='arXiv phrase; encoded as all:"..."')
     live.add_argument("--category", action="append", help="arXiv category, repeatable")
+    live.add_argument(
+        "--performance-profile",
+        choices=["off", "performance"],
+        default="off",
+        help=(
+            "With --collect: skip deep retrieval of GitHub candidates whose declared "
+            "scope cannot change runtime behaviour. 'off' keeps the wide collection."
+        ),
+    )
     live.add_argument("--collection-root", type=Path, default=Path("collections"))
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"

@@ -297,10 +297,19 @@
           "enum": [
             "supported_events_found",
             "no_supported_event_found",
-            "fetch_failed"
+            "fetch_failed",
+            "skipped_by_profile"
           ],
           "title": "Resolution",
           "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
         }
       },
       "required": [
@@ -511,6 +520,15 @@
           "default": false,
           "title": "Archive Pull Files",
           "type": "boolean"
+        },
+        "performance_profile": {
+          "default": "off",
+          "enum": [
+            "off",
+            "performance"
+          ],
+          "title": "Performance Profile",
+          "type": "string"
         }
       },
       "title": "GitHubSource",

@@ -107,6 +107,15 @@
           "default": false,
           "title": "Archive Pull Files",
           "type": "boolean"
+        },
+        "performance_profile": {
+          "default": "off",
+          "enum": [
+            "off",
+            "performance"
+          ],
+          "title": "Performance Profile",
+          "type": "string"
         }
       },
       "title": "GitHubSource",

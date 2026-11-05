@@ -61,6 +61,10 @@ class GitHubSource(Contract):
     credential_env: str = Field(default="GITHUB_TOKEN", pattern=r"^[A-Z][A-Z0-9_]*$")
     # Off by default: one extra request per PR, and the payload can be large.
     archive_pull_files: bool = False
+    # "off" keeps the original wide collection. "performance" skips the deep retrieval
+    # of candidates whose declared scope cannot change runtime behaviour; see
+    # docs/contracts/collection.md. Default off so no existing run changes behaviour.
+    performance_profile: Literal["off", "performance"] = "off"
 
     @model_validator(mode="after")
     def unique(self):
@@ -233,7 +237,19 @@ class SourceEvent(Contract):
 class Discovery(Contract):
     record_id: Text
     query_ids: list[Text]
-    resolution: Literal["supported_events_found", "no_supported_event_found", "fetch_failed"]
+    resolution: Literal[
+        "supported_events_found",
+        "no_supported_event_found",
+        "fetch_failed",
+        # Deliberately not fetched: the performance profile judged the candidate out of
+        # scope before the expensive fan-out. Distinct from fetch_failed on purpose, so
+        # a gate decision is never reported as a retrieval error.
+        "skipped_by_profile",
+    ]
+    # Why the gate decided this, one term per line (e.g. "scope:docs"). Empty for
+    # candidates that were fetched; recorded for skips so the decision can be audited
+    # from the archive alone.
+    reasons: list[Text] = Field(default_factory=list)
 
 
 class QueryTrace(Contract):
@@ -388,7 +404,7 @@ class CollectionBundle(Contract):
             if not set(discovery.query_ids) <= indexes["queries"]:
                 raise ValueError("Discovery has a dangling query reference")
             if (
-                discovery.resolution != "fetch_failed"
+                discovery.resolution not in ("fetch_failed", "skipped_by_profile")
                 and discovery.record_id not in indexes["records"]
             ):
                 raise ValueError("Discovery has a dangling record reference")

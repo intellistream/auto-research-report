@@ -15,6 +15,7 @@ from sage_vllm_daily.retrieval.contracts import (
     SourceEvent,
     SourceRecord,
 )
+from sage_vllm_daily.retrieval.relevance import classify, performance_profile
 
 
 def timestamp(value):
@@ -30,9 +31,14 @@ def read_body(root: Path, raw):
     return json.loads((root / "raw/sha256" / f"{raw.body_sha256}.json").read_bytes())
 
 
-def candidate_queries(bundle: CollectionBundle, root: Path):
+def scan_candidates(bundle, root: Path):
+    """One pass over the archived search pages.
+
+    Returns the queries that found each candidate and the item itself, so the gate and
+    the normalizer read the same bytes instead of walking every page twice.
+    """
     raws = {r.response_id: r for r in bundle.raw_responses}
-    candidates = {}
+    queries_by_key, items_by_key = {}, {}
     for query in bundle.queries:
         for rid in query.response_ids:
             payload = read_body(root, raws[rid])
@@ -45,14 +51,28 @@ def candidate_queries(bundle: CollectionBundle, root: Path):
                 if not isinstance(number, int) or number < 1:
                     continue
                 key = (query.repository, number)
-                candidates.setdefault(key, set()).add(query.query_id)
-    return candidates
+                queries_by_key.setdefault(key, set()).add(query.query_id)
+                items_by_key.setdefault(key, item)
+    return queries_by_key, items_by_key
+
+
+def skipped_from(request, items):
+    """Candidates the performance profile declines to fetch, decided from the same bytes.
+
+    Returns key -> reason terms, so the archive records *why* a candidate was skipped
+    instead of only that it was.
+    """
+    if performance_profile(request) != "performance":
+        return {}
+    decided = {key: classify(item) for key, item in items.items()}
+    return {key: result.reasons for key, result in decided.items() if result.skip}
 
 
 def normalize(bundle: CollectionBundle, root: Path):
     import httpx
 
-    candidates = candidate_queries(bundle, root)
+    candidates, items = scan_candidates(bundle, root)
+    skipped = skipped_from(bundle.request, items)
     by_path = {}
     for raw in bundle.raw_responses:
         if raw.status_code == 200 and raw.error is None and raw.body_sha256:
@@ -64,7 +84,14 @@ def normalize(bundle: CollectionBundle, root: Path):
         detail_raws = by_path.get(path, [])
         if not detail_raws:
             discoveries.append(
-                Discovery(record_id=record_id, query_ids=sorted(queries), resolution="fetch_failed")
+                Discovery(
+                    record_id=record_id,
+                    query_ids=sorted(queries),
+                    resolution=(
+                        "skipped_by_profile" if (repository, number) in skipped else "fetch_failed"
+                    ),
+                    reasons=list(skipped.get((repository, number), ())),
+                )
             )
             continue
         try:

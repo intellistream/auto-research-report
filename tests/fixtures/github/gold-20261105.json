@@ -1,0 +1,649 @@
+{
+ "provenance": {
+  "source": "GitHub REST pulls + pulls/{n}/files, live",
+  "fetched_at": "2026-11-05",
+  "note": "Hand-labelled after reading each pull request's changed file list, not its title. `gold` is performance relevance: perf_optimization / perf_adjacent must never be skipped, non_perf may be skipped but keeping it is a cost, not a correctness error. Labels are kept in the API's object shape.",
+  "repositories": [
+   "vllm-project/vllm",
+   "vllm-project/vllm-ascend"
+  ]
+ },
+ "cases": [
+  {
+   "repository": "vllm-project/vllm",
+   "number": 41446,
+   "title": "[Kernel][AMD] Optimize GatedDeltaNet FLA prefill kernels on MI300X",
+   "labels": [
+    {
+     "id": 0,
+     "name": "rocm"
+    },
+    {
+     "id": 1,
+     "name": "needs-rebase"
+    },
+    {
+     "id": 2,
+     "name": "stale"
+    }
+   ],
+   "body": "## Summary\r\n\r\nOptimize GatedDeltaNet (Qwen3-Next / Qwen3.5) FLA prefill kernels for AMD MI300X (gfx942). Validated end-to-end on `Qwen/Qwen3.5-122B-A10B-FP8`.\r\n\r\nFive real kernel-level changes:\r\n\r\n### (a) New fused `fwd_h + fwd_o` kernel — `chunk_fused.py`\r\n\r\nThe unfused pipeline materializes the hidden-state tensor `h` of shape `[B, NT, H, V, K]` in HBM (~512 MB for B=4 T=4096 H=64 K=V=128, bf16) then re-reads it in `fwd_o`. On MI300X this exceeds the 256 MB Infinity Cache, so the round-trip dominates. The fused kernel keeps the recurrent state `b_h` in registers across the chunk loop and immediately consumes it for the output. Also avoids storing `v_new` in HBM (consumed in-place for the `b_A @ b_v` term). Constraints: non-varlen, kv dim ≤ 256.\r\n\r\n### (b) Shape-aware dispatch — `chunk.py`\r\n\r\n`_can_use_fused_h_o()` routes small workloads (`B*T <= 1024`, `K,V <= 256`, non-varlen) to the fused kernel; everything else stays on the unfused path which has better NT-axis parallelism on long sequences. Threshold from per-shape measurements (fused wins 1.15× at B=1 T≤1024, loses at B≥4).\r\n\r\n### (c) Scale-fold in `chunk_fwd_kernel_o`\r\n\r\n```python\r\n# before:\r\nb_o = b_o * scale + tl.dot(b_A, b_v) * scale\r\n# after:\r\nb_o = (b_o + tl.dot(b_A, b_v)) * scale\r\n```\r\n\r\nSaves one elementwise multiply over `[BT, BV]` per output tile. Numerically equivalent; the layout-conversion workaround the original comment described is no longer needed on triton ≥ 3.2.\r\n\r\n### (d) AMD MFMA hint expansion in autotune spaces\r\n\r\nAdds `matrix_instr_nonkdim ∈ {16, 32}` (selects MFMA instruction), `waves_per_eu ∈ {0, 2}` (caps occupancy), `kpack = 2` (widens K-axis loads) to the autotune lists of every matmul kernel: `chunk_fwd_kernel_o`, `chunk_gated_delta_rule_fwd_kernel_h_blockdim64`, `chunk_scaled_dot_kkt_fwd_kernel`, `recompute_w_u_fwd_kernel`, `merge_16x16_to_64x64_inverse_kernel`. These are gfx94x-specific; the upstream config space was Hopper-shaped and missed the MFMA tuning surface.\r\n\r\nAlso: broadens `NUM_WARPS` to `[1, 2, 4, 8, 16]` on non-Hopper, and adds `num_stages=1` to the triangular-solve autotune (upstream minimum was 2; stages=1 is faster for the small BT=64 problem).\r\n\r\n### (e) Single static `triton.Config` per autotuned kernel\r\n\r\nReplaces the upstream `key=[..., \"T\"]` autotune with one offline-tuned static `Config`. The upstream behavior re-tunes whenever a new T value is seen — under vLLM's varlen prefill packing, T changes virtually every step, paying multi-second autotune cost that dominated TTFT. The static config keeps **97-98% of full-autotune kernel speedup** with zero runtime autotune cost.\r\n\r\n### BugFix: `act_quant_fusion.py` ROCm hasattr guard\r\n\r\nAt `-O2`/`-O3` the `act_quant_fusion` module unconditionally binds `torch.ops._C.silu_and_mul_per_block_quant` at import time. The op is not compiled into ROCm `_C.so` on at least the production wheel (`vllm 0.19.0+rocm721`), so EngineCore crashes on startup with:\r\n\r\n```\r\nAttributeError: '_OpNamespace' '_C' object has no attribute 'silu_and_mul_per_block_quant'\r\n```\r\n\r\nWrapped the binding in `hasattr(torch.ops._C, \"silu_and_mul_per_block_quant\")`.\r\n\r\n---\r\n\r\n## Numbers\r\n\r\n### Kernel-level (BF16, varlen, geomean over 16 (B,T) shapes vs upstream): **1.43×**\r\n\r\n| Shape | Upstream | This PR | Speedup |\r\n|---|---:|---:|---:|\r\n| B=1 T=4096 | 1.00 ms | 0.68 ms | **1.48×** |\r\n| B=1 T=8192 | 2.18 ms | 1.37 ms | **1.59×** |\r\n| B=8 T=4096 | 8.58 ms | 5.46 ms | **1.57×** |\r\n| B=16 T=8192 | 35.12 ms | 22.34 ms | **1.57×** |\r\n\r\n### E2E (Qwen3.5-122B-A10B-FP8, MI300X, `-O2 + AITER`, 27 long-input high-concurrency shapes)\r\n\r\n| Metric | Geomean speedup vs upstream FLA |\r\n|---|---|\r\n| TTFT p50 | **1.047×** |\r\n| E2EL p50 | 1.029× |\r\n| Total throughput | 1.028× |\r\n\r\n| Consistency | Count |\r\n|---|---|\r\n| Configs with TTFT win (≥1.02×) | **27 / 27** |\r\n| Configs with regression (<0.98×) | **0 / 27** |\r\n\r\n### Accuracy (longbench2 `graph` + `table`, n=33, `Qwen/Qwen3.5-122B-A10B-FP8` weights, `-O2 + AITER`, validated ",
+   "changed": [
+    "vllm/compilation/passes/fusion/act_quant_fusion.py",
+    "vllm/model_executor/layers/fla/ops/chunk.py",
+    "vllm/model_executor/layers/fla/ops/chunk_delta_h.py",
+    "vllm/model_executor/layers/fla/ops/chunk_fused.py",
+    "vllm/model_executor/layers/fla/ops/chunk_o.py",
+    "vllm/model_executor/layers/fla/ops/chunk_scaled_dot_kkt.py",
+    "vllm/model_executor/layers/fla/ops/solve_tril.py",
+    "vllm/model_executor/layers/fla/ops/wy_fast.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "vllm/model_executor + vllm/compilation: FLA prefill kernel tuning"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 41944,
+   "title": "Gemma4 KV-projection optimization: Remove redundant V projection on k_eq_v layers",
+   "labels": [
+    {
+     "id": 0,
+     "name": "needs-rebase"
+    },
+    {
+     "id": 1,
+     "name": "unstale"
+    }
+   ],
+   "body": "## Summary\r\n\r\nThis PR optimizes Gemma4 attention by removing the redundant V projection weight matrix on global-attention layers where `k_eq_v=True` (K and V share the same input). The optimization uses the existing `v_head_size=0` parameter in `QKVParallelLinear` to skip the V projection slot entirely, then derives V from the pre-norm K tensor via `v_norm(k_pre)` in the forward pass — mathematically identical to the prior approach of duplicating K weights into the V slot. This saves ~10% of QKV parameters per affected layer, yielding 2% overall QKV parameter reduction.\r\n\r\n**Change scope**: Minimal and surgical — only `vllm/model_executor/models/gemma4.py` is modified; no changes to foundational linear layers.\r\n\r\n\r\n## Parameter Reduction (tp=2)\r\n\r\n| Model | Metric | main | this PR | Δ |\r\n|-------|--------|------|---------|---|\r\n| **gemma-4-31B** | Total params (rank 0) | 15,980,129,840 | 15,925,079,600 | -55,050,240 (-0.34%) |\r\n| | QKV params (rank 0) | 2,752,512,000 | 2,697,461,760 | -55,050,240 (-2.00%) |\r\n| **gemma-4-26B-A4B** | Total params (rank 0) | 13,202,328,880 | 13,195,119,920 | -7,208,960 (-0.05%) |\r\n| | QKV params (rank 0) | 360,448,000 | 353,239,040 | -7,208,960 (-2.00%) |\r\n\r\nThe optimization applies to all full-attention layers that have `attention_k_eq_v=True` in the model config. On these layers, the V projection weight matrix is entirely eliminated. For Gemma4-31B and 26B-A4B, this saves ~10% of QKV parameters per full-attention layer, resulting in the observed **2.00% QKV parameter reduction**.\r\n\r\n## Performance Results (tp=2, H100 pod)\r\n\r\n### Prefill (2048 input / 512 output @ concurrency 16) — n=5 repetitions, median values\r\n\r\n| Model | Throughput | TPOT (median) | ITL (median) |\r\n|-------|-----------|---------------|--------------|\r\n| **gemma-4-31B** | +0.2% (3643 → 3649 tok/s) | -0.2% (20.24 → 20.21 ms) | -0.2% (17.54 → 17.51 ms) |\r\n| **gemma-4-26B-A4B** | +0.0% (8721 → 8722 tok/s) | +0.2% (8.47 → 8.48 ms) | -0.5% (8.10 → 8.05 ms) |\r\n\r\n### Decode (128 input / 4096 output @ concurrency 1) — Single run\r\n\r\n| Model | Throughput | TPOT (median) | ITL (median) |\r\n|-------|-----------|---------------|--------------|\r\n| **gemma-4-31B** | +0.8% (75 → 75 tok/s) | -0.3% (13.69 → 13.64 ms) | -0.8% (13.78 → 13.67 ms) |\r\n| **gemma-4-26B-A4B** | +1.7% (234 → 238 tok/s) | -0.3% (4.40 → 4.38 ms) | -1.7% (4.40 → 4.33 ms) |\r\n\r\n**Interpretation**: Performance is neutral to marginally positive (deltas ≤ 1.7%). No regression on any metric.\r\n\r\n## Reproducibility\r\n\r\n### Benchmark Commands\r\n\r\n#### Server startup\r\n```bash\r\nrm -rf /root/.cache/vllm\r\n\r\nvllm serve 'google/gemma-4-31B' \\\r\n  -tp 2 \\\r\n  --no-enable-prefix-caching \\\r\n  --host 0.0.0.0 --port 8000\r\n```\r\n\r\n#### Prefill benchmark (2048/512 @ concurrency 16)\r\n```bash\r\nvllm bench serve \\\r\n  --backend vllm \\\r\n  --endpoint \"/v1/completions\" \\\r\n  --base-url \"http://127.0.0.1:8000\" \\\r\n  --model 'google/gemma-4-31B' \\\r\n  --dataset-name random \\\r\n  --num-prompts 160 \\\r\n  --max-concurrency 16 \\\r\n  --random-input-len 2048 \\\r\n  --random-output-len 512 \\\r\n  --save-result\r\n```\r\n\r\n#### Decode benchmark (128/4096 @ concurrency 1)\r\n```bash\r\nvllm bench serve \\\r\n  --backend vllm \\\r\n  --endpoint \"/v1/completions\" \\\r\n  --base-url \"http://127.0.0.1:8000\" \\\r\n  --model 'google/gemma-4-31B' \\\r\n  --dataset-name random \\\r\n  --num-prompts 100 \\\r\n  --max-concurrency 1 \\\r\n  --random-input-len 128 \\\r\n  --random-output-len 4096 \\\r\n  --save-result\r\n```\r\n\r\n#### Accuracy evaluation (GSM8K)\r\n```bash\r\nlm_eval \\\r\n  --model local-completions \\\r\n  --tasks gsm8k \\\r\n  --model_args \"model='google/gemma-4-31B',base_url=http://127.0.0.1:8000/v1/completions,max_tokens=8192\" \\\r\n  --batch_size 100\r\n```\r\n\r\n\r\n## Notes\r\n\r\n- This optimization is Gemma4-specific and only affects layers where `attention_k_eq_v=True`\r\n- Smaller Gemma4 models (E2B, E4B) have `attention_k_eq_v=False` and are unaffected\r\n- The optimization is mathematically equivalent to the prior approach; all attention semantics are preserved\r\n- No changes to fo",
+   "changed": [
+    "vllm/model_executor/models/gemma4.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "vllm/model_executor: drop a redundant projection on k_eq_v layers"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 43134,
+   "title": "Use cumem allocator for the KV cache by default",
+   "labels": [
+    {
+     "id": 0,
+     "name": "ready"
+    },
+    {
+     "id": 1,
+     "name": "needs-rebase"
+    },
+    {
+     "id": 2,
+     "name": "stale"
+    },
+    {
+     "id": 3,
+     "name": "v1"
+    },
+    {
+     "id": 4,
+     "name": "kv-connector"
+    }
+   ],
+   "body": "Currently, in order to use MNNVL for KV transfers, users need to set `--enable-cumem-allocator` so the KV cache gets stable physical pages. This PR enables the cumem (CUDA VMM) allocator by default **when a KV Connector is present** and fabric handle support by default (when available and when using cumem) on CUDA and ROCm. \r\n\r\nThis PR\r\n  - Uses a `cuMemCreate` probe to check for fabric allocation, because Claude doesn't trust `cuDeviceGetAttribute` as it can report success but then the allocation can later fail when IMEX is improperly configured. This falls back to POSIX file descriptors when fabric handles aren't available.\r\n  - Retains a safety-net fallback: if fabric was probed as available but a real allocation still fails, updates the cache and retries with POSIX FD.\r\n\r\n  ## Test plan\r\n\r\n  - [x] `test_cumem_without_sleep_mode` — verifies cumem KV cache works\r\n    independently of sleep mode\r\n  - [x] `test_cumem_required_for_sleep` — verifies config validation rejects\r\n    sleep mode when cumem KV cache is explicitly disabled\r\n  - [x] Updated `test_kv_connector` config tests for the renamed field\r\n  - [ ] Manual: single-node (no fabric) — confirm POSIX FD fallback, no\r\n    noisy stderr\r\n  - [x] Manual: multi-node NVLink — confirm fabric handles are used\r\n\r\n  🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+   "changed": [
+    "csrc/cumem_allocator.cpp",
+    "tests/basic_correctness/test_mem.py",
+    "tests/v1/kv_connector/unit/test_config.py",
+    "vllm/config/model.py",
+    "vllm/config/vllm.py",
+    "vllm/engine/arg_utils.py",
+    "vllm/v1/worker/gpu_worker.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "csrc/cumem_allocator.cpp + vllm/config/engine: KV cache allocator becomes default"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 45561,
+   "title": "[Core] Priority scheduling: preempt running requests for higher-priority waiting requests at max_num_seqs",
+   "labels": [
+    {
+     "id": 0,
+     "name": "needs-rebase"
+    },
+    {
+     "id": 1,
+     "name": "v1"
+    },
+    {
+     "id": 2,
+     "name": "scheduler"
+    }
+   ],
+   "body": "\r\n\r\n## Purpose\r\n\r\nFixes #40004.\r\n\r\nPriority scheduling currently only preempts running requests under resource pressure encountered while scheduling the running queue (e.g. when KV-cache blocks can't be allocated for already-running requests). When the bottleneck is **`max_num_seqs`** (the running queue is full), the waiting-request loop exits unconditionally, so a higher-priority request waits behind lower-priority running requests until one of them finishes and frees a slot, causing a priority inversion.\r\n\r\nThis PR makes the V1 scheduler, in `PRIORITY` policy, preempt the lowest-priority running request for a strictly-higher-priority waiting request when `max_num_seqs` is the bottleneck:\r\n\r\n- Adds a helper that selects the victim via `max(running, key=(priority, arrival_time))`, preempts only if the waiting request is **strictly** higher priority, and unwinds any scheduling state the victim accumulated this step (token budget, allocated blocks, spec-decode tokens, encoder budget, LoRA accounting).\r\n- `FCFS` behavior is unchanged (early-out preserved for the non-priority path).\r\n\r\n**Scope:** intentionally limited to the `max_num_seqs` case described in the issue. Extending waiting-queue preemption to KV-block pressure (via an allocation retry loop) is a natural follow-up and is left out to keep this PR small and reviewable.\r\n\r\n## Test Plan\r\n\r\n```bash\r\n# Unit tests\r\npytest tests/v1/core/test_scheduler.py -k priority -q\r\n\r\n# Lint (matches CI: ruff 0.14.0)\r\nruff check vllm/v1/core/sched/scheduler.py tests/v1/core/test_scheduler.py\r\nruff format --check vllm/v1/core/sched/scheduler.py tests/v1/core/test_scheduler.py\r\n```\r\n\r\nNew tests in `tests/v1/core/test_scheduler.py`:\r\n- `test_priority_waiting_request_preempts_at_max_num_seqs`: high-priority waiting request preempts a lower-priority running one when `max_num_seqs` is full (no KV pressure).\r\n- `test_priority_waiting_preemption_preserves_scheduled_loras`: preemption keeps `max_loras` accounting correct for already-admitted waiters (guards against over-admitting a 3rd LoRA).\r\n\r\n## Test Result\r\n\r\nUnit tests (priority subset):\r\n\r\n```\r\n21 passed, 88 deselected\r\n```\r\n\r\nLint: `ruff check` reports \"All checks passed!\" and `ruff format --check` reports the files are already formatted.\r\n\r\nEnd-to-end with a real engine (`facebook/opt-125m`, `scheduling_policy=\"priority\"`, `max_num_seqs=2`):\r\n\r\n**Before (bug):**\r\n```\r\nAfter adding high-priority request\r\n  running: [(lo1, prio=5, RUNNING), (lo2, prio=5, RUNNING)]\r\n  waiting: [(hi1, prio=0, WAITING)]\r\nAfter second engine step\r\n  running: [(lo1, prio=5, RUNNING), (lo2, prio=5, RUNNING)]\r\n  waiting: [(hi1, prio=0, WAITING)]   # hi1 never admitted\r\n```\r\n\r\n**After (fix):**\r\n```\r\nAfter second engine step\r\n  running: [(lo1, prio=5, RUNNING), (hi1, prio=0, RUNNING)]\r\n  waiting: [(lo2, prio=5, PREEMPTED)]   # hi1 admitted by preempting lowest-priority runner\r\n```\r\n\r\n> Note: `tests/v1/core/test_scheduler.py::test_async_scheduling_pp_allows_rescheduling_with_output_placeholders` fails locally only because it requires 2 GPUs (`pipeline_parallel_size=2`); it is unrelated to this change and passes in multi-GPU CI.",
+   "changed": [
+    "tests/v1/core/test_scheduler.py",
+    "vllm/v1/core/sched/scheduler.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "vllm/v1 scheduler: preemption policy for priority requests"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 56307,
+   "title": "[ROCm][Kernel] New \"hip\" GDN backend for gfx1151",
+   "labels": [
+    {
+     "id": 0,
+     "name": "performance"
+    },
+    {
+     "id": 1,
+     "name": "rocm"
+    },
+    {
+     "id": 2,
+     "name": "ready"
+    },
+    {
+     "id": 3,
+     "name": "ci/build"
+    }
+   ],
+   "body": "## Purpose\r\n\r\nGATED_DELTA_NET prefill runs as a chain of Triton kernels that communicate through DDR. At 2048 tokens, 32 MiB are stored and loaded back per layer.\r\n\r\nThis adds the chunked delta rule (WY representation / UT transform) as a single HIP kernel for RDNA3.5. One block walks the chunks of one (head, sequence) with the state resident in registers and the per-chunk intermediates in LDS, so `h`, `w` and `u` are never formed. A chunk of 32 tokens and the identity `v_new = Tinv (V beta - (K beta exp(g_cs)) S)` keep a whole chunk inside the 64 KB LDS budget.\r\n\r\nThe kernel is also more accurate than the path it replaces: everything between the inputs and the output stays fp32, where the Triton kernels round `h`, `w`, `u`, `Tinv` and `v_new` to bf16. Against an fp64 token-by-token reference its relative RMS error is 0.53x theirs, and the final state comes out at fp32 precision.\r\n\r\nThe kernel is exposed as a new GDN prefill backend, `hip`, next to `triton`, `flashinfer`, `cutedsl` and `aiter_flydsl`:\r\n\r\n- `auto` selects it on gfx1151, the only RDNA3.5 part run on hardware. Elsewhere `auto` keeps Triton.\r\n- `--gdn-prefill-backend hip` enables it on gfx1150–gfx1153 and fails closed where the op is not built. `--gdn-prefill-backend triton` opts out.\r\n- Built only for gfx1150–gfx1153. bf16 and fp16 Q/K/V/output and head dimension 128; other models resolve to Triton, and any call the kernel cannot serve falls back to Triton per call.\r\n- The Triton/FLA path is untouched.\r\n\r\nAlso adds a single-GPU benchmark that compares the two paths correctness-first, with model presets, mixed-cache preparation and incremental JSONL output.\r\n\r\n## Test Plan\r\n\r\n```\r\npython -m pytest tests/kernels/mamba/test_gdn_chunked_rocm.py \\\r\n    tests/kernels/mamba/test_gdn_rocm_layout_dispatch.py -v\r\n\r\n# correctness against an fp64 token-by-token reference\r\npython benchmarks/kernels/benchmark_gdn_chunk.py \\\r\n    --hv 48 --hg 16 --seqlens 32,33,64,1 --check --exact --raw-hip\r\n\r\n# the timing grid below: four head shapes, 16 batches each\r\npython benchmarks/kernels/benchmark_gdn_chunk.py --jsonl results.jsonl\r\n\r\n# model-level accuracy\r\nvllm serve Qwen/Qwen3.5-9B --port 8765 --max-model-len 4096\r\npython tests/evals/gsm8k/gsm8k_eval.py --port 8765 \\\r\n    --num-questions 400 --num-shots 5 --temperature 0\r\n```\r\n\r\n<details>\r\n<summary>What the benchmark does</summary>\r\n\r\n**What it compares.** The Triton side calls the FLA entry point, `chunk_gated_delta_rule`; the HIP side calls the backend's wrapper, `chunk_gdn_hip_fwd`. Both are timed with their wrapper allocations, so the numbers are what each prefill backend costs per call.\r\n\r\n**What it runs.** With no arguments it runs a fixed grid: 16 batches, from a single 32-token sequence up to 256 sequences of 256 tokens, against each of the four head shapes, which are the complete head counts of the Qwen3.5/3.6 family on one GPU. `--preset small|medium|dense|large` restricts the shapes. `--seqlens 941 --seqlens 1,4095` runs an explicit workload instead, repeatable, with `--hv`/`--hg` for its head counts and `--limit` to cut a run short. `--dtype` selects bf16 or fp16. `--dry-run` plans on CPU without importing torch, which is useful to see what a run would cover.\r\n\r\n**How it times.** `triton.testing.do_bench` with quantiles, as elsewhere in this repository: it derives the repetition count from a first measurement and clears the L2 cache before each run, so every sample starts cold. Timing the public entry point means the samples include wrapper allocations and host launch gaps, which is what the model actually pays; `--raw-hip` additionally times the preallocated op on its own to separate that overhead from device time.\r\n\r\n**What it checks before timing.** Output and final state are compared against the Triton path per sequence and head, with relative RMS and a finite check. `--check` skips timing entirely, and `--exact` adds an independent fp64 token-by-token recurrence, which is what decides whether the kernel is more accur",
+   "changed": [
+    "CMakeLists.txt",
+    "benchmarks/kernels/benchmark_gdn_chunk.py",
+    "csrc/rocm/ops.h",
+    "csrc/rocm/rdna35_gdn_chunked.cu",
+    "csrc/rocm/torch_bindings.cpp",
+    "tests/kernels/mamba/test_gdn_chunked_rocm.py",
+    "tests/kernels/mamba/test_gdn_rocm_layout_dispatch.py",
+    "tests/kernels/quantization/test_rdna3_compile_guards.py",
+    "tests/v1/attention/test_gdn_aiter_flydsl.py",
+    "vllm/engine/arg_utils.py",
+    "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py",
+    "vllm/model_executor/layers/mamba/ops/hip_gdn_chunk.py",
+    "vllm/v1/attention/backends/gdn_attn.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "csrc/rocm + CMakeLists: new GDN kernel backend for gfx1151"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 42883,
+   "title": "[Frontend] Add optional llm_sign integration for OpenAI-compatible APIs",
+   "labels": [
+    {
+     "id": 0,
+     "name": "documentation"
+    },
+    {
+     "id": 1,
+     "name": "frontend"
+    },
+    {
+     "id": 2,
+     "name": "needs-rebase"
+    },
+    {
+     "id": 3,
+     "name": "stale"
+    }
+   ],
+   "body": "\r\n\r\n## Purpose\r\n\r\nAdds an **opt-in, end-to-end-verifiable signing layer** on top of vLLM's `/v1/chat/completions` and `/v1/responses` endpoints. The provider signs every `(request, response)` turn with its TLS private key and embeds the certificate chain in the response envelope. Clients ([`llm-sign`](https://pypi.org/project/llm-sign/) on PyPI) authenticate the chain under standard X.509 server-certificate validation and verify the transcript under the validated leaf public key.\r\n\r\nThis defends against tampering by intermediate relays / API gateways that the client's own HTTPS session cannot see past — a common scenario where the client's TLS only authenticates the nearest hop, not the actual provider serving the request.\r\n\r\n**Configuration** — three new env vars, all default to disabled / unset:\r\n\r\n| Env var | Type | Default |\r\n|---|---|---|\r\n| `VLLM_LLM_SIGN_ENABLED` | bool | `0` |\r\n| `VLLM_LLM_SIGN_CERTFILE` | path | `None` |\r\n| `VLLM_LLM_SIGN_KEYFILE` | path | `None` |\r\n\r\n**Zero-impact when disabled:**\r\n- Both call sites (`OpenAIServingChat.create_chat_completion`, `OpenAIServingResponses.responses_full_generator`) gate every llm_sign action behind `if envs.VLLM_LLM_SIGN_ENABLED:`. When disabled, the response code path is **byte-for-byte identical to upstream**.\r\n- The `llm_sign` field is dynamically attached via pydantic's `extra=\"allow\"`; never declared in any schema, so disabled responses do not even emit `\"llm_sign\": null`.\r\n- The external `llm-sign` PyPI package is imported lazily inside `_OpenAILLMSigner.__init__`; `import vllm` works without it installed.\r\n- Inference function signatures (`responses_full_generator`, `responses_stream_generator`, `_run_background_request{,_stream}`, `create_responses`) are kept byte-for-byte identical to upstream — no llm_sign-only kwargs in the inference path.\r\n\r\n**Files** (6 files, +889 / -1):\r\n\r\n- `vllm/envs.py` — three new env vars.\r\n- `vllm/entrypoints/openai/llm_sign.py` — **new**, the hook module + lazy-imported TLS-credential wrapper.\r\n- `vllm/entrypoints/openai/chat_completion/serving.py` — 1 import + 4-line gated hook call.\r\n- `vllm/entrypoints/openai/responses/serving.py` — 1 import + 1 self-contained `if envs.VLLM_LLM_SIGN_ENABLED:` block.\r\n- `tests/entrypoints/openai/test_llm_sign.py` — **new**, unit tests.\r\n- `docs/serving/openai_compatible_server.md` — user-facing docs.\r\n\r\nCompanion library: [`llm-sign==0.2.0`](https://pypi.org/project/llm-sign/0.2.0/) on PyPI, maintained in lockstep with this integration.\r\n\r\n**Out of scope:** streaming responses (SSE), batch endpoints, `/v1/completions`. These require an artifact-over-SSE protocol extension and are tracked separately.\r\n\r\n### AI assistance disclosure\r\n\r\nPer [vLLM's contributing guide](https://docs.vllm.ai/en/latest/contributing), this PR was developed with the assistance of an AI coding tool (Claude). I (the human submitter) reviewed every line, ran the static checks, the unit tests, and the disabled/enabled-mode integration suites described below, and take full responsibility for the submitted code. The commit carries the `Co-authored-by: Claude` trailer alongside the `Signed-off-by` line.\r\n\r\n## Test Plan\r\n\r\n```bash\r\n# 1. mypy across supported Python versions\r\nfor v in 3.10 3.11 3.12 3.13; do\r\n  python -m mypy --python-version $v --ignore-missing-imports \\\r\n    vllm/entrypoints/openai/llm_sign.py\r\ndone\r\n\r\n# 2. unit tests\r\npip install 'llm-sign==0.2.0'\r\npytest tests/entrypoints/openai/test_llm_sign.py -v\r\n\r\n# 3. real-server end-to-end (Qwen2.5-0.5B-Instruct on H20, self-signed RSA cert):\r\n#    - 5 disabled-mode paths: assert no `llm_sign` field anywhere in any response\r\n#    - 5 enabled-mode paths:  sign + verify roundtrip on chat / responses /\r\n#                             multi-turn / tampering rejection\r\n```\r\n\r\n## Test Result\r\n\r\n**mypy** — clean on Python 3.10 / 3.11 / 3.12 / 3.13 (8/8 runs, 0 issues).\r\n\r\n**Disabled-mode wire-format audit:**\r\n```\r\n[chat                ] OK   keys=['choices', 'id', 'model', 'object",
+   "changed": [
+    "docs/serving/online_serving/openai_compatible_server.md",
+    "tests/entrypoints/openai/test_llm_sign.py",
+    "vllm/entrypoints/openai/chat_completion/serving.py",
+    "vllm/entrypoints/openai/llm_sign.py",
+    "vllm/entrypoints/openai/responses/serving.py",
+    "vllm/envs.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "vllm/entrypoints + envs: optional auth integration, no hot path"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 43380,
+   "title": "[Frontend] use BAD_REQUEST for VLLMValidationError",
+   "labels": [
+    {
+     "id": 0,
+     "name": "frontend"
+    },
+    {
+     "id": 1,
+     "name": "stale"
+    }
+   ],
+   "body": "\r\n\r\n\r\n## Purpose\r\nReturn proper HTTP status codes based on error type in the Anthropic Messages API. Currently, all exceptions in create_messages and count_tokens endpoints return 500 INTERNAL_SERVER_ERROR. With this change, VLLMValidationError returns 400 BAD_REQUEST with error type \"invalid_request_error\", while other exceptions continue to return 500 INTERNAL_SERVER_ERROR with error type \"internal_error\". This aligns with the Anthropic API error conventions, where invalid request errors should return 400 rather than 500.\r\n\r\n## Test Plan\r\nSend a request that triggers a VLLMValidationError (e.g., invalid model parameter) and verify the response has status code 400 with \"type\": \"invalid_request_error\".\r\nSend a request that triggers an unexpected exception and verify the response still has status code 500 with \"type\": \"internal_error\".\r\n\r\n# Test VLLMValidationError returns 400\r\ncurl -s -o /dev/null -w \"%{http_code}\" http://localhost:8000/v1/messages \\\r\n  -H \"x-api-key: ...\" -H \"content-type: application/json\" \\\r\n  -d '{\"model\": \"invalid-model\", \"max_tokens\": 10, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}'\r\n# Expected: 400\r\n\r\n# Test normal request returns 200\r\ncurl -s -o /dev/null -w \"%{http_code}\" http://localhost:8000/v1/messages \\\r\n  -H \"x-api-key: ...\" -H \"content-type: application/json\" \\\r\n  -d '{\"model\": \"valid-model\", \"max_tokens\": 10, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}'\r\n# Expected: 200\r\n## Test Result\r\nScenario\tBefore\tAfter\r\nVLLMValidationError\t500 internal_error\t400 invalid_request_error\r\nOther Exception\t500 internal_error\t500 internal_error (unchanged)\r\n<details> <summary> Essential Elements of an Effective PR Description Checklist </summary>\r\n The purpose of the PR, such as \"Fix some issue (link existing issues this PR will resolve)\".\r\n The test plan, such as providing test command.\r\n The test results, such as pasting the results comparison before and after, or e2e results\r\n (Optional) The necessary documentation update, such as updating supported_models.md and examples for a new model.\r\n</details>\r\n\r\n",
+   "changed": [
+    "vllm/entrypoints/anthropic/api_router.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "vllm/entrypoints: error status code only"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 63434,
+   "title": "[Bugfix][Frontend] Pass the caller's prompt_token_ids to the chat derender parser",
+   "labels": [
+    {
+     "id": 0,
+     "name": "bug"
+    },
+    {
+     "id": 1,
+     "name": "documentation"
+    },
+    {
+     "id": 2,
+     "name": "frontend"
+    },
+    {
+     "id": 3,
+     "name": "ready"
+    },
+    {
+     "id": 4,
+     "name": "tool-calling"
+    }
+   ],
+   "body": "<!-- markdownlint-disable -->\n\n## Overview\n\nNon-streaming chat derender passes the parser only `generate_response.prompt_token_ids`, which generate sets only when `return_token_ids` is on. In the usual render → generate → derender flow the parser therefore never sees the prompt. Since #61857, parsers read the prompt to tell whether it already closed reasoning, so they misclassify the output here. This affects response template parsers as well as Qwen3. For example, with Qwen3 and `continue_final_message` after a closed `</think>`, the answer comes back as `reasoning`.\n\n## Claims\n\n- The parser gets the engine's `prompt_token_ids` when the generate response has them and falls back to the caller's `prompt_token_ids` otherwise. The engine's take precedence because the caller may send only a suffix.\n- `DerenderChatRequest.prompt_token_ids` and `derenderer.md` now say that chat derender with a parser needs the full prompt IDs in both modes. The docs also note that a suffix starting after the last reasoning marker still misparses, the same as sending no IDs.\n\n## Validation\n\nNew E2E test through the render server (`Qwen/Qwen3-0.6B --reasoning-parser qwen3`, no GPU):\n\nCPU is enough here. Derender only decodes and parses token IDs that were already generated, and the render server loads just the tokenizer.\n\n```\n$ pytest tests/entrypoints/scale_out/derender/test_derender.py::test_e2e_parser_uses_caller_prompt_token_ids\n# without the fix:  AssertionError: assert None == ' is 42.'\n# with the fix:     PASSED\n```\n\nResponse template parser given a suffix (`test_prompt_suffix_parses_like_full_prompt_or_no_prompt`, a two-turn prompt whose generation prompt opens reasoning, output `plan<channel|>answer<turn|>`):\n\n| prompt IDs given to the parser | reasoning | content |\n| --- | --- | --- |\n| none (before this PR) | `None` | `plan<channel\\|>answer` |\n| full prompt | `plan` | `answer` |\n| suffix from the start anchor | `plan` | `answer` |\n| suffix past the anchor, with the reasoning opener | `plan` | `answer` |\n| suffix past the reasoning opener | `None` | `plan<channel\\|>answer` |\n\nA suffix parses like the full prompt while it still holds the opener and like no prompt after that. It is never worse than the empty prefix the parser had before.\n\nThe same holds through derender with a real checkpoint: `google/gemma-4-E2B-it`'s response template (`--reasoning-parser hf`), 15 suffix lengths (last 1–12, 16, 24 and 32 IDs) on 4 prompts (opening reasoning, mid-reasoning, closed reasoning, and the model writing its own). Every suffix parsed like either the full prompt or no prompt. For example, a prompt ending in `<|channel>thought\\n` parses correctly from the last 3 IDs, the first that include `<|channel>`.\n\n```\n$ pytest tests/parser/test_response_template.py\n75 passed\n$ pytest tests/entrypoints/scale_out/derender/test_derender.py tests/entrypoints/scale_out/derender/test_derender_stream.py\n214 passed, 1 xfailed\n```\n\n## Details\n\n- #61857 made the parsers honor a prompt-closed reasoning block in non-streaming parse and reasoning token counts, but didn't touch derender.\n- Not a duplicate: no open PR changes this call (searched \"derender prompt_token_ids\" and \"derender reasoning\"). #64041's reasoning counts build on it and #63357 touches the next line, so this should go in first.\n- AI assistance (Claude Code) was used. I reviewed the changed lines and ran the tests above.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments cle",
+   "changed": [
+    "docs/serving/online_serving/derenderer.md",
+    "tests/entrypoints/scale_out/derender/test_derender.py",
+    "tests/parser/test_response_template.py",
+    "vllm/entrypoints/scale_out/token_in_token_out/protocol.py",
+    "vllm/renderers/online_derenderer.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "vllm/renderers + entrypoints: chat derender argument passing"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 64518,
+   "title": "[Bugfix][Tool Parser] Keep raw text for string parameters with union/enum/$ref schemas (Muse, MiniCPM5, Poolside)",
+   "labels": [
+    {
+     "id": 0,
+     "name": "bug"
+    },
+    {
+     "id": 1,
+     "name": "documentation"
+    },
+    {
+     "id": 2,
+     "name": "ready"
+    },
+    {
+     "id": 3,
+     "name": "tool-calling"
+    },
+    {
+     "id": 4,
+     "name": "rust"
+    }
+   ],
+   "body": "<!-- markdownlint-disable -->\n\n## Overview\n\nThe `muse`, `minicpm5` and `poolside_v1` tool parsers keep a parameter's raw text only when its schema is exactly `{\"type\": \"string\"}`, so `Optional[str]` values such as `\"1.10\"` or `\"1984\"` come back as `1.1` or `1984`. This makes them keep the raw text whenever the schema allows a string. The Rust frontend's Muse parser gets the same fix.\n\nFIX #64517\n\n## Claims\n\n- String parameters keep their raw text when the schema allows a string through `anyOf`/`oneOf`, a `type` list, `enum`/`const`, a local `$ref`, `allOf`, or `additionalProperties`. Streaming and non-streaming both get the fix.\n- Values that fit another type the schema allows still decode to it: `null` -> `None` for `Optional[str]`, `\"25\"` -> `25` under `anyOf [integer, string]`.\n- Unchanged: plain `type: string`, non-string types, untyped parameters (`{}`), Python `muse_glimmer`, and `extract_types_from_schema` / `ParserEngine` coercion.\n\n## Validation\n\n| Check | main | This PR |\n|---|---|---|\n| `pytest tests/tool_use/test_muse.py tests/tool_parsers/test_{schema_types,minicpm5xml_tool_parser,poolside_v1_tool_parser}.py` | `test_muse.py` and `test_schema_types.py` do not import (no `schema_types`); MiniCPM5 4 failed, 38 passed; Poolside 2 failed, 16 passed | 199 passed |\n| `pytest tests/tool_parsers`, `pytest tests/parser` (without cohere), `pytest tests/tool_use/test_muse_glimmer.py` | 1227, 6783, 25 passed | 1264, 6783, 25 passed |\n| `cargo test -p vllm-parser --locked` (Rust 1.95), `cargo fmt --all --check`, `cargo clippy -p vllm-parser --all-targets --all-features --locked -- -D warnings` | | 625 passed (30 Muse, 29 on main), clean |\n| B200, nightly image, served MiniCPM5-2B, Laguna-XS.2 and Muse-Glimmer-30B (`muse`): 12 string forms, 3 streaming and 3 non-streaming requests each | 6/6 wrong per form | 0/6 per form |\n| Muse-Glimmer-30B on the Rust frontend (`vllm-rs`, `muse`): the same 12 forms | 6/6 wrong per form | 0/6 per form |\n| 8x B200, Muse-Spark-816B (NVFP4, TP8), Python and Rust frontends: the same 12 forms ¹ | 6/6 wrong per form on both | 0/6 per form on both |\n| Same servers: plain `string`, `null` on `Optional[str]`, `\"25\"` under `anyOf [integer, string]` | correct | correct |\n| `muse_glimmer`, and `qwen3_coder` (ParserEngine) on Qwen3.5-0.8B | | identical to main |\n\n¹ Spark ran on an earlier revision of this branch with the same rules. The final code was rerun on MiniCPM5, Laguna, Glimmer (Python and Rust) and Qwen3.5, and returned the same arguments as that revision on every request.\n\nOn Glimmer and on Spark, the Rust and Python frontends return identical arguments for every request, on main and on this PR.\n\nThe 12 forms are `anyOf [string, null]` (1984, true, a JSON body), `oneOf`, `[\"string\", \"null\"]`, an untyped `enum`, `const`, a local `$ref`, `allOf [$ref, {description}]`, `additionalProperties`, `anyOf [integer, string]` with 1.10, and `[\"number\", \"string\"]` with true.\n\n`tests/tool_parsers/test_schema_types.py` table-tests every schema form once against `parameter_types` and `convert_value`. Each parser has a smoke test of `Optional[str]` through `extract_tool_calls` and `extract_tool_calls_streaming` with a real request (Muse: Chat and Responses).\n\nEach parser builds its parameter types once, on first use, because the renderer builds a throwaway parser per request for `adjust_request`. Served streaming ITL on Muse-Glimmer with 40 tools x 20 parameters is within 0.3% of main (20.21 ms vs 20.19 ms, measured on the previous revision of this branch, which caches the same way).\n\nSize against main (Rust inline tests counted as tests):\n\n| | Code +/- | Tests +/- |\n|---|---|---|\n| Python | 203 / 116 | 132 / 7 |\n| Rust | 63 / 24 | 57 / 4 |\n| Total | 266 / 140 | 189 / 11 |\n\n## Details\n\n**Root cause.** Each parser compared the schema to `\"type\": \"string\"` (Muse `_string_parameters`, MiniCPM5 `_get_argument_type`, Poolside `_is_string_type`, Rust `MuseUnifiedParser::new`) and decoded everything else.\n\n**Change.** ",
+   "changed": [
+    "rust/src/parser/src/schema.rs",
+    "rust/src/parser/src/unified/muse.rs",
+    "tests/tool_parsers/test_minicpm5xml_tool_parser.py",
+    "tests/tool_parsers/test_poolside_v1_tool_parser.py",
+    "tests/tool_parsers/test_schema_types.py",
+    "tests/tool_use/test_muse.py",
+    "vllm/tool_parsers/minicpm5xml_tool_parser.py",
+    "vllm/tool_parsers/muse_tool_parser.py",
+    "vllm/tool_parsers/poolside_v1_tool_parser.py",
+    "vllm/tool_parsers/schema_types.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "vllm/tool_parsers + rust: tool-call argument decoding"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 65316,
+   "title": "[Bugfix][Frontend] Put required properties first in strict tool grammars",
+   "labels": [
+    {
+     "id": 0,
+     "name": "bug"
+    },
+    {
+     "id": 1,
+     "name": "documentation"
+    },
+    {
+     "id": 2,
+     "name": "tool-calling"
+    }
+   ],
+   "body": "\n\n## Overview\n\nFixes #65173. Strict tool grammars pin object properties to schema declaration order, so an optional parameter declared before a required one cannot be generated after the model has emitted the required one. This PR reorders each object schema's `properties` so required properties come first in the grammar. It does not change the prompt or the request's tool definitions.\n\n## Claims\n\n- With DeepSeek V4.1 (`deepseek_v41` parser, `--tool-strict-level parameter`) and the issue's schema A (`[locations, action, query]`, `required: [\"action\"]`), the grammar now accepts `action, locations`. It no longer forces the model into `action, query`. Both property orders in the issue (A and B) now accept the intended call.\n- Strict enforcement is unchanged: a missing required parameter and a duplicated parameter are still rejected. This is why the PR does not use `any_order=True`.\n- The fix is applied once, in `_dump_tool_for_xgrammar`, and recurses into nested object schemas. It therefore covers every structural-tag model whose grammar pins property order, both the xgrammar builtins (deepseek_v3_1/v3_2/v4/v4_1, qwen_3_coder, kimi, llama, ...) and vLLM-owned builders such as glm_4_7 strict.\n\n## Validation\n\nNo GPU or DeepSeek V4.1 checkpoint was available, so there is **no end-to-end serve run**. All validation is on CPU: the real structural tag is built through `get_model_structural_tag`, compiled with `xgrammar.Grammar.from_structural_tag` (xgrammar 0.2.8, the pinned version), and checked with `xgrammar.testing._is_grammar_accept_string`.\n\nReproducer (the issue's two schemas, `deepseek_v4_1`, `ToolStrictLevel.PARAMETER`):\n\n| Output | Schema A, before | Schema A, after | Schema B, before | Schema B, after |\n|---|---|---|---|---|\n| `action, locations` (intended call) | REJECT | **ACCEPT** | ACCEPT | ACCEPT |\n| `locations, action` | ACCEPT | REJECT | REJECT | REJECT |\n| `action, query` (the issue's output) | ACCEPT | ACCEPT | REJECT | ACCEPT |\n\nNew tests fail without the fix and pass with it:\n\n```console\n$ git stash push vllm/   # base code, new tests\n$ .venv/bin/python -m pytest tests/tool_parsers/test_structural_tag_registry.py -k strict_tool_grammar -q --timeout=600\n>       assert _is_grammar_accept_string(grammar, _dsml_weather_call(action, locations))\nE       assert False\n>       assert _is_grammar_accept_string(\nE       assert False\nFAILED tests/tool_parsers/test_structural_tag_registry.py::test_strict_tool_grammar_accepts_optionals_after_required\nFAILED tests/tool_parsers/test_structural_tag_registry.py::test_strict_tool_grammar_reorders_nested_object_properties\n2 failed, 282 deselected\n\n$ git stash pop          # with the fix\n$ .venv/bin/python -m pytest tests/tool_parsers/test_structural_tag_registry.py -q --timeout=600\n284 passed\n```\n\nRelated suites, run with the fix:\n\n```console\n$ .venv/bin/python -m pytest tests/tool_parsers tests/parser -q --timeout=600\n# 8338 passed, 1 skipped, 30 xfailed; the only failure was\n# test_kimi_k3_property_ref_to_root_defs_compiles_and_accepts (see Details),\n# which passes after updating its value (the full-file run above includes it).\n$ pre-commit run --files vllm/tool_parsers/structural_tag_registry.py \\\n    tests/tool_parsers/test_structural_tag_registry.py docs/features/tool_calling.md\n# all hooks passed (ruff, mypy, typos, test-wiring, ...)\n```\n\n`tests/tool_parsers` already runs in CI (`.buildkite/test_areas/misc.yaml`, `pytest -v -s tool_parsers`, with `vllm/tool_parsers/` as a source dependency).\n\n## Details\n\n**Root cause.** `get_model_structural_tag` passes the tool's `parameters` to xgrammar (`get_model_structural_tag(model=\"deepseek_v4_1\", ...)`) without `any_order`, so parameters must appear in declaration order. The same holds for JSON-schema values and vLLM-owned `any_order=False` builders such as glm_4_7 strict. For schema A, once the model emits the required `action`, only `query` can follow. The model reasoned that it needed `locations` but could only produce `{action, quer",
+   "changed": [
+    "docs/features/tool_calling.md",
+    "tests/tool_parsers/test_structural_tag_registry.py",
+    "vllm/tool_parsers/structural_tag_registry.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "vllm/tool_parsers: JSON grammar property order"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 45310,
+   "title": "[Bugfix][ToolParser] Make Hermes streaming tool call boundaries JSON string aware",
+   "labels": [
+    {
+     "id": 0,
+     "name": "bug"
+    },
+    {
+     "id": 1,
+     "name": "stale"
+    },
+    {
+     "id": 2,
+     "name": "tool-calling"
+    }
+   ],
+   "body": "\r\n## Purpose\r\n\r\nRefs #45167. This is the streaming follow-up to #45168 by @Incheonkirin. This PR only covers the Hermes streaming parser path. #45168 covers the non streaming path and explicitly leaves streaming as follow-up work.\r\n\r\n`Hermes2ProToolParser._extract_tool_call_jsons` used a plain `str.find(\"</tool_call>\")` to locate the end of a streamed tool call. If a tool argument string contains the literal `</tool_call>` text, that string content is treated as the closing tag and the JSON fragment is cut before `json.loads`.\r\n\r\nThe fix adds a JSON string aware scanner for the streaming boundary search. It tracks quote and escape state and only accepts `</tool_call>` as a boundary when it is outside a JSON string. Non streaming extraction is unchanged.\r\n\r\n## Test Plan\r\n\r\nAdded a regression test to the existing Hermes parser test file that streams a tool call whose argument contains a literal `</tool_call>` string across intervals `1, 2, 3, 5, 8, 9999`.\r\n\r\nValidation:\r\n\r\n- Run the full Hermes parser test file with the fix.\r\n- Revert only the source change and keep the new streaming regression test.\r\n- Reapply the source change and rerun the focused regression test.\r\n- Run the full pre-commit suite on the changed files.\r\n\r\n## Test Result\r\n\r\n| Check | Result |\r\n|---|---|\r\n| Full Hermes parser test file with fix | `36 passed, 1 skipped` |\r\n| Source reverted, new regression test kept | `6 failed` with `JSONDecodeError: Unterminated string` |\r\n| Focused regression test after reapplying fix | `6 passed` |\r\n| Pre-commit on changed files | Passed |\n\n<details>\n<summary>End-to-end reproduction (server, streaming client, before/after output)</summary>\n\nThis is the real OpenAI server path for the Hermes streaming parser. The parser-level regression test in this PR exercises the same boundary scanner directly; this run drives it through `vllm serve` and `/v1/chat/completions` streaming.\n\nHardware and model setup used for the recorded run:\n\n- GPU: NVIDIA A800-SXM4-80GB\n- Models: `Qwen/Qwen3-4B` and `Qwen/Qwen3-8B`\n- Parser: `--enable-auto-tool-choice --tool-call-parser hermes`\n- Sampling: `temperature=0`\n- Prompt target: call `echo` with `text` exactly `alpha </tool_call> omega`\n\nServer:\n\n```bash\ncd /path/to/vllm\nexport PYTHONPATH=\"$PWD\"\nexport CUDA_VISIBLE_DEVICES=0\nexport VLLM_USE_FLASHINFER_SAMPLER=0\nexport VLLM_ATTENTION_BACKEND=FLASH_ATTN\n\nMODEL=Qwen/Qwen3-4B\nPORT=8027\n\npython -m vllm.entrypoints.openai.api_server \\\n  --model \"$MODEL\" \\\n  --served-model-name qwen \\\n  --host 127.0.0.1 \\\n  --port \"$PORT\" \\\n  --enable-auto-tool-choice \\\n  --tool-call-parser hermes \\\n  --enforce-eager \\\n  --max-model-len 4096 \\\n  --gpu-memory-utilization 0.70 \\\n  --default-chat-template-kwargs '{\"enable_thinking\": false}'\n```\n\nClient:\n\n```bash\ncat >/tmp/hermes_inner_tag_stream_client.py <<'PY'\nimport json\nimport os\nimport urllib.request\n\nPORT = int(os.environ.get(\"PORT\", \"8027\"))\nMODEL = os.environ.get(\"SERVED_MODEL\", \"qwen\")\nURL = f\"http://127.0.0.1:{PORT}/v1/chat/completions\"\n\nTOOLS = [{\n    \"type\": \"function\",\n    \"function\": {\n        \"name\": \"echo\",\n        \"description\": \"Echo the input text exactly.\",\n        \"parameters\": {\n            \"type\": \"object\",\n            \"properties\": {\"text\": {\"type\": \"string\"}},\n            \"required\": [\"text\"],\n            \"additionalProperties\": False,\n        },\n    },\n}]\n\npayload = {\n    \"model\": MODEL,\n    \"messages\": [{\n        \"role\": \"user\",\n        \"content\": (\n            \"Call the echo tool with text exactly: \"\n            \"alpha </tool_call> omega. Do not add other words.\"\n        ),\n    }],\n    \"tools\": TOOLS,\n    \"tool_choice\": \"auto\",\n    \"temperature\": 0,\n    \"max_tokens\": 96,\n    \"stream\": True,\n    \"chat_template_kwargs\": {\"enable_thinking\": False},\n}\n\nreq = urllib.request.Request(\n    URL,\n    data=json.dumps(payload).encode(),\n    headers={\"Content-Type\": \"application/json\"},\n    method=\"POST\",\n)\n\narguments = []\nwith urllib.request.urlopen(req, timeout=180) as resp:\n    for raw in resp:\n        line",
+   "changed": [
+    "tests/tool_parsers/test_hermes_tool_parser.py",
+    "vllm/tool_parsers/hermes_tool_parser.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "vllm/tool_parsers + tests: Hermes streaming boundary scan"
+  },
+  {
+   "repository": "vllm-project/vllm",
+   "number": 36864,
+   "title": "[Model] Add OmniASR (Meta Omnilingual ASR) model support",
+   "labels": [
+    {
+     "id": 0,
+     "name": "documentation"
+    },
+    {
+     "id": 1,
+     "name": "new-model"
+    }
+   ],
+   "body": "## Purpose\r\n\r\nAdd initial model support for Meta's OmniASR (Omnilingual ASR) model family.\r\nAddresses #28509 and #36784.\r\n\r\nOmniASR is an encoder-decoder ASR model supporting 1600+ languages, built on fairseq2:\r\n```\r\nAudio (16kHz) -> Wav2Vec2 CNN Frontend (7 conv layers, dim=512)\r\n             -> Proj (512→1024)\r\n             -> Wav2Vec2 Transformer Encoder (24 layers, dim=1024)\r\n             -> Linear Projection (1024 -> 4096)\r\n             -> LLaMA Decoder (12 layers, dim=4096)\r\n             -> Text Output (vocab=9812)\r\n```\r\n\r\nNo cross-attention. Encoder outputs are projected and used as input embeddings (same pattern as Ultravox).\r\n\r\nCurrent status:\r\n- Wav2Vec2 CNN frontend and 24-layer Transformer encoder implemented\r\n- Encoder attention uses MMEncoderAttention / QKVParallelLinear / RowParallelLinear\r\n- Weight loading verified against omniASR-LLM-300M checkpoint (535/535 keys matched)\r\n- Encoder forward pass tested (16kHz audio -> 49 frames x 4096-dim output\r\n- Encoder → LLaMA projection (1024 → 4096)\r\n- 12-layer LLaMA decoder integrated with vLLM's `LlamaForCausalLM` pattern\r\n- Model registration + processor (`OmniASRProcessingInfo`, `OmniASRDummyInputsBuilder`)\r\n- Pytest run passed\r\n\r\n**Model checkpoint**: \r\n- Verified against: [`ziywang50/omniASR-LLM-300M`](https://huggingface.co/ziywang50/omniASR-LLM-300M)\r\n- Original (upstream): [`facebook/omniASR-LLM-300M`](https://huggingface.co/facebook/omniASR-LLM-300M)\r\n\r\nThe fork (`ziywang50/...`) adds metadata missing from the official repo:\r\n- Full `config.json` (Facebook's only ships partial config): `rms_norm_eps: 1e-5` (matches fairseq2 reference; HF default `1e-6` is incorrect)\r\n- language lookup table\r\n- model.safetensors\r\n- tokenizer.model\r\n- tokenizer_config.json\r\n\r\nThe forked path now includes [`ziywang50/omniASR-LLM-300M`](https://huggingface.co/ziywang50/omniASR-LLM-300M), [`ziywang50/omniASR-LLM-1B`](https://huggingface.co/ziywang50/omniASR-LLM-1B), [`ziywang50/omniASR-LLM-3B`](https://huggingface.co/ziywang50/omniASR-LLM-3B), and [`ziywang50/omniASR-LLM-7B`](https://huggingface.co/ziywang50/omniASR-LLM-7B)\r\nWe've reached out to Meta to upstream these fixes; once their repo is complete,\r\nthe PR can switch to the official path.\r\n\r\n## Test Plan\r\n\r\n- Weight loading and encoder forward pass tested offline with omniASR-LLM-300M checkpoint.\r\n- Added OmniASR test config to `tests/entrypoints/speech_to_text/correctness/test_transcription_api_correctness.py`; test passes locally\r\n- End-to-end transcription via vLLM's OpenAI-compatible `/v1/audio/transcriptions` endpoint\r\n- Compare server output against fairseq2 reference implementation on LibriSpeech samples (3 samples, lengths 4.8s–12.5s)\r\n\r\n## Test Setup\r\n\r\nTested via vLLM's OpenAI-compatible transcription endpoint.\r\n\r\nServer:\r\n```bash\r\npython -m vllm.entrypoints.openai.api_server \\\r\n  --model ziywang50/omniASR-LLM-300M \\\r\n  --enforce-eager \\\r\n  --dtype bfloat16\r\n```\r\n\r\nClient:\r\n```bash\r\ncurl http://localhost:8000/v1/audio/transcriptions \\\r\n  -F file=\"@sample.wav\" \\\r\n  -F model=\"ziywang50/omniASR-LLM-300M\" \\\r\n  -F response_format=\"text\"\r\n```\r\n\r\n## Test Results\r\n\r\nVerified end-to-end inference on `hf-internal-testing/librispeech_asr_dummy`\r\nagainst the fairseq2 reference implementation.\r\n\r\n### Short samples (bit-exact match with reference)\r\n\r\n| Sample | Length | vLLM (server) | Reference | Match |\r\n|--------|--------|---------------|-----------|-------|\r\n| 0 | 5.86s | `mr quilter is the apostle of the middle classes and we are glad to welcome his gospel` | (same) | ✅ |\r\n| 1 | 4.82s | `nor is mr quilter's manner less interesting than his matter` | (same) | ✅ |\r\n| 2 | 12.48s | `he tells us that at this festive season of the year with christmas and roast beef looming before us similes drawn from eating and its results occur most readily to the mind` | (same) | ✅ |\r\n\r\nLibriSpeech `expected` text is uppercase with \"MISTER\" expanded; both\r\nvLLM and reference output lowercase with \"mr\" abbreviation. This is\r\ndataset normalization,",
+   "changed": [
+    "docs/models/supported_models.md",
+    "tests/entrypoints/speech_to_text/correctness/test_transcription_api_correctness.py",
+    "tests/models/registry.py",
+    "vllm/model_executor/models/omniasr.py",
+    "vllm/model_executor/models/registry.py",
+    "vllm/transformers_utils/config.py",
+    "vllm/transformers_utils/configs/__init__.py",
+    "vllm/transformers_utils/configs/omniasr.py",
+    "vllm/transformers_utils/processors/omniasr.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "vllm/model_executor/models + configs: new model plumbing, no kernel work"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 15626,
+   "title": "[Performance] Fuse build_dspark_swa_indices into a single AscendC kernel for DSv4 DSpark decode",
+   "labels": [
+    {
+     "id": 0,
+     "name": "merge-conflicts"
+    }
+   ],
+   "body": "\r\n### What this PR does / why we need it?\r\nReplaces the 12-op PyTorch implementation of `build_dspark_swa_indices`(DSpark non-causal SWA slot-index computation in the DSA metadata builder)with a fused AscendC kernel, reducing the function from ~1.6 ms to\r\n~100 us per draft-attention group.\r\nDSpark speculative decoding calls `build_dspark_swa_indices` once per draft-attention group per decode step. The original implementation chains 12 lightweight PyTorch ops (repeat_interleave / gather / where / clamp /\r\nmasked_fill etc.); on NPU the per-op launch overhead (~100-120 us) dominates -- actual compute is <0.1 ms. Profiling showed the function at ~1.6 ms per group, almost entirely launch overhead, and the cost scales with output\r\nlength.\r\n\r\n### Does this PR introduce _any_ user-facing change?\r\nNo API or behavior changes for users.\r\n- `build_dspark_swa_indices` keeps its original signature and return contract (`(per_token_slots, per_token_lens)` tuple); the fused kernel path is transparent to callers and falls back to the original PyTorch implementation whenever the uniform-query contract does not hold or the kernel is unavailable (e.g. non-910b/910c SOCs, CPU, older builds).\r\n- One internal torch custom op is newly registered: `torch.ops._C_ascend.build_dspark_swa_indices` (private namespace, not part of the public API).\r\n\r\n### Accuracy test\r\n<img width=\"726\" height=\"162\" alt=\"精度测试\" src=\"https://github.com/user-attachments/assets/60495159-5ac9-48b2-972a-397a84400050\" />\r\n\r\n### Performance\r\n\r\nProfile comparison of `build_dspark_swa_indices` in the decode phase\r\n(DeepSeek-V4 W4A8, 4TP + DSpark):\r\n**Before**:\r\n<img width=\"1511\" height=\"850\" alt=\"before\" src=\"https://github.com/user-attachments/assets/60c91bc9-5a0a-4e7f-97fa-13d640f3a8d4\" />\r\n\r\n**After** — a single AscendC kernel call replaces the whole op chain:\r\n<img width=\"1577\" height=\"887\" alt=\"after\" src=\"https://github.com/user-attachments/assets/03ff5dd1-30bd-4d64-a10f-c737102de5ba\" />\r\n\r\n- vLLM main: https://github.com/vllm-project/vllm/commit/ba07e4a48fc951300d97eb506217dd530583dea3\r\n",
+   "changed": [
+    "csrc/attention/build_dspark_swa_indices/CMakeLists.txt",
+    "csrc/attention/build_dspark_swa_indices/build_dspark_swa_indices_torch_adpt.h",
+    "csrc/attention/build_dspark_swa_indices/op_host/CMakeLists.txt",
+    "csrc/attention/build_dspark_swa_indices/op_host/build_dspark_swa_indices_def.cpp",
+    "csrc/attention/build_dspark_swa_indices/op_host/build_dspark_swa_indices_tiling.cpp",
+    "csrc/attention/build_dspark_swa_indices/op_host/build_dspark_swa_indices_tiling.h",
+    "csrc/attention/build_dspark_swa_indices/op_kernel/build_dspark_swa_indices.cpp",
+    "csrc/attention/build_dspark_swa_indices/op_kernel/build_dspark_swa_indices.h",
+    "csrc/build_aclnn.sh",
+    "csrc/torch_binding.cpp",
+    "vllm_ascend/attention/dsa_v1.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "csrc/attention: fuse index building into one AscendC kernel"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 14858,
+   "title": "[Performance] Cache cos/sin in native MRoPE path for unsupported sections",
+   "labels": [
+    {
+     "id": 0,
+     "name": "module:ops"
+    },
+    {
+     "id": 1,
+     "name": "merge-conflicts"
+    }
+   ],
+   "body": "## 🚀 Motivation\r\n\r\nModels using MRoPE sections outside the `npu_mrope` allowlist (e.g. **Qwen2.5-Omni thinker's `[16, 16, 0]`**, rejected by `aclnnRopeWithSinCosCacheV2` with *\"mropeSection must be in the supported list\"*, verified on CANN 9.1.0) fall back to the stock eager native path in `AscendMRotaryEmbedding.forward_oot`.\r\n\r\nWithin one model forward the **same `positions` tensor object flows through every decoder layer**, yet the stock `forward_native` recomputes `cos_sin_cache[positions]` + chunk + section-cat **per layer** — pure redundancy, since cos/sin are pure functions of positions.\r\n\r\n## 📝 Changes\r\n\r\n- Add `AscendMRotaryEmbedding._forward_native_cached`: the processed cos/sin is cached keyed by `positions` object identity. The cache holds a **strong reference** to `positions` so `is` stays exact for the step (tensor-id reuse cannot alias a live object). Per-layer q/k rotation still runs.\r\n- The allowlist fallback branch now calls it instead of `super().forward_oot`.\r\n- Function body verbatim-mirrors the stock `MRotaryEmbedding.forward_native` semantics (incl. the interleaved and 2-D sections paths).\r\n\r\n## 📊 Results\r\n\r\nQwen2.5-Omni-3B · vllm 0.18 / vllm-ascend 0.18 / CANN 9.1.0 · 910B2C · 24 decode tokens (median of repeated `generate` calls):\r\n\r\n| | before | after | Δ |\r\n|---|---:|---:|---:|\r\n| decode latency | 626.4 ms | **550.3 ms** | **-12.1%** |\r\n\r\n- Generated tokens are identical (cos/sin are pure functions of positions).\r\n- torch-profiler attribution: the fragmented `Mul`/`MulSlice`/`Cat`/`Index` kernel families (~27% of decode GPU time for this model) come almost entirely from this per-layer cos/sin recompute path and shrink accordingly.\r\n\r\n## 🧪 Tested Scenarios\r\n\r\n- [x] Qwen2.5-Omni-3B end-to-end generation on 910B2C (token-level equivalence + latency)\r\n- [x] Qwen2.5-VL style `[16, 24, 24]` path untouched (still goes through `npu_mrope`)\r\n\n- vLLM version: v0.27.1\n- vLLM main: https://github.com/vllm-project/vllm/commit/ba07e4a48fc951300d97eb506217dd530583dea3\n",
+   "changed": [
+    "vllm_ascend/ops/rotary_embedding.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "vllm_ascend/ops: cache cos/sin in MRoPE"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 20433,
+   "title": "[Performance] Shard GLM-5.3-Flash KPool indexer prefill query rows across TP ranks",
+   "labels": [
+    {
+     "id": 0,
+     "name": "module:tests"
+    },
+    {
+     "id": 1,
+     "name": "ready-precise"
+    }
+   ],
+   "body": "## What this PR does / why we need it?\n\nPorts the optimization of vLLM #54951 (`[Perf][GLM-5.3-Flash] Shard long-context indexer prefill rows across TP`) to the vllm-ascend GLM-5.3-Flash KPool indexer path. Like the upstream, the sharding engages automatically under the gate below — there is no configuration switch.\n\nOn pure-TP deployments the KPool indexer is fully replicated: `wq_b` is a `ReplicatedLinear`, `wk_weights_proj` is `disable_tp=True`, the compressed indexer cache is replicated, and **every rank runs the `pool_key_indexer` MQA scoring + top-k over all query rows against the full key history on every layer**. The redundant work grows linearly with context length — on TP8, 7/8 of the indexer prefill compute is duplicated.\n\nThis PR shards the prefill query rows across TP ranks:\n\n- The KPool metadata builder plans **contiguous, indexer-cost-balanced** query-row slices (row cost = its visible pooled-key count). Planning is host-side and deterministic, so every rank derives the same slices without extra synchronization.\n- The backend projects (`wq_b` GEMM + head weights) and scores **only its slice**, still against the complete visible key history — a request cut by a slice boundary reports its last covered row's visible length, and CANN's causal masking derives the earlier rows, so no request ever sees a truncated history. This is **not an approximation**: each row is scored by exactly one rank with the same operator and the same candidate keys, so the packed int32 indices are equal to the replicated path.\n- After `pack_keypool_indices`, one **padded TP all-gather** (Ascend has no `all_gatherv`; the same workaround as #18799) exchanges per-rank slices and restores global row order in `topk_indices_buffer`. The exchange runs on a single scratch/gather workspace **shared by all indexer layers** (they execute sequentially within a step, like `topk_indices_buffer` itself) and **reserved once at model-build time** whenever the gate can ever engage — before the memory profile — so the KV-cache budget accounts for it on every model runner (MRv2 profiles with `skip_attn` and never executes the exchange). Worst case `(1+tp)·capacity·width·int32` bytes ≈ 577 MiB at TP8 / 8192 rows / 2051 columns.\n- Cache writes (`key_pool` pooling, compressor-tail re-projection, `write_keypool_caches`) stay **fully replicated and untouched**.\n\nThe gate keeps every other path unchanged: TP > 1, PCP = 1, DCP = 1, not graph-captured and not FULL cudagraph mode, at least 1024 query rows per rank (total-rows judgment, learning from vLLM #61647), **and a cumulative scoring-cost floor** — see the 910C section below for why row count alone is not enough. Decode-only batches are far below the row floor and never pay the exchange.\n\nNote: rebased onto main after #19493 removed the legacy DSA-CP implementation (the DSA-CP exclusion this PR originally carried became moot and is dropped), again after #20447/#20512 (orthogonal FP8 KeyPool / PCP changes in the same neighborhood), and again after #20567 (INT8 KPool indexer with managed scales): its fp8/int8/bf16 scoring dispatch and this PR's row-shard scaffolding share one region and are merged — INT8 per-row symmetric quantization is row-independent, so the sharding equivalence argument is unchanged.\n\nRelated prior art: vllm#54951 (CUDA original), vllm#61647 (total-rows gate fix), vllm-ascend#18799 (the same idea for the DeepSeek-V4 C4 indexer — this PR is the GLM-5.3-Flash KPool path and shares no code with it). Differences vs the CUDA original: the row set is sharded uniformly (the kpool builder has no `num_decodes`, so we cannot rely on \"decode requests first\" layout — mathematically equivalent since every row is still scored exactly once with full history), and the padded all-gather replaces `all_gatherv`.\n\n## Performance\n\n### Atlas 800T A2 (910B), PD-disaggregated\n\nPrefill = 1 node TP8 eager, Decode = 4×TP2, MooncakeConnectorV2; `ascend` w8a8 quantization, int8 KV + indexer cache, prefix caching and MTP d",
+   "changed": [
+    "release_notes/fragments/20433.yaml",
+    "tests/ut/attention/test_indexer_kpool_tp_shard.py",
+    "vllm_ascend/attention/indexer_kpool.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "vllm_ascend/attention: shard indexer prefill rows across TP"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 20797,
+   "title": "[Performance][Spec Decode] Add split-vocabulary Triton argmax for DSpArk greedy sampling",
+   "labels": [
+    {
+     "id": 0,
+     "name": "module:tests"
+    },
+    {
+     "id": 1,
+     "name": "module:ops"
+    },
+    {
+     "id": 2,
+     "name": "module:core"
+    },
+    {
+     "id": 3,
+     "name": "merge-conflicts"
+    }
+   ],
+   "body": "### What this PR does / why we need it?\n\nDSpArk speculative decoding performs greedy draft-token selection by computing argmax over the entire draft vocabulary at each speculative step.\n\nFor models with a large vocabulary, the full-vocabulary argmax operation can introduce significant reduction overhead during draft token generation.\n\nThis PR introduces an opt-in two-stage Triton split-vocabulary argmax implementation for Ascend NPUs to optimize greedy token selection in DSpArk speculative decoding.\n\n**Key changes:**\n\n1. **Implement a split-vocabulary Triton argmax kernel**\n   - Split the vocabulary dimension into chunks of 4096 elements.\n   - Use a first-stage Triton kernel to compute partial maximum values and their corresponding indices.\n   - Use a second-stage Triton kernel to reduce the partial results and obtain the final global argmax index.\n   - Parallelize partial reductions across Ascend vector cores.\n\n2. **Preserve PyTorch argmax semantics**\n   - Preserve first-index tie-breaking behavior.\n   - Handle NaN values consistently with `torch.argmax`.\n   - Handle positive and negative infinity.\n   - Support FP16, BF16, and FP32 inputs.\n   - Support non-contiguous row layouts when the vocabulary dimension has unit stride.\n   - Fall back to `torch.argmax` for unsupported input configurations.\n\n3. **Integrate with DSpArk speculative decoding**\n   - Model Runner V1: Integrate the Triton argmax kernel into the merged draft generation path.\n   - Model Runner V2: Override `AscendDSparkSpeculator._sample_logits` to use the optimized kernel for greedy sampling.\n   - Preserve the existing draft-to-target vocabulary mapping.\n   - Keep probabilistic sampling on the original sampling path.\n\n4. **Add an optional configuration**\n   - Introduce `enable_dspark_split_argmax`.\n   - Keep the feature disabled by default to preserve existing behavior.\n\n### Does this PR introduce any user-facing change?\n\nYes.\n\nThis PR introduces a new optional configuration:\n\n```json\n{\n  \"enable_dspark_split_argmax\": true\n}\n```\n\nThe option is configured through `additional_config`.\n\nWhen enabled, DSpArk greedy draft-token selection uses the split-vocabulary Triton argmax implementation on supported Ascend configurations.\n\nWhen disabled, the original PyTorch argmax implementation remains unchanged.\n\nThe feature is disabled by default.\n\n### How was this patch tested?\n\n**1. Triton kernel correctness**\n\nAdded NPU tests covering:\n\n- FP16, BF16, and FP32.\n- Vocabulary sizes around the split boundary (4095, 4096, 4097) and large vocabulary sizes (129280).\n- Different batch sizes, including empty inputs.\n- NaN, positive infinity, negative infinity, and tied maximum values.\n- Non-contiguous input layouts and fallback behavior.\n- NPU graph capture and replay with updated input values.\n\nTest command:\n\n```bash\npytest -q tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_greedy_argmax.py\n```\n\n**2. DSpArk integration tests**\n\nAdded unit tests covering:\n\n- Feature-enabled and feature-disabled sampling paths.\n- Greedy and probabilistic sampling dispatch.\n- Preservation of the original sampling behavior when the optimized path is disabled or unsupported.\n\nTest command:\n\n```bash\npytest -q tests/ut/spec_decode/test_dspark_split_argmax.py\n```\n\n**3. Performance benchmark**\n\nEnvironment:\n\n- Hardware: [Fill in Ascend NPU model]\n- Model: [Fill in target and draft model]\n- Model Runner: [V1 / V2]\n- Speculative decoding method: DSpArk\n- Number of speculative tokens: [Fill in]\n- Tensor parallel size: [Fill in]\n- Benchmark concurrency: [Fill in]\n\nComparison:\n\n- Baseline: `enable_dspark_split_argmax=false`\n- Optimized: `enable_dspark_split_argmax=true`\n\n[Add measured kernel latency and end-to-end serving benchmark results here.]\n\nAll comparisons should use the same hardware, model, workload, and serving configuration.\n\n### Related PRs\n\n- #16788: Fused full-vocabulary greedy Markov reduction for DeepSeek-V4.\n- #18824: DSpark local argmax reduction for Model Runner V2.\n- #17673: Ma",
+   "changed": [
+    "tests/e2e/nightly/single_node/ops/singlecard_ops/triton/test_greedy_argmax.py",
+    "tests/ut/spec_decode/test_dspark_split_argmax.py",
+    "vllm_ascend/ascend_config.py",
+    "vllm_ascend/ops/triton/sample/greedy_argmax.py",
+    "vllm_ascend/worker/v1/spec_decode/llm_base_proposer.py",
+    "vllm_ascend/worker/v2/spec_decode/dspark/speculator.py"
+   ],
+   "gold": "perf_optimization",
+   "evidence": "vllm_ascend/ops + worker: split-vocab Triton argmax"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 20719,
+   "title": "[Doc][KV Cache] Rewrite Mooncake layerwise feature guides",
+   "labels": [
+    {
+     "id": 0,
+     "name": "documentation"
+    }
+   ],
+   "body": "### What this PR does / why we need it?\n\nThe Mooncake layerwise guides currently mix feature documentation with porting history, internal API walkthroughs, validation records, and development plans. Rewrite both guides around the principles and usage of the features, following the structure of neighboring feature guides.\n\n- Explain block-level storage, layerwise transfer and prefetch, complete snapshots, and prefix reuse.\n- Explain hybrid cache groups, consistent recovery boundaries, and recurrent-state handling.\n- Provide minimal Prefill/Decode JSON connector examples, configuration defaults, topology constraints, and practical tuning guidance. Explain consumer pool-access switches and use `fail` for hybrid models.\n- Remove branch/commit/PR references, debugging instructions, historical test results, and implementation roadmaps.\n\n### Does this PR introduce _any_ user-facing change?\n\nNo runtime, API, or configuration behavior changes. This is a documentation-only update to two Markdown files; no release note fragment is required.\n\n### How was this patch tested?\n\n- Markdown lint: passed using the repository configuration and `markdownlint-cli` 0.45.0.\n- `python -m mkdocs build --strict`: passed. The edited pages have no broken-link or anchor diagnostics; existing informational diagnostics remain elsewhere in the documentation.\n- Checked all four Bash examples with `bash -n`, parsed all five JSON payloads, and verified all fifteen local links and anchors against the built documentation: passed.\n- `git diff --check`: passed.\n- `bash format.sh ci`: attempted. Markdown, codespell, typos, and Ruff checks passed, but the full run was not clean on Windows: Linux-specific hooks could not find `/bin/bash` or `shellcheck`, and some hooks resolved Python to the Windows Store alias.\n\nNo runtime tests were added or executed because this change only rewrites documentation. Configuration descriptions and constraints were checked against the existing implementation and related feature guides.\n\n---\n\n### Checklist\n\nThe runtime-test items below are not applicable to this documentation-only change.\n\n#### Testing\n\n- [ ] **Boundary / edge-case coverage**: I reviewed whether this change involves boundary conditions. Where applicable, I added unit tests covering these edge cases.\n- [ ] **Regression test**: If this PR fixes a bug, I added a regression test that would fail without the fix.\n- [ ] **Error / failure path coverage**: I covered abnormal paths in addition to the happy path.\n- [ ] **Meaningful & reliable tests**: New tests assert real behavior and are not written merely to satisfy CI.\n- [ ] **Performance impact**: If this PR touches a performance-sensitive path, I attached benchmark results and added performance regression tests.\n\n- vLLM main: https://github.com/vllm-project/vllm/commit/24420b7a341af37a9bc3186e6fc6062512e0aa58\n",
+   "changed": [
+    "docs/source/user_guide/feature_guide/mooncake_hybrid_attention.md",
+    "docs/source/user_guide/feature_guide/mooncake_layerwise_adaptation_and_optimization.md"
+   ],
+   "gold": "non_perf",
+   "evidence": "docs/source only"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 20738,
+   "title": "[BugFix][EPLB][Test] Align expected tensors to NPU device in eplb_utils unit tests",
+   "labels": [
+    {
+     "id": 0,
+     "name": "module:tests"
+    }
+   ],
+   "body": "### What this PR does / why we need it?\n\nThe EPLB unit tests build expected tensors on CPU while the code under test produces tensors on NPU, so `torch.equal` raises `\"Expected all tensors to be on the same device\"` and these tests fail on NPU hosts:\n\n- `TestAscendConfig::test_generate_log2phy_map_rotates_tail_tp_rank_with_tp_size`\n- `TestAscendConfig::test_init_eplb_config_without_eplb`\n- `TestLinearExpertMapCache::test_map_is_built_once_per_key`\n- `TestLinearExpertMapCache::test_different_rank_is_a_different_entry`\n\n### Fix\n\nPlace the expected tensors on the same device as the results. For `generate_log2phy_map`, whose output follows the input device, compare on CPU via `.cpu()` so the assertion stays device-agnostic.\n\n### How was this patch tested?\n\nVerified on Ascend 910B (v0.30.0rc2): 3 failed -> 9 passed.\n\n```\ntests/ut/eplb/core/test_eplb_utils.py\n3 failed, 6 passed -> 9 passed\n```\n\n### Does this PR introduce _any_ user-facing change?\n\nNo (test-only change).\n- vLLM main: https://github.com/vllm-project/vllm/commit/544f182d9f0c9bfe8bd7645525951d5e3692a542\n",
+   "changed": [
+    "tests/ut/eplb/core/test_eplb_utils.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "tests/ut only"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 11402,
+   "title": "[CI] Test weight loading time for deepseek-r1-0528-w8a8-prefix-cache",
+   "labels": [
+    {
+     "id": 0,
+     "name": "ci/build"
+    },
+    {
+     "id": 1,
+     "name": "module:tests"
+    },
+    {
+     "id": 2,
+     "name": "merge-conflicts"
+    }
+   ],
+   "body": "## What this PR does / why we need it?\n\nThis is a temporary CI debugging PR to test weight loading time for the \\deepseek-r1-0528-w8a8-prefix-cache\\ test case.\n\nChanges:\n- Added \\pull_request\\ trigger to Nightly-A3 workflow\n- Simplified workflow to only run single-node prefix-cache test\n- Removed benchmark tests from YAML config to only measure weight loading time\n- Disabled build-image job (uses existing nightly image)\n\n**This PR should be closed after testing is complete.**\n\n## Does this PR introduce _any_ user-facing change?\n\nNo, CI changes only.\n\n## How was this patch tested?\n\nThis is a CI testing PR.\n\n- vLLM version: v0.23.0\n- vLLM main: https://github.com/vllm-project/vllm/commit/ee0da84ab9e04ac7610e28580af62c365e898389\n",
+   "changed": [
+    ".github/workflows/pr_test.yaml",
+    ".github/workflows/schedule_nightly_test_a3.yaml",
+    "tests/e2e/nightly/single_node/models/configs/Prefix-Cache-DeepSeek-R1-0528-W8A8.yaml"
+   ],
+   "gold": "non_perf",
+   "evidence": ".github/workflows + tests/e2e"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 13313,
+   "title": "[BugFix][Frontend] Support DeepSeek V4 0731 reasoning effort",
+   "labels": [
+    {
+     "id": 0,
+     "name": "module:tests"
+    },
+    {
+     "id": 1,
+     "name": "merge-conflicts"
+    }
+   ],
+   "body": "### What this PR does / why we need it?\n\nThis updates the DeepSeek-V4-Flash-0731 Python monkey patch to match the behavior merged in https://github.com/vllm-project/vllm/pull/50580.\n\nThe vLLM version currently supported by vLLM Ascend predates that merge, and vLLM Ascend does not include the upstream Rust frontend renderer. This PR therefore implements the same behavior in the active Python tokenizer and renderer path:\n\n- omitted thinking and effort select thinking with `high`\n- `minimal`, `medium`, and `low` normalize to `low`\n- `high`, `xhigh`, and unknown strings normalize to `high`\n- `max` remains `max`\n- `none` or explicit thinking disablement selects chat mode\n\nThe renderer accepts canonical `low`, `high`, and `max` values and emits the exact 0731 prefixes. The patch remains a no-op once the supported vLLM exposes the merged `REASONING_EFFORT_PROMPTS` implementation.\n\n### Does this PR introduce _any_ user-facing change?\n\nYes. DeepSeek-V4-Flash-0731 now defaults to thinking with high effort, compatibility aliases follow upstream vLLM, and explicit thinking disablement continues to override the requested effort.\n\n### How was this patch tested?\n\n- Tested against the vLLM `v0.26.0` tag at commit `568afb3a13806beb53bb2e6bd518269357b237c0`.\n- `python -m pytest -q tests/ut/patch/platform/test_deepseek_v4_thinking.py`\n  - Result: `22 passed`\n- `bash format.sh ci`\n  - Result: all configured checks passed, including ruff, codespell, typos, markdownlint, gitleaks, and repository-local checks.\n- Coverage includes omitted options, explicit thinking enable/disable, every supported effort alias, unknown strings, canonical 0731 prompt prefixes, and invalid direct renderer input.\n\nhttps://github.com/vllm-project/vllm/commit/568afb3a13806beb53bb2e6bd518269357b237c0\n\n- vLLM version: v0.26.0\n- vLLM main: https://github.com/vllm-project/vllm/commit/0351e9aa1fdf1a51329d1906881528dfe61fc88e\n",
+   "changed": [
+    "tests/ut/patch/platform/test_deepseek_v4_thinking.py",
+    "vllm_ascend/patch/__init__.py",
+    "vllm_ascend/patch/platform/__init__.py",
+    "vllm_ascend/patch/platform/patch_deepseek_v4_thinking.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "vllm_ascend/patch + tests: reasoning-effort parsing"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 20729,
+   "title": "[Draft]Fix the accuracy issue in dsv4.1",
+   "labels": [
+    {
+     "id": 0,
+     "name": "module:tests"
+    },
+    {
+     "id": 1,
+     "name": "merge-conflicts"
+    }
+   ],
+   "body": "### What this PR does / why we need it?\n\n### Does this PR introduce _any_ user-facing change?\n\n### How was this patch tested?\n\n---\n\n### Checklist\n\n#### Testing\n\n- [ ] **Boundary / edge-case coverage**: I reviewed whether this change involves\n  boundary conditions (e.g. empty input, single/zero element, min/max values,\n  off-by-one, sequence-length limits, integer overflow). Where applicable, I\n  added unit tests covering these edge cases in `tests/ut/` or `tests/e2e/`.\n- [ ] **Regression test**: If this PR fixes a bug, I added a regression test\n  that would fail without the fix.\n- [ ] **Error / failure path coverage**: I covered abnormal paths (exceptions,\n  timeouts, out-of-range, division by zero) in addition to the happy path.\n- [ ] **Meaningful & reliable tests**: New tests assert real behavior and are\n  not written merely to satisfy CI.\n- [ ] **Performance impact**: If this PR touches a performance-sensitive path,\n  I attached benchmark results and added performance regression tests.\n\n- vLLM main: https://github.com/vllm-project/vllm/commit/544f182d9f0c9bfe8bd7645525951d5e3692a542\n",
+   "changed": [
+    "tests/ut/distributed/ascend_store/test_mid_step_frees.py",
+    "tests/ut/distributed/ascend_store/test_pool_scheduler.py",
+    "vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/mid_step_frees.py",
+    "vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/pool_scheduler.py",
+    "vllm_ascend/patch/platform/patch_kv_cache_coordinator.py"
+   ],
+   "gold": "non_perf",
+   "evidence": "kv_pool patch + tests: accuracy fix, body is pure template"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 14165,
+   "title": "[WIP]Switch commtype from all2all to allgather for a5 ",
+   "labels": [
+    {
+     "id": 0,
+     "name": "module:core"
+    },
+    {
+     "id": 1,
+     "name": "merge-conflicts"
+    }
+   ],
+   "body": "### What this PR does / why we need it?\r\n\r\n### Does this PR introduce _any_ user-facing change?\r\n\r\n### How was this patch tested?\r\n\n- vLLM version: v0.26.0\n- vLLM main: https://github.com/vllm-project/vllm/commit/58d3918e3ea0a544ffedadad2ba84559e9c51d8f\n",
+   "changed": [
+    "vllm_ascend/ascend_forward_context.py"
+   ],
+   "gold": "perf_adjacent",
+   "evidence": "ascend_forward_context: all2all -> allgather communication change"
+  },
+  {
+   "repository": "vllm-project/vllm-ascend",
+   "number": 11860,
+   "title": "Docs/310p documentation",
+   "labels": [
+    {
+     "id": 0,
+     "name": "documentation"
+    },
+    {
+     "id": 1,
+     "name": "merge-conflicts"
+    }
+   ],
+   "body": "### What this PR does / why we need it?\r\n\r\n### Does this PR introduce _any_ user-facing change?\r\n\r\n### How was this patch tested?\r\n\n- vLLM version: v0.23.0\n- vLLM main: https://github.com/vllm-project/vllm/commit/1f486d96a17303ce8db8e02be39545b2be338446\n",
+   "changed": [
+    "docs/source/tutorials/models/Qwen3-Dense.md",
+    "docs/source/user_guide/support_matrix/feature_matrix.md",
+    "docs/source/user_guide/support_matrix/supported_features.md",
+    "docs/source/user_guide/support_matrix/supported_models.md"
+   ],
+   "gold": "non_perf",
+   "evidence": "docs/source only"
+  }
+ ]
+}

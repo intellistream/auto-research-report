@@ -18,7 +18,11 @@ from types import SimpleNamespace
 import httpx
 
 from sage_vllm_daily.retrieval.contracts import QueryTrace, SourceOutcome
-from sage_vllm_daily.retrieval.github_normalize import candidate_queries, normalize
+from sage_vllm_daily.retrieval.github_normalize import (
+    normalize,
+    scan_candidates,
+    skipped_from,
+)
 from sage_vllm_daily.retrieval.raw_store import read_blob
 from sage_vllm_daily.retrieval.replay_dispatch import ReconstructedSource, ReplayContext
 
@@ -317,9 +321,12 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         status = "failed"
 
     # Candidates reserved before detail fetch: one record per unique pull request.
-    candidates = candidate_queries(view, root)
+    candidates, items = scan_candidates(view, root)
+    # The gate spends no budget, so replay must exclude the same candidates or the
+    # reconstructed reservations drift from the original run.
+    skipped = skipped_from(bundle.request, items)
     remaining = max(0, bundle.request.budget.max_records - context.reserved_before)
-    reserved = min(len(candidates), remaining)
+    reserved = min(len(candidates) - len(skipped), remaining)
 
     return ReconstructedSource(
         records=records,

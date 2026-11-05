@@ -38,6 +38,37 @@ sage-daily run --collect --date 2026-10-27 \
   --collection-root collections --output outputs
 ```
 
+### 性能筛选（可选，默认关闭）
+
+正常日报只需要推理性能相关的 PR，而深抓一个 PR 要 6–7 次请求（详情、timeline、评论、review、review 评论、commits，可选 files）。`--performance-profile performance` 在深抓之前用搜索响应里已有的元数据筛一次：
+
+```bash
+# 正常日报（run --collect）也可以开；两种入口语义相同
+sage-daily run --date 2026-11-03 --collect --repository vllm-project/vllm \
+  --performance-profile performance --output outputs
+sage-daily collect --date 2026-11-03 --performance-profile performance --output collections
+# 或在 config 文件的 GitHubSource 里写 "performance_profile": "performance"
+```
+
+只跳过两类：标题里已声明为非运行时工作的（`[Doc]`、`[CI]`、`[Test]`、`[Docker]`、`chore:` 等），以及标为外围子系统且全文找不到任何性能措辞的（`[Frontend]`、`[Tool Parser]`、`tracing:`、audio 等）；判不准的一律保留。规则先清掉模板正文再判断，因此 `vllm-ascend` 模板里那条 `**Performance impact**` 不会把任何 PR 变成性能改动。跳过理由写进 `discoveries.jsonl` 的 `reasons`，规则版本写进 `coverage_limitations`。被跳过的候选记在 `discoveries.jsonl` 的 `skipped_by_profile` 里并附计数说明，`complete` 只覆盖筛选后的范围。默认 `off` 与旧行为完全一致，历史归档和回放不受影响。
+
+有两点容易被忽略，都在这条命令下成立：
+
+- **它改变的是当天语料，不只是抓取计划。** 被跳过的 PR 若当天确实有事件（例如当天新建的文档 PR），这些事件根本不会生成。两个仓库同一天（2026-11-03）的**离线模拟**（归档字节 + MockTransport，非真实网络）：
+
+  | | 候选 | 跳过 | 模拟请求 | 事件 | 失去全部事件的 PR |
+  | --- | --- | --- | --- | --- | --- |
+  | vllm `off` | 306 | — | 1840 | 217 | — |
+  | vllm `performance` | 306 | 41（13.4%） | 1594（−13.4%） | 180 | 34 |
+  | ascend `off` | 232 | — | 1396 | 162 | — |
+  | ascend `performance` | 232 | 76（32.8%） | 940（−32.7%） | 96 | 51 |
+
+  保留下来的 PR 的事件与开启前**逐条相同**，被丢掉的只属于已声明的非运行时段范围。`vllm-ascend` 的降幅大得多，因为它当天更新的 PR 里文档与 CI 占比更高。所以开启后当天事件数、卡片数会系统性偏少，跨天或跨 profile 对比不要把差异读成"活跃度下降"。这些数字是"适配器会发出的请求数"，不是网络账单；真实数字只能来自真实 `collect` 运行。
+
+- **`complete` 的含义随之收窄。** 它只表示"声明的（已筛选）范围"完成，既不能说"该仓库当天没有别的更新"，也不能说"被跳过的 PR 都不重要"。逐条理由在 `discoveries.jsonl` 与 `retrieval/relevance.py` 的规则里可查。
+
+实测与规则见[采集契约](../contracts/collection.md)，离线复现脚本 `scripts/measure_performance_gate.py`。
+
 `--collect` 与 `--input`、`--collection` 三选一；`--repository`/`--keyword`/`--category` 只在 `--collect` 下有效。它会先检查模型配置，缺少 `SAGE_CODEX_API_KEY` 时直接失败，不会先花十几分钟采集。采集结果为 `partial` 时仍按既有规则拒绝出草稿，并报出归档路径供核对。
 
 模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
