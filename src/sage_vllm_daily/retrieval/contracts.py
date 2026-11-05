@@ -61,11 +61,20 @@ class GitHubSource(Contract):
     credential_env: str = Field(default="GITHUB_TOKEN", pattern=r"^[A-Z][A-Z0-9_]*$")
     # Off by default: one extra request per PR, and the payload can be large.
     archive_pull_files: bool = False
-    candidate_policy: Literal["all", "performance-v1"] = "all"
+    candidate_policy: Literal["all", "performance-v1", "selected-v1"] = "all"
     candidate_limit: int = Field(default=24, ge=1)
+    selected_records: list[str] | None = None
+    discovery_cutoff: AwareDatetime | None = None
+    search_split_threshold: Literal[100, 1000] | None = None
 
     @model_validator(mode="after")
     def unique(self):
+        if self.candidate_policy == "selected-v1" and self.selected_records is None:
+            raise ValueError("selected-v1 requires an explicit selection plan")
+        if self.selected_records is not None and len(set(self.selected_records)) != len(
+            self.selected_records
+        ):
+            raise ValueError("Duplicate selected records")
         if len(set(self.repositories)) != len(self.repositories):
             raise ValueError("Duplicate repositories")
         return self
@@ -233,7 +242,7 @@ class SourceEvent(Contract):
 
 
 class CandidateDecision(Contract):
-    policy: Literal["performance-v1"] = "performance-v1"
+    policy: Literal["performance-v1", "selected-v1"] = "performance-v1"
     title: str
     labels: list[str]
     score: int
@@ -247,6 +256,7 @@ class CandidateDecision(Contract):
         "no_title_label_signal",
         "created_after_window",
         "nonruntime_title_scope",
+        "not_selected",
     ]
 
 

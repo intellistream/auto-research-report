@@ -16,13 +16,13 @@ from sage_vllm_daily.retrieval.storage import save_collection
 
 
 def make_default_collector(
-    *, cache_dir=None, cache_ttl_seconds=3600.0, offline=False, page_size=100
+    *, cache_dir=None, cache_ttl_seconds=3600.0, offline=False, page_size=100, reuse_roots=()
 ):
     """Bind both source adapters to one shared ledger and blob store."""
 
     def collect(request, root):
         adapters = {
-            "github": make_github_adapter(),
+            "github": make_github_adapter(reuse_roots=reuse_roots),
             "arxiv": make_arxiv_adapter(
                 cache_dir=cache_dir,
                 cache_ttl_seconds=cache_ttl_seconds,

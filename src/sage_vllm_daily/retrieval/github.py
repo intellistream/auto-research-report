@@ -27,7 +27,9 @@ LIMITATIONS = [
 class GitHubCollector:
     """GitHub adapter bound to one SourceSession; it never owns the run budget."""
 
-    def __init__(self, session, *, client: httpx.Client, now=utcnow, sleep=time.sleep):
+    def __init__(
+        self, session, *, client: httpx.Client, now=utcnow, sleep=time.sleep, reuse_roots=()
+    ):
         self.session = session
         self.request = session.request
         self.root = session.root
@@ -42,6 +44,7 @@ class GitHubCollector:
             recorder=session.recorder,
             now=now,
             sleep=sleep,
+            reuse_roots=reuse_roots,
         )
 
     def view(self):
@@ -107,7 +110,14 @@ class GitHubCollector:
                     seen_items.add(item["number"])
                 if (
                     count
-                    > (100 if self.session.source.candidate_policy == "performance-v1" else 1000)
+                    > (
+                        self.session.source.search_split_threshold
+                        or (
+                            100
+                            if self.session.source.candidate_policy == "performance-v1"
+                            else 1000
+                        )
+                    )
                     or trace.incomplete_results
                 ):
                     seconds = int((end - start).total_seconds())
@@ -178,9 +188,19 @@ class GitHubCollector:
         # expensive `updated` sweep, so one busy repository cannot starve the other.
         for qualifier in ("created", "merged", "closed", "updated"):
             for repository in self.session.source.repositories:
-                upper = self.started.replace(microsecond=0) if qualifier == "updated" else end
+                upper = (
+                    (self.session.source.discovery_cutoff or self.started).replace(microsecond=0)
+                    if qualifier == "updated"
+                    else end
+                )
+                if qualifier == "updated" and not end <= upper <= self.started:
+                    raise ValueError(
+                        "Discovery cutoff must be between report end and collection start"
+                    )
                 self.search(repository, qualifier, start, upper)
 
+        if self.session.source.candidate_policy == "selected-v1":
+            self.http.archive.supplement_discovery(self.http, self.session.source)
         candidates = candidate_queries(self.view(), self.root)
         ordered, _ = select_candidates(self.view(), self.root, candidates)
 
@@ -237,14 +257,16 @@ class GitHubCollector:
         self.session.completed_scopes = self._completed_roots()
 
 
-def make_github_adapter(*, client=None, now=utcnow, sleep=time.sleep):
+def make_github_adapter(*, client=None, now=utcnow, sleep=time.sleep, reuse_roots=()):
     """Bind a GitHub adapter; the caller keeps ownership of an injected client."""
 
     def run(session):
         own_client = client is None
         http_client = client or httpx.Client()
         try:
-            GitHubCollector(session, client=http_client, now=now, sleep=sleep).run()
+            GitHubCollector(
+                session, client=http_client, now=now, sleep=sleep, reuse_roots=reuse_roots
+            ).run()
         finally:
             if own_client:
                 http_client.close()
@@ -252,7 +274,7 @@ def make_github_adapter(*, client=None, now=utcnow, sleep=time.sleep):
     return run
 
 
-def collect_github(request, root, *, client=None, now=utcnow, sleep=time.sleep):
+def collect_github(request, root, *, client=None, now=utcnow, sleep=time.sleep, reuse_roots=()):
     """Single-source compatibility entry point; it shares one global ledger."""
     started = now()
     if request.window.end_exclusive > started:
@@ -260,6 +282,10 @@ def collect_github(request, root, *, client=None, now=utcnow, sleep=time.sleep):
     return collect_sources(
         request,
         root,
-        adapters={"github": make_github_adapter(client=client, now=now, sleep=sleep)},
+        adapters={
+            "github": make_github_adapter(
+                client=client, now=now, sleep=sleep, reuse_roots=reuse_roots
+            )
+        },
         now=now,
     )

@@ -136,6 +136,8 @@ sage-daily demo --date 2026-10-24
 
 ## 使用真实模型
 
+GitHub 的 `run --collect` 现在默认先确认报告日范围、筛选性能相关性，再补齐选中 PR 的缺失材料。可用 `--reuse-collection PATH` 复用现成或中断归档；不再默认先对全部候选完整取材。范围、筛选理由与缓存边界见 [SearchEvents 分阶段取材](docs/search-events-planning.md)。`--search-scope all` 显式选择全量详细取材，旧 `--performance-candidates N` 保留为兼容限额策略。
+
 默认模型 `Qwen/Qwen3.5-35B-A3B`；默认地址 A100 `https://a100-engine.sage.org.ai/v1`，备用 A6000 `https://a6000-engine.sage.org.ai/v1`。把个人密钥放在 `SAGE_CODEX_API_KEY` 环境变量中；密钥不得进入 Git、命令参数、样例或日志，CLI 不会读取 `.env`。
 
 ```bash

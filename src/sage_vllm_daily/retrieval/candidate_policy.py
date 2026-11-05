@@ -31,6 +31,27 @@ def select_candidates(bundle, root, candidates):
 
     source = next(s for s in bundle.request.sources if s.source_type == "github")
     lifecycle_queries = {q.query_id for q in bundle.queries if q.qualifier != "updated"}
+    if source.candidate_policy == "selected-v1":
+        selected = set(source.selected_records)
+        known = {f"github:pull:{repo}:{number}" for repo, number in candidates}
+        if not selected <= known:
+            raise ValueError("Selection plan includes undiscovered PRs")
+        decisions = {
+            key: CandidateDecision(
+                policy="selected-v1",
+                title="",
+                labels=[],
+                score=0,
+                signals=[],
+                lifecycle=bool(queries & lifecycle_queries),
+                selected=f"github:pull:{key[0]}:{key[1]}" in selected,
+                reason="selected"
+                if f"github:pull:{key[0]}:{key[1]}" in selected
+                else "not_selected",
+            )
+            for key, queries in candidates.items()
+        }
+        return sorted(key for key, d in decisions.items() if d.selected), decisions
     if source.candidate_policy == "all":
 
         def priority(key):
@@ -115,6 +136,12 @@ def select_candidates(bundle, root, candidates):
 def policy_limitations(source, discoveries):
     if source.candidate_policy == "all":
         return []
+    if source.candidate_policy == "selected-v1":
+        return [
+            "selected-v1: explicit daily-scope and relevance plan before detail retrieval; "
+            "uncertain relevance is retained; exclusions and date uncertainty are in the search plan. "
+            "No top-N ranking limit. Reused responses retain their original observation time."
+        ]
     selected = sum(
         bool(d.candidate_decision and d.candidate_decision.selected) for d in discoveries
     )

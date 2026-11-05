@@ -83,7 +83,13 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
     window = bundle.request.window
     start = window.start.astimezone(timezone.utc).replace(microsecond=0)
     end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
-    updated_end = bundle.started_at.astimezone(timezone.utc).replace(microsecond=0)
+    updated_end = (
+        (source.discovery_cutoff or bundle.started_at)
+        .astimezone(timezone.utc)
+        .replace(microsecond=0)
+    )
+    if not end <= updated_end <= bundle.started_at:
+        raise ValueError("Invalid discovery cutoff")
     index = 0
 
     def consume(repository, qualifier, lower, upper, parent_id=None):
@@ -163,8 +169,10 @@ def _rebuild_trace(saved, raws, root, failures):
     last_offset = None
     retry_index = 0
     for raw in raws:
-        if raw.body_format != "json" or raw.origin != "network":
-            raise ValueError("GitHub query referenced a non-network JSON response")
+        if raw.body_format != "json":
+            raise ValueError("GitHub query referenced a non-JSON response")
+        if raw.origin == "cache" and (raw.reused_at is None or raw.reused_at < raw.captured_at):
+            raise ValueError("Invalid GitHub cache observation")
         if _query_of(raw) != expected:
             raise ValueError("Archived search URL differs from the saved query")
         if raw.page_offset != rebuilt.pages:
@@ -274,7 +282,8 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
                 seen_items,
                 children.get(saved.query_id),
                 failures_by_scope[saved.query_id],
-                100 if source.candidate_policy == "performance-v1" else 1000,
+                source.search_split_threshold
+                or (100 if source.candidate_policy == "performance-v1" else 1000),
             )
         saved_fields = saved.model_dump()
         rebuilt_fields = rebuilt.model_dump()

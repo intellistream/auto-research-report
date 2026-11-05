@@ -281,8 +281,11 @@
       "additionalProperties": false,
       "properties": {
         "policy": {
-          "const": "performance-v1",
           "default": "performance-v1",
+          "enum": [
+            "performance-v1",
+            "selected-v1"
+          ],
           "title": "Policy",
           "type": "string"
         },
@@ -334,7 +337,8 @@
             "rank_limit",
             "no_title_label_signal",
             "created_after_window",
-            "nonruntime_title_scope"
+            "nonruntime_title_scope",
+            "not_selected"
           ],
           "title": "Reason",
           "type": "string"
@@ -753,7 +757,8 @@
           "default": "all",
           "enum": [
             "all",
-            "performance-v1"
+            "performance-v1",
+            "selected-v1"
           ],
           "title": "Candidate Policy",
           "type": "string"
@@ -763,6 +768,50 @@
           "minimum": 1,
           "title": "Candidate Limit",
           "type": "integer"
+        },
+        "selected_records": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selected Records"
+        },
+        "discovery_cutoff": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Discovery Cutoff"
+        },
+        "search_split_threshold": {
+          "anyOf": [
+            {
+              "enum": [
+                100,
+                1000
+              ],
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Search Split Threshold"
         }
       },
       "title": "GitHubSource",

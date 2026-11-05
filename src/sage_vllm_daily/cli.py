@@ -71,6 +71,15 @@ def collection_request_for_run(args):
         budget=(
             Budget(max_requests=2000, max_pages=800, max_query_splits=128, max_elapsed_seconds=1800)
             if performance
+            else Budget(
+                max_requests=6000,
+                max_pages=5000,
+                max_records=5000,
+                max_raw_bytes=536870912,
+                max_query_splits=256,
+                max_elapsed_seconds=7200,
+            )
+            if args.repository and getattr(args, "search_scope", "all") == "daily-performance"
             else Budget()
         ),
     )
@@ -107,6 +116,22 @@ def main() -> int:
         help="Opt-in title/label performance preselection, bounded total PRs before details",
     )
     live.add_argument("--collection-root", type=Path, default=Path("collections"))
+    live.add_argument(
+        "--search-scope",
+        choices=["daily-performance", "all"],
+        default="daily-performance",
+        help="Confirm daily scope and screen relevance before detail collection",
+    )
+    live.add_argument(
+        "--reuse-collection",
+        type=Path,
+        action="append",
+        default=[],
+        help="Reuse archived successful GitHub responses, including interrupted runs",
+    )
+    live.add_argument(
+        "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
+    )
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
     )
@@ -183,6 +208,13 @@ def main() -> int:
             collection_path=collection_path,
             collection_request=None if synthetic else collection_request_for_run(args),
             collection_root=getattr(args, "collection_root", Path("collections")),
+            screen_performance=(
+                getattr(args, "collect", False)
+                and getattr(args, "search_scope", "all") == "daily-performance"
+                and getattr(args, "performance_candidates", None) is None
+            ),
+            reuse_collections=getattr(args, "reuse_collection", []),
+            search_plan_directory=getattr(args, "search_plan_directory", None),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,

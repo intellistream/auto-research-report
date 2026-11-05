@@ -61,6 +61,9 @@ def run_pipeline(
     daily_report_font_files=None,
     writing_client=None,
     writing_limits=None,
+    screen_performance=False,
+    reuse_collections=(),
+    search_plan_directory=None,
 ) -> Path:
     if daily_report:
         report_profile = ReportProfile.inference()
@@ -86,7 +89,27 @@ def run_pipeline(
         # A collection can take minutes; never spend it on a run that cannot analyze.
         if annotations_path is None:
             personal_api_key()
-        from sage_vllm_daily.retrieval.pipeline import run_collection
+        from sage_vllm_daily.retrieval.pipeline import make_default_collector, run_collection
+
+        reuse_roots = list(reuse_collections)
+        if screen_performance and any(
+            s.source_type == "github" for s in collection_request.sources
+        ):
+            from sage_vllm_daily.operators.search.events import SearchEvents
+
+            search_plan_directory = (
+                search_plan_directory
+                or collection_root / str(day) / f"search-plan-{uuid4().hex[:12]}"
+            )
+            collection_request, _ = SearchEvents.prepare_collection(
+                collection_request,
+                search_plan_directory,
+                config=ModelConfig.from_env(backend),
+                reuse_roots=reuse_roots,
+            )
+            reuse_roots.append(search_plan_directory)
+        if collector is None and reuse_roots:
+            collector = make_default_collector(reuse_roots=reuse_roots)
 
         collection_path = run_collection(collection_request, collection_root, collector=collector)
     collection = None
@@ -134,6 +157,7 @@ def run_pipeline(
         else "collection"
         if collection is not None
         else "snapshot",
+        "search_plan_directory": str(search_plan_directory) if search_plan_directory else None,
         "collection_run_id": collection.run_id if collection is not None else None,
         "sage_version": version("isage"),
         "model": config.model if config else None,

@@ -1,9 +1,8 @@
 """SearchEvents: turn a verified collection into prepared initial-analysis input.
 
-This is the minimal seam for Issue #8: it does not fetch, filter by relevance or
-classify. It selects the day's events from the collection, keeps the compatibility
-snapshot for old consumers, and attaches only materials that pass the shared
-eligibility predicate.
+prepare_collection plans daily scope and relevance before missing-detail fetch.
+The batch source then selects the day's verified events, keeps the compatibility
+snapshot, and attaches only materials that pass the shared eligibility predicate.
 """
 
 from datetime import date, datetime
@@ -23,6 +22,13 @@ from sage_vllm_daily.retrieval.storage import snapshot_v1
 
 class SearchEvents(BatchFunction):
     """Emit one `PreparedInput` batch; the collection must already be verified."""
+
+    @staticmethod
+    def prepare_collection(request, directory, **dependencies):
+        """Plan date membership and relevance before filling missing PR evidence."""
+        from sage_vllm_daily.operators.search.planning import prepare_daily_collection
+
+        return prepare_daily_collection(request, directory, **dependencies)
 
     def __init__(
         self,

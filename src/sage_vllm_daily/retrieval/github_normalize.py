@@ -46,7 +46,34 @@ def candidate_queries(bundle: CollectionBundle, root: Path):
                     continue
                 key = (query.repository, number)
                 candidates.setdefault(key, set()).add(query.query_id)
+    for raw, repository in supplemental_search(bundle):
+        payload = read_body(root, raw)
+        for item in payload.get("items", []):
+            if isinstance(item, dict) and type(item.get("number")) is int and item["number"] > 0:
+                candidates.setdefault((repository, item["number"]), set())
     return candidates
+
+
+def supplemental_search(bundle):
+    from sage_vllm_daily.retrieval.replay_github import _query_of
+
+    source = next(s for s in bundle.request.sources if s.source_type == "github")
+    window = bundle.request.window
+    for raw in bundle.raw_responses:
+        if raw.query_id is not None or raw.origin != "cache" or raw.error or raw.status_code != 200:
+            continue
+        query = _query_of(raw)
+        if query is None:
+            continue
+        repo, qualifier, start, end = query
+        upper = source.discovery_cutoff if qualifier == "updated" else window.end_exclusive
+        if (
+            repo not in source.repositories
+            or upper is None
+            or not window.start <= start <= end <= upper
+        ):
+            raise ValueError("Supplemental discovery is outside declared search scope")
+        yield raw, repo
 
 
 def normalize(bundle: CollectionBundle, root: Path):

@@ -15,7 +15,10 @@
       "credential_env": "GITHUB_TOKEN",
       "archive_pull_files": false,
       "candidate_policy": "all",
-      "candidate_limit": 24
+      "candidate_limit": 24,
+      "selected_records": null,
+      "discovery_cutoff": null,
+      "search_split_threshold": null
     }
   ],
   "budget": {
