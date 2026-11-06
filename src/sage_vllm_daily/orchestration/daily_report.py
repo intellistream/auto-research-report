@@ -33,7 +33,9 @@ def write_json(path, value):
 
 
 def input_hash(batch):
-    data = batch.model_dump(mode="json")
+    from sage_vllm_daily.daily_report.titles import prepare_batch
+
+    data = prepare_batch(batch).model_dump(mode="json")
     # Input list order is immaterial; work identity sorting is enforced in assembly.
     data["cards"] = sorted(
         data["cards"], key=lambda c: json.dumps(c, sort_keys=True, ensure_ascii=False)
@@ -106,6 +108,12 @@ def run_daily_report(
         draft = generator.polish_entry(card_id, material)
         if draft is not None:
             responses.setdefault("entry_prose", {})[card_id] = draft
+        return draft
+
+    def polish_title(card_id, material):
+        draft = generator.polish_title(card_id, material)
+        if draft is not None:
+            responses.setdefault("entry_titles", {})[card_id] = draft
         return draft
 
     diagnostics = {
@@ -224,6 +232,7 @@ def run_daily_report(
                 failed_events=failed_events,
                 select_effects=select_effects if hasattr(generator, "select_effects") else None,
                 polish_entry=polish_entry if hasattr(generator, "polish_entry") else None,
+                polish_title=polish_title if hasattr(generator, "polish_title") else None,
                 reader_view=reader_view,
                 plain_chinese=plain_chinese,
             )
@@ -254,6 +263,9 @@ def run_daily_report(
             if failures:
                 warning = f"初始分析失败 {len(failures)} 项；仅覆盖本次输入材料，不代表全量更新，仍需人工审核。"
                 batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, warning]))
+        from sage_vllm_daily.daily_report.titles import prepare_batch
+
+        batch = prepare_batch(batch, polish_title if hasattr(generator, "polish_title") else None)
         if Path(input_path).suffix == ".jsonl":
             diagnostics["selection"] = selection.model_dump(mode="json")
         save_diagnostics()
@@ -278,6 +290,23 @@ def run_daily_report(
         write_json(output / "input.json", batch.model_dump(mode="json"))
         cards = adapt_cards(batch)
         write_json(output / "normalized-cards.json", [c.model_dump(mode="json") for c in cards])
+        title_audit = [
+            {
+                "card_id": c.card_id,
+                "original_title": c.content.original_title,
+                "title_zh": c.content.title_zh,
+                "status": c.content.title_status,
+                "error_code": c.content.title_error,
+            }
+            for c in cards
+        ]
+        write_json(output / "titles.json", title_audit)
+        diagnostics["titles"] = title_audit
+        save_diagnostics()
+        manifest["title_failures"] = sum(row["status"] == "failed" for row in title_audit)
+        manifest["checks"]["chinese_titles"] = (
+            "incomplete" if manifest["title_failures"] else "passed"
+        )
         manifest["generation_mode"] = type(generator).__name__
         if (
             hasattr(generator, "responses")
@@ -327,6 +356,8 @@ def run_daily_report(
                 if manifest["candidate_coverage"]["pending"]
                 else "completed_program_checks"
             )
+        if manifest["title_failures"]:
+            manifest["status"] = "partial_draft"
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__

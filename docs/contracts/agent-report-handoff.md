@@ -1,12 +1,12 @@
 # Agent Card → 报告生成：给 caozhe 的接口
 
-接口核对日期：2026-11-04。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
+接口核对日期：2026-11-06。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
 
 ## 固定一级栏目（已实现）
 
-Card新增`report_section`，包含`taxonomy_version="inference-v1"`、唯一`section_id`、`reason`、`evidence_item_ids`、`status`及可空`verification`。AnalyzeEvents 先用独立短输入生成栏目候选，再分析正文；两个调用共用原有 Card 总预算，分类 Schema 不进入正文写作。正文分析失败时，`AnalysisCheckpoint.failures[].report_section`保留已产生的候选，不能将它当成完整 Card。
+Card新增`report_section`，包含`taxonomy_version="inference-v2"`、唯一`section_id`、`reason`、`evidence_item_ids`、`status`及可空`verification`。AnalyzeEvents 先用独立短输入生成栏目候选，再分析正文；两个调用共用原有 Card 总预算，分类 Schema 不进入正文写作。正文分析失败时，`AnalysisCheckpoint.failures[].report_section`保留已产生的候选，不能将它当成完整 Card。
 
-Review 对空类先提案再批准；对已有候选只批准或拒绝，拒绝后最多再提案一次。总计最多两次调用，最后一次新提案不能直接确认，分类确认后仍需审查正文。新确认记录`verification`包含`policy_revision="stage-role-v4"`、`model`、`input_digest`，由程序生成。`valid_section_verification(card)`核对来源、正文、分类依据及规则版本是否仍匹配。`confirmed`字样本身不能跳过在线分类复核；该记录是审计凭据，不是数字签名。正文审查失败可保留仍有效的栏目确认，但不会让整卡放行。
+Review 对空类先提案再批准；对已有候选只批准或拒绝，拒绝后最多再提案一次。总计最多两次调用，最后一次新提案不能直接确认，分类确认后仍需审查正文。新确认记录`verification`包含`policy_revision="stage-role-v5"`、`model`、`input_digest`，由程序生成。`valid_section_verification(card)`核对来源、正文、分类依据及规则版本是否仍匹配。`confirmed`字样本身不能跳过在线分类复核；该记录是审计凭据，不是数字签名。正文审查失败可保留仍有效的栏目确认，但不会让整卡放行。
 
 分类修订只修改`report_section`，不重写`analysis`或`report_content`。来源或正文变化后需要重新确认。报告端拒绝过期的新确认记录；旧卡没有`verification`时仍保持历史兼容，但经过新在线环路时必须补做独立复核。
 
@@ -19,11 +19,11 @@ profile = ReportProfile.inference()
 report = compose_report(day, cards, synthetic=False, profile=profile)
 ```
 
-完整生产命令可在原有`sage-daily run ...`后添加`--report-layout inference-v1`。该选项同时传递单卡审查策略和报告策略。默认legacy保留原五栏兼容行为；旧卡的null分类在新布局中不会被猜测归类。
+完整生产命令可在原有`sage-daily run ...`后添加`--report-layout inference-v2`。该选项同时传递单卡审查策略和报告策略。默认legacy保留原五栏兼容行为；旧卡的null分类在新布局中不会被猜测归类。
 
-原有 StructuredReport 布局固定十章：一二保留总览/流程图接口，三至十来自注册表。使用下文 `--daily-report` 时，新增组稿单元会生成总览和流程图。`StructuredReport.pending_entries`保留未放行或未确认分类条目，不新增正文第十一章；待处理项存在时报告审查不能通过。`event_chains`保留同一PR的事件ID链；分类一致且全部可用时选occurred_at、observed_at、card_id排序最新的Card展示，分类冲突则整组留待处理，不覆盖冲突。摘要引用不等于重复放置PR正文。
+当前 StructuredReport 布局固定十一章：一二保留总览/流程图接口，三至十一来自注册表。使用下文 `--daily-report` 时，新增组稿单元会生成总览和流程图。`StructuredReport.pending_entries`保留未放行或未确认分类条目，不额外新增待处理章；待处理项存在时报告审查不能通过。`event_chains`保留同一PR的事件ID链；分类一致且全部可用时选occurred_at、observed_at、card_id排序最新的Card展示，分类冲突则整组留待处理，不覆盖冲突。摘要引用不等于重复放置PR正文。
 
-Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。最新[主要职责与空候选实验](../report-section-primary-role-20261104.md)：同初稿类别正确17/28→20/28，错确认3→0，但仍有正确候选误改、格式失败和预算限制；9条生产输入本轮无整卡放行。以下保留上一轮记录。最新[独立分类复核结果](../report-section-validation-20261104.md)：同初稿新裁定口径14/28→17/28，但仍有3个错误确认，功能尚未通过效果验收。以下保留上一轮基线。已完成[43个真实PR的在线初判与环路对照](../report-section-validation-20261103.md)：默认预算下仅1个案例完成正确分类确认并放行，当前功能尚未通过效果验收。Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)；其中33个工程条目涉及34个PR，3条为论文。不应把章标题或人工“环节定位”文本当作评测输入。
+当前Schema：[report-section-v2](../../schemas/report-section-v2.schema.json)；[历史v1](../../schemas/report-section-v1.schema.json)只保留读取。下列实测均为历史v1结果，不代表v2模型质量。最新[主要职责与空候选实验](../report-section-primary-role-20261104.md)：同初稿类别正确17/28→20/28，错确认3→0，但仍有正确候选误改、格式失败和预算限制；9条生产输入本轮无整卡放行。以下保留上一轮记录。最新[独立分类复核结果](../report-section-validation-20261104.md)：同初稿新裁定口径14/28→17/28，但仍有3个错误确认，功能尚未通过效果验收。以下保留上一轮基线。已完成[43个真实PR的在线初判与环路对照](../report-section-validation-20261103.md)：默认预算下仅1个案例完成正确分类确认并放行，当前功能尚未通过效果验收。Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)；其中33个工程条目涉及34个PR，3条为论文。不应把章标题或人工“环节定位”文本当作评测输入。
 
 ## 直接读取什么
 
@@ -143,7 +143,7 @@ for delivered in batch.cards:
 
 ## 2026-11-04 生产链集成
 
-PR25 的真实 `EvidenceCard` / `ReviewedBatch` 已通过显式适配器接入十章组装。完整运行：
+PR25 的真实 `EvidenceCard` / `ReviewedBatch` 已通过显式适配器接入日报组装（当前十一章）。完整运行：
 
 ```bash
 sage-daily run --input snapshot.json --date 2026-11-01 --output outputs --daily-report
@@ -151,9 +151,9 @@ sage-daily demo --date 2026-10-24 --output outputs --daily-report
 sage-daily assemble-report --input outputs/2026-11-01/live-ID/cards.jsonl --date 2026-11-01 --output reports/new-run --model
 ```
 
-安装需包含 `pip install -e '.[report]'`。`run/demo --daily-report` 强制采用 inference-v1 审查/选卡策略，图与 Word 可传 `--font-file`；未指定该选项时旧运行行为保持兼容。demo 的 Card 分析可使用 fixture，但日报导语/分组/归纳默认仍调用配置模型，需要模型凭据；没有确认栏目或没有放行 Card 时只输出明确的 `no_cards`，不推测分类。Python `run_pipeline(..., daily_report=True, daily_report_generator=...)` 可注入离线测试生成器。
+安装需包含 `pip install -e '.[report]'`。`run/demo --daily-report` 强制采用 inference-v2 审查/选卡策略，图与 Word 可传 `--font-file`；未指定该选项时旧运行行为保持兼容。demo 的 Card 分析可使用 fixture，但日报导语/分组/归纳默认仍调用配置模型，需要模型凭据；没有确认栏目或没有放行 Card 时只输出明确的 `no_cards`，不推测分类。Python `run_pipeline(..., daily_report=True, daily_report_generator=...)` 可注入离线测试生成器。
 
-复用 `compose_report(..., profile=ReportProfile.inference())` 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_reclamation→output、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。输出回收栏目不推测返回/回收子位置，论文不进入执行流程图。
+复用 `compose_report(..., profile=ReportProfile.inference())`（当前默认 inference-v2） 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_return→output_return、resource_reclaim→resource_reclaim、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。当前默认 inference-v2：响应/流式交付及状态更新与结束/取消后的清理和缓存保留按主要职责单选。旧 inference-v1 需上游重新提议并独立核查，历史赋值保留 previous_assignment；报告不重分一级类。已确认工程条目按类别填唯一图位置（包含合入清单入口），论文及待处理不填图。中文标题复用已有生成和检查，缺项只补标题；原题及失败状态独立保存。协议细节见 [日报契约](daily-report.md)。
 
 生产图在 CollectCards 后执行 [WriteReportCards](../operators/report/write-report-cards.md)。写作分为主来源结果提取、中文引言、语义检查及反向来源覆盖审查。局部事实被拒绝时至多修复一次，受每卡 40000 tokens、300 秒、32000 来源字符和 10 次模型调用的默认预算约束。重复测量保留基线、候选、单位和各次读数。Python 可注入 `writing_client` 和 `writing_limits`。
 

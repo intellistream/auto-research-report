@@ -107,7 +107,7 @@ def run_case(prepared, case_id, day, output, config, guard, api_key, github_key)
             result["initial_usage"] = dict(budget.used)
             write_json(output / "initial-card.json", trace.clean(result["initial"]))
             phase = archive.phase = "loop"
-            profile = ReportProfile(required_report_taxonomy="inference-v1")
+            profile = ReportProfile(required_report_taxonomy="inference-v2")
             cutoff = daily_window(date.fromisoformat(day))[1] - timedelta(microseconds=1)
             with (
                 SearchAgent(

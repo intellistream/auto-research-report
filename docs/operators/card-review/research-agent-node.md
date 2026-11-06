@@ -138,3 +138,8 @@ def research_agent_node():
 每次模型请求最多包含两个 issue；每组失败项最多一次补问，共享原始单元定位、写入/删除记录与累计 Budget，后一组不能覆盖前组已接受的冲突修改。传入模型的卡片上下文去除 event.body、旧引用和证据全文副本，原始 EvidenceItem 单独提供一次。
 
 record_undisclosed 仅接受原始材料明确的未披露声明。完整正文里的正则未命中和历史搜索请求都不能证明未披露；模型不认识的品牌不能被写成“来源未说明 model”。小整数拼写、Unicode 负号与范围符号只作词面规范化，语义仍须复审。详见[真实联调](../../agent-loop-assisted-review-20261102.md)。
+
+
+## 2026-11-06 一级分类协议核对
+
+当前日报策略为 inference-v2 / stage-role-v5，输出返回与状态更新、结束后回收与缓存保留按主要改动职责单选。旧 inference-v1 分类需 SectionClassifier.verify 从原始证据重新提议并独立核查；previous_assignment 保留历史，旧确认或旧凭据不能直接证明新版分类。单卡共享预算、正文审查及节点状态不变；标题补全发生在独立展示投影，不改本节点的 Card 审查结果。公共字段和关键边界见[日报契约](../../contracts/daily-report.md)，离线示例及本轮验证见[维护清单](../../daily-display-v2-maintenance.md)。

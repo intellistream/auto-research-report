@@ -42,7 +42,7 @@ def test_ordering_chapter_isolation_numbering_and_source_preservation():
     cards = adapt_cards(batch)
     for key, ids in generator.calls:
         assert ids == [c.card_id for c in cards if c.content.chapter == key]
-    assert len(generator.calls) == 5  # four grouping calls plus a paper-introduction call
+    assert len(generator.calls) == 6  # five grouping calls plus a paper-introduction call
     assert report.chapters[0].groups[0].title == "省去权重重复复制"
     assert [e.card.card_id for e in report.chapters[1].groups[0].entries] == ["q-2", "q-1"]
     assert report.numbers == {
@@ -57,7 +57,7 @@ def test_ordering_chapter_isolation_numbering_and_source_preservation():
     }
     assert report.diagram_numbers["output_return"] == ["V4"]
     assert report.diagram_numbers["resource_reclaim"] == ["A3"]
-    assert report.diagram_numbers["decode"] == ["V3", "P1"]
+    assert report.diagram_numbers["decode"] == []
     assert not report.chapters[4].groups and not report.chapters[4].intro
     assert "见七 Decode" not in markdown(report)
     field_blocks = [b for b in blocks(report) if b.kind == "field"]
@@ -106,7 +106,7 @@ def test_invalid_model_groups_fail_without_silently_dropping_cards(mutate):
     "field,value",
     [
         ("chapter", "unknown"),
-        ("diagram_nodes", []),
+        ("diagram_nodes", ["decode"]),
         ("diagram_nodes", ["output"]),
         ("diagram_nodes", ["decode", "decode"]),
         ("problem", ""),
@@ -144,7 +144,7 @@ def test_report_validation_detects_mutation(change):
     elif change == "number":
         report.chapters[0].groups[0].entries[0].number = "V9"
     elif change == "diagram":
-        report.diagram_numbers["decode"].pop()
+        report.diagram_numbers["prefill"].pop()
     elif change == "chapter":
         report.chapters.reverse()
     elif change == "group_order":
@@ -173,7 +173,7 @@ def test_summary_is_complete_plain_body(bad_summary):
         assemble(batch, ReplayGenerator(replies))
 
 
-def test_empty_batch_has_no_model_calls_and_keeps_all_ten_sections():
+def test_empty_batch_has_no_model_calls_and_keeps_all_eleven_sections():
     batch, replies = fixture()
     batch.cards = []
 
@@ -185,7 +185,7 @@ def test_empty_batch_has_no_model_calls_and_keeps_all_ten_sections():
             pytest.fail("empty batch called model")
 
     report = assemble(batch, NeverCall())
-    assert markdown(report).count("\n## ") == 10
+    assert markdown(report).count("\n## ") == 11
     assert not report.numbers and all(not ids for ids in report.diagram_numbers.values())
     assert "来源范围见报告开头说明" in markdown(report)
     batch.coverage_notice = None
@@ -250,7 +250,7 @@ def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
         api_key="offline-key",
     ) as client:
         report = assemble(batch, ModelGenerator(client))
-        assert len(requests) == 6
+        assert len(requests) == 7
         assert all("tools" not in p for p in requests)
         assert report.summary == replies["summary"]
         assert "Final JSON schema" not in requests[-1]["messages"][0]["content"]
@@ -491,7 +491,7 @@ def test_diagram_capacity_static_structure_and_wrong_position(tmp_path):
     verify_diagram(MASTER, generated, report.diagram_numbers)
     assert MASTER.read_bytes() == before
     wrong = copy.deepcopy(report.diagram_numbers)
-    wrong["decode"].pop()
+    wrong["prefill"].pop()
     with pytest.raises(ValueError):
         verify_diagram(MASTER, generated, wrong)
     numbers.write_text(
@@ -774,7 +774,7 @@ def test_papers_have_daily_introduction_without_subgroups():
     batch, replies = fixture()
     report = assemble(batch, ReplayGenerator(replies))
     assert report.chapters[-1].intro == replies["groups"]["papers"]["intro"]
-    paper_text = markdown(report).split("## 十 论文", 1)[1]
+    paper_text = markdown(report).split("## 十一 论文", 1)[1]
     assert "P1 " in paper_text and "### （" not in paper_text
     replies["groups"]["papers"]["groups"] = [{"title": "不应创建的分组", "card_ids": ["p-1"]}]
     with pytest.raises(ValueError, match="subgroups"):
@@ -823,7 +823,7 @@ def test_stable_pr_reference_survives_display_renumbering():
         assert not report.chapters[4].groups and not report.chapters[4].intro
         assert "见七 Decode" not in markdown(report)
         assert report.numbers["reference-target"] in report.diagram_numbers["prefill"]
-        assert report.numbers["reference-target"] in report.diagram_numbers["decode"]
+        assert report.numbers["reference-target"] not in report.diagram_numbers["decode"]
 
 
 @pytest.mark.parametrize("target", ["image", "caption"])

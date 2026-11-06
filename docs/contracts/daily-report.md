@@ -1,65 +1,56 @@
 # 已交付 Card 的日报组装接口
 
-核对日期：2026-11-04。可执行定义：[contracts/daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)。生产 Card 通过独立 `display_content` 适配接入，原 `report_content` 保持完整；见[生产接口](agent-report-handoff.md#2026-11-04-生产链集成)。以下旧字段格式继续兼容合成测试输入。
+核对日期：2026-11-06。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，冻结响应 `daily-report-responses/0.3`。历史输入 0.1、报告 0.3 继续读取，不把历史合并分类自动映射成新版分类。
+
+## 上游一级分类
+
+当前 `ReportSectionAssignment.taxonomy_version=inference-v2`，分类策略 `stage-role-v5`。前八章顺序不变，正文栏目依次为 startup_model_prep、request_scheduling、prefill、pd_cache_handoff、decode、speculative_decoding、output_return、resource_reclaim、papers。最后三章为“九 输出返回与状态更新”“十 资源回收与缓存保留”“十一 论文”。一、二章仍由程序组装。
+
+响应、流式交付及相应状态更新归 output_return；结束或取消后的释放、清理及缓存保留策略归 resource_reclaim。兼涉两者时由上游按主要改动职责单选，以原始来源支持主要职责；依据不足时保留 null / needs_review。报告按交付分类分章，不调用分组模型重选一级类。
+
+旧 inference-v1 的 output_reclamation 仍可读，不能直接改成任何一个新版 ID。`SectionClassifier.verify(card)` 检测旧协议，丢弃旧候选的确认效力，重新从原始证据提议并独立核查；仅核查通过时由程序签发当前摘要绑定的凭据。原 assignment 连同旧凭据保留在 `previous_assignment`，原始正文、来源及 Card 审查结果不变。提议失败、证据不足或核查失败仍为待确认；在原 Card 上仅替换 ID 或版本会使原凭据失效。报告不自动调用此升级步骤；需要新格式的历史卡先在上游执行该明确升级路径。`ReportProfile.inference(taxonomy_version="inference-v1")` 可用于历史结构报告，新生产入口默认 inference-v2。
+
+Schema：[历史 v1](../../schemas/report-section-v1.schema.json)、[当前兼容模型 v2](../../schemas/report-section-v2.schema.json)。Card v1/v2 指事实模型版本，与分类协议版本独立。
 
 ## 展示内容格式
 
-旧合成输入在 Card JSON 上提供展示用 `report_content` 对象；生产输入使用独立 `display_content`，不覆盖真实 report_content。其他事实、审核记录、证据、版本和来源元数据保持原结构，完整随输入归档。这个新增对象集中提供上游承诺的展示信息，避免把旧 `mechanism`、`performance_summary`、限制列表重新改写为三段正文。
+生产输入独立保存 `display_content`，原 Card 的 `report_content`、证据、审核和来源保持完整。旧合成输入的展示对象仍可从 `report_content` 读取。转换历史输入时新增独立展示投影，不覆盖原对象。
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
-| chapter | 固定字符串枚举 | startup / scheduling / prefill / pd_transfer / decode / speculative / output / papers；直接决定第三至第十章，不由模型判断 |
-| title_zh | 非空字符串 | 直接显示的条目标题 |
-| body | 可选非空字符串 | 完整交付正文；存在时优先采用，不拆分或改写 |
+| chapter | 固定枚举 | startup / scheduling / prefill / pd_transfer / decode / speculative / output_return / resource_reclaim / papers；旧 output 仅用于读取历史 |
+| title_zh | 非空字符串 | 最终中文展示标题；补全失败时为“中文标题暂未生成” |
+| original_title | 可选非空字符串 | 当前输出必填；独立保留原始题名，不拿英文回退充当中文完成 |
+| title_status | reused / generated / failed | 当前输出必填；沿用已有合格中文、已生成并核对、补全失败 |
+| title_error | 可选非空字符串 | 失败安全代码，不保存模型异常正文 |
+| body | 可选非空字符串 | 完整交付正文，存在时优先采用 |
 | body_source | 可选枚举 | assembled_report_content / analysis_projection |
-| problem | body 不存在时必填 | 问题原文 |
-| optimization | 非空字符串 | 优化方法原文 |
-| effects_and_limits | 非空字符串 | 效果与边界原文，已有条件和限制保持不变 |
-| source_links | 非空对象数组 | 每项仅含非空 label 和 HTTP(S) url；不改写 URL，拒绝嵌入凭据 |
-| diagram_nodes | 枚举数组，唯一；生产投影允许为空 | startup / scheduling / prefill / pd_transfer / decode / speculative / output_return / resource_reclaim；允许多位置 |
+| problem / optimization / effects_and_limits | body 不存在时均必填 | 三段展示正文，保留已有数字、条件和限制 |
+| source_links | 非空数组 | label 与 HTTP(S) url，禁止嵌入凭据 |
+| diagram_nodes | 唯一位置数组 | 已确认工程条目恰好 `[chapter]`；论文及待处理条目为 `[]` |
 
-下列为 PR26 旧合成展示输入协议。生产 Card 先经过 `production_input` 选卡与去重，再交给此适配器；论文及无法确定细分位置的输出回收章不猜测图位置，允许空数组。
+程序复用 PR35 的 reader_view 标题生成及 `validate_entry_prose` 检查。已有合格中文直接使用；正常润色已产生且通过检查的 title_zh 直接保留。生成失败、标题单独被拒、旧正文模式、独立 JSON 输入及没有 Card 的待处理条目，只补缺少的标题。标题专用生成只返回 title_zh，复用独立标题忠实性核对，不返回或重写正文，不改变 Card 审查结果。分组模型不承担翻译。
 
-旧合成输入的 `chapter=output` 不能推导末尾两个图框中的具体归属，必须交付 `output_return` 和/或 `resource_reclaim`。论文正文属于 `papers`，图位置可以有多个工程环节；跨阶段引用由程序按这些明确位置生成。程序不补猜位置，不重新分析上游分类；没有可读取位置时以结构错误结束。当前模板沿用论文直接列 P 条目，不增加论文二级分组层。
+仅允许符合既有中文、长度、格式和数字来源规则的标题。无法补全时保留原题与失败代码，Markdown/Word 明确说明标题未完成；report.json、归纳使用同一个最终展示字段。每批写入 `titles.json` 和 diagnostics.titles，manifest.title_failures 及 checks.chinese_titles 记录完成情况；任何标题失败使运行状态为 partial_draft，即使 PR 清单全部已收录也不计作完成。占位不代表中文标题生成成功。
 
-完整可解析样例：[input.json](../../examples/daily-report/input.json)，含 7 个工程条目和 1 个论文身份示例，全部是合成材料。工程样例保留 v1 event/analysis；论文只演示现有 v2 `origin.kind=paper`、identifier/version/url 与 card_id 的最小身份投影，不声称是通过完整 EvidenceCardV2 验证的真实论文 Card。
+## 身份、章节和图编号
 
-## 集中适配边界
+[adapter.py](../../src/sage_vllm_daily/daily_report/adapter.py) 读取身份：v1 来自 event；v2 来自 card_id 与 origin。PR 工作身份 `github:<repository>#<pr_number>`；论文 `paper:<identifier>`。Card ID 与工作身份均须唯一。原生产选卡仍由 compose_report 做事件链去重，已交付批次不在组装时合并工作。
 
-[adapter.py](../../src/sage_vllm_daily/daily_report/adapter.py) 是唯一读取上游形状的位置：
+正常合入清单入口和独立 cards.jsonl 入口共用章节到图位置的一一映射。新版输入拒绝空位置、跨位置或多位置的已确认工程条目；待处理和未审核预览明确标记 needs_review，不填执行图；论文只生成 P 编号并进入第十一章，不填执行图。程序按章节、稳定身份及规范化组序编 A/V/P 连续编号，已确认工程编号跨全图恰好一次。母版已有两个独立末尾节点，无需重画。
 
-- v1：身份来自 `event.event_id`；工作身份来自 `event.repository` 与 `event.pr_number`。
-- v2：身份来自 `card_id`；PR 工作身份来自 `origin.repository/pr_number`，论文来自 `origin.identifier`。版本仍在完整原 Card 中保存，不把不同版本自动合并。
-- PR 工作身份为 `github:<repository>#<pr_number>`；论文为 `paper:<identifier>`。来源前缀由这两个现有 PR 仓库或论文 origin 决定，分别是 A/V/P，不由模型返回。
-- 同一批 Card 身份和工作身份均须唯一。收到同一工作多版本时报告输入结构错误，不自行选版本、合并事实、筛掉 Card 或发起上游返修。
-- 字段名和嵌套变化集中修改适配器。旧合成展示输入读取身份和 `report_content`；生产 `cards.jsonl` 经验证、选卡后读取独立 `display_content`，原 Card 的正文与审核字段不被覆盖。
+历史输入0.1允许读取旧图声明；生成新版时，未变动的一级类别可确定性投影成唯一图位置并保留原声明。旧 chapter=output 无论旧图声明为何，均以 `legacy_section_upgrade_required` 明确结束，必须提供经上游升级后的新分类，不能用旧图位置伪造分类核查。历史 report/0.3 保持原章名、图声明及渲染读取。
 
-输入信封为 `schema_version="daily-report-input/0.1"`、day（ISO 日期）、synthetic（布尔）、coverage_notice（显式字符串或 null）、cards（原 Card JSON 数组）。`coverage_notice=null` 表示交付方允许正常空章措辞；未知、不完整、节选等状态直接交付说明，程序不重新判断来源完整性。合成批次必须提供覆盖说明。输入不收人工审批状态；已交付内容直接用于本阶段。
+## 输入与模型交付
 
-`cards` 在信封 Schema 中保持原始对象，以完整保留既有和开发中证据结构；适配后的 `DisplayCard` 才是内部严格形状。ReportContent、输入信封、模型响应与最终报告的机器 Schema 均在 [examples/daily-report](../../examples/daily-report/README.md)，与源码有同步测试。
+输入信封保留 day、synthetic、coverage_notice、cards、可选 pr_outcomes 和 pending_cards。synthetic 必须有覆盖说明。cards 是原始对象数组；display_needs_review 只标记未审核预览的投影，不能赋予审查通过身份。当前投影和信封 Schema 位于 [examples/daily-report](../../examples/daily-report/README.md)。
 
-## 分组模型交付
+程序先按工作身份排序，再每章调用一次分组模型。工程章返回 `{"intro":"当天单段导语","groups":[{"title":"动态二级标题","card_ids":["当前章标识"]}]}`；空章不调用，论文只返回 intro 与空 groups。模型不返回一级类、正文、编号或图位置。程序检查覆盖、唯一性、引用合法性与输出格式；组内按身份、组间按最早成员身份排序。分组语义规则见 [grouping.md](../../src/sage_vllm_daily/daily_report/grouping.md)，结构通过不等于语义质量已验证。
 
-程序先按稳定工作身份的 Unicode 字符串顺序排列输入，再分章。每次仅给一个非空工程章的全部 Card，提供 card_id、work_id、问题、方法和必要边界。当天章首导语、分组与标题在这一次调用内完成。空章直接由程序处理；非空论文章只请求章首导语，不生成二级分组。
+归纳单独接收最终章节、最终中文标题和展示正文，排除待处理条目，不接收模型二级组名。模型返回完整中文纯文本，Markdown 整体插入，Word 按空行成段；程序只检查基本格式，不增加归纳模型复核。分组、归纳与标题补全均自动运行，没有日常人工审批节点。
 
-工程章的响应是 `{"intro":"本章当天条目的简短总结句。","groups":[{"title":"动态二级标题","card_ids":["本次输入标识"]}]}`。intro 必须是非空单段纯文本，按当天本章条目的主要问题或做法生成，用于引入章节关注点，不改写、罗列或串接二级标题；不使用固定章节套话，不汇总指标、编号或实验结论；导语与分组在同一次调用返回。非空论文章传 intro_only=true，只返回动态导语和空 groups；程序仍直接列 P 条目。所有字段严格校验，拒绝围栏、附加字段、漏排、重复、陌生成员、空标题、Markdown/自带组序号及完全相同的规范化组标题。不设置固定类别或组名。
+## 输出与兼容
 
-按当天整批关系动态判断的方法见 [grouping.md](../../src/sage_vllm_daily/daily_report/grouping.md)：具体共同点覆盖主要改变；比较全章边界；控制无意义合并与拆分；多方法唯一归属；允许单项与新类型；跨日可随同行条目更换角度。程序不判断这些语义条件是否成立。
+`report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose 和独立 entry_titles，保存已生成的标题、分组与归纳并绑定规范化输入哈希；输入变化时拒绝重放。旧响应0.3的形状仍能读取，但旧输入哈希及旧合并章分组不能冒充当前输入的响应。
 
-组内按同一工作身份顺序；组间按各组最先出现的工作身份排序。模型返回数组顺序不决定展示顺序。程序按固定章节、规范化组序和成员序生成全报 A/V/P 各自连续编号，组序号按章重启。
-
-## 本日归纳与结果
-
-归纳单独接收每项的上游章节、条目标题和三段原文，不发送模型生成的二级组名，模型直接返回完整中文正文。归纳作为精简的开篇提要，只选当天少数主要方向及必要限定，不汇总不同工作的性能指标或实验结论；这些仍留在逐项正文。程序将这段文字整体放入第一章；Markdown直接拼接，Word只按空行排成可编辑段落。不再要求段落JSON、支持Card身份或A/V/P引用清单，也不重新拆写、概括或审核这段正文。程序只检查正文非空且没有误返回JSON、章节标题或代码围栏。空批次不调用模型，使用固定空输入说明。
-
-当前结果版本为 `daily-report/0.3`，summary是完整正文字符串；响应文件版本为 `daily-report-responses/0.3`，summary同样是字符串。目标 Card 输入仍为 0.1；分章响应新增 intro，DailyChapter 用 intro 替代旧 references。旧 0.1/0.2 冻结结果保留，不自动转换或作为当前响应重放。
-
-结果 `DailyReport` 保存当批编号、章节、分组、原始三段与来源、当天章首导语、完整归纳正文、八位置编号表。原 Card 全量保存在 input.json，内部投影在 normalized-cards.json。responses.json 绑定整批输入哈希，保存当天章首导语、规范化分组和完整归纳正文，支持显式离线重放；改变输入时拒绝复用。
-
-成功状态只叫 `completed_program_checks`，始终记录 `semantic_quality=not_assessed`。模型复核、语义自评循环、人工确认、Card 返修、自动发布和周期任务均不在这条运行链。
-
-正文按交付的 chapter 收录一次；diagram_nodes 仅决定流程图多位置填号，不再生成正文跨章“见第几章”提示。正文引用其他工作时保留仓库/PR身份，不写随日报变化的旧A/V/P编号。既有日报反构测试需按原始映射确认后修正引用，不由程序猜测，真实 Card 的其他结构不在本次更改范围内。
-
-当前输出样式与提示词效果已于2026-11-03经用户确认为初版，接口版本仍为输入0.1、报告和响应0.3；本次确认不新增字段或上游兼容能力。初版继续保留程序检查与语义质量的区别，后续仍按同一身份、原文保留和失败语义交接。
-
-生产 body 模式允许空 diagram_nodes；output_reclamation 未提供子位置时不填图号，论文不填执行图号。旧三字段模式仍要求非空位置以兼容原合成协议。
+最终输出 Markdown、原生可编辑 Word、flow.svg/png；程序核对文本、链接、字体声明、图图片字节及编号。页面排版由开发验证另外渲染检查，运行时记为 not_checked_by_runtime。成功状态 completed_program_checks 仅表示程序检查完成，始终记录 semantic_quality=not_assessed；待处理、正文失败和标题失败分别记录。未包含自动发布或周期任务。

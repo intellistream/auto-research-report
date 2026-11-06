@@ -10,6 +10,8 @@ plain_chinese 为 true 时，「问题」和「优化方法」应把源码名字
 
 若提供 first_draft，该栏还有一份初稿。只在精简稿有实质问题、初稿忠实时，在该栏返回 ok 为 true 并附加 "use_first":true。初稿同样须核对。两稿都不忠实则返回 ok 为 false。
 
+title_only 为 true 时仅核对 title_zh 与原始 title 及 fields 是否一致，不返回正文判断，不改变 Card 的已有审查结果。
+
 只评审 draft 实际出现的栏位。缺席的栏位由程序沿用底稿。对每栏分别给出判断。
 
 只返回 JSON 对象。键与 draft 完全一致，每栏返回 {"ok":布尔值,"reason":"一句话说明核对结果"}。不要改写正文。

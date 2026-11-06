@@ -71,7 +71,7 @@ def test_fixed_registry_empty_chapters_and_summary_interfaces(card):
     assert report.sections[3].entries[0].card_id == card.card_id
     assert not rule_review_report(report, [card], profile=ReportProfile.inference())
     markdown = render_structured_report(report)
-    assert "## 十 论文" in markdown and "## 待核实" not in markdown
+    assert "## 十一 论文" in markdown and "## 待核实" not in markdown
     assert "本栏无条目。" in markdown
 
 

@@ -1,4 +1,4 @@
-"""Production handoff: reuse inference-v1 selection; never issue review verdicts."""
+"""Production handoff: reuse current inference selection; never issue review verdicts."""
 
 import re
 from functools import partial
@@ -21,7 +21,8 @@ SECTION_CHAPTER = {
     "pd_cache_handoff": "pd_transfer",
     "decode": "decode",
     "speculative_decoding": "speculative",
-    "output_reclamation": "output",
+    "output_return": "output_return",
+    "resource_reclaim": "resource_reclaim",
     "papers": "papers",
 }
 
@@ -30,7 +31,7 @@ _TITLE_CHAPTERS = (
     ("startup", r"启动|预热|权重加载|\b(?:warmup|startup|model loader|import error|lazy import)\b"),
     ("pd_transfer", r"缓存交接|\bp/d\b|\bdisaggregat|\bkv (?:transfer|connector)\b"),
     ("prefill", r"\bprefill\b|预填充"),
-    ("output", r"流式输出|\b(?:streaming|detokeniz\w*|completion response)\b"),
+    ("output_return", r"流式输出|\b(?:streaming|detokeniz\w*|completion response)\b"),
     ("decode", r"\bdecode\b|解码"),
 )
 
@@ -308,6 +309,7 @@ def production_input(
     failed_events=(),
     select_effects=None,
     polish_entry=None,
+    polish_title=None,
     reader_view=False,
     plain_chinese=False,
 ):
@@ -357,14 +359,11 @@ def production_input(
             original["display_content"] = {
                 "chapter": chapter,
                 "title_zh": entry.title,
+                "original_title": entry.title,
                 "body": body,
                 "body_source": source,
                 "source_links": [{"label": label, "url": entry.source_url}],
-                # The output chapter combines two positions; its assignment proves neither.
-                # Papers do not occupy a request execution position.
-                "diagram_nodes": []
-                if pr_candidates is not None or chapter in {"output", "papers"}
-                else [chapter],
+                "diagram_nodes": [] if chapter == "papers" else [chapter],
             }
             if not allow_legacy_analysis or writing_audit:
                 from sage_vllm_daily.daily_report.prose import (
@@ -405,10 +404,15 @@ def production_input(
                         fields = dict(material["fields"])
                         policy = "three-fields/1.3"
                     if draft is not None:
-                        fields = {
-                            **fields,
-                            **validate_entry_prose(draft, material, partial=reader_view),
-                        }
+                        accepted = validate_entry_prose(draft, material, partial=reader_view)
+                        from sage_vllm_daily.daily_report.titles import valid_title
+
+                        if "title_zh" in accepted:
+                            if valid_title(entry.title, {**material, "reader_view": True}):
+                                accepted.pop("title_zh")
+                            else:
+                                original["display_content"]["title_status"] = "generated"
+                        fields = {**fields, **accepted}
                         policy = "three-fields/1.3" if reader_view else "three-fields/1.2"
                         if isinstance(card, EvidenceCard):
                             activity = (
@@ -524,14 +528,27 @@ def production_input(
             )
             if plain_chinese:
                 update = {**update, **plain_chinese_fallback({**material["fields"], **update})}
+            from sage_vllm_daily.daily_report.titles import valid_title
+
+            if "title_zh" in update:
+                if valid_title(pending.content.title_zh, material):
+                    update.pop("title_zh")
+                else:
+                    update["original_title"] = pending.content.title_zh
+                    update["title_status"] = "generated"
             if update:
                 pending.content = pending.content.model_copy(update=update)
-    return DailyReportInput(
-        schema_version="daily-report-input/0.1",
-        day=day,
-        synthetic=synthetic,
-        coverage_notice=notice or None,
-        cards=delivered,
-        pr_outcomes=outcomes,
-        pending_cards=drafts,
+    from sage_vllm_daily.daily_report.titles import prepare_batch
+
+    return prepare_batch(
+        DailyReportInput(
+            schema_version="daily-report-input/0.2",
+            day=day,
+            synthetic=synthetic,
+            coverage_notice=notice or None,
+            cards=delivered,
+            pr_outcomes=outcomes,
+            pending_cards=drafts,
+        ),
+        polish_title,
     ), selected

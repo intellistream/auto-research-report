@@ -17,7 +17,7 @@ from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_da
 
 def add_command(commands):
     parser = commands.add_parser(
-        "assemble-report", help="Group delivered Cards and assemble the ten-chapter daily report"
+        "assemble-report", help="Group delivered Cards and assemble the eleven-chapter daily report"
     )
     parser.add_argument(
         "--date", type=date.fromisoformat, help="Required for production cards.jsonl"
@@ -53,7 +53,7 @@ def add_command(commands):
     )
     parser.add_argument(
         "--model-proxy",
-        help="Explicit HTTP(S) proxy for this model transport; credentials remain in environment",
+        help="Explicit HTTP(S) model proxy; overrides SAGE_DAILY_MODEL_PROXY",
     )
     parser.add_argument(
         "--font-file",
@@ -105,7 +105,7 @@ def run_command(args):
                 trust_env=False,
                 follow_redirects=False,
                 timeout=config.timeout_seconds,
-                proxy=args.model_proxy,
+                proxy=args.model_proxy or config.proxy,
             ) as transport:
                 with LLMClient(
                     config, client=transport, roles={"research": RoleConfig(temperature=0)}

@@ -1062,10 +1062,62 @@
     },
     "ReportSectionAssignment": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "properties": {
+              "section_id": {
+                "enum": [
+                  null,
+                  "startup_model_prep",
+                  "request_scheduling",
+                  "prefill",
+                  "pd_cache_handoff",
+                  "decode",
+                  "speculative_decoding",
+                  "output_return",
+                  "resource_reclaim",
+                  "papers"
+                ]
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "taxonomy_version": {
+                "const": "inference-v1"
+              }
+            },
+            "required": [
+              "taxonomy_version"
+            ]
+          },
+          "then": {
+            "properties": {
+              "section_id": {
+                "enum": [
+                  null,
+                  "startup_model_prep",
+                  "request_scheduling",
+                  "prefill",
+                  "pd_cache_handoff",
+                  "decode",
+                  "speculative_decoding",
+                  "output_reclamation",
+                  "papers"
+                ]
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "taxonomy_version": {
-          "const": "inference-v1",
-          "default": "inference-v1",
+          "default": "inference-v2",
+          "enum": [
+            "inference-v1",
+            "inference-v2"
+          ],
           "title": "Taxonomy Version",
           "type": "string"
         },
@@ -1079,9 +1131,14 @@
                 "pd_cache_handoff",
                 "decode",
                 "speculative_decoding",
-                "output_reclamation",
+                "output_return",
+                "resource_reclaim",
                 "papers"
               ],
+              "type": "string"
+            },
+            {
+              "const": "output_reclamation",
               "type": "string"
             },
             {
@@ -1125,6 +1182,19 @@
             }
           ],
           "default": null
+        },
+        "previous_assignment": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Assignment"
         }
       },
       "required": [

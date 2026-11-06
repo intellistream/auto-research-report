@@ -174,6 +174,8 @@
             "decode",
             "speculative",
             "output",
+            "output_return",
+            "resource_reclaim",
             "papers"
           ],
           "title": "Chapter",
@@ -184,6 +186,51 @@
           "pattern": "\\S",
           "title": "Title Zh",
           "type": "string"
+        },
+        "original_title": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Title"
+        },
+        "title_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "reused",
+                "generated",
+                "failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title Status"
+        },
+        "title_error": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title Error"
         },
         "body": {
           "anyOf": [
@@ -319,7 +366,10 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "daily-report-input/0.1",
+      "enum": [
+        "daily-report-input/0.1",
+        "daily-report-input/0.2"
+      ],
       "title": "Schema Version",
       "type": "string"
     },

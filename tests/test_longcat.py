@@ -17,6 +17,7 @@ def clean_config(monkeypatch):
         "SAGE_DAILY_BACKEND",
         "SAGE_DAILY_MODEL",
         "SAGE_DAILY_BASE_URL",
+        "SAGE_DAILY_MODEL_PROXY",
         "LONGCAT_API_KEY",
         "LONGCAT_THINKING",
         "LONGCAT_NATIVE_TOOLS",
@@ -251,3 +252,59 @@ def test_screening_does_not_reuse_qwen_verdicts_for_longcat(tmp_path, monkeypatc
         first = screen(rows)
         assert screen(rows) == first
     assert calls == ["Qwen/Qwen3.5-35B-A3B", "LongCat-2.5", "LongCat-2.5"]
+
+
+@pytest.mark.parametrize(
+    "proxy", ["http://127.0.0.1:7890", "https://proxy.example.invalid:8443", ""]
+)
+def test_explicit_model_proxy_configuration(monkeypatch, proxy):
+    monkeypatch.setenv("SAGE_DAILY_MODEL_PROXY", proxy)
+    assert ModelConfig.for_report().proxy == (proxy or None)
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        "socks5://localhost:7890",
+        "http://user:password@localhost:7890",
+        "http://localhost:7890/path",
+        "http://localhost:7890?secret=x",
+        "http://localhost:7890#x",
+        "http://localhost:not-a-port",
+    ],
+)
+def test_model_proxy_rejects_unsafe_or_invalid_urls(monkeypatch, proxy):
+    monkeypatch.setenv("SAGE_DAILY_MODEL_PROXY", proxy)
+    with pytest.raises(ValueError, match="proxy"):
+        ModelConfig.from_env()
+
+
+@pytest.mark.parametrize("injected_transport", [False, True])
+def test_owned_model_client_uses_explicit_proxy_and_keeps_offline_transport(
+    monkeypatch, injected_transport
+):
+    from sage_vllm_daily.agents import harness
+
+    monkeypatch.setenv("LONGCAT_API_KEY", "offline-key")
+    monkeypatch.setenv("SAGE_DAILY_MODEL_PROXY", "http://proxy.example.invalid:7890")
+    original = httpx.Client
+    seen = []
+    transport = httpx.MockTransport(lambda request: reply('{"answer":7}'))
+
+    def create(**kwargs):
+        seen.append(kwargs)
+        # Replace the network only, while checking the real constructor contract.
+        assert kwargs["trust_env"] is False
+        assert kwargs["proxy"] == (
+            None if injected_transport else "http://proxy.example.invalid:7890"
+        )
+        return original(transport=transport, trust_env=False)
+
+    monkeypatch.setattr(harness.httpx, "Client", create)
+    with LLMClient(
+        ModelConfig.for_report(), transport=transport if injected_transport else None
+    ) as client:
+        result = AgentHarness(client, max_retries=0).run_structured(
+            "research", "Extract", "source", Answer, Budget("test")
+        )
+    assert result.answer == 7 and len(seen) == 1

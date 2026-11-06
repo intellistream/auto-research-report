@@ -8,14 +8,10 @@
     "A2"
   ],
   "prefill": [
-    "V3",
-    "P1"
+    "V3"
   ],
   "pd_transfer": [],
-  "decode": [
-    "V3",
-    "P1"
-  ],
+  "decode": [],
   "speculative": [],
   "output_return": [
     "V4"
