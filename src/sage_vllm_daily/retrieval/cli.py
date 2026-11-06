@@ -35,6 +35,11 @@ def add_commands(commands):
     collect.add_argument(
         "--repository", action="append", choices=["vllm-project/vllm", "vllm-project/vllm-ascend"]
     )
+    collect.add_argument(
+        "--archive-pull-files",
+        action="store_true",
+        help="Archive per-file GitHub patch fragments for version-bound analysis",
+    )
     collect.add_argument("--keyword", action="append", help='Phrase; encoded as all:"..."')
     collect.add_argument("--query", action="append", help="Raw arXiv API expression")
     collect.add_argument("--category", action="append", help="arXiv category, repeatable")
@@ -85,6 +90,7 @@ def collection_request(args):
         if (
             args.end
             or args.repository
+            or getattr(args, "archive_pull_files", False)
             or overrides
             or args.source
             or args.keyword
@@ -109,7 +115,11 @@ def collection_request(args):
     for source_type in requested:
         if source_type == "github":
             sources.append(
-                GitHubSource(**({"repositories": args.repository} if args.repository else {}))
+                GitHubSource(
+                    **({"repositories": args.repository} if args.repository else {}),
+                    archive_pull_files=getattr(args, "archive_pull_files", False),
+                    versioned_patch_evidence=getattr(args, "archive_pull_files", False),
+                )
             )
         else:
             sources.append(_arxiv_source(args, args.keyword, args.query))

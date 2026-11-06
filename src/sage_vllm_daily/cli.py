@@ -37,7 +37,15 @@ def collection_request_for_run(args):
         return None
     sources = []
     if args.repository:
-        sources.append(GitHubSource(repositories=list(args.repository)))
+        # Fresh collection feeding initial analysis must archive the actual patch;
+        # otherwise the PR card can name a version but cannot inspect its code.
+        sources.append(
+            GitHubSource(
+                repositories=list(args.repository),
+                archive_pull_files=True,
+                versioned_patch_evidence=True,
+            )
+        )
     if args.category and not args.keyword:
         raise ValueError("--category requires --keyword")
     if args.keyword:

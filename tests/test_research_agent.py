@@ -186,6 +186,75 @@ def test_analyze_still_rejects_invented_numbers_after_metadata_allowance(
         agent.analyze(snapshot.events[0], [])
 
 
+@pytest.mark.parametrize(
+    "diff_text,quote",
+    [
+        (
+            json.dumps(
+                {
+                    "base_sha": "1234567890abcdef",
+                    "head_sha": "abcdef1234567890",
+                    "files": [
+                        {
+                            "filename": "kernel.py",
+                            "patch_status": "available_fragment",
+                            "patch": "@@ old_path -> fast_path @@",
+                        }
+                    ],
+                }
+            ),
+            "fast_path",
+        ),
+        ('{"base_sha": "1234567890', "base_sha"),
+    ],
+)
+def test_analyze_does_not_treat_diff_sha_digits_as_numeric_evidence(
+    snapshot, annotation, diff_text, quote
+):
+    event = snapshot.events[0]
+    diff = EvidenceItem(
+        item_id="diff",
+        source_type="diff",
+        locator=str(event.url) + "/files",
+        text=diff_text,
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+    annotation.update(
+        limitations=["结果为 1234567890。"],
+        evidence_quotes=[quote],
+    )
+    agent, _ = agent_for(annotation)
+    with pytest.raises(ValueError, match="numbers"):
+        agent.analyze(event, [diff])
+
+
+def test_verbatim_diff_citation_can_include_sha_without_authorizing_numeric_claims(snapshot):
+    event = snapshot.events[0]
+    diff = EvidenceItem(
+        item_id="diff",
+        source_type="diff",
+        locator=str(event.url) + "/files",
+        text=json.dumps({"base_sha": "1234567890", "files": [{"patch": "+fast_path()"}]}),
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+    agent, _ = agent_for(
+        {
+            "relevant": True,
+            "category": "kernel",
+            "problem": "旧路径多做拷贝。",
+            "mechanism": "调用 fast_path。",
+            "evidence_level": "none",
+            "performance_summary": None,
+            "limitations": [],
+            "evidence_quotes": [],
+            "evidence_span_ids": ["s1"],
+        }
+    )
+    assert agent.analyze(event, [diff]).analysis.evidence_quotes == [diff.text]
+
+
 def test_analyze_allows_article_yi_and_event_metadata(snapshot, annotation):
     # Live Qwen output: "这是一个设计方案" and the event's own timestamp were
     # flagged as invented numbers, failing the whole run.

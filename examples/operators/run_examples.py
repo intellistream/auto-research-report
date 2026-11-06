@@ -131,7 +131,7 @@ def snapshot_source():
 
 
 def synthetic_collection():
-    """A complete 1.1 bundle with one in-window event and two usable materials."""
+    """A complete bundle: two PR events, one card, and a version-bound patch."""
     from sage_vllm_daily.retrieval.contracts import (
         Budget,
         CollectionBundle,
@@ -179,6 +179,50 @@ def synthetic_collection():
             temporality="captured_state_only",
         ),
     ]
+    commit = Material.create(
+        record_id=record_id,
+        object_id=f"commit:{'a' * 40}",
+        kind="commit",
+        url=f"https://github.com/{repository}/commit/{'a' * 40}",
+        created_at=datetime(2026, 10, 24, 6, tzinfo=timezone.utc),
+        updated_at=None,
+        captured_at=captured,
+        content="Fuse the kernel path",
+        response_id="example:response:1",
+        locator="/commit/message",
+        temporality="versioned_record",
+    )
+    diff = Material.create(
+        record_id=record_id,
+        object_id=f"files:{'a' * 40}",
+        kind="code_diff",
+        url=url + "/files",
+        created_at=None,
+        updated_at=None,
+        captured_at=captured,
+        content=json.dumps(
+            {
+                "base_sha": "b" * 40,
+                "head_sha": "a" * 40,
+                "patch_scope": "github_files_api_fragments_may_be_truncated",
+                "files": [
+                    {
+                        "filename": "csrc/kernel.cu",
+                        "status": "modified",
+                        "additions": 1,
+                        "deletions": 1,
+                        "patch_status": "available_fragment",
+                        "patch": "@@ -7 +7 @@\n-sync();\n+fused();",
+                    }
+                ],
+            },
+            sort_keys=True,
+        ),
+        response_id="example:response:1",
+        locator="/files/0/patch",
+        temporality="versioned_record",
+    )
+    materials.extend([commit, diff])
     record = SourceRecord(
         record_id=record_id,
         source_type="github",
@@ -203,21 +247,39 @@ def synthetic_collection():
             labels=[],
         ),
     )
-    event = SourceEvent(
-        event_id=f"{record_id}:merged:2026-10-24T08:00:00+00:00",
-        record_id=record_id,
-        event_type="merged",
-        occurred_at=datetime(2026, 10, 24, 8, tzinfo=timezone.utc),
-        date_membership="in_window",
-        time_basis="merged_at",
-        response_id="example:response:1",
-        locator="/merged_at",
-        material_ids=[material.material_id for material in materials],
-        date_note="Synthetic example event.",
-    )
+    events = [
+        SourceEvent(
+            event_id=f"{record_id}:code_revision:{'a' * 40}",
+            record_id=record_id,
+            event_type="code_revision",
+            occurred_at=commit.created_at,
+            date_membership="in_window",
+            time_basis="commit.committer.date",
+            response_id="example:response:1",
+            locator="/commit/committer/date",
+            material_ids=[commit.material_id],
+            date_note="Synthetic version-selection event.",
+        ),
+        SourceEvent(
+            event_id=f"{record_id}:merged:2026-10-24T08:00:00+00:00",
+            record_id=record_id,
+            event_type="merged",
+            occurred_at=datetime(2026, 10, 24, 8, tzinfo=timezone.utc),
+            date_membership="in_window",
+            time_basis="merged_at",
+            response_id="example:response:1",
+            locator="/merged_at",
+            material_ids=[materials[0].material_id],
+            date_note="Synthetic example event.",
+        ),
+    ]
     request = RetrievalRequest(
         window=Window.for_day(DAY),
-        sources=[GitHubSource(repositories=[repository])],
+        sources=[
+            GitHubSource(
+                repositories=[repository], archive_pull_files=True, versioned_patch_evidence=True
+            )
+        ],
         budget=Budget(),
     )
     return CollectionBundle(
@@ -228,7 +290,7 @@ def synthetic_collection():
         finished_at=captured,
         status="complete",
         records=[record],
-        events=[event],
+        events=events,
         materials=materials,
         raw_responses=[
             RawResponse(
@@ -287,15 +349,21 @@ def search_events():
     batch = SearchEvents(synthetic_collection(), DAY, 20).execute()
     assert batch["evidence_as_of"] is not None
     kinds = sorted(attachment.item.source_type for attachment in batch["evidence"])
-    assert len(batch["events"]) == 1 and kinds == ["issue_comment", "pr_body"]
-    assert batch["evidence_gaps"] == [] and batch["omitted"] == []
+    assert len(batch["events"]) == 2 and len(batch["subjects"]) == 1
+    assert kinds == ["diff", "issue_comment", "pr_body"]
+    assert batch["subjects"][0].version.patch.files_with_patch == 1
+    assert batch["evidence_gaps"] == []
+    assert len(batch["omitted"]) == 1 and "Unsupported" in batch["omitted"][0].cause
     guard = expect_error(ValueError, lambda: SearchEvents(example_bundle(), DAY, 20).execute())
     return {
         "events_in_1_1_example": 0,
         "evidence_in_1_1_example": 0,
         "events_with_evidence": len(batch["events"]),
+        "pr_cards": len(batch["subjects"]),
         "evidence_items": len(batch["evidence"]),
         "evidence_kinds": kinds,
+        "omitted_non_evidence_materials": len(batch["omitted"]),
+        "analyzed_head": batch["subjects"][0].version.head_sha,
         "failed_collection_guard": guard,
     }
 
@@ -341,6 +409,25 @@ def analyze_events():
     annotations = json.loads((EXAMPLES / "annotations.json").read_text(encoding="utf-8"))
     with_evidence = AnalyzeEvents(annotations, None, guard()).execute(prepared.apply_to())
     assert with_evidence["cards"][0].evidence_items == [item]
+    pr_batch = SearchEvents(synthetic_collection(), DAY, 20).execute()
+    subject = pr_batch["subjects"][0]
+    pr_annotations = {
+        subject.subject_id: {
+            "relevant": True,
+            "relevance_reason": "合成 patch 展示了内核路径变化。",
+            "category": "kernel",
+            "problem": "同步路径带来额外开销。",
+            "mechanism": "将同步调用替换为融合调用。",
+            "evidence_level": "proposal",
+            "performance_summary": None,
+            "limitations": ["patch 不能单独证明性能收益。"],
+            "evidence_quotes": ["fused();"],
+        }
+    }
+    pr_result = AnalyzeEvents(pr_annotations, None, guard()).execute(pr_batch)
+    assert len(pr_result["cards"]) == 1
+    assert pr_result["cards"][0].card_id == subject.subject_id
+    assert len(pr_result["cards"][0].event.activity_events) == 2
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
@@ -349,6 +436,8 @@ def analyze_events():
         "analysis_source": "fixture",
         "budget_entries": 0,
         "handed_off_evidence_items": len(with_evidence["cards"][0].evidence_items),
+        "events_grouped_into_pr_card": len(pr_result["cards"][0].event.activity_events),
+        "pr_cards": len(pr_result["cards"]),
         "missing_annotation": error,
     }
 
@@ -621,11 +710,42 @@ def render_draft():
     duplicate = empty_report_batch()
     duplicate["cards"] = [analyzed_batch()["cards"][0]] * 2
     error = expect_error(ValueError, lambda: RenderDraft(DAY, True).execute(duplicate))
+
+    pr_batch = SearchEvents(synthetic_collection(), DAY, 20).execute()
+    subject = pr_batch["subjects"][0]
+    pr_batch = AnalyzeEvents(
+        {
+            subject.subject_id: {
+                "relevant": True,
+                "relevance_reason": "合成patch展示内核路径变化。",
+                "category": "kernel",
+                "problem": "同步路径带来额外开销。",
+                "mechanism": "将同步调用替换为融合调用。",
+                "evidence_level": "proposal",
+                "performance_summary": None,
+                "limitations": ["patch不能单独证明性能收益。"],
+                "evidence_quotes": ["fused();"],
+            }
+        },
+        None,
+        guard(),
+    ).execute(pr_batch)
+    pr_batch["cards"] = [
+        pr_batch["cards"][0].model_copy(
+            update={"final_status": "passed", "review_status": "auto_passed"}
+        )
+    ]
+    pr_batch.update(review_log=[], review_disabled=False)
+    pr_report = RenderDraft(DAY, synthetic=True).execute(pr_batch)["report_structured"]
+    pr_entry = next(entry for section in pr_report.sections for entry in section.entries)
+    assert "当日事件" in pr_entry.facts and subject.version.head_sha in pr_entry.facts["分析版本"]
     return {
         "total_cards": report.total_cards,
         "sections": [s.key for s in report.sections],
         "markdown_type": type(batch["report"]).__name__,
         "duplicate_card": error,
+        "pr_report_events": len(subject.activity_events),
+        "pr_report_version": pr_entry.facts["分析版本"],
     }
 
 

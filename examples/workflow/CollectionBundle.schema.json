@@ -511,6 +511,11 @@
           "default": false,
           "title": "Archive Pull Files",
           "type": "boolean"
+        },
+        "versioned_patch_evidence": {
+          "default": false,
+          "title": "Versioned Patch Evidence",
+          "type": "boolean"
         }
       },
       "title": "GitHubSource",
