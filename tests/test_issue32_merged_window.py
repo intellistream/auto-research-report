@@ -592,6 +592,8 @@ def test_failed_fanout_still_preserves_reserved_merged_pr(tmp_path):
     from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
 
     merged_at = "2026-11-06T08:00:00Z"
+    # Candidate priority visits the higher PR number first: 2 is reserved, while
+    # 1 is fetched next but cannot reserve a second record.
     called = []
 
     def responder(request):
@@ -618,9 +620,9 @@ def test_failed_fanout_still_preserves_reserved_merged_pr(tmp_path):
             item = pr(number)
             item.update(merged_at=merged_at, closed_at=merged_at)
             return httpx.Response(200, json=item)
-        if "/1/" in path:
+        if "/2/" in path:
             return httpx.Response(503, json={"message": "temporary failure"})
-        raise AssertionError("PR 2 must not be fanned out after record budget exhaustion")
+        raise AssertionError("PR 1 must not be fanned out after record budget exhaustion")
 
     request = RetrievalRequest(
         window=Window.for_day(DAY),
@@ -637,10 +639,10 @@ def test_failed_fanout_still_preserves_reserved_merged_pr(tmp_path):
             now=lambda: datetime(2026, 11, 9, tzinfo=timezone.utc),
             sleep=lambda _: None,
         )
-    assert [record.metadata.pr_number for record in bundle.records] == [1]
+    assert [record.metadata.pr_number for record in bundle.records] == [2]
     assert any(f.code == "record_budget" for f in bundle.failures)
     assert len([raw for raw in bundle.raw_responses if raw.status_code == 503]) == 5
-    assert all(f"/pulls/2/{kind}" not in called for kind in ("reviews", "comments", "commits"))
+    assert all(f"/pulls/1/{kind}" not in called for kind in ("reviews", "comments", "commits"))
     assert bundle.status == "partial"
     saved = save_collection(bundle, staging, tmp_path / "archive")
     assert replay_collection(saved) == bundle
