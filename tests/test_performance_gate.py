@@ -433,15 +433,17 @@ def resolutions(bundle):
     return {discovery.record_id: discovery.resolution for discovery in bundle.discoveries}
 
 
-def test_the_gate_spends_nothing_on_a_skipped_candidate(tmp_path):
+def test_a_skipped_candidate_costs_its_detail_and_nothing_else(tmp_path):
+    """The merge proof needs the detail, so a skip saves the fan-out, not the first request."""
     bundle, day = collected(tmp_path, "performance")
 
     assert bundle.status == "complete"
     assert not bundle.failures, [failure.code for failure in bundle.failures]
-    assert len(bundle.records) == 2, "the documented-scope pull request is not fetched"
+    assert len(bundle.records) == 2, "the documented-scope pull request is not recorded"
     assert bundle.statistics["unique_records"] == 2, "a skip reserves no record budget"
     assert resolutions(bundle)[f"github:pull:{REPO}:2"] == "skipped_by_profile"
-    assert day.calls["pull"] == 2, "no detail request for the skipped candidate"
+    assert day.calls["pull"] == 3, "every candidate is detailed once, to read merged_at"
+    assert day.calls["list"] == 2 * 5, "only the two kept candidates fan out"
 
 
 def test_the_skip_is_a_decision_not_a_failure(tmp_path):
@@ -483,22 +485,24 @@ def test_a_gated_archive_replays_to_the_same_decisions(tmp_path):
     assert replayed.status == bundle.status
 
 
-def test_each_qualifier_only_sees_its_own_candidates(tmp_path, frozen):
-    """A shared answer for all four queries would inflate every count."""
-    bundle, day = collected(tmp_path, "off", payload=frozen, budget=ROOMY)
-    per_query = {query.qualifier: query.fetched for query in bundle.queries}
-    assert per_query == {q: len(v) for q, v in frozen["queries"].items()}, per_query
+def test_the_merged_query_only_sees_merged_candidates(tmp_path, frozen):
+    """One qualifier, its own result set: a shared answer would inflate every count."""
+    bundle, _ = collected(tmp_path, "off", payload=frozen, budget=ROOMY)
+    assert [query.qualifier for query in bundle.queries] == ["merged"]
+    (query,) = bundle.queries
+    assert query.fetched == len(frozen["queries"]["merged"])
+    assert query.end_exclusive is not None and query.end_inclusive is None
 
 
 def test_search_pages_follow_the_link_header(tmp_path, frozen):
-    """`per_page=25` over four 100-item queries is 16 search requests, not 4."""
+    """`per_page=25` over one 100-item query is four search requests, not one."""
     wide, wide_day = collected(tmp_path / "wide", "off", payload=frozen, budget=ROOMY, per_page=100)
     paged, paged_day = collected(
         tmp_path / "paged", "off", payload=frozen, budget=ROOMY, per_page=25
     )
 
-    assert wide_day.calls["search"] == 4
-    assert paged_day.calls["search"] == 16
+    assert wide_day.calls["search"] == 1
+    assert paged_day.calls["search"] == 4
     assert [r.record_id for r in paged.records] == [r.record_id for r in wide.records]
     assert paged.statistics["pages_reserved"] > wide.statistics["pages_reserved"]
 
@@ -508,15 +512,19 @@ def test_the_gate_costs_fewer_requests_on_a_real_candidate_slice(tmp_path, froze
     wide, wide_day = collected(tmp_path / "a", "off", payload=frozen, budget=ROOMY)
     gated, gated_day = collected(tmp_path / "b", "performance", payload=frozen, budget=ROOMY)
 
-    skipped = {row["number"] for row in frozen["items"] if classify(row).skip}
-    assert skipped
-    # Compare identities, not counts: one candidate fails to fetch in both runs, so a
-    # count difference would be off by that unrelated failure.
-    fetched = {int(record.record_id.rsplit(":", 1)[-1]) for record in wide.records}
-    lost = fetched - {int(record.record_id.rsplit(":", 1)[-1]) for record in gated.records}
-    assert lost == skipped & fetched
-    # A skip costs no detail request, whether or not it would have normalized.
-    assert gated_day.calls["pull"] == wide_day.calls["pull"] - len(skipped)
+    skipped = {
+        discovery.record_id
+        for discovery in gated.discoveries
+        if discovery.resolution == "skipped_by_profile"
+    }
+    assert skipped, "the frozen merged slice must contain gateable candidates"
+    # Both runs detail every merged candidate, because merged_at is the admission check.
+    assert gated_day.calls["pull"] == wide_day.calls["pull"]
+    # What the gate saves is the five-endpoint fan-out per skipped candidate.
+    assert gated_day.calls["list"] == wide_day.calls["list"] - 5 * len(skipped)
+    fetched = {record.record_id for record in wide.records}
+    kept = {record.record_id for record in gated.records}
+    assert fetched - kept == skipped
     assert sum(gated_day.calls.values()) < sum(wide_day.calls.values())
     assert gated.statistics["pages_reserved"] < wide.statistics["pages_reserved"]
     assert gated.status == "complete" and not gated.failures

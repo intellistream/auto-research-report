@@ -31,6 +31,8 @@ from sage_vllm_daily.retrieval.raw_store import read_blob
 from sage_vllm_daily.retrieval.replay_dispatch import verify_reconstruction
 from sage_vllm_daily.retrieval.storage import REPLAY_ADAPTERS, replay_collection, save_collection
 
+FIXTURES = Path(__file__).parent / "fixtures"
+
 NOW = datetime(2026, 10, 29, tzinfo=timezone.utc)
 
 
@@ -422,7 +424,7 @@ def test_github_request_repository_mutation_is_rejected(tmp_path):
 
 def test_github_split_child_window_mutation_is_rejected(tmp_path):
     def truncated(req):
-        if req.url.path == "/search/issues" and "created:" in req.url.params["q"]:
+        if req.url.path == "/search/issues" and "merged:>=" in req.url.params["q"]:
             if "2026-10-23T16:00:00Z" in req.url.params["q"]:
                 return httpx.Response(
                     200,
@@ -576,61 +578,57 @@ def test_deadline_keeps_raw_byte_ledger_consistent(tmp_path, kind):
     assert read_blob(tmp_path / kind, bundle.raw_responses[0]) == b"x" * 55
 
 
-def test_legacy_repository_major_archive_replays_and_rejects_forgery(tmp_path, monkeypatch):
-    """Exercise the historical root order observed in the real 2026-10-26 archive."""
+def test_legacy_archive_replays_and_rejects_forgery(tmp_path):
+    """A real pre-merged-window archive still replays, and cannot be edited into passing.
+
+    The fixture is the 2026-10-26 collection: one repository, four lifecycle qualifiers,
+    inclusive interval ends, no `discovery_mode`. Migration has to read it as `legacy`,
+    and nothing may reinterpret its inclusive end as a half-open one.
+    """
+    import zipfile
     from datetime import timedelta
 
-    from sage_vllm_daily.retrieval.github import GitHubCollector
+    root = tmp_path / "legacy"
+    zipfile.ZipFile(FIXTURES / "github" / "legacy-collection-1.1.zip").extractall(root)
+    bundle = replay_collection(root)
 
-    repos = ["vllm-project/vllm", "vllm-project/vllm-ascend"]
-    req = RetrievalRequest(
-        window=Window.for_day(date(2026, 10, 24)),
-        sources=[GitHubSource(repositories=repos)],
-        budget=Budget(max_query_splits=1),
-    )
+    assert bundle.status == "complete"
+    assert bundle.request.sources[0].discovery_mode == "legacy", "field predates this run"
+    assert [query.qualifier for query in bundle.queries] == [
+        "created",
+        "merged",
+        "closed",
+        "updated",
+    ]
+    assert all(query.end_inclusive is not None for query in bundle.queries)
+    assert all(query.end_exclusive is None for query in bundle.queries)
+    assert len(bundle.records) == 1
 
-    def legacy_run(self):
-        start = self.request.window.start.astimezone(timezone.utc).replace(microsecond=0)
-        end = self.request.window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
-        for repo in self.session.source.repositories:
-            for qualifier in ("created", "merged", "closed", "updated"):
-                upper = self.started.replace(microsecond=0) if qualifier == "updated" else end
-                self.search(repo, qualifier, start, upper)
-        self.session.raw_responses = self.http.responses
-        self.session.completed_scopes = self._completed_roots()
+    def shift_window(data):
+        data["request"]["window"]["start"] -= timedelta(seconds=1)
 
-    def handler(request):
-        query = request.url.params["q"]
-        root_start = req.window.start.strftime("%Y-%m-%dT%H:%M:%SZ")
-        root_end = req.window.end_exclusive.strftime("%Y-%m-%dT%H:%M:%SZ")
-        split = "created:" + root_start + ".." + root_end in query
-        return httpx.Response(
-            200,
-            json={"total_count": 1001 if split else 0, "incomplete_results": split, "items": []},
-        )
+    def shift_query(data):
+        data["queries"][0]["start"] += timedelta(seconds=1)
 
-    monkeypatch.setattr(GitHubCollector, "run", legacy_run)
-    bundle = github_collect(tmp_path / "run", req, handler)
-    assert bundle.queries[0].status == "split"
-    assert replay_collection(archive_of(tmp_path / "run", bundle)).status == bundle.status
-    root = tmp_path / "archive"
-    for mutation in ("repository", "window", "child", "budget", "order", "url"):
+    def flip_interval(data):
+        data["queries"][0]["end_exclusive"] = data["queries"][0]["end_inclusive"]
+
+    def reorder(data):
+        data["queries"][:4] = [data["queries"][i] for i in (0, 2, 1, 3)]
+
+    def bad_url(data):
+        data["raw_responses"][0]["url"] = "https://api.github.com/search/issues?q=bad"
+
+    for mutate, reason in (
+        (shift_window, "Request/split plan"),
+        (shift_query, "Request/split plan"),
+        (flip_interval, "exactly one interval end"),
+        (reorder, "invalid root order"),
+        (bad_url, "Archived search URL"),
+    ):
         data = bundle.model_dump()
-        if mutation == "repository":
-            data["request"]["sources"][0]["repositories"] = list(reversed(repos))
-        elif mutation == "window":
-            data["request"]["window"]["start"] -= timedelta(seconds=1)
-        elif mutation == "child":
-            data["queries"][1]["start"] += timedelta(seconds=1)
-        elif mutation == "budget":
-            data["request"]["budget"]["max_query_splits"] = 0
-        elif mutation == "order":
-            data["queries"][3], data["queries"][4] = data["queries"][4], data["queries"][3]
-        else:
-            data["raw_responses"][0]["url"] = "https://api.github.com/search/issues?q=bad"
-        forged = CollectionBundle.model_validate(data)
-        reason = {"budget": "split budget", "url": "Archived search URL"}.get(
-            mutation, "Request/split plan"
-        )
+        mutate(data)
         with pytest.raises(ValueError, match=reason):
-            verify_reconstruction(forged, root, adapters=REPLAY_ADAPTERS)
+            verify_reconstruction(
+                CollectionBundle.model_validate(data), root, adapters=REPLAY_ADAPTERS
+            )

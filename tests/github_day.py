@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-_QUALIFIER = re.compile(r"\bis:pr\s+(created|merged|closed|updated):")
+_QUALIFIER = re.compile(r"\bis:pr\s+(?:is:merged\s+)?(created|merged|closed|updated):")
 
 
 def _qualifier(query: str) -> str | None:

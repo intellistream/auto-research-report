@@ -514,6 +514,18 @@ def classify_all(items) -> dict:
     return {key: classify(item) for key, item in items.items()}
 
 
+def gate_decision(request, item) -> tuple[str, ...]:
+    """Reasons to skip this candidate under the request's profile; empty means keep.
+
+    One entry point for the collector, the normalizer and replay: all three have to reach
+    the same decision from the same bytes, so none of them may re-implement the rule.
+    """
+    if performance_profile(request) != "performance":
+        return ()
+    result = classify(item)
+    return result.reasons if result.skip else ()
+
+
 def performance_profile(request) -> str:
     """The gate requested by a request, if any; replay reads the same field."""
     for source in getattr(request, "sources", ()) or ():

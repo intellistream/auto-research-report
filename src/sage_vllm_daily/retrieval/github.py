@@ -11,12 +11,12 @@ from sage_vllm_daily.github_urls import base_repository_id
 from sage_vllm_daily.retrieval.contracts import QueryTrace
 from sage_vllm_daily.retrieval.dispatch import collect_sources
 from sage_vllm_daily.retrieval.github_normalize import (
+    merged_in_window,
     normalize,
     scan_candidates,
-    skipped_from,
 )
 from sage_vllm_daily.retrieval.http import ArchivedHTTP, CollectionError, next_link, utcnow
-from sage_vllm_daily.retrieval.relevance import RULE_VERSION
+from sage_vllm_daily.retrieval.relevance import RULE_VERSION, gate_decision
 
 LIMITATIONS = [
     "complete means the declared request plan completed, not exhaustive historical GitHub coverage.",
@@ -68,7 +68,7 @@ class GitHubCollector:
             repository=repository,
             qualifier=qualifier,
             start=start,
-            end_inclusive=end,
+            end_exclusive=end,
             parent_id=parent,
         )
         self.queries.append(trace)
@@ -76,7 +76,7 @@ class GitHubCollector:
         def stamp(value):
             return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        query = f"repo:{repository} is:pr {qualifier}:{stamp(start)}..{stamp(end)}"
+        query = f"repo:{repository} is:pr is:merged merged:>={stamp(start)} merged:<{stamp(end)}"
         target, params = (
             "/search/issues",
             {"q": query, "per_page": 100, "sort": "created", "order": "asc"},
@@ -111,7 +111,7 @@ class GitHubCollector:
                     seen_items.add(item["number"])
                 if count > 1000 or trace.incomplete_results:
                     seconds = int((end - start).total_seconds())
-                    if seconds < 1:
+                    if seconds < 2:
                         raise CollectionError("search_truncated", raw.response_id)
                     try:
                         self.ledger.reserve_split()
@@ -120,9 +120,7 @@ class GitHubCollector:
                     middle = start + timedelta(seconds=seconds // 2)
                     trace.status = "split"
                     self.search(repository, qualifier, start, middle, trace.query_id)
-                    self.search(
-                        repository, qualifier, middle + timedelta(seconds=1), end, trace.query_id
-                    )
+                    self.search(repository, qualifier, middle, end, trace.query_id)
                     return
                 target, params = next_link(raw, "/search/issues"), None
             if len(seen_items) != trace.total_count:
@@ -173,48 +171,23 @@ class GitHubCollector:
     def run(self):
         window = self.request.window
         start = window.start.astimezone(timezone.utc).replace(microsecond=0)
-        end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
-        # Qualifier-major order: every repository gets its lifecycle queries before the
-        # expensive `updated` sweep, so one busy repository cannot starve the other.
-        for qualifier in ("created", "merged", "closed", "updated"):
-            for repository in self.session.source.repositories:
-                upper = self.started.replace(microsecond=0) if qualifier == "updated" else end
-                self.search(repository, qualifier, start, upper)
+        end = window.end_exclusive.astimezone(timezone.utc)
+        if end.microsecond:
+            end = end.replace(microsecond=0) + timedelta(seconds=1)
+        for repository in self.session.source.repositories:
+            self.search(repository, "merged", start, end)
 
         candidates, items = scan_candidates(self.view(), self.root)
-        # One decision per candidate, taken from the search bytes already on disk and
-        # before any per-pull-request request is reserved.
-        skipped = skipped_from(self.request, items)
-        lifecycle_queries = {q.query_id for q in self.queries if q.qualifier != "updated"}
-
-        def priority(key):
-            return (not bool(candidates[key] & lifecycle_queries), -key[1])
-
-        queues = {
-            repo: deque(sorted((key for key in candidates if key[0] == repo), key=priority))
-            for repo in sorted({key[0] for key in candidates})
-        }
-        ordered = []
-        while any(queues.values()):
-            for queue in queues.values():
-                if queue:
-                    ordered.append(queue.popleft())
-
+        # Every candidate costs one detail request, because the search qualifier is only
+        # discovery: `merged_at` on the detail is what admits a pull request. That one
+        # request is spent before the gate, so the gate saves the fan-out, not the detail.
+        ordered = _interleaved(candidates)
+        skipped = {}
+        out_of_window = 0
         exhausted = False
         for index, (repository, number) in enumerate(ordered):
             scope = f"github:pull:{repository}:{number}"
             if exhausted:
-                continue
-            if (repository, number) in skipped:
-                # Recorded by normalize as `skipped_by_profile`; no request, no budget.
-                continue
-            try:
-                # Unique records share one run-wide budget with every other source.
-                self.ledger.reserve_record(scope)
-            except CollectionError as exc:
-                # One range failure, not one row per skipped candidate.
-                self.session.fail(f"github:pulls:remaining:{len(ordered) - index}", exc)
-                exhausted = True
                 continue
             path = f"/repos/{repository}/pulls/{number}"
             try:
@@ -223,6 +196,28 @@ class GitHubCollector:
                     raise CollectionError("invalid_pr_shape", raw.response_id)
             except CollectionError as exc:
                 self.session.fail(scope, exc)
+                continue
+            if payload.get("number") != number:
+                continue  # normalizer records the identity mismatch as a failure
+            try:
+                in_window = merged_in_window(payload, window)
+            except ValueError:
+                continue  # normalizer records invalid merged_at with its raw response
+            if not in_window:
+                out_of_window += 1
+                continue
+            decision = gate_decision(self.request, items[(repository, number)])
+            if decision:
+                skipped[(repository, number)] = decision
+                continue
+            try:
+                self.ledger.reserve_record(scope)
+            except CollectionError as exc:
+                self.session.fail(
+                    f"github:pulls:remaining:{len(ordered) - index}",
+                    CollectionError(exc.code, raw.response_id),
+                )
+                exhausted = True
                 continue
             endpoints = [
                 f"/repos/{repository}/issues/{number}/timeline",
@@ -249,15 +244,47 @@ class GitHubCollector:
         self.session.discoveries = discoveries
         self.session.failures.extend(failures)
         self.session.coverage_limitations.extend(LIMITATIONS)
+        if self.session.source.discovery_mode == "merged_window":
+            self.session.coverage_limitations.append(
+                "Discovery covers pull requests merged inside the reporting window only; "
+                "same-day comments, reviews and commits on unmerged or earlier-merged pull "
+                "requests are out of scope, so `complete` does not mean the repository was quiet."
+            )
+        if out_of_window:
+            self.session.coverage_limitations.append(
+                f"{out_of_window} search candidates were excluded after their detail showed "
+                "a merged_at outside the window; the search qualifier is discovery, the "
+                "detail timestamp is the authority."
+            )
         if skipped:
             self.session.coverage_limitations.append(
-                f"Performance profile skipped {len(skipped)} of {len(candidates)} discovered "
-                f"pull requests before deep retrieval (rule {RULE_VERSION}); each skip records "
+                f"Performance profile skipped {len(skipped)} of {len(candidates)} merged "
+                f"candidates before the deep fan-out (rule {RULE_VERSION}); each skip records "
                 "its reason in discoveries.jsonl, and `complete` covers that gated scope, "
-                "not every update in the repository."
+                "not every merge in the repository."
             )
         self.session.authentication_mode = self.http.authentication_mode
         self.session.completed_scopes = self._completed_roots()
+
+
+def _interleaved(candidates):
+    """Round-robin across repositories, newest pull request first inside each.
+
+    Deterministic on purpose: budget exhaustion has to fall on the same candidates on
+    every run of the same archive, or replay cannot reconstruct what was reserved.
+    """
+    queues = {
+        repository: deque(
+            sorted((key for key in candidates if key[0] == repository), key=lambda k: -k[1])
+        )
+        for repository in sorted({key[0] for key in candidates})
+    }
+    ordered = []
+    while any(queues.values()):
+        for queue in queues.values():
+            if queue:
+                ordered.append(queue.popleft())
+    return ordered
 
 
 def make_github_adapter(*, client=None, now=utcnow, sleep=time.sleep):

@@ -15,7 +15,7 @@ from sage_vllm_daily.retrieval.contracts import (
     SourceEvent,
     SourceRecord,
 )
-from sage_vllm_daily.retrieval.relevance import classify, performance_profile
+from sage_vllm_daily.retrieval.relevance import gate_decision
 
 
 def timestamp(value):
@@ -23,6 +23,35 @@ def timestamp(value):
     if result.tzinfo is None:
         raise ValueError("Timezone required")
     return result.astimezone(timezone.utc)
+
+
+def proven_merges(window, payloads):
+    """Split archived PR details into in-window merges and unusable merge timestamps.
+
+    Returns ``(proven, unusable)`` keyed by ``(repository, number)``. A candidate that
+    is in neither set either has no detail at all or a detail naming another pull
+    request; the caller decides whether that is a fetch failure or a shape failure.
+    """
+    proven, unusable = set(), set()
+    for key, payload in payloads.items():
+        if not isinstance(payload, dict) or payload.get("number") != key[1]:
+            continue
+        try:
+            if merged_in_window(payload, window):
+                proven.add(key)
+        except ValueError:
+            unusable.add(key)
+    return proven, unusable
+
+
+def merged_in_window(payload, window):
+    """Validate actual PR detail; absent or malformed merge time is a failure."""
+    value = payload.get("merged_at") if isinstance(payload, dict) else None
+    try:
+        merged = timestamp(value)
+    except (AttributeError, TypeError, ValueError):
+        raise ValueError("Missing or invalid merged_at") from None
+    return window.contains(merged)
 
 
 def read_body(root: Path, raw):
@@ -62,21 +91,34 @@ def skipped_from(request, items):
     Returns key -> reason terms, so the archive records *why* a candidate was skipped
     instead of only that it was.
     """
-    if performance_profile(request) != "performance":
-        return {}
-    decided = {key: classify(item) for key, item in items.items()}
-    return {key: result.reasons for key, result in decided.items() if result.skip}
+    decisions = {key: gate_decision(request, item) for key, item in items.items()}
+    return {key: reasons for key, reasons in decisions.items() if reasons}
 
 
 def normalize(bundle: CollectionBundle, root: Path):
     import httpx
 
     candidates, items = scan_candidates(bundle, root)
-    skipped = skipped_from(bundle.request, items)
     by_path = {}
     for raw in bundle.raw_responses:
         if raw.status_code == 200 and raw.error is None and raw.body_sha256:
             by_path.setdefault(httpx.URL(str(raw.url)).path, []).append(raw)
+    source = next(source for source in bundle.request.sources if source.source_type == "github")
+    merged_window = source.discovery_mode == "merged_window"
+
+    def detail_of(repository, number):
+        raws = by_path.get(f"/repos/{repository}/pulls/{number}", [])
+        return raws[-1] if raws else None
+
+    # Eligibility is decided once, from archived bytes, and the same two sets drive the
+    # per-candidate branches below. Replay recomputes them identically.
+    proven, unusable = set(), set()
+    if merged_window:
+        payloads = {key: read_body(root, detail_of(*key)) for key in items if detail_of(*key)}
+        proven, unusable = proven_merges(bundle.request.window, payloads)
+        skipped = skipped_from(bundle.request, {key: items[key] for key in proven})
+    else:
+        skipped = skipped_from(bundle.request, items)
     records, materials, events, discoveries, failures = [], [], [], [], []
     versioned_patches = any(
         source.source_type == "github" and source.versioned_patch_evidence
@@ -98,6 +140,49 @@ def normalize(bundle: CollectionBundle, root: Path):
                 )
             )
             continue
+        if merged_window:
+            key = (repository, number)
+            if key in unusable:
+                failures.append(
+                    Failure(
+                        source_type="github",
+                        scope=record_id,
+                        code="invalid_merged_at",
+                        message="invalid merged at",
+                        response_id=detail_raws[-1].response_id,
+                    )
+                )
+                discoveries.append(
+                    Discovery(
+                        record_id=record_id, query_ids=sorted(queries), resolution="fetch_failed"
+                    )
+                )
+                continue
+            if key not in proven:
+                # The search said "merged in this window"; the detail says otherwise, or
+                # names another pull request (reported below by the shape check). Neither
+                # is a record, and neither may be counted as a successful empty result.
+                continue
+            if key in skipped:
+                discoveries.append(
+                    Discovery(
+                        record_id=record_id,
+                        query_ids=sorted(queries),
+                        resolution="skipped_by_profile",
+                        reasons=list(skipped[key]),
+                    )
+                )
+                continue
+            if any(
+                f.code == "record_budget" and f.response_id == detail_raws[-1].response_id
+                for f in bundle.failures
+            ):
+                discoveries.append(
+                    Discovery(
+                        record_id=record_id, query_ids=sorted(queries), resolution="fetch_failed"
+                    )
+                )
+                continue
         try:
             record, item_materials, item_events = normalize_pr(
                 bundle.request.window,

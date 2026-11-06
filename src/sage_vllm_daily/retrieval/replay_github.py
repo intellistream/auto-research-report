@@ -20,6 +20,7 @@ import httpx
 from sage_vllm_daily.retrieval.contracts import QueryTrace, SourceOutcome
 from sage_vllm_daily.retrieval.github_normalize import (
     normalize,
+    proven_merges,
     scan_candidates,
     skipped_from,
 )
@@ -27,6 +28,11 @@ from sage_vllm_daily.retrieval.raw_store import read_blob
 from sage_vllm_daily.retrieval.replay_dispatch import ReconstructedSource, ReplayContext
 
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _right_end(query):
+    """The one interval end a trace carries: half-open for merged windows, else inclusive."""
+    return query.end_exclusive if query.end_exclusive is not None else query.end_inclusive
 
 
 def _payload(raw, root):
@@ -49,6 +55,18 @@ def _query_of(raw):
         return None
     repository = head[0][len("repo:") :]
     tail = head[1]
+    if tail.startswith("is:merged merged:>="):
+        try:
+            start, end = tail.removeprefix("is:merged merged:>=").split(" merged:<", 1)
+            return (
+                repository,
+                "merged",
+                datetime.strptime(start, STAMP).replace(tzinfo=timezone.utc),
+                datetime.strptime(end, STAMP).replace(tzinfo=timezone.utc),
+                "exclusive",
+            )
+        except ValueError:
+            return None
     for qualifier in ("created", "merged", "closed", "updated"):
         prefix = qualifier + ":"
         if not tail.startswith(prefix):
@@ -61,6 +79,7 @@ def _query_of(raw):
                 qualifier,
                 datetime.strptime(start, STAMP).replace(tzinfo=timezone.utc),
                 datetime.strptime(end, STAMP).replace(tzinfo=timezone.utc),
+                "inclusive",
             )
         except ValueError:
             return None
@@ -86,7 +105,11 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
 
     window = bundle.request.window
     start = window.start.astimezone(timezone.utc).replace(microsecond=0)
-    end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
+    end = window.end_exclusive.astimezone(timezone.utc)
+    if source.discovery_mode == "merged_window" and end.microsecond:
+        end = end.replace(microsecond=0) + timedelta(seconds=1)
+    else:
+        end = end.replace(microsecond=0)
     updated_end = bundle.started_at.astimezone(timezone.utc).replace(microsecond=0)
     index = 0
 
@@ -100,7 +123,8 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
             query.repository != repository
             or query.qualifier != qualifier
             or query.start != lower
-            or query.end_inclusive != upper
+            or _right_end(query) != upper
+            or (query.end_exclusive is not None) != (source.discovery_mode == "merged_window")
             or query.parent_id != parent_id
         ):
             raise ValueError(f"GitHub query differs from Request/split plan: {query.query_id}")
@@ -108,14 +132,16 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
             raise ValueError("GitHub query IDs do not follow collector traversal order")
         if query.status == "split":
             seconds = int((upper - lower).total_seconds())
-            if seconds < 1:
+            if seconds < (2 if source.discovery_mode == "merged_window" else 1):
                 raise ValueError("GitHub split interval is too short")
             middle = lower + timedelta(seconds=seconds // 2)
             consume(repository, qualifier, lower, middle, query.query_id)
             consume(
                 repository,
                 qualifier,
-                middle + timedelta(seconds=1),
+                middle
+                if source.discovery_mode == "merged_window"
+                else middle + timedelta(seconds=1),
                 upper,
                 query.query_id,
             )
@@ -124,7 +150,11 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
     current = [(repo, qualifier) for qualifier in qualifiers for repo in source.repositories]
     legacy = [(repo, qualifier) for repo in source.repositories for qualifier in qualifiers]
     roots = [(q.repository, q.qualifier) for q in saved_queries if q.parent_id is None]
-    if roots == current:
+    if source.discovery_mode == "merged_window":
+        plan = [(repo, "merged") for repo in source.repositories]
+        if roots != plan:
+            raise ValueError("GitHub query differs from Request/split plan: invalid root order")
+    elif roots == current:
         plan = current
     elif roots == legacy:
         # Early collectors used repository-major traversal. Both plans are
@@ -153,6 +183,7 @@ def _rebuild_trace(saved, raws, root, failures):
         qualifier=saved.qualifier,
         start=saved.start,
         end_inclusive=saved.end_inclusive,
+        end_exclusive=saved.end_exclusive,
         parent_id=saved.parent_id,
     )
     if not raws:
@@ -161,7 +192,13 @@ def _rebuild_trace(saved, raws, root, failures):
         rebuilt.status = "partial"
         return rebuilt, set(), True
 
-    expected = (saved.repository, saved.qualifier, saved.start, saved.end_inclusive)
+    expected = (
+        saved.repository,
+        saved.qualifier,
+        saved.start,
+        saved.end_exclusive if saved.end_exclusive is not None else saved.end_inclusive,
+        "exclusive" if saved.end_exclusive is not None else "inclusive",
+    )
     seen_items = set()
     broken = False
     last_offset = None
@@ -292,7 +329,12 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         raw_responses=raws,
         failures=[f for f in bundle.failures if f.source_type == "github"],
     )
-    records, events, materials, discoveries, _ = normalize(view, root)
+    records, events, materials, discoveries, normalized_failures = normalize(view, root)
+    if source.discovery_mode == "merged_window":
+        expected_invalid = [f for f in normalized_failures if f.code == "invalid_merged_at"]
+        saved_invalid = [f for f in failures if f.code == "invalid_merged_at"]
+        if expected_invalid != saved_invalid:
+            raise ValueError("Replay invalid merged_at failures do not match source evidence")
 
     by_id = {q.query_id: q for q in rebuilt_queries}
 
@@ -308,7 +350,11 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         return bool(kids) and all(done(kid, (*seen, query_id)) for kid in kids)
 
     completed = sum(1 for q in rebuilt_queries if q.parent_id is None and done(q.query_id))
-    planned = 4 * len(source.repositories)
+    planned = (
+        len(source.repositories)
+        if source.discovery_mode == "merged_window"
+        else 4 * len(source.repositories)
+    )
     failures = [f for f in bundle.failures if f.source_type == "github"]
     all_done = bool(rebuilt_queries) and all(
         q.status in ("complete", "split") for q in rebuilt_queries
@@ -324,9 +370,32 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
     candidates, items = scan_candidates(view, root)
     # The gate spends no budget, so replay must exclude the same candidates or the
     # reconstructed reservations drift from the original run.
-    skipped = skipped_from(bundle.request, items)
+    if source.discovery_mode == "merged_window":
+        payloads = {}
+        for key in items:
+            repository, number = key
+            path = f"/repos/{repository}/pulls/{number}"
+            details = [
+                raw
+                for raw in raws
+                if httpx.URL(str(raw.url)).path == path
+                and raw.status_code == 200
+                and raw.error is None
+                and raw.body_sha256
+            ]
+            if not details:
+                continue
+            decoded, payload = _payload(details[-1], root)
+            if decoded:
+                payloads[key] = payload
+        proven, _ = proven_merges(bundle.request.window, payloads)
+        skipped = skipped_from(bundle.request, {key: items[key] for key in proven})
+        candidate_count = len(proven)
+    else:
+        skipped = skipped_from(bundle.request, items)
+        candidate_count = len(candidates)
     remaining = max(0, bundle.request.budget.max_records - context.reserved_before)
-    reserved = min(len(candidates) - len(skipped), remaining)
+    reserved = min(candidate_count - len(skipped), remaining)
 
     return ReconstructedSource(
         records=records,

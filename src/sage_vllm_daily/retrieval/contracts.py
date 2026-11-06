@@ -61,6 +61,9 @@ class GitHubSource(Contract):
     credential_env: str = Field(default="GITHUB_TOKEN", pattern=r"^[A-Z][A-Z0-9_]*$")
     # Off by default: one extra request per PR, and the payload can be large.
     archive_pull_files: bool = False
+    discovery_mode: Literal["legacy", "merged_window"] = Field(
+        default="merged_window", exclude_if=lambda mode: mode == "legacy"
+    )
     versioned_patch_evidence: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     # "off" keeps the original wide collection. "performance" skips the deep retrieval
     # of candidates whose declared scope cannot change runtime behaviour; see
@@ -261,7 +264,12 @@ class QueryTrace(Contract):
     repository: Repository
     qualifier: Literal["created", "merged", "closed", "updated"]
     start: AwareDatetime
-    end_inclusive: AwareDatetime
+    end_inclusive: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    end_exclusive: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     parent_id: str | None = None
     total_count: int | None = None
     incomplete_results: bool = False
@@ -269,6 +277,12 @@ class QueryTrace(Contract):
     fetched: int = 0
     response_ids: list[str] = Field(default_factory=list)
     status: Literal["pending", "complete", "split", "partial"] = "pending"
+
+    @model_validator(mode="after")
+    def exactly_one_end(self):
+        if (self.end_inclusive is None) == (self.end_exclusive is None):
+            raise ValueError("Query requires exactly one interval end")
+        return self
 
 
 class ArxivQueryTrace(Contract):
@@ -365,6 +379,18 @@ class CollectionBundle(Contract):
     @classmethod
     def migrate_legacy_queries(cls, value):
         # 1.0 queries were GitHub-only and had no discriminator.
+        if isinstance(value, dict) and isinstance(value.get("request"), dict):
+            value = dict(value)
+            request = dict(value["request"])
+            request["sources"] = [
+                {**source, "discovery_mode": "legacy"}
+                if isinstance(source, dict)
+                and source.get("source_type", "github") == "github"
+                and "discovery_mode" not in source
+                else source
+                for source in request.get("sources", [])
+            ]
+            value["request"] = request
         if isinstance(value, dict) and value.get("schema_version", "1.0") == "1.0":
             value = dict(value)
             value["queries"] = [

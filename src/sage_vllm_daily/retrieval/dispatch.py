@@ -87,7 +87,9 @@ def collect_sources(request, root: Path, *, adapters: dict[str, Callable], now=N
     sessions = []
     for source in request.sources:
         kind = source.source_type
-        planned = 4 * len(source.repositories) if kind == "github" else len(source.queries)
+        if kind == "github" and source.discovery_mode != "merged_window":
+            raise ValueError("Legacy GitHub plans are replay-only")
+        planned = len(source.repositories) if kind == "github" else len(source.queries)
         session = SourceSession(source, request, root, ledger, started, planned, recorder=recorder)
         sessions.append(session)
         if kind not in adapters:
