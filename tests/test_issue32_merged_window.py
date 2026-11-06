@@ -666,5 +666,3 @@ def test_replay_rejects_duplicate_merge_eligibility_failure(tmp_path):
             tmp_path / "staging",
             adapters=REPLAY_ADAPTERS,
         )
-
-

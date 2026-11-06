@@ -218,12 +218,12 @@ class SearchEvents(BatchFunction):
                 _, chains = collapse_work_events(events)
             else:
                 events, chains = collapse_work_events(events)
+        analysis_units = len(merged_prs) if merged_scope else len(events)
         total_chars = (
-            max(self.max_total_chars, self.max_chars_per_event * len(events))
+            max(self.max_total_chars, self.max_chars_per_event * analysis_units)
             if self.one_event_per_work
             else self.max_total_chars
         )
-        analysis_units = len(merged_prs) if merged_scope else len(events)
         if analysis_units > self.max_events:
             if merged_scope:
                 raise ValueError("PR budget exceeded; narrow the window or raise --max-events")

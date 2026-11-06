@@ -201,7 +201,9 @@ def test_merged_daily_retains_all_same_day_activities_on_one_card(tmp_path):
     saved = save_collection(collection, tmp_path / "run", tmp_path / "archive")
     for source in (collection, replay_collection(saved)):
         for collapse in (False, True):
-            batch = searched(source, max_events=1, one_event_per_work=collapse)
+            batch = searched(source, max_events=1, one_event_per_work=collapse, max_total_chars=1000)
+            if collapse:
+                assert batch["search"]["max_total_chars"] == 8000
             assert len(batch["snapshot"].events) == len(batch["events"]) == 5
             assert len(batch["subjects"]) == 1
             subject = batch["subjects"][0]
