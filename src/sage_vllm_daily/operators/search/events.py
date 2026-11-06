@@ -1,9 +1,8 @@
 """SearchEvents: turn a verified collection into prepared initial-analysis input.
 
-This is the minimal seam for Issue #8: it does not fetch, filter by relevance or
-classify. It selects the day's events from the collection, keeps the compatibility
-snapshot for old consumers, and attaches only materials that pass the shared
-eligibility predicate.
+prepare_collection plans daily scope and relevance before missing-detail fetch.
+The batch source then selects the day's verified events, keeps the compatibility
+snapshot, and attaches only materials that pass the shared eligibility predicate.
 """
 
 from datetime import date, datetime
@@ -19,6 +18,7 @@ from sage_vllm_daily.operators.search._initial_evidence import (
     plan_subject_evidence,
     subject_evidence_attachments,
 )
+from sage_vllm_daily.operators.search.input import collapse_work_events
 from sage_vllm_daily.retrieval.storage import snapshot_v1
 from sage_vllm_daily.schemas import (
     PatchCoverage,
@@ -143,6 +143,13 @@ def _subjects(collection, events, cutoff):
 class SearchEvents(BatchFunction):
     """Emit one `PreparedInput` batch; the collection must already be verified."""
 
+    @staticmethod
+    def prepare_collection(request, directory, **dependencies):
+        """Plan date membership and relevance before filling missing PR evidence."""
+        from sage_vllm_daily.operators.search.planning import prepare_daily_collection
+
+        return prepare_daily_collection(request, directory, **dependencies)
+
     def __init__(
         self,
         collection,
@@ -152,12 +159,14 @@ class SearchEvents(BatchFunction):
         max_chars_per_event: int = 8000,
         max_total_chars: int = 60000,
         as_of: datetime | None = None,
+        one_event_per_work: bool = False,
     ):
         super().__init__()
         if max_events < 1:
             raise ValueError("max_events must be positive")
         if max_chars_per_event < 1 or max_total_chars < 1:
             raise ValueError("Evidence character budgets must be positive")
+        self.one_event_per_work = one_event_per_work
         self.collection = collection
         self.day = day
         self.max_events = max_events
@@ -173,7 +182,7 @@ class SearchEvents(BatchFunction):
         if self.done:
             return StopSignal("search-events-complete")
         self.done = True
-        if self.collection.status != "complete":
+        if self.collection.status != "complete" and not self.collection.complete_merge_discovery:
             raise ValueError("Collection is incomplete; initial analysis is blocked")
         snapshot = snapshot_v1(self.collection)
         if not snapshot.collection_complete:
@@ -181,6 +190,15 @@ class SearchEvents(BatchFunction):
         events = select_events(snapshot.events, self.day)
         if self.as_of is not None:
             events = [event for event in events if event.occurred_at <= self.as_of]
+        raw_count = len(events)
+        chains = {}
+        if self.one_event_per_work:
+            events, chains = collapse_work_events(events)
+        total_chars = (
+            max(self.max_total_chars, self.max_chars_per_event * len(events))
+            if self.one_event_per_work
+            else self.max_total_chars
+        )
         if len(events) > self.max_events:
             raise ValueError("Event budget exceeded; narrow the window or raise --max-events")
         # The cutoff is the end of the report window: a material captured later is a
@@ -193,7 +211,7 @@ class SearchEvents(BatchFunction):
             subjects,
             as_of=cutoff,
             max_chars=self.max_chars_per_event,
-            max_total_chars=self.max_total_chars,
+            max_total_chars=total_chars,
         )
         attachments = subject_evidence_attachments(
             self.collection,
@@ -201,8 +219,9 @@ class SearchEvents(BatchFunction):
             plan.selections,
             as_of=cutoff,
             max_chars=self.max_chars_per_event,
-            max_total_chars=self.max_total_chars,
+            max_total_chars=total_chars,
             limits=plan.limits,
+            excerpts=plan.excerpts,
         )
         batch = PreparedInput(
             snapshot=snapshot,
@@ -226,4 +245,11 @@ class SearchEvents(BatchFunction):
             "truncated_materials": sum(1 for attachment in attachments if attachment.truncated),
             "omitted_materials": len(plan.omitted),
         }
+        if self.one_event_per_work:
+            batch["search"].update(
+                raw_events=raw_count,
+                one_event_per_work=True,
+                event_chains=chains,
+                max_total_chars=total_chars,
+            )
         return batch

@@ -164,7 +164,7 @@ def test_worker_archives_http200_before_rejection_without_retry(
     monkeypatch.setattr(
         httpx, "Client", lambda **kwargs: original(**kwargs, transport=httpx.MockTransport(respond))
     )
-    monkeypatch.setattr(configuration, "personal_api_key", lambda: "offline-secret")
+    monkeypatch.setattr(configuration, "personal_api_key", lambda config=None: "offline-secret")
     monkeypatch.setattr(
         configuration.ModelConfig,
         "from_env",

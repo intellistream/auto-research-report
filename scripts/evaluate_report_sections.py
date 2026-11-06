@@ -296,7 +296,7 @@ def run(input_path, output, config, guard, workers):
     manifest = json.loads((input_path / "manifest.json").read_text(encoding="utf-8"))
     cases = manifest["cases"]
     # Labels are not loaded here: the execution side only knows identities/materials.
-    api_key = personal_api_key()
+    api_key = personal_api_key(config)
     token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
     github_key = token.stdout.strip() if token.returncode == 0 else ""
     output.mkdir(parents=True, exist_ok=False)
@@ -403,7 +403,7 @@ def main():
     execute = sub.add_parser("run")
     execute.add_argument("input", type=Path)
     execute.add_argument("output", type=Path)
-    execute.add_argument("--backend", choices=["a100", "a6000"], default="a6000")
+    execute.add_argument("--backend", choices=["longcat", "a100", "a6000"], default=None)
     execute.add_argument("--workers", type=int, choices=[1, 2], default=2)
     score = sub.add_parser("score")
     score.add_argument("run", type=Path)

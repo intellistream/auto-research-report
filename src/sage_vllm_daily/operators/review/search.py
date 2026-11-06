@@ -21,6 +21,10 @@ class SearchAgentNode(_AgentNode):
 
     def step(self, message):
         issues = [issue for issue in message.verdict.issues if issue.target == "search"]
+        if self.targeted_rework:
+            issues = [
+                issue for issue in issues if issue.needs_evidence and issue.severity != "minor"
+            ]
         if issues:
             reason = _search_round(
                 message.card,
@@ -31,6 +35,10 @@ class SearchAgentNode(_AgentNode):
                 message.empty_searches,
                 message.record,
             )
+            if self.targeted_rework and any(
+                not row["found"] for row in message.record["search_outcomes"]
+            ):
+                reason = "no_new_evidence: targeted search did not resolve every blocking gap"
             if reason is not None:
                 return _finish_round(message, reason)
         return message

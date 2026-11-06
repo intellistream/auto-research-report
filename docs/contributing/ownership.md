@@ -49,7 +49,7 @@ SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards
 | 输入与筛选 | SnapshotSource、SelectDailyEvents；采集包入口 SearchEvents | MingXuan、shiwen | 两人联合验收PR聚合、版本与首次分析接口 |
 | 事件分析与卡片生成 | AnalyzeEvents、ExplodeCards | MingXuan、shiwen | Ruicheng 牵头的审查组 |
 | 卡片审查与修订 | ReworkCards、MergeRework、ReviewAgentNode、SearchAgentNode、ResearchAgentNode、TerminalCards | Ruicheng 牵头；Zhe、Changwu 参与，逐节点分工组内商定 | 相邻节点维护者及 ziao |
-| 汇总与报告输出 | CollectCards、RenderDraft、ReportReviewLoopOperator、SaveRun | ziao | 审查组；最终发布审核人待定 |
+| 汇总与报告输出 | CollectCards、WriteReportCards、RenderDraft、ReportReviewLoopOperator、SaveRun | ziao | 审查组；最终发布审核人待定 |
 | 公共数据结构 | contracts/、共享类型与样例 | 待定一人统一协调 | 所有受影响模块维护者 |
 | 文档入口和规则 | docs/README、operators索引、模板与维护规范 | 待定 | 各模块主责 |
 

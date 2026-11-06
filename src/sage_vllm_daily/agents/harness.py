@@ -315,7 +315,7 @@ class LLMClient:
         trace: Trace | None = None,
     ):
         self.config = config
-        self._key = personal_api_key() if api_key is None else api_key
+        self._key = personal_api_key(config) if api_key is None else api_key
         if not self._key:
             raise ValueError("API key is missing")
         if client is not None and transport is not None:
@@ -375,11 +375,15 @@ class LLMClient:
             "temperature": settings.temperature,
             "top_p": settings.top_p,
             "stream": False,
-            "chat_template_kwargs": {"enable_thinking": False},
         }
+        if self.config.provider == "longcat":
+            payload["thinking"] = {"type": "enabled" if self.config.thinking else "disabled"}
+            payload["temperature"] = 1.0 if self.config.thinking else 0.7
+        else:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             payload.update(tools=tools, tool_choice="auto")
-        elif settings.json_object:
+        elif settings.json_object and self.config.provider != "longcat":
             # Constrain syntax only; strict parsing and schema validation still apply.
             payload["response_format"] = {"type": "json_object"}
         if self.trace.contains_secret(payload):
@@ -531,12 +535,13 @@ class LLMClient:
 
 
 class AgentHarness:
-    def __init__(self, client: LLMClient, *, max_retries: int = 1):
+    def __init__(self, client: LLMClient, *, max_retries: int = 1, retry_schema: bool = True):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
         self.client = client
         self.trace = client.trace
         self.max_retries = max_retries
+        self.retry_schema = retry_schema
 
     def _messages(self, system: str, user: str, schema: type[Result], budget: Budget) -> list[dict]:
         return [
@@ -563,7 +568,7 @@ class AgentHarness:
             self.trace.status(response.trace_index, "validation_error")
             # Do not echo invalid values; validator messages are application-authored.
             details = self.trace.clean(safe_validation_details(error))
-            if retries >= self.max_retries:
+            if retries >= self.max_retries or not self.retry_schema:
                 raise HarnessError(
                     "Model output failed schema validation after bounded retries",
                     details=details,
@@ -660,7 +665,14 @@ class AgentHarness:
             raise ValueError("max_steps must be positive")
         messages = self._messages(system, user, schema, budget)
         definitions = tools.definitions()
-        native = bool(definitions)
+        native = bool(definitions) and self.client.config.supports_native_tools
+        if definitions and not native:
+            messages[0]["content"] += (
+                '\nTo request a tool return only {"tool": "registered_name", "args": {...}}. '
+                'Otherwise return the final JSON. If final JSON has a "tool" field, wrap it '
+                'as {"final": {...}}. Available tools: '
+                + json.dumps(definitions, ensure_ascii=False)
+            )
         retries = 0
         final_only = False
         for _ in range(max_steps):

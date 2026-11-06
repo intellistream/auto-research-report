@@ -22,6 +22,7 @@ from sage_vllm_daily.operators.report.collect import CollectCards
 from sage_vllm_daily.operators.report.render import RenderDraft
 from sage_vllm_daily.operators.report.review import ReportReviewLoopOperator
 from sage_vllm_daily.operators.report.save import SaveRun
+from sage_vllm_daily.operators.report.write_content import WriteReportCards
 from sage_vllm_daily.operators.review.research import ResearchAgentNode
 from sage_vllm_daily.operators.review.review import ReviewAgentNode
 from sage_vllm_daily.operators.review.routing import MergeRework, ReworkCards, TerminalCards
@@ -703,6 +704,35 @@ def collect_cards():
     return {"before_complete": None, "cards_after_complete": 3, "duplicate_terminal": error}
 
 
+def write_report_cards():
+    node = WriteReportCards()
+    batch = node.execute({"cards": []})
+    assert batch["writing_audit"] == []
+
+    card = analyzed_batch()["cards"][0]
+    card = card.model_copy(update={"review_status": "needs_review", "final_status": "pending"})
+    skipped = node.execute({"cards": [card]})
+    assert skipped["cards"] == [card]
+    assert skipped["writing_audit"][0]["status"] == "skipped"
+
+    body = EvidenceItem(
+        item_id="synthetic-body",
+        source_type="pr_body",
+        locator=str(card.event.url) + "#body",
+        text=card.event.body,
+        retrieved_at=card.event.observed_at,
+        retrieved_round=0,
+    )
+    eligible = card.model_copy(
+        update={"review_status": "auto_passed", "final_status": "passed", "evidence_items": [body]}
+    )
+    failed = node.execute({"cards": [eligible]})
+    receipt = failed["writing_audit"][0]
+    assert receipt["status"] == "failed" and receipt["error_code"] == "missing_writer_config"
+    assert failed["cards"][0].report_content is None
+    return {"empty": [], "ineligible": "skipped", "missing_config": receipt["error_code"]}
+
+
 def render_draft():
     batch = RenderDraft(DAY, synthetic=True).execute(empty_report_batch())
     report = batch["report_structured"]
@@ -776,11 +806,18 @@ def save_run():
         assert SaveRun(destination, {"run_id": "example"}).execute(batch) is None
         manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["review_status"] == "needs_review"
-        assert len(list(destination.iterdir())) == 8
+        files = sorted(p.name for p in destination.iterdir())
+        assert len(files) == 12
+        assert {
+            "analysis-failures.json",
+            "writing-audit.json",
+            "search.json",
+            "snapshot.json",
+        } <= set(files)
         destination.with_name(destination.name + ".pending").mkdir()
         error = expect_error(FileExistsError, lambda: SaveRun(destination, {}).execute(batch))
         return {
-            "files": sorted(p.name for p in destination.iterdir()),
+            "files": files,
             "review_status": manifest["review_status"],
             "existing_staging": error,
         }
@@ -882,6 +919,7 @@ CASES = {
     "ResearchAgentNode": research_agent_node,
     "TerminalCards": terminal_cards,
     "CollectCards": collect_cards,
+    "WriteReportCards": write_report_cards,
     "RenderDraft": render_draft,
     "ReportReviewLoopOperator": report_review_loop,
     "SaveRun": save_run,

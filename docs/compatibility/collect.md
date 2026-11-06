@@ -4,7 +4,7 @@ SearchEvents 的最小实现已接入 `run --collection`（事件筛选 + 首次
 
 ## 当前入口
 
-`collect` 是独立执行的采集链；`run --collect` 会先跑一次这条链，再回放归档继续分析。两者共用同一套请求契约与预算。为满足首次代码分析，`run --collect` 对GitHub自动开启`archive_pull_files`；独立`collect`保持默认关闭，需用`--archive-pull-files`或配置显式开启。
+`collect` 是独立执行的采集链。`run --collect` 先归档再回放分析，自动开启 `archive_pull_files` 和 `versioned_patch_evidence`。独立 `collect` 可通过 `--archive-pull-files` 和 `--versioned-patch-evidence` 显式启用。
 
 对应实现为 [retrieval/pipeline.py](../../src/sage_vllm_daily/retrieval/pipeline.py)。`RequireComplete` 已实现，但这条入口没有调用它。节点接口见[采集算子手册](../operators/README.md#采集与归档)，字段及产物见[采集契约](../contracts/collection.md)。
 
@@ -38,40 +38,25 @@ sage-daily run --collect --date 2026-10-27 \
   --collection-root collections --output outputs
 ```
 
-`--collect` 与 `--input`、`--collection` 三选一；`--repository`/`--keyword`/`--category` 只在 `--collect` 下有效。它会先检查模型配置，缺少 `SAGE_CODEX_API_KEY` 时直接失败，不会先花十几分钟采集。GitHub `/files` 响应会归档为版本绑定的patch片段；同一批次同一PR聚合成一张卡。采集结果为 `partial` 时仍按既有规则拒绝出草稿，并报出归档路径供核对。
+`--collect` 与 `--input`、`--collection` 三选一。`--repository`、`--keyword`、`--category` 只在 `--collect` 下有效。主流程先检查 LongCat 凭据 `LONGCAT_API_KEY`。GitHub `/files` 响应归档为版本绑定的 patch 片段，同一批次同一 PR 聚合成一张卡。生产日报允许在已完整发现当日合入 PR、但部分详情取材失败时继续，并逐项记录缺口。
 
-### 性能筛选（可选，默认关闭）
+### 每日发现范围：只看当日合并（`discovery_scope="merged"`）
 
-正常日报只需要推理性能相关的 PR。GitHub 每日发现已改为**只查当天合并**的 PR（`merged:>=START merged:<END`，半开区间，默认 `Asia/Shanghai`），每个候选再花一次详情请求确认 `merged_at`；门禁作用在这批已确认合并的候选上，省下的是被跳过 PR 的 5 个列表端点。深抓一个 PR 要 6–7 次请求（详情、timeline、评论、review、review 评论、commits，可选 files）。`--performance-profile performance` 在深抓之前用搜索响应里已有的元数据筛一次：
+生产日报（`run --collect --daily-report`）只关心**当日合并**的 PR。GitHub 发现因此改成每个仓库一条合并窗口查询：
 
-```bash
-# 正常日报（run --collect）也可以开；两种入口语义相同
-sage-daily run --date 2026-11-03 --collect --repository vllm-project/vllm \
-  --performance-profile performance --output outputs
-sage-daily collect --date 2026-11-03 --performance-profile performance --output collections
-# 或在 config 文件的 GitHubSource 里写 "performance_profile": "performance"
+```text
+repo:<repo> is:pr merged:START..END_MINUS_ONE_SECOND
 ```
 
-只跳过两类：标题里已声明为非运行时工作的（`[Doc]`、`[CI]`、`[Test]`、`[Docker]`、`chore:` 等），以及标为外围子系统且全文找不到任何性能措辞的（`[Frontend]`、`[Tool Parser]`、`tracing:`、audio 等）；判不准的一律保留。规则先清掉模板正文再判断，因此 `vllm-ascend` 模板里那条 `**Performance impact**` 不会把任何 PR 变成性能改动。被跳过的候选记在 `discoveries.jsonl` 的 `skipped_by_profile` 里，`reasons` 写明依据，`coverage_limitations` 记录计数与规则版本，`complete` 只覆盖筛选后的范围。默认 `off` 与旧行为完全一致，历史归档和回放不受影响。
+半开区间 `[start, end)` 借闭区间 `..(end - 1s)` 表达；窗口默认 `Asia/Shanghai`，两端换算成 UTC 后写入。`collect` 默认仍是 `activity` 范围（四条生命周期查询），历史归档与回放原样可读——合并窗口是生产日报路径注入的显式选择，不是全局默认值。
 
-有两点容易被忽略，都在这条命令下成立：
+每个候选仍要多花一次详情请求：详情里的 `merged_at` 才是准入准绳，搜索限定符只是发现。时间合法但越界的候选整条排除并计入 `coverage_limitations`；身份不符、缺字段或时间不可解析的候选记为失败并保留响应 ID。因此当日候选集是"窗口内合并的 PR"，而不是"搜索说合并了的 PR"。
 
-- **它改变的是当天语料，不只是抓取计划。** 被跳过的 PR 若当天确实有事件（例如当天新建的文档 PR），这些事件根本不会生成。两个仓库同一天（2026-11-03）的**离线模拟**（归档字节 + MockTransport，非真实网络）：
+**候选筛选只有一个入口。** `GitHubSource.candidate_policy`（`all` / `performance-v1` / `selected-v1`）是唯一筛选器，由生产日报的分阶段发现驱动；`performance-v1` 与合并窗口互斥，契约校验直接拒绝这种组合，避免完整清单被 Top‑N 削掉。本分支不引入第二套筛选器，先前分支里的 `performance_profile` 与 `retrieval/relevance.py` 已移除——那是 PR #31 的独立议题。
 
-  | | 合并候选 | 记录 | 跳过 | 模拟请求 | 事件 |
-  | --- | --- | --- | --- | --- | --- |
-  | vllm `off` | 100 | 69 | — | 446 | 74 |
-  | vllm `performance` | 100 | 58 | 11 | 391（−12.3%） | 61 |
-  | ascend `off` | 53 | 53 | — | 319 | 76 |
-  | ascend `performance` | 53 | 33 | 20 | 219（−31.3%） | 42 |
+**`complete` 的含义随之收窄。** 它只表示"声明窗口内合并的 PR 已采集完成"，既不能说"该仓库当天没有别的更新"，也不能说被排除的候选都不重要。这条限制固定写入 `coverage_limitations`。
 
-  两个仓库的"合并候选"来自归档里当天的 `merged:` 结果页（100/53 条），记录数少于候选数是因为其中一部分详情 `merged_at` 落在窗口之外——搜索限定符只是发现，详情时间是准绳，这正是本节要说明的机制。
-
-  保留下来的 PR 的事件与开启前**逐条相同**，被丢掉的只属于已声明的非运行时段范围。`vllm-ascend` 的降幅更大，因为它当天的合并 PR 里文档与 CI 占比更高。这些数字是"适配器会发出的请求数"，不是网络账单；真实数字只能来自真实 `collect` 运行。
-
-- **`complete` 的含义随之收窄。** 它只表示"声明的（已筛选）范围"完成，既不能说"该仓库当天没有别的更新"，也不能说"被跳过的 PR 都不重要"。逐条理由在 `discoveries.jsonl` 与 `retrieval/relevance.py` 的规则里可查。
-
-实测与规则见[采集契约](../contracts/collection.md)，离线复现脚本 `scripts/measure_performance_gate.py`。
+查询语法、端点语义与失败分类的完整说明见[采集契约](../contracts/collection.md)。
 
 
 模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
@@ -84,3 +69,13 @@ sage-daily collect --date 2026-11-03 --performance-profile performance --output 
 - 此次文档调整不删除采集代码、不关闭来源任务，也不将 SearchEvents 描述为已经实现。
 
 图文维护继续遵循 [CONTRIBUTING](../../CONTRIBUTING.md) 和[算子维护规范](../operators/maintenance.md)。
+
+### 有界性能候选采集（显式启用）
+
+`run --collect --repository vllm-project/vllm --repository vllm-project/vllm-ascend --performance-candidates 24 ...` 或 `collect --date YYYY-MM-DD --performance-candidates 24` 会启用 `performance-v1`。配置文件可设置 GitHub source 的 `candidate_policy: "performance-v1"` 与 `candidate_limit: 24`；默认仍是 `all`。
+
+该策略先归档搜索结果，再仅用标题与标签筛选性能、计算内核、运行时与内存主题；正文模板不参与筛选。明显的 Doc/CI/Style/Sync 标题前缀不进入详情采集，但 documentation 等标签本身不会排除真实运行时修改。创建时间不早于报告窗口末端的 PR 排除。每仓库优先生命周期查询候选，再按信号得分、PR 编号排序；两个仓库轮流取得名额，总计最多 N 个 PR。限制是明确的采集范围，不是耗尽 `max_records` 后把失败改成成功。
+
+全部候选（含未选中者）写入 `discoveries.jsonl`，`candidate_decision` 保存标题、标签、分数、信号、名次及原因；排除项使用 `excluded_by_policy`。离线回放从原始响应重算，拒绝不一致的选择记录。`coverage_limitations` 明示发现数、入选数与范围，`complete` 只表示声明的计划完成，不表示覆盖当天所有性能变更，也不承诺关键词召回率。标题、标签和分页数据均为采集时状态。
+
+该模式在搜索计数超过 100 时先拆分时间窗口，避免多页搜索计数漂移；默认 `all` 保留原有 1000 阈值。搜索时间语义不变，失败与拆分预算仍严格记录。CLI 性能模式预算为 2000 请求、800 页、128 次拆分、1800 秒；`collect` 的显式预算参数可覆盖这些值，配置文件完全遵循自身预算。此选项仅限制采集；分析事件数、审查与证据门禁继续独立生效。

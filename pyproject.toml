@@ -26,13 +26,16 @@ sage-daily = "sage_vllm_daily.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"sage_vllm_daily.daily_report" = ["*.md", "master.svg"]
+"sage_vllm_daily.daily_report" = ["*.md", "master.svg", "skills/*/SKILL.md"]
 "sage_vllm_daily.agents" = ["prompts/*.md"]
 "sage_vllm_daily.review" = ["prompts/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+  "live: hits the real GitHub Search API; opt in with GITHUB_SEARCH_LIVE=1",
+]
 
 [tool.ruff]
 target-version = "py311"

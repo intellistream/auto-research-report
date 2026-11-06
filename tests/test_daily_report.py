@@ -278,6 +278,208 @@ def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
         GroupReply.model_validate_json('```json {"groups": []} ```')
 
 
+def test_live_group_retries_partition_and_keeps_every_card_on_failure():
+    from sage_vllm_daily.agents import LLMClient
+    from sage_vllm_daily.config import ModelConfig
+
+    requests = []
+
+    def incomplete(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": '{"intro":"本章介绍缓存。","groups":[{"title":"缓存","card_ids":["one"]}]}',
+                        },
+                    }
+                ],
+                "usage": {"total_tokens": 10},
+            },
+        )
+
+    with LLMClient(
+        ModelConfig("https://model.invalid/v1", "fake"),
+        transport=httpx.MockTransport(incomplete),
+        api_key="offline-key",
+    ) as client:
+        generator = ModelGenerator(client)
+        reply = generator.group("scheduling", [{"card_id": "one"}, {"card_id": "two"}])
+    assert len(requests) == 2
+    assert reply.groups[0].card_ids == ["one", "two"]
+    assert "待核查" in reply.intro
+    assert generator.fallbacks == [
+        {"stage": "group:scheduling", "reason": "group_members_not_exact_partition"}
+    ]
+
+
+@pytest.mark.parametrize("failure", [None, "reading_order", "cross_field", "review"])
+def test_entry_skill_guards_repeated_readings_and_requires_review(monkeypatch, failure):
+    generator = ModelGenerator(None)
+    material = {
+        "title": "Import cost",
+        "fields": {
+            "problem": "在启动时条件下，旧路径加载额外依赖。",
+            "optimization": "本次修改：延迟导入。",
+            "effects_and_limits": "CPU 两次对照为 main 4 / 5 ms，PR 2 / 1 ms。例行测试退出码为 9。",
+        },
+        "required_effect_numbers": ["4", "5", "2", "1"],
+        "repeated_measurements": [
+            {"unit": "ms", "baseline": {"values": ["4", "5"]}, "candidate": {"values": ["2", "1"]}}
+        ],
+    }
+    draft = {
+        "problem": "旧路径启动时加载额外依赖。",
+        "optimization": "改为延迟导入。",
+        "effects_and_limits": "CPU 上重复测量两次，main 为 4 / 5 ms，本 PR 为 2 / 1 ms。",
+    }
+    if failure == "reading_order":
+        draft["effects_and_limits"] = draft["effects_and_limits"].replace("4 / 5", "5 / 4")
+    if failure == "cross_field":
+        draft["problem"] += "例行测试退出码为 9。"
+    stages = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        stages.append(prompt)
+        assert kwargs["require_json"]
+        if prompt == "skills/vllm-daily-writing/SKILL":
+            assert (ROOT / "src/sage_vllm_daily/daily_report" / (prompt + ".md")).is_file()
+            assert payload == material
+            return json.dumps(draft)
+        assert prompt == "prose_review" and kwargs["role"] == "review"
+        assert payload["draft"] == draft
+        return json.dumps({key: {"ok": failure != "review", "reason": "核对结果"} for key in draft})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.polish_entry("test-card", material) == (None if failure else draft)
+    assert len(stages) == (1 if failure in {"reading_order", "cross_field"} else 2)
+    assert bool(generator.fallbacks) == bool(failure)
+
+
+def test_reader_view_normalizes_a_nested_reply_before_review(monkeypatch):
+    generator = ModelGenerator(None)
+    fields = {
+        "problem": "core/worker/sample.py 引用了不存在的函数名，触发 ImportError: missing symbol，采样路径无法加载。",
+        "optimization": "改为导入实际导出的函数。",
+        "effects_and_limits": "现有材料只提供了 CI 通过的说明。",
+    }
+    material = {
+        "title": "Fix sampling import",
+        "fields": fields,
+        "reader_view": True,
+        "needs_review": True,
+        "repeated_measurements": [],
+    }
+    title = "修正采样模块的导入"
+    edited = {**fields, "problem": "采样模块引用了不存在的函数名，导致采样路径无法加载。"}
+    expected = {"title_zh": title, **edited}
+
+    def generate(prompt, payload, *args, **kwargs):
+        if prompt.endswith("/SKILL"):
+            assert "sample.py" in payload["fields"]["problem"]
+            assert "core/worker" not in payload["fields"]["problem"]
+            assert "missing symbol" not in payload["fields"]["problem"]
+            return json.dumps({"title_zh": title, "fields": edited})
+        assert payload["draft"] == expected and payload["needs_review"] is True
+        assert payload["fields"] == fields
+        return json.dumps({key: {"ok": True, "reason": "保留证据范围"} for key in expected})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.polish_entry("pending-card", material) == expected
+
+
+def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypatch):
+    from sage_vllm_daily.daily_report.prose import plain_chinese_fallback, unexplained_english
+
+    generator = ModelGenerator(None)
+    fields = {
+        "problem": "content 为空时，复制 ValidatorIterator 失败。",
+        "optimization": "在 GPU worker 上先把 content 转成 list。",
+        "effects_and_limits": "Pydantic 回归测试覆盖 DeepSeek V4.1，未提供吞吐结果。",
+    }
+    material = {
+        "title": "Fix message copy",
+        "fields": fields,
+        "reader_view": True,
+        "plain_chinese": True,
+        "repeated_measurements": [],
+    }
+    revised = {
+        "problem": "消息内容为空时，复制一次性迭代器会失败。",
+        "optimization": "在 GPU 工作进程上先把内容转成列表。",
+    }
+
+    def generate(prompt, payload, identity, **kwargs):
+        if identity.endswith(":readability"):
+            assert payload["untranslated_terms"] == {
+                "problem": ["ValidatorIterator", "content"],
+                "optimization": ["content", "list", "worker"],
+            }
+            return json.dumps(revised)
+        if prompt.endswith("/SKILL"):
+            return json.dumps({"title_zh": "修复空消息复制失败", **fields})
+        assert payload["fields"] == fields
+        assert all(payload["draft"][key] == value for key, value in revised.items())
+        return json.dumps({key: {"ok": True, "reason": "含义一致"} for key in payload["draft"]})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    result = generator.polish_entry("card", material)
+    assert result["effects_and_limits"] == fields["effects_and_limits"]
+    assert not unexplained_english("昇腾 310P、GPU 上的 DeepSeek V4.1 和 Qwen3.8-27B。")
+    assert not plain_chinese_fallback(result)
+    assert set(plain_chinese_fallback(fields)) == {"problem", "optimization"}
+
+
+@pytest.mark.parametrize("choice", ["simplified", "first", "reject"])
+def test_dense_reader_field_has_one_local_edit_and_fidelity_choice(monkeypatch, choice):
+    generator = ModelGenerator(None)
+    first = (
+        "从 Request、Message、Content、Iterator、Model、Decoder、Handler 进入消息预处理。"
+        + "空内容会保留一次性迭代器，深拷贝失败会中断请求。" * 4
+    )
+    fields = {
+        "problem": first,
+        "optimization": "复制前将迭代器转成列表。",
+        "effects_and_limits": "通过回归测试。",
+    }
+    material = {
+        "title": "Fix request copy",
+        "fields": fields,
+        "reader_view": True,
+        "repeated_measurements": [],
+    }
+    simplified = "旧流程有时把空内容留成一次性迭代器。后续复制无法处理它，请求会中断。"
+    stages = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        stages.append(identity)
+        if identity.endswith(":readability"):
+            assert payload["draft"] == {"problem": first}
+            return json.dumps({"problem": simplified})
+        if prompt.endswith("/SKILL"):
+            return json.dumps({"title_zh": "修复请求复制失败", **fields})
+        assert payload["draft"]["problem"] == simplified
+        assert payload["first_draft"] == {"problem": first}
+        verdict = {key: {"ok": True, "reason": "保留证据范围"} for key in payload["draft"]}
+        if choice == "first":
+            verdict["problem"]["use_first"] = True
+        if choice == "reject":
+            verdict["problem"]["ok"] = False
+        return json.dumps(verdict)
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    accepted = generator.polish_entry("card", material)
+    assert accepted["title_zh"] == "修复请求复制失败"
+    assert (
+        accepted.get("problem")
+        == {"first": first, "simplified": simplified, "reject": None}[choice]
+    )
+    assert stages == ["prose:card", "prose:card:readability", "prose:card:review"]
+
+
 def test_diagram_capacity_static_structure_and_wrong_position(tmp_path):
     batch, replies = fixture()
     report = assemble(batch, ReplayGenerator(replies))

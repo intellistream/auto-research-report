@@ -14,6 +14,8 @@
 | --- | --- | --- | --- |
 | `CollectCards` | 收齐 · 恢复顺序 | `TerminalCards`、`TerminalCards_1` | `RenderDraft` |
 
+启用 `--daily-report` 时，收齐的批次先交给 [WriteReportCards](write-report-cards.md)，再进入 RenderDraft。输入消息及收齐规则沿用本页接口。
+
 ## 职责与流程位置
 
 TerminalCards、TerminalCards_1 → CollectCards → RenderDraft。按run_id维护pending与completed，收到所有预期ID后一次性输出批次；EmptyBatch在预期ID为空时立即输出。它不进行推理环节分类。

@@ -125,12 +125,22 @@ class CardGraphResources:
 
 class _AgentNode(MapFunction):
     def __init__(
-        self, guard, demo=False, config=None, as_of=None, resources=None, agent=None, profile=None
+        self,
+        guard,
+        demo=False,
+        config=None,
+        as_of=None,
+        resources=None,
+        agent=None,
+        profile=None,
+        *,
+        targeted_rework=False,
     ):
         super().__init__()
         self.guard, self.demo, self.config, self.as_of = guard, demo, config, as_of
         self.injected_agent = agent
         self.profile = profile
+        self.targeted_rework = targeted_rework
         self.agents = {}
         self.connections = {}
         if resources is not None:

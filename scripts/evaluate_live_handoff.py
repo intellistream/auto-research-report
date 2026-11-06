@@ -153,7 +153,7 @@ def run(args):
     guard = LoopGuardConfig(
         max_rounds=3, max_tokens_per_card=80000, max_tool_calls_per_card=8, max_seconds_per_card=180
     )
-    config = ModelConfig.from_env("a100")
+    config = ModelConfig.from_env()
     write(
         args.output / "manifest.json",
         {

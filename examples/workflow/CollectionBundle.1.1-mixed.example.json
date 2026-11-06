@@ -17,8 +17,11 @@
         ],
         "credential_env": "GITHUB_TOKEN",
         "archive_pull_files": false,
-        "discovery_mode": "merged_window",
-        "performance_profile": "off"
+        "candidate_policy": "all",
+        "candidate_limit": 24,
+        "selected_records": null,
+        "discovery_cutoff": null,
+        "search_split_threshold": null
       },
       {
         "source_type": "arxiv",

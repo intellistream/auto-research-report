@@ -612,6 +612,35 @@ def test_material_dropped_by_budget_is_recorded_as_omitted(tmp_path):
     assert batch["search"]["omitted_materials"] == len(prepared.omitted)
 
 
+def test_long_pr_keeps_late_benchmark_with_baseline_and_complete_rows(tmp_path):
+    intro = "## Motivation\n\nRetain the CPU fallback.\n\n" + "Implementation notes. " * 200
+    results = (
+        "## Measured results\n\n4×GB200, main compared with CG + chunking.\n\n"
+        "### Throughput\n\nFixed prompts, output tok/s.\n\n"
+        "| Concurrency | main | CG |\n| --- | --- | --- |\n"
+        "| 16 | 4842 | 4827 |\n| 256 | 6599 | 24215 |\n"
+    )
+    fenced_example = "~~~markdown\n## Benchmark\n\n| throughput | old | new |\n|---|---|---|\n| test | 1 | 9 |\n~~~\n\n"
+    body = (intro + "\n\n" + fenced_example + results + "\n## Checklist\n\n").replace("\n", "\r\n")
+    bundle = collect(tmp_path, timed_handler(comments=False, body=body))
+    batch = SearchEvents(bundle, DAY, 20, max_chars_per_event=1000).execute()
+    prepared = PreparedInput.from_batch(batch)
+    (subject,) = prepared.subjects
+    items = [
+        attachment for attachment in prepared.evidence if attachment.event_id == subject.subject_id
+    ]
+    assert sum(len(a.item.text) for a in items) <= 1000
+    assert any("Retain the CPU fallback." in a.item.text for a in items)
+    (excerpt,) = (a for a in items if a.source_excerpt)
+    assert results.replace("\n", "\r\n").strip() in excerpt.item.text
+    span = excerpt.source_excerpt
+    source = next(
+        material for material in bundle.materials if material.material_id == span.material_id
+    )
+    assert excerpt.item.text == source.content[span.start : span.end]
+    assert excerpt.response_id == source.response_id
+
+
 def test_partial_collection_is_refused(tmp_path):
     partial = collect(tmp_path).model_copy(update={"status": "partial"})
     with pytest.raises(ValueError, match="incomplete"):
@@ -805,9 +834,10 @@ def test_collect_mode_fails_fast_before_spending_the_collection(tmp_path, monkey
     from sage_vllm_daily.cli import collection_request_for_run
     from sage_vllm_daily.orchestration.daily import run_pipeline
 
-    monkeypatch.delenv("SAGE_CODEX_API_KEY", raising=False)
+    monkeypatch.delenv("LONGCAT_API_KEY", raising=False)
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "longcat")
     root = tmp_path / "collections"
-    with pytest.raises(ValueError, match="SAGE_CODEX_API_KEY"):
+    with pytest.raises(ValueError, match="LONGCAT_API_KEY"):
         run_pipeline(
             None,
             DAY,
@@ -823,7 +853,8 @@ def test_collect_mode_reports_the_partial_archive_it_just_wrote(tmp_path, monkey
     from sage_vllm_daily.cli import collection_request_for_run
     from sage_vllm_daily.orchestration.daily import run_pipeline
 
-    monkeypatch.setenv("SAGE_CODEX_API_KEY", "test-key")
+    monkeypatch.setenv("LONGCAT_API_KEY", "test-key")
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "longcat")
     root = tmp_path / "collections"
     with pytest.raises(ValueError, match="incomplete") as error:
         run_pipeline(
@@ -848,7 +879,8 @@ def test_complete_collection_reaches_analysis_and_reports_the_model_failure(tmp_
     from sage_vllm_daily.operators.analysis.analyze import InitialAnalysisFailed
     from sage_vllm_daily.orchestration.daily import run_pipeline
 
-    monkeypatch.setenv("SAGE_CODEX_API_KEY", "test-key")
+    monkeypatch.setenv("LONGCAT_API_KEY", "test-key")
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "longcat")
     # No model endpoint is reachable in tests, so analysis must fail closed while the
     # checkpoint keeps the selected events and their evidence.
     with pytest.raises((InitialAnalysisFailed, OSError, RuntimeError)) as error:
@@ -877,3 +909,25 @@ def test_intraday_cutoff_is_explicit_and_serialized(tmp_path):
     assert PreparedInput.model_validate_json(prepared.model_dump_json()).evidence_as_of == cutoff
     with pytest.raises(ValueError):
         SearchEvents(bundle, DAY, as_of=cutoff.replace(tzinfo=None))
+
+
+def test_one_event_per_work_preserves_all_materials_and_audit(tmp_path):
+    bundle = collect(tmp_path)
+    original = SearchEvents(bundle, DAY).execute()
+    collapsed = SearchEvents(bundle, DAY, max_events=1, one_event_per_work=True).execute()
+    assert len(collapsed["events"]) == 1
+    selected = collapsed["events"][0]
+    assert selected == max(original["events"], key=lambda e: (e.occurred_at, e.event_id))
+    assert collapsed["snapshot"] == original["snapshot"]
+    assert set(collapsed["search"]["event_chains"][selected.event_id]) == {
+        e.event_id for e in original["events"]
+    }
+    assert {a.material_id for a in collapsed["evidence"]} == {
+        a.material_id for a in original["evidence"]
+    }
+    assert collapsed["search"]["raw_events"] == len(original["events"])
+    small = SearchEvents(
+        bundle, DAY, max_events=1, one_event_per_work=True, max_total_chars=1
+    ).execute()
+    assert small["search"]["max_total_chars"] == 8000
+    assert not small["omitted"]

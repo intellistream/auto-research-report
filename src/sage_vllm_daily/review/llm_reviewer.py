@@ -383,6 +383,7 @@ class LLMReviewer:
         profile: ReportProfile | None = None,
         max_retries: int = 1,
         max_units_per_group: int = 6,
+        check_positive_relevance: bool = False,
     ):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
@@ -392,6 +393,7 @@ class LLMReviewer:
         self.profile = profile if profile is not None else ReportProfile()
         self.max_retries = max_retries
         self.max_units_per_group = max_units_per_group
+        self.check_positive_relevance = check_positive_relevance
 
     def review(self, card: Card, *, budget: Budget) -> ReviewVerdict:
         if not isinstance(card, (EvidenceCard, EvidenceCardV2)):
@@ -410,7 +412,27 @@ class LLMReviewer:
         checks = {}
         issues = []
         reasons = []
-        for group, units in _groups(payload["units"], self.max_units_per_group):
+        groups = _groups(payload["units"], self.max_units_per_group)
+        analysis = card.analysis if isinstance(card, EvidenceCard) else card
+        if self.check_positive_relevance and analysis.relevant:
+            groups.insert(
+                0,
+                (
+                    "R1",
+                    [
+                        {
+                            "unit_id": "relevance",
+                            "field": "relevance",
+                            "content": {
+                                "relevant": True,
+                                "relevance_reason": analysis.relevance_reason,
+                            },
+                        }
+                    ],
+                ),
+            )
+        for group, units in groups:
+            group_input = {**payload, "units": units} if group == "R1" else payload
             group_system = system + f"\nReview group {group}: cover only the supplied units."
             group_client = copy(self.client)
             group_client.trace = _GroupTrace(self.client.trace, group)
@@ -428,7 +450,9 @@ class LLMReviewer:
                         result = harness.run_structured(
                             "review",
                             group_system,
-                            json.dumps(_group_payload(payload, group, pending), ensure_ascii=False),
+                            json.dumps(
+                                _group_payload(group_input, group, pending), ensure_ascii=False
+                            ),
                             schema,
                             budget,
                         )
@@ -511,6 +535,8 @@ class LLMReviewer:
                     )
                     if problem.target == "human":
                         reasons.append(problem.reason)
+            if group == "R1" and issues:
+                break
         return ReviewVerdict(
             card_id=card.card_id,
             round=card.round,

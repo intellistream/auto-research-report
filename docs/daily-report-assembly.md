@@ -21,7 +21,7 @@ sage-daily assemble-report --input examples/daily-report/input.json --responses 
 sage-daily assemble-report --input delivered-cards.json --model --output outputs/daily-report-model
 ```
 
-复用已有 ModelConfig、个人环境变量 SAGE_CODEX_API_KEY、LLMClient 和安全 trace。LLMClient.complete新增require_json参数，默认True保持所有原有Agent调用；仅整报归纳传False，接收完整正文，并继续检查正常结束、截断、凭据和预算。密钥不进入参数、源代码、报告或日志。默认 a100，可用 `--backend a6000`；仍遵循现有 SAGE_DAILY_BASE_URL/MODEL 配置。每个非空工程章一次调用，同时生成当天章首导语、分组和二级标题；非空论文章另一次只生成导语，仍直接列 P 条目；整报归纳另一次；没有审核调用、工具调用或模型重试。响应错误或超时明确结束，不等待人工，也不切换到旧报告冒充成功。
+组稿使用 LongCat，通过环境变量 `LONGCAT_API_KEY` 配置凭据。章首导语、二级分组和本日归纳按当天输入生成。生产卡片另外经过正文润色及关键事实检查，完整记录保存在运行目录。Word 使用「问题」「优化方法」「效果与边界」三段式，待核查条目与其他条目共用章节和分组，在条目末尾附「需要人工核查。」。
 
 网络确实需要已配置代理时，可显式增加 `--model-proxy http://127.0.0.1:7890`；该选项只作用于本次模型客户端，不继承任意环境代理，不改全局网络设置。无凭据代理 URL 才被接受。个人端点/代理不作为共享 CI 运行条件。
 
@@ -31,7 +31,7 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 实现分别在 daily_report/adapter.py、assembly.py、generation.py、diagram.py、render.py；公共模型在 contracts/daily_report.py。分章响应包含当天导语intro、动态分组关系与标题groups；归纳请求每项的上游章节与三段原文，直接输出完整中文正文，程序整体插入第一章。生成提示词作为包资源分发，母版与 PR26 的原始 SVG 字节一致；文档编号工具委托同一个运行实现，避免两份算法漂移。
 
-旧 `demo/run → RenderDraft → ReportReviewLoopOperator → SaveRun` 仍接旧 Card 和旧报告契约。新入口不会从旧 Card 虚构章节与三段正文，也不会先进入旧报告复核链。已有上游生产者尚未输出 report_content，因此本次接通的是“目标 Card 交付文件 → 新报告完整链”，不是声称旧采集到新报告的生产全链已经接通。待真实生产者增加这个对象后即可直接交付；不以重构 Research/Review/Search、论文分析或 harness 为前提。
+生产路径为 `run --daily-report`。卡片审查结束后由 WriteReportCards 写入正文和凭据，SaveRun 保存交付文件后再调用十章组稿。也可以用 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 从已有卡片及相邻写作凭据开始。独立入口的旧分析兼容需要显式指定 `--allow-legacy-analysis`。
 
 ## 输出、失败与检查边界
 

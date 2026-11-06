@@ -137,6 +137,18 @@ def test_search_uses_explicit_body_version_without_relaxing_rest_cutoff(card):
     )
 
 
+def test_search_admits_a_missing_experiment_condition(card, monkeypatch):
+    search = agent(card, max_tool_calls_per_round=1)
+    monkeypatch.setattr(search, "_read", lambda *args: [item(text="Hardware: AMD MI355X")])
+    gap = ReviewIssue.model_validate(
+        issue(card).model_dump(exclude={"fingerprint"})
+        | {"field": "conditions", "issue_type": "condition_missing", "source": "rule"}
+    )
+    items, outcomes = search.search(card, [gap], 1)
+    assert [e.text for e in items] == ["Hardware: AMD MI355X"]
+    assert [o.issue_id for o in outcomes if o.found] == [gap.issue_id]
+
+
 def test_search_cannot_use_later_body_observation(card):
     observation = github.PRBodyObservation(
         url=f"https://github.com/{card.event.repository}/pull/{card.event.pr_number}",
@@ -615,7 +627,7 @@ def test_actual_live_agents_share_budget_trace_and_complete_loop(
         source.write_text(json.dumps(data), encoding="utf-8")
         monkeypatch.setattr(
             "sage_vllm_daily.orchestration.daily.personal_api_key",
-            lambda: "offline-test-credential",
+            lambda config=None: "offline-test-credential",
         )
         monkeypatch.setattr(ModelConfig, "from_env", lambda backend: CONFIG)
         destination = pipeline.run_pipeline(

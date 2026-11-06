@@ -12,10 +12,32 @@ from sage_vllm_daily.retrieval.contracts import (
     Failure,
     GitHubMetadata,
     Material,
+    QueryTrace,
     SourceEvent,
     SourceRecord,
 )
-from sage_vllm_daily.retrieval.relevance import gate_decision
+
+# What a candidate's detail supports. Only ADMITTED becomes a record. OUTSIDE is a
+# legitimate exclusion and is counted, never failed. The rest are failures, because the
+# candidate's eligibility could not be established from the evidence that was paid for —
+# and a candidate that cannot be verified must not disappear as if it had not existed.
+ADMITTED = "admitted"
+OUTSIDE = "outside_window"
+IDENTITY_MISMATCH = "identity_mismatch"
+IDENTITY_MISSING = "identity_missing"
+INVALID_TIME = "invalid_merged_at"
+
+VERDICT_CODES = {
+    IDENTITY_MISMATCH: "detail_identity_mismatch",
+    IDENTITY_MISSING: "detail_identity_missing",
+    INVALID_TIME: "invalid_merged_at",
+}
+
+VERDICT_MESSAGES = {
+    IDENTITY_MISMATCH: "detail names another pull request",
+    IDENTITY_MISSING: "detail lacks the number field",
+    INVALID_TIME: "invalid merged at: missing, malformed or timezone-free",
+}
 
 
 def timestamp(value):
@@ -23,25 +45,6 @@ def timestamp(value):
     if result.tzinfo is None:
         raise ValueError("Timezone required")
     return result.astimezone(timezone.utc)
-
-
-def proven_merges(window, payloads):
-    """Split archived PR details into in-window merges and unusable merge timestamps.
-
-    Returns ``(proven, unusable)`` keyed by ``(repository, number)``. A candidate that
-    is in neither set either has no detail at all or a detail naming another pull
-    request; the caller decides whether that is a fetch failure or a shape failure.
-    """
-    proven, unusable = set(), set()
-    for key, payload in payloads.items():
-        if not isinstance(payload, dict) or payload.get("number") != key[1]:
-            continue
-        try:
-            if merged_in_window(payload, window):
-                proven.add(key)
-        except ValueError:
-            unusable.add(key)
-    return proven, unusable
 
 
 def merged_in_window(payload, window):
@@ -54,21 +57,64 @@ def merged_in_window(payload, window):
     return window.contains(merged)
 
 
+def detail_verdict(window, number, payload):
+    """One archived detail response -> one verdict. Never raises.
+
+    The caller turns a non-admitted verdict into a `Failure` carrying the response id,
+    so the reason survives in the archive without the collector having to remember it.
+    """
+    if not isinstance(payload, dict) or "number" not in payload:
+        return IDENTITY_MISSING
+    if payload["number"] != number:
+        return IDENTITY_MISMATCH
+    try:
+        inside = merged_in_window(payload, window)
+    except ValueError:
+        return INVALID_TIME
+    return ADMITTED if inside else OUTSIDE
+
+
 def read_body(root: Path, raw):
     if not raw.body_sha256:
         return None
     return json.loads((root / "raw/sha256" / f"{raw.body_sha256}.json").read_bytes())
 
 
-def scan_candidates(bundle, root: Path):
-    """One pass over the archived search pages.
+def fan_out_observed(by_path, repository, number):
+    """True when at least one of the five fanned-out endpoints was archived.
 
-    Returns the queries that found each candidate and the item itself, so the gate and
-    the normalizer read the same bytes instead of walking every page twice.
+    Distinguishes "the detail was admitted and the record was reserved" from "the detail
+    was archived, then the record budget ran out". A pull request that was merged always
+    has at least one endpoint with content, so silence here means the fan-out never ran.
     """
+    return any(
+        f"/repos/{repository}/{kind}/{number}/{end}" in by_path
+        for kind, end in (
+            ("issues", "timeline"),
+            ("issues", "comments"),
+            ("pulls", "reviews"),
+            ("pulls", "comments"),
+            ("pulls", "commits"),
+        )
+    )
+
+
+def merge_time(item):
+    value = item.get("pull_request", {}).get("merged_at") or item.get("merged_at")
+    if not isinstance(value, str):
+        raise ValueError("Merged search item lacks merged_at")
+    return timestamp(value)
+
+
+def query_items(bundle: CollectionBundle, root: Path):
     raws = {r.response_id: r for r in bundle.raw_responses}
-    queries_by_key, items_by_key = {}, {}
+    source = next(s for s in bundle.request.sources if s.source_type == "github")
+    merged_only = source.discovery_scope == "merged"
     for query in bundle.queries:
+        if not isinstance(query, QueryTrace):
+            continue
+        if merged_only and (query.qualifier != "merged" or query.status != "complete"):
+            continue
         for rid in query.response_ids:
             payload = read_body(root, raws[rid])
             if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
@@ -79,46 +125,78 @@ def scan_candidates(bundle, root: Path):
                 number = item.get("number")
                 if not isinstance(number, int) or number < 1:
                     continue
-                key = (query.repository, number)
-                queries_by_key.setdefault(key, set()).add(query.query_id)
-                items_by_key.setdefault(key, item)
-    return queries_by_key, items_by_key
+                if merged_only:
+                    # A search item without a merge time is not evidence of being outside
+                    # the window. Dropping it here would lose the candidate before its
+                    # detail is read, so it is yielded and the detail decides — exactly
+                    # the same rule the collector follows.
+                    try:
+                        outside = not bundle.request.window.contains(merge_time(item))
+                    except ValueError:
+                        outside = False
+                    if outside:
+                        continue
+                yield query, item
 
 
-def skipped_from(request, items):
-    """Candidates the performance profile declines to fetch, decided from the same bytes.
+def candidate_queries(bundle: CollectionBundle, root: Path):
+    candidates = {}
+    for query, item in query_items(bundle, root):
+        candidates.setdefault((query.repository, item["number"]), set()).add(query.query_id)
+    for raw, repository in supplemental_search(bundle):
+        payload = read_body(root, raw)
+        for item in payload.get("items", []):
+            if isinstance(item, dict) and type(item.get("number")) is int and item["number"] > 0:
+                candidates.setdefault((repository, item["number"]), set())
+    return candidates
 
-    Returns key -> reason terms, so the archive records *why* a candidate was skipped
-    instead of only that it was.
-    """
-    decisions = {key: gate_decision(request, item) for key, item in items.items()}
-    return {key: reasons for key, reasons in decisions.items() if reasons}
+
+def supplemental_search(bundle):
+    from sage_vllm_daily.retrieval.replay_github import _query_of
+
+    source = next(s for s in bundle.request.sources if s.source_type == "github")
+    if source.discovery_scope == "merged":
+        return
+    window = bundle.request.window
+    for raw in bundle.raw_responses:
+        if raw.query_id is not None or raw.origin != "cache" or raw.error or raw.status_code != 200:
+            continue
+        query = _query_of(raw)
+        if query is None:
+            continue
+        repo, qualifier, start, end = query
+        upper = source.discovery_cutoff if qualifier == "updated" else window.end_exclusive
+        if (
+            repo not in source.repositories
+            or upper is None
+            or not window.start <= start <= end <= upper
+        ):
+            raise ValueError("Supplemental discovery is outside declared search scope")
+        yield raw, repo
 
 
 def normalize(bundle: CollectionBundle, root: Path):
     import httpx
 
-    candidates, items = scan_candidates(bundle, root)
+    from sage_vllm_daily.retrieval.candidate_policy import select_candidates
+
+    candidates = candidate_queries(bundle, root)
+    _, decisions = select_candidates(bundle, root, candidates)
     by_path = {}
     for raw in bundle.raw_responses:
         if raw.status_code == 200 and raw.error is None and raw.body_sha256:
             by_path.setdefault(httpx.URL(str(raw.url)).path, []).append(raw)
     source = next(source for source in bundle.request.sources if source.source_type == "github")
-    merged_window = source.discovery_mode == "merged_window"
+    merged_scope = source.discovery_scope == "merged"
+    # A run that stopped on `max_records` already recorded one range failure; the
+    # candidates behind it were never requested and must not each become a failure row.
+    budget_truncated = any(f.code == "record_budget" for f in bundle.failures)
+    failed_scopes = {f.scope for f in bundle.failures if f.source_type == "github"}
 
     def detail_of(repository, number):
         raws = by_path.get(f"/repos/{repository}/pulls/{number}", [])
         return raws[-1] if raws else None
 
-    # Eligibility is decided once, from archived bytes, and the same two sets drive the
-    # per-candidate branches below. Replay recomputes them identically.
-    proven, unusable = set(), set()
-    if merged_window:
-        payloads = {key: read_body(root, detail_of(*key)) for key in items if detail_of(*key)}
-        proven, unusable = proven_merges(bundle.request.window, payloads)
-        skipped = skipped_from(bundle.request, {key: items[key] for key in proven})
-    else:
-        skipped = skipped_from(bundle.request, items)
     records, materials, events, discoveries, failures = [], [], [], [], []
     versioned_patches = any(
         source.source_type == "github" and source.versioned_patch_evidence
@@ -126,63 +204,81 @@ def normalize(bundle: CollectionBundle, root: Path):
     )
     for (repository, number), queries in sorted(candidates.items()):
         record_id = f"github:pull:{repository}:{number}"
-        path = f"/repos/{repository}/pulls/{number}"
-        detail_raws = by_path.get(path, [])
-        if not detail_raws:
+        decision = decisions.get((repository, number))
+        if decision is not None and not decision.selected:
             discoveries.append(
                 Discovery(
                     record_id=record_id,
                     query_ids=sorted(queries),
-                    resolution=(
-                        "skipped_by_profile" if (repository, number) in skipped else "fetch_failed"
-                    ),
-                    reasons=list(skipped.get((repository, number), ())),
+                    resolution="excluded_by_policy",
+                    candidate_decision=decision,
                 )
             )
             continue
-        if merged_window:
-            key = (repository, number)
-            if key in unusable:
+        path = f"/repos/{repository}/pulls/{number}"
+        detail_raws = by_path.get(path, [])
+        if not detail_raws:
+            # No detail was archived. Either a recorded failure already names this
+            # candidate, or the record budget truncated the plan — and otherwise a
+            # candidate that search returned was dropped without an explanation, which
+            # is precisely the silent loss this path exists to prevent.
+            if not budget_truncated and record_id not in failed_scopes:
                 failures.append(
                     Failure(
                         source_type="github",
                         scope=record_id,
-                        code="invalid_merged_at",
-                        message="invalid merged at",
+                        code="detail_missing",
+                        message="candidate discovered but no detail response was archived",
+                    )
+                )
+            discoveries.append(
+                Discovery(
+                    record_id=record_id,
+                    query_ids=sorted(queries),
+                    resolution="fetch_failed",
+                    candidate_decision=decision,
+                )
+            )
+            continue
+        if merged_scope:
+            verdict = detail_verdict(
+                bundle.request.window, number, read_body(root, detail_raws[-1])
+            )
+            if verdict == OUTSIDE:
+                # Legitimate: search admitted it, the authoritative timestamp did not.
+                continue
+            if verdict != ADMITTED:
+                failures.append(
+                    Failure(
+                        source_type="github",
+                        scope=record_id,
+                        code=VERDICT_CODES[verdict],
+                        message=VERDICT_MESSAGES[verdict],
                         response_id=detail_raws[-1].response_id,
                     )
                 )
                 discoveries.append(
                     Discovery(
-                        record_id=record_id, query_ids=sorted(queries), resolution="fetch_failed"
-                    )
-                )
-                continue
-            if key not in proven:
-                # The search said "merged in this window"; the detail says otherwise, or
-                # names another pull request (reported below by the shape check). Neither
-                # is a record, and neither may be counted as a successful empty result.
-                continue
-            if key in skipped:
-                discoveries.append(
-                    Discovery(
                         record_id=record_id,
                         query_ids=sorted(queries),
-                        resolution="skipped_by_profile",
-                        reasons=list(skipped[key]),
+                        resolution="fetch_failed",
+                        candidate_decision=decision,
                     )
                 )
                 continue
-            if any(
-                f.code == "record_budget" and f.response_id == detail_raws[-1].response_id
-                for f in bundle.failures
-            ):
-                discoveries.append(
-                    Discovery(
-                        record_id=record_id, query_ids=sorted(queries), resolution="fetch_failed"
-                    )
+        if budget_truncated and not fan_out_observed(by_path, repository, number):
+            # The detail was archived but the fan-out never ran, so the record was never
+            # reserved. The candidate keeps its discovery entry and is not a record; the
+            # single range failure already explains the truncation, so this adds no noise.
+            discoveries.append(
+                Discovery(
+                    record_id=record_id,
+                    query_ids=sorted(queries),
+                    resolution="fetch_failed",
+                    candidate_decision=decision,
                 )
-                continue
+            )
+            continue
         try:
             record, item_materials, item_events = normalize_pr(
                 bundle.request.window,
@@ -204,7 +300,12 @@ def normalize(bundle: CollectionBundle, root: Path):
                 )
             )
             discoveries.append(
-                Discovery(record_id=record_id, query_ids=sorted(queries), resolution="fetch_failed")
+                Discovery(
+                    record_id=record_id,
+                    query_ids=sorted(queries),
+                    resolution="fetch_failed",
+                    candidate_decision=decision,
+                )
             )
             continue
         records.append(record)
@@ -219,6 +320,7 @@ def normalize(bundle: CollectionBundle, root: Path):
                     if any(e.date_membership == "in_window" for e in item_events)
                     else "no_supported_event_found"
                 ),
+                candidate_decision=decision,
             )
         )
     return (

@@ -19,9 +19,15 @@ SOURCE_PROTOCOLS = {"github": API_VERSION, "arxiv": "arxiv-atom-v1"}
 def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
     records = {r.record_id: r for r in bundle.records}
     materials = {m.material_id: m for m in bundle.materials}
+    merged = any(
+        source.source_type == "github" and source.discovery_scope == "merged"
+        for source in bundle.request.sources
+    )
     events = []
     for event in bundle.events:
         if event.source_type != "github" or event.date_membership != "in_window":
+            continue
+        if merged and event.event_type != "merged":
             continue
         record = records[event.record_id]
         selected = [materials[mid] for mid in event.material_ids]
@@ -47,9 +53,14 @@ def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
             )
         )
     return Snapshot(
-        collection_complete=bundle.status == "complete",
+        collection_complete=bundle.status == "complete" or bundle.complete_merge_discovery,
         collection_notes=[
             *bundle.coverage_limitations,
+            *(
+                ["Merged PR inventory is complete; individual detail collection is incomplete."]
+                if bundle.complete_merge_discovery and bundle.status != "complete"
+                else []
+            ),
             "v1 compatibility export loses typed event metadata; use collection.json for research.",
             "Only GitHub records are exported; arXiv papers are not represented as RawEvent.",
             "Current source text must not be represented as historical cutoff text.",

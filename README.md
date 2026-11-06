@@ -27,7 +27,7 @@
 
 这里的**算子**是数据处理节点，例如筛选、分析或审查。**卡片**是一个结构化分析记录：旧快照链中对应事件，采集包链中对应 PR，并保留该 PR 当日全部入选事件及所分析 base/head 版本；多张卡片最终汇总成一份日报。
 
-最近核对：**2026-11-02**，与 [`run_pipeline()`](src/sage_vllm_daily/orchestration/daily.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/orchestration/review.py) 的实际接线一致，共 16 个执行算子、17 条连接。当前全部算子并行度为 1。代码按四个子流程拆分，接线保持一致；旧 pipeline.py 和 review/graph.py 保留兼容导出。
+最近核对 **2026-11-06**。下图展示以快照为输入且未开启 `--daily-report` 的执行路径，共 16 个执行算子、17 条连接，当前并行度为 1。生产日报在 `CollectCards` 与 `RenderDraft` 之间插入 [`WriteReportCards`](docs/operators/report/write-report-cards.md)，并在 `SaveRun` 后组装十章 Word 日报。实际接线见 [`run_pipeline()`](src/sage_vllm_daily/orchestration/daily.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/orchestration/review.py)。
 
 <!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
 ![当前算子图：主流程从左向右，旁路在上、返工循环在下](docs/images/current-operator-graph.svg)
@@ -136,18 +136,20 @@ sage-daily demo --date 2026-10-24
 
 ## 使用真实模型
 
-默认模型 `Qwen/Qwen3.5-35B-A3B`；默认地址 A100 `https://a100-engine.sage.org.ai/v1`，备用 A6000 `https://a6000-engine.sage.org.ai/v1`。把个人密钥放在 `SAGE_CODEX_API_KEY` 环境变量中；密钥不得进入 Git、命令参数、样例或日志，CLI 不会读取 `.env`。
+GitHub 的 `run --collect` 现在默认先确认报告日范围、筛选性能相关性，再补齐选中 PR 的缺失材料。可用 `--reuse-collection PATH` 复用现成或中断归档；不再默认先对全部候选完整取材。范围、筛选理由与缓存边界见 [SearchEvents 分阶段取材](docs/search-events-planning.md)。`--search-scope all` 显式选择全量详细取材，旧 `--performance-candidates N` 保留为兼容限额策略。
+
+默认后端 `longcat`、模型 `LongCat-2.5`，HTTP 基地址为 `https://api.longcat.chat/openai/v1`。密钥只从 `LONGCAT_API_KEY` 环境变量读取，CLI 不会读取 `.env`。旧 Qwen 后端可显式选择 `--backend a100` 或 `--backend a6000`，使用独立的 `SAGE_CODEX_API_KEY`。迁移时清理旧 `SAGE_DAILY_MODEL` 和 `SAGE_DAILY_BASE_URL` 覆盖；详见 [LongCat 配置与验证边界](docs/longcat.md)。
 
 ```bash
 # 真实模型分析合成输入（输出仍标注合成样例）
-sage-daily demo --date 2026-10-24 --analyzer llm --backend a100
+sage-daily demo --date 2026-10-24 --analyzer llm --backend longcat
 
 # 分析真实快照；真实运行建议显式放宽每卡预算（见下）
-sage-daily run --input data/snapshot.json --date 2026-10-24 --backend a100 \
+sage-daily run --input data/snapshot.json --date 2026-10-24 --backend longcat \
   --max-tokens-per-card 200000 --max-seconds-per-card 900
 ```
 
-**每卡预算**：默认 16384 token、16 次工具调用、120 秒。真实模型实测每卡约 50–80k token、30–40 秒，默认值会让多数卡因预算升级，所以真实运行需显式放宽（`--max-tokens-per-card`、`--max-tool-calls-per-card`、`--max-seconds-per-card`）。轮数兜底默认 8，可用 `--max-review-rounds` 调整；`--no-review` 跳过卡片审查。默认每次最多 20 个事件（`--max-events`），超过会明确失败。`SAGE_DAILY_BASE_URL` 会覆盖 `--backend`。
+**每卡预算**：默认 16384 token、16 次工具调用、120 秒。此前 Qwen 实测每卡约 50–80k token（不是 LongCat 实测）、30–40 秒，默认值会让多数卡因预算升级，所以真实运行需显式放宽（`--max-tokens-per-card`、`--max-tool-calls-per-card`、`--max-seconds-per-card`）。轮数兜底默认 8，可用 `--max-review-rounds` 调整；`--no-review` 跳过卡片审查。默认每次最多 20 个事件（`--max-events`），超过会明确失败。`SAGE_DAILY_BASE_URL` 会覆盖 `--backend`。
 
 ## 评估与证据校验
 
@@ -212,7 +214,11 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 ## 已交付 Card 的十章日报初版
 
-`assemble-report` 已接通目标交付文件到当天章首导语、动态分组、程序验证、固定母版填号与 Markdown/Word 导出。见[运行说明](docs/daily-report-assembly.md)及[暂定接口](docs/contracts/daily-report.md)。生产入口已接通：`run --daily-report` 或 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model`。完整正文优先采用 Card.report_content.text，缺失时明确标记已有分析投影。见[生产接口](docs/contracts/agent-report-handoff.md#2026-11-04-生产链集成)。
+全日运行可显式启用 `run --one-event-per-work --continue-on-analysis-error --daily-report`：前者在日期/截止时间筛选后，每个仓库 PR 只分析最新事件，`--max-events` 此时按工作数计；完整输入保留在 `snapshot.json`，合并映射与原始事件数写入 `search.json`。该模式仍保持每卡 8000 字符上限，仅将全批证据容量扩展到所选工作数乘以每卡上限，避免先到事件用尽全局额度。
+
+`--continue-on-analysis-error` 保留成功卡片进入原审查图；初始失败不伪造卡片，也不放宽审查规则。失败 checkpoint 和 trace 留在同名 `.failed` 目录，运行根目录及日报目录均写出 `analysis-failures.json`，独立 diagnostics.json / diagnostics.md 保留全部失败事件与错误类型，Word 开篇仅显示中文数量。存在初始失败时根报告为 `partial_draft` 且报告审查升级；日报有可用卡片时为 `partial_draft`，全部无可用卡片时为 `no_cards`。默认仍遇初始分析失败即停止。单独重新组装时可传 `assemble-report --analysis-failures PATH` 保留该范围说明；卡片本身不变。
+
+`run --daily-report` 使用 LongCat 完成分析、审查、分步写作与组稿，按参考日报的十章模板导出 Markdown 和 Word。`assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 可从已有卡片单独组稿，严格校验相邻 `writing-audit.json` 中绑定输入和正文的凭据，也可通过 `--writing-audit PATH` 指定。正文按「问题」「优化方法」「效果与边界」组织。需要核查的条目仍进入对应的一、二级标题，条目末尾附「需要人工核查。」。写作诊断保存在 `diagnostics.json` 和 `diagnostics.md`。详见[运行说明](docs/daily-report-assembly.md)和[交接契约](docs/contracts/agent-report-handoff.md#2026-11-04-生产链集成)。
 
 初版输入0.1、报告/冻结响应0.3。正文只按交付章节收录，图中多位置不复制正文；输入的跨条目引用使用稳定PR身份。分组、标题、导语及归纳仍有语义质量问题，详见运行说明中的已知限制；当前保持Draft。
 

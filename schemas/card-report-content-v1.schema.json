@@ -20,6 +20,63 @@
       "title": "LabeledValue",
       "type": "object"
     },
+    "ReadingSeries": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "minItems": 2,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "label",
+        "values"
+      ],
+      "title": "ReadingSeries",
+      "type": "object"
+    },
+    "RepeatedComparison": {
+      "additionalProperties": false,
+      "properties": {
+        "unit": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Unit",
+          "type": "string"
+        },
+        "baseline": {
+          "$ref": "#/$defs/ReadingSeries"
+        },
+        "candidate": {
+          "$ref": "#/$defs/ReadingSeries"
+        }
+      },
+      "required": [
+        "unit",
+        "baseline",
+        "candidate"
+      ],
+      "title": "RepeatedComparison",
+      "type": "object"
+    },
     "ResultContext": {
       "additionalProperties": false,
       "properties": {
@@ -117,7 +174,8 @@
           "enum": [
             "comparison",
             "observation",
-            "statement"
+            "statement",
+            "repeated_comparison"
           ],
           "title": "Kind",
           "type": "string"
@@ -218,6 +276,17 @@
           ],
           "default": null,
           "title": "Predicate"
+        },
+        "repeated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepeatedComparison"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [

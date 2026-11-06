@@ -17,7 +17,7 @@ def test_daily_discovery_uses_only_half_open_merged_queries(tmp_path):
         )
 
     window = Window.for_day(date(2026, 11, 6))
-    request = RetrievalRequest(window=window, sources=[GitHubSource()])
+    request = RetrievalRequest(window=window, sources=[GitHubSource(discovery_scope="merged")])
     with httpx.Client(transport=httpx.MockTransport(responder)) as client:
         result = collect_github(
             request,
@@ -30,9 +30,11 @@ def test_daily_discovery_uses_only_half_open_merged_queries(tmp_path):
     assert len(requests) == 2
     for request in requests:
         query = request.url.params["q"]
-        assert "is:pr is:merged" in query
-        assert "merged:>=2026-11-05T16:00:00Z" in query
-        assert "merged:<2026-11-06T16:00:00Z" in query
+        # One range qualifier, inclusive end derived from the half-open window. Two
+        # `merged:` qualifiers in one query silently cancel the date constraint.
+        assert query.count("merged:") == 1
+        assert "merged:>=2026" not in query and "merged:<2026" not in query
+        assert "merged:2026-11-05T16:00:00Z..2026-11-06T15:59:59Z" in query
         assert all(word not in query for word in ("created:", "closed:", "updated:"))
     assert {query.repository for query in result.queries} == {
         "vllm-project/vllm",
@@ -43,7 +45,9 @@ def test_daily_discovery_uses_only_half_open_merged_queries(tmp_path):
 def test_merged_empty_archive_replays(tmp_path):
     from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
 
-    request = RetrievalRequest(window=Window.for_day(date(2026, 11, 6)), sources=[GitHubSource()])
+    request = RetrievalRequest(
+        window=Window.for_day(date(2026, 11, 6)), sources=[GitHubSource(discovery_scope="merged")]
+    )
     with httpx.Client(
         transport=httpx.MockTransport(
             lambda _: httpx.Response(
@@ -103,9 +107,7 @@ def test_detail_merged_at_filters_before_deep_retrieval_and_replays(tmp_path):
 
     request = RetrievalRequest(
         window=Window.for_day(date(2026, 11, 6)),
-        sources=[
-            GitHubSource(repositories=["vllm-project/vllm"], performance_profile="performance")
-        ],
+        sources=[GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged")],
         budget=Budget(max_requests=100),
     )
     staging = tmp_path / "staging"
@@ -139,7 +141,7 @@ def test_outside_merge_does_not_consume_shared_arxiv_record_budget(tmp_path):
     req = RetrievalRequest(
         window=window,
         sources=[
-            GitHubSource(repositories=["vllm-project/vllm"]),
+            GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged"),
             ArxivSource(queries=['all:"x"']),
         ],
         budget=Budget(max_records=1),
@@ -208,7 +210,7 @@ def test_missing_merge_time_failure_cannot_be_erased_from_archive(tmp_path):
 
     request = RetrievalRequest(
         window=Window.for_day(date(2026, 10, 24)),
-        sources=[GitHubSource(repositories=["vllm-project/vllm"])],
+        sources=[GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged")],
     )
     with httpx.Client(transport=httpx.MockTransport(responder)) as client:
         bundle = collect_github(
@@ -235,7 +237,7 @@ def test_new_half_open_trace_rejects_legacy_inclusive_url(tmp_path):
 
     request = RetrievalRequest(
         window=Window.for_day(date(2026, 11, 6)),
-        sources=[GitHubSource(repositories=["vllm-project/vllm"])],
+        sources=[GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged")],
     )
     with httpx.Client(
         transport=httpx.MockTransport(
@@ -298,7 +300,7 @@ def _one_candidate(tmp_path, *, zone, merged_at, created_at="2026-11-01T00:00:00
 
     request = RetrievalRequest(
         window=Window.for_day(DAY, zone),
-        sources=[GitHubSource(repositories=["vllm-project/vllm"])],
+        sources=[GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged")],
     )
     with httpx.Client(transport=httpx.MockTransport(responder)) as client:
         return collect_github(
@@ -365,11 +367,14 @@ def test_creation_time_does_not_decide_membership(tmp_path, zone):
     assert not inside_creation.records, "created today but merged before the window is out"
 
 
-def test_the_gate_never_sees_a_pull_request_that_was_not_merged_in_window(tmp_path):
-    """Order is: merged discovery -> merged_at proof -> gate -> fan-out."""
+def test_merged_search_false_positive_never_reaches_the_fan_out(tmp_path):
+    """Order is: merged discovery -> merged_at proof -> reservation -> fan-out."""
     from test_github_retrieval import pr
 
+    requests = []
+
     def responder(request):
+        requests.append(request.url.path)
         if request.url.path == "/search/issues":
             return httpx.Response(
                 200,
@@ -377,23 +382,23 @@ def test_the_gate_never_sees_a_pull_request_that_was_not_merged_in_window(tmp_pa
                     "total_count": 2,
                     "incomplete_results": False,
                     "items": [
-                        {"number": 1, "title": "[Doc] Rewrite the KV cache guide"},
-                        {"number": 2, "title": "[Doc] Rewrite the KV cache guide"},
+                        {"number": 1, "title": "Speed up the KV cache"},
+                        {"number": 2, "title": "Speed up the KV cache"},
                     ],
                 },
             )
-        row = pr(int(request.url.path.rsplit("/", 1)[-1]))
-        # Pull request 2 is a search false positive: merged the previous day.
-        row.update(
-            merged_at="2026-11-05T08:00:00Z" if row["number"] == 2 else "2026-11-06T08:00:00Z"
-        )
-        return httpx.Response(200, json=row)
+        if request.url.path.count("/") == 5 and "/pulls/" in request.url.path:
+            row = pr(int(request.url.path.rsplit("/", 1)[-1]))
+            # Pull request 2 is a search false positive: merged the previous day.
+            row.update(
+                merged_at="2026-11-05T08:00:00Z" if row["number"] == 2 else "2026-11-06T08:00:00Z"
+            )
+            return httpx.Response(200, json=row)
+        return httpx.Response(200, json=[])
 
     request = RetrievalRequest(
         window=Window.for_day(DAY),
-        sources=[
-            GitHubSource(repositories=["vllm-project/vllm"], performance_profile="performance")
-        ],
+        sources=[GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged")],
     )
     with httpx.Client(transport=httpx.MockTransport(responder)) as client:
         bundle = collect_github(
@@ -403,9 +408,8 @@ def test_the_gate_never_sees_a_pull_request_that_was_not_merged_in_window(tmp_pa
             now=lambda: datetime(2026, 11, 9, tzinfo=timezone.utc),
             sleep=lambda _: None,
         )
-    by_record = {d.record_id: d for d in bundle.discoveries}
-    skipped = "github:pull:vllm-project/vllm:1"
-    out_of_window = "github:pull:vllm-project/vllm:2"
-    assert by_record[skipped].resolution == "skipped_by_profile"
-    assert out_of_window not in by_record, "an unmerged-in-window PR never reaches the gate"
+    assert [r.metadata.pr_number for r in bundle.records] == [1]
+    assert not any("/pulls/2/reviews" in path for path in requests)
+    assert not any("/pulls/2/commits" in path for path in requests)
+    assert "github:pull:vllm-project/vllm:2" not in {d.record_id for d in bundle.discoveries}
     assert any("merged_at outside the window" in note for note in bundle.coverage_limitations)

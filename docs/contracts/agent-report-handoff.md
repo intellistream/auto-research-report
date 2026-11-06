@@ -29,7 +29,7 @@ Schema：[report-section-v1](../../schemas/report-section-v1.schema.json)。最�
 
 Agent在Card顶层新增可空字段 `report_content`，其中 `schema_version="1.0"`。新写作路径应使用 `assemble_report_card` 输出Card；已有装配结果用 `attach_report_content` 写入。报告生成可直接读取 `card.report_content.text`，不必再从analysis重新组织一遍正文。
 
-旧Card不含该字段时按null读取，报告仍兼容原有analysis投影。旧分析入口不会凭空生成结构化packet；调用新写作出口才会填充report_content。字段存在不修改审查状态，报告现有的相关性和放行规则继续使用。
+生产日报要求有效的 `report_content` 与绑定当前输入及正文的 `writing-audit.json` 凭据。缺失或过期时停止交接，不能自动投影 analysis。旧卡只有显式使用 `assemble-report --allow-legacy-analysis` 才允许兼容投影；该模式在覆盖说明与 manifest 标记为 legacy。字段存在不修改上游审查状态。
 
 | 要做的事 | 接口字段 |
 |---|---|
@@ -107,27 +107,29 @@ cards = [EvidenceCard.model_validate_json(line)
          for line in Path("cards.jsonl").read_text(encoding="utf-8").splitlines()
          if line.strip()]
 
-for card in cards:
-    if not card.analysis.relevant or card.review_status != "auto_passed":
-        continue
-    if card.report_content is not None:
-        body = card.report_content.text
-        units = card.report_content.packet.units
-        contexts = {c.context_id: c for c in card.report_content.packet.contexts}
-        # caozhe在此决定关联、栏目、排序和版式。
-    else:
-        # 旧Card按现有analysis字段组稿；不要假定packet已经存在。
-        body = card.analysis.performance_summary
+# 推荐直接使用严格适配器；先依据栏目与上游状态选卡，再核验全部凭据。
+import json
+from datetime import date
+from sage_vllm_daily.daily_report.production import production_input
+
+receipts = json.loads(Path("writing-audit.json").read_text(encoding="utf-8"))
+batch, selection = production_input(cards, date(2026, 11, 4), writing_audit=receipts)
+for delivered in batch.cards:
+    body = delivered["display_content"]["body"]
+    # 排版只能保留原正文，不重新推导结果。
+
+# 生产命令会将 selection 与完整审计记录保存到 diagnostics.json / diagnostics.md。
+# 写作失败项见 selection.pending_entries；不得从 analysis 补回正文。
 ```
 
-当前实际路径已接通：`CollectCards → ReviewedBatch.cards → RenderDraft → ReportEntry.body → ReportReviewLoopOperator → SaveRun`。
+当前实际路径已接通：`CollectCards → WriteReportCards（daily-report）→ ReviewedBatch.cards → RenderDraft → ReportEntry.body → ReportReviewLoopOperator → SaveRun`。
 
 - `cards.jsonl`：每行完整Card，包括正文、packet、spans与全部原有字段。
 - `report.json`：`sections[].entries[].body`保留已放行卡片正文。正文已有时不再把旧analysis的问题/机制/性能/限制重复投影为另一套正文；来源、日期等元数据仍保留。
 - `report.md`：渲染body并进行必要的Markdown/HTML转义。
 - `review_log.jsonl` / `trace.jsonl`：运行过程与调用追踪，供排查问题，不作为业务正文。
 
-报告审查检查body与Card是否一致；正文被改写时会像其他字段一样触发修复。没有report_content的旧卡保持原路径。`CardMessage`是进程内对象，不作为JSON接口传给报告环节。
+报告审查检查body与Card是否一致；正文被改写时会像其他字段一样触发修复。生产日报没有有效 report_content 与写作凭据时停止。独立日报组稿的旧分析兼容必须显式传 `--allow-legacy-analysis`（Python 为 `allow_legacy_analysis=True`）；不启用 `--daily-report` 的旧根报告属于独立历史路径，不作为生产日报交接。`CardMessage`是进程内对象，不作为JSON接口传给报告环节。
 
 ## 可下载的契约与联调样例
 
@@ -153,6 +155,55 @@ sage-daily assemble-report --input outputs/2026-11-01/live-ID/cards.jsonl --date
 
 复用 `compose_report(..., profile=ReportProfile.inference())` 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_reclamation→output、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。输出回收栏目不推测返回/回收子位置，论文不进入执行流程图。
 
-适配后的 `display_content` 与原 Card 的 `report_content` 分开。优先逐字读取 `report_content.text`，`body_source=assembled_report_content`；缺失时仅投影已有问题、机制、性能证据、完整限制/条件/未知项，标记 `analysis_projection`，不声称运行过新写作 Agent。模型分组与摘要读取同一 body。JSON 保留正文原文；Markdown 对特殊符号转义并保留段落，Word 保留对应可见文字。完整 Card、证据和审查历史保存在 `cards.jsonl`；不向展示正文混入审计元数据。
+生产图在 CollectCards 后执行 [WriteReportCards](../operators/report/write-report-cards.md)。写作分为主来源结果提取、中文引言、语义检查及反向来源覆盖审查。局部事实被拒绝时至多修复一次，受每卡 40000 tokens、300 秒、32000 来源字符和 10 次模型调用的默认预算约束。重复测量保留基线、候选、单位和各次读数。Python 可注入 `writing_client` 和 `writing_limits`。
 
-主链先保存上游结果，再在运行目录的 `daily-report/` 生成日报。独立入口要求 `.jsonl` 文件与 `--date`，合成材料可加 `--synthetic`；v1 输入中任意 Card 已标记 synthetic 时，程序会自动将整份报告标为合成，包含混合或全部待处理批次，不能通过省略参数隐藏该来源。旧 JSON 输入及冻结响应继续兼容。日报目录保存 `input.json`、`normalized-cards.json`、`selection.json`、`pending.json`、`event-chains.json`、生成响应、图、MD、Word 和清单。完整 pending 原因同时出现在开篇覆盖说明。运行完成只代表程序结构检查，不代表语义审核通过；无入选 Card 的状态为 `no_cards`。生成失败保留上游 cards 与失败 manifest，CLI 返回非零；主链根清单记录日报路径/状态或 `daily_report_failed`。
+`writing-audit.json` 每张卡一条：`card_id`、`input_digest`、`status`（written/reused/failed/skipped）、`body_digest`、`semantic_review`、`limits`、`usage`、`model`、`calls`、`attempts`、`error_code` 与 `policy`；新版本还包含 `mechanisms`、`candidates`、`repairs`、`source_coverage` 和 `recovery`。`valid_writing_receipt` 核对输入、正文摘要、主来源与语义审查覆盖。凭据是审计记录，不是数字签名，也不证明模型语义判断必然正确。来源或正文改变后旧凭据失效；重复、未知身份和过期凭据均拒绝。
+
+适配后的 `display_content` 与原 Card 的 `report_content` 分开。严格模式逐字读取 `report_content.text`，`body_source=assembled_report_content`，禁止自动回退。有效 failed 凭据对应的卡保留原身份与审查状态，移入 pending，旧正文也不得复用。根报告审查升级，报告修复器不能将它恢复为正文。尚未放行或栏目未确认的卡不会因写作成功而晋升。
+
+主链先保存上游结果，再在运行目录的 `daily-report/` 生成日报。独立入口要求 `.jsonl` 与 `--date`，默认发现输入旁的 `writing-audit.json`，也可用 `--writing-audit PATH` 指定。`run --daily-report` 始终严格；`--allow-legacy-analysis` 仅属于独立组稿命令。旧 `DailyReportInput` JSON envelope 保留独立 typed legacy 路径，不代表经过新 Card 生产写作阶段。
+
+日报目录保存原始字节不变的 `cards.jsonl`、写作凭据、`analysis-failures.json`、`selection.json`、`pending.json`、`event-chains.json` 和完整 `diagnostics.json` / `diagnostics.md`。Word 开篇仅显示中文数量及有限输入范围说明；完整采集备注、事件 ID、待核实原因、初始失败及写作诊断保留在独立文件。已知 synthetic 来源会自动保留合成警示，不能通过省略参数隐藏。
+
+待核查条目在最终 Word 中仍按一级栏目和二级分组排入正文，条目末尾附「需要人工核查。」。正文有待核查条目或生成降级时可输出 `partial_draft`，没有可展示条目时输出 `no_cards`。无效交接在模型组稿前终止，CLI 返回非零并保留失败 manifest。完整 Card、证据与审查历史保留。导语、分组、总览仍由模型产生，整报语义状态为 `not_assessed`，审核状态为 `needs_review`。
+
+
+## 机制保真与局部修复（relation-protected-v3）
+
+Card.report_content / UnitPacket 的业务接口保持不变，机制账本在写作凭据中保存：对象 subject、触发 triggers、原行为 before、修改后 after、结果 outcome、边界 boundaries。每个字段独立带逐字引用；程序生成结果句并绑定到同 unit_id 的 packet 单元。读者会检查账本与实际正文一致，模型仍需判断引用是否真的支持该对象及其行为。
+
+语义审查既检查完整结果单元，也独立检查机制对象、原行为、修改后行为和结果。一次局部修复只可替换被拒绝的引言/单元/机制字段；已通过单元与机制字段、上下文、现有条件及限制必须保留。不能通过删句、换 context_id、改 kind 或新增单元绕过检查。上下文错误、遗漏、引用不实、协议失败继续待核实，不扩大为全卡重写。每个候选与前后审查均留档，失败正文不写入 Card。
+
+最终增加独立的反向来源审查：逐段原材料映射到正文单元，同时程序核查来源引用绑定。表格继续使用编译后的结构而非扁平 Markdown。英文自然语言的明显遗漏翻译会被拒绝，但这项规则不等于中文文风验收。新写作者不会直接复用旧策略回执；严格读者仍兼容此前 primary-protected-v1 历史回执；本轮发现误放行的实验策略 relation-protected-v2 明确拒绝消费，新策略 v3 必须带完整来源覆盖结果。
+
+`recovery.search_issues` 仅为原始材料缺失/截断生成当前 Card 的 evidence_gap 请求，可交给 SearchAgent；补齐材料后必须返回上游分析审查。正文生产器不绕过审查自行补搜。SearchAgent 入口拒绝非 evidence_gap 和格式问题。`research`、`protocol`、`parser`、`budget`、`human` 分别指向对应处理责任，不能把重复搜索当作恢复策略。
+
+同材料对照与验收边界见 [写作保真验证](../writing-fidelity.md)。
+
+## 来源片段协议（span-scoped-v4）
+
+`span-scoped-v4` 为上一版策略，当前 v5 继续沿用其来源绑定原则。模型协议的 `source_refs` 只接受 `{ "span_id": "材料提供的ID" }`；程序回填精确的 `source_id` 和 `quote`。来源变更使片段 ID 和回执中的 `span_catalog_digest` 失效。审计 `attempts[].response` 保留模型的片段选择，`resolved_response` 保留回填后的结构，便于区分选择错误与原文复制错误。
+
+提取协议不再允许共享 `contexts` 或 `context_id`。每个结果独立返回条件和 `version_boundary`，机制条件使用 `triggers`；程序生成 `unit:<unit_id>` 上下文，条件留在结果本身。读者核验一对一归属、片段目录和引用。模型仍可能把某项条件错误分配给对象，所以最终语义审查与反向覆盖仍必需。
+
+`Card.report_content`、`UnitPacket` 与报告端读正文的业务接口不变，报告端继续只读取已核验的 `report_content.text`，无需消费内部 span_id 或重写正文。v4 回执新增目录摘要；生产器不直接复用 v1/v3 旧凭据，读者仍按各自版本规则验证历史 v1/v3，v2 仍拒绝。
+
+未知片段、手抄引文、共享上下文属于 protocol，片段目录超预算属于 budget；这些故障不向 SearchAgent 伪造 evidence_gap。线上候选只有最终审查与来源覆盖全部通过才写入 Card，不能把未发布候选接入报告组稿。
+
+## 对象与行为角色（object-relations-v5）
+
+当前生产策略为 `object-relations-v5`，继续保持 Card.report_content / UnitPacket 的业务接口。内部机制账本新增 `behavior_role`：`prior_behavior`（修改前）、`pr_change`（本次修改）、`unchanged`（保持不变）、`workaround`（绕过方法）、`existing_behavior`（既有行为）、`validation`（验证行为）、`proposal`（拟议修改）。程序按角色生成正文标签，不能把关闭开关的绕过办法统一呈现为“修改后”。`legacy_change` 仅用于读取旧账本，v5 生产提取与交接不接受此值。
+
+生产提取采用 `AtomicBehavior`：一个对象、一个阶段、一个 action，携带本动作的 triggers、boundaries 和各字段来源。修改前故障与修复行为必须分开，避免共享故障触发条件。纯定性材料不再提供自由拼接的 qualitative_findings 槽位；数值记录仍走原结构化数值协议。程序将 action 放入兼容账本的 after 槽位，before/outcome 固定为空；实际显示“修改前/本次修改/保持不变”等由 role 决定，after 的存储位置不代表所有行为都发生在修改后。报告端不应自行解释这个内部字段。
+
+提取中出现英文自然语言时，用定向中文转换替代原引言调用，不额外添加全卡改写调用。模型只返回每个固定文字槽的中文值，程序锁定对象、条件、角色、数值及引用所在位置；已有中文保持不变，标识符/版本/数字/反引号代码的变化会被拒绝。部分常见动作使用精确短语映射，记录于 `literal_translations`。转换路径的引言由主要修改对象生成，避免输出翻译任务说明。该保护只保证结构与受保护标记，转换是否等义仍由后续来源审查核对。审计保留原提取与翻译结果，不能把翻译成功当成事实正确。
+
+每次语义请求最多四个对象组，保留完整原始来源，检查当前组的完整结果、对象、条件、动作、边界与角色。单动作在审查协议中使用 action 和中文阶段标签，避免模型误解兼容存储槽 after。复合结果的分句定位同时携带完整句子、所属对象和引用；时间前提仍在完整句中，不把逗号前的状语当成独立事实。模型返回各组 `unsupported_fields`，程序展开为逐字段凭据；同一字段任一分句不支持，则整字段不通过。后续独立来源覆盖审查继续检查全卡遗漏。
+
+`writing-audit.json` 新增 `object_review`；读者重建对象组、展开判断，并核对它与 `semantic_review` 完全一致。每组只能返回该组的字段名枚举。每个审查调用的 `attempts[].targets` 记录当前批次。局部修复继续冻结已通过的对象/条件/角色等字段，以及失败字段中已通过的分句，最多一次。修复后重审变化或被拒绝的组；已通过且内容、引用完全不变的组可在本事务中复用，`review_reuse` 保存组摘要和来源目录摘要。不会因为前一批通过就提前写入 Card。
+
+模型只选择本次目录的短别名 `p1`、`p2`；内部仍保留与完整来源绑定的内容 ID，`span_catalog_digest` 同时绑定原文目录和别名映射。短 ID 不能脱离目录、输入摘要及策略版本复用，不做拼写纠错或模糊引用匹配。v4 仍按旧长 ID 目录校验，v5 生产器不直接复用旧策略凭据。
+
+默认上限为单卡 40000 tokens、300 秒、10 次调用及一次局部修复；单请求默认 90 秒，并受剩余总时限约束。`WritingLimits.request_timeout_seconds` 可配置；调用数可配置为 3～12。注入自有 `writing_client` 时沿用该客户端的请求配置，单卡总预算仍生效。分批增加请求数但不增加默认总 token/时间预算，超预算保留待核实。
+
+被明确拒绝的 `mechanism:<ID>:triggers/boundaries` 允许逐槽纠正条件文本及依据，不能减少条目；否则无法修正已有的错误条件。只拒绝整个 unit 不构成任意修改条件的许可，已通过字段仍冻结。程序检查条目保留不等于条件语义保留，修正结果必须重新接受来源审查。非机制条件继续使用原有包含检查。

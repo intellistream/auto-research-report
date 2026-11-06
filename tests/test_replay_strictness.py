@@ -424,7 +424,7 @@ def test_github_request_repository_mutation_is_rejected(tmp_path):
 
 def test_github_split_child_window_mutation_is_rejected(tmp_path):
     def truncated(req):
-        if req.url.path == "/search/issues" and "merged:>=" in req.url.params["q"]:
+        if req.url.path == "/search/issues" and " merged:" in req.url.params["q"]:
             if "2026-10-23T16:00:00Z" in req.url.params["q"]:
                 return httpx.Response(
                     200,
@@ -582,8 +582,8 @@ def test_legacy_archive_replays_and_rejects_forgery(tmp_path):
     """A real pre-merged-window archive still replays, and cannot be edited into passing.
 
     The fixture is the 2026-10-26 collection: one repository, four lifecycle qualifiers,
-    inclusive interval ends, no `discovery_mode`. Migration has to read it as `legacy`,
-    and nothing may reinterpret its inclusive end as a half-open one.
+    inclusive interval ends, no `discovery_scope`. Migration has to read it as the
+    default activity scope, and nothing may reinterpret its inclusive end as half-open.
     """
     import zipfile
     from datetime import timedelta
@@ -593,7 +593,7 @@ def test_legacy_archive_replays_and_rejects_forgery(tmp_path):
     bundle = replay_collection(root)
 
     assert bundle.status == "complete"
-    assert bundle.request.sources[0].discovery_mode == "legacy", "field predates this run"
+    assert bundle.request.sources[0].discovery_scope == "activity", "field predates this run"
     assert [query.qualifier for query in bundle.queries] == [
         "created",
         "merged",

@@ -63,6 +63,13 @@ class ReviewIssue(Contract):
     source: Literal["rule", "llm"]
     fingerprint: str = Field(default="", pattern=r"^[0-9a-f]{64}$")
 
+    @property
+    def needs_evidence(self) -> bool:
+        return self.target == "search" and (
+            (self.issue_type == "evidence_gap" and self.field != "format")
+            or (self.issue_type == "condition_missing" and self.field == "conditions")
+        )
+
     @staticmethod
     def make_fingerprint(field: ReviewField, issue_type: IssueType, claim: str) -> str:
         """SHA-256 of field, type and NFKC/casefold/whitespace-normalized claim."""

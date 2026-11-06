@@ -70,6 +70,10 @@ def classification_claim(assignment: ReportSectionAssignment) -> str:
 def section_input_digest(card, assignment: ReportSectionAssignment) -> str:
     """Bind source identity/text and current facts without sending body prose to the model."""
     data = card.model_dump(mode="json")
+    # Derived prose has its own semantic receipt. Normalize to the historical
+    # pre-writing value so existing source/analysis classification hashes survive.
+    if "report_content" in data:
+        data["report_content"] = None
     # Review-loop bookkeeping changes are not evidence changes.
     for key in (
         "report_section",

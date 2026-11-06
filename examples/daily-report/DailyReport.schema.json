@@ -114,6 +114,11 @@
         },
         "content": {
           "$ref": "#/$defs/ReportContent"
+        },
+        "needs_review": {
+          "default": false,
+          "title": "Needs Review",
+          "type": "boolean"
         }
       },
       "required": [
@@ -123,6 +128,126 @@
         "content"
       ],
       "title": "DisplayCard",
+      "type": "object"
+    },
+    "PRCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "enum": [
+            "vllm-project/vllm",
+            "vllm-project/vllm-ascend"
+          ],
+          "title": "Repository",
+          "type": "string"
+        },
+        "pr_number": {
+          "exclusiveMinimum": 0,
+          "title": "Pr Number",
+          "type": "integer"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        },
+        "event_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Id"
+        },
+        "screening": {
+          "anyOf": [
+            {
+              "enum": [
+                "relevant",
+                "irrelevant",
+                "uncertain"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Screening"
+        },
+        "exclusion_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exclusion Reason"
+        },
+        "source_issue": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Issue"
+        }
+      },
+      "required": [
+        "repository",
+        "pr_number",
+        "title"
+      ],
+      "title": "PRCandidate",
+      "type": "object"
+    },
+    "PROutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {
+          "$ref": "#/$defs/PRCandidate"
+        },
+        "status": {
+          "enum": [
+            "included",
+            "excluded",
+            "pending"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "candidate",
+        "status",
+        "reason"
+      ],
+      "title": "PROutcome",
       "type": "object"
     },
     "ReportContent": {
@@ -336,6 +461,13 @@
       },
       "title": "Diagram Numbers",
       "type": "object"
+    },
+    "pending_prs": {
+      "items": {
+        "$ref": "#/$defs/PROutcome"
+      },
+      "title": "Pending Prs",
+      "type": "array"
     }
   },
   "required": [

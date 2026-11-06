@@ -76,6 +76,17 @@ def handler(req):
     return httpx.Response(200, json=[])
 
 
+def merged_request(**budget):
+    """The production daily scope: one merged query per repository, half-open window."""
+    from sage_vllm_daily.retrieval.contracts import Budget, GitHubSource, RetrievalRequest, Window
+
+    return RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=[REPO], discovery_scope="merged")],
+        budget=Budget(**budget),
+    )
+
+
 def collect(tmp_path, responder=handler, req=None):
     from sage_vllm_daily.retrieval.github import collect_github
 
@@ -86,7 +97,7 @@ def collect(tmp_path, responder=handler, req=None):
 
 
 def test_real_adapter_preserves_events_and_separates_uncertain_commit_time(tmp_path):
-    result = collect(tmp_path)
+    result = collect(tmp_path, req=merged_request())
     assert result.status == "complete"
     assert len(result.records) == 1 and result.records[0].content == ""
     kinds = [e.event_type for e in result.events if e.date_membership == "in_window"]
@@ -204,7 +215,7 @@ def test_empty_success_is_auditable_and_budget_failure_retains_evidence(tmp_path
             200, json={"total_count": 0, "incomplete_results": False, "items": []}
         )
 
-    result = collect(tmp_path / "empty", empty)
+    result = collect(tmp_path / "empty", empty, req=merged_request())
     assert result.status == "complete" and not result.records and len(result.queries) == 1
     assert result.queries[0].qualifier == "merged"
     limited = collect(tmp_path / "limited", req=request(max_requests=5))
@@ -419,7 +430,12 @@ def test_each_repository_gets_one_merged_query(tmp_path):
 
     req = RetrievalRequest(
         window=Window.for_day(date(2026, 10, 24)),
-        sources=[GitHubSource(repositories=["vllm-project/vllm", "vllm-project/vllm-ascend"])],
+        sources=[
+            GitHubSource(
+                repositories=["vllm-project/vllm", "vllm-project/vllm-ascend"],
+                discovery_scope="merged",
+            )
+        ],
         budget=Budget(max_pages=6, max_records=1),
     )
     result = collect(tmp_path, req=req)

@@ -28,6 +28,11 @@ _NUMBER = re.compile(
     rf"|(?<![a-zA-Z0-9_.])(?P<bare>{_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
 )
+_TIME_RUNS = re.compile(
+    rf"(?<![\w./])(?:{_VALUE}[ \t]+/[ \t]+){{2,}}{_VALUE}"
+    r"[ \t]*(?P<unit>ns|us|μs|µs|ms|s|纳秒|微秒|毫秒|秒)(?![a-zA-Z0-9_])",
+    re.I,
+)
 _ALIASES = {
     "μs": "us",
     "µs": "us",
@@ -129,7 +134,7 @@ def _sentences(text: str) -> list[str]:
 def _negated(text: str) -> bool:
     return bool(
         re.search(
-            r"未(?:提供|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
+            r"未(?:提供|给出|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
             r"不(?:能|代表|意味着|保证|支持)|没有|待验证|待核实|未披露|未说明|"
             r"\b(?:not|never|without|unknown|unmeasured|unverified)\b|\bno\s+(?:data|measurable|measurement|evidence|benchmark|speedup)",
             text,
@@ -236,14 +241,21 @@ def _table_cells(text: str, profile: ReportProfile):
             header = None
             continue
         row = []
+        # An importtime table can declare its shared unit in the row-label
+        # header. Only recognize its slash-separated lists of repeat runs.
+        import_table = bool(
+            re.search(r"\bimport(?:\s+|-)time\b|\bimporttime\b|导入时间", header[0], re.I)
+        )
         for column, cell in enumerate(cells):
             cell = cell.strip("*")
-            numbers = extract_numbers(cell)
-            if len(numbers) != 1 or numbers[0].raw != cell.strip():
-                continue
-            number = numbers[0]
             units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(header[column])}
             cell_metric = _metric(header[column], profile)
+            if import_table and column and not units:
+                units = {
+                    unit
+                    for match in _UNIT_LABEL.finditer(header[0])
+                    if (unit := _unit_name(match.group())) in {"ns", "us", "ms", "s"}
+                }
             if (
                 not units
                 and caption
@@ -251,13 +263,25 @@ def _table_cells(text: str, profile: ReportProfile):
             ):
                 cell_metric, caption_unit = caption
                 units = {caption_unit}
-            if not number.unit:
-                if len(units) != 1:
-                    continue
-                number = replace(number, unit=next(iter(units)))
-            elif units and units != {number.unit}:
+            values = (
+                [part.strip() for part in cell.split("/")]
+                if import_table and column
+                else [cell.strip()]
+            )
+            parsed = [extract_numbers(value) for value in values]
+            if any(
+                len(numbers) != 1 or numbers[0].raw != value
+                for numbers, value in zip(parsed, values)
+            ):
                 continue
-            row.append((header[column], number, cell_metric))
+            for (number,) in parsed:
+                if not number.unit:
+                    if len(units) != 1:
+                        continue
+                    number = replace(number, unit=next(iter(units)))
+                elif units and units != {number.unit}:
+                    continue
+                row.append((header[column], number, cell_metric))
         yield row
 
 
@@ -311,12 +335,17 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
 
 
 def _context_numbers(text: str, profile: ReportProfile) -> list[ExtractedNumber]:
-    """Inherit a shared unit only in an explicit range such as 从100到80ms."""
+    """Inherit units from an explicit comparison or a list of timing repeats."""
     inferred = {
         number.start: number.unit
         for pair in _pairs(text, profile)
         for number in (pair.before, pair.after)
     }
+    for runs in _TIME_RUNS.finditer(text):
+        unit = _unit_name(runs["unit"])
+        inferred.update(
+            (runs.start() + number.start, unit) for number in extract_numbers(runs.group())
+        )
     return [
         replace(number, unit=inferred.get(number.start, "")) if not number.unit else number
         for number in extract_numbers(text)
@@ -916,7 +945,42 @@ def rule_review(
     def check_conditions(
         label, texts, conditions=None, written="", measurement_level=None, limitations=()
     ):
+        # A source-bound Python import timing executes an import, so it has a
+        # command workload rather than an inference workload or model.
+        import_time = (
+            legacy
+            and level == "microbenchmark"
+            and re.search(r"导入时间|import(?:\s+|-)time|import latency|importtime", label, re.I)
+            and not any(
+                _HIGH_LEVEL.search(part) and not _negated(part)
+                for part in _assertions(label, profile)
+            )
+        )
+        import_commands = (
+            [
+                match[1]
+                for text in texts
+                for match in re.finditer(
+                    r"""-X\s+importtime\s+-c\s+["']import\s+([\w.]+)["']""", text, re.I
+                )
+            ]
+            if import_time
+            else []
+        )
         for name in _CONDITIONS:
+            if import_commands and (
+                name == "model"
+                or (name == "workload" and any(command in written for command in import_commands))
+                or (
+                    name == "baseline"
+                    and re.search(r"\bmain\b", label, re.I)
+                    and re.search(r"(?:\bthis\s+PR\b|本\s*PR)", label, re.I)
+                    and any(
+                        re.search(r"\|\s*main\s*\|\s*this\s+PR\s*\|", text, re.I) for text in texts
+                    )
+                )
+            ):
+                continue
             if (
                 name == "model"
                 and (measurement_level or level) == "microbenchmark"
@@ -1058,7 +1122,12 @@ def rule_review(
                 for s in _assertions(t, profile)
             )
             denied_scope = any(_denies_scope(t, _metric(sentence, profile), profile) for t in texts)
-            if (low_level or denied_scope) and not high_evidence and _HIGH_LEVEL.search(sentence):
+            if (
+                (low_level or denied_scope)
+                and not high_evidence
+                and _HIGH_LEVEL.search(sentence)
+                and not _negated(sentence)
+            ):
                 add(field, f"算子/微基准证据不能支持服务级结论：{sentence}", "overclaim", "major")
             if _gain(sentence, profile):
                 if _ASCEND.search(sentence) and not any(

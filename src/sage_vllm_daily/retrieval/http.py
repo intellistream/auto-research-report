@@ -74,9 +74,13 @@ class ArchivedHTTP:
         recorder: RawRecorder | None = None,
         now=utcnow,
         sleep=time.sleep,
+        reuse_roots=(),
     ):
         self.request, self.root, self.client = request, root, client
         self.now, self.sleep = now, sleep
+        from sage_vllm_daily.retrieval.reuse import ResponseArchive
+
+        self.archive = ResponseArchive(reuse_roots)
         self.ledger = ledger or BudgetLedger(request.budget, sleep=sleep)
         self.recorder = recorder or RawRecorder(root, self.ledger, now)
         self.token = ""
@@ -103,6 +107,27 @@ class ArchivedHTTP:
     def get(self, path: str, params: dict | None = None, *, query_id=None, page_offset=None):
         url = path if path.startswith("https://") else API_ROOT + path
         check_url(url)
+        cached_url = str(self.client.build_request("GET", url, params=params).url)
+        cached = self.archive.read(cached_url)
+        if cached is not None:
+            original, body, payload = cached
+            self.ledger.consume_bytes(len(body))
+            raw = self.recorder.record(
+                source_type="github",
+                url=cached_url,
+                status=200,
+                headers=original.headers,
+                body=body,
+                query_id=query_id,
+                page_offset=page_offset,
+                origin="cache",
+                reused_at=self.now(),
+                captured_at=original.captured_at,
+                token=self.token,
+            )
+            if raw.error:
+                raise CollectionError(raw.error, raw.response_id)
+            return payload, raw
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": API_VERSION,
