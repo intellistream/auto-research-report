@@ -582,3 +582,85 @@ def test_the_daily_candidate_matrix(tmp_path, zone, case, merged_offset, created
         created_at=created_at,
     )
     assert bool(bundle.records) is expected, case
+
+
+def test_failed_fanout_still_preserves_reserved_merged_pr(tmp_path):
+    """Five failed list calls must not look like an unreserved PR detail."""
+    from test_github_retrieval import pr
+
+    from sage_vllm_daily.retrieval.contracts import Budget, RetryPolicy
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+
+    merged_at = "2026-11-06T08:00:00Z"
+    called = []
+
+    def responder(request):
+        path = request.url.path
+        called.append(path)
+        if path == "/search/issues":
+            return httpx.Response(
+                200,
+                json={
+                    "total_count": 2,
+                    "incomplete_results": False,
+                    "items": [
+                        {"number": n, "title": "Optimize kernel", "pull_request": {"merged_at": merged_at}}
+                        for n in (1, 2)
+                    ],
+                },
+            )
+        if path in {f"/repos/vllm-project/vllm/pulls/{n}" for n in (1, 2)}:
+            number = int(path.rsplit("/", 1)[-1])
+            item = pr(number)
+            item.update(merged_at=merged_at, closed_at=merged_at)
+            return httpx.Response(200, json=item)
+        if "/1/" in path:
+            return httpx.Response(503, json={"message": "temporary failure"})
+        raise AssertionError("PR 2 must not be fanned out after record budget exhaustion")
+
+    request = RetrievalRequest(
+        window=Window.for_day(DAY),
+        sources=[GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged")],
+        budget=Budget(max_records=1, max_requests=40),
+        retry=RetryPolicy(max_attempts=1),
+    )
+    staging = tmp_path / "run"
+    with httpx.Client(transport=httpx.MockTransport(responder)) as client:
+        bundle = collect_github(
+            request,
+            staging,
+            client=client,
+            now=lambda: datetime(2026, 11, 9, tzinfo=timezone.utc),
+            sleep=lambda _: None,
+        )
+    assert [record.metadata.pr_number for record in bundle.records] == [1]
+    assert any(f.code == "record_budget" for f in bundle.failures)
+    assert len([raw for raw in bundle.raw_responses if raw.status_code == 503]) == 5
+    assert all(f"/pulls/2/{kind}" not in called for kind in ("reviews", "comments", "commits"))
+    assert bundle.status == "partial"
+    saved = save_collection(bundle, staging, tmp_path / "archive")
+    assert replay_collection(saved) == bundle
+
+
+def test_replay_rejects_duplicate_merge_eligibility_failure(tmp_path):
+    """A forged duplicate Failure is not equivalent to an honest archive."""
+    from test_github_retrieval import pr
+
+    from sage_vllm_daily.retrieval.contracts import CollectionBundle
+    from sage_vllm_daily.retrieval.replay_dispatch import verify_reconstruction
+    from sage_vllm_daily.retrieval.storage import REPLAY_ADAPTERS
+
+    row = pr(2)
+    row["merged_at"] = "2026-11-06T08:00:00Z"
+    bundle = _one_detail(tmp_path, row=row)
+    assert [failure.code for failure in bundle.failures] == ["detail_identity_mismatch"]
+    forged = bundle.model_dump()
+    forged["failures"].append(dict(forged["failures"][0]))
+    with pytest.raises(ValueError, match="merge-eligibility"):
+        verify_reconstruction(
+            CollectionBundle.model_validate(forged),
+            tmp_path / "staging",
+            adapters=REPLAY_ADAPTERS,
+        )
+
+

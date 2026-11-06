@@ -125,10 +125,10 @@ def day_responder(numbers=(7,), repository=REPO):
     return respond
 
 
-def collected(tmp_path, *, repositories=(REPO,), numbers=(7,)):
+def collected(tmp_path, *, repositories=(REPO,), numbers=(7,), discovery_scope="activity"):
     request = RetrievalRequest(
         window=Window.for_day(DAY),
-        sources=[GitHubSource(repositories=list(repositories))],
+        sources=[GitHubSource(repositories=list(repositories), discovery_scope=discovery_scope)],
         budget=Budget(),
     )
     with httpx.Client(transport=httpx.MockTransport(day_responder(numbers))) as client:
@@ -179,6 +179,54 @@ def test_one_pull_request_with_four_activities_is_one_subject(tmp_path):
         "review_comment",
         "merged",
     ], "every in-window activity belongs to the same subject, in time order"
+
+
+def test_merged_daily_retains_all_same_day_activities_on_one_card(tmp_path):
+    """The production merge-only path must not silently become a merge-only card."""
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection, snapshot_v1
+
+    collection = collected(tmp_path / "run", discovery_scope="merged")
+    assert {event.event_type for event in collection.events if event.date_membership == "in_window"} == {
+        "opened", "issue_comment", "review", "review_comment", "merged"
+    }
+    # The persisted v1 inventory still has one merge event per PR.
+    assert [event.event_type for event in snapshot_v1(collection).events] == ["merged"]
+    saved = save_collection(collection, tmp_path / "run", tmp_path / "archive")
+    for source in (collection, replay_collection(saved)):
+        for collapse in (False, True):
+            batch = searched(source, max_events=1, one_event_per_work=collapse)
+            assert len(batch["snapshot"].events) == len(batch["events"]) == 5
+            assert len(batch["subjects"]) == 1
+            subject = batch["subjects"][0]
+            assert [event.event_type for event in subject.activity_events] == [
+                "opened", "issue_comment", "review", "review_comment", "merged"
+            ]
+            assert {event.event_id for event in subject.activity_events} == {
+                event.event_id for event in batch["events"]
+            }
+            cards = analysed(batch)["cards"]
+            assert len(cards) == 1 and cards[0].card_id == subject.subject_id
+            report = compose_report(DAY, cards, synthetic=True)
+            entries = [entry for section in report.sections for entry in section.entries]
+            assert [entry.card_id for entry in entries] == [subject.subject_id]
+
+
+def test_merged_daily_budget_counts_pr_subjects_not_raw_activities(tmp_path):
+    collection = collected(tmp_path, numbers=(7, 8), discovery_scope="merged")
+    batch = searched(collection, max_events=2)
+    assert len(batch["subjects"]) == 2
+    assert len(batch["events"]) == 10
+    assert all(len(subject.activity_events) == 5 for subject in batch["subjects"])
+    with pytest.raises(ValueError, match="PR budget exceeded"):
+        searched(collection, max_events=1)
+
+
+def test_merged_daily_intraday_cutoff_requires_actual_merge(tmp_path):
+    collection = collected(tmp_path, discovery_scope="merged")
+    cutoff = datetime(2026, 10, 24, 7, 30, tzinfo=timezone.utc)
+    batch = searched(collection, max_events=1, as_of=cutoff)
+    assert batch["events"] == [] and batch["subjects"] == []
+    assert len(batch["snapshot"].events) == 5
 
 
 def test_every_selected_event_belongs_to_exactly_one_subject(tmp_path):

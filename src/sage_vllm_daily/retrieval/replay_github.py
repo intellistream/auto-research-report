@@ -14,7 +14,7 @@ The search state machine must be replayed, not guessed:
 """
 
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta, timezone
 from types import SimpleNamespace
 
@@ -254,12 +254,12 @@ def _status_of(rebuilt, seen_items, has_children, failures, split_threshold):
 
 
 def _eligibility(failures):
-    """The merge-eligibility failures, keyed so order and duplication do not matter."""
-    return {
+    """Failure multiset: order is irrelevant but forged duplicates are not."""
+    return Counter(
         (f.source_type, f.scope, f.code, f.response_id)
         for f in failures
         if f.code in ELIGIBILITY_CODES
-    }
+    )
 
 
 def replay_github(bundle, root, context=None) -> ReconstructedSource:

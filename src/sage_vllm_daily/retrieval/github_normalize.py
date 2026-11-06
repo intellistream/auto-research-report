@@ -81,15 +81,15 @@ def read_body(root: Path, raw):
     return json.loads((root / "raw/sha256" / f"{raw.body_sha256}.json").read_bytes())
 
 
-def fan_out_observed(by_path, repository, number):
-    """True when at least one of the five fanned-out endpoints was archived.
+def fan_out_observed(attempted_paths, repository, number):
+    """True when any of the five fan-out endpoints was actually attempted.
 
-    Distinguishes "the detail was admitted and the record was reserved" from "the detail
-    was archived, then the record budget ran out". A pull request that was merged always
-    has at least one endpoint with content, so silence here means the fan-out never ran.
+    Every attempt, including HTTP failures, is archived. Checking only successful
+    responses loses a reserved PR when all its list requests fail and a later PR
+    exhausts the shared record budget.
     """
     return any(
-        f"/repos/{repository}/{kind}/{number}/{end}" in by_path
+        f"/repos/{repository}/{kind}/{number}/{end}" in attempted_paths
         for kind, end in (
             ("issues", "timeline"),
             ("issues", "comments"),
@@ -221,9 +221,14 @@ def normalize(bundle: CollectionBundle, root: Path):
     candidates = scan.admitted
     _, decisions = select_candidates(bundle, root, candidates)
     by_path = {}
+    attempted_paths = set()
     for raw in bundle.raw_responses:
+        if raw.source_type != "github":
+            continue
+        path = httpx.URL(str(raw.url)).path
+        attempted_paths.add(path)
         if raw.status_code == 200 and raw.error is None and raw.body_sha256:
-            by_path.setdefault(httpx.URL(str(raw.url)).path, []).append(raw)
+            by_path.setdefault(path, []).append(raw)
     source = next(source for source in bundle.request.sources if source.source_type == "github")
     merged_scope = source.discovery_scope == "merged"
     # A run that stopped on `max_records` already recorded one range failure; the
@@ -304,7 +309,7 @@ def normalize(bundle: CollectionBundle, root: Path):
                     )
                 )
                 continue
-        if budget_truncated and not fan_out_observed(by_path, repository, number):
+        if budget_truncated and not fan_out_observed(attempted_paths, repository, number):
             # The detail was archived but the fan-out never ran, so the record was never
             # reserved. The candidate keeps its discovery entry and is not a record; the
             # single range failure already explains the truncation, so this adds no noise.

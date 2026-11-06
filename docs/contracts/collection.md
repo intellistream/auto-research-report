@@ -81,6 +81,8 @@ GitHub 1.1 离线回放支持两种完整根计划：合并窗口（每仓库一
 
 默认保持 `activity`，因为普通 `collect` 的既有归档与回放必须原样可读。合并窗口是**显式选择**，由生产日报路径注入，而不是全局默认值。
 
+合并窗口的持久化 `snapshot-v1.json` 只导出每个 PR 的合并事件，用于日报清单核对；`SearchEvents` 对同一采集包构造完整活动视图，将该 PR 的当日评论、Review 与评审评论保留到 **一 PR 一 Subject / Card**。`PreparedInput.events` 与 `PullRequestSubject.activity_events` 必须精确匹配；此模式下 `--max-events` 按 PR Subject 数量限制，而不是同一 PR 的活动数。日内 cutoff 未到合并时，不得因较早评论提前加入该 PR。
+
 ### 合并窗口的查询必须是一个范围限定符
 
 `merged` 范围下，每个配置仓库只发一条：
