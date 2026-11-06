@@ -966,3 +966,44 @@ def test_legacy_typed_input_discloses_initial_failure_count(examples, tmp_path, 
             assert failure["error_type"] not in text
     diagnostics = json.loads((out / "diagnostics.json").read_text("utf-8"))
     assert diagnostics["analysis_failures"] == failures
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_complete_collection_keeps_sample_scope_in_report_and_both_exports(
+    card, writing_client, tmp_path, pending
+):
+    from sage_vllm_daily.operators.report.write_content import WriteReportCards
+
+    passed(card)
+    if pending:
+        card.report_section.status = "proposed"
+    written = WriteReportCards(client=writing_client).execute({"cards": [card]})
+    original = written["cards"][0].model_dump(mode="json")
+    source = tmp_path / "cards.jsonl"
+    source.write_text(written["cards"][0].model_dump_json() + "\n", encoding="utf-8")
+    notes = ["仅覆盖指定的历史PR样本，不代表当日全量更新。", "取材时间与报告日期以归档快照为准。"]
+    out = run_daily_report(
+        source,
+        tmp_path / "report",
+        Generator(),
+        day=DAY,
+        writing_audit=written["writing_audit"],
+        collection_complete=True,
+        collection_notes=notes,
+    )
+    report = json.loads((out / "report.json").read_text("utf-8"))
+    md = (out / "report.md").read_text("utf-8")
+    with ZipFile(out / "report.docx") as archive:
+        word = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
+    for note in notes:
+        assert note in report["coverage_notice"] and note in md and note in word
+        assert md.index(note) < md.index("## 一 本日归纳")
+        assert word.index(note) < word.index("一 本日归纳")
+    assert written["cards"][0].model_dump(mode="json") == original
+    entries = [
+        entry
+        for chapter in report["chapters"]
+        for group in chapter["groups"]
+        for entry in group["entries"]
+    ]
+    assert len(entries) == 1 and entries[0]["card"].get("needs_review", False) == pending

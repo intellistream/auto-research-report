@@ -464,6 +464,11 @@ def production_input(
         notice = "【合成测试材料，不是真实性能结果】" + notice
     if allow_legacy_analysis:
         notice = "【旧分析兼容模式，正文未经过生产写作校验】" + notice
+    # Collection completeness applies to the delivered scope. Keep the scope
+    # itself visible even when that bounded collection completed successfully.
+    notice = "\n\n".join(
+        dict.fromkeys(part for part in [notice, *selected.collection_notes] if part.strip())
+    )
     outcomes = None
     drafts = []
     if pr_candidates is not None:
