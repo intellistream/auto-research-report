@@ -496,9 +496,14 @@ def test_fixed_pr_keeps_supported_prose_through_word(
             }
         elif "untranslated_terms" in payload:
             assert payload["needs_review"]
-            assert set(payload["fields"]) == set(plain)
-            stages.append("plain_chinese_repair")
-            output = plain
+            if "plain_chinese_repair" in stages:
+                assert set(payload["fields"]) == {"optimization"}
+                stages.append("plain_chinese_retry")
+                output = {"optimization": plain["optimization"]}
+            else:
+                assert set(payload["fields"]) == set(plain)
+                stages.append("plain_chinese_repair")
+                output = plain if unsupported_latency == 1 else {"problem": plain["problem"]}
         elif "draft" in payload:
             assert all(payload["draft"][field] == text for field, text in plain.items())
             output = {key: {"ok": True, "reason": "忠实于底稿"} for key in payload["draft"]}
@@ -529,7 +534,10 @@ def test_fixed_pr_keeps_supported_prose_through_word(
         fixed, DAY, tmp_path / "runs", synthetic=True, daily_report=True, max_review_rounds=1
     )
 
-    assert stages == ["numeric_repair", "plain_chinese_repair"]
+    expected_stages = ["numeric_repair", "plain_chinese_repair"]
+    if unsupported_latency == 777:
+        expected_stages.append("plain_chinese_retry")
+    assert stages == expected_stages
     saved = json.loads((out / "cards.jsonl").read_text("utf-8"))
     assert saved["analysis"]["mechanism"] == fields["optimization"]
     assert saved["analysis"]["performance_summary"] is None
@@ -543,6 +551,45 @@ def test_fixed_pr_keeps_supported_prose_through_word(
         assert text.count("需要人工核查。") == 1
         assert "现有材料尚不足" not in text and "中文说明尚未整理完成" not in text
         assert latency not in text
+
+
+def test_pending_effect_review_is_not_rewritten_as_missing_material(card):
+    from sage_vllm_daily.schemas import ReviewIssue, ReviewVerdict
+
+    passed(card)
+    card.review_status, card.final_status = "escalated", "escalated"
+    card.review_history = [
+        ReviewVerdict(
+            card_id=card.card_id,
+            round=0,
+            decision="escalate",
+            escalate_reason="测试条件需核对",
+            claim_checks=[],
+            issues=[
+                ReviewIssue(
+                    issue_id="effect-review",
+                    card_id=card.card_id,
+                    field="conditions",
+                    claim="实验条件尚未核实",
+                    issue_type="condition_missing",
+                    target="human",
+                    severity="major",
+                    source="rule",
+                )
+            ],
+        )
+    ]
+    batch, _ = production_input(
+        [card],
+        DAY,
+        synthetic=True,
+        reader_view=True,
+        plain_chinese=True,
+        polish_entry=lambda _id, _material: {"effects_and_limits": "现有材料未提供测量数据。"},
+    )
+    (entry,) = batch.pending_cards
+    assert entry.content.effects_and_limits == "现有结果与适用条件仍待核对。"
+    assert entry.needs_review
 
 
 def test_body_is_plain_prose_with_paragraph_boundaries(card):

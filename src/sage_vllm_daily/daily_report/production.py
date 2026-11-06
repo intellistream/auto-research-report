@@ -33,6 +33,7 @@ _TITLE_CHAPTERS = (
     ("output", r"流式输出|\b(?:streaming|detokeniz\w*|completion response)\b"),
     ("decode", r"\bdecode\b|解码"),
 )
+_EFFECTS_REVIEW_PENDING = "现有结果与适用条件仍待核对。"
 
 
 def pending_display_card(*, card=None, candidate=None, failure=None):
@@ -85,7 +86,7 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
     if "mechanism" in disputed:
         method = ""
     if disputed & {"performance", "conditions"}:
-        effect = None
+        effect = _EFFECTS_REVIEW_PENDING
     if disputed & {"conditions", "limitations"}:
         limits = []
     missing_problem = (
@@ -527,6 +528,11 @@ def production_input(
             update = (
                 validate_entry_prose(draft, material, partial=True) if draft is not None else {}
             )
+            if pending.content.effects_and_limits.startswith(_EFFECTS_REVIEW_PENDING):
+                # A disputed measurement was withheld. Copyediting cannot infer source absence.
+                update = {
+                    key: value for key, value in update.items() if key != "effects_and_limits"
+                }
             if plain_chinese:
                 update = {**update, **plain_chinese_fallback({**material["fields"], **update})}
             if update:
