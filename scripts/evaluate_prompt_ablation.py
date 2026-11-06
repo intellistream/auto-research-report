@@ -38,7 +38,7 @@ def worker(args):
     from sage_vllm_daily.schemas import EvidenceCard, LoopGuardConfig, RawEvent
 
     raw = json.loads(args.input.read_text(encoding="utf-8"))
-    config = ModelConfig.from_env("a100")
+    config = ModelConfig.from_env()
     guard = LoopGuardConfig(
         max_rounds=3,
         max_tokens_per_card=65536,

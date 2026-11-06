@@ -429,3 +429,36 @@ def test_review_ingress_rejects_mismatched_cards_without_mutation(snapshot, exam
         ExplodeCards("bad-input", guard, demo=True).execute(batch)
     assert batch == before
     assert "trace" not in batch and "review_log" not in batch
+
+
+@pytest.mark.parametrize("invalid", ["missing", "overlap", "foreign", "reordered", "identity"])
+def test_partial_analysis_partition_rejects_invalid_results(snapshot, examples, invalid):
+    from sage_vllm_daily.contracts.stages import AnalysisFailure, AnalyzedBatch
+    from sage_vllm_daily.pipeline import AnalyzeEvents
+    from sage_vllm_daily.schemas import LoopGuardConfig
+
+    annotations = json.loads((examples / "annotations.json").read_text(encoding="utf-8"))
+    events = [e for e in snapshot.events if e.event_id in annotations][:2]
+    batch = AnalyzeEvents(
+        annotations,
+        None,
+        LoopGuardConfig(
+            max_tokens_per_card=16384, max_tool_calls_per_card=16, max_seconds_per_card=120
+        ),
+    ).execute({"snapshot": snapshot, "events": events})
+    if invalid == "missing":
+        batch["cards"].pop()
+    elif invalid == "overlap":
+        batch["analysis_failures"] = [
+            AnalysisFailure(event_id=events[0].event_id, error_type="ValueError")
+        ]
+    elif invalid == "foreign":
+        batch["cards"].pop()
+        batch["analysis_failures"] = [AnalysisFailure(event_id="foreign", error_type="ValueError")]
+    elif invalid == "reordered":
+        batch["cards"].reverse()
+    else:
+        batch["cards"][0] = batch["cards"][0].model_copy(deep=True)
+        batch["cards"][0].event.title += " changed"
+    with pytest.raises(ValueError):
+        AnalyzedBatch.from_batch(batch)

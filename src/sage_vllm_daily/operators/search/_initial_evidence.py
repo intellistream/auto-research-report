@@ -6,14 +6,17 @@ response. This prototype is not a stage handoff or a network retrieval API.
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote, urldefrag
 
 from sage_vllm_daily.contracts.stages import (
     EvidenceAttachment,
     EvidenceGap,
     ExcludedMaterial,
     OmittedMaterial,
+    SourceExcerpt,
 )
 from sage_vllm_daily.retrieval.storage import replay_collection
 from sage_vllm_daily.schemas import EvidenceItem
@@ -23,11 +26,58 @@ EVIDENCE_KINDS = ("pr_body", "issue_comment", "review_comment")
 
 # A prefix shorter than this is noise, not evidence: drop the material instead.
 MIN_PREFIX_CHARS = 200
+_HEADING = re.compile(r"(?m)^(#{1,6})[ \t]+(\S[^\r\n]*)")
+_FENCE = re.compile(r"(?m)^[ \t]*(\x60{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|\Z)")
+_TABLE = re.compile(
+    r"(?m)^\|[^\r\n]+\|\r?\n\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*\r?\n"
+    r"(?:\|[^\r\n]+\|[ \t]*(?:\r?\n|$))+"
+)
+_BENCHMARK = re.compile(
+    r"benchmarks?|performance|measured results|throughput|latency|实验结果|性能|基准", re.I
+)
+_PERFORMANCE = re.compile(r"throughput|latency|tok/s|req/s|\b(?:ttft|tpot)\b|吞吐|时延", re.I)
+
+
+def initial_body_view(text, limit):
+    """Keep an opening prefix plus one complete, later performance table with context."""
+    if len(text) <= limit or limit < 2 * MIN_PREFIX_CHARS:
+        return min(len(text), limit), ()
+    markdown = _FENCE.sub(lambda m: re.sub(r"[^\r\n]", " ", m.group()), text)
+    headings = list(_HEADING.finditer(markdown))
+    for table in _TABLE.finditer(markdown, pos=limit):
+        if not re.search(r"\d", table.group()):
+            continue
+        parents = []
+        for heading in headings:
+            if heading.start() > table.start():
+                break
+            while parents and len(parents[-1][1]) >= len(heading[1]):
+                parents.pop()
+            parents.append(heading)
+        section = next((h for h in parents if _BENCHMARK.search(h[2])), None)
+        if section is None or section.start() < limit:
+            continue
+        current = parents[-1]
+        end = table.end()
+        if not _PERFORMANCE.search(markdown[current.start() : end]):
+            continue
+        allowance = limit // 2
+        if end - section.start() <= allowance:
+            spans = ((section.start(), end),)
+        elif section != current and section[2] != current[2]:
+            context_end = headings[headings.index(section) + 1].start()
+            spans = ((section.start(), context_end), (current.start(), end))
+        else:
+            continue
+        size = sum(hi - lo for lo, hi in spans)
+        if size <= allowance:
+            return limit - size, spans
+    return limit, ()
 
 
 def _eligible_event(bundle, event_id, as_of):
     """Resolve one selected event that may enter initial analysis at the cutoff."""
-    if bundle.status != "complete":
+    if bundle.status != "complete" and not bundle.complete_merge_discovery:
         raise ValueError("Incomplete collection cannot enter initial analysis")
     events = [event for event in bundle.events if event.event_id == event_id]
     if len(events) != 1 or events[0].source_type != "github":
@@ -202,8 +252,38 @@ class EvidencePlan:
 
     selections: dict[str, list[str]]
     limits: dict[str, int]
+    excerpts: dict[str, tuple[tuple[int, int], ...]]
     gaps: list[EvidenceGap]
     omitted: list[OmittedMaterial]
+
+
+def _budget_materials(chosen, room, limits, excerpts):
+    selected, dropped, used = [], [], 0
+    for material in chosen:
+        material_id = material.material_id
+        remaining = room - used
+        # A material stays identical across events once its view is selected.
+        if material_id in limits:
+            size = limits[material_id] + sum(hi - lo for lo, hi in excerpts.get(material_id, ()))
+        else:
+            size = len(material.content)
+            if size > remaining >= MIN_PREFIX_CHARS:
+                prefix, spans = (
+                    initial_body_view(material.content, remaining)
+                    if material.kind == "pr_body"
+                    else (remaining, ())
+                )
+                size = prefix + sum(hi - lo for lo, hi in spans)
+                limits[material_id] = prefix
+                if spans:
+                    excerpts[material_id] = spans
+        if size > remaining:
+            dropped.append((material_id, "Character budget could not fit the selected view"))
+            continue
+        limits.setdefault(material_id, len(material.content))
+        selected.append(material_id)
+        used += size
+    return selected, dropped, used
 
 
 def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
@@ -223,6 +303,7 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
     by_id = {material.material_id: material for material in bundle.materials}
     selections: dict[str, list[str]] = {}
     limits: dict[str, int] = {}
+    excerpts: dict[str, tuple[tuple[int, int], ...]] = {}
     gaps: list[EvidenceGap] = []
     omitted: list[OmittedMaterial] = []
     total = 0
@@ -266,22 +347,10 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
             )
             continue
         chosen = _dedupe_by_locator(eligible)
-        selected, dropped, used = [], [], 0
-        for material in chosen:
-            material_id = material.material_id
-            # A material stays identical across events once its usable length is fixed.
-            size = limits.get(material_id, len(material.content))
-            room = min(max_chars - used, max_total_chars - total)
-            if size > room:
-                if room < MIN_PREFIX_CHARS:
-                    dropped.append(
-                        (material_id, "Character budget left less than the minimum prefix")
-                    )
-                    continue
-                limits[material_id] = size = room
-            selected.append(material_id)
-            used += size
-            total += size
+        selected, dropped, used = _budget_materials(
+            chosen, min(max_chars, max_total_chars - total), limits, excerpts
+        )
+        total += used
         if not selected:
             gaps.append(
                 EvidenceGap(
@@ -301,7 +370,9 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
         # instead of leaving "some evidence" to be read as "complete evidence".
         for material_id, cause in [*excluded, *dropped]:
             omitted.append(OmittedMaterial(event_id=event_id, material_id=material_id, cause=cause))
-    return EvidencePlan(selections=selections, limits=limits, gaps=gaps, omitted=omitted)
+    return EvidencePlan(
+        selections=selections, limits=limits, excerpts=excerpts, gaps=gaps, omitted=omitted
+    )
 
 
 def _subject_record(bundle, subject, as_of):
@@ -331,7 +402,7 @@ def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars
         if type(value) is not int or value < 1:
             raise ValueError(f"{name} must be positive")
     by_id = {material.material_id: material for material in bundle.materials}
-    selections, limits, gaps, omitted = {}, {}, [], []
+    selections, limits, excerpts, gaps, omitted = {}, {}, {}, [], []
     total = 0
     for subject in subjects:
         record = _subject_record(bundle, subject, as_of)
@@ -386,21 +457,10 @@ def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars
         # from exhausting the remaining budget before the selected code patch.
         filtered.sort(key=lambda material: (0, 1, 3, 2)[_sort_key(material)[0]])
         chosen = _dedupe_by_locator(filtered)
-        selected, dropped, used = [], [], 0
-        for material in chosen:
-            material_id = material.material_id
-            size = len(material.content)
-            room = min(max_chars - used, max_total_chars - total)
-            if size > room:
-                if room < MIN_PREFIX_CHARS:
-                    dropped.append(
-                        (material_id, "Character budget left less than the minimum prefix")
-                    )
-                    continue
-                limits[material_id] = size = room
-            selected.append(material_id)
-            used += size
-            total += size
+        selected, dropped, used = _budget_materials(
+            chosen, min(max_chars, max_total_chars - total), limits, excerpts
+        )
+        total += used
         if not selected:
             gaps.append(
                 EvidenceGap(
@@ -420,7 +480,9 @@ def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars
             omitted.append(
                 OmittedMaterial(event_id=subject.subject_id, material_id=material_id, cause=cause)
             )
-    return EvidencePlan(selections=selections, limits=limits, gaps=gaps, omitted=omitted)
+    return EvidencePlan(
+        selections=selections, limits=limits, excerpts=excerpts, gaps=gaps, omitted=omitted
+    )
 
 
 def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
@@ -483,7 +545,17 @@ def initial_evidence_from_archive(archive, event_id, material_ids, *, as_of, max
     return bundle, evidence
 
 
-def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_chars, limits=None):
+def evidence_attachments(
+    bundle,
+    selections,
+    *,
+    as_of,
+    max_chars,
+    max_total_chars,
+    limits=None,
+    excerpts=None,
+    source_events=None,
+):
     """Build PreparedInput-ready attachments for an explicit batch selection.
 
     Each attachment keeps the material, record and response identity, so the
@@ -496,8 +568,12 @@ def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_char
     attachments, seen = [], set()
     total = 0
     for event_id, material_ids in selections.items():
-        items = _items_for(bundle, event_id, material_ids, as_of=as_of, limits=limits)
-        size = sum(len(item.text) for item in items)
+        source_id = source_events[event_id] if source_events is not None else event_id
+        items = _items_for(bundle, source_id, material_ids, as_of=as_of, limits=limits)
+        size = sum(
+            len(item.text) + sum(hi - lo for lo, hi in (excerpts or {}).get(item.item_id, ()))
+            for item in items
+        )
         if size > max_chars:
             raise ValueError("Initial evidence exceeds character budget")
         total += size
@@ -520,17 +596,46 @@ def evidence_attachments(bundle, selections, *, as_of, max_chars, max_total_char
                     truncated=item.truncated,
                 )
             )
+            for lo, hi in (excerpts or {}).get(item.item_id, ()):
+                if not len(item.text) <= lo < hi <= len(material.content):
+                    raise ValueError("Evidence excerpt must be a disjoint range after the prefix")
+                text = material.content[lo:hi]
+                excerpt_id = f"{material.material_id}:chars:{lo}-{hi}"
+                heading = text.splitlines()[0].lstrip("# ")
+                locator = urldefrag(item.locator)[0] + "#:~:text=" + quote(heading, safe="")
+                if (event_id, locator) in seen:
+                    raise ValueError("Duplicate excerpt locator")
+                seen.add((event_id, locator))
+                attachments.append(
+                    EvidenceAttachment(
+                        event_id=event_id,
+                        record_id=material.record_id,
+                        material_id=excerpt_id,
+                        response_id=material.response_id,
+                        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                        item=item.model_copy(
+                            update={
+                                "item_id": excerpt_id,
+                                "locator": locator,
+                                "text": text,
+                                "truncated": False,
+                            }
+                        ),
+                        source_excerpt=SourceExcerpt(
+                            material_id=material.material_id, start=lo, end=hi
+                        ),
+                    )
+                )
     return attachments
 
 
 def subject_evidence_attachments(
-    bundle, subjects, selections, *, as_of, max_chars, max_total_chars, limits=None
+    bundle, subjects, selections, *, as_of, max_chars, max_total_chars, limits=None, excerpts=None
 ):
     """Build one attachment set per PR subject while preserving material identity."""
     by_subject = {subject.subject_id: subject for subject in subjects}
     by_id = {material.material_id: material for material in bundle.materials}
-    attachments, seen = [], set()
-    total = 0
+    source_events = {}
     for subject_id, material_ids in selections.items():
         subject = by_subject.get(subject_id)
         if subject is None:
@@ -544,32 +649,17 @@ def subject_evidence_attachments(
                 and material_id != selected_diff
             ):
                 raise ValueError("Evidence diff does not match the selected PR version")
-        representative = subject.activity_events[0].event_id
-        items = _items_for(bundle, representative, material_ids, as_of=as_of, limits=limits)
-        size = sum(len(item.text) for item in items)
-        if size > max_chars:
-            raise ValueError("Initial evidence exceeds character budget")
-        total += size
-        if total > max_total_chars:
-            raise ValueError("Initial evidence exceeds total character budget")
-        for item in items:
-            key = (subject_id, item.locator)
-            if key in seen:
-                raise ValueError("Duplicate evidence locator")
-            seen.add(key)
-            material = by_id[item.item_id]
-            attachments.append(
-                EvidenceAttachment(
-                    event_id=subject_id,
-                    record_id=material.record_id,
-                    material_id=material.material_id,
-                    response_id=material.response_id,
-                    sha256=hashlib.sha256(item.text.encode("utf-8")).hexdigest(),
-                    item=item,
-                    truncated=item.truncated,
-                )
-            )
-    return attachments
+        source_events[subject_id] = subject.activity_events[0].event_id
+    return evidence_attachments(
+        bundle,
+        selections,
+        as_of=as_of,
+        max_chars=max_chars,
+        max_total_chars=max_total_chars,
+        limits=limits,
+        excerpts=excerpts,
+        source_events=source_events,
+    )
 
 
 def initial_evidence_batch_from_archive(archive, selections, *, as_of, max_chars, max_total_chars):

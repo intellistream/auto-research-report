@@ -34,8 +34,8 @@ def normalized_title(title):
     return " ".join(unicodedata.normalize("NFKC", title).split()).casefold()
 
 
-def validate_groups(reply, cards):
-    expected = {c.card_id for c in cards}
+def validate_groups(reply, card_ids):
+    expected = set(card_ids)
     members = [i for g in reply.groups for i in g.card_ids]
     if set(members) != expected or any(n != 1 for n in Counter(members).values()):
         raise ReportCheckFailed(
@@ -55,7 +55,7 @@ def validate_groups(reply, cards):
             g.title,
         ):
             raise ValueError("group title must not contain Markdown or numbering")
-    rank = {c.card_id: i for i, c in enumerate(cards)}
+    rank = {card_id: i for i, card_id in enumerate(card_ids)}
     groups = [
         g.model_copy(update={"card_ids": sorted(g.card_ids, key=rank.__getitem__)})
         for g in reply.groups
@@ -101,7 +101,16 @@ def assemble(batch, generator, *, checkpoint=None):
                 {
                     "card_id": c.card_id,
                     "work_id": c.work_id,
-                    **prose_payload(c.content),
+                    **(
+                        {
+                            "title": c.content.title_zh,
+                            "problem": c.content.problem,
+                            "optimization": c.content.optimization,
+                            "needs_review": True,
+                        }
+                        if c.needs_review
+                        else prose_payload(c.content)
+                    ),
                 }
                 for c in current
             ]
@@ -118,7 +127,7 @@ def assemble(batch, generator, *, checkpoint=None):
                     raise ValueError("paper introduction must not create subgroups")
                 groups = [Group(title="论文", card_ids=[c.card_id for c in current])]
             else:
-                groups = validate_groups(reply, current)
+                groups = validate_groups(reply, [card.card_id for card in current])
             replies[key] = {"intro": intro, "groups": [g.model_dump() for g in groups]}
             if key == "papers":
                 replies[key]["groups"] = []
@@ -137,7 +146,7 @@ def assemble(batch, generator, *, checkpoint=None):
         chapters.append(DailyChapter(key=key, title=title, groups=rendered_groups, intro=intro))
     entries = [e for chapter in chapters for group in chapter.groups for e in group.entries]
     summary = ""
-    if entries:
+    if any(not e.card.needs_review for e in entries):
         if checkpoint:
             checkpoint("phase", "summary")
         summary = generator.summarize(
@@ -150,6 +159,7 @@ def assemble(batch, generator, *, checkpoint=None):
                 for chapter in chapters
                 for group in chapter.groups
                 for e in group.entries
+                if not e.card.needs_review
             ]
         )
         validate_summary(summary)
@@ -211,7 +221,7 @@ def validate_report(report, cards):
             validate_intro(chapter.intro)
         elif chapter.intro:
             raise ValueError("empty chapter must not invent an introduction")
-    if cards:
+    if any(not card.needs_review for card in cards):
         validate_summary(report.summary)
     elif report.summary:
         raise ValueError("empty report must not invent a summary")

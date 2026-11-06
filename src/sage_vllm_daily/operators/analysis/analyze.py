@@ -36,6 +36,8 @@ class AnalyzeEvents(MapFunction):
         checkpoint_path=None,
         agent_factory=None,
         budget_factory=None,
+        continue_analysis_failures=False,
+        reuse_checkpoint=None,
     ):
         super().__init__()
         if annotations is None and config is None and agent_factory is None:
@@ -43,7 +45,21 @@ class AnalyzeEvents(MapFunction):
         if annotations is not None and not isinstance(annotations, dict):
             raise ValueError("Fixture annotations must be an object")
         self.annotations, self.config, self.guard = annotations, config, guard
+        self.continue_analysis_failures = continue_analysis_failures
         self.checkpoint_path = checkpoint_path
+        self.reuse_checkpoint = None
+        if reuse_checkpoint is not None:
+            self.reuse_checkpoint = AnalysisCheckpoint.model_validate_json(
+                Path(reuse_checkpoint).read_text(encoding="utf-8")
+            )
+            if any(
+                card.final_status != "pending"
+                or card.round
+                or card.review_history
+                or card.report_content is not None
+                for card in self.reuse_checkpoint.cards
+            ):
+                raise ValueError("Only initial pending cards may be reused; not review-loop state")
         if checkpoint_path is not None:
             path = Path(checkpoint_path)
             if path.exists() or path.with_name("manifest.json").exists():
@@ -53,6 +69,16 @@ class AnalyzeEvents(MapFunction):
 
     def execute(self, batch):
         prepared = PreparedInput.from_batch(batch) if "snapshot" in batch else None
+        reused = {}
+        if self.reuse_checkpoint is not None:
+            retained = PreparedInput.model_validate(
+                self.reuse_checkpoint.model_dump(include=set(PreparedInput.model_fields))
+            )
+            if prepared != retained:
+                raise ValueError(
+                    "Analysis checkpoint input differs from current prepared materials"
+                )
+            reused = {card.card_id: card for card in self.reuse_checkpoint.cards}
         # Internal index only: the handoff stays a flat, serializable list.
         evidence = prepared.evidence_index() if prepared else {}
         # A handoff that flattened several materials into event.body must not have
@@ -65,7 +91,10 @@ class AnalyzeEvents(MapFunction):
             assignment = None
             try:
                 initial_items = evidence.get(event.event_id, ())
-                if self.annotations is not None:
+                if event.event_id in reused:
+                    card = reused[event.event_id].model_copy(deep=True)
+                    batch["trace"].record(kind="analysis", status="reused", card_id=card.card_id)
+                elif self.annotations is not None:
                     annotation = dict(self.annotations[event.event_id])
                     assignment = annotation.pop("report_section", None)
                     analysis = Analysis.model_validate(annotation)
@@ -131,6 +160,12 @@ class AnalyzeEvents(MapFunction):
                         raise ValueError("Analysis changed the handed-off initial evidence")
                 cards.append(card)
             except Exception as error:
+                batch["trace"].record(
+                    kind="analysis",
+                    status="failed",
+                    card_id=event.event_id,
+                    error_type=type(error).__name__,
+                )
                 failures.append(
                     AnalysisFailure(
                         event_id=event.event_id,
@@ -163,7 +198,9 @@ class AnalyzeEvents(MapFunction):
                     json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
                 )
                 batch["trace"].write_jsonl(path.with_suffix(".trace.jsonl"))
-            raise InitialAnalysisFailed(checkpoint)
+            if not self.continue_analysis_failures:
+                raise InitialAnalysisFailed(checkpoint)
+        batch["analysis_failures"] = failures
         if prepared:
             AnalyzedBatch.from_batch(batch).apply_to(batch)
         return batch

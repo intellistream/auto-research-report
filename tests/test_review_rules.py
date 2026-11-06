@@ -681,6 +681,48 @@ def test_conditions_without_structured_measurement(card):
     assert all(i.target == "research" for i in found)
 
 
+def test_cpu_import_comparison_uses_its_command_and_table_context(snapshot, annotation):
+    source = (
+        'CPU benchmark with python -X importtime -c "import vllm.config".\n\n'
+        "| `-X importtime`, CPU, ms (3 runs) | main | this PR |\n"
+        "| --- | --- | --- |\n"
+        "| config total | 4987 / 4705 / 4395 | 4364 / 4071 / 3864 |"
+    )
+    event = snapshot.events[0]
+    analysis = Analysis.model_validate(
+        annotation
+        | {
+            "evidence_level": "microbenchmark",
+            "performance_summary": (
+                "CPU 上 import vllm.config 总导入时间，"
+                "main 为 4987 / 4705 / 4395 ms，本 PR 为 4364 / 4071 / 3864 ms。"
+            ),
+            "evidence_quotes": [source],
+        }
+    )
+    card = EvidenceCard(
+        event=event,
+        analysis=analysis,
+        analysis_source="fixture",
+        evidence_items=[
+            EvidenceItem(
+                item_id="source",
+                source_type="pr_body",
+                locator=str(event.url),
+                text=source,
+                retrieved_at=event.observed_at,
+                retrieved_round=0,
+            )
+        ],
+    )
+    assert not issues_of(card, "condition_missing")
+    assert not issues_of(card, "number_mismatch")
+    card.analysis.performance_summary = card.analysis.performance_summary.replace(
+        "3864 ms", "3864 us"
+    )
+    assert issues_of(card, "number_mismatch")
+
+
 def test_reported_ratio_does_not_invent_absolute_values(card):
     evidence(
         card,

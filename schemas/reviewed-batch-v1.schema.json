@@ -83,6 +83,48 @@
       "title": "Analysis",
       "type": "object"
     },
+    "AnalysisFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "stage": {
+          "const": "analysis",
+          "default": "analysis",
+          "title": "Stage",
+          "type": "string"
+        },
+        "error_type": {
+          "title": "Error Type",
+          "type": "string"
+        },
+        "report_section": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportSectionAssignment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "event_id",
+        "error_type"
+      ],
+      "title": "AnalysisFailure",
+      "type": "object"
+    },
     "CardReportContent": {
       "additionalProperties": false,
       "properties": {
@@ -243,6 +285,17 @@
           "default": false,
           "title": "Truncated",
           "type": "boolean"
+        },
+        "source_excerpt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceExcerpt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -950,6 +1003,63 @@
       "title": "RawEvent",
       "type": "object"
     },
+    "ReadingSeries": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Label",
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "minItems": 2,
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "label",
+        "values"
+      ],
+      "title": "ReadingSeries",
+      "type": "object"
+    },
+    "RepeatedComparison": {
+      "additionalProperties": false,
+      "properties": {
+        "unit": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Unit",
+          "type": "string"
+        },
+        "baseline": {
+          "$ref": "#/$defs/ReadingSeries"
+        },
+        "candidate": {
+          "$ref": "#/$defs/ReadingSeries"
+        }
+      },
+      "required": [
+        "unit",
+        "baseline",
+        "candidate"
+      ],
+      "title": "RepeatedComparison",
+      "type": "object"
+    },
     "ReportSectionAssignment": {
       "additionalProperties": false,
       "properties": {
@@ -1121,7 +1231,8 @@
           "enum": [
             "comparison",
             "observation",
-            "statement"
+            "statement",
+            "repeated_comparison"
           ],
           "title": "Kind",
           "type": "string"
@@ -1222,6 +1333,17 @@
           ],
           "default": null,
           "title": "Predicate"
+        },
+        "repeated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepeatedComparison"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1556,6 +1678,40 @@
       "title": "Snapshot",
       "type": "object"
     },
+    "SourceExcerpt": {
+      "additionalProperties": false,
+      "description": "Exact character range in one archived material, with an exclusive end.",
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "material_id": {
+          "minLength": 1,
+          "title": "Material Id",
+          "type": "string"
+        },
+        "start": {
+          "exclusiveMinimum": 0,
+          "title": "Start",
+          "type": "integer"
+        },
+        "end": {
+          "exclusiveMinimum": 0,
+          "title": "End",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "material_id",
+        "start",
+        "end"
+      ],
+      "title": "SourceExcerpt",
+      "type": "object"
+    },
     "SourceRef": {
       "additionalProperties": false,
       "properties": {
@@ -1695,6 +1851,13 @@
         "$ref": "#/$defs/EvidenceCard"
       },
       "title": "Cards",
+      "type": "array"
+    },
+    "analysis_failures": {
+      "items": {
+        "$ref": "#/$defs/AnalysisFailure"
+      },
+      "title": "Analysis Failures",
       "type": "array"
     },
     "review_log": {

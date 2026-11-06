@@ -119,7 +119,7 @@ def add_editorial_command(commands):
         required=True,
         help="A new directory for all inputs, attempts and draft",
     )
-    command.add_argument("--backend", choices=["a100", "a6000"])
+    command.add_argument("--backend", choices=["longcat"])
     command.add_argument("--max-tokens", type=int, default=36000)
     command.add_argument("--max-seconds", type=int, default=150)
     command.add_argument("--max-groups", type=int, default=4)
@@ -134,7 +134,7 @@ def run_editorial_command(args):
             raise ValueError("Editorial output already exists")
         source = args.input.read_bytes()
         packet = read_packet(json.loads(source))
-        config = replace(ModelConfig.from_env(args.backend), max_tokens=3200)
+        config = replace(ModelConfig.for_report(args.backend), max_tokens=3200)
     except Exception:
         print("Editorial input/configuration invalid; no output written.", file=sys.stderr)
         return 2

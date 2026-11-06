@@ -9,10 +9,11 @@ from zipfile import ZipFile
 
 TITLE = "vLLM 与 vLLM Ascend 性能优化日报"
 INTRO = "本报告按推理流程整理 vLLM 与 vLLM Ascend 的性能优化，重点说明已有开销、改动位置，以及实验能支持的收益和适用边界。"
+REVIEW_SUFFIX = "需要人工核查。"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 WORD_FONT = "Microsoft YaHei"
-WORD_STYLES = ("Normal", "Title", "Heading 1", "Heading 2", "Heading 3", "Caption")
+WORD_STYLES = ("Normal", "Title", "Subtitle", "Heading 1", "Heading 2", "Heading 3", "Caption")
 
 
 def set_word_font(properties):
@@ -29,6 +30,7 @@ class Block:
     text: str
     label: str = ""
     links: tuple = ()
+    suffix: str = ""
 
     @property
     def visible_text(self):
@@ -36,6 +38,7 @@ class Block:
             self.label
             + self.text
             + ("（" + "；".join(s.label for s in self.links) + "）" if self.links else "")
+            + self.suffix
         )
 
 
@@ -50,22 +53,66 @@ def chinese_number(number):
     return str(number)
 
 
+def compact_numbers(labels):
+    parts = []
+    for prefix in ("A", "V", "P"):
+        values = sorted(int(label[1:]) for label in labels if label.startswith(prefix))
+        if not values:
+            continue
+        start = end = values[0]
+        for value in [*values[1:], None]:
+            if value is not None and value == end + 1:
+                end = value
+                continue
+            parts.append(f"{prefix}{start}" + (f"—{prefix}{end}" if end != start else ""))
+            start = end = value
+    return "、".join(parts)
+
+
 def blocks(report):
-    result = [Block("title", TITLE), Block("text", report.day.isoformat()), Block("text", INTRO)]
+    result = [
+        Block("title", TITLE),
+        Block("date", f"{report.day.year} 年 {report.day.month} 月 {report.day.day} 日"),
+        Block("text", INTRO),
+    ]
     if report.coverage_notice:
         result.append(Block("text", report.coverage_notice))
     result.append(Block("h1", "一 本日归纳"))
     if report.summary:
         result.append(Block("summary", report.summary))
     if not report.summary:
-        result.append(Block("text", "本次输入没有条目，不作趋势归纳。"))
+        has_entries = any(chapter.groups for chapter in report.chapters)
+        result.append(
+            Block(
+                "text",
+                "本次没有已核实条目可用于归纳。"
+                if has_entries
+                else "本次输入没有条目，不作趋势归纳。",
+            )
+        )
     result.extend(
         [
             Block("h1", "二 推理流程与优化位置"),
             Block("image", "flow.png"),
             Block("caption", "图 1 单个请求的推理主线与优化位置"),
+            Block("text", "推测解码：准备候选草稿 → 主模型批量验证 → 接受或拒绝候选并输出。"),
+            Block(
+                "text",
+                "常规生成与推测解码是可选分支。图中 A、V 对应工程条目，P 对应论文；正文每项工作只展开一次。",
+            ),
         ]
     )
+    if report.coverage_notice and report.coverage_notice.startswith("【未审核预览】"):
+        positions = [
+            chapter.title
+            + "："
+            + compact_numbers([entry.number for group in chapter.groups for entry in group.entries])
+            for chapter in report.chapters
+            if chapter.groups
+        ]
+        result.append(
+            Block("text", "本次预览的初步栏目与编号对应如下：" + "；".join(positions) + "。")
+        )
     for chapter in report.chapters:
         result.append(Block("h1", chapter.title))
         if chapter.intro:
@@ -84,6 +131,7 @@ def blocks(report):
                 result.append(Block("h2", f"（{chinese_number(i)}）{group.title}"))
             for entry in group.entries:
                 c = entry.card.content
+                suffix = REVIEW_SUFFIX if entry.card.needs_review else ""
                 result.append(
                     Block(
                         "h2" if chapter.key == "papers" else "h3", entry.number + " " + c.title_zh
@@ -91,13 +139,25 @@ def blocks(report):
                 )
                 if c.body is not None:
                     result.append(Block("body", c.body))
-                    result.append(Block("text", "来源：", links=tuple(c.source_links)))
+                    result.append(
+                        Block("text", "来源：", links=tuple(c.source_links), suffix=suffix)
+                    )
                     continue
+                if c.body_source is not None:
+                    result.append(
+                        Block("field", chapter.title.split(" ", 1)[1] + "。", "环节定位：")
+                    )
                 result.extend(
                     [
                         Block("field", c.problem, "问题："),
                         Block("field", c.optimization, "优化方法："),
-                        Block("field", c.effects_and_limits, "效果与边界：", tuple(c.source_links)),
+                        Block(
+                            "field",
+                            c.effects_and_limits,
+                            "效果与边界：",
+                            tuple(c.source_links),
+                            suffix,
+                        ),
                     ]
                 )
     return result
@@ -134,7 +194,7 @@ def markdown(report):
                     )
                     + "）"
                 )
-        lines.extend([line, ""])
+        lines.extend([line + escape(b.suffix), ""])
     return "\n".join(lines)
 
 
@@ -153,13 +213,13 @@ def word(report, output, image):
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
-    from docx.shared import Inches, Pt, RGBColor
+    from docx.shared import Cm, Inches, Pt, RGBColor
 
     doc = Document()
     section = doc.sections[0]
     section.page_width, section.page_height = Inches(8.27), Inches(11.69)
-    section.top_margin = section.bottom_margin = Inches(0.75)
-    section.left_margin = section.right_margin = Inches(0.8)
+    section.top_margin = section.bottom_margin = Cm(1.8)
+    section.left_margin = section.right_margin = Cm(2.0)
     defaults = doc.styles.element.find(W + "docDefaults/" + W + "rPrDefault/" + W + "rPr")
     set_word_font(defaults)
     for name in WORD_STYLES:
@@ -171,15 +231,20 @@ def word(report, output, image):
             set_word_font(target.get_or_add_rPr())
         style.font.color.rgb = RGBColor(0, 0, 0)
         style.font.size = Pt(
-            {"Title": 20, "Heading 1": 15, "Heading 2": 12, "Heading 3": 11}.get(name, 10.5)
+            {"Title": 19, "Heading 1": 14, "Heading 2": 11.5, "Heading 3": 11}.get(name, 10.5)
         )
         style.paragraph_format.space_after = Pt(5)
+        if name.startswith("Heading"):
+            style.paragraph_format.space_before = Pt(12 if name == "Heading 1" else 8)
         for border in list(style.element.findall(".//" + qn("w:pBdr"))):
             border.getparent().remove(border)
     doc.styles["Normal"].paragraph_format.line_spacing = 1.15
+    doc.styles["Title"].paragraph_format.space_after = Pt(8)
+    doc.styles["Title"].paragraph_format.line_spacing = 1.0
     for b in word_blocks(report):
         style = {
             "title": "Title",
+            "date": "Subtitle",
             "h1": "Heading 1",
             "h2": "Heading 2",
             "h3": "Heading 3",
@@ -190,7 +255,7 @@ def word(report, output, image):
             para.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if b.kind == "image":
             para.paragraph_format.keep_with_next = True
-            para.add_run().add_picture(str(image), width=Inches(5.5))
+            para.add_run().add_picture(str(image), width=Inches(6.6))
             continue
         if b.kind == "caption":
             para.paragraph_format.keep_with_next = False
@@ -223,6 +288,8 @@ def word(report, output, image):
                 hyperlink.append(run)
                 para._p.append(hyperlink)
             para.add_run("）")
+        if b.suffix:
+            para.add_run(b.suffix)
     # Include ordinary runs and OOXML hyperlinks; do not rely on app theme inheritance.
     for run in doc.element.iter(W + "r"):
         if run.find(W + "t") is not None:

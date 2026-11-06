@@ -27,6 +27,19 @@ def add_command(commands):
     )
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument(
+        "--writing-audit",
+        type=Path,
+        help="Writer receipts; defaults to adjacent writing-audit.json",
+    )
+    parser.add_argument(
+        "--allow-legacy-analysis",
+        action="store_true",
+        help="Explicit legacy compatibility; no production writing assurance",
+    )
+    parser.add_argument(
+        "--analysis-failures", type=Path, help="Initial failure audit JSON from the source run"
+    )
+    parser.add_argument(
         "--output", type=Path, required=True, help="A new output directory; never overwrite"
     )
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -36,7 +49,7 @@ def add_command(commands):
     mode.add_argument(
         "--model",
         action="store_true",
-        help="Call once per nonempty chapter (papers: introduction only), plus the daily summary",
+        help="Edit verified entries and generate chapter groups, introductions, and daily summary",
     )
     parser.add_argument(
         "--model-proxy",
@@ -48,7 +61,7 @@ def add_command(commands):
         type=Path,
         help="CJK font file for the fixed diagram; repeat to load multiple fonts",
     )
-    parser.add_argument("--backend", choices=["a100", "a6000"])
+    parser.add_argument("--backend", choices=["longcat"])
 
 
 def run_command(args):
@@ -62,9 +75,20 @@ def run_command(args):
                 font_files=args.font_file,
                 day=args.date,
                 synthetic=args.synthetic,
+                writing_audit=json.loads(args.writing_audit.read_text("utf-8-sig"))
+                if args.writing_audit
+                else None,
+                allow_legacy_analysis=args.allow_legacy_analysis,
+                analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
+                if args.analysis_failures
+                else None,
             )
         else:
-            config = replace(ModelConfig.from_env(args.backend), max_tokens=8192)
+            try:
+                config = replace(ModelConfig.for_report(args.backend), max_tokens=8192)
+            except ValueError as error:
+                print(str(error), file=sys.stderr)
+                return 2
             if args.model_proxy:
                 proxy = urlsplit(args.model_proxy)
                 if (
@@ -93,6 +117,15 @@ def run_command(args):
                         font_files=args.font_file,
                         day=args.date,
                         synthetic=args.synthetic,
+                        writing_audit=json.loads(args.writing_audit.read_text("utf-8-sig"))
+                        if args.writing_audit
+                        else None,
+                        allow_legacy_analysis=args.allow_legacy_analysis,
+                        analysis_failures=json.loads(
+                            args.analysis_failures.read_text(encoding="utf-8-sig")
+                        )
+                        if args.analysis_failures
+                        else None,
                     )
     except DailyReportFailed as error:
         print(str(error), file=sys.stderr)

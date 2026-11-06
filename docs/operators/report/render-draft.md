@@ -14,6 +14,8 @@
 | --- | --- | --- | --- |
 | `RenderDraft` | 组稿 | `CollectCards` | `ReportReviewLoopOperator` |
 
+启用 `--daily-report` 时，上游为 [WriteReportCards](write-report-cards.md)，根报告继续按审查状态组织。最终十章日报在 SaveRun 后另行组装，需要核查的条目按所属栏目排入正文并在条目末尾标注。
+
 ## 职责与流程位置
 
 CollectCards → RenderDraft → ReportReviewLoopOperator。compose_report按来源和状态组织五栏，render_structured_report只渲染。放行且相关的卡进入正文；升级或未获放行的相关卡列待核实；确认不相关的卡不进正文。PR subject卡无论通过或待核实，均确定性投影“当日事件”、分析base/head、版本选择、归档patch覆盖及本卡实际交付状态，避免把归档范围误写成模型已见范围，也避免把整份代码变化归因到单一事件。重点排序依据profile，不添加新证据。

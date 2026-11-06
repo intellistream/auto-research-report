@@ -83,7 +83,13 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
     window = bundle.request.window
     start = window.start.astimezone(timezone.utc).replace(microsecond=0)
     end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
-    updated_end = bundle.started_at.astimezone(timezone.utc).replace(microsecond=0)
+    updated_end = (
+        (source.discovery_cutoff or bundle.started_at)
+        .astimezone(timezone.utc)
+        .replace(microsecond=0)
+    )
+    if not end <= updated_end <= bundle.started_at:
+        raise ValueError("Invalid discovery cutoff")
     index = 0
 
     def consume(repository, qualifier, lower, upper, parent_id=None):
@@ -116,7 +122,7 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
                 query.query_id,
             )
 
-    qualifiers = ("created", "merged", "closed", "updated")
+    qualifiers = source.search_qualifiers
     current = [(repo, qualifier) for qualifier in qualifiers for repo in source.repositories]
     legacy = [(repo, qualifier) for repo in source.repositories for qualifier in qualifiers]
     roots = [(q.repository, q.qualifier) for q in saved_queries if q.parent_id is None]
@@ -163,8 +169,10 @@ def _rebuild_trace(saved, raws, root, failures):
     last_offset = None
     retry_index = 0
     for raw in raws:
-        if raw.body_format != "json" or raw.origin != "network":
-            raise ValueError("GitHub query referenced a non-network JSON response")
+        if raw.body_format != "json":
+            raise ValueError("GitHub query referenced a non-JSON response")
+        if raw.origin == "cache" and (raw.reused_at is None or raw.reused_at < raw.captured_at):
+            raise ValueError("Invalid GitHub cache observation")
         if _query_of(raw) != expected:
             raise ValueError("Archived search URL differs from the saved query")
         if raw.page_offset != rebuilt.pages:
@@ -220,12 +228,12 @@ def _rebuild_trace(saved, raws, root, failures):
     return rebuilt, seen_items, False
 
 
-def _status_of(rebuilt, seen_items, has_children, failures):
+def _status_of(rebuilt, seen_items, has_children, failures, split_threshold=1000):
     if has_children:
         if (
             rebuilt.pages != 1
             or rebuilt.total_count is None
-            or not (rebuilt.total_count > 1000 or rebuilt.incomplete_results)
+            or not (rebuilt.total_count > split_threshold or rebuilt.incomplete_results)
         ):
             raise ValueError("GitHub split has no truncated search evidence")
         return "split"
@@ -270,7 +278,12 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         )
         if not terminal:
             rebuilt.status = _status_of(
-                rebuilt, seen_items, children.get(saved.query_id), failures_by_scope[saved.query_id]
+                rebuilt,
+                seen_items,
+                children.get(saved.query_id),
+                failures_by_scope[saved.query_id],
+                source.search_split_threshold
+                or (100 if source.candidate_policy == "performance-v1" else 1000),
             )
         saved_fields = saved.model_dump()
         rebuilt_fields = rebuilt.model_dump()
@@ -304,7 +317,7 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         return bool(kids) and all(done(kid, (*seen, query_id)) for kid in kids)
 
     completed = sum(1 for q in rebuilt_queries if q.parent_id is None and done(q.query_id))
-    planned = 4 * len(source.repositories)
+    planned = len(source.search_qualifiers) * len(source.repositories)
     failures = [f for f in bundle.failures if f.source_type == "github"]
     all_done = bool(rebuilt_queries) and all(
         q.status in ("complete", "split") for q in rebuilt_queries
@@ -318,6 +331,9 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
 
     # Candidates reserved before detail fetch: one record per unique pull request.
     candidates = candidate_queries(view, root)
+    from sage_vllm_daily.retrieval.candidate_policy import select_candidates
+
+    candidates, _ = select_candidates(view, root, candidates)
     remaining = max(0, bundle.request.budget.max_records - context.reserved_before)
     reserved = min(len(candidates), remaining)
 

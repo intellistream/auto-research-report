@@ -6,6 +6,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.daily_report.cli import add_command as add_report_command
 from sage_vllm_daily.daily_report.cli import run_command as run_report_command
 from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_command
@@ -31,19 +32,35 @@ def collection_request_for_run(args):
     reporting day; everything else reuses the shared retrieval contracts and the
     default budget of `collect`.
     """
+    performance = getattr(args, "performance_candidates", None)
+    if performance is not None and getattr(args, "daily_report", False):
+        raise ValueError(
+            "--daily-report requires a complete merged inventory; omit --performance-candidates"
+        )
+    if performance is not None and (
+        performance < 1 or not getattr(args, "collect", False) or not args.repository
+    ):
+        raise ValueError(
+            "--performance-candidates requires --collect --repository and a positive limit"
+        )
     if not getattr(args, "collect", False):
         if args.repository or args.keyword or args.category:
             raise ValueError("--repository, --keyword and --category require --collect")
         return None
     sources = []
     if args.repository:
-        # Fresh collection feeding initial analysis must archive the actual patch;
-        # otherwise the PR card can name a version but cannot inspect its code.
+        # Bind archived patch evidence to the version sent to initial analysis.
         sources.append(
             GitHubSource(
                 repositories=list(args.repository),
                 archive_pull_files=True,
                 versioned_patch_evidence=True,
+                discovery_scope="merged" if getattr(args, "daily_report", False) else "activity",
+                **(
+                    {"candidate_policy": "performance-v1", "candidate_limit": performance}
+                    if performance
+                    else {}
+                ),
             )
         )
     if args.category and not args.keyword:
@@ -57,7 +74,24 @@ def collection_request_for_run(args):
         )
     if not sources:
         raise ValueError("--collect requires --repository, --keyword or --category")
-    return RetrievalRequest(window=Window.for_day(args.date), sources=sources, budget=Budget())
+    return RetrievalRequest(
+        window=Window.for_day(args.date),
+        sources=sources,
+        budget=(
+            Budget(max_requests=2000, max_pages=800, max_query_splits=128, max_elapsed_seconds=1800)
+            if performance
+            else Budget(
+                max_requests=6000,
+                max_pages=5000,
+                max_records=5000,
+                max_raw_bytes=536870912,
+                max_query_splits=256,
+                max_elapsed_seconds=7200,
+            )
+            if args.repository and getattr(args, "search_scope", "all") == "daily-performance"
+            else Budget()
+        ),
+    )
 
 
 def main() -> int:
@@ -85,7 +119,28 @@ def main() -> int:
     )
     live.add_argument("--keyword", action="append", help='arXiv phrase; encoded as all:"..."')
     live.add_argument("--category", action="append", help="arXiv category, repeatable")
+    live.add_argument(
+        "--performance-candidates",
+        type=int,
+        help="Opt-in title/label performance preselection, bounded total PRs before details",
+    )
     live.add_argument("--collection-root", type=Path, default=Path("collections"))
+    live.add_argument(
+        "--search-scope",
+        choices=["daily-performance", "all"],
+        default="daily-performance",
+        help="Confirm daily scope and screen relevance before detail collection",
+    )
+    live.add_argument(
+        "--reuse-collection",
+        type=Path,
+        action="append",
+        default=[],
+        help="Reuse archived successful GitHub responses, including interrupted runs",
+    )
+    live.add_argument(
+        "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
+    )
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
     )
@@ -99,15 +154,30 @@ def main() -> int:
         command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
-        command.add_argument("--backend", choices=["a100", "a6000"])
-        command.add_argument("--max-events", type=int, default=20)
+        command.add_argument("--backend", choices=["longcat"])
+        command.add_argument("--max-events", type=int)
+        command.add_argument(
+            "--one-event-per-work",
+            action="store_true",
+            help="Analyze latest same-day event per PR; retain event chain audit",
+        )
+        command.add_argument(
+            "--continue-on-analysis-error",
+            action="store_true",
+            help="Continue successful Cards as a partial draft; retain initial failures",
+        )
         command.add_argument(
             "--report-layout", choices=["legacy", "inference-v1"], default="legacy"
         )
-        command.add_argument("--max-review-rounds", type=int, default=8)
-        command.add_argument("--max-tokens-per-card", type=int, default=16384)
-        command.add_argument("--max-tool-calls-per-card", type=int, default=16)
-        command.add_argument("--max-seconds-per-card", type=int, default=120)
+        command.add_argument(
+            "--max-review-rounds",
+            type=int,
+            default=8,
+            help="Review limit, capped at 2 for the production daily report",
+        )
+        command.add_argument("--max-tokens-per-card", type=int)
+        command.add_argument("--max-tool-calls-per-card", type=int)
+        command.add_argument("--max-seconds-per-card", type=int)
         command.add_argument(
             "--no-review",
             action="store_true",
@@ -145,6 +215,8 @@ def main() -> int:
     try:
         from sage_vllm_daily.reporting import ReportProfile
 
+        if annotations is None and not args.daily_report:
+            ModelConfig.for_report(args.backend)
         destination = run_pipeline(
             snapshot_path,
             args.date,
@@ -152,10 +224,21 @@ def main() -> int:
             collection_path=collection_path,
             collection_request=None if synthetic else collection_request_for_run(args),
             collection_root=getattr(args, "collection_root", Path("collections")),
+            screen_performance=(
+                getattr(args, "collect", False)
+                and getattr(args, "search_scope", "all") == "daily-performance"
+                and getattr(args, "performance_candidates", None) is None
+            ),
+            reuse_collections=getattr(args, "reuse_collection", []),
+            search_plan_directory=getattr(args, "search_plan_directory", None),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,
-            max_events=args.max_events,
+            max_events=args.max_events
+            if args.max_events is not None
+            else (5000 if args.daily_report and not synthetic else 20),
+            one_event_per_work=args.one_event_per_work,
+            continue_analysis_failures=args.continue_on_analysis_error,
             max_review_rounds=args.max_review_rounds,
             max_tokens_per_card=args.max_tokens_per_card,
             max_tool_calls_per_card=args.max_tool_calls_per_card,

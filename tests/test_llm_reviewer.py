@@ -126,6 +126,20 @@ def first_group(unit):
     return {"units": [unit, judgment("mechanism.0")]}
 
 
+def test_report_reviews_positive_relevance_before_body(card):
+    requests = []
+    replies = [{"units": [disputed("relevance")]}]
+    with connection(replies, requests) as client:
+        verdict = LLMReviewer(client, check_positive_relevance=True).review(
+            card, budget=Budget(card.card_id, round=card.round)
+        )
+    units = request_payload(requests[0])["units"]
+    assert len(requests) == len(units) == 1
+    assert units[0]["unit_id"] == "relevance" and units[0]["content"]["relevant"] is True
+    assert verdict.decision == "revise"
+    assert [issue.field for issue in verdict.issues] == ["relevance"]
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("verdict", ["supported", "unsupported"])
 def test_irrelevant_uses_one_binary_relevance_unit(examples, snapshot, legacy, verdict):

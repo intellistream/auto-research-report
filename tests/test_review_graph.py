@@ -189,6 +189,74 @@ def test_merge_absolute_guard(card, guard):
     assert context.batch["trace"].records[-1]["node"] == "MergeRework"
 
 
+def test_targeted_search_stops_on_duplicate_evidence(card, guard):
+    class GapReviewer(RoundsReviewer):
+        def review(self, card, round):
+            verdict = super().review(card, round)
+            check = next(row for row in verdict.claim_checks if row.field == "mechanism")
+            issue = verdict.issues[0].model_dump()
+            issue.update(field=check.field, claim=check.claim)
+            issue.pop("fingerprint")
+            verdict.claim_checks = [
+                row.model_copy(update={"verdict": "unsupported", "evidence_item_ids": []})
+                if row == check
+                else row
+                for row in verdict.claim_checks
+            ]
+            verdict.issues = [ReviewIssue.model_validate(issue)]
+            return verdict
+
+    context = graph.CardBatch("run", {"trace": graph.GraphTrace()}, (card.card_id,))
+    message = graph.CardMessage("run", card, frozen_budget(card, guard), context)
+    message = graph.ReviewAgentNode(
+        guard,
+        agent=GapReviewer(search=True),
+        targeted_rework=True,
+    ).execute(message)
+    assert message.status == "in_loop", message.verdict
+    search = FixtureSearcher({"benchmark": card.evidence_items})
+    result = graph.SearchAgentNode(guard, agent=search, targeted_rework=True).execute(message)
+    assert search.calls == 1
+    assert result.status == "escalated"
+    assert result.review_log[-1]["guard"] == "no_new_evidence"
+
+
+def test_targeted_review_stops_when_repair_has_no_anchor(card, guard):
+    context = graph.CardBatch("run", {"trace": graph.GraphTrace()}, (card.card_id,))
+    message = graph.CardMessage("run", card, frozen_budget(card, guard), context)
+    result = graph.ReviewAgentNode(guard, agent=RoundsReviewer(), targeted_rework=True).execute(
+        message
+    )
+    assert result.status == "escalated"
+    assert result.review_log[-1]["guard"] == "unanchored_repair"
+
+
+@pytest.mark.parametrize("edit", [True, False])
+def test_targeted_review_allows_one_anchored_repair(card, guard, edit):
+    class AnchoredReviewer(RoundsReviewer):
+        def review(self, card, round):
+            verdict = super().review(card, round)
+            check = next(row for row in verdict.claim_checks if row.field == "mechanism")
+            issue = verdict.issues[0].model_dump()
+            issue.update(field=check.field, claim=check.claim)
+            issue.pop("fingerprint")
+            return verdict.model_copy(update={"issues": [ReviewIssue.model_validate(issue)]})
+
+    context = graph.CardBatch("run", {"trace": graph.GraphTrace()}, (card.card_id,))
+    message = graph.CardMessage("run", card, frozen_budget(card, guard), context)
+    reviewer = graph.ReviewAgentNode(guard, agent=AnchoredReviewer(), targeted_rework=True)
+    updated = [row.model_dump() | {"text": row.text + " More precise."} for row in card.mechanism]
+    researcher = ScriptedResearcher([{"mechanism": updated}] if edit else [])
+    assert reviewer.execute(message).status == "in_loop", message.verdict
+    message = graph.ResearchAgentNode(guard, agent=researcher, targeted_rework=True).execute(
+        message
+    )
+    result = reviewer.execute(message)
+    assert researcher.calls == 1
+    assert result.status == "escalated" and result.round == (2 if edit else 1)
+    assert result.review_log[-1]["guard"] == ("max_rounds" if edit else "no_progress")
+
+
 def test_guard_bug_exits_real_feedback_graph(card_graph_runner, card, guard, monkeypatch):
     revise = graph.ResearchAgentNode.step
 

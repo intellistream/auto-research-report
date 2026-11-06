@@ -26,7 +26,7 @@ sage-daily = "sage_vllm_daily.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"sage_vllm_daily.daily_report" = ["*.md", "master.svg"]
+"sage_vllm_daily.daily_report" = ["*.md", "master.svg", "skills/*/SKILL.md"]
 "sage_vllm_daily.agents" = ["prompts/*.md"]
 "sage_vllm_daily.review" = ["prompts/*.md"]
 

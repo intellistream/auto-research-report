@@ -350,10 +350,12 @@ def test_cli_fixture_and_regression_exit_codes(tmp_path, monkeypatch, capsys):
     assert main() == 2
 
 
-def test_live_mode_requires_key_and_does_not_overwrite_artifacts(tmp_path):
+def test_live_mode_requires_key_and_does_not_overwrite_artifacts(tmp_path, monkeypatch):
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "longcat")
+    monkeypatch.delenv("LONGCAT_API_KEY", raising=False)
     run_suite(SUITE, output=tmp_path)
     before = (tmp_path / "eval_results.jsonl").read_bytes()
-    with pytest.raises(ValueError, match="SAGE_CODEX_API_KEY"):
+    with pytest.raises(ValueError, match="LONGCAT_API_KEY"):
         run_suite(SUITE, mode="llm", output=tmp_path)
     assert (tmp_path / "eval_results.jsonl").read_bytes() == before
 

@@ -52,6 +52,9 @@ _DIMENSIONS = {
     "负载",
 }
 _EXTRA_DIMENSIONS = {"requests", "num requests", "num_requests", "请求数"}
+_IMPORT_TIME_HEADER = re.compile(
+    r"-x importtime,\s*cpu,\s*(?P<unit>ns|us|µs|μs|ms|s)\s+\((?P<runs>[1-9]\d?) runs?\)"
+)
 
 
 @dataclass
@@ -315,6 +318,14 @@ def _header_unit(text):
     return next(iter(values)) if len(values) == 1 else None
 
 
+def _import_time_layout(column_paths):
+    if len(column_paths) == 3 and [
+        [part.casefold() for part in path] for path in column_paths[1:]
+    ] == [["main"], ["this pr"]]:
+        return _IMPORT_TIME_HEADER.fullmatch(" ".join(column_paths[0]).casefold())
+    return None
+
+
 def _canonical_unit(unit):
     return "×" if unit in {"x", "×"} else unit
 
@@ -540,7 +551,8 @@ def compile_tables(items: list[EvidenceItem], catalog: SourceCatalog) -> TableCo
             first_header = (
                 " ".join(document.column_paths[0]).casefold() if document.column_paths else ""
             )
-            if first_header not in _DIMENSIONS:
+            import_timing = _import_time_layout(document.column_paths)
+            if first_header not in _DIMENSIONS and import_timing is None:
                 issue(
                     "table_unknown_layout",
                     "First column is not a declared row dimension; layout needs binding",
@@ -598,7 +610,9 @@ def compile_tables(items: list[EvidenceItem], catalog: SourceCatalog) -> TableCo
                     related = [cell.cell_id]
                     raw_cell, text = cell.raw_cell, cell.text
                     evidence = cell.evidence + dim_refs
-                    inherited = _header_unit(label)
+                    inherited = _header_unit(label) or (
+                        import_timing["unit"] if import_timing else None
+                    )
                     kind, left, right, values = _syntax(text)
                     pair_conflict = False
                     if explicit_pair:
@@ -645,6 +659,16 @@ def compile_tables(items: list[EvidenceItem], catalog: SourceCatalog) -> TableCo
                             f"Unsupported value syntax {text!r}; raw text preserved",
                             cell.cell_id,
                         )
+                    if import_timing and (
+                        len(values) != int(import_timing["runs"])
+                        or int(import_timing["runs"]) > 64
+                        or unit != import_timing["unit"]
+                    ):
+                        issue(
+                            "table_repetition_mismatch",
+                            "Timing cell does not match the declared unit and number of runs",
+                            cell.cell_id,
+                        )
                     result.observations.append(
                         TableObservation(
                             cell_id=cell.cell_id,
@@ -667,3 +691,54 @@ def compile_tables(items: list[EvidenceItem], catalog: SourceCatalog) -> TableCo
                         )
                     )
     return result
+
+
+def repeated_import_results(compilation):
+    """Bind the explicitly labeled CPU import-time rows, preserving both arm orders."""
+    from sage_vllm_daily.editorial.protected_results import (
+        ReadingSeries,
+        RepeatedComparison,
+        ResultUnit,
+    )
+
+    tables = {}
+    cells = {(o.table_id, o.row, o.column): o for o in compilation.observations}
+    for table in compilation.tables:
+        layout = _import_time_layout(table.column_paths)
+        if layout is None or int(layout["runs"]) < 2:
+            continue
+        results = []
+        for row in table.rows:
+            baseline, candidate = (cells[table.table_id, row.row, n] for n in (2, 3))
+            row_label = row.cells[0].text
+            subject, separator, qualifier = row_label.rpartition(" ")
+            metric = {"cumulative": "累计导入耗时", "total": "总导入耗时"}.get(qualifier)
+            unit_id = f"{table.table_id}:runs:{row.row}"
+            results.append(
+                ResultUnit(
+                    kind="repeated_comparison",
+                    unit_id=unit_id,
+                    context_id=f"unit:{unit_id}",
+                    subject=subject if separator and metric else row_label,
+                    metric=metric or "导入耗时",
+                    conditions=[f"CPU 上用 `-X importtime` 重复测量（{layout['runs']} 次）"],
+                    source_refs=[
+                        SourceRef(source_id=table.item_id, quote=quote)
+                        for quote in dict.fromkeys(
+                            ref.quote for ref in baseline.evidence + candidate.evidence
+                        )
+                    ],
+                    repeated=RepeatedComparison(
+                        unit=layout["unit"],
+                        baseline=ReadingSeries(
+                            label=baseline.label, values=[a.value for a in baseline.values]
+                        ),
+                        candidate=ReadingSeries(
+                            label=candidate.label, values=[a.value for a in candidate.values]
+                        ),
+                    ),
+                )
+            )
+        if results:
+            tables[table.table_id] = results
+    return tables

@@ -71,7 +71,7 @@ flowchart LR
 
 </details>
 
-2026-10-29 对照 T14 demo 实际 `env.pipeline` 核对：16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal；ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。没有有界并发或分布式执行。
+上图对应以快照为输入且未开启 `--daily-report` 的执行路径。2026-10-29 的 T14 demo 在 `env.pipeline` 中记录了 16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal，ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。生产日报在 CollectCards 与 RenderDraft 之间加入 [WriteReportCards](operators/report/write-report-cards.md)，在 SaveRun 完成后使用卡片和写作凭据组装 Word。
 
 | 算子 | 输入输出与状态 |
 | --- | --- |

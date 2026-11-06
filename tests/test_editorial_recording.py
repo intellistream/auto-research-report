@@ -221,7 +221,7 @@ def test_editorial_cli_enables_and_records_json_object_mode_for_both_roles(tmp_p
     args = SimpleNamespace(
         input=source,
         output=output,
-        backend="a100",
+        backend="longcat",
         max_tokens=100,
         max_seconds=30,
         max_groups=1,
@@ -229,7 +229,10 @@ def test_editorial_cli_enables_and_records_json_object_mode_for_both_roles(tmp_p
     )
     assert cli.run_editorial_command(args) == 0
     assert len(requests) == 2
-    assert all(request["response_format"] == {"type": "json_object"} for request in requests)
+    assert all(
+        request["model"] == "LongCat-2.5" and "response_format" not in request
+        for request in requests
+    )
     run = json.loads((output / "run.json").read_text(encoding="utf-8"))
     assert "保留 10→8 ms" in (output / "reading-draft.md").read_text(encoding="utf-8")
     assert "保留 10→8 ms" in (output / "draft.md").read_text(encoding="utf-8")

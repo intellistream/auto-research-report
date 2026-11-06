@@ -25,7 +25,7 @@ def analyze_event(
     agent = ResearchAgent(
         config,
         client=client,
-        api_key=personal_api_key(),
+        api_key=personal_api_key(config),
         temperature=temperature,
         max_retries=0,
         budget=Budget(

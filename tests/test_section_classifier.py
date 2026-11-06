@@ -57,7 +57,14 @@ def classifier(card, outputs, max_tokens=10000):
         return httpx.Response(
             200,
             json={
-                "choices": [{"message": {"content": json.dumps(output)}, "finish_reason": "stop"}],
+                "choices": [
+                    {
+                        "message": {
+                            "content": output if isinstance(output, str) else json.dumps(output)
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
             },
         )
@@ -182,6 +189,14 @@ def test_receipt_and_only_placement_changes(card):
     wire = json.dumps(requests[0])
     assert "performance_summary" not in wire
     assert "category" not in wire
+
+
+def test_approval_repairs_invalid_json_once(card):
+    agent, requests = classifier(card, ["{invalid json", response()])
+    assert valid_section_verification(agent.verify(card))
+    assert len(requests) == 2
+    assert agent.budget.tokens == 40
+    assert "{invalid json" not in json.dumps(requests[1])
 
 
 def test_invalid_support_cannot_confirm(pr_card):

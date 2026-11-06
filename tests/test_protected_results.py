@@ -224,3 +224,23 @@ def test_empty_statement_context_and_result_metric_are_unadorned():
     ]
     result = assemble_results("", UnitPacket.model_validate(data))
     assert result.text == "序列化：从两次减少到一次。"
+
+
+@pytest.mark.parametrize("number", ["1e1000000000", "1e-1000000000", "9" * 129])
+def test_numeric_resource_bound_precedes_arithmetic_and_render(number):
+    from sage_vllm_daily.editorial.protected_results import ResultValue, _number
+
+    with pytest.raises(ValidationError, match="numeric_render_bound"):
+        ResultValue(value=number, unit="us", origin="observed")
+    with pytest.raises(ValueError, match="numeric_render_bound"):
+        _number(Decimal(number))
+    with pytest.raises(ValidationError, match="numeric_render_bound"):
+        ResultValue(
+            value="2",
+            unit="us",
+            origin="calculated",
+            operands=[
+                {"value": number, "unit": "us", "origin": "observed"},
+                {"value": "1", "unit": "us", "origin": "observed"},
+            ],
+        )

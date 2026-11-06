@@ -36,6 +36,14 @@ class Handoff(BaseModel):
         return result
 
 
+class SourceExcerpt(Handoff):
+    """Exact character range in one archived material, with an exclusive end."""
+
+    material_id: str = Field(min_length=1)
+    start: int = Field(gt=0)
+    end: int = Field(gt=0)
+
+
 class EvidenceAttachment(Handoff):
     """One initial-round evidence item plus the identity it came from.
 
@@ -56,6 +64,7 @@ class EvidenceAttachment(Handoff):
     # flag lives on EvidenceItem, which is what later rounds compare against; this
     # copy is validated against it so the two can never drift.
     truncated: bool = False
+    source_excerpt: SourceExcerpt | None = Field(default=None, exclude_if=lambda span: span is None)
 
     @model_validator(mode="after")
     def identity(self):
@@ -67,6 +76,14 @@ class EvidenceAttachment(Handoff):
             raise ValueError("Initial evidence must be retrieved in round 0")
         if self.truncated != self.item.truncated:
             raise ValueError("Attachment and item must agree on whether text is a prefix")
+        if self.source_excerpt is not None:
+            excerpt = self.source_excerpt
+            if (
+                self.truncated
+                or excerpt.end - excerpt.start != len(self.item.text)
+                or self.material_id != f"{excerpt.material_id}:chars:{excerpt.start}-{excerpt.end}"
+            ):
+                raise ValueError("Evidence excerpt does not match the archived range identity")
         return self
 
 
@@ -251,15 +268,30 @@ class PreparedInput(Handoff):
         return {gap.event_id: gap for gap in self.evidence_gaps}
 
 
+class AnalysisFailure(Handoff):
+    event_id: str
+    stage: Literal["analysis"] = "analysis"
+    error_type: str
+    report_section: ReportSectionAssignment | None = None
+
+
 class AnalyzedBatch(PreparedInput):
     cards: list[EvidenceCard]
 
+    analysis_failures: list[AnalysisFailure] = Field(default_factory=list)
+
     @model_validator(mode="after")
     def cards_match(self):
-        inputs = self.analysis_inputs()
-        if [card.card_id for card in self.cards] != [item.event_id for item in inputs]:
-            raise ValueError("Card IDs must match analysis inputs in order")
-        if any(card.event != item for card, item in zip(self.cards, inputs, strict=True)):
+        success = [card.card_id for card in self.cards]
+        failed = [failure.event_id for failure in self.analysis_failures]
+        inputs = {item.event_id: item for item in self.analysis_inputs()}
+        if len(set(success + failed)) != len(success + failed) or set(success + failed) != set(
+            inputs
+        ):
+            raise ValueError("Card IDs and analysis failures must partition the analysis inputs")
+        if success != [input_id for input_id in inputs if input_id not in failed]:
+            raise ValueError("Card IDs must match successful analysis inputs in order")
+        if any(card.event != inputs[card.card_id] for card in self.cards):
             raise ValueError("Card input does not match prepared input")
         return self
 
@@ -286,12 +318,11 @@ class ReportBatch(RenderedBatch):
     report_review_reason: str | None
     report_review_log: list[dict]
 
-
-class AnalysisFailure(Handoff):
-    event_id: str
-    stage: Literal["analysis"] = "analysis"
-    error_type: str
-    report_section: ReportSectionAssignment | None = None
+    @model_validator(mode="after")
+    def incomplete_analysis_cannot_pass(self):
+        if self.analysis_failures and self.report_review == "auto_passed":
+            raise ValueError("Initial analysis failures require an escalated partial draft")
+        return self
 
 
 class AnalysisCheckpoint(PreparedInput):

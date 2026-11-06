@@ -1,13 +1,14 @@
 """Search discovery plus bounded REST evidence retrieval; no relevance filtering."""
 
 import time
-from collections import defaultdict, deque
+from collections import defaultdict
 from datetime import timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
 
 from sage_vllm_daily.github_urls import base_repository_id
+from sage_vllm_daily.retrieval.candidate_policy import policy_limitations, select_candidates
 from sage_vllm_daily.retrieval.contracts import QueryTrace
 from sage_vllm_daily.retrieval.dispatch import collect_sources
 from sage_vllm_daily.retrieval.github_normalize import candidate_queries, normalize
@@ -26,7 +27,9 @@ LIMITATIONS = [
 class GitHubCollector:
     """GitHub adapter bound to one SourceSession; it never owns the run budget."""
 
-    def __init__(self, session, *, client: httpx.Client, now=utcnow, sleep=time.sleep):
+    def __init__(
+        self, session, *, client: httpx.Client, now=utcnow, sleep=time.sleep, reuse_roots=()
+    ):
         self.session = session
         self.request = session.request
         self.root = session.root
@@ -41,6 +44,7 @@ class GitHubCollector:
             recorder=session.recorder,
             now=now,
             sleep=sleep,
+            reuse_roots=reuse_roots,
         )
 
     def view(self):
@@ -104,7 +108,18 @@ class GitHubCollector:
                     if not isinstance(item, dict) or not isinstance(item.get("number"), int):
                         raise CollectionError("invalid_search_item", raw.response_id)
                     seen_items.add(item["number"])
-                if count > 1000 or trace.incomplete_results:
+                if (
+                    count
+                    > (
+                        self.session.source.search_split_threshold
+                        or (
+                            100
+                            if self.session.source.candidate_policy == "performance-v1"
+                            else 1000
+                        )
+                    )
+                    or trace.incomplete_results
+                ):
                     seconds = int((end - start).total_seconds())
                     if seconds < 1:
                         raise CollectionError("search_truncated", raw.response_id)
@@ -171,26 +186,23 @@ class GitHubCollector:
         end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
         # Qualifier-major order: every repository gets its lifecycle queries before the
         # expensive `updated` sweep, so one busy repository cannot starve the other.
-        for qualifier in ("created", "merged", "closed", "updated"):
+        for qualifier in self.session.source.search_qualifiers:
             for repository in self.session.source.repositories:
-                upper = self.started.replace(microsecond=0) if qualifier == "updated" else end
+                upper = (
+                    (self.session.source.discovery_cutoff or self.started).replace(microsecond=0)
+                    if qualifier == "updated"
+                    else end
+                )
+                if qualifier == "updated" and not end <= upper <= self.started:
+                    raise ValueError(
+                        "Discovery cutoff must be between report end and collection start"
+                    )
                 self.search(repository, qualifier, start, upper)
 
+        if self.session.source.candidate_policy == "selected-v1":
+            self.http.archive.supplement_discovery(self.http, self.session.source)
         candidates = candidate_queries(self.view(), self.root)
-        lifecycle_queries = {q.query_id for q in self.queries if q.qualifier != "updated"}
-
-        def priority(key):
-            return (not bool(candidates[key] & lifecycle_queries), -key[1])
-
-        queues = {
-            repo: deque(sorted((key for key in candidates if key[0] == repo), key=priority))
-            for repo in sorted({key[0] for key in candidates})
-        }
-        ordered = []
-        while any(queues.values()):
-            for queue in queues.values():
-                if queue:
-                    ordered.append(queue.popleft())
+        ordered, _ = select_candidates(self.view(), self.root, candidates)
 
         exhausted = False
         for index, (repository, number) in enumerate(ordered):
@@ -238,18 +250,23 @@ class GitHubCollector:
         self.session.discoveries = discoveries
         self.session.failures.extend(failures)
         self.session.coverage_limitations.extend(LIMITATIONS)
+        self.session.coverage_limitations.extend(
+            policy_limitations(self.session.source, discoveries)
+        )
         self.session.authentication_mode = self.http.authentication_mode
         self.session.completed_scopes = self._completed_roots()
 
 
-def make_github_adapter(*, client=None, now=utcnow, sleep=time.sleep):
+def make_github_adapter(*, client=None, now=utcnow, sleep=time.sleep, reuse_roots=()):
     """Bind a GitHub adapter; the caller keeps ownership of an injected client."""
 
     def run(session):
         own_client = client is None
         http_client = client or httpx.Client()
         try:
-            GitHubCollector(session, client=http_client, now=now, sleep=sleep).run()
+            GitHubCollector(
+                session, client=http_client, now=now, sleep=sleep, reuse_roots=reuse_roots
+            ).run()
         finally:
             if own_client:
                 http_client.close()
@@ -257,7 +274,7 @@ def make_github_adapter(*, client=None, now=utcnow, sleep=time.sleep):
     return run
 
 
-def collect_github(request, root, *, client=None, now=utcnow, sleep=time.sleep):
+def collect_github(request, root, *, client=None, now=utcnow, sleep=time.sleep, reuse_roots=()):
     """Single-source compatibility entry point; it shares one global ledger."""
     started = now()
     if request.window.end_exclusive > started:
@@ -265,6 +282,10 @@ def collect_github(request, root, *, client=None, now=utcnow, sleep=time.sleep):
     return collect_sources(
         request,
         root,
-        adapters={"github": make_github_adapter(client=client, now=now, sleep=sleep)},
+        adapters={
+            "github": make_github_adapter(
+                client=client, now=now, sleep=sleep, reuse_roots=reuse_roots
+            )
+        },
         now=now,
     )

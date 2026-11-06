@@ -62,9 +62,33 @@ class GitHubSource(Contract):
     # Off by default: one extra request per PR, and the payload can be large.
     archive_pull_files: bool = False
     versioned_patch_evidence: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    candidate_policy: Literal["all", "performance-v1", "selected-v1"] = "all"
+    candidate_limit: int = Field(default=24, ge=1)
+    selected_records: list[str] | None = None
+    discovery_cutoff: AwareDatetime | None = None
+    search_split_threshold: Literal[100, 1000] | None = None
+    discovery_scope: Literal["activity", "merged"] = Field(
+        default="activity", exclude_if=lambda scope: scope == "activity"
+    )
+
+    @property
+    def search_qualifiers(self) -> tuple[str, ...]:
+        return (
+            ("merged",)
+            if self.discovery_scope == "merged"
+            else ("created", "merged", "closed", "updated")
+        )
 
     @model_validator(mode="after")
     def unique(self):
+        if self.discovery_scope == "merged" and self.candidate_policy == "performance-v1":
+            raise ValueError("Merged inventory cannot be limited by the performance policy")
+        if self.candidate_policy == "selected-v1" and self.selected_records is None:
+            raise ValueError("selected-v1 requires an explicit selection plan")
+        if self.selected_records is not None and len(set(self.selected_records)) != len(
+            self.selected_records
+        ):
+            raise ValueError("Duplicate selected records")
         if len(set(self.repositories)) != len(self.repositories):
             raise ValueError("Duplicate repositories")
         if self.versioned_patch_evidence and not self.archive_pull_files:
@@ -233,10 +257,32 @@ class SourceEvent(Contract):
     date_note: Text
 
 
+class CandidateDecision(Contract):
+    policy: Literal["performance-v1", "selected-v1"] = "performance-v1"
+    title: str
+    labels: list[str]
+    score: int
+    signals: list[str]
+    lifecycle: bool
+    selected: bool
+    rank: int | None = None
+    reason: Literal[
+        "selected",
+        "rank_limit",
+        "no_title_label_signal",
+        "created_after_window",
+        "nonruntime_title_scope",
+        "not_selected",
+    ]
+
+
 class Discovery(Contract):
     record_id: Text
     query_ids: list[Text]
-    resolution: Literal["supported_events_found", "no_supported_event_found", "fetch_failed"]
+    resolution: Literal[
+        "supported_events_found", "no_supported_event_found", "fetch_failed", "excluded_by_policy"
+    ]
+    candidate_decision: CandidateDecision | None = None
 
 
 class QueryTrace(Contract):
@@ -345,6 +391,23 @@ class CollectionBundle(Contract):
     authentication_mode: Literal["anonymous", "token", "not_applicable"] = "not_applicable"
     collector_version: Literal["1.0"] = "1.0"
 
+    @property
+    def complete_merge_discovery(self) -> bool:
+        """A full merge cohort can survive failures fetching individual details."""
+        source = next((s for s in self.request.sources if s.source_type == "github"), None)
+        return (
+            source is not None
+            and source.discovery_scope == "merged"
+            and any(
+                o.source_type == "github"
+                and o.completed_scopes == o.planned_scopes == len(source.repositories)
+                for o in self.source_outcomes
+            )
+            and all(
+                o.status == "complete" for o in self.source_outcomes if o.source_type != "github"
+            )
+        )
+
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_queries(cls, value):
@@ -391,7 +454,7 @@ class CollectionBundle(Contract):
             if not set(discovery.query_ids) <= indexes["queries"]:
                 raise ValueError("Discovery has a dangling query reference")
             if (
-                discovery.resolution != "fetch_failed"
+                discovery.resolution not in ("fetch_failed", "excluded_by_policy")
                 and discovery.record_id not in indexes["records"]
             ):
                 raise ValueError("Discovery has a dangling record reference")

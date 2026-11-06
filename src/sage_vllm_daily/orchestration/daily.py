@@ -46,10 +46,12 @@ def run_pipeline(
     synthetic: bool = False,
     backend: str | None = None,
     max_events: int = 20,
+    one_event_per_work: bool = False,
+    continue_analysis_failures: bool = False,
     max_review_rounds: int = 8,
-    max_tokens_per_card: int = 16384,
-    max_tool_calls_per_card: int = 16,
-    max_seconds_per_card: int = 120,
+    max_tokens_per_card: int | None = None,
+    max_tool_calls_per_card: int | None = None,
+    max_seconds_per_card: int | None = None,
     no_review: bool = False,
     report_reviewer: ReportReviewer | None = None,
     report_composer: ReportComposer | None = None,
@@ -57,16 +59,32 @@ def run_pipeline(
     daily_report: bool = False,
     daily_report_generator=None,
     daily_report_font_files=None,
+    writing_client=None,
+    writing_limits=None,
+    screen_performance=False,
+    reuse_collections=(),
+    search_plan_directory=None,
+    analysis_checkpoint: Path | None = None,
 ) -> Path:
     if daily_report:
         report_profile = ReportProfile.inference()
+    targeted_rework = daily_report and annotations_path is None
+    if targeted_rework:
+        continue_analysis_failures = True
+    start, end = daily_window(day)
     if max_events < 1:
         raise ValueError("--max-events must be positive")
     guard = LoopGuardConfig(
-        max_rounds=max_review_rounds,
-        max_tokens_per_card=max_tokens_per_card,
-        max_tool_calls_per_card=max_tool_calls_per_card,
-        max_seconds_per_card=max_seconds_per_card,
+        max_rounds=min(max_review_rounds, 2) if targeted_rework else max_review_rounds,
+        max_tokens_per_card=max_tokens_per_card
+        if max_tokens_per_card is not None
+        else (42000 if targeted_rework else 16384),
+        max_tool_calls_per_card=max_tool_calls_per_card
+        if max_tool_calls_per_card is not None
+        else (5 if targeted_rework else 16),
+        max_seconds_per_card=max_seconds_per_card
+        if max_seconds_per_card is not None
+        else (150 if targeted_rework else 120),
     )
     given = [
         snapshot_path is not None,
@@ -78,22 +96,62 @@ def run_pipeline(
             "Provide exactly one of a snapshot path, a verified collection, or a collection request"
         )
     collected = collection_request is not None
+    screening = ()
+    config = None
+    if annotations_path is None and daily_report:
+        config = ModelConfig.for_report(backend)
     if collected:
         # A collection can take minutes; never spend it on a run that cannot analyze.
         if annotations_path is None:
-            personal_api_key()
-        from sage_vllm_daily.retrieval.pipeline import run_collection
+            config = config or ModelConfig.from_env(backend)
+            personal_api_key(config)
+        from sage_vllm_daily.retrieval.pipeline import make_default_collector, run_collection
+
+        reuse_roots = list(reuse_collections)
+        if screen_performance and any(
+            s.source_type == "github" for s in collection_request.sources
+        ):
+            from sage_vllm_daily.operators.search.events import SearchEvents
+
+            search_plan_directory = (
+                search_plan_directory
+                or collection_root / str(day) / f"search-plan-{uuid4().hex[:12]}"
+            )
+            collection_request, search_plan = SearchEvents.prepare_collection(
+                collection_request,
+                search_plan_directory,
+                config=config or ModelConfig.for_report(backend),
+                reuse_roots=reuse_roots,
+            )
+            screening = search_plan.get("verdicts", ())
+            reuse_roots.append(search_plan_directory)
+        if collector is None and reuse_roots:
+            collector = make_default_collector(reuse_roots=reuse_roots)
 
         collection_path = run_collection(collection_request, collection_root, collector=collector)
     collection = None
+    pr_candidates = None
     if collection_path is not None:
         collection = replay_collection(collection_path)
-        if collection.status != "complete":
+        if collection.status != "complete" and not (
+            daily_report and collection.complete_merge_discovery
+        ):
             raise ValueError(
                 "Collection is incomplete; no normal draft will be generated. "
                 f"Inspect the archive at {collection_path}"
             )
         snapshot = snapshot_v1(collection)
+        if daily_report and any(
+            source.source_type == "github" and source.discovery_scope == "merged"
+            for source in collection.request.sources
+        ):
+            from sage_vllm_daily.daily_report.production import merged_pr_inventory
+
+            window = collection.request.window
+            if (window.start, window.end_exclusive) != (start, end):
+                raise ValueError("Merged inventory archive must match the full report day")
+            pr_candidates = merged_pr_inventory(collection, collection_path, snapshot, screening)
+            continue_analysis_failures = True
         source_digest = hashlib.sha256((collection_path / "manifest.json").read_bytes()).hexdigest()
     else:
         snapshot = read_snapshot(snapshot_path)
@@ -108,11 +166,9 @@ def run_pipeline(
     annotations = (
         json.loads(annotations_path.read_text(encoding="utf-8")) if annotations_path else None
     )
-    config = None
     if annotations is None:
-        personal_api_key()  # Fail before submitting the graph; never persist the key.
-        config = ModelConfig.from_env(backend)
-    start, end = daily_window(day)
+        config = config or ModelConfig.from_env(backend)
+        personal_api_key(config)  # Fail before submitting the graph; never persist the key.
     run_id = uuid4().hex[:12]
     mode = "fixture_demo" if annotations is not None else ("llm_demo" if synthetic else "live")
     destination = output_root.resolve() / day.isoformat() / f"{mode}-{run_id}"
@@ -130,10 +186,13 @@ def run_pipeline(
         else "collection"
         if collection is not None
         else "snapshot",
+        "search_plan_directory": str(search_plan_directory) if search_plan_directory else None,
         "collection_run_id": collection.run_id if collection is not None else None,
         "sage_version": version("isage"),
         "model": config.model if config else None,
         "base_url": config.base_url if config else None,
+        "one_event_per_work": one_event_per_work,
+        "continue_analysis_failures": continue_analysis_failures,
         "review_enabled": not no_review,
         "review_mode": "disabled"
         if no_review
@@ -141,22 +200,43 @@ def run_pipeline(
         if annotations is not None
         else "rule_and_llm",
         "review_guard": guard.model_dump(),
+        "review_strategy": "targeted_rework" if targeted_rework else "standard",
+        "writing_enabled": daily_report,
         "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
     }
+    if analysis_checkpoint is not None:
+        from sage_vllm_daily.contracts.stages import AnalysisCheckpoint
+
+        analysis_checkpoint = Path(analysis_checkpoint).resolve()
+        checkpoint_bytes = analysis_checkpoint.read_bytes()
+        prior_analysis = AnalysisCheckpoint.model_validate_json(checkpoint_bytes)
+        metadata["initial_analysis_reuse"] = {
+            "checkpoint": str(analysis_checkpoint),
+            "sha256": hashlib.sha256(checkpoint_bytes).hexdigest(),
+            "reused_cards": len(prior_analysis.cards),
+            "retry_events": len(prior_analysis.failures),
+            "mode": "reuse_initial_cards_new_downstream_run",
+        }
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     resources = CardGraphResources()
     try:
         batches = (
-            build_collection_search_stage(env, collection, day, max_events)
+            build_collection_search_stage(
+                env, collection, day, max_events, one_event_per_work=one_event_per_work
+            )
             if collection is not None
-            else build_search_stage(env, snapshot, day, max_events)
+            else build_search_stage(
+                env, snapshot, day, max_events, one_event_per_work=one_event_per_work
+            )
         )
         analyzed = build_analysis_stage(
             batches,
             annotations,
             config,
             guard,
+            continue_analysis_failures=continue_analysis_failures,
             checkpoint_path=destination.with_name(destination.name + ".failed") / "analysis.json",
+            reuse_checkpoint=analysis_checkpoint,
         )
         reviewed = build_card_review_graph(
             env,
@@ -169,7 +249,18 @@ def run_pipeline(
             as_of=end - timedelta(microseconds=1),
             resources=resources,
             profile=report_profile,
+            targeted_rework=targeted_rework,
         )
+        if daily_report:
+            from sage_vllm_daily.operators.report.write_content import WriteReportCards
+
+            reviewed = reviewed.map(
+                WriteReportCards,
+                config or ModelConfig.for_report(backend),
+                resources,
+                writing_client,
+                writing_limits,
+            )
         build_report_stage(
             reviewed,
             day,
@@ -193,14 +284,38 @@ def run_pipeline(
 
         from sage_vllm_daily.agents.harness import LLMClient, RoleConfig
         from sage_vllm_daily.daily_report.generation import ModelGenerator
-        from sage_vllm_daily.orchestration.daily_report import run_daily_report
+        from sage_vllm_daily.orchestration.daily_report import run_daily_report, write_json
+
+        analysis_failures = json.loads(
+            (destination / "analysis-failures.json").read_text(encoding="utf-8")
+        )
+        collection_complete = (
+            collection.status == "complete"
+            if collection is not None
+            else snapshot.collection_complete
+        )
+        if pr_candidates is not None:
+            write_json(
+                destination / "pr-inventory.json",
+                {
+                    "day": day.isoformat(),
+                    "collection_manifest_sha256": source_digest,
+                    "collection_complete": collection_complete,
+                    "collection_notes": snapshot.collection_notes,
+                    "cards_sha256": hashlib.sha256(
+                        (destination / "cards.jsonl").read_bytes()
+                    ).hexdigest(),
+                    "analysis_failures": analysis_failures,
+                    "candidates": [row.model_dump(mode="json") for row in pr_candidates],
+                },
+            )
 
         try:
             with ExitStack() as stack:
                 generator = daily_report_generator
                 if generator is None:
                     report_config = replace(
-                        config or ModelConfig.from_env(backend), max_tokens=8192
+                        config or ModelConfig.for_report(backend), max_tokens=8192
                     )
                     client = stack.enter_context(
                         LLMClient(report_config, roles={"research": RoleConfig(temperature=0)})
@@ -212,9 +327,13 @@ def run_pipeline(
                     generator,
                     day=day,
                     synthetic=synthetic,
-                    collection_complete=snapshot.collection_complete,
+                    collection_complete=collection_complete,
                     collection_notes=snapshot.collection_notes,
                     font_files=daily_report_font_files,
+                    writing_audit=json.loads(
+                        (destination / "writing-audit.json").read_text(encoding="utf-8")
+                    ),
+                    analysis_failures=analysis_failures,
                 )
             daily_manifest = json.loads(
                 (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")

@@ -48,13 +48,13 @@ def execute(self, batch):
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
 | Python返回值 | None，Sink不向下游输出业务消息 |
-| 目录产物 | 8个文件；manifest.review_status固定needs_review |
+| 目录产物 | 12 个文件，包括快照、搜索摘要、分析失败及写作凭据。manifest.review_status 固定为 needs_review |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
 
 ## 异常与限制
 
-落盘前先校验ReportBatch，字段缺失、未终结卡片和身份不一致会在写文件前失败。路径冲突、序列化、写盘或rename错误直接传播，可能留下.pending。没有覆盖/回滚/断点恢复承诺；pending不是完整结果。首次分析失败审计由分析阶段保存，不经过SaveRun。
+落盘前先校验 ReportBatch。路径冲突、序列化或磁盘错误可能留下 `.pending` 暂存目录。首次分析阶段可留存独立检查点，SaveRun 也将本批失败写入 `analysis-failures.json`。分析或写作有失败时 manifest 记录 `partial_draft`。
 
 ## 状态与副作用
 
@@ -79,11 +79,15 @@ def save_run():
         assert SaveRun(destination, {"run_id": "example"}).execute(batch) is None
         manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["review_status"] == "needs_review"
-        assert len(list(destination.iterdir())) == 8
+        files = sorted(p.name for p in destination.iterdir())
+        assert len(files) == 12
+        assert {"analysis-failures.json", "writing-audit.json", "search.json", "snapshot.json"} <= set(
+            files
+        )
         destination.with_name(destination.name + ".pending").mkdir()
         error = expect_error(FileExistsError, lambda: SaveRun(destination, {}).execute(batch))
         return {
-            "files": sorted(p.name for p in destination.iterdir()),
+            "files": files,
             "review_status": manifest["review_status"],
             "existing_staging": error,
         }
@@ -94,6 +98,7 @@ def save_run():
 ```json
 {
   "files": [
+    "analysis-failures.json",
     "cards.jsonl",
     "events.jsonl",
     "manifest.json",
@@ -101,7 +106,10 @@ def save_run():
     "report.md",
     "report_review_log.jsonl",
     "review_log.jsonl",
-    "trace.jsonl"
+    "search.json",
+    "snapshot.json",
+    "trace.jsonl",
+    "writing-audit.json"
   ],
   "review_status": "needs_review",
   "existing_staging": "FileExistsError"

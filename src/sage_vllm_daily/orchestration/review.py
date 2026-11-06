@@ -25,17 +25,37 @@ def build_card_review_graph(
     as_of: datetime | None = None,
     resources: CardGraphResources,
     profile=None,
+    targeted_rework=False,
 ):
     """Return a batch stream with the same contract consumed by RenderDraft."""
     future = env.from_future("card_rework")
     cards = batches.flatmap(ExplodeCards, run_id, guard, demo, no_review)
     merged = cards.filter(ReworkCards).connect(future).map(MergeRework, guard)
-    reviewed = merged.map(ReviewAgentNode, guard, demo, config, as_of, resources, profile=profile)
+    reviewed = merged.map(
+        ReviewAgentNode,
+        guard,
+        demo,
+        config,
+        as_of,
+        resources,
+        profile=profile,
+        targeted_rework=targeted_rework,
+    )
     terminal = reviewed.filter(TerminalCards)
     (
         reviewed.filter(ReworkCards)
-        .map(SearchAgentNode, guard, demo, config, as_of, resources)
-        .map(ResearchAgentNode, guard, demo, config, as_of, resources)
+        .map(
+            SearchAgentNode, guard, demo, config, as_of, resources, targeted_rework=targeted_rework
+        )
+        .map(
+            ResearchAgentNode,
+            guard,
+            demo,
+            config,
+            as_of,
+            resources,
+            targeted_rework=targeted_rework,
+        )
         .fill_future(future)
     )
     return terminal.connect(cards.filter(TerminalCards)).map(CollectCards)

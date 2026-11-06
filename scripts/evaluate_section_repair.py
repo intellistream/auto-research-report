@@ -10,6 +10,7 @@ Only run/production (and their internal worker) access the model.
 import argparse
 import json
 import math
+import os
 import subprocess
 import sys
 import time
@@ -170,7 +171,8 @@ def worker(root, output, variant, backend):
     from sage_vllm_daily.config import ModelConfig, personal_api_key
     from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2
 
-    config, key = ModelConfig.from_env(backend), personal_api_key()
+    config = ModelConfig.from_env(backend)
+    key = personal_api_key(config) if hasattr(config, "provider") else personal_api_key()
     row = read_json(output / "input.json")
     raw = row["initial"]
     card = (EvidenceCardV2 if "origin" in raw else EvidenceCard).model_validate(raw)
@@ -257,7 +259,8 @@ def finish(output, manifest):
     write_json(output / "manifest.json", manifest)
 
 
-def run(archive, output, backend="a6000"):
+def run(archive, output, backend=None):
+    backend = backend or os.getenv("SAGE_DAILY_BACKEND", "longcat")
     rows = select_initials(archive)
     manifest = start(output, "paired", backend, archive / "production/implementation")
     manifest["selection_sha256"] = digest((archive / "effective-assessment.json").read_bytes())
@@ -291,8 +294,9 @@ def run(archive, output, backend="a6000"):
     finish(output, manifest)
 
 
-def production(inputs, output, backend="a6000"):
+def production(inputs, output, backend=None):
     """Separate cohort; executes existing production run_case with paced HTTP clients."""
+    backend = backend or os.getenv("SAGE_DAILY_BACKEND", "longcat")
     manifest = start(output, "production", backend)
     source_raw = (inputs / "manifest.json").read_bytes()
     source = json.loads(source_raw)
@@ -328,7 +332,7 @@ def production_worker(inputs, output, backend):
     cases = [r for r in source["cases"] if r["day"] == "2026-11-01"]
     if len(cases) != 9:
         raise ValueError("Expected nine production cases")
-    key = personal_api_key()
+    key = personal_api_key(ModelConfig.from_env(backend))
     token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
     github_key = token.stdout.strip() if token.returncode == 0 else ""
     original = httpx.Client
@@ -498,7 +502,7 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("input", type=Path)
         p.add_argument("output", type=Path)
-        p.add_argument("--backend", default="a6000", choices=("a6000", "a100"))
+        p.add_argument("--backend", default=None, choices=["longcat", "a100", "a6000"])
         if name == "worker":
             p.add_argument("variant", choices=("old", "new"))
     p = sub.add_parser("score")

@@ -112,6 +112,75 @@
           "default": false,
           "title": "Versioned Patch Evidence",
           "type": "boolean"
+        },
+        "candidate_policy": {
+          "default": "all",
+          "enum": [
+            "all",
+            "performance-v1",
+            "selected-v1"
+          ],
+          "title": "Candidate Policy",
+          "type": "string"
+        },
+        "candidate_limit": {
+          "default": 24,
+          "minimum": 1,
+          "title": "Candidate Limit",
+          "type": "integer"
+        },
+        "selected_records": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selected Records"
+        },
+        "discovery_cutoff": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Discovery Cutoff"
+        },
+        "search_split_threshold": {
+          "anyOf": [
+            {
+              "enum": [
+                100,
+                1000
+              ],
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Search Split Threshold"
+        },
+        "discovery_scope": {
+          "default": "activity",
+          "enum": [
+            "activity",
+            "merged"
+          ],
+          "title": "Discovery Scope",
+          "type": "string"
         }
       },
       "title": "GitHubSource",

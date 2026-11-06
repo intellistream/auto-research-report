@@ -4,7 +4,7 @@ SearchEvents 的最小实现已接入 `run --collection`（事件筛选 + 首次
 
 ## 当前入口
 
-`collect` 是独立执行的采集链；`run --collect` 会先跑一次这条链，再回放归档继续分析。两者共用同一套请求契约与预算。为满足首次代码分析，`run --collect` 对GitHub自动开启`archive_pull_files`；独立`collect`保持默认关闭，需用`--archive-pull-files`或配置显式开启。
+`collect` 是独立执行的采集链。`run --collect` 先归档再回放分析，自动开启 `archive_pull_files` 和 `versioned_patch_evidence`。独立 `collect` 可通过 `--archive-pull-files` 和 `--versioned-patch-evidence` 显式启用。
 
 对应实现为 [retrieval/pipeline.py](../../src/sage_vllm_daily/retrieval/pipeline.py)。`RequireComplete` 已实现，但这条入口没有调用它。节点接口见[采集算子手册](../operators/README.md#采集与归档)，字段及产物见[采集契约](../contracts/collection.md)。
 
@@ -38,7 +38,7 @@ sage-daily run --collect --date 2026-10-27 \
   --collection-root collections --output outputs
 ```
 
-`--collect` 与 `--input`、`--collection` 三选一；`--repository`/`--keyword`/`--category` 只在 `--collect` 下有效。它会先检查模型配置，缺少 `SAGE_CODEX_API_KEY` 时直接失败，不会先花十几分钟采集。GitHub `/files` 响应会归档为版本绑定的patch片段；同一批次同一PR聚合成一张卡。采集结果为 `partial` 时仍按既有规则拒绝出草稿，并报出归档路径供核对。
+`--collect` 与 `--input`、`--collection` 三选一。`--repository`、`--keyword`、`--category` 只在 `--collect` 下有效。主流程先检查 LongCat 凭据 `LONGCAT_API_KEY`。GitHub `/files` 响应归档为版本绑定的 patch 片段，同一批次同一 PR 聚合成一张卡。生产日报允许在已完整发现当日合入 PR、但部分详情取材失败时继续，并逐项记录缺口。
 
 模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
 
@@ -50,3 +50,13 @@ sage-daily run --collect --date 2026-10-27 \
 - 此次文档调整不删除采集代码、不关闭来源任务，也不将 SearchEvents 描述为已经实现。
 
 图文维护继续遵循 [CONTRIBUTING](../../CONTRIBUTING.md) 和[算子维护规范](../operators/maintenance.md)。
+
+### 有界性能候选采集（显式启用）
+
+`run --collect --repository vllm-project/vllm --repository vllm-project/vllm-ascend --performance-candidates 24 ...` 或 `collect --date YYYY-MM-DD --performance-candidates 24` 会启用 `performance-v1`。配置文件可设置 GitHub source 的 `candidate_policy: "performance-v1"` 与 `candidate_limit: 24`；默认仍是 `all`。
+
+该策略先归档搜索结果，再仅用标题与标签筛选性能、计算内核、运行时与内存主题；正文模板不参与筛选。明显的 Doc/CI/Style/Sync 标题前缀不进入详情采集，但 documentation 等标签本身不会排除真实运行时修改。创建时间不早于报告窗口末端的 PR 排除。每仓库优先生命周期查询候选，再按信号得分、PR 编号排序；两个仓库轮流取得名额，总计最多 N 个 PR。限制是明确的采集范围，不是耗尽 `max_records` 后把失败改成成功。
+
+全部候选（含未选中者）写入 `discoveries.jsonl`，`candidate_decision` 保存标题、标签、分数、信号、名次及原因；排除项使用 `excluded_by_policy`。离线回放从原始响应重算，拒绝不一致的选择记录。`coverage_limitations` 明示发现数、入选数与范围，`complete` 只表示声明的计划完成，不表示覆盖当天所有性能变更，也不承诺关键词召回率。标题、标签和分页数据均为采集时状态。
+
+该模式在搜索计数超过 100 时先拆分时间窗口，避免多页搜索计数漂移；默认 `all` 保留原有 1000 阈值。搜索时间语义不变，失败与拆分预算仍严格记录。CLI 性能模式预算为 2000 请求、800 页、128 次拆分、1800 秒；`collect` 的显式预算参数可覆盖这些值，配置文件完全遵循自身预算。此选项仅限制采集；分析事件数、审查与证据门禁继续独立生效。
