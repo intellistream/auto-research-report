@@ -424,6 +424,127 @@ def test_single_production_graph_to_word(
         assert (out / "cards.jsonl").read_bytes() == (out / "daily-report/cards.jsonl").read_bytes()
 
 
+@pytest.mark.parametrize("unsupported_latency", [1, 777])
+def test_fixed_pr_keeps_supported_prose_through_word(
+    snapshot, tmp_path, monkeypatch, unsupported_latency
+):
+    from html import unescape
+
+    import httpx
+    from pydantic import HttpUrl
+
+    from sage_vllm_daily.config import ModelConfig
+    from sage_vllm_daily.operators.review.review import ReviewAgentNode
+    from sage_vllm_daily.review.loop import CompositeReviewer
+
+    event = snapshot.events[0].model_copy(
+        update={
+            "repository": "vllm-project/vllm-ascend",
+            "event_id": "synthetic-ascend-sampling",
+            "url": HttpUrl("https://example.invalid/synthetic/vllm-ascend/1"),
+            "title": "Fix 310P sampling import",
+            "body": "Two files, sample.py and sampler.py, import an unavailable name on Ascend 310P. "
+            "Use the available sampling function so the module can load. Existing CI passed.",
+        }
+    )
+    fixed = tmp_path / "fixed-pr.json"
+    fixed.write_text(snapshot.model_copy(update={"events": [event]}).model_dump_json(), "utf-8")
+    fields = {
+        "problem": "昇腾 310P 的 sample.py 和 sampler.py 引用了不存在的函数，采样模块无法加载。",
+        "optimization": "更正两个文件对 old_sampler 的引用，改用可用的采样函数。",
+        "effects_and_limits": "作者说明现有测试通过。",
+    }
+    plain = {
+        "problem": "昇腾 310P 的采样模块引用了一个不存在的函数，导致模块无法加载。",
+        "optimization": "更正两个文件的引用，改用实际可用的采样函数。",
+    }
+    title = "修复昇腾 310P 采样模块导入错误"
+    placement = {
+        "primary_change": "修正采样函数的导入",
+        "primary_span_id": "s1",
+        "context_only": "仅有现有测试的验证说明",
+        "reason": "直接修改常规生成中的采样模块",
+        "evidence_span_ids": ["s1"],
+    }
+    latency = f"延迟降低 {unsupported_latency} 毫秒。"
+    stages = []
+
+    def respond(self, request):
+        wrapped = json.loads(request.content)["messages"][1]["content"]
+        payload = json.loads(unescape(wrapped.split("\n", 1)[1].rsplit("\n", 1)[0]))
+        if "source_spans" in payload:
+            output = {
+                **placement,
+                **({"supported": False} if "candidate" in payload else {"section_id": "decode"}),
+            }
+        elif "event" in payload and "fields" in payload:
+            assert payload["fields"] == {"performance_summary": latency}
+            stages.append("numeric_repair")
+            output = {"performance_summary": latency}
+        elif "event" in payload:
+            output = {
+                "relevant": True,
+                "relevance_reason": "修复采样模块加载错误。",
+                "category": "kernel",
+                "problem": fields["problem"],
+                "mechanism": fields["optimization"],
+                "evidence_level": "correctness_only",
+                "performance_summary": latency,
+                "limitations": [fields["effects_and_limits"]],
+                "evidence_span_ids": ["s1"],
+                "evidence_quotes": [],
+            }
+        elif "untranslated_terms" in payload:
+            assert payload["needs_review"]
+            assert set(payload["fields"]) == set(plain)
+            stages.append("plain_chinese_repair")
+            output = plain
+        elif "draft" in payload:
+            assert all(payload["draft"][field] == text for field, text in plain.items())
+            output = {key: {"ok": True, "reason": "忠实于底稿"} for key in payload["draft"]}
+        elif "fields" in payload:
+            output = {"title_zh": title, **fields}
+        else:
+            assert [row["card_id"] for row in payload["cards"]] == [event.event_id]
+            output = {
+                "intro": "本章关注采样模块的导入错误。",
+                "groups": [{"title": "修复采样模块导入", "card_ids": [event.event_id]}],
+            }
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": json.dumps(output)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+            },
+        )
+
+    monkeypatch.setenv("LONGCAT_API_KEY", "offline-fixture")
+    config = ModelConfig("https://fixture.invalid/v1", "LongCat-fixture", provider="longcat")
+    monkeypatch.setattr(ModelConfig, "for_report", lambda backend: config)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    monkeypatch.setattr(
+        ReviewAgentNode, "make_agent", lambda self, message: CompositeReviewer(profile=self.profile)
+    )
+    out = run_pipeline(
+        fixed, DAY, tmp_path / "runs", synthetic=True, daily_report=True, max_review_rounds=1
+    )
+
+    assert stages == ["numeric_repair", "plain_chinese_repair"]
+    saved = json.loads((out / "cards.jsonl").read_text("utf-8"))
+    assert saved["analysis"]["mechanism"] == fields["optimization"]
+    assert saved["analysis"]["performance_summary"] is None
+    report = out / "daily-report"
+    manifest = json.loads((report / "manifest.json").read_text("utf-8"))
+    assert manifest["analysis_failures"] == 0 and manifest["pending_cards"] == 1
+    with ZipFile(report / "report.docx") as archive:
+        word = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
+    for text in (word, (report / "report.md").read_text("utf-8")):
+        assert all(phrase in text for phrase in (*plain.values(), f"A1 {title}", "Decode 常规生成"))
+        assert text.count("需要人工核查。") == 1
+        assert "现有材料尚不足" not in text and "中文说明尚未整理完成" not in text
+        assert latency not in text
+
+
 def test_body_is_plain_prose_with_paragraph_boundaries(card):
     from sage_vllm_daily.daily_report.render import escape, markdown, word_blocks
 

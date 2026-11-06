@@ -220,6 +220,16 @@ def test_analyze_repairs_only_the_offending_field_from_original_evidence(snapsho
 
 
 @pytest.mark.parametrize(
+    "word, literal",
+    [("二十四次", "24 runs"), ("一点五倍", "1.5x"), ("负两％", "-2%"), ("零点五秒", "0.5 s")],
+)
+def test_initial_guard_normalizes_common_chinese_quantities(word, literal):
+    from sage_vllm_daily.agents.research import _numbers
+
+    assert _numbers(word) == _numbers(literal)
+
+
+@pytest.mark.parametrize(
     "text", ["Latency: 81 us across 2 runs.", "吞吐提升两倍。", "共 3 台机器。"]
 )
 def test_analyze_still_rejects_invented_numbers_after_metadata_allowance(

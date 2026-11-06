@@ -69,10 +69,12 @@ INITIAL_NUMERIC_REPAIR_PROMPT = (
     "没有可核对的性能测量时将 performance_summary 设为 null。"
 )
 _NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
-# A lone 一 before a classifier is usually the article "a" (一个问题), not a quantity.
 _CHINESE_QUANTITY = re.compile(
-    r"(?!一(?:个|次|台|卡))[零〇一二两三四五六七八九十百千万亿点]+(?=\s*(?:倍|%|％|秒|次|个|台|卡))"
+    r"(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)"
+    r"(?=\s*(?P<unit>倍|%|％|秒|次|个|台|卡))"
 )
+_CHINESE_DIGITS = dict(zip("零一二三四五六七八九", "0123456789", strict=True))
+_CHINESE_DIGITS.update({"两": "2", "〇": "0"})
 
 
 class _Citation(Contract):
@@ -185,6 +187,25 @@ def _canonical_number(token):
     return sign + coefficient + "E" + ("+" if adjusted >= 0 else "") + str(adjusted)
 
 
+def _canonical_chinese_quantity(sign, number):
+    """Normalize unambiguous digit sequences, tens and decimals exactly."""
+    whole, point, fraction = number.partition("点")
+    if point and (not fraction or any(digit not in _CHINESE_DIGITS for digit in fraction)):
+        return sign + number
+    tens, ten, units = whole.partition("十")
+    if ten:
+        if (tens and tens not in _CHINESE_DIGITS) or (units and units not in _CHINESE_DIGITS):
+            return sign + number
+        whole_digits = _CHINESE_DIGITS.get(tens, "1") + _CHINESE_DIGITS.get(units, "0")
+    elif whole and all(digit in _CHINESE_DIGITS for digit in whole):
+        whole_digits = "".join(_CHINESE_DIGITS[digit] for digit in whole)
+    else:
+        return sign + number
+    decimal = "." + "".join(_CHINESE_DIGITS[digit] for digit in fraction) if point else ""
+    prefix = "-" if sign == "负" else ""
+    return _canonical_number(prefix + whole_digits + decimal)
+
+
 def _numbers(value: JsonValue) -> set[str]:
     if isinstance(value, dict):
         return set().union(
@@ -202,8 +223,6 @@ def _numbers(value: JsonValue) -> set[str]:
     # A compact count range (1-3) does not introduce a negative count. Standalone
     # signed changes and scientific exponents retain their signs.
     text = re.sub(r"(?<=\d)[-–—](?=\d)", " ", text)
-    cardinals = dict(zip("零一二三四五六七八九十", range(11), strict=True))
-    cardinals.update({"两": 2, "〇": 0})
     english = dict(
         zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
     )
@@ -213,11 +232,17 @@ def _numbers(value: JsonValue) -> set[str]:
             r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
         )
     }
-    return (
-        {_canonical_number(token) for token in _NUMBER.findall(text)}
-        | {str(cardinals.get(token, token)) for token in _CHINESE_QUANTITY.findall(text)}
-        | words
-    )
+    # A lone 一 before these classifiers can be the article "a" in prose.
+    quantities = {
+        _canonical_chinese_quantity(match["sign"], match["number"])
+        for match in _CHINESE_QUANTITY.finditer(text)
+        if not (
+            not match["sign"]
+            and match["number"] == "一"
+            and match["unit"] in {"个", "次", "台", "卡"}
+        )
+    }
+    return {_canonical_number(token) for token in _NUMBER.findall(text)} | quantities | words
 
 
 def _number_source(item: EvidenceItem) -> str:

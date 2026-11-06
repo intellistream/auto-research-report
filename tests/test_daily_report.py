@@ -391,7 +391,8 @@ def test_reader_view_normalizes_a_nested_reply_before_review(monkeypatch):
     assert generator.polish_entry("pending-card", material) == expected
 
 
-def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypatch, partial):
     from sage_vllm_daily.daily_report.prose import plain_chinese_fallback, unexplained_english
 
     generator = ModelGenerator(None)
@@ -411,6 +412,8 @@ def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypat
         "problem": "消息内容为空时，复制一次性迭代器会失败。",
         "optimization": "在 GPU 工作进程上先把内容转成列表。",
     }
+    if partial:
+        revised.pop("optimization")
 
     def generate(prompt, payload, identity, **kwargs):
         if identity.endswith(":readability"):
@@ -431,8 +434,11 @@ def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypat
     monkeypatch.setattr(generator, "_generate", generate)
     result = generator.polish_entry("card", material)
     assert result["effects_and_limits"] == fields["effects_and_limits"]
+    assert ("optimization" in result) != partial
     assert not unexplained_english("昇腾 310P、GPU 上的 DeepSeek V4.1 和 Qwen3.8-27B。")
-    assert not plain_chinese_fallback(result)
+    assert set(plain_chinese_fallback({**fields, **result})) == (
+        {"optimization"} if partial else set()
+    )
     assert set(plain_chinese_fallback(fields)) == {"problem", "optimization"}
 
 

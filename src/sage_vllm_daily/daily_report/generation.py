@@ -146,7 +146,7 @@ class ModelGenerator:
                     correction=correction,
                 )
             )
-            if plain and isinstance(simpler, dict) and simpler.keys() == dense.keys():
+            if plain and isinstance(simpler, dict) and simpler.keys() <= dense.keys():
                 for key, text in simpler.items():
                     try:
                         draft.update(validate_entry_prose({key: text}, material, partial=True))
