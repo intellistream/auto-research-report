@@ -108,6 +108,15 @@
           "title": "Archive Pull Files",
           "type": "boolean"
         },
+        "discovery_mode": {
+          "default": "merged_window",
+          "enum": [
+            "legacy",
+            "merged_window"
+          ],
+          "title": "Discovery Mode",
+          "type": "string"
+        },
         "versioned_patch_evidence": {
           "default": false,
           "title": "Versioned Patch Evidence",

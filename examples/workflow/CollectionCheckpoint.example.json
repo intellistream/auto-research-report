@@ -18,6 +18,7 @@
           ],
           "credential_env": "GITHUB_TOKEN",
           "archive_pull_files": false,
+          "discovery_mode": "merged_window",
           "performance_profile": "off"
         }
       ],

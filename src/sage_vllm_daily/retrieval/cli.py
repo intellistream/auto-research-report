@@ -23,7 +23,11 @@ SOURCE_TYPES = ("github", "arxiv")
 
 def add_commands(commands):
     collect = commands.add_parser(
-        "collect", help="Collect source evidence using SAGE without model calls"
+        "collect",
+        help=(
+            "Collect source evidence without model calls; GitHub discovery covers only "
+            "pull requests merged inside the window"
+        ),
     )
     window = collect.add_mutually_exclusive_group(required=True)
     window.add_argument("--date", type=date.fromisoformat)

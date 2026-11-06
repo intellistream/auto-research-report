@@ -671,6 +671,15 @@
           "title": "Archive Pull Files",
           "type": "boolean"
         },
+        "discovery_mode": {
+          "default": "merged_window",
+          "enum": [
+            "legacy",
+            "merged_window"
+          ],
+          "title": "Discovery Mode",
+          "type": "string"
+        },
         "versioned_patch_evidence": {
           "default": false,
           "title": "Versioned Patch Evidence",
@@ -842,9 +851,30 @@
           "type": "string"
         },
         "end_inclusive": {
-          "format": "date-time",
-          "title": "End Inclusive",
-          "type": "string"
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Inclusive"
+        },
+        "end_exclusive": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Exclusive"
         },
         "parent_id": {
           "anyOf": [
@@ -908,8 +938,7 @@
         "query_id",
         "repository",
         "qualifier",
-        "start",
-        "end_inclusive"
+        "start"
       ],
       "title": "QueryTrace",
       "type": "object"

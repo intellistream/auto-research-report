@@ -68,7 +68,16 @@ manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 完整来源/事件/材料及预算约束见[src/sage_vllm_daily/retrieval/contracts.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/retrieval/contracts.py)；已有[采集协议说明](../operator-contracts.md)可查阅细节。
 
-GitHub 1.1 离线回放支持历史仓库优先和当前限定符优先两种完整根计划；均从请求重建，并校验窗口、拆分树、预算及归档 URL。顺序无法单独证明采集器版本或归档真实性。
+GitHub 1.1 离线回放支持三种完整根计划：合并窗口（每仓库一条 `merged`）、历史仓库优先与限定符优先的四条生命周期查询；均从请求重建，并校验窗口、拆分树、预算及归档 URL。顺序无法单独证明采集器版本或归档真实性，但区间端点的形状（半开或闭）必须与来源的 `discovery_mode` 一致。
+
+### GitHub 每日发现：只看窗口内合并的 PR
+
+`GitHubSource.discovery_mode` 默认 `merged_window`：每个配置仓库只发一条 `repo:<repo> is:pr is:merged merged:>=START merged:<END`，窗口取自 `RetrievalRequest.window`（默认 `Asia/Shanghai`），两端先换算为 UTC 再写入查询。不再发 created / closed / updated，因此也不存在跨查询去重。
+
+- **半开区间**：`QueryTrace.end_exclusive` 记录右端点，此时 `end_inclusive` 必须为 `null`，二者只能有一个。拆分时子区间是 `[start, middle)` 与 `[middle, end)`，不留缝、不重叠。旧归档的 `end_inclusive` 记录保持原义，迁移时把这类来源标为 `discovery_mode="legacy"`；新的采集被拒绝使用 legacy 计划（replay 仍接受）。
+- **搜索只是发现，合并时间才是准绳**：候选取回 PR 详情后，用 `merged_at` 校验 `window.start <= merged_at < window.end_exclusive`。详情缺失或时间不可解析记 `invalid_merged_at` 失败并保留原始响应；时间合法但越界则整条排除，不产生 record/event/discovery，越界条数写入 `coverage_limitations`。归一化与回放独立重算同一规则，离线夹具与回放都绕不过它。
+- **代价是一次详情请求**：`performance_profile` 在合并时间校验之后生效，省下的是每个被跳过 PR 的 5 个列表端点，而不是详情本身。相关性规则不变，只是作用域收窄到已确认合并的候选。
+- **`complete` 的含义随之收窄**：它只表示"声明窗口内合并的 PR 已采集完成"，不表示仓库当天没有别的活动——未合并 PR 的评论、评审、提交不在范围内。这条限制固定写入 `coverage_limitations`。
 
 `GitHubSource.archive_pull_files`（默认 `false`）会请求并归档每个 PR 的 `/files` 响应。`run --collect` 和独立的 `collect --archive-pull-files` 同时启用 `versioned_patch_evidence`，将 GitHub 返回的 patch/hunk 与文件路径、状态、增删统计、观察到的 base/head 写入 `Material(kind="code_diff")`。配置文件启用版本化 patch 时必须同时开启这两个字段。`patch_scope=github_files_api_fragments_may_be_truncated` 表示 API 片段，缺少 patch 时记为 `binary_or_unavailable`，空字符串记为 `empty_patch`。旧请求无 `versioned_patch_evidence` 时继续重建原来的文件摘要和材料 ID。
 

@@ -42,7 +42,7 @@ sage-daily run --collect --date 2026-10-27 \
 
 ### 性能筛选（可选，默认关闭）
 
-正常日报只需要推理性能相关的 PR，而深抓一个 PR 要 6–7 次请求（详情、timeline、评论、review、review 评论、commits，可选 files）。`--performance-profile performance` 在深抓之前用搜索响应里已有的元数据筛一次：
+正常日报只需要推理性能相关的 PR。GitHub 每日发现已改为**只查当天合并**的 PR（`merged:>=START merged:<END`，半开区间，默认 `Asia/Shanghai`），每个候选再花一次详情请求确认 `merged_at`；门禁作用在这批已确认合并的候选上，省下的是被跳过 PR 的 5 个列表端点。深抓一个 PR 要 6–7 次请求（详情、timeline、评论、review、review 评论、commits，可选 files）。`--performance-profile performance` 在深抓之前用搜索响应里已有的元数据筛一次：
 
 ```bash
 # 正常日报（run --collect）也可以开；两种入口语义相同
@@ -52,20 +52,22 @@ sage-daily collect --date 2026-11-03 --performance-profile performance --output 
 # 或在 config 文件的 GitHubSource 里写 "performance_profile": "performance"
 ```
 
-只跳过两类：标题里已声明为非运行时工作的（`[Doc]`、`[CI]`、`[Test]`、`[Docker]`、`chore:` 等），以及标为外围子系统且全文找不到任何性能措辞的（`[Frontend]`、`[Tool Parser]`、`tracing:`、audio 等）；判不准的一律保留。规则先清掉模板正文再判断，因此 `vllm-ascend` 模板里那条 `**Performance impact**` 不会把任何 PR 变成性能改动。跳过理由写进 `discoveries.jsonl` 的 `reasons`，规则版本写进 `coverage_limitations`。被跳过的候选记在 `discoveries.jsonl` 的 `skipped_by_profile` 里并附计数说明，`complete` 只覆盖筛选后的范围。默认 `off` 与旧行为完全一致，历史归档和回放不受影响。
+只跳过两类：标题里已声明为非运行时工作的（`[Doc]`、`[CI]`、`[Test]`、`[Docker]`、`chore:` 等），以及标为外围子系统且全文找不到任何性能措辞的（`[Frontend]`、`[Tool Parser]`、`tracing:`、audio 等）；判不准的一律保留。规则先清掉模板正文再判断，因此 `vllm-ascend` 模板里那条 `**Performance impact**` 不会把任何 PR 变成性能改动。被跳过的候选记在 `discoveries.jsonl` 的 `skipped_by_profile` 里，`reasons` 写明依据，`coverage_limitations` 记录计数与规则版本，`complete` 只覆盖筛选后的范围。默认 `off` 与旧行为完全一致，历史归档和回放不受影响。
 
 有两点容易被忽略，都在这条命令下成立：
 
 - **它改变的是当天语料，不只是抓取计划。** 被跳过的 PR 若当天确实有事件（例如当天新建的文档 PR），这些事件根本不会生成。两个仓库同一天（2026-11-03）的**离线模拟**（归档字节 + MockTransport，非真实网络）：
 
-  | | 候选 | 跳过 | 模拟请求 | 事件 | 失去全部事件的 PR |
+  | | 合并候选 | 记录 | 跳过 | 模拟请求 | 事件 |
   | --- | --- | --- | --- | --- | --- |
-  | vllm `off` | 306 | — | 1840 | 217 | — |
-  | vllm `performance` | 306 | 41（13.4%） | 1594（−13.4%） | 180 | 34 |
-  | ascend `off` | 232 | — | 1396 | 162 | — |
-  | ascend `performance` | 232 | 76（32.8%） | 940（−32.7%） | 96 | 51 |
+  | vllm `off` | 100 | 69 | — | 446 | 74 |
+  | vllm `performance` | 100 | 58 | 11 | 391（−12.3%） | 61 |
+  | ascend `off` | 53 | 53 | — | 319 | 76 |
+  | ascend `performance` | 53 | 33 | 20 | 219（−31.3%） | 42 |
 
-  保留下来的 PR 的事件与开启前**逐条相同**，被丢掉的只属于已声明的非运行时段范围。`vllm-ascend` 的降幅大得多，因为它当天更新的 PR 里文档与 CI 占比更高。所以开启后当天事件数、卡片数会系统性偏少，跨天或跨 profile 对比不要把差异读成"活跃度下降"。这些数字是"适配器会发出的请求数"，不是网络账单；真实数字只能来自真实 `collect` 运行。
+  两个仓库的"合并候选"来自归档里当天的 `merged:` 结果页（100/53 条），记录数少于候选数是因为其中一部分详情 `merged_at` 落在窗口之外——搜索限定符只是发现，详情时间是准绳，这正是本节要说明的机制。
+
+  保留下来的 PR 的事件与开启前**逐条相同**，被丢掉的只属于已声明的非运行时段范围。`vllm-ascend` 的降幅更大，因为它当天的合并 PR 里文档与 CI 占比更高。这些数字是"适配器会发出的请求数"，不是网络账单；真实数字只能来自真实 `collect` 运行。
 
 - **`complete` 的含义随之收窄。** 它只表示"声明的（已筛选）范围"完成，既不能说"该仓库当天没有别的更新"，也不能说"被跳过的 PR 都不重要"。逐条理由在 `discoveries.jsonl` 与 `retrieval/relevance.py` 的规则里可查。
 
