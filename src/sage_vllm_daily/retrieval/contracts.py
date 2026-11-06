@@ -61,6 +61,7 @@ class GitHubSource(Contract):
     credential_env: str = Field(default="GITHUB_TOKEN", pattern=r"^[A-Z][A-Z0-9_]*$")
     # Off by default: one extra request per PR, and the payload can be large.
     archive_pull_files: bool = False
+    versioned_patch_evidence: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     candidate_policy: Literal["all", "performance-v1", "selected-v1"] = "all"
     candidate_limit: int = Field(default=24, ge=1)
     selected_records: list[str] | None = None
@@ -90,6 +91,8 @@ class GitHubSource(Contract):
             raise ValueError("Duplicate selected records")
         if len(set(self.repositories)) != len(self.repositories):
             raise ValueError("Duplicate repositories")
+        if self.versioned_patch_evidence and not self.archive_pull_files:
+            raise ValueError("Versioned patch evidence requires archiving PR files")
         return self
 
 

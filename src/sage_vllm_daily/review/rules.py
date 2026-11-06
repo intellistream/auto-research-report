@@ -855,11 +855,21 @@ def rule_review(
             for key, text in items.items()
             if any(q and q in text for q in analysis.evidence_quotes)
         ]
+        diff_ids = {item.item_id for item in card.evidence_items if item.source_type == "diff"}
+        performance_ids = [item_id for item_id in selected if item_id not in diff_ids]
+        if analysis.performance_summary and selected and not performance_ids:
+            add(
+                "performance",
+                analysis.performance_summary,
+                "overclaim",
+                "major",
+                "research",
+            )
         quotes = [(quote, selected) for quote in analysis.evidence_quotes]
         claims = [
             ("problem", analysis.problem, selected),
             ("mechanism", analysis.mechanism, selected),
-            ("performance", analysis.performance_summary or "", selected),
+            ("performance", analysis.performance_summary or "", performance_ids),
         ]
         measurements = []
         fields = {

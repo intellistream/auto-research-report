@@ -4,7 +4,7 @@ SearchEvents 的最小实现已接入 `run --collection`（事件筛选 + 首次
 
 ## 当前入口
 
-`collect` 是独立执行的采集链；`run --collect` 会先跑一次这条链，再回放归档继续分析。两者共用同一套请求契约与预算，区别只在于归档是否复用。
+`collect` 是独立执行的采集链。`run --collect` 先归档再回放分析，自动开启 `archive_pull_files` 和 `versioned_patch_evidence`。独立 `collect` 可通过 `--archive-pull-files` 和 `--versioned-patch-evidence` 显式启用。
 
 对应实现为 [retrieval/pipeline.py](../../src/sage_vllm_daily/retrieval/pipeline.py)。`RequireComplete` 已实现，但这条入口没有调用它。节点接口见[采集算子手册](../operators/README.md#采集与归档)，字段及产物见[采集契约](../contracts/collection.md)。
 
@@ -38,7 +38,7 @@ sage-daily run --collect --date 2026-10-27 \
   --collection-root collections --output outputs
 ```
 
-`--collect` 与 `--input`、`--collection` 三选一；`--repository`/`--keyword`/`--category` 只在 `--collect` 下有效。它会先检查模型配置，缺少 `SAGE_CODEX_API_KEY` 时直接失败，不会先花十几分钟采集。采集结果为 `partial` 时仍按既有规则拒绝出草稿，并报出归档路径供核对。
+`--collect` 与 `--input`、`--collection` 三选一。`--repository`、`--keyword`、`--category` 只在 `--collect` 下有效。主流程先检查 LongCat 凭据 `LONGCAT_API_KEY`。GitHub `/files` 响应归档为版本绑定的 patch 片段，同一批次同一 PR 聚合成一张卡。生产日报允许在已完整发现当日合入 PR、但部分详情取材失败时继续，并逐项记录缺口。
 
 模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
 

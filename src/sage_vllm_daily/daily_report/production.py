@@ -12,7 +12,7 @@ from sage_vllm_daily.contracts.daily_report import (
 )
 from sage_vllm_daily.daily_report.adapter import REPOSITORIES
 from sage_vllm_daily.reporting import ReportProfile, compose_report, is_relevant
-from sage_vllm_daily.schemas import EvidenceCard, card_pull_request
+from sage_vllm_daily.schemas import EvidenceCard, PullRequestSubject, card_pull_request
 
 SECTION_CHAPTER = {
     "startup_model_prep": "startup",
@@ -132,7 +132,7 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
             repository=key[0],
             pr_number=key[1],
             title=item["title"],
-            event_id=event.event_id if event else None,
+            event_id=record_id if event else None,
             screening=screen.get(
                 "verdict",
                 "uncertain" if discovery.candidate_decision and not exclusion_reason else None,
@@ -410,11 +410,20 @@ def production_input(
                             **validate_entry_prose(draft, material, partial=reader_view),
                         }
                         policy = "three-fields/1.3" if reader_view else "three-fields/1.2"
-                        if isinstance(card, EvidenceCard) and card.event.event_type == "merged":
-                            merged = card.event.occurred_at.astimezone(REPORT_TZ).date()
-                            if merged == day and "已合入" not in fields["effects_and_limits"]:
+                        if isinstance(card, EvidenceCard):
+                            activity = (
+                                card.event.activity_events
+                                if isinstance(card.event, PullRequestSubject)
+                                else [card.event]
+                            )
+                            merged_today = any(
+                                event.event_type == "merged"
+                                and event.occurred_at.astimezone(REPORT_TZ).date() == day
+                                for event in activity
+                            )
+                            if merged_today and "已合入" not in fields["effects_and_limits"]:
                                 fields["effects_and_limits"] = (
-                                    f"{merged.month} 月 {merged.day} 日已合入。"
+                                    f"{day.month} 月 {day.day} 日已合入。"
                                     + fields["effects_and_limits"]
                                 )
                 plain_fallback = plain_chinese_fallback(fields) if plain_chinese else {}

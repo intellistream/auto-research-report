@@ -187,7 +187,11 @@ def test_merged_scope_only_discovers_in_window_merges_and_replays(tmp_path):
     assert replay_github(bundle, tmp_path / "collect").discoveries == bundle.discoveries
 
 
-def test_complete_merge_discovery_survives_missing_pr_details(tmp_path):
+@pytest.mark.parametrize("missing_details", [False, True])
+def test_complete_merge_discovery_survives_missing_pr_details(tmp_path, missing_details):
+    from test_github_retrieval import handler
+
+    from sage_vllm_daily.daily_report.production import merged_pr_inventory
     from sage_vllm_daily.operators.search.events import SearchEvents
     from sage_vllm_daily.retrieval.storage import snapshot_v1
 
@@ -195,17 +199,24 @@ def test_complete_merge_discovery_survives_missing_pr_details(tmp_path):
     req.sources[0].discovery_scope = "merged"
 
     def respond(req):
-        if req.url.path == "/search/issues":
-            return httpx.Response(
-                200, json=dict(total_count=1, incomplete_results=False, items=[pr()])
-            )
-        return httpx.Response(404, json={"message": "not found"})
+        if missing_details and req.url.path != "/search/issues":
+            return httpx.Response(404, json={"message": "not found"})
+        return handler(req)
 
     bundle = collect(tmp_path, respond, req=req)
-    assert bundle.status != "complete"
-    assert bundle.discoveries[0].resolution == "fetch_failed"
-    assert snapshot_v1(bundle).collection_complete
-    assert SearchEvents(bundle, date(2026, 10, 24)).execute()["events"] == []
+    snapshot = snapshot_v1(bundle)
+    assert snapshot.collection_complete
+    (candidate,) = merged_pr_inventory(bundle, tmp_path, snapshot)
+    batch = SearchEvents(bundle, date(2026, 10, 24)).execute()
+    if missing_details:
+        assert bundle.status != "complete"
+        assert bundle.discoveries[0].resolution == "fetch_failed"
+        assert batch["events"] == []
+        assert candidate.event_id is None
+    else:
+        (subject,) = batch["subjects"]
+        assert candidate.event_id == subject.subject_id
+        assert candidate.event_id not in {event.event_id for event in batch["events"]}
 
 
 def test_missing_screen_verdict_is_not_silently_excluded():

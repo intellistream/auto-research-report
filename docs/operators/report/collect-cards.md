@@ -1,10 +1,10 @@
-# CollectCards：收齐同批终态卡并恢复原顺序
+# CollectCards：收齐同批终态卡并恢复分析单元顺序
 
 当前实现：[operators/report/collect.py](../../../src/sage_vllm_daily/operators/report/collect.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：汇总与报告输出。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L409)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-02；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L409)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
@@ -13,6 +13,8 @@
 | 图中实例 | 图中标签 | 上游 | 下游 |
 | --- | --- | --- | --- |
 | `CollectCards` | 收齐 · 恢复顺序 | `TerminalCards`、`TerminalCards_1` | `RenderDraft` |
+
+启用 `--daily-report` 时，收齐的批次先交给 [WriteReportCards](write-report-cards.md)，再进入 RenderDraft。输入消息及收齐规则沿用本页接口。
 
 ## 职责与流程位置
 

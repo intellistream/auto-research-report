@@ -52,6 +52,7 @@ from sage_vllm_daily.schemas import (
     EvidenceCardV2,
     EvidenceItem,
     NonEmptyText,
+    PullRequestSubject,
     RawEvent,
     ReviewIssue,
     RevisionNote,
@@ -206,6 +207,28 @@ def _numbers(value: JsonValue) -> set[str]:
         | {str(cardinals.get(token, token)) for token in _CHINESE_QUANTITY.findall(text)}
         | words
     )
+
+
+def _number_source(item: EvidenceItem) -> str:
+    """Exclude version identifiers from the numeric evidence surface."""
+    if item.source_type != "diff":
+        return item.text
+    try:
+        payload = json.loads(item.text)
+    except (TypeError, ValueError):
+        # Budget prefixes can cut the JSON mid-field. Strip complete or partial
+        # version-string values before numeric comparison in that case too.
+        return re.sub(
+            r'("(?:base_sha|head_sha)"\s*:\s*")[^"]*(?:"|$)',
+            r"\1<version>",
+            item.text,
+        )
+    if not isinstance(payload, dict):
+        return item.text
+    payload = dict(payload)
+    payload.pop("base_sha", None)
+    payload.pop("head_sha", None)
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
 def _revision_numbers(value):
@@ -484,7 +507,11 @@ class ResearchAgent:
             )
 
     def analyze(
-        self, event: RawEvent, evidence: Sequence[EvidenceItem] = (), *, body_fallback: bool = True
+        self,
+        event: RawEvent | PullRequestSubject,
+        evidence: Sequence[EvidenceItem] = (),
+        *,
+        body_fallback: bool = True,
     ) -> EvidenceCard:
         """Extract a v1 Analysis from the event and its initial evidence.
 
@@ -553,10 +580,18 @@ class ResearchAgent:
             moment.strftime("%Y-%m-%dT%H:%M:%SZ")
             for moment in (event.occurred_at, event.observed_at)
         ]
-        if not _numbers(analysis.model_dump(mode="json")) <= _numbers(
-            [item.text for item in items.values()] + metadata
+        # Verbatim evidence is checked against the source by EvidenceCard below.
+        # Its hunk headers and commit IDs are not model-authored numeric claims.
+        if not _numbers(analysis.model_dump(mode="json", exclude={"evidence_quotes"})) <= _numbers(
+            [_number_source(item) for item in items.values()] + metadata
         ):
             raise ValueError("Analysis introduced numbers absent from evidence")
+        if analysis.performance_summary and any(
+            item.source_type == "diff" for item in items.values()
+        ):
+            measurements = [item.text for item in items.values() if item.source_type != "diff"]
+            if not _numbers(analysis.performance_summary) <= _numbers(measurements):
+                raise ValueError("Performance numbers must be supported outside code diffs")
         return EvidenceCard(
             event=event.model_copy(deep=True),
             analysis=analysis,

@@ -1,6 +1,6 @@
 # Auto Research Report
 
-基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报工具。系统将采集到的 PR 事件逐条分析，整理优化方法、性能结果及适用条件，经过审查后生成日报草稿。
+基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报工具。采集包入口先用当日事件筛出 PR，再把同一批次的同一 PR 聚合为一张版本明确的卡片；旧快照入口仍按事件生成卡片。系统整理优化方法、性能结果及适用条件，经过审查后生成日报草稿。
 
 有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。`run --collect` 一条命令完成采集与首次分析（`SearchEvents`），`run --collection` 可复用已有采集包，默认 `run --input` 仍走快照链；旧 `collect` 命令与迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
 
@@ -25,9 +25,9 @@
 
 **从左向右阅读：读取快照 → 分析事件 → 逐卡审查 → 汇总出稿。** 下方是补查、重写后返回审查的路径，上方是关闭审查或空批次时的旁路。
 
-这里的**算子**是数据处理节点，例如筛选、分析或审查。**卡片**是一条事件对应的结构化分析记录，包含原始事件、分析结论、来源证据和审查状态；多张卡片最终汇总成一份日报。
+这里的**算子**是数据处理节点，例如筛选、分析或审查。**卡片**是一个结构化分析记录：旧快照链中对应事件，采集包链中对应 PR，并保留该 PR 当日全部入选事件及所分析 base/head 版本；多张卡片最终汇总成一份日报。
 
-最近核对：**2026-10-29**，与 [`run_pipeline()`](src/sage_vllm_daily/orchestration/daily.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/orchestration/review.py) 的实际接线一致，共 16 个执行算子、17 条连接。当前全部算子并行度为 1。代码按四个子流程拆分，接线保持一致；旧 pipeline.py 和 review/graph.py 保留兼容导出。
+最近核对 **2026-11-06**。下图展示以快照为输入且未开启 `--daily-report` 的执行路径，共 16 个执行算子、17 条连接，当前并行度为 1。生产日报在 `CollectCards` 与 `RenderDraft` 之间插入 [`WriteReportCards`](docs/operators/report/write-report-cards.md)，并在 `SaveRun` 后组装十章 Word 日报。实际接线见 [`run_pipeline()`](src/sage_vllm_daily/orchestration/daily.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/orchestration/review.py)。
 
 <!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
 ![当前算子图：主流程从左向右，旁路在上、返工循环在下](docs/images/current-operator-graph.svg)
@@ -87,11 +87,11 @@ flowchart LR
 
 图例：蓝色为数据源，浅灰色为确定性处理，浅黄色为分析 / 审查节点，橙色六边形为过滤算子，绿色为输出。点击“查看高清矢量图”可放大查看完整算子名。
 
-- **首次分析与拆卡**：先在批次内逐条分析事件，再由 `ExplodeCards` 拆成单卡消息。每张卡分别记录审查轮数、预算和历史。
+- **首次分析与拆卡**：默认快照链逐事件分析；采集包链先按 PR 聚合事件，再对每个 PR 的选定版本分析一次。`ExplodeCards` 随后拆成单卡消息，每张卡分别记录审查轮数、预算和历史。
 - **审查入口**：`MergeRework` 汇合首次进入的新卡和重写后返回的卡，将它们逐条交给审查算子；它不合并卡片内容，也不等待两张卡配对。
 - **审查与返工**：通过审查的卡片结束循环；需要修改的卡片经过定向补查、重写，再回到审查入口。达到轮数或预算限制、反复无进展，或审查代理发生异常时，卡片会被“升级”（`escalated`），即停止自动返工并保留问题供人工核实。
 - **所有卡片默认都审查**：包括初次被判断为“不相关”的卡片。审查确认不相关后不进入正文；发现误判则重新分析；无法确认时进入“待核实”，标注“不相关判定存疑”。只有显式关闭卡片审查或空批次走上方旁路，跳过审查不等于自动放行。
-- **汇总与报告审查**：`CollectCards` 收齐卡片并恢复原事件顺序，然后组稿。报告级审查在 `ReportReviewLoopOperator` 内部循环，CLI 默认只用规则审查；自动放行也不替代最终人工审核。
+- **汇总与报告审查**：`CollectCards` 收齐卡片并恢复输入分析单元的顺序，然后组稿。报告级审查在 `ReportReviewLoopOperator` 内部循环，CLI 默认只用规则审查；自动放行也不替代最终人工审核。
 - **保存产物**：输出 `report.md`、`report.json`，同时保留事件、卡片、两层审查日志、调用轨迹和运行清单。文件先写入 `.pending` 目录，完整写入后改名。详细字段及失败处理见[架构文档](docs/architecture.md#输出与失败语义)。
 
 `run --collection` 与 `run --collect` 都用 `SearchEvents` 取代上图前两个节点（快照读入与按日筛选）：前者复用已有归档，后者先跑一次 `collect` 链再回放。默认快照链不变，故图中未新增节点；旧命令与迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
@@ -102,15 +102,15 @@ flowchart LR
 
 ### 采集入口（可选，不在上图中）
 
-`run --collection` 与 `run --collect` 用 `SearchEvents` 替换上图的**读入快照 → 筛选·去重**两个节点，其余分析、审查、出稿完全复用。采集链是独立入口，按 [CONTRIBUTING](CONTRIBUTING.md) 第 8 条只画已实现并接入的执行链，故不并入日报主图；本图最近核对 **2026-10-31**。
+`run --collection` 与 `run --collect` 用 `SearchEvents` 替换上图的**读入快照 → 筛选·去重**两个节点，其余分析、审查、出稿复用同一条链。下图展示已接线的独立采集入口，最近核对 **2026-11-06**。
 
 ```mermaid
 flowchart LR
     SourceRetrieval["<b>采集</b><br/>SourceRetrieval"] --> PersistCollectionCheckpoint["<b>保存归档</b><br/>PersistCollectionCheckpoint"] --> CollectionReceipt["<b>回执</b><br/>CollectionReceipt"]
-    Bundle["已验证采集包<br/>CollectionBundle"] --> SearchEvents["<b>筛事件 · 选材料</b><br/>SearchEvents"] --> AnalyzeEvents["<b>首次分析</b><br/>AnalyzeEvents"]
+    Bundle["已验证采集包<br/>CollectionBundle"] --> SearchEvents["<b>筛事件 · 聚合 PR · 取证</b><br/>SearchEvents"] --> AnalyzeEvents["<b>每 PR 一次首次分析</b><br/>AnalyzeEvents"]
 ```
 
-- `run --collect` 先跑上排采集链，再回放归档交给 `SearchEvents`；`run --collection` 直接复用已有归档。
+- `run --collect` 先跑上排采集链，并默认归档 `/files` 的真实 patch 片段，再回放归档交给 `SearchEvents`；`run --collection` 直接复用已有归档，旧归档没有 patch 时会在 PR 版本字段中明确标记。
 - 归档不是 `complete` 时入口拒绝出稿，不会静默生成草稿。
 
 **维护约定**：修改算子、连接、输入输出、并行度或产物时，在同一个 PR 中更新上图、说明和核对日期，并在 Markdown 预览中确认图没有重叠或裁切。样式类统一用 `arr` 前缀。详见 [协作规则](CONTRIBUTING.md)。
@@ -178,7 +178,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 代码入口与迁移说明见[项目目录与依赖边界](docs/contributing/project-layout.md)：`orchestration/` 组装生产流程，`operators/` 实现各段算子，`contracts/` 定义交接数据，`devtools/` 提供离线调试与协议导出。旧 `workflow/` 仅保留兼容导出。
 
-协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段有两条入口：`run --input` 走标准快照（`SnapshotSource → SelectDailyEvents`），`run --collection` / `run --collect` 走 `SearchEvents`（采集包 → 筛选事件与材料）。arXiv 论文尚未进入首次分析。
+协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段有两条入口：`run --input` 走标准快照（`SnapshotSource → SelectDailyEvents`），`run --collection` / `run --collect` 走 `SearchEvents`（事件筛选 → 同批次按 PR 聚合 → 选择版本及证据）。arXiv 论文尚未进入首次分析。
 
 新增[离线调试入口](docs/offline-debugging.md)：`sage-daily debug --stage search|analysis|review|report|all` 可按标准 JSON 独立运行子流程；`sage-daily debug --node AnalyzeEvents` 调用已有节点案例。默认不联网，各阶段 JSON 不含运行时预算和连接，重放不能当作生产断点恢复。
 
@@ -218,7 +218,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 `--continue-on-analysis-error` 保留成功卡片进入原审查图；初始失败不伪造卡片，也不放宽审查规则。失败 checkpoint 和 trace 留在同名 `.failed` 目录，运行根目录及日报目录均写出 `analysis-failures.json`，独立 diagnostics.json / diagnostics.md 保留全部失败事件与错误类型，Word 开篇仅显示中文数量。存在初始失败时根报告为 `partial_draft` 且报告审查升级；日报有可用卡片时为 `partial_draft`，全部无可用卡片时为 `no_cards`。默认仍遇初始分析失败即停止。单独重新组装时可传 `assemble-report --analysis-failures PATH` 保留该范围说明；卡片本身不变。
 
-`assemble-report` 已接通目标交付文件到当天章首导语、动态分组、程序验证、固定母版填号与 Markdown/Word 导出。见[运行说明](docs/daily-report-assembly.md)及[暂定接口](docs/contracts/daily-report.md)。生产入口已接通：`run --daily-report` 或 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model`。生产图在 CollectCards 后自动执行有预算的受约束写作与独立语义审查，写入 Card.report_content 和 writing-audit.json。生产组稿严格要求绑定输入/正文的有效凭据，缺失、过期、重复或未知凭据停止交接；有效写作失败保留卡片并转入待核实，不能使用旧正文。独立组稿默认发现相邻 writing-audit.json，也可传 --writing-audit PATH；只有 assemble-report --allow-legacy-analysis 显式允许旧分析投影并标记 legacy。Word 开篇显示简短中文覆盖计数，完整诊断保存为 diagnostics.json / diagnostics.md。每卡最多三次模型调用，无重试，默认 24000 tokens / 180 秒 / 32000 来源字符；导语与总览仍需人工语义审核。见[生产接口](docs/contracts/agent-report-handoff.md#2026-11-04-生产链集成)。
+`run --daily-report` 使用 LongCat 完成分析、审查、分步写作与组稿，按参考日报的十章模板导出 Markdown 和 Word。`assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 可从已有卡片单独组稿，严格校验相邻 `writing-audit.json` 中绑定输入和正文的凭据，也可通过 `--writing-audit PATH` 指定。正文按「问题」「优化方法」「效果与边界」组织。需要核查的条目仍进入对应的一、二级标题，条目末尾附「需要人工核查。」。写作诊断保存在 `diagnostics.json` 和 `diagnostics.md`。详见[运行说明](docs/daily-report-assembly.md)和[交接契约](docs/contracts/agent-report-handoff.md#2026-11-04-生产链集成)。
 
 初版输入0.1、报告/冻结响应0.3。正文只按交付章节收录，图中多位置不复制正文；输入的跨条目引用使用稳定PR身份。分组、标题、导语及归纳仍有语义质量问题，详见运行说明中的已知限制；当前保持Draft。
 

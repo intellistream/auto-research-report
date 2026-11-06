@@ -105,6 +105,21 @@ def _diff_head(material):
     return payload.get("head_sha") if isinstance(payload, dict) else None
 
 
+def diff_payload(material):
+    """Return a validated archived diff payload, or None when it is unreadable."""
+    try:
+        payload = json.loads(material.content)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not isinstance(payload.get("base_sha"), str) or not isinstance(payload.get("head_sha"), str):
+        return None
+    if not isinstance(payload.get("files"), list):
+        return None
+    return payload
+
+
 def _diff_problem(material, by_id, as_of):
     """A diff is timed by its head commit, and only while that commit is archived.
 
@@ -115,6 +130,8 @@ def _diff_problem(material, by_id, as_of):
     head = _diff_head(material)
     if not head:
         return "Diff content does not name its head commit"
+    if material.object_id != f"files:{head}":
+        return "Diff material identity does not match its head commit"
     if by_id is None:
         return "Diff admissibility requires the archived materials"
     for other in by_id.values():
@@ -130,6 +147,33 @@ def _diff_problem(material, by_id, as_of):
             return "Diff head commit is later than the cutoff"
         return None
     return "Diff head commit is not archived at or before the cutoff"
+
+
+def latest_admissible_diff(bundle, record, as_of):
+    """Choose the newest archived diff version that is attributable to the cutoff."""
+    by_id = {material.material_id: material for material in bundle.materials}
+    commits = {
+        material.object_id.removeprefix("commit:"): material
+        for material in bundle.materials
+        if material.record_id == record.record_id and material.kind == "commit"
+    }
+    candidates = []
+    for material_id in record.material_ids:
+        material = by_id.get(material_id)
+        if material is None or material.kind != "code_diff":
+            continue
+        payload = diff_payload(material)
+        if (
+            payload is None
+            or payload.get("patch_scope") != "github_files_api_fragments_may_be_truncated"
+            or _diff_problem(material, by_id, as_of) is not None
+        ):
+            continue
+        commit = commits.get(payload["head_sha"])
+        if commit is None or commit.created_at is None:
+            continue
+        candidates.append((commit.created_at, payload["head_sha"], material.material_id, material))
+    return max(candidates, default=(None, None, None, None))[-1]
 
 
 def _material_problem(material, record, as_of, by_id=None):
@@ -170,7 +214,7 @@ def _split_materials(record, by_id, as_of):
         eligible.append(material)
     # Keep the proposal and inline review before general discussion: a long early
     # summary must not consume the entire budget before implementation objections.
-    # The diff here is only a file list, not a patch, so it remains last.
+    # The legacy planner keeps file lists last. The PR planner promotes its selected patch.
     eligible.sort(key=_sort_key)
     return eligible, excluded
 
@@ -211,6 +255,35 @@ class EvidencePlan:
     excerpts: dict[str, tuple[tuple[int, int], ...]]
     gaps: list[EvidenceGap]
     omitted: list[OmittedMaterial]
+
+
+def _budget_materials(chosen, room, limits, excerpts):
+    selected, dropped, used = [], [], 0
+    for material in chosen:
+        material_id = material.material_id
+        remaining = room - used
+        # A material stays identical across events once its view is selected.
+        if material_id in limits:
+            size = limits[material_id] + sum(hi - lo for lo, hi in excerpts.get(material_id, ()))
+        else:
+            size = len(material.content)
+            if size > remaining >= MIN_PREFIX_CHARS:
+                prefix, spans = (
+                    initial_body_view(material.content, remaining)
+                    if material.kind == "pr_body"
+                    else (remaining, ())
+                )
+                size = prefix + sum(hi - lo for lo, hi in spans)
+                limits[material_id] = prefix
+                if spans:
+                    excerpts[material_id] = spans
+        if size > remaining:
+            dropped.append((material_id, "Character budget could not fit the selected view"))
+            continue
+        limits.setdefault(material_id, len(material.content))
+        selected.append(material_id)
+        used += size
+    return selected, dropped, used
 
 
 def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
@@ -274,34 +347,10 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
             )
             continue
         chosen = _dedupe_by_locator(eligible)
-        selected, dropped, used = [], [], 0
-        for material in chosen:
-            material_id = material.material_id
-            room = min(max_chars - used, max_total_chars - total)
-            # A material stays identical across events once its view is selected.
-            if material_id in limits:
-                size = limits[material_id] + sum(
-                    hi - lo for lo, hi in excerpts.get(material_id, ())
-                )
-            else:
-                size = len(material.content)
-                if size > room >= MIN_PREFIX_CHARS:
-                    prefix, spans = (
-                        initial_body_view(material.content, room)
-                        if material.kind == "pr_body"
-                        else (room, ())
-                    )
-                    size = prefix + sum(hi - lo for lo, hi in spans)
-                    limits[material_id] = prefix
-                    if spans:
-                        excerpts[material_id] = spans
-            if size > room:
-                dropped.append((material_id, "Character budget could not fit the selected view"))
-                continue
-            limits.setdefault(material_id, len(material.content))
-            selected.append(material_id)
-            used += size
-            total += size
+        selected, dropped, used = _budget_materials(
+            chosen, min(max_chars, max_total_chars - total), limits, excerpts
+        )
+        total += used
         if not selected:
             gaps.append(
                 EvidenceGap(
@@ -321,6 +370,116 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
         # instead of leaving "some evidence" to be read as "complete evidence".
         for material_id, cause in [*excluded, *dropped]:
             omitted.append(OmittedMaterial(event_id=event_id, material_id=material_id, cause=cause))
+    return EvidencePlan(
+        selections=selections, limits=limits, excerpts=excerpts, gaps=gaps, omitted=omitted
+    )
+
+
+def _subject_record(bundle, subject, as_of):
+    """Validate that a PR subject is exactly a grouping of eligible collection events."""
+    records = [record for record in bundle.records if record.record_id == subject.subject_id]
+    if len(records) != 1 or records[0].source_type != "github":
+        return None
+    by_event = {event.event_id: event for event in bundle.events}
+    for activity in subject.activity_events:
+        event = by_event.get(activity.event_id)
+        if (
+            event is None
+            or event.source_type != "github"
+            or event.record_id != subject.subject_id
+            or event.date_membership != "in_window"
+            or event.occurred_at > as_of
+        ):
+            raise ValueError("PR subject contains an ineligible source event")
+    return records[0]
+
+
+def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars):
+    """Choose one evidence set per PR card, restricted to its selected code version."""
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
+    for name, value in (("max_chars", max_chars), ("max_total_chars", max_total_chars)):
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name} must be positive")
+    by_id = {material.material_id: material for material in bundle.materials}
+    selections, limits, excerpts, gaps, omitted = {}, {}, {}, [], []
+    total = 0
+    for subject in subjects:
+        record = _subject_record(bundle, subject, as_of)
+        if record is None:
+            gaps.append(
+                EvidenceGap(
+                    event_id=subject.subject_id,
+                    record_id=subject.subject_id,
+                    reason="record_missing",
+                    cause="PR analysis record is missing or duplicated in the collection",
+                )
+            )
+            continue
+        if not record.material_ids:
+            gaps.append(
+                EvidenceGap(
+                    event_id=subject.subject_id,
+                    record_id=record.record_id,
+                    reason="no_materials",
+                    cause="Record has no archived material",
+                )
+            )
+            continue
+        eligible, excluded = _split_materials(record, by_id, as_of)
+        selected_diff = subject.version.patch.material_id if subject.version.patch else None
+        filtered = []
+        for material in eligible:
+            if material.kind != "code_diff" or material.material_id == selected_diff:
+                filtered.append(material)
+            else:
+                cause = (
+                    "Legacy file summary has no versioned patch evidence"
+                    if (diff_payload(material) or {}).get("patch_scope") is None
+                    else "Diff belongs to a code version other than the selected PR head"
+                )
+                excluded.append((material.material_id, cause))
+        if not filtered:
+            gaps.append(
+                EvidenceGap(
+                    event_id=subject.subject_id,
+                    record_id=record.record_id,
+                    reason="material_excluded",
+                    cause="No archived material is admissible as initial evidence",
+                    excluded=[
+                        ExcludedMaterial(material_id=material_id, cause=cause)
+                        for material_id, cause in excluded
+                    ],
+                )
+            )
+            continue
+        # Preserve the body and inline reviews first, but keep general discussion
+        # from exhausting the remaining budget before the selected code patch.
+        filtered.sort(key=lambda material: (0, 1, 3, 2)[_sort_key(material)[0]])
+        chosen = _dedupe_by_locator(filtered)
+        selected, dropped, used = _budget_materials(
+            chosen, min(max_chars, max_total_chars - total), limits, excerpts
+        )
+        total += used
+        if not selected:
+            gaps.append(
+                EvidenceGap(
+                    event_id=subject.subject_id,
+                    record_id=record.record_id,
+                    reason="char_budget",
+                    cause="Character budget left no usable evidence for this PR",
+                    excluded=[
+                        ExcludedMaterial(material_id=material_id, cause=cause)
+                        for material_id, cause in dropped
+                    ],
+                )
+            )
+            continue
+        selections[subject.subject_id] = selected
+        for material_id, cause in [*excluded, *dropped]:
+            omitted.append(
+                OmittedMaterial(event_id=subject.subject_id, material_id=material_id, cause=cause)
+            )
     return EvidencePlan(
         selections=selections, limits=limits, excerpts=excerpts, gaps=gaps, omitted=omitted
     )
@@ -387,7 +546,15 @@ def initial_evidence_from_archive(archive, event_id, material_ids, *, as_of, max
 
 
 def evidence_attachments(
-    bundle, selections, *, as_of, max_chars, max_total_chars, limits=None, excerpts=None
+    bundle,
+    selections,
+    *,
+    as_of,
+    max_chars,
+    max_total_chars,
+    limits=None,
+    excerpts=None,
+    source_events=None,
 ):
     """Build PreparedInput-ready attachments for an explicit batch selection.
 
@@ -401,7 +568,8 @@ def evidence_attachments(
     attachments, seen = [], set()
     total = 0
     for event_id, material_ids in selections.items():
-        items = _items_for(bundle, event_id, material_ids, as_of=as_of, limits=limits)
+        source_id = source_events[event_id] if source_events is not None else event_id
+        items = _items_for(bundle, source_id, material_ids, as_of=as_of, limits=limits)
         size = sum(
             len(item.text) + sum(hi - lo for lo, hi in (excerpts or {}).get(item.item_id, ()))
             for item in items
@@ -459,6 +627,39 @@ def evidence_attachments(
                     )
                 )
     return attachments
+
+
+def subject_evidence_attachments(
+    bundle, subjects, selections, *, as_of, max_chars, max_total_chars, limits=None, excerpts=None
+):
+    """Build one attachment set per PR subject while preserving material identity."""
+    by_subject = {subject.subject_id: subject for subject in subjects}
+    by_id = {material.material_id: material for material in bundle.materials}
+    source_events = {}
+    for subject_id, material_ids in selections.items():
+        subject = by_subject.get(subject_id)
+        if subject is None:
+            raise ValueError("Evidence selection belongs to an unknown PR subject")
+        selected_diff = subject.version.patch.material_id if subject.version.patch else None
+        for material_id in material_ids:
+            material = by_id.get(material_id)
+            if (
+                material is not None
+                and material.kind == "code_diff"
+                and material_id != selected_diff
+            ):
+                raise ValueError("Evidence diff does not match the selected PR version")
+        source_events[subject_id] = subject.activity_events[0].event_id
+    return evidence_attachments(
+        bundle,
+        selections,
+        as_of=as_of,
+        max_chars=max_chars,
+        max_total_chars=max_total_chars,
+        limits=limits,
+        excerpts=excerpts,
+        source_events=source_events,
+    )
 
 
 def initial_evidence_batch_from_archive(archive, selections, *, as_of, max_chars, max_total_chars):

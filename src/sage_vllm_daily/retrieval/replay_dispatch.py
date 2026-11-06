@@ -56,9 +56,8 @@ def verify_reconstruction(bundle, root: Path, *, adapters):
                 saved = [
                     d
                     for d in bundle.discoveries
-                    if (
-                        d.query_ids and all(query_sources[q] == kind for q in d.query_ids)
-                    ) or (
+                    if (d.query_ids and all(query_sources[q] == kind for q in d.query_ids))
+                    or (
                         # Preserved GitHub observations may no longer occur in the
                         # current query tree. The GitHub adapter independently
                         # verifies their archived search bytes and query bounds.

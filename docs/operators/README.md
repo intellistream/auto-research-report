@@ -39,7 +39,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 `ReworkCards` 与 `ReworkCards_1`、`TerminalCards` 与 `TerminalCards_1` 分别是同一类的两处实例，所以日报主图的16个节点对应14个算子类页面。下面逐项保留当前图的实例名和中文标签。
 
-[旧 Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，`run_collection()` 当前调用3个类；`RequireComplete` 类另有实现，但该采集入口不调用它。采集包中的 `snapshot-v1.json` 交给日报 `run --input` 读取。加上这4个类和独立入口的 `SearchEvents`，本手册共说明 **19个公共算子类**；内部基类、Agent服务和构图函数作为相关页的依赖说明。
+[Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，涵盖4个类，其中 `RequireComplete` 可独立调用。加上采集包入口的 `SearchEvents` 及生产日报的 `WriteReportCards`，本手册共说明 **20 个公共算子类**。内部基类、Agent 服务和构图函数见各算子依赖说明。
 
 ## 采集与归档
 
@@ -56,13 +56,13 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 | --- | --- | --- | --- |
 | [SnapshotSource](input/snapshot-source.md) | `SnapshotSource` | 读入快照 | 发送已解析的快照批次 |
 | [SelectDailyEvents](input/select-daily-events.md) | `SelectDailyEvents` | 筛选 · 去重 | 筛选当日事件、去重与数量检查 |
-| [SearchEvents](input/search-events.md) | `run --collection`，未入默认图 | 采集包 → 首次分析输入 | 按日筛事件、选合格材料并组装 `PreparedInput` |
+| [SearchEvents](input/search-events.md) | `run --collection`，未入默认图 | 采集包 → 首次分析输入 | 用事件筛 PR、同批次每 PR 聚合一次、绑定版本并选择证据 |
 
 ## 事件分析与卡片生成
 
 | 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
 | --- | --- | --- | --- |
-| [AnalyzeEvents](analysis/analyze-events.md) | `AnalyzeEvents` | 首次分析 | 逐事件完成首次分析 |
+| [AnalyzeEvents](analysis/analyze-events.md) | `AnalyzeEvents` | 首次分析 | 采集包按 PR、旧快照按事件完成首次分析 |
 | [ExplodeCards](analysis/explode-cards.md) | `ExplodeCards` | 拆成单卡 | 拆为单卡消息，空批次也保留标记 |
 
 ## 卡片审查与修订
@@ -80,7 +80,8 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 | 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
 | --- | --- | --- | --- |
-| [CollectCards](report/collect-cards.md) | `CollectCards` | 收齐 · 恢复顺序 | 收齐同批结果并恢复原事件顺序 |
+| [CollectCards](report/collect-cards.md) | `CollectCards` | 收齐 · 恢复顺序 | 收齐同批结果并恢复原分析单元顺序 |
+| [WriteReportCards](report/write-report-cards.md) | `run/demo --daily-report`，位于 `CollectCards` 与 `RenderDraft` 之间 | 正文写作与审查 | 按卡写入有来源的正文及写作凭据 |
 | [RenderDraft](report/render-draft.md) | `RenderDraft` | 组稿 | 组织并渲染报告草稿 |
 | [ReportReviewLoopOperator](report/report-review-loop.md) | `ReportReviewLoopOperator` | 报告审查 | 算子内部完成整篇报告的审查循环 |
 | [SaveRun](report/save-run.md) | `SaveRun` | 保存待审草稿 | 保存待人工审核草稿及审计文件 |

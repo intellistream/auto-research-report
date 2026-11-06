@@ -155,7 +155,7 @@ sage-daily assemble-report --input outputs/2026-11-01/live-ID/cards.jsonl --date
 
 复用 `compose_report(..., profile=ReportProfile.inference())` 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_reclamation→output、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。输出回收栏目不推测返回/回收子位置，论文不进入执行流程图。
 
-生产图在 CollectCards 之后执行 `WriteReportCards`，再进入根报告与日报组稿。每张符合上游审查条件的 Card 正常四次模型调用：主来源结果提取、中文引言、逐项语义审查、反向来源覆盖审查；若仅局部事实被拒绝，最多增加一次修复及一次完整复审，合计最多六次。默认预算为 40000 tokens、300 秒、32000 来源字符。格式、引用、解析或全局覆盖失败不自动重试。结果和条件通过结构化 packet 绑定，结果正文由程序渲染；完整来源截断、来源不足、语义拒绝或预算耗尽均失败关闭。Python 可注入 `writing_client` 与 `writing_limits`，不应手工填充正文来替代生产验收。
+生产图在 CollectCards 后执行 [WriteReportCards](../operators/report/write-report-cards.md)。写作分为主来源结果提取、中文引言、语义检查及反向来源覆盖审查。局部事实被拒绝时至多修复一次，受每卡 40000 tokens、300 秒、32000 来源字符和 10 次模型调用的默认预算约束。重复测量保留基线、候选、单位和各次读数。Python 可注入 `writing_client` 和 `writing_limits`。
 
 `writing-audit.json` 每张卡一条：`card_id`、`input_digest`、`status`（written/reused/failed/skipped）、`body_digest`、`semantic_review`、`limits`、`usage`、`model`、`calls`、`attempts`、`error_code` 与 `policy`；新版本还包含 `mechanisms`、`candidates`、`repairs`、`source_coverage` 和 `recovery`。`valid_writing_receipt` 核对输入、正文摘要、主来源与语义审查覆盖。凭据是审计记录，不是数字签名，也不证明模型语义判断必然正确。来源或正文改变后旧凭据失效；重复、未知身份和过期凭据均拒绝。
 
@@ -165,7 +165,7 @@ sage-daily assemble-report --input outputs/2026-11-01/live-ID/cards.jsonl --date
 
 日报目录保存原始字节不变的 `cards.jsonl`、写作凭据、`analysis-failures.json`、`selection.json`、`pending.json`、`event-chains.json` 和完整 `diagnostics.json` / `diagnostics.md`。Word 开篇仅显示中文数量及有限输入范围说明；完整采集备注、事件 ID、待核实原因、初始失败及写作诊断保留在独立文件。已知 synthetic 来源会自动保留合成警示，不能通过省略参数隐藏。
 
-正文有成功项且存在初始或写作失败时状态为 `partial_draft`；全部无可用正文为 `no_cards`，不表示今日没有更新。缺失/无效交接失败在模型组稿前终止，CLI 返回非零且保留失败 manifest。完整 Card、证据与审查历史不因组稿修改。导语、分组、总览仍由模型产生，运行完成只代表程序检查，`semantic_quality=not_assessed`、`review_status=needs_review` 不因单卡写作审查而升级。
+待核查条目在最终 Word 中仍按一级栏目和二级分组排入正文，条目末尾附「需要人工核查。」。正文有待核查条目或生成降级时可输出 `partial_draft`，没有可展示条目时输出 `no_cards`。无效交接在模型组稿前终止，CLI 返回非零并保留失败 manifest。完整 Card、证据与审查历史保留。导语、分组、总览仍由模型产生，整报语义状态为 `not_assessed`，审核状态为 `needs_review`。
 
 
 ## 机制保真与局部修复（relation-protected-v3）

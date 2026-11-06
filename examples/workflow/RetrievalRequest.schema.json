@@ -108,6 +108,11 @@
           "title": "Archive Pull Files",
           "type": "boolean"
         },
+        "versioned_patch_evidence": {
+          "default": false,
+          "title": "Versioned Patch Evidence",
+          "type": "boolean"
+        },
         "candidate_policy": {
           "default": "all",
           "enum": [

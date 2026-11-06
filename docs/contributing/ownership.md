@@ -20,14 +20,14 @@ SearchEvents 负责主流程入口的事件发现与取材；SearchAgent 负责�
 
 | 子流程 | 主责 | 主要代码范围 | 对外交付 | 接收评审方 |
 | --- | --- | --- | --- | --- |
-| 搜索与输入准备 | MingXuan、shiwen 共同负责 | orchestration/search.py、operators/search/；来源实现仍在 retrieval/、lookup/ | 快照、筛选后事件、范围与完整性信息 | MingXuan、shiwen 联合验收分析输入 |
-| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | orchestration/analysis.py、operators/analysis/ | 事件和初始卡片；失败时已完成卡片及安全错误记录 | Ruicheng 牵头的审查组 |
+| 搜索与输入准备 | MingXuan、shiwen 共同负责 | orchestration/search.py、operators/search/；来源实现仍在 retrieval/、lookup/ | 快照、筛选后事件、PR聚合、所选代码版本、patch覆盖与完整性信息 | MingXuan、shiwen 联合验收分析输入 |
+| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | orchestration/analysis.py、operators/analysis/ | 采集包每PR一张初始卡、旧快照每事件一卡；失败时已完成卡片及安全错误记录 | Ruicheng 牵头的审查组 |
 | 审查与修订 | Ruicheng 牵头；Zhe、Changwu 参与 | orchestration/review.py、operators/review/、review/；模型策略在 agents/ | 已终结卡片、逐轮记录和升级原因 | ziao |
 | 汇总与报告 | ziao | orchestration/report.py、operators/report/、reporting.py | 顺序恢复后的卡片、报告草稿与运行清单；后续扩展相关工作关联和两层分类 | 主流程协调人和最终发布审核人（均待定） |
 
 SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards 属于分析；六种审查节点属于审查；CollectCards/RenderDraft/ReportReviewLoopOperator/SaveRun 属于报告。反馈子图负责连接拆卡与汇总节点，节点实现仍由对应主责维护，构图调用不改变代码所有权。
 
-搜索阶段接受标准快照或已验证采集包：`SearchEvents` 已接入 `run --collection` / `run --collect`，仍由 MingXuan、shiwen 共同负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由 Ruicheng 牵头的审查组评审。另一开发线的采集能力不在本次重构中重复实现或删除。
+搜索阶段接受标准快照或已验证采集包：`SearchEvents` 已接入 `run --collection` / `run --collect`，并负责同批次按PR聚合、版本选择及首轮patch交接，仍由 MingXuan、shiwen 共同负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由 Ruicheng 牵头的审查组评审。arXiv 主链接入属于另一开发线，本次不实现或宣称完成。
 
 ## 共享部分
 
@@ -46,10 +46,10 @@ SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards
 | 范围 | 算子或材料 | 主责 | 交接评审方 |
 | --- | --- | --- | --- |
 | 采集与归档 | SourceRetrieval、PersistCollectionCheckpoint、CollectionReceipt、RequireComplete | 旧流水线维护主责待定 | MingXuan、shiwen |
-| 输入与筛选 | SnapshotSource、SelectDailyEvents；后续 SearchEvents 接入 | MingXuan、shiwen | 两人联合验收首次分析接口 |
+| 输入与筛选 | SnapshotSource、SelectDailyEvents；采集包入口 SearchEvents | MingXuan、shiwen | 两人联合验收PR聚合、版本与首次分析接口 |
 | 事件分析与卡片生成 | AnalyzeEvents、ExplodeCards | MingXuan、shiwen | Ruicheng 牵头的审查组 |
 | 卡片审查与修订 | ReworkCards、MergeRework、ReviewAgentNode、SearchAgentNode、ResearchAgentNode、TerminalCards | Ruicheng 牵头；Zhe、Changwu 参与，逐节点分工组内商定 | 相邻节点维护者及 ziao |
-| 汇总与报告输出 | CollectCards、RenderDraft、ReportReviewLoopOperator、SaveRun | ziao | 审查组；最终发布审核人待定 |
+| 汇总与报告输出 | CollectCards、WriteReportCards、RenderDraft、ReportReviewLoopOperator、SaveRun | ziao | 审查组；最终发布审核人待定 |
 | 公共数据结构 | contracts/、共享类型与样例 | 待定一人统一协调 | 所有受影响模块维护者 |
 | 文档入口和规则 | docs/README、operators索引、模板与维护规范 | 待定 | 各模块主责 |
 

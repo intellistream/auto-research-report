@@ -49,9 +49,12 @@ def collection_request_for_run(args):
         return None
     sources = []
     if args.repository:
+        # Bind archived patch evidence to the version sent to initial analysis.
         sources.append(
             GitHubSource(
                 repositories=list(args.repository),
+                archive_pull_files=True,
+                versioned_patch_evidence=True,
                 discovery_scope="merged" if getattr(args, "daily_report", False) else "activity",
                 **(
                     {"candidate_policy": "performance-v1", "candidate_limit": performance}

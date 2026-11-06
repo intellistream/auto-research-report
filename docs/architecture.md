@@ -12,9 +12,9 @@
 
 图执行的单卡预算采用累计活动处理时间；等待其他卡不计入，token和工具调用跨轮累计。首次分析错误保存成功卡片、失败清单和trace到本次运行的.failed目录，不写正常草稿。离线阶段JSON重放会创建新预算，不是生产恢复能力。后文既有流程与产物说明在此基础上阅读。
 
-最近核对：**2026-10-29，T14 不相关判定审查**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`demo` / `run` 仍使用 v1 快照和卡片；卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
+最近核对：**2026-11-06，PR 聚合与版本化 patch 交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件。`run --collection` / `run --collect` 以 PR subject 生成 v1 分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
-采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把采集链与 `run --collection` 的回放入口串成一条命令，`SearchEvents` 取代日报链的快照读入与按日筛选；仍没有把多来源发现、分析与出稿合并成单一 `daily` 命令。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
+采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把GitHub采集、回放、按PR聚合、首次分析和出稿串联，并默认归档实际patch；arXiv仍未进入首次分析。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
 
 ![当前算子图：主流程从左向右，旁路在上、返工循环在下](images/current-operator-graph.svg)
 
@@ -71,7 +71,7 @@ flowchart LR
 
 </details>
 
-2026-10-29 对照 T14 demo 实际 `env.pipeline` 核对：16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal；ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。没有有界并发或分布式执行。
+上图对应以快照为输入且未开启 `--daily-report` 的执行路径。2026-10-29 的 T14 demo 在 `env.pipeline` 中记录了 16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal，ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。生产日报在 CollectCards 与 RenderDraft 之间加入 [WriteReportCards](operators/report/write-report-cards.md)，在 SaveRun 完成后使用卡片和写作凭据组装 Word。
 
 | 算子 | 输入输出与状态 |
 | --- | --- |
@@ -122,11 +122,11 @@ GraphTrace 是同一 run 的 Trace 子类，给嵌套模型、工具与 graph_no
 本地运行时只自动 close sink，因此 run_pipeline 在 finally 中关闭 CardGraphResources
 登记的所有节点，再关闭 env；即使某个 close 失败，也尝试关闭其余资源。
 
-## 输入：Snapshot / RawEvent
+## 输入：Snapshot / RawEvent / PullRequestSubject
 
 唯一契约定义位于 `src/sage_vllm_daily/schemas.py`。`examples/events.json` 是可回放示例。采集器必须生成包含 `collection_complete`、`collection_notes` 和 `events` 的 JSON 对象。
 
-- `event_id`：稳定事件标识；相同事件重抓必须相同。当前去重粒度是事件，尚未将同 PR 多个进展合并为一条。
+- `event_id`：稳定事件标识；相同事件重抓必须相同。`run --input` 仍以事件为分析单元。
 - `occurred_at`：本次报道事件实际发生时间，不是随意使用当前 `updated_at`。
 - `observed_at`：采集时间。状态是该时点观察值，不能冒充日报截止时的状态。
 - `status`：`open` / `merged` / `closed`；关闭不等于合并。
@@ -134,6 +134,8 @@ GraphTrace 是同一 run 的 Trace 子类，给嵌套模型、工具与 graph_no
 - `provenance`：真实数据为 `github`，合成数据为 `synthetic`。真实 URL 必须匹配仓库和 PR 编号。
 
 统计窗口为北京时间 `[当日00:00, 次日00:00)`；当前实现采用现代北京时间 UTC+8。先过滤，再以 `event_id` 去重。冲突重复、无时区时间和错误 URL 会失败。
+
+采集包入口保留上述事件列表，同时按PR生成 `PullRequestSubject`。`subject_id=github:pull:<repository>:<number>`；`activity_events`说明当天发生了什么；`version`绑定分析的base/head及patch覆盖。同一批次同一PR只有一张卡，即使包含创建、评论、代码更新和合并；多个合格版本选择截止点前最新head，旧版本patch不混入本次分析。跨日不在本层合并。
 
 `collection_complete=false` 会阻止正常草稿生成。已有 GitHub 采集器检查分页、限流、搜索截断与预算，归档原始响应，并对超过单查询 1000 条的搜索尝试拆分时间窗。无法完成时保存 partial/failed 审计包并返回非零；`complete` 仅代表指定采集计划完成，不保证历史事件全量。不能把请求失败等同于没有更新。
 
@@ -152,7 +154,7 @@ GraphTrace 是同一 run 的 Trace 子类，给嵌套模型、工具与 graph_no
 
 ## 分析：Analysis / EvidenceCard
 
-模型只生成 `Analysis`：相关性、分类、问题、机制、证据等级、性能摘要、限制和逐字引用。程序复制原始事件，模型不能替换 PR 状态或链接。
+模型只生成 `Analysis`：相关性、分类、问题、机制、证据等级、性能摘要、限制和逐字引用。程序复制原始事件或PR subject，模型不能替换PR状态、活动事件、版本或链接。patch中的路径和hunk可支撑机制解释；性能收益必须有测试材料，不能由代码变化单独推出。
 
 证据等级：`end_to_end`、`microbenchmark`、`correctness_only`、`proposal`、`none`。没有测试数据时 `performance_summary=null`。所有 `evidence_quotes` 必须原样出现在原事件 `body` 或补查的 `EvidenceItem.text`。此校验只能防止引用伪造，不能证明摘要完全被引用支持；人工审核和标注集仍必需。
 
@@ -166,7 +168,7 @@ measurements / conditions、sources / evidence 及全部原文、哈希、引用
 没有复制一套分析模型。旧 `EvidenceCard` 保留 v1 分析结构，并共享 `ReviewState`。
 旧 v1 JSON 和现有七张 v2 种子均可直接解析，新增字段默认为空、`round=0`、
 `final_status=pending`、`review_status=needs_review`，无需推测或补造历史。
-v1 的循环 `card_id` 读取 `event.event_id`（只读属性，不新增序列化字段）。
+v1 的循环 `card_id` 读取 `event.event_id`：RawEvent返回原事件ID，PullRequestSubject兼容属性返回subject_id。
 
 卡片级 SAGE 反馈图已接入流水线，run_review_loop 保留为纯函数参考实现，不被 pipeline 调用。以下契约由卡片循环与代理复用；循环直到放行或升级，
 不以固定两轮作为完成条件。
