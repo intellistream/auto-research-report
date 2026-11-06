@@ -14,8 +14,8 @@ It is skipped otherwise, so CI never depends on network state — but the number
 are the numbers quoted in docs/contracts/collection.md.
 """
 
-from datetime import datetime, timedelta, timezone
 import os
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -94,7 +94,10 @@ def test_live_range_endpoints_are_inclusive_so_one_second_comes_off():
 
         # One real merge second, taken from the window itself so the test cannot go stale
         # with the repository: the newest merge inside [START, END).
-        sample = items(START.strftime("%Y-%m-%dT%H:%M:%SZ"), search_end(END, exclusive=True).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        sample = items(
+            START.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            search_end(END, exclusive=True).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
         assert sample, "the measured window should contain merges"
         number = sample[-1]
         detail = client.get(f"/repos/{repository}/pulls/{number}")
