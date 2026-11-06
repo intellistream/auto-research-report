@@ -205,7 +205,7 @@ def test_inventory_and_standalone_use_one_new_location(card, writing_client, tmp
     for inventory in (None, [candidate, pending]):
         generator = Generator()
         source = tmp_path / ("inventory.jsonl" if inventory else "standalone.jsonl")
-        source.write_text(written["cards"][0].model_dump_json() + "\n")
+        source.write_text(written["cards"][0].model_dump_json() + "\n", encoding="utf-8")
         out = run_daily_report(
             source,
             tmp_path / ("inventory" if inventory else "standalone"),
@@ -214,7 +214,7 @@ def test_inventory_and_standalone_use_one_new_location(card, writing_client, tmp
             writing_audit=written["writing_audit"],
             pr_candidates=inventory,
         )
-        report = DailyReport.model_validate_json((out / "report.json").read_text())
+        report = DailyReport.model_validate_json((out / "report.json").read_text(encoding="utf-8"))
         entries = [e for ch in report.chapters for g in ch.groups for e in g.entries]
         confirmed = next(e for e in entries if not e.card.needs_review)
         counts = Counter(number for values in report.diagram_numbers.values() for number in values)
@@ -222,7 +222,7 @@ def test_inventory_and_standalone_use_one_new_location(card, writing_client, tmp
         assert report.diagram_numbers[section] == [confirmed.number]
         assert all(not e.card.content.diagram_nodes for e in entries if e.card.needs_review)
         assert all(e.card.content.title_status in {"generated", "reused"} for e in entries)
-        md = (out / "report.md").read_text()
+        md = (out / "report.md").read_text(encoding="utf-8")
         with ZipFile(out / "report.docx") as archive:
             text = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
         for e in entries:
@@ -233,7 +233,7 @@ def test_inventory_and_standalone_use_one_new_location(card, writing_client, tmp
         assert summary_titles == {
             e.card.content.title_zh for e in entries if not e.card.needs_review
         }
-        title_audit = json.loads((out / "titles.json").read_text())
+        title_audit = json.loads((out / "titles.json").read_text(encoding="utf-8"))
         assert len(title_audit) == len(entries) and all(
             row["status"] == "generated" for row in title_audit
         )
@@ -246,7 +246,7 @@ def test_title_failure_stays_partial_even_when_inventory_is_fully_included(
     card.event.title = "Fix response"
     written = WriteReportCards(client=writing_client).execute({"cards": [card]})
     source = tmp_path / "cards.jsonl"
-    source.write_text(written["cards"][0].model_dump_json() + "\n")
+    source.write_text(written["cards"][0].model_dump_json() + "\n", encoding="utf-8")
 
     class NoTitle(Generator):
         def polish_title(self, *args):
@@ -267,11 +267,11 @@ def test_title_failure_stays_partial_even_when_inventory_is_fully_included(
             }
         ],
     )
-    manifest = json.loads((out / "manifest.json").read_text())
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["candidate_coverage"]["included"] == 1
     assert manifest["title_failures"] == 1 and manifest["status"] == "partial_draft"
     assert manifest["checks"]["chinese_titles"] == "incomplete"
-    assert TITLE_UNAVAILABLE in (out / "report.md").read_text()
+    assert TITLE_UNAVAILABLE in (out / "report.md").read_text(encoding="utf-8")
     assert written["cards"][0].final_status == "passed"
 
 
@@ -351,7 +351,7 @@ def test_explicit_upstream_upgrade_reproposes_and_checks_new_evidence(card, sect
 
 
 def test_legacy_display_input_and_report_read_without_fabricated_current_placement():
-    value = json.loads(Path("examples/daily-report/input.json").read_text())
+    value = json.loads(Path("examples/daily-report/input.json").read_text(encoding="utf-8"))
     value["schema_version"] = "daily-report-input/0.1"
     for raw in value["cards"]:
         if raw["report_content"]["chapter"] in {"output_return", "resource_reclaim"}:
@@ -367,7 +367,7 @@ def test_legacy_display_input_and_report_read_without_fabricated_current_placeme
         c.content.diagram_nodes == ([] if c.source_type == "paper" else [c.content.chapter])
         for c in adapt_cards(unchanged)
     )
-    replies = json.loads(Path("examples/daily-report/responses.json").read_text())
+    replies = json.loads(Path("examples/daily-report/responses.json").read_text(encoding="utf-8"))
     report = assemble(unchanged, ReplayGenerator(replies))
     historical = report.model_dump(mode="json")
     historical["schema_version"] = "daily-report/0.3"
@@ -387,7 +387,7 @@ def test_rules_and_order_bind_to_the_two_primary_responsibilities():
 
 def test_current_schema_snapshot_matches_source():
     assert (
-        json.loads(Path("schemas/report-section-v2.schema.json").read_text())
+        json.loads(Path("schemas/report-section-v2.schema.json").read_text(encoding="utf-8"))
         == ReportSectionAssignment.model_json_schema()
     )
 
@@ -408,7 +408,7 @@ def test_updating_old_id_and_version_cannot_reuse_a_historical_receipt(card):
 
 
 def test_typed_display_projection_cannot_disguise_legacy_source_classification():
-    value = json.loads(Path("examples/daily-report/input.json").read_text())
+    value = json.loads(Path("examples/daily-report/input.json").read_text(encoding="utf-8"))
     raw = next(raw for raw in value["cards"] if raw["report_content"]["chapter"] == "output_return")
     raw["report_section"] = {
         "taxonomy_version": "inference-v1",
@@ -424,14 +424,14 @@ def test_typed_display_projection_cannot_disguise_legacy_source_classification()
 
 @pytest.mark.parametrize("success", [True, False])
 def test_independent_typed_input_translates_titles_and_replays_exactly(tmp_path, success):
-    value = json.loads(Path("examples/daily-report/input.json").read_text())
+    value = json.loads(Path("examples/daily-report/input.json").read_text(encoding="utf-8"))
     raw = next(raw for raw in value["cards"] if raw.get("event", {}).get("event_id") == "o-1")
     raw["event"]["title"] = "Fix streaming delivery"
     raw["report_content"]["title_zh"] = "Fix streaming delivery"
     raw["report_content"].pop("title_status")
     raw["report_content"].pop("original_title")
     source = tmp_path / "input.json"
-    source.write_text(json.dumps(value))
+    source.write_text(json.dumps(value), encoding="utf-8")
     original_bytes = source.read_bytes()
 
     class TitleModel(Generator):
@@ -439,16 +439,18 @@ def test_independent_typed_input_translates_titles_and_replays_exactly(tmp_path,
             return {"title_zh": "修复流式交付"} if success else None
 
     out = run_daily_report(source, tmp_path / "first", TitleModel())
-    normalized = json.loads((out / "normalized-cards.json").read_text())
+    normalized = json.loads((out / "normalized-cards.json").read_text(encoding="utf-8"))
     projected = next(row["content"] for row in normalized if row["card_id"] == "o-1")
     assert projected["original_title"] == "Fix streaming delivery"
     assert projected["title_status"] == ("generated" if success else "failed")
     assert projected["optimization"] == raw["report_content"]["optimization"]
     assert source.read_bytes() == original_bytes
     if success:
-        replay = ReplayGenerator(json.loads((out / "responses.json").read_text()))
+        replay = ReplayGenerator(json.loads((out / "responses.json").read_text(encoding="utf-8")))
         second = run_daily_report(source, tmp_path / "second", replay)
         assert (out / "report.json").read_bytes() == (second / "report.json").read_bytes()
         assert (out / "report.md").read_bytes() == (second / "report.md").read_bytes()
     else:
-        assert json.loads((out / "manifest.json").read_text())["title_failures"] == 1
+        assert (
+            json.loads((out / "manifest.json").read_text(encoding="utf-8"))["title_failures"] == 1
+        )
