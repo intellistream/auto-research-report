@@ -98,27 +98,72 @@ class ModelGenerator:
             "effects", payload, "effects:" + card_id, validate, unit_ids, require_json=True
         )
 
-    def _simplify_dense_fields(self, identity, draft, material):
-        plain = material.get("plain_chinese", False)
-        dense = (
-            {
-                key: draft[key]
-                for key in PLAIN_FIELDS
-                if isinstance(draft.get(key), str) and unexplained_english(draft[key])
-            }
-            if plain
-            else dense_prose_fields(draft)
+    def _repair_plain_fields(self, identity, draft, material):
+        pending = {
+            key: unexplained_english(draft[key])
+            for key in PLAIN_FIELDS
+            if isinstance(draft.get(key), str)
+        }
+        pending = {key: terms for key, terms in pending.items() if terms}
+        source = entry_writer_material(material)
+        correction = (
+            "\n根据 fields 重新写这几个栏位，只返回与 fields 同键的扁平 JSON。"
+            "说清原来发生了什么和改动怎样起作用。源码名用其中文用途代替，"
+            "例如文件名改写为对应模块，函数名改写为它执行的动作。"
+            "每段只允许使用 allowed_reader_terms 中的英文术语及底稿中的具体型号，"
+            "不要保留任何文件名、函数名、参数、代码路径或英文异常文本。"
+            "保留触发条件、故障范围和不确定性。"
         )
+        for attempt in range(2):
+            if not pending:
+                break
+            payload = {
+                "fields": {key: source["fields"][key] for key in pending},
+                "plain_chinese": True,
+                "needs_review": material.get("needs_review", False),
+                "allowed_reader_terms": source["allowed_reader_terms"],
+                "untranslated_terms": pending.copy(),
+            }
+            retry = (
+                "\n上一稿仍有栏位未通过。只改本次列出的栏位。"
+                "先用中文讲清改动，再写仍沿用的路径或限制。"
+                "把 untranslated_terms 列出的英文换成用途描述，例如 API server 写成「接口服务」，"
+                "TYPE_CHECKING 写成「仅在类型检查时执行」。"
+                if attempt
+                else ""
+            )
+            try:
+                simpler = json.loads(
+                    self._generate(
+                        "skills/vllm-daily-writing/SKILL",
+                        payload,
+                        identity + (":readability:retry" if attempt else ":readability"),
+                        require_json=True,
+                        correction=correction + retry,
+                    )
+                )
+            except HarnessError:
+                break
+            except ValueError:
+                continue
+            if not isinstance(simpler, dict) or not simpler.keys() <= pending.keys():
+                continue
+            for key, text in simpler.items():
+                try:
+                    draft.update(validate_entry_prose({key: text}, material, partial=True))
+                except ValueError:
+                    if isinstance(text, str) and (terms := unexplained_english(text)):
+                        pending[key] = terms
+                else:
+                    pending.pop(key)
+        return draft
+
+    def _simplify_dense_fields(self, identity, draft, material):
+        dense = dense_prose_fields(draft)
         if not dense:
             return draft
         source = entry_writer_material(material)
         payload = {"fields": {key: source["fields"][key] for key in dense}, "draft": dense}
-        if plain:
-            payload.update(
-                plain_chinese=True,
-                allowed_reader_terms=source["allowed_reader_terms"],
-                untranslated_terms={key: unexplained_english(text) for key, text in dense.items()},
-            )
         try:
             simpler = json.loads(
                 self._generate(
@@ -129,21 +174,10 @@ class ModelGenerator:
                     correction="\n只改写 draft 中列出的栏位。第一句只讲一个场景或动作，"
                     "第二句讲代价、后果或保留的路径。用组件的作用代替全套类名、函数名和参数名，"
                     "必要时保留最能定位改动的一个代码名。不要写异常类型、英文包装名或实现坐标。"
-                    "不能改变触发条件、行为、结论或不确定性。只返回与 draft 同键的扁平 JSON 对象。"
-                    + (
-                        "\n把 untranslated_terms 都改为其中文含义或组件用途。不得把英文原词放在括号里。篇幅可以为解释让步。"
-                        if plain
-                        else ""
-                    ),
+                    "不能改变触发条件、行为、结论或不确定性。只返回与 draft 同键的扁平 JSON 对象。",
                 )
             )
-            if plain and isinstance(simpler, dict) and simpler.keys() == dense.keys():
-                for key, text in simpler.items():
-                    try:
-                        draft.update(validate_entry_prose({key: text}, material, partial=True))
-                    except ValueError:
-                        continue
-            elif (
+            if (
                 isinstance(simpler, dict)
                 and simpler.keys() == dense.keys()
                 and all(
@@ -206,7 +240,7 @@ class ModelGenerator:
                 if not isinstance(draft, dict) or draft.keys() != expected:
                     raise ValueError("invalid entry prose fields")
                 if material.get("plain_chinese"):
-                    draft = self._simplify_dense_fields(identity, draft, material)
+                    draft = self._repair_plain_fields(identity, draft, material)
                 checked = {}
                 for key, text in draft.items():
                     try:

@@ -54,6 +54,8 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 首次分析失败由 InitialAnalysisFailed 携带 AnalysisCheckpoint，保留输入事件/PR subject、成功卡片与 AnalysisFailure 列表。失败记录字段名仍为 `event_id` 以兼容旧检查点；PR 输入时其值是 `subject_id`。记录另含 stage=analysis、error_type，不保存任意异常正文。
 
+数字校验允许针对失败字段修正一次，修正使用原材料与本卡预算。若仅性能字段仍无依据，移除该结论并保留卡片进入审查。若其他字段仍有无依据的数字，`AnalysisFailure.error_type` 记录 `InitialNumericError`。运行追踪记录受影响字段与修正状态，交接字段和 Schema 沿用现有定义。
+
 完整运行把检查点保存到本次运行对应的 `.failed/analysis.json`，另有 `analysis.trace.jsonl` 和 status=failed 的 manifest.json。失败不会生成正常 report.md 或 draft_ready manifest。单独分析阶段把失败检查点保存到输出文件名对应的 `.failed/analysis.json`，正常交接 JSON 不生成。
 
 缺少 fixture annotation 也属于明确分析失败，不能被看作空结果。对于配置类型错误和不完整输入应在运行前或边界验证时拒绝；不能用失败空卡替代合法 EvidenceCard。

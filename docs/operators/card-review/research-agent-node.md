@@ -24,6 +24,8 @@
 
 SearchAgentNode → ResearchAgentNode → card_rework反馈 → MergeRework。调用ResearchAgent.revise，记录修订结果，再回到审查；修订本身不自动放行。v1事件身份不可改；循环回填历史、证据和状态。相关性误判可触发重新分析；生产v2完整重新分析仍保守返回cannot_fix。提示词为agents/prompts/research_revise.md，首次分析提示词与此不同。
 
+v1 相关性重新分析复用 [AnalyzeEvents 的数字识别](../analysis/analyze-events.md#职责与流程位置)，沿用该卡累计预算。若新分析仍有无依据的数字，反馈环路保留原卡并处理此次修订失败。
+
 ## 接口与初始化
 
 构造函数和 execute 继承 [_AgentNode](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L235)；以下同时列出继承接口与本类step。

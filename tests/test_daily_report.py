@@ -391,7 +391,8 @@ def test_reader_view_normalizes_a_nested_reply_before_review(monkeypatch):
     assert generator.polish_entry("pending-card", material) == expected
 
 
-def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypatch):
+@pytest.mark.parametrize("second_reply", ["unneeded", "fixed", "still_english"])
+def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypatch, second_reply):
     from sage_vllm_daily.daily_report.prose import plain_chinese_fallback, unexplained_english
 
     generator = ModelGenerator(None)
@@ -414,22 +415,38 @@ def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypat
 
     def generate(prompt, payload, identity, **kwargs):
         if identity.endswith(":readability"):
+            assert "draft" not in payload
+            assert set(payload["fields"]) == {"problem", "optimization"}
+            assert "不要保留任何文件名、函数名" in kwargs["correction"]
             assert payload["untranslated_terms"] == {
                 "problem": ["ValidatorIterator", "content"],
                 "optimization": ["content", "list", "worker"],
             }
-            return json.dumps(revised)
+            if second_reply == "unneeded":
+                return json.dumps(revised)
+            return json.dumps(
+                {"problem": revised["problem"], "optimization": fields["optimization"]}
+            )
+        if identity.endswith(":readability:retry"):
+            assert second_reply != "unneeded"
+            assert set(payload["fields"]) == {"optimization"}
+            text = revised["optimization"] if second_reply == "fixed" else fields["optimization"]
+            return json.dumps({"optimization": text})
         if prompt.endswith("/SKILL"):
             return json.dumps({"title_zh": "修复空消息复制失败", **fields})
         assert payload["fields"] == fields
-        assert all(payload["draft"][key] == value for key, value in revised.items())
+        assert payload["draft"]["problem"] == revised["problem"]
         return json.dumps({key: {"ok": True, "reason": "含义一致"} for key in payload["draft"]})
 
     monkeypatch.setattr(generator, "_generate", generate)
     result = generator.polish_entry("card", material)
     assert result["effects_and_limits"] == fields["effects_and_limits"]
+    missing = second_reply == "still_english"
+    assert ("optimization" in result) != missing
     assert not unexplained_english("昇腾 310P、GPU 上的 DeepSeek V4.1 和 Qwen3.8-27B。")
-    assert not plain_chinese_fallback(result)
+    assert set(plain_chinese_fallback({**fields, **result})) == (
+        {"optimization"} if missing else set()
+    )
     assert set(plain_chinese_fallback(fields)) == {"problem", "optimization"}
 
 
