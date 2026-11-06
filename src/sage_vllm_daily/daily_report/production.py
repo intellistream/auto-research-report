@@ -33,6 +33,7 @@ _TITLE_CHAPTERS = (
     ("output", r"流式输出|\b(?:streaming|detokeniz\w*|completion response)\b"),
     ("decode", r"\bdecode\b|解码"),
 )
+_EFFECTS_REVIEW_PENDING = "现有结果与适用条件仍待核对。"
 
 
 def pending_display_card(*, card=None, candidate=None, failure=None):
@@ -85,9 +86,14 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
     if "mechanism" in disputed:
         method = ""
     if disputed & {"performance", "conditions"}:
-        effect = None
+        effect = _EFFECTS_REVIEW_PENDING
     if disputed & {"conditions", "limitations"}:
         limits = []
+    missing_problem = (
+        "首次分析未完成，暂缺问题说明。"
+        if failure is not None
+        else "现有材料尚不足以概括原有问题。"
+    )
     return DisplayCard(
         card_id=card_id,
         work_id=work_id,
@@ -97,7 +103,7 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
             "chapter": chapter,
             "title_zh": title,
             "body_source": "analysis_projection",
-            "problem": problem.strip() or "现有材料尚不足以概括原有问题。",
+            "problem": problem.strip() or missing_problem,
             "optimization": method.strip() or f"原始条目描述的改动为「{title}」。",
             "effects_and_limits": "\n\n".join(
                 item.strip() for item in [effect, *limits] if item and item.strip()
@@ -522,6 +528,11 @@ def production_input(
             update = (
                 validate_entry_prose(draft, material, partial=True) if draft is not None else {}
             )
+            if pending.content.effects_and_limits.startswith(_EFFECTS_REVIEW_PENDING):
+                # A disputed measurement was withheld. Copyediting cannot infer source absence.
+                update = {
+                    key: value for key, value in update.items() if key != "effects_and_limits"
+                }
             if plain_chinese:
                 update = {**update, **plain_chinese_fallback({**material["fields"], **update})}
             if update:

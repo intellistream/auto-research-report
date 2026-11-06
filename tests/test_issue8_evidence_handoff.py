@@ -460,16 +460,15 @@ def test_analysis_rejects_agent_changes_to_initial_evidence(snapshot):
 
 
 def test_research_agent_uses_supplied_evidence_without_duplicating_body(snapshot):
-    from types import SimpleNamespace
-
     from sage_vllm_daily.agents.research import ResearchAgent
+    from sage_vllm_daily.config import ModelConfig
 
     event = snapshot.events[0]
     supplied = item(event, "measured 12.5 tok/s")
-    agent = ResearchAgent(SimpleNamespace(model="fixture"))
+    agent = ResearchAgent(ModelConfig("https://fixture.invalid/v1", "fixture"))
     seen = []
 
-    def fake_run(card_id, round, system, payload, schema):
+    def fake_run(card_id, round, system, payload, schema, *, budget):
         assert "body" not in payload["event"]
         seen.extend(entry["item_id"] for entry in payload["evidence"])
         return _analysis()
@@ -483,14 +482,13 @@ def test_research_agent_uses_supplied_evidence_without_duplicating_body(snapshot
 
 
 def test_flattened_body_does_not_bypass_empty_evidence(snapshot):
-    from types import SimpleNamespace
-
     from sage_vllm_daily.agents.research import ResearchAgent
+    from sage_vllm_daily.config import ModelConfig
 
     event = snapshot.events[0]
-    agent = ResearchAgent(SimpleNamespace(model="fixture"))
+    agent = ResearchAgent(ModelConfig("https://fixture.invalid/v1", "fixture"))
 
-    def fake_run(card_id, round, system, payload, schema):
+    def fake_run(card_id, round, system, payload, schema, *, budget):
         assert "body" not in payload["event"]
         assert payload["evidence"] == []
         return _analysis()
@@ -500,15 +498,14 @@ def test_flattened_body_does_not_bypass_empty_evidence(snapshot):
 
 
 def test_research_agent_keeps_body_fallback_for_legacy_callers(snapshot):
-    from types import SimpleNamespace
-
     from sage_vllm_daily.agents.research import ResearchAgent
+    from sage_vllm_daily.config import ModelConfig
 
     event = snapshot.events[0]
-    agent = ResearchAgent(SimpleNamespace(model="fixture"))
+    agent = ResearchAgent(ModelConfig("https://fixture.invalid/v1", "fixture"))
     seen = []
 
-    def fake_run(card_id, round, system, payload, schema):
+    def fake_run(card_id, round, system, payload, schema, *, budget):
         seen.extend(entry["item_id"] for entry in payload["evidence"])
         return _analysis()
 

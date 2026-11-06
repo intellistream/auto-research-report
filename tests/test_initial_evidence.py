@@ -58,9 +58,8 @@ def test_rejects_partial_collection_and_wrong_record(tmp_path):
 
 
 def test_selected_evidence_reaches_research_and_card(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     from sage_vllm_daily.agents.research import ResearchAgent
+    from sage_vllm_daily.config import ModelConfig
     from sage_vllm_daily.retrieval.storage import snapshot_v1
     from sage_vllm_daily.schemas import Analysis
 
@@ -71,10 +70,10 @@ def test_selected_evidence_reaches_research_and_card(tmp_path, monkeypatch):
     evidence = initial_evidence(
         bundle, event.event_id, [comment.material_id], as_of=NOW, max_chars=500
     )
-    agent = ResearchAgent(SimpleNamespace(model="fixture"))
+    agent = ResearchAgent(ModelConfig("https://fixture.invalid/v1", "fixture"))
     seen = []
 
-    def fake_run(card_id, round, system, payload, schema):
+    def fake_run(card_id, round, system, payload, schema, *, budget):
         seen.extend(payload["evidence"])
         return Analysis(
             relevant=True,
