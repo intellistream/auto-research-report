@@ -10,8 +10,13 @@ import httpx
 from sage_vllm_daily.github_urls import base_repository_id
 from sage_vllm_daily.retrieval.contracts import QueryTrace
 from sage_vllm_daily.retrieval.dispatch import collect_sources
-from sage_vllm_daily.retrieval.github_normalize import candidate_queries, normalize
+from sage_vllm_daily.retrieval.github_normalize import (
+    normalize,
+    scan_candidates,
+    skipped_from,
+)
 from sage_vllm_daily.retrieval.http import ArchivedHTTP, CollectionError, next_link, utcnow
+from sage_vllm_daily.retrieval.relevance import RULE_VERSION
 
 LIMITATIONS = [
     "complete means the declared request plan completed, not exhaustive historical GitHub coverage.",
@@ -176,7 +181,10 @@ class GitHubCollector:
                 upper = self.started.replace(microsecond=0) if qualifier == "updated" else end
                 self.search(repository, qualifier, start, upper)
 
-        candidates = candidate_queries(self.view(), self.root)
+        candidates, items = scan_candidates(self.view(), self.root)
+        # One decision per candidate, taken from the search bytes already on disk and
+        # before any per-pull-request request is reserved.
+        skipped = skipped_from(self.request, items)
         lifecycle_queries = {q.query_id for q in self.queries if q.qualifier != "updated"}
 
         def priority(key):
@@ -196,6 +204,9 @@ class GitHubCollector:
         for index, (repository, number) in enumerate(ordered):
             scope = f"github:pull:{repository}:{number}"
             if exhausted:
+                continue
+            if (repository, number) in skipped:
+                # Recorded by normalize as `skipped_by_profile`; no request, no budget.
                 continue
             try:
                 # Unique records share one run-wide budget with every other source.
@@ -238,6 +249,13 @@ class GitHubCollector:
         self.session.discoveries = discoveries
         self.session.failures.extend(failures)
         self.session.coverage_limitations.extend(LIMITATIONS)
+        if skipped:
+            self.session.coverage_limitations.append(
+                f"Performance profile skipped {len(skipped)} of {len(candidates)} discovered "
+                f"pull requests before deep retrieval (rule {RULE_VERSION}); each skip records "
+                "its reason in discoveries.jsonl, and `complete` covers that gated scope, "
+                "not every update in the repository."
+            )
         self.session.authentication_mode = self.http.authentication_mode
         self.session.completed_scopes = self._completed_roots()
 

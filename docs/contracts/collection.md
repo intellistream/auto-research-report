@@ -73,3 +73,22 @@ GitHub 1.1 离线回放支持历史仓库优先和当前限定符优先两种完
 `GitHubSource.archive_pull_files`（默认 `false`）会请求并归档每个 PR 的 `/files` 响应。`run --collect` 和独立的 `collect --archive-pull-files` 同时启用 `versioned_patch_evidence`，将 GitHub 返回的 patch/hunk 与文件路径、状态、增删统计、观察到的 base/head 写入 `Material(kind="code_diff")`。配置文件启用版本化 patch 时必须同时开启这两个字段。`patch_scope=github_files_api_fragments_may_be_truncated` 表示 API 片段，缺少 patch 时记为 `binary_or_unavailable`，空字符串记为 `empty_patch`。旧请求无 `versioned_patch_evidence` 时继续重建原来的文件摘要和材料 ID。
 
 `object_id` 以 head 提交为版本键，换 head 后生成新材料。diff 本身没有创建时间，也不产生生命周期事件。版本化模式保留窗口前的归档 commit。只有同一 PR 归档中能找到日期不晚于截止点的 head commit 时，才使用对应 patch；窗口内的 commit 另生成 `code_revision` 事件。该日期是提交者时间，不能证明该提交何时推到 PR，也不能排除详情和 `/files` 请求之间的更新。每个 PR 至少多一次请求，分页计入预算。旧归档继续可用，只声明观察版本及实际交付的材料。
+
+`GitHubSource.performance_profile`（默认 `off`）在**深度抓取之前**按候选自身的搜索元数据做一次判定，取值 `performance` 时启用。判定只读 `title`、`body`、`labels` 与时间戳这些发现阶段已有的字段，不额外请求；启用后每个被跳过的候选零请求、零 `max_records` 占用。规则版本见 `retrieval/relevance.py` 的 `RULE_VERSION`（当前 `relevance/3`），会被写进 `coverage_limitations`。
+
+三类判定与语义：
+
+- `relevant`：**标题**点名了一个推理性能机制的改动，或作者直接声明性能意图（`[Perf]` 类型标签、"optimize"/"speedup" 等）。这是"修改"，不是"提及"。
+- `uncertain`：有信号但不足以称为性能改动——机制只出现在正文、模型接入类标题、Scope 与收益声明冲突。默认保留。
+- `irrelevant`：标题声明了非运行时段范围（`[Doc]`/`[CI]`/`[Test]`/`[Docker]`/`chore:` 等），或改动限于外围子系统（`[Frontend]`/`[Tool Parser]`/`tracing:`/audio 等）且全文没有任何性能措辞。**只有这一类会被跳过。**
+
+三条实现约束，都是这一版与前两版的差别：
+
+1. **labels 按真实 API 形状读取。** Search API 返回 `[{"name": "performance"}]`，规范化 fixture 是 `["performance"]`，两种都解析；只认字符串会让线上运行的 labels 全部失效。label 只作为弱信号：vLLM 的 `performance` 标签由 `.github/mergify.yml` 按**改动路径**自动加（`benchmarks/`、`.buildkite/performance-benchmarks/`），删掉一个 benchmark 也会带上它。
+2. **正文先清模板再判断。** 两社区模板都带大段固定文本：HTML 注释提示、`<details>` 里的 checklist、未勾选的 `- [ ]` 条目，`vllm-ascend` 还固定含一条 `**Performance impact**`。未清理时任何原样提交模板的 ascend PR 都会被判成有性能声明。围栏代码块（复现命令、粘贴日志）只参与"是否阻止跳过"的判断，不产生收益声明。
+3. **泛化词不做决定。** `regression`、`router`、`expert`、`memory`、`cache`、`compile`、`dispatch`、`pipeline`、`stream`、`benchmark` 等只记为 `weak`，不足以把候选判成 `relevant`。
+
+被跳过的候选在 `discoveries` 里记为 `resolution="skipped_by_profile"`，并由新增的可选字段 `reasons` 记录判定依据（例如 `["scope:docs"]`、`["peripheral:tool parser"]`），因此**从归档本身即可复原每条跳过决定**，不必重跑规则；`coverage_limitations` 同时记录计数与 `RULE_VERSION`。`skipped_by_profile` 与 `fetch_failed` 区分：前者是决策，后者是故障，二者都允许没有对应 `records` 条目。因此启用该 profile 时，`status="complete"` 只表示**声明的（已筛选）范围**完成，不能读成"该仓库当天没有其他更新"，也不能读成"被跳过的 PR 都不重要"。回放从同一份归档重算同一判定，因此 `reserved` 记录数、`requests`/`pages` 统计与原始运行一致；`off` 时归档与旧版本的行为完全相同（`reasons` 为空数组）。
+
+误判边界（已实测，见 `tests/fixtures/github/gold-20261105.json`）：判定的唯一依据是标题、清理后的正文与 labels，**看不到 diff**。因此"只在 diff 里体现优化、标题与正文毫无性能语义"的 PR 里，只有那些标题自称 `[Doc]`/`[CI]`/`[Test]` 的才会被跳过；其余按 `uncertain` 保留。
+

@@ -112,6 +112,15 @@
           "default": false,
           "title": "Versioned Patch Evidence",
           "type": "boolean"
+        },
+        "performance_profile": {
+          "default": "off",
+          "enum": [
+            "off",
+            "performance"
+          ],
+          "title": "Performance Profile",
+          "type": "string"
         }
       },
       "title": "GitHubSource",
