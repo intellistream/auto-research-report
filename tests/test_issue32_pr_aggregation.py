@@ -186,8 +186,15 @@ def test_merged_daily_retains_all_same_day_activities_on_one_card(tmp_path):
     from sage_vllm_daily.retrieval.storage import replay_collection, save_collection, snapshot_v1
 
     collection = collected(tmp_path / "run", discovery_scope="merged")
-    assert {event.event_type for event in collection.events if event.date_membership == "in_window"} == {
-        "opened", "issue_comment", "review", "review_comment", "merged"
+    in_window = {
+        event.event_type for event in collection.events if event.date_membership == "in_window"
+    }
+    assert in_window == {
+        "opened",
+        "issue_comment",
+        "review",
+        "review_comment",
+        "merged",
     }
     # The persisted v1 inventory still has one merge event per PR.
     assert [event.event_type for event in snapshot_v1(collection).events] == ["merged"]
@@ -199,7 +206,11 @@ def test_merged_daily_retains_all_same_day_activities_on_one_card(tmp_path):
             assert len(batch["subjects"]) == 1
             subject = batch["subjects"][0]
             assert [event.event_type for event in subject.activity_events] == [
-                "opened", "issue_comment", "review", "review_comment", "merged"
+                "opened",
+                "issue_comment",
+                "review",
+                "review_comment",
+                "merged",
             ]
             assert {event.event_id for event in subject.activity_events} == {
                 event.event_id for event in batch["events"]
