@@ -297,9 +297,9 @@ class GitHubCollector:
             )
         if unverified:
             self.session.coverage_limitations.append(
-                f"{unverified} search candidates could not be admitted because their detail "
-                "was missing, named another pull request, or carried an unusable merged_at; "
-                "each is recorded as a failure in failures.jsonl and is not a record."
+                f"{unverified} search candidates were rejected by their own detail — it named "
+                "another pull request, or carried an unusable merged_at. Each is a failure in "
+                "failures.jsonl and none of them is a record."
             )
         self.session.coverage_limitations.extend(policy_limitations(source, discoveries))
         self.session.authentication_mode = self.http.authentication_mode
