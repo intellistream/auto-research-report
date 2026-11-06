@@ -19,6 +19,12 @@ python scripts/try_longcat.py
 
 可通过 `SAGE_DAILY_MODEL` 指定 LongCat 系列模型，通过 `SAGE_DAILY_BASE_URL` 配置相应端点。迁移时清除旧 Qwen 模型覆盖。`--backend longcat` 优先于 `SAGE_DAILY_BACKEND`。生产模型凭据从 `LONGCAT_API_KEY` 读取。
 
+## 模型请求代理
+
+网络需要代理时，在当前进程环境设置 `SAGE_DAILY_MODEL_PROXY` 为无凭据的 HTTP(S) 代理地址。ModelConfig 将它传递给各阶段自己创建的模型客户端，覆盖筛选、分析、分类、审查、写作和日报组稿；不读取任意系统代理，不改全局网络设置。空值仍为直连。拒绝内嵌用户名/密码、路径、查询和片段。调用方注入的 httpx.Client 或离线 Transport 保持调用方所有权，不自动覆盖其路由。
+
+独立 `assemble-report --model-proxy URL` 优先于该环境变量；没有该参数时也采用环境配置。个人代理地址不作为共享 CI 默认条件。密钥仍只经 HTTPS Authorization 发送，运行记录不保存凭据。
+
 ## 协议
 
 - HTTP 请求使用 `https://api.longcat.chat/openai/v1/chat/completions`。官方快速开始的 SDK 示例使用 `/openai`，同页 HTTP 示例及 Chat API 文档使用 `/openai/v1/chat/completions`；本项目直接使用 httpx，采用后者，并将官方主机的 `/openai` 覆盖规范化为 `/openai/v1`。

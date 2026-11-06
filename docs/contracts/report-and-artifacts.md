@@ -61,6 +61,6 @@ relevant_cards: int
 sections: list[ReportSection]
 ```
 
-## 独立十章日报产物
+## 独立十一章日报产物
 
-新目标交付使用输入0.1、报告及冻结响应0.3，具体见[日报展示契约](daily-report.md)和[运行清单](../daily-report-assembly.md)，不复用旧报告审查状态表示语义放行。原ReportBatch/StructuredReport契约不变。
+当前交付使用输入0.2、报告0.4及冻结响应0.3，具体见[日报展示契约](daily-report.md)和[运行清单](../daily-report-assembly.md)，不复用旧报告审查状态表示语义放行。原ReportBatch/StructuredReport契约不变。

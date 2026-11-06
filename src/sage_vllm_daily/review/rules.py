@@ -845,6 +845,12 @@ def rule_review(
         assignment.section_id is None or not assignment.evidence_item_ids
     ):
         add("report_section", "栏目未确定或缺少定位依据；先核对现有材料", "format")
+    if (
+        assignment is not None
+        and profile.required_report_taxonomy is not None
+        and assignment.taxonomy_version != profile.required_report_taxonomy
+    ):
+        add("report_section", "一级分类协议需要升级并重新核查", "format")
     spans = {} if legacy else {span.evidence_id: span for span in card.evidence}
     sources = {} if legacy else {source.source_id: source for source in card.sources}
     invalid_ids = set()

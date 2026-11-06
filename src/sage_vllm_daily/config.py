@@ -27,6 +27,7 @@ class ModelConfig:
     provider: str = "sage"
     thinking: bool = False
     longcat_native_tools: bool = False
+    proxy: str | None = None
 
     @property
     def supports_native_tools(self) -> bool:
@@ -79,12 +80,32 @@ class ModelConfig:
         )
         if native_tools not in {"enabled", "disabled"}:
             raise ValueError("LONGCAT_NATIVE_TOOLS must be enabled or disabled")
+        proxy = os.getenv("SAGE_DAILY_MODEL_PROXY", "").strip() or None
+        if proxy is not None:
+            route = urlsplit(proxy)
+            if (
+                route.scheme not in {"http", "https"}
+                or not route.hostname
+                or route.username
+                or route.password
+                or route.query
+                or route.fragment
+                or route.path not in {"", "/"}
+            ):
+                raise ValueError(
+                    "Model proxy must be HTTP(S) without credentials, path, query or fragment"
+                )
+            try:
+                route.port
+            except ValueError:
+                raise ValueError("Model proxy port is invalid") from None
         return cls(
             base_url=base,
             model=os.getenv("SAGE_DAILY_MODEL", BACKEND_MODELS[selected]),
             provider="longcat" if selected == "longcat" else "sage",
             thinking=thinking == "enabled",
             longcat_native_tools=native_tools == "enabled",
+            proxy=proxy,
         )
 
 

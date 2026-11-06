@@ -1,8 +1,10 @@
 # Card 动态聚类与日报组装初版
 
-本页描述2026-11-03用户确认的初版基准：包含图片与图题居中、当天动态章首导语和精简的第一章归纳。目标Card交付文件到固定十章日报的入口已实现。2026-11-04 已接通生产 EvidenceCard，详见[生产链集成接口与命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成)。当前输入为0.1，报告及冻结响应为0.3。
+本页描述2026-11-03用户确认的初版基准：包含图片与图题居中、当天动态章首导语和精简的第一章归纳。目标Card交付文件到固定十一章日报的入口已实现。2026-11-04 已接通生产 EvidenceCard，详见[生产链集成接口与命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成)。当前输入为0.2，报告为0.4，冻结响应保持0.3；旧输入0.1和报告0.3可读。
 
-本阶段新增实际可执行入口 `sage-daily assemble-report`，将已交付的 Card 按上游章节归集，章内动态分组，程序组装固定十章并导出 Markdown、Word 与复用母版的 SVG/PNG。输入目标结构及依据见[接口说明](contracts/daily-report.md)。它直接调用生产领域实现，不是只生成一份展示计划。
+本阶段新增实际可执行入口 `sage-daily assemble-report`，将已交付的 Card 按上游章节归集，章内动态分组，程序组装固定十一章并导出 Markdown、Word 与复用母版的 SVG/PNG。输入目标结构及依据见[接口说明](contracts/daily-report.md)。它直接调用生产领域实现，不是只生成一份展示计划。
+
+2026-11-06 当前行为：第九章为输出返回与状态更新，第十章为资源回收与缓存保留，第十一章为论文。已有合格中文标题直接使用；缺项以标题专用调用补全，原题与沿用/生成/失败状态保存到 titles.json。失败不退回英文当作完成，报告明确标记标题未完成且状态 partial_draft。采样、归档等collection_notes同步进入报告开头，即使collection_complete=true也保留范围；待核查测量沿用主线PR36的固定不确定性说明。分组模型没有新增翻译或一级分类职责。
 
 ## 安装与离线运行
 
@@ -25,7 +27,7 @@ sage-daily assemble-report --input delivered-cards.json --model --output outputs
 
 「问题」或「优化方法」若残留源码标识，组稿以原分析字段为底稿定向改写，并继续逐栏核对数值、故障范围和适用条件。只返回部分修正时，保留已通过的栏位，并对剩余栏位补修一次。首次分析失败的条目会说明分析未完成。因审查暂缓显示的测量结果会说明仍待核对，避免读者误以为来源缺失。CI 使用固定的合成 PR 从首次分析跑到 Word，断言撤下无依据的性能结论后，章节、中文正文与人工核查标记仍然保留。
 
-网络确实需要已配置代理时，可显式增加 `--model-proxy http://127.0.0.1:7890`；该选项只作用于本次模型客户端，不继承任意环境代理，不改全局网络设置。无凭据代理 URL 才被接受。个人端点/代理不作为共享 CI 运行条件。
+网络确实需要已配置代理时，可显式增加 `--model-proxy http://127.0.0.1:7890`；该选项优先于SAGE_DAILY_MODEL_PROXY，只作用于本次模型客户端；完整生产链可在当前进程配置SAGE_DAILY_MODEL_PROXY统一各阶段模型连接。不继承任意环境代理，不改全局网络设置。无凭据代理 URL 才被接受。个人端点/代理不作为共享 CI 运行条件。
 
 ## 程序执行顺序
 
@@ -33,7 +35,7 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 实现分别在 daily_report/adapter.py、assembly.py、generation.py、diagram.py、render.py；公共模型在 contracts/daily_report.py。分章响应包含当天导语intro、动态分组关系与标题groups；归纳请求每项的上游章节与三段原文，直接输出完整中文正文，程序整体插入第一章。生成提示词作为包资源分发，母版与 PR26 的原始 SVG 字节一致；文档编号工具委托同一个运行实现，避免两份算法漂移。
 
-生产路径为 `run --daily-report`。卡片审查结束后由 WriteReportCards 写入正文和凭据，SaveRun 保存交付文件后再调用十章组稿。也可以用 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 从已有卡片及相邻写作凭据开始。独立入口的旧分析兼容需要显式指定 `--allow-legacy-analysis`。
+生产路径为 `run --daily-report`。卡片审查结束后由 WriteReportCards 写入正文和凭据，SaveRun 保存交付文件后再调用十一章组稿。也可以用 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 从已有卡片及相邻写作凭据开始。独立入口的旧分析兼容需要显式指定 `--allow-legacy-analysis`。
 
 ## 输出、失败与检查边界
 
@@ -43,8 +45,9 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 | responses.json | 已生成的当天导语、规范化分组、归纳和输入哈希；可用 --responses 显式重放 |
 | report.json / numbers.json | 冻结报告结构与统一编号图位置映射 |
 | report.md / report.docx | 相同顺序与正文的 Markdown、原生可编辑 Word 段落和来源超链接 |
-| flow.svg / flow.png | 固定母版填号，2200×2100；多位置重复同号，空位置清空 |
+| flow.svg / flow.png | 固定母版填号，2200×2100；已确认工程条目唯一位置，论文和待处理无图号，空位置清空 |
 | model.trace.jsonl | 仅真实/注入模型模式产生的安全调用元数据和用量，无凭据或模型正文 |
+| titles.json | 每项原题、最终中文标题、完成状态与安全失败代码 |
 | manifest.json | 终态、执行阶段、检查结果、耗时、输入及产物哈希 |
 
 读取、分组、归纳、填图或导出异常时终态为 failed，保留已经产生的部分文件和安全错误类型；适用时附结构错误位置或固定错误原因。部分 Markdown 成功不算整报成功。配置错误或目标目录已存在在运行前返回退出码 2，不覆盖历史目录。失败没有人工接管节点。
@@ -66,16 +69,16 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 ## 正文归属和稳定引用
 
-各条正文只按Card.chapter收录一次。diagram_nodes仅用于流程图多位置填同号，不再向其他正文段落生成“V9见第七章”列表。非空章在章标题与二级标题之间显示当天动态intro；论文只有导语及P条目，空章使用无条目说明。
+各条正文只按Card.chapter收录一次。当前diagram_nodes由新一级分类确定唯一位置，旧多位置仅保留历史读取，不再向其他正文段落生成“V9见第七章”列表。非空章在章标题与二级标题之间显示当天动态intro；论文只有导语及P条目，空章使用无条目说明。
 
 上游正文引用其他工作时保留仓库/PR身份，不提前写日报A/V/P编号。旧日报反构测试输入中仅一处已确认的“V9”被改为“vLLM PR #64980”，并另存新输入版本；其他字段及历史输入不改。程序保留这种稳定引用，不猜测任意自由文本旧编号，也不重新改写上游三段。
 
 ## 版本和兼容
 
-- 输入仍为daily-report-input/0.1；未改动原始事实模型或旧阶段契约。
-- 当前输出daily-report/0.3：DailyChapter新增intro，删除旧references；summary仍为完整正文字符串。
+- 当前输入daily-report-input/0.2，旧0.1继续读取。当前分类inference-v2，旧合并类需上游重新提议核查，不能由旧图位置推断。
+- 当前输出daily-report/0.4（历史0.3可读）：DailyChapter新增intro，删除旧references；summary仍为完整正文字符串。
 - 冻结响应daily-report-responses/0.3：每个非空章保存intro和groups；论文groups为空。旧0.1/0.2响应保留，不自动转换或冒充当前响应重放。
-- 每个非空工程章一次模型调用，同时生成导语、动态组和标题；非空论文章一次只生成导语；非空批次另一次生成完整本日归纳。26项无论文测试批次合计7次。没有额外语义复核、自动重试、人工审批或自动发布。
+- 每个非空工程章一次模型调用，同时生成导语、动态组和标题；非空论文章一次只生成导语；非空批次另一次生成完整本日归纳。26项无论文测试批次合计7次。分组和归纳没有额外语义复核；中文标题复用PR35生成及标题核对，缺项只补标题，不改正文或Card审查状态；没有日常人工审批或自动发布。
 
 本初版的接口、模板、合成案例和Schema已同步。提示词继续迭代，暂不作为生产发布或语义质量保证。
 

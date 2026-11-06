@@ -49,7 +49,8 @@ _SECTION_CHECKS = {
     "pd_cache_handoff": "是否直接改变P/D两端KV交接的选块、拉取、传输或同步？普通CPU/GPU卸载不是P/D；仅新格式能够被现有P/D链路携带也不是。",
     "decode": "是否直接改动模型算子、量化、常规模型执行或其设备内存管理？D端从P拉取KV和复用前缀是交接职责，不因位于Decode进程而成为常规模型计算；主机元数据准备和视觉编码也不属于此类。",
     "speculative_decoding": "是否直接改变草稿生成或专用验证算法？共享图输入索引、缓冲区绑定和通用采样，即使支持推测或在推测场景收益高，也不能仅因此归本类。",
-    "output_reclamation": "是否直接改变输出返回、流式响应或请求结束的资源回收？执行前的调度GC不是结束回收。",
+    "output_return": "主要改动是否直接负责响应、流式交付及相应状态更新？结束或取消后的释放、清理和缓存保留属resource_reclaim。兼涉两者时必须有主要职责证据，否则不确认。",
+    "resource_reclaim": "主要改动是否为结束或取消后的释放、清理及缓存保留策略？响应交付及状态更新属output_return，执行前调度GC也不是本类。兼涉两者时必须有主要职责证据，否则不确认。",
     "papers": "来源是否是论文实体？PR引用论文不能归入论文。",
 }
 
@@ -231,6 +232,12 @@ class SectionClassifier:
         result = card.model_copy(deep=True)
         payload, owners = compact_section_input(card)
         candidate = result.report_section
+        previous = None
+        if candidate is not None and candidate.taxonomy_version == "inference-v1":
+            # Upgrade is an explicit upstream classification operation. Never send
+            # the old merged label as a candidate for the new verification step.
+            previous = candidate.model_dump(mode="json")
+            candidate = None
         if candidate is None:
             result.report_section = ReportSectionAssignment(
                 section_id=None,
@@ -238,6 +245,7 @@ class SectionClassifier:
                 status="needs_review",
             )
         if candidate is not None:
+            previous = candidate.previous_assignment
             candidate.verification = None
             candidate.status = "proposed" if candidate.section_id else "needs_review"
         needs_proposal = candidate is None or candidate.section_id is None
@@ -274,6 +282,7 @@ class SectionClassifier:
             if has_candidate:
                 if raw.supported:
                     result.report_section = reviewed
+                    reviewed.previous_assignment = previous or candidate.previous_assignment
                     reviewed.status = "confirmed"
                     reviewed.verification = SectionVerification(
                         policy_revision=SECTION_POLICY_REVISION,
@@ -296,4 +305,6 @@ class SectionClassifier:
                     break
                 needs_proposal = False
             # At most two calls. A proposal on the final call is never confirmation.
+        if previous is not None:
+            result.report_section.previous_assignment = previous
         return result

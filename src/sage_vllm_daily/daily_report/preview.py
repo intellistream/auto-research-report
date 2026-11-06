@@ -22,6 +22,7 @@ def preview_input(cards, day, *, selected_events, initial_failures):
             continue
         original = card.model_dump(mode="json")
         original["card_id"] = card.card_id
+        original["display_needs_review"] = True
         analysis = card.analysis
         effects = [analysis.performance_summary] if analysis.performance_summary else []
         if not analysis.performance_summary or analysis.evidence_level not in {
@@ -56,12 +57,16 @@ def preview_input(cards, day, *, selected_events, initial_failures):
     synthetic = any(c.event.provenance == "synthetic" for c in cards)
     if synthetic:
         notice += "【合成测试材料，不是真实性能结果】"
-    return DailyReportInput(
-        schema_version="daily-report-input/0.1",
-        day=day,
-        synthetic=synthetic,
-        coverage_notice=notice,
-        cards=delivered,
+    from sage_vllm_daily.daily_report.titles import prepare_batch
+
+    return prepare_batch(
+        DailyReportInput(
+            schema_version="daily-report-input/0.2",
+            day=day,
+            synthetic=synthetic,
+            coverage_notice=notice,
+            cards=delivered,
+        )
     ), {
         "unclassified": unclassified,
         "initially_irrelevant": irrelevant,

@@ -1,5 +1,5 @@
 {
-  "schema_version": "daily-report-input/0.1",
+  "schema_version": "daily-report-input/0.2",
   "day": "2026-11-03",
   "synthetic": true,
   "coverage_notice": "合成离线样例，仅验证组装；不是当日采集结果。论文身份为最小交接示例。",
@@ -24,10 +24,9 @@
             "url": "https://example.invalid/source/p-1"
           }
         ],
-        "diagram_nodes": [
-          "prefill",
-          "decode"
-        ]
+        "diagram_nodes": [],
+        "original_title": "分块处理长输入",
+        "title_status": "reused"
       }
     },
     {
@@ -60,7 +59,7 @@
         ]
       },
       "report_content": {
-        "chapter": "output",
+        "chapter": "resource_reclaim",
         "title_zh": "批量释放缓存块",
         "problem": "逐块释放产生多次登记。",
         "optimization": "批量登记待释放块并统一回收。",
@@ -73,7 +72,9 @@
         ],
         "diagram_nodes": [
           "resource_reclaim"
-        ]
+        ],
+        "original_title": "[合成] 批量释放缓存块",
+        "title_status": "reused"
       }
     },
     {
@@ -106,7 +107,7 @@
         ]
       },
       "report_content": {
-        "chapter": "output",
+        "chapter": "output_return",
         "title_zh": "合并返回通知",
         "problem": "每个片段分别发送通知。",
         "optimization": "汇集同轮通知后发送。",
@@ -119,7 +120,9 @@
         ],
         "diagram_nodes": [
           "output_return"
-        ]
+        ],
+        "original_title": "[合成] 合并返回通知",
+        "title_status": "reused"
       }
     },
     {
@@ -164,9 +167,10 @@
           }
         ],
         "diagram_nodes": [
-          "prefill",
-          "decode"
-        ]
+          "prefill"
+        ],
+        "original_title": "[合成] 融合相邻计算",
+        "title_status": "reused"
       }
     },
     {
@@ -212,7 +216,9 @@
         ],
         "diagram_nodes": [
           "scheduling"
-        ]
+        ],
+        "original_title": "[合成] 索引替代重复扫描",
+        "title_status": "reused"
       }
     },
     {
@@ -258,7 +264,9 @@
         ],
         "diagram_nodes": [
           "scheduling"
-        ]
+        ],
+        "original_title": "[合成] 连续输入只登记一次范围",
+        "title_status": "reused"
       }
     },
     {
@@ -304,7 +312,9 @@
         ],
         "diagram_nodes": [
           "startup"
-        ]
+        ],
+        "original_title": "[合成] 复用已交付的权重张量",
+        "title_status": "reused"
       }
     },
     {
@@ -350,7 +360,9 @@
         ],
         "diagram_nodes": [
           "startup"
-        ]
+        ],
+        "original_title": "[合成] 延后建立缓存池",
+        "title_status": "reused"
       }
     }
   ]

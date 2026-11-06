@@ -35,6 +35,10 @@ class Generator:
     def __init__(self):
         self.payloads = []
 
+    def polish_title(self, card_id, material):
+        assert material["title_only"]
+        return {"title_zh": "合成条目中文标题"}
+
     def group(self, chapter, cards):
         self.payloads.extend(cards)
         return GroupReply(
@@ -111,7 +115,7 @@ def test_taxonomy_and_conservative_diagram_mapping(card, section, chapter):
     batch, selection = legacy_input([passed(card, section)], DAY, synthetic=True)
     content = adapt_cards(batch)[0].content
     assert content.chapter == chapter
-    assert content.diagram_nodes == ([] if chapter == "output" else [chapter])
+    assert content.diagram_nodes == [chapter]
     assert content.body_source == "analysis_projection"
     assert card.analysis.problem in content.body
     assert "分析方式" not in content.body
@@ -388,6 +392,27 @@ def test_single_production_graph_to_word(
         assert "100 us" in kernel.report_content.text and "80 us" in kernel.report_content.text
         assert "孤立微基准" in kernel.report_content.text
         assert "未提供端到端吞吐、真实模型负载或Ascend结果。" in kernel.report_content.text
+    report_value = json.loads((out / "daily-report/report.json").read_text("utf-8"))
+    report_entries = [
+        entry
+        for ch in report_value["chapters"]
+        for group in ch["groups"]
+        for entry in group["entries"]
+    ]
+    diagram_numbers = [
+        number for values in report_value["diagram_numbers"].values() for number in values
+    ]
+    verified_numbers = [
+        entry["number"]
+        for entry in report_entries
+        if not entry["card"].get("needs_review") and entry["card"]["source_type"] != "paper"
+    ]
+    assert sorted(diagram_numbers) == sorted(verified_numbers)
+    assert len(diagram_numbers) == len(set(diagram_numbers))
+    assert all(
+        entry["card"]["content"]["title_status"] in {"reused", "generated"}
+        for entry in report_entries
+    )
     assert (out / "daily-report/report.md").is_file()
     assert (out / "daily-report/report.docx").is_file()
     manifest = json.loads((out / "daily-report/manifest.json").read_text(encoding="utf-8"))
@@ -941,3 +966,44 @@ def test_legacy_typed_input_discloses_initial_failure_count(examples, tmp_path, 
             assert failure["error_type"] not in text
     diagnostics = json.loads((out / "diagnostics.json").read_text("utf-8"))
     assert diagnostics["analysis_failures"] == failures
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_complete_collection_keeps_sample_scope_in_report_and_both_exports(
+    card, writing_client, tmp_path, pending
+):
+    from sage_vllm_daily.operators.report.write_content import WriteReportCards
+
+    passed(card)
+    if pending:
+        card.report_section.status = "proposed"
+    written = WriteReportCards(client=writing_client).execute({"cards": [card]})
+    original = written["cards"][0].model_dump(mode="json")
+    source = tmp_path / "cards.jsonl"
+    source.write_text(written["cards"][0].model_dump_json() + "\n", encoding="utf-8")
+    notes = ["仅覆盖指定的历史PR样本，不代表当日全量更新。", "取材时间与报告日期以归档快照为准。"]
+    out = run_daily_report(
+        source,
+        tmp_path / "report",
+        Generator(),
+        day=DAY,
+        writing_audit=written["writing_audit"],
+        collection_complete=True,
+        collection_notes=notes,
+    )
+    report = json.loads((out / "report.json").read_text("utf-8"))
+    md = (out / "report.md").read_text("utf-8")
+    with ZipFile(out / "report.docx") as archive:
+        word = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
+    for note in notes:
+        assert note in report["coverage_notice"] and note in md and note in word
+        assert md.index(note) < md.index("## 一 本日归纳")
+        assert word.index(note) < word.index("一 本日归纳")
+    assert written["cards"][0].model_dump(mode="json") == original
+    entries = [
+        entry
+        for chapter in report["chapters"]
+        for group in chapter["groups"]
+        for entry in group["entries"]
+    ]
+    assert len(entries) == 1 and entries[0]["card"].get("needs_review", False) == pending

@@ -35,3 +35,8 @@ python examples/operators/run_examples.py --case WriteReportCards
   }
 }
 ```
+
+
+## 2026-11-06 分类与展示交接核对
+
+当前日报使用 inference-v2 一级分类、输入0.2与报告0.4。输出返回/状态更新与结束后回收/缓存保留由上游按主要职责单选，证据不足保留待确认；旧 inference-v1 先经 SectionClassifier.verify 重新提议和核查，previous_assignment 保留历史。原 Card 正文、证据与审查结果保持原交接语义。最终展示标题在独立投影中统一补齐，标题专用生成不重写正文；失败保留原题并显式记录。SaveRun 后的正常组稿与独立入口共用唯一图位置规则，论文和待处理不填执行图。详见[当前日报契约](../../contracts/daily-report.md)及[本轮维护清单](../../daily-display-v2-maintenance.md)。

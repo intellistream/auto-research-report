@@ -190,6 +190,9 @@ class ModelGenerator:
             pass  # Review the structurally valid first draft when copyediting cannot improve it.
         return draft
 
+    def polish_title(self, card_id, material):
+        return self.polish_entry(card_id, {**material, "reader_view": True, "title_only": True})
+
     def polish_entry(self, card_id, material):
         identity = "prose:" + card_id
         stage = identity
@@ -199,17 +202,24 @@ class ModelGenerator:
                 if material.get("reader_view")
                 else '{"problem":"…","optimization":"…","effects_and_limits":"…"}'
             )
+            if material.get("title_only"):
+                shape = '{"title_zh":"…"}'
             draft = json.loads(
                 self._generate(
                     "skills/vllm-daily-writing/SKILL",
-                    entry_writer_material(material),
+                    material if material.get("title_only") else entry_writer_material(material),
                     identity,
                     require_json=True,
                     correction="\n只返回以下扁平 JSON 对象。" + shape + "\n"
                     "每栏只依据对应栏位。保留决定行为或结果的数字，各栏不添加新数字。"
                     "required_effect_numbers 和 measurement_ranges 由程序核对，原样写入每个范围字符串及单位。"
                     "repeated_measurements 中的读数保留每组的斜线序列，组后写单位。"
-                    "合入状态由程序另加。不要输出标签、来源链接或人工核查标记。",
+                    "合入状态由程序另加。不要输出标签、来源链接或人工核查标记。"
+                    + (
+                        "本次仅补中文标题，fields仅为上下文，不返回、改写或审查正文。"
+                        if material.get("title_only")
+                        else ""
+                    ),
                 )
             )
             if (
@@ -222,9 +232,12 @@ class ModelGenerator:
                 draft = {"title_zh": draft["title_zh"], **draft["fields"]}
             reader_view = material.get("reader_view", False)
             if reader_view:
-                if not isinstance(draft, dict) or draft.keys() != material["fields"].keys() | {
-                    "title_zh"
-                }:
+                expected = (
+                    {"title_zh"}
+                    if material.get("title_only")
+                    else material["fields"].keys() | {"title_zh"}
+                )
+                if not isinstance(draft, dict) or draft.keys() != expected:
                     raise ValueError("invalid entry prose fields")
                 if material.get("plain_chinese"):
                     draft = self._repair_plain_fields(identity, draft, material)
@@ -352,13 +365,15 @@ class ReplayGenerator:
 
     def __init__(self, responses: dict):
         if (
-            set(responses) - {"effect_selections", "entry_prose", "reader_view", "plain_chinese"}
+            set(responses)
+            - {"effect_selections", "entry_prose", "entry_titles", "reader_view", "plain_chinese"}
             != {"schema_version", "input_sha256", "groups", "summary"}
             or responses["schema_version"] != "daily-report-responses/0.3"
             or not isinstance(responses["groups"], dict)
             or not isinstance(responses["summary"], str)
             or not isinstance(responses.get("effect_selections", {}), dict)
             or not isinstance(responses.get("entry_prose", {}), dict)
+            or not isinstance(responses.get("entry_titles", {}), dict)
             or type(responses.get("reader_view", False)) is not bool
             or type(responses.get("plain_chinese", False)) is not bool
         ):
@@ -377,6 +392,9 @@ class ReplayGenerator:
 
     def polish_entry(self, card_id, material):
         return self.responses.get("entry_prose", {}).get(card_id)
+
+    def polish_title(self, card_id, material):
+        return self.responses.get("entry_titles", {}).get(card_id)
 
     def group(self, chapter, cards):
         self.calls.append((chapter, [c["card_id"] for c in cards]))

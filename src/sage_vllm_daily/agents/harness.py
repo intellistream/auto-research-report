@@ -339,6 +339,7 @@ class LLMClient:
                 timeout=config.timeout_seconds,
                 follow_redirects=False,
                 trust_env=False,
+                proxy=config.proxy if transport is None else None,
                 transport=transport,
             )
         )

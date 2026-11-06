@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from sage_vllm_daily.agents import Budget
 from sage_vllm_daily.contracts.report_sections import (
+    LEGACY_SECTION_DEFINITIONS,
     SECTION_DEFINITIONS,
     ReportSectionAssignment,
     classification_claim,
@@ -33,11 +34,13 @@ def card():
 
 
 def test_taxonomy_matches_user_report():
-    assert len(SECTION_DEFINITIONS) == 8
+    assert len(SECTION_DEFINITIONS) == 9
     data = json.loads(Path("examples/eval/report-sections-20261102.json").read_text("utf-8"))
     assert len(data["cases"]) == 36
     assert sum(c["source_kind"] == "github_pr" for c in data["cases"]) == 33
-    assert {c["expected_section"] for c in data["cases"]} == {k for k, _ in SECTION_DEFINITIONS}
+    assert {c["expected_section"] for c in data["cases"]} == {
+        k for k, _ in LEGACY_SECTION_DEFINITIONS
+    }
 
 
 @pytest.mark.parametrize(

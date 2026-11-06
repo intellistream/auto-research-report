@@ -38,11 +38,40 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
                 raise ValueError("invalid PR identity")
             source_type = REPOSITORIES[repository]
             work_id = f"github:{repository}#{number}"
+        if (
+            batch.schema_version == "daily-report-input/0.2"
+            and raw.get("report_section") is not None
+            and not raw.get("display_needs_review", False)
+        ):
+            from sage_vllm_daily.daily_report.production import SECTION_CHAPTER
+
+            assignment = raw["report_section"]
+            if (
+                assignment.get("taxonomy_version") != "inference-v2"
+                or assignment.get("status") != "confirmed"
+                or SECTION_CHAPTER.get(assignment.get("section_id")) != content.chapter
+            ):
+                raise ValueError(
+                    "display chapter requires current confirmed upstream classification"
+                )
         if (source_type == "paper") != (content.chapter == "papers"):
             raise ValueError("paper identity and delivered chapter disagree")
         result.append(
-            DisplayCard(card_id=card_id, work_id=work_id, source_type=source_type, content=content)
+            DisplayCard(
+                card_id=card_id,
+                work_id=work_id,
+                source_type=source_type,
+                content=content,
+                needs_review=raw.get("display_needs_review", False),
+            )
         )
+    if batch.schema_version == "daily-report-input/0.2":
+        for card in result:
+            expected = (
+                [] if card.needs_review or card.source_type == "paper" else [card.content.chapter]
+            )
+            if card.content.chapter == "output" or card.content.diagram_nodes != expected:
+                raise ValueError("current input requires a unique verified diagram location")
     if len({c.card_id for c in result}) != len(result):
         raise ValueError("duplicate Card identity")
     if len({c.work_id for c in result}) != len(result):
