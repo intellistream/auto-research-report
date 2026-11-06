@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from pydantic import ValidationError
 
@@ -106,7 +107,20 @@ def merge_time(item):
     return timestamp(value)
 
 
-def query_items(bundle: CollectionBundle, root: Path):
+class CandidateScan(NamedTuple):
+    """The search page split by the announced merge time.
+
+    `admitted` is what the collector will ask about; `excluded` is what the search page
+    itself placed outside the window. Counting `excluded` is what stops a pre-selection
+    from becoming a silent drop: the number reaches `coverage_limitations`.
+    """
+
+    admitted: dict
+    excluded: set
+
+
+def search_items(bundle: CollectionBundle, root: Path):
+    """Every pull request an admitted search page mentions, with the query that found it."""
     raws = {r.response_id: r for r in bundle.raw_responses}
     source = next(s for s in bundle.request.sources if s.source_type == "github")
     merged_only = source.discovery_scope == "merged"
@@ -125,30 +139,53 @@ def query_items(bundle: CollectionBundle, root: Path):
                 number = item.get("number")
                 if not isinstance(number, int) or number < 1:
                     continue
-                if merged_only:
-                    # A search item without a merge time is not evidence of being outside
-                    # the window. Dropping it here would lose the candidate before its
-                    # detail is read, so it is yielded and the detail decides — exactly
-                    # the same rule the collector follows.
-                    try:
-                        outside = not bundle.request.window.contains(merge_time(item))
-                    except ValueError:
-                        outside = False
-                    if outside:
-                        continue
                 yield query, item
 
 
-def candidate_queries(bundle: CollectionBundle, root: Path):
-    candidates = {}
-    for query, item in query_items(bundle, root):
-        candidates.setdefault((query.repository, item["number"]), set()).add(query.query_id)
+def announced_scope(window, item) -> str:
+    """What the search page itself says about the merge date.
+
+    "outside" when the item carries a merge time the window rejects, "uncertain" when it
+    carries none at all. Absent metadata is not evidence of being outside the window, so
+    an uncertain item stays a candidate and its detail decides.
+    """
+    try:
+        inside = window.contains(merge_time(item))
+    except ValueError:
+        return "uncertain"
+    return "inside" if inside else "outside"
+
+
+def scan_candidates(bundle: CollectionBundle, root: Path) -> CandidateScan:
+    """Split the search page into candidates and announced exclusions.
+
+    The merged scope does not fetch a detail for a pull request its own search page dates
+    outside the window, and it says how many those were. Everything announced inside the
+    window is fetched, and its detail still has to prove the merge — the announced date is
+    a cost filter, the detail timestamp is the admission rule.
+    """
+    source = next(s for s in bundle.request.sources if s.source_type == "github")
+    merged_only = source.discovery_scope == "merged"
+    admitted, excluded = {}, set()
+    for query, item in search_items(bundle, root):
+        key = (query.repository, item["number"])
+        if merged_only and announced_scope(bundle.request.window, item) == "outside":
+            excluded.add(key)
+            continue
+        admitted.setdefault(key, set()).add(query.query_id)
     for raw, repository in supplemental_search(bundle):
         payload = read_body(root, raw)
         for item in payload.get("items", []):
             if isinstance(item, dict) and type(item.get("number")) is int and item["number"] > 0:
-                candidates.setdefault((repository, item["number"]), set())
-    return candidates
+                admitted.setdefault((repository, item["number"]), set())
+    return CandidateScan(admitted, excluded)
+
+
+def query_items(bundle: CollectionBundle, root: Path):
+    """The staged daily plan's candidate set: what the window admits, by announcement."""
+    for query, item in search_items(bundle, root):
+        if announced_scope(bundle.request.window, item) != "outside":
+            yield query, item
 
 
 def supplemental_search(bundle):
@@ -180,7 +217,8 @@ def normalize(bundle: CollectionBundle, root: Path):
 
     from sage_vllm_daily.retrieval.candidate_policy import select_candidates
 
-    candidates = candidate_queries(bundle, root)
+    scan = scan_candidates(bundle, root)
+    candidates = scan.admitted
     _, decisions = select_candidates(bundle, root, candidates)
     by_path = {}
     for raw in bundle.raw_responses:

@@ -412,4 +412,173 @@ def test_merged_search_false_positive_never_reaches_the_fan_out(tmp_path):
     assert not any("/pulls/2/reviews" in path for path in requests)
     assert not any("/pulls/2/commits" in path for path in requests)
     assert "github:pull:vllm-project/vllm:2" not in {d.record_id for d in bundle.discoveries}
-    assert any("merged_at outside the window" in note for note in bundle.coverage_limitations)
+    # The search page said nothing about PR 2's merge date, so it was fetched; the detail
+    # rejected it. The count stays in the archive instead of the candidate vanishing.
+    assert any(
+        "1 more were excluded after their detail disagreed" in note
+        for note in bundle.coverage_limitations
+    )
+
+
+# --- Gate B: a candidate may not vanish without a recorded reason ----------
+
+
+def _one_detail(tmp_path, *, row):
+    """Collect one search hit whose detail is whatever `row` says."""
+
+    def responder(request):
+        if request.url.path == "/search/issues":
+            return httpx.Response(
+                200,
+                json={
+                    "total_count": 1,
+                    "incomplete_results": False,
+                    "items": [{"number": 1, "title": "Speed up the KV cache"}],
+                },
+            )
+        if request.url.path == "/repos/vllm-project/vllm/pulls/1":
+            return httpx.Response(200, json=row)
+        return httpx.Response(200, json=[])
+
+    request = RetrievalRequest(
+        window=Window.for_day(DAY),
+        sources=[GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged")],
+    )
+    staging = tmp_path / "staging"
+    with httpx.Client(transport=httpx.MockTransport(responder)) as client:
+        return collect_github(
+            request,
+            staging,
+            client=client,
+            now=lambda: datetime(2026, 11, 9, tzinfo=timezone.utc),
+            sleep=lambda _: None,
+        )
+
+
+def test_detail_naming_another_pull_request_is_a_failure_not_a_silent_drop(tmp_path):
+    """A detail that answers for PR 2 when PR 1 was asked for proves nothing."""
+    from test_github_retrieval import pr
+
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+
+    row = pr(2)
+    row.update(merged_at="2026-11-06T08:00:00Z")
+    bundle = _one_detail(tmp_path, row=row)
+
+    assert bundle.records == []
+    failures = [f for f in bundle.failures if f.code == "detail_identity_mismatch"]
+    assert len(failures) == 1
+    assert failures[0].scope == "github:pull:vllm-project/vllm:1"
+    assert failures[0].response_id, "a failure without the response id cannot be audited"
+    assert [d.resolution for d in bundle.discoveries] == ["fetch_failed"]
+    assert bundle.status != "complete"
+    staging = tmp_path / "staging"
+    assert replay_collection(save_collection(bundle, staging, tmp_path / "saved")) == bundle
+
+
+def test_detail_without_its_own_number_is_a_failure(tmp_path):
+    from test_github_retrieval import pr
+
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+
+    row = pr(1)
+    row.pop("number")
+    row.update(merged_at="2026-11-06T08:00:00Z")
+    bundle = _one_detail(tmp_path, row=row)
+
+    assert bundle.records == []
+    assert [f.code for f in bundle.failures] == ["detail_identity_missing"]
+    staging = tmp_path / "staging"
+    assert replay_collection(save_collection(bundle, staging, tmp_path / "saved")) == bundle
+
+
+def test_erasing_a_detail_from_the_archive_cannot_make_a_candidate_disappear(tmp_path):
+    """An out-of-window candidate is excluded by the detail. Remove the detail, and the
+    archive no longer explains the exclusion — so replay must refuse it."""
+    from test_github_retrieval import pr
+
+    from sage_vllm_daily.retrieval.contracts import CollectionBundle
+    from sage_vllm_daily.retrieval.replay_dispatch import verify_reconstruction
+    from sage_vllm_daily.retrieval.storage import REPLAY_ADAPTERS, save_collection
+
+    row = pr(1)
+    row.update(merged_at="2026-11-05T08:00:00Z", closed_at="2026-11-05T08:00:00Z")
+    bundle = _one_detail(tmp_path, row=row)
+    assert bundle.records == [] and bundle.failures == []
+    staging = tmp_path / "staging"
+    save_collection(bundle, staging, tmp_path / "saved")
+
+    data = bundle.model_dump()
+    data["raw_responses"] = [
+        raw
+        for raw in data["raw_responses"]
+        if not str(raw["url"]).endswith("/repos/vllm-project/vllm/pulls/1")
+    ]
+    forged = CollectionBundle.model_validate(data)
+    with pytest.raises(ValueError, match="merge-eligibility"):
+        verify_reconstruction(forged, tmp_path / "saved", adapters=REPLAY_ADAPTERS)
+
+
+def test_replay_rejects_the_two_qualifier_query_that_started_this_issue(tmp_path):
+    """The P0 regression guard: an archive written with `merged:>=A merged:<B` must not
+    replay as if it had been bounded."""
+    from sage_vllm_daily.retrieval.contracts import CollectionBundle
+    from sage_vllm_daily.retrieval.replay_dispatch import verify_reconstruction
+    from sage_vllm_daily.retrieval.storage import REPLAY_ADAPTERS
+
+    request = RetrievalRequest(
+        window=Window.for_day(DAY),
+        sources=[GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged")],
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, json={"total_count": 0, "incomplete_results": False, "items": []}
+            )
+        )
+    ) as client:
+        bundle = collect_github(
+            request,
+            tmp_path,
+            client=client,
+            now=lambda: datetime(2026, 11, 9, tzinfo=timezone.utc),
+            sleep=lambda _: None,
+        )
+    data = bundle.model_dump(mode="json")
+    broken = (
+        "repo:vllm-project/vllm is:pr is:merged "
+        "merged:>=2026-11-05T16:00:00Z merged:<2026-11-06T16:00:00Z"
+    )
+    data["raw_responses"][0]["url"] = str(
+        httpx.URL(data["raw_responses"][0]["url"]).copy_set_param("q", broken)
+    )
+    with pytest.raises(ValueError, match="Archived search URL"):
+        verify_reconstruction(
+            CollectionBundle.model_validate(data), tmp_path, adapters=REPLAY_ADAPTERS
+        )
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Asia/Shanghai"])
+@pytest.mark.parametrize(
+    "case, merged_offset, created_at, expected",
+    [
+        # A pull request opened yesterday and merged today is today's news.
+        ("merged_today_created_yesterday", 3600, "2026-11-05T20:00:00Z", True),
+        # Opened and merged the same day: still one merge inside the window.
+        ("opened_and_merged_today", 7200, "2026-11-06T01:00:00Z", True),
+        # Merged yesterday, active today: the comment is out of this scope.
+        ("merged_yesterday", -7200, "2026-11-01T00:00:00Z", False),
+    ],
+)
+def test_the_daily_candidate_matrix(tmp_path, zone, case, merged_offset, created_at, expected):
+    """`merged` scope admits a pull request by its merge instant only, in both zones."""
+    from datetime import timedelta
+
+    window = Window.for_day(DAY, zone)
+    bundle = _one_candidate(
+        tmp_path / case,
+        zone=zone,
+        merged_at=window.start + timedelta(seconds=merged_offset),
+        created_at=created_at,
+    )
+    assert bool(bundle.records) is expected, case

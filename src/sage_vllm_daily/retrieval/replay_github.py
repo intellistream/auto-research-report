@@ -23,8 +23,8 @@ import httpx
 from sage_vllm_daily.retrieval.contracts import QueryTrace, SourceOutcome
 from sage_vllm_daily.retrieval.github_normalize import (
     VERDICT_CODES,
-    candidate_queries,
     normalize,
+    scan_candidates,
 )
 from sage_vllm_daily.retrieval.raw_store import read_blob
 from sage_vllm_daily.retrieval.replay_dispatch import ReconstructedSource, ReplayContext
@@ -364,8 +364,8 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
     from sage_vllm_daily.retrieval.candidate_policy import select_candidates
     from sage_vllm_daily.retrieval.github_normalize import ADMITTED, detail_verdict
 
-    candidates = candidate_queries(view, root)
-    ordered, _ = select_candidates(view, root, candidates)
+    scan = scan_candidates(view, root)
+    ordered, _ = select_candidates(view, root, scan.admitted)
     details = defaultdict(list)
     for raw in raws:
         if raw.status_code == 200 and raw.error is None and raw.body_sha256:

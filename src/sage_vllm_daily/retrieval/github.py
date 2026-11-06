@@ -12,9 +12,9 @@ from sage_vllm_daily.retrieval.candidate_policy import policy_limitations, selec
 from sage_vllm_daily.retrieval.contracts import QueryTrace
 from sage_vllm_daily.retrieval.dispatch import collect_sources
 from sage_vllm_daily.retrieval.github_normalize import (
-    candidate_queries,
     merged_in_window,
     normalize,
+    scan_candidates,
 )
 from sage_vllm_daily.retrieval.http import ArchivedHTTP, CollectionError, next_link, utcnow
 from sage_vllm_daily.retrieval.search_query import build_query, interval_end
@@ -217,8 +217,8 @@ class GitHubCollector:
 
         if source.candidate_policy == "selected-v1":
             self.http.archive.supplement_discovery(self.http, source)
-        candidates = candidate_queries(self.view(), self.root)
-        ordered, _ = select_candidates(self.view(), self.root, candidates)
+        scan = scan_candidates(self.view(), self.root)
+        ordered, _ = select_candidates(self.view(), self.root, scan.admitted)
 
         exhausted = False
         # Counters for candidates a search returned but the detail did not admit. The
@@ -288,11 +288,12 @@ class GitHubCollector:
         self.session.coverage_limitations.extend(LIMITATIONS)
         if self.merged_scope:
             self.session.coverage_limitations.append(MERGED_SCOPE_LIMITATION)
-        if out_of_window:
+        if scan.excluded or out_of_window:
             self.session.coverage_limitations.append(
-                f"{out_of_window} search candidates were excluded after their detail showed "
-                "a merged_at outside the window; the search qualifier is discovery, the "
-                "detail timestamp is the authority."
+                f"{len(scan.excluded)} search candidates carried a merge time outside the "
+                f"window and were not fetched; {out_of_window} more were excluded after "
+                "their detail disagreed with that reading. The search qualifier is "
+                "discovery, the detail timestamp is the authority."
             )
         if unverified:
             self.session.coverage_limitations.append(
