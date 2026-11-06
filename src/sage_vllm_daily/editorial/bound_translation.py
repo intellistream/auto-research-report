@@ -70,12 +70,14 @@ def translation_schema(targets):
 
 
 def locked_terms(text):
-    return set(
-        re.findall(
-            r"`[^`]+`|\b[A-Za-z]\w*_\w+\b|\b[A-Za-z_]\w*\(\)|#\d+|\b(?:v?\d+(?:\.\d+)*|[A-Z]{2,}[A-Za-z0-9.-]*)\b",
-            text,
-        )
+    terms = set(re.findall(r"`[^`]+`", text))
+    tokens = re.findall(r"#\d+|[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*(?:\(\))?", text)
+    terms.update(
+        token
+        for token in tokens
+        if "_" in token or token.endswith("()") or re.search(r"^#?v?\d|[A-Z]{2,}", token)
     )
+    return terms
 
 
 def apply_translations(data, targets, translations):
@@ -85,15 +87,7 @@ def apply_translations(data, targets, translations):
     result = copy.deepcopy(data)
     for row in translations:
         target = expected[row["target"]]
-        if any(
-            not re.search(
-                (r"(?<![A-Za-z0-9_.])" if re.match(r"(?:v?\d|#\d)", term) else r"(?<![A-Za-z0-9_])")
-                + re.escape(term)
-                + r"(?![A-Za-z0-9_.])",
-                row["text"],
-            )
-            for term in locked_terms(target["original"])
-        ):
+        if not locked_terms(target["original"]) <= locked_terms(row["text"]):
             raise WritingValidationError("translation_identifier_changed")
         node = result
         for part in target["path"][:-1]:

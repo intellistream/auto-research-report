@@ -17,6 +17,9 @@ def test_span_selection_restores_backticks_exactly():
     span = protocol.material["prose"][0]["span_id"]
     result = protocol.resolve({"source_refs": [{"span_id": span}]})
     assert result["source_refs"] == [{"source_id": "s1", "quote": text}]
+    assert protocol.resolve({"source_refs": [span]}) == result
+    with pytest.raises(ValueError, match="unknown_span"):
+        protocol.resolve({"source_refs": ["unknown"]})
     with pytest.raises(ValueError, match="unknown_span"):
         protocol.resolve({"source_refs": [{"span_id": "unknown"}]})
     with pytest.raises(ValueError, match="span_only"):

@@ -437,6 +437,35 @@ def test_material_dropped_by_budget_is_recorded_as_omitted(tmp_path):
     assert batch["search"]["omitted_materials"] == len(prepared.omitted)
 
 
+def test_long_pr_keeps_late_benchmark_with_baseline_and_complete_rows(tmp_path):
+    intro = "## Motivation\n\nRetain the CPU fallback.\n\n" + "Implementation notes. " * 200
+    results = (
+        "## Measured results\n\n4×GB200, main compared with CG + chunking.\n\n"
+        "### Throughput\n\nFixed prompts, output tok/s.\n\n"
+        "| Concurrency | main | CG |\n| --- | --- | --- |\n"
+        "| 16 | 4842 | 4827 |\n| 256 | 6599 | 24215 |\n"
+    )
+    fenced_example = "~~~markdown\n## Benchmark\n\n| throughput | old | new |\n|---|---|---|\n| test | 1 | 9 |\n~~~\n\n"
+    body = (intro + "\n\n" + fenced_example + results + "\n## Checklist\n\n").replace("\n", "\r\n")
+    bundle = collect(tmp_path, timed_handler(comments=False, body=body))
+    batch = SearchEvents(bundle, DAY, 20, max_chars_per_event=1000).execute()
+    prepared = PreparedInput.from_batch(batch)
+    event = next(event for event in prepared.events if event.event_type == "merged")
+    items = [
+        attachment for attachment in prepared.evidence if attachment.event_id == event.event_id
+    ]
+    assert sum(len(a.item.text) for a in items) <= 1000
+    assert any("Retain the CPU fallback." in a.item.text for a in items)
+    (excerpt,) = (a for a in items if a.source_excerpt)
+    assert results.replace("\n", "\r\n").strip() in excerpt.item.text
+    span = excerpt.source_excerpt
+    source = next(
+        material for material in bundle.materials if material.material_id == span.material_id
+    )
+    assert excerpt.item.text == source.content[span.start : span.end]
+    assert excerpt.response_id == source.response_id
+
+
 def test_partial_collection_is_refused(tmp_path):
     partial = collect(tmp_path).model_copy(update={"status": "partial"})
     with pytest.raises(ValueError, match="incomplete"):

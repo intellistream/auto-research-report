@@ -812,6 +812,15 @@
           ],
           "default": null,
           "title": "Search Split Threshold"
+        },
+        "discovery_scope": {
+          "default": "activity",
+          "enum": [
+            "activity",
+            "merged"
+          ],
+          "title": "Discovery Scope",
+          "type": "string"
         }
       },
       "title": "GitHubSource",

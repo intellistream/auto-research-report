@@ -1,8 +1,18 @@
 """Production handoff: reuse inference-v1 selection; never issue review verdicts."""
 
-from sage_vllm_daily.contracts.daily_report import DailyReportInput
-from sage_vllm_daily.reporting import ReportProfile, compose_report
-from sage_vllm_daily.schemas import EvidenceCard
+import re
+from functools import partial
+
+from sage_vllm_daily.collectors.snapshot import REPORT_TZ
+from sage_vllm_daily.contracts.daily_report import (
+    DailyReportInput,
+    DisplayCard,
+    PRCandidate,
+    PROutcome,
+)
+from sage_vllm_daily.daily_report.adapter import REPOSITORIES
+from sage_vllm_daily.reporting import ReportProfile, compose_report, is_relevant
+from sage_vllm_daily.schemas import EvidenceCard, card_pull_request
 
 SECTION_CHAPTER = {
     "startup_model_prep": "startup",
@@ -14,6 +24,131 @@ SECTION_CHAPTER = {
     "output_reclamation": "output",
     "papers": "papers",
 }
+
+_TITLE_CHAPTERS = (
+    ("speculative", r"推测解码|\bspeculat|\bdraft model\b"),
+    ("startup", r"启动|预热|权重加载|\b(?:warmup|startup|model loader|import error|lazy import)\b"),
+    ("pd_transfer", r"缓存交接|\bp/d\b|\bdisaggregat|\bkv (?:transfer|connector)\b"),
+    ("prefill", r"\bprefill\b|预填充"),
+    ("output", r"流式输出|\b(?:streaming|detokeniz\w*|completion response)\b"),
+    ("decode", r"\bdecode\b|解码"),
+)
+
+
+def pending_display_card(*, card=None, candidate=None, failure=None):
+    """Display available facts without turning a draft into a review receipt."""
+    assignment = (
+        card.report_section if card is not None else getattr(failure, "report_section", None)
+    )
+    pr = candidate.identity if candidate is not None else card_pull_request(card)
+    if pr:
+        repository, number = pr
+        source_type = REPOSITORIES[repository]
+        title = (
+            candidate.title
+            if candidate
+            else (card.event.title if isinstance(card, EvidenceCard) else card.title)
+        )
+        work_id = f"github:{repository}#{number}"
+        source = {
+            "label": f"{'Ascend' if source_type == 'ascend' else 'vLLM'} #{number}",
+            "url": f"https://github.com/{repository}/pull/{number}",
+        }
+        chapter = SECTION_CHAPTER.get(getattr(assignment, "section_id", None))
+        if chapter in {None, "papers"}:
+            chapter = next(
+                (key for key, pattern in _TITLE_CHAPTERS if re.search(pattern, title, re.I)),
+                "scheduling",
+            )
+    else:
+        source_type, chapter = "paper", "papers"
+        title = card.title
+        work_id = "paper:" + card.origin.identifier
+        source = {"label": "论文原文", "url": str(card.origin.url)}
+    card_id = card.card_id if card is not None else candidate.event_id or work_id
+    problem, method, effect, limits = "", "", "", []
+    if isinstance(card, EvidenceCard):
+        problem, method = card.analysis.problem, card.analysis.mechanism
+        effect, limits = card.analysis.performance_summary, card.analysis.limitations
+    elif card is not None:
+        problem = card.problem.text
+        method = "；".join(claim.text for claim in card.mechanism)
+        effect = "；".join(claim.text for claim in card.effects) or card.no_measurement_reason
+        limits = card.limitations
+    disputed = (
+        {issue.field for issue in card.review_history[-1].issues if issue.severity != "minor"}
+        if card is not None and card.review_history
+        else set()
+    )
+    if "problem" in disputed:
+        problem = ""
+    if "mechanism" in disputed:
+        method = ""
+    if disputed & {"performance", "conditions"}:
+        effect = None
+    if disputed & {"conditions", "limitations"}:
+        limits = []
+    return DisplayCard(
+        card_id=card_id,
+        work_id=work_id,
+        source_type=source_type,
+        needs_review=True,
+        content={
+            "chapter": chapter,
+            "title_zh": title,
+            "body_source": "analysis_projection",
+            "problem": problem.strip() or "现有材料尚不足以概括原有问题。",
+            "optimization": method.strip() or f"原始条目描述的改动为「{title}」。",
+            "effects_and_limits": "\n\n".join(
+                item.strip() for item in [effect, *limits] if item and item.strip()
+            )
+            or "现有材料尚不足以确认效果和适用边界。",
+            "source_links": [source],
+            "diagram_nodes": [],
+        },
+    )
+
+
+def merged_pr_inventory(collection, root, snapshot, screening=()):
+    from sage_vllm_daily.retrieval.github_normalize import merge_time, query_items
+
+    events = {(event.repository, event.pr_number): event for event in snapshot.events}
+    decisions = {row["record_id"]: row for row in screening}
+    discovered = {row.record_id: row for row in collection.discoveries}
+    inventory = {}
+    for query, item in query_items(collection, root):
+        key = (query.repository, item["number"])
+        record_id = f"github:pull:{key[0]}:{key[1]}"
+        discovery = discovered[record_id]
+        screen = decisions.get(record_id, {})
+        event = events.get(key)
+        if event and event.occurred_at != merge_time(item):
+            raise ValueError("PR detail and discovery disagree about the merge time")
+        skipped = discovery.resolution == "excluded_by_policy"
+        exclusion_reason = (
+            screen.get("reason") if skipped and screen.get("verdict") == "irrelevant" else None
+        )
+        inventory[key] = PRCandidate(
+            repository=key[0],
+            pr_number=key[1],
+            title=item["title"],
+            event_id=event.event_id if event else None,
+            screening=screen.get(
+                "verdict",
+                "uncertain" if discovery.candidate_decision and not exclusion_reason else None,
+            ),
+            exclusion_reason=exclusion_reason,
+            source_issue=(
+                "PR 详情采集失败"
+                if discovery.resolution == "fetch_failed"
+                else "缺少原筛选回执，需核查排除依据"
+                if skipped and not exclusion_reason
+                else "合入事件未在详情中核实"
+                if not event and not exclusion_reason
+                else None
+            ),
+        )
+    return list(inventory.values())
 
 
 def measurement_prose(measurements):
@@ -111,6 +246,54 @@ def enforce_writing_handoff(selected, cards, writing_audit):
     return selected
 
 
+def _pr_outcomes(pr_candidates, cards, selected, delivered, analysis_failures):
+    candidates = [PRCandidate.model_validate(row) for row in pr_candidates]
+    keys = {candidate.identity for candidate in candidates}
+    events = {candidate.event_id for candidate in candidates if candidate.event_id}
+    if len(keys) != len(candidates) or len(events) != sum(bool(c.event_id) for c in candidates):
+        raise ValueError("Duplicate PR or event in merged inventory")
+    by_event = {card.card_id: card for card in cards if card_pull_request(card)}
+    failed = {failure.event_id: failure for failure in analysis_failures}
+    if (
+        (by_event.keys() | failed.keys()) - events
+        or by_event.keys() & failed.keys()
+        or len(failed) != len(analysis_failures)
+    ):
+        raise ValueError("Cards and failures do not match the merged inventory")
+    pending = {entry.card_id: entry for entry in selected.pending_entries}
+    included = {card["card_id"] for card in delivered}
+    rows = []
+    for candidate in sorted(candidates, key=lambda c: c.identity):
+        event = candidate.event_id
+        card = by_event.get(event)
+        if card and card_pull_request(card) != candidate.identity:
+            raise ValueError("Card PR identity differs from merged inventory")
+        if candidate.exclusion_reason:
+            if event in included or card or event in failed:
+                raise ValueError("Screening exclusion conflicts with analyzed PR")
+            status, reason = "excluded", candidate.exclusion_reason
+        elif event in included:
+            status, reason = "included", "正文和栏目已通过本次检查"
+        elif event in failed:
+            status, reason = "pending", f"初步分析失败（{failed[event].error_type}）"
+        elif event in pending:
+            status, reason = "pending", " ".join(pending[event].unresolved) or "卡片审查未完成"
+        elif card and card.review_status == "auto_passed" and not is_relevant(card):
+            if candidate.screening in {"relevant", "uncertain"}:
+                status, reason = "pending", "筛选与卡片相关性结论需要人工核对"
+            else:
+                status = "excluded"
+                reason = getattr(card.analysis, "relevance_reason", "").strip()
+                reason = reason or "通过卡片审查的无关判定"
+        else:
+            status, reason = (
+                "pending",
+                candidate.source_issue or "缺少已审核卡片，需核查取材或执行记录",
+            )
+        rows.append(PROutcome(candidate=candidate, status=status, reason=reason))
+    return rows
+
+
 def production_input(
     cards,
     day,
@@ -120,7 +303,13 @@ def production_input(
     collection_notes=None,
     writing_audit=None,
     allow_legacy_analysis=False,
-    initial_failure_count=0,
+    pr_candidates=None,
+    analysis_failures=(),
+    failed_events=(),
+    select_effects=None,
+    polish_entry=None,
+    reader_view=False,
+    plain_chinese=False,
 ):
     """Return full selected cards plus a separately named display projection and audit."""
     # A caller flag may add a synthetic warning, but cannot erase known provenance.
@@ -173,47 +362,167 @@ def production_input(
                 "source_links": [{"label": label, "url": entry.source_url}],
                 # The output chapter combines two positions; its assignment proves neither.
                 # Papers do not occupy a request execution position.
-                "diagram_nodes": [] if chapter in {"output", "papers"} else [chapter],
+                "diagram_nodes": []
+                if pr_candidates is not None or chapter in {"output", "papers"}
+                else [chapter],
             }
             if not allow_legacy_analysis or writing_audit:
-                from sage_vllm_daily.daily_report.prose import three_field_prose
+                from sage_vllm_daily.daily_report.prose import (
+                    entry_prose_material,
+                    plain_chinese_fallback,
+                    three_field_prose,
+                    validate_entry_prose,
+                )
                 from sage_vllm_daily.editorial.mechanisms import MechanismUnit
 
+                card = by_id[entry.card_id]
+                units = card.report_content.packet.units
                 fields, mapping = three_field_prose(
-                    by_id[entry.card_id].report_content,
+                    card.report_content,
                     [
                         MechanismUnit.model_validate(f)
                         for f in audits[entry.card_id].get("mechanisms", [])
                     ],
+                    select_effects=partial(select_effects, entry.card_id)
+                    if select_effects
+                    else None,
                 )
+                shown = {unit_id for unit_ids in mapping.values() for unit_id in unit_ids}
+                omitted = [unit.unit_id for unit in units if unit.unit_id not in shown]
+                policy = "three-fields/1.1" if omitted else "three-fields/1.0"
+                if polish_entry:
+                    material = entry_prose_material(
+                        entry.title,
+                        fields,
+                        card.report_content.packet,
+                        set(mapping["effects_and_limits"]),
+                        reader_view=reader_view,
+                    )
+                    if plain_chinese:
+                        material["plain_chinese"] = True
+                    draft = polish_entry(entry.card_id, material)
+                    if reader_view and material["measurement_ranges"]:
+                        fields = dict(material["fields"])
+                        policy = "three-fields/1.3"
+                    if draft is not None:
+                        fields = {
+                            **fields,
+                            **validate_entry_prose(draft, material, partial=reader_view),
+                        }
+                        policy = "three-fields/1.3" if reader_view else "three-fields/1.2"
+                        if isinstance(card, EvidenceCard) and card.event.event_type == "merged":
+                            merged = card.event.occurred_at.astimezone(REPORT_TZ).date()
+                            if merged == day and "已合入" not in fields["effects_and_limits"]:
+                                fields["effects_and_limits"] = (
+                                    f"{merged.month} 月 {merged.day} 日已合入。"
+                                    + fields["effects_and_limits"]
+                                )
+                plain_fallback = plain_chinese_fallback(fields) if plain_chinese else {}
+                fields.update(plain_fallback)
                 original["display_content"].update(body=None, **fields)
                 original["display_provenance"] = {
-                    "policy": "three-fields/1.0",
+                    "policy": policy,
                     "unit_ids": mapping,
                     "intro_field": "problem",
+                    **({"omitted_effect_unit_ids": omitted} if omitted else {}),
+                    **(
+                        {"plain_chinese_fallback_fields": list(plain_fallback)}
+                        if plain_fallback
+                        else {}
+                    ),
                 }
+                if policy == "three-fields/1.3" and material["measurement_ranges"]:
+                    original["display_provenance"]["measurement_ranges"] = material[
+                        "measurement_ranges"
+                    ]
             delivered.append(original)
-    pending_ids = {entry.card_id for entry in selected.pending_entries}
-    writing_failures = sum(
-        r["status"] == "failed" and r["card_id"] in pending_ids for r in (writing_audit or [])
-    )
-    notice = (
-        f"本次正文 {len(delivered)} 项，待核实 {len(selected.pending_entries)} 项"
-        f"（其中正文生成失败 {writing_failures} 项）；初始分析失败 {initial_failure_count} 项。"
-        "仅覆盖本次输入材料，不代表全量更新；仍需人工审核。"
-    )
+    notice = ""
     if collection_complete is False:
-        notice += "采集不完整。"
+        notice = "合入清单完整，部分详情采集失败。" if pr_candidates is not None else "采集不完整。"
     elif collection_complete is None:
-        notice += "采集完整性未确认。"
+        notice = "本次输入的采集完整性未确认。"
     if synthetic:
         notice = "【合成测试材料，不是真实性能结果】" + notice
     if allow_legacy_analysis:
         notice = "【旧分析兼容模式，正文未经过生产写作校验】" + notice
+    outcomes = None
+    drafts = []
+    if pr_candidates is not None:
+        if allow_legacy_analysis:
+            raise ValueError("Merged inventory requires the strict writing handoff")
+        outcomes = _pr_outcomes(pr_candidates, cards, selected, delivered, analysis_failures)
+        failed = {failure.event_id: failure for failure in analysis_failures}
+        drafts = [
+            pending_display_card(
+                card=by_id.get(row.candidate.event_id),
+                candidate=row.candidate,
+                failure=failed.get(row.candidate.event_id),
+            )
+            for row in outcomes
+            if row.status == "pending"
+        ]
+    elif not allow_legacy_analysis:
+        # The structured report keeps each rejected event for diagnosis. A readable
+        # daily report prints each PR once, preferring the selected event of its chain.
+        by_work = {}
+        for entry in selected.pending_entries:
+            draft = pending_display_card(card=by_id[entry.card_id])
+            if draft.work_id not in by_work or entry.card_id in selected.event_chains:
+                by_work[draft.work_id] = draft
+        failed = {failure.event_id: failure for failure in analysis_failures}
+        for event in failed_events:
+            draft = pending_display_card(
+                candidate=PRCandidate(
+                    repository=event.repository,
+                    pr_number=event.pr_number,
+                    title=event.title,
+                    event_id=event.event_id,
+                ),
+                failure=failed[event.event_id],
+            )
+            by_work.setdefault(draft.work_id, draft)
+        # An independently rejected non-relevant event can refer to a work that
+        # already has a selected, verified entry. Its issue stays in diagnostics.
+        delivered_prs = {card_pull_request(by_id[item["card_id"]]) for item in delivered}
+        delivered_papers = {
+            item["origin"]["identifier"]
+            for item in delivered
+            if item.get("origin", {}).get("kind") == "paper"
+        }
+        delivered_work = {f"github:{repo}#{number}" for repo, number in delivered_prs - {None}}
+        delivered_work.update("paper:" + identifier for identifier in delivered_papers)
+        drafts = [draft for work_id, draft in by_work.items() if work_id not in delivered_work]
+    if reader_view and polish_entry:
+        from sage_vllm_daily.daily_report.prose import (
+            PROSE_FIELDS,
+            plain_chinese_fallback,
+            validate_entry_prose,
+        )
+
+        for pending in drafts:
+            material = {
+                "title": pending.content.title_zh,
+                "fields": {key: getattr(pending.content, key) for key in PROSE_FIELDS},
+                "reader_view": True,
+                "needs_review": True,
+                "repeated_measurements": [],
+            }
+            if plain_chinese:
+                material["plain_chinese"] = True
+            draft = polish_entry(pending.card_id, material) if pending.card_id in by_id else None
+            update = (
+                validate_entry_prose(draft, material, partial=True) if draft is not None else {}
+            )
+            if plain_chinese:
+                update = {**update, **plain_chinese_fallback({**material["fields"], **update})}
+            if update:
+                pending.content = pending.content.model_copy(update=update)
     return DailyReportInput(
         schema_version="daily-report-input/0.1",
         day=day,
         synthetic=synthetic,
-        coverage_notice=notice,
+        coverage_notice=notice or None,
         cards=delivered,
+        pr_outcomes=outcomes,
+        pending_cards=drafts,
     ), selected

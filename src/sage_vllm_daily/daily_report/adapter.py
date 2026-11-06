@@ -6,7 +6,7 @@ REPOSITORIES = {"vllm-project/vllm": "upstream", "vllm-project/vllm-ascend": "as
 
 
 def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
-    result = []
+    result = list(batch.pending_cards)
     for raw in batch.cards:
         content = ReportContent.model_validate(
             raw["display_content"] if "display_content" in raw else raw["report_content"],
@@ -47,4 +47,17 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
         raise ValueError("duplicate Card identity")
     if len({c.work_id for c in result}) != len(result):
         raise ValueError("multiple Cards for one work; input must deliver one final Card per work")
+    if batch.pr_outcomes is not None:
+        displayed = {
+            c.work_id: "pending" if c.needs_review else "included"
+            for c in result
+            if c.source_type != "paper"
+        }
+        expected = {
+            f"github:{row.candidate.repository}#{row.candidate.pr_number}": row.status
+            for row in batch.pr_outcomes
+            if row.status != "excluded"
+        }
+        if displayed != expected:
+            raise ValueError("Displayed PRs do not match the candidate outcomes")
     return sorted(result, key=lambda c: c.work_id)

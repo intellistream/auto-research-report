@@ -62,7 +62,7 @@ class SearchEvents(BatchFunction):
         if self.done:
             return StopSignal("search-events-complete")
         self.done = True
-        if self.collection.status != "complete":
+        if self.collection.status != "complete" and not self.collection.complete_merge_discovery:
             raise ValueError("Collection is incomplete; initial analysis is blocked")
         snapshot = snapshot_v1(self.collection)
         if not snapshot.collection_complete:
@@ -99,6 +99,7 @@ class SearchEvents(BatchFunction):
             max_chars=self.max_chars_per_event,
             max_total_chars=total_chars,
             limits=plan.limits,
+            excerpts=plan.excerpts,
         )
         batch = PreparedInput(
             snapshot=snapshot,

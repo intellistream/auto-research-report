@@ -1,6 +1,7 @@
 """Provider boundaries tested through the real harness with offline HTTP."""
 
 import json
+import sys
 
 import httpx
 import pytest
@@ -18,6 +19,7 @@ def clean_config(monkeypatch):
         "SAGE_DAILY_BASE_URL",
         "LONGCAT_API_KEY",
         "LONGCAT_THINKING",
+        "LONGCAT_NATIVE_TOOLS",
         "SAGE_CODEX_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -66,6 +68,38 @@ def test_sdk_base_is_normalized_and_cross_provider_overrides_rejected(monkeypatc
     monkeypatch.setenv("SAGE_DAILY_BASE_URL", "https://a100-engine.sage.org.ai/v1")
     with pytest.raises(ValueError, match="provider differ"):
         ModelConfig.from_env("longcat")
+
+
+@pytest.mark.parametrize(
+    "setting,value",
+    [
+        ("SAGE_DAILY_BACKEND", "a6000"),
+        ("SAGE_DAILY_MODEL", "Qwen/Qwen3.5-35B-A3B"),
+    ],
+)
+def test_report_entry_rejects_legacy_model_environment(setting, value, monkeypatch, tmp_path):
+    from sage_vllm_daily.cli import main
+
+    monkeypatch.setenv(setting, value)
+    monkeypatch.setenv("LONGCAT_API_KEY", "offline-key")
+    monkeypatch.setenv("SAGE_CODEX_API_KEY", "offline-legacy-key")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sage-daily",
+            "assemble-report",
+            "--model",
+            "--input",
+            str(tmp_path / "cards.jsonl"),
+            "--output",
+            str(tmp_path / "report"),
+            "--date",
+            "2026-11-04",
+        ],
+    )
+    assert main() == 2
+    assert not (tmp_path / "report").exists()
 
 
 @pytest.mark.parametrize("thinking,temperature", [("disabled", 0.7), ("enabled", 1.0)])
@@ -133,6 +167,52 @@ def test_longcat_search_uses_registered_json_tools_without_capability_probe(monk
         )
     assert result.answer == 7
     assert calls == ["https://example.org/pr/1"] and len(requests) == 2
+
+
+def test_longcat_native_tools_use_the_same_registered_gate(monkeypatch):
+    monkeypatch.setenv("LONGCAT_API_KEY", "longcat-offline-key")
+    monkeypatch.setenv("LONGCAT_NATIVE_TOOLS", "enabled")
+    requests = []
+    registry = ToolRegistry()
+    registry.register("lookup", {"type": "object", "additionalProperties": False}, lambda: "7")
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        assert payload["tools"][0]["function"]["name"] == "lookup"
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "model": "LongCat-2.5",
+                    "usage": {"total_tokens": 20},
+                    "choices": [
+                        {
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "tool_calls": [
+                                    {
+                                        "id": "call-1",
+                                        "type": "function",
+                                        "function": {"name": "lookup", "arguments": "{}"},
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                },
+            )
+        result = payload["messages"][-1]
+        assert result["role"] == "tool" and result["tool_call_id"] == "call-1"
+        assert "\n7\n" in result["content"]
+        return reply('{"answer":7}')
+
+    budget = Budget("test")
+    with LLMClient(ModelConfig.from_env(), transport=httpx.MockTransport(handler)) as client:
+        result = AgentHarness(client).run_tool_loop(
+            "search", "Find original evidence", "gap", registry, Answer, budget, max_steps=2
+        )
+    assert result.answer == 7 and budget.tool_calls == 1
 
 
 def test_missing_longcat_key_fails_before_http(monkeypatch):

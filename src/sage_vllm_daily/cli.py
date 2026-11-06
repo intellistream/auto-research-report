@@ -6,6 +6,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
+from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.daily_report.cli import add_command as add_report_command
 from sage_vllm_daily.daily_report.cli import run_command as run_report_command
 from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_command
@@ -32,6 +33,10 @@ def collection_request_for_run(args):
     default budget of `collect`.
     """
     performance = getattr(args, "performance_candidates", None)
+    if performance is not None and getattr(args, "daily_report", False):
+        raise ValueError(
+            "--daily-report requires a complete merged inventory; omit --performance-candidates"
+        )
     if performance is not None and (
         performance < 1 or not getattr(args, "collect", False) or not args.repository
     ):
@@ -47,6 +52,7 @@ def collection_request_for_run(args):
         sources.append(
             GitHubSource(
                 repositories=list(args.repository),
+                discovery_scope="merged" if getattr(args, "daily_report", False) else "activity",
                 **(
                     {"candidate_policy": "performance-v1", "candidate_limit": performance}
                     if performance
@@ -145,8 +151,8 @@ def main() -> int:
         command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
-        command.add_argument("--backend", choices=["longcat", "a100", "a6000"])
-        command.add_argument("--max-events", type=int, default=20)
+        command.add_argument("--backend", choices=["longcat"])
+        command.add_argument("--max-events", type=int)
         command.add_argument(
             "--one-event-per-work",
             action="store_true",
@@ -160,10 +166,15 @@ def main() -> int:
         command.add_argument(
             "--report-layout", choices=["legacy", "inference-v1"], default="legacy"
         )
-        command.add_argument("--max-review-rounds", type=int, default=8)
-        command.add_argument("--max-tokens-per-card", type=int, default=16384)
-        command.add_argument("--max-tool-calls-per-card", type=int, default=16)
-        command.add_argument("--max-seconds-per-card", type=int, default=120)
+        command.add_argument(
+            "--max-review-rounds",
+            type=int,
+            default=8,
+            help="Review limit, capped at 2 for the production daily report",
+        )
+        command.add_argument("--max-tokens-per-card", type=int)
+        command.add_argument("--max-tool-calls-per-card", type=int)
+        command.add_argument("--max-seconds-per-card", type=int)
         command.add_argument(
             "--no-review",
             action="store_true",
@@ -201,6 +212,8 @@ def main() -> int:
     try:
         from sage_vllm_daily.reporting import ReportProfile
 
+        if annotations is None and not args.daily_report:
+            ModelConfig.for_report(args.backend)
         destination = run_pipeline(
             snapshot_path,
             args.date,
@@ -218,7 +231,9 @@ def main() -> int:
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,
-            max_events=args.max_events,
+            max_events=args.max_events
+            if args.max_events is not None
+            else (5000 if args.daily_report and not synthetic else 20),
             one_event_per_work=args.one_event_per_work,
             continue_analysis_failures=args.continue_on_analysis_error,
             max_review_rounds=args.max_review_rounds,

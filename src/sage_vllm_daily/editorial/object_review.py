@@ -31,8 +31,8 @@ class ObjectReview(Contract):
 FIELDS = ("subject", "triggers", "before", "after", "outcome", "boundaries", "behavior_role")
 
 
-def review_chunks(groups):
-    return [groups[i : i + 4] for i in range(0, len(groups), 4)]
+def review_chunks(groups, size=4):
+    return [groups[i : i + size] for i in range(0, len(groups), size)]
 
 
 def reusable_groups(review, previous, current):

@@ -30,6 +30,14 @@ class Handoff(BaseModel):
         return result
 
 
+class SourceExcerpt(Handoff):
+    """Exact character range in one archived material, with an exclusive end."""
+
+    material_id: str = Field(min_length=1)
+    start: int = Field(gt=0)
+    end: int = Field(gt=0)
+
+
 class EvidenceAttachment(Handoff):
     """One initial-round evidence item plus the identity it came from.
 
@@ -48,6 +56,7 @@ class EvidenceAttachment(Handoff):
     # flag lives on EvidenceItem, which is what later rounds compare against; this
     # copy is validated against it so the two can never drift.
     truncated: bool = False
+    source_excerpt: SourceExcerpt | None = Field(default=None, exclude_if=lambda span: span is None)
 
     @model_validator(mode="after")
     def identity(self):
@@ -59,6 +68,14 @@ class EvidenceAttachment(Handoff):
             raise ValueError("Initial evidence must be retrieved in round 0")
         if self.truncated != self.item.truncated:
             raise ValueError("Attachment and item must agree on whether text is a prefix")
+        if self.source_excerpt is not None:
+            excerpt = self.source_excerpt
+            if (
+                self.truncated
+                or excerpt.end - excerpt.start != len(self.item.text)
+                or self.material_id != f"{excerpt.material_id}:chars:{excerpt.start}-{excerpt.end}"
+            ):
+                raise ValueError("Evidence excerpt does not match the archived range identity")
         return self
 
 

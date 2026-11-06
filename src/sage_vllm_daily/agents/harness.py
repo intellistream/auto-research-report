@@ -535,12 +535,13 @@ class LLMClient:
 
 
 class AgentHarness:
-    def __init__(self, client: LLMClient, *, max_retries: int = 1):
+    def __init__(self, client: LLMClient, *, max_retries: int = 1, retry_schema: bool = True):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
         self.client = client
         self.trace = client.trace
         self.max_retries = max_retries
+        self.retry_schema = retry_schema
 
     def _messages(self, system: str, user: str, schema: type[Result], budget: Budget) -> list[dict]:
         return [
@@ -567,7 +568,7 @@ class AgentHarness:
             self.trace.status(response.trace_index, "validation_error")
             # Do not echo invalid values; validator messages are application-authored.
             details = self.trace.clean(safe_validation_details(error))
-            if retries >= self.max_retries:
+            if retries >= self.max_retries or not self.retry_schema:
                 raise HarnessError(
                     "Model output failed schema validation after bounded retries",
                     details=details,
@@ -664,9 +665,7 @@ class AgentHarness:
             raise ValueError("max_steps must be positive")
         messages = self._messages(system, user, schema, budget)
         definitions = tools.definitions()
-        # LongCat's documented chat API does not specify native tools/JSON mode.
-        # Use the existing validated JSON tool protocol without a failed probe.
-        native = bool(definitions) and self.client.config.provider != "longcat"
+        native = bool(definitions) and self.client.config.supports_native_tools
         if definitions and not native:
             messages[0]["content"] += (
                 '\nTo request a tool return only {"tool": "registered_name", "args": {...}}. '

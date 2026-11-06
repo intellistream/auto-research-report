@@ -122,7 +122,7 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
                 query.query_id,
             )
 
-    qualifiers = ("created", "merged", "closed", "updated")
+    qualifiers = source.search_qualifiers
     current = [(repo, qualifier) for qualifier in qualifiers for repo in source.repositories]
     legacy = [(repo, qualifier) for repo in source.repositories for qualifier in qualifiers]
     roots = [(q.repository, q.qualifier) for q in saved_queries if q.parent_id is None]
@@ -317,7 +317,7 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         return bool(kids) and all(done(kid, (*seen, query_id)) for kid in kids)
 
     completed = sum(1 for q in rebuilt_queries if q.parent_id is None and done(q.query_id))
-    planned = 4 * len(source.repositories)
+    planned = len(source.search_qualifiers) * len(source.repositories)
     failures = [f for f in bundle.failures if f.source_type == "github"]
     all_done = bool(rebuilt_queries) and all(
         q.status in ("complete", "split") for q in rebuilt_queries

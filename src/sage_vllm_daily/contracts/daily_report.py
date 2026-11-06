@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 
-from sage_vllm_daily.schemas import Contract, NonEmptyText
+from sage_vllm_daily.schemas import Contract, NonEmptyText, Repository
 
 Chapter = Literal[
     "startup", "scheduling", "prefill", "pd_transfer", "decode", "speculative", "output", "papers"
@@ -42,6 +42,26 @@ class SourceLink(Contract):
         return self
 
 
+class PRCandidate(Contract):
+    repository: Repository
+    pr_number: int = Field(gt=0)
+    title: NonEmptyText
+    event_id: NonEmptyText | None = None
+    screening: Literal["relevant", "irrelevant", "uncertain"] | None = None
+    exclusion_reason: NonEmptyText | None = None
+    source_issue: NonEmptyText | None = None
+
+    @property
+    def identity(self):
+        return self.repository, self.pr_number
+
+
+class PROutcome(Contract):
+    candidate: PRCandidate
+    status: Literal["included", "excluded", "pending"]
+    reason: NonEmptyText
+
+
 class ReportContent(Contract):
     # Display projection; production retains its distinct original report_content.
     chapter: Chapter
@@ -67,6 +87,14 @@ class ReportContent(Contract):
         return self
 
 
+class DisplayCard(Contract):
+    card_id: NonEmptyText
+    work_id: NonEmptyText
+    source_type: Literal["ascend", "upstream", "paper"]
+    content: ReportContent
+    needs_review: bool = Field(default=False, exclude_if=lambda flag: not flag)
+
+
 class DailyReportInput(Contract):
     schema_version: Literal["daily-report-input/0.1"]
     day: date
@@ -74,19 +102,20 @@ class DailyReportInput(Contract):
     coverage_notice: NonEmptyText | None
     # Preserve the original Card in full. Only the adapter reads its shape.
     cards: list[dict]
+    pr_outcomes: list[PROutcome] | None = Field(
+        default=None, exclude_if=lambda items: items is None
+    )
+    pending_cards: list[DisplayCard] = Field(
+        default_factory=list, exclude_if=lambda items: not items
+    )
 
     @model_validator(mode="after")
     def synthetic_notice(self):
         if self.synthetic and not self.coverage_notice:
             raise ValueError("synthetic batches require an explicit coverage notice")
+        if any(not card.needs_review or card.content.diagram_nodes for card in self.pending_cards):
+            raise ValueError("Draft entries require a review marker and no diagram locations")
         return self
-
-
-class DisplayCard(Contract):
-    card_id: NonEmptyText
-    work_id: NonEmptyText
-    source_type: Literal["ascend", "upstream", "paper"]
-    content: ReportContent
 
 
 class Group(Contract):
@@ -125,3 +154,4 @@ class DailyReport(Contract):
     chapters: list[DailyChapter]
     numbers: dict[str, str]
     diagram_numbers: dict[str, list[str]]
+    pending_prs: list[PROutcome] = Field(default_factory=list, exclude_if=lambda items: not items)

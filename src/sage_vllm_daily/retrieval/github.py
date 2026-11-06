@@ -186,7 +186,7 @@ class GitHubCollector:
         end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
         # Qualifier-major order: every repository gets its lifecycle queries before the
         # expensive `updated` sweep, so one busy repository cannot starve the other.
-        for qualifier in ("created", "merged", "closed", "updated"):
+        for qualifier in self.session.source.search_qualifiers:
             for repository in self.session.source.repositories:
                 upper = (
                     (self.session.source.discovery_cutoff or self.started).replace(microsecond=0)

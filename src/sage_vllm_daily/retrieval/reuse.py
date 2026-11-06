@@ -45,6 +45,8 @@ class ResponseArchive:
 
     def supplement_discovery(self, http, source):
         """Retain earlier observations even when GitHub's mutable index moved on."""
+        if source.discovery_scope == "merged":
+            return  # Complete merge query trees, including exact cache hits, define the cohort.
         from sage_vllm_daily.retrieval.replay_github import _query_of
 
         seen = {str(r.url) for r in http.responses}

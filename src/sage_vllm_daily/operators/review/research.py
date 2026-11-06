@@ -19,10 +19,21 @@ class ResearchAgentNode(_AgentNode):
         )
 
     def step(self, message):
-        message.card = _revise_round(
-            message.card, message.verdict, self.agent(message), message.budget
-        )
+        original = message.card
+        verdict = message.verdict
+        if self.targeted_rework:
+            verdict = verdict.model_copy(
+                update={"issues": [issue for issue in verdict.issues if issue.severity != "minor"]}
+            )
+        message.card = _revise_round(message.card, verdict, self.agent(message), message.budget)
         message.budget.check()
+        if (
+            self.targeted_rework
+            and not message.record["added_evidence"]
+            and original.model_dump(exclude={"revision_notes"})
+            == message.card.model_dump(exclude={"revision_notes"})
+        ):
+            return _finish_round(message, "no_progress: targeted repair did not change the card")
         _finish_round(message)
         message.round += 1
         return message

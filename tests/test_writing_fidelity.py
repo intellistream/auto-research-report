@@ -409,6 +409,31 @@ def test_real_frozen_false_pass_cannot_hide_uncovered_dense_test():
         validate_chinese_narrative(content)
 
 
+def test_source_bound_command_labels_do_not_count_as_untranslated_prose():
+    from types import SimpleNamespace
+
+    from sage_vllm_daily.editorial.writing_validation import validate_chinese_narrative
+
+    commands = "ruff check、ruff format --check、pre-commit run --files"
+    content = SimpleNamespace(
+        intro=commands,
+        packet=SimpleNamespace(
+            units=[],
+            contexts=[],
+            sources={
+                "body": "`ruff check`, `ruff format --check` and `pre-commit run --files` pass."
+            },
+        ),
+    )
+    validate_chinese_narrative(content)
+    content.intro = "pytest tests/reasoning（main）"
+    content.packet.sources["test"] = "```bash\npytest tests/reasoning\n```"
+    validate_chinese_narrative(content)
+    content.intro = commands.replace("--files", "--all-files")
+    with pytest.raises(ValueError, match="untranslated_narrative"):
+        validate_chinese_narrative(content)
+
+
 def test_table_coverage_cannot_cite_unrelated_prose_from_same_source():
     from sage_vllm_daily.editorial.protected_results import UnitPacket
     from sage_vllm_daily.editorial.writing_validation import (
@@ -447,3 +472,30 @@ def test_table_coverage_cannot_cite_unrelated_prose_from_same_source():
     )
     with pytest.raises(ValueError, match="source_coverage_unbound"):
         validate_source_coverage(review, targets, packet)
+
+
+def test_source_coverage_does_not_require_a_fact_for_review_preamble():
+    from sage_vllm_daily.editorial.writing_validation import source_targets
+
+    targets = source_targets(
+        {
+            "prose": [
+                {"source_id": "comment", "text": "Feedback on the implementation:"},
+                {"source_id": "comment", "text": "The launch step leaks file descriptors."},
+                {"source_id": "body", "text": "---"},
+                {"source_id": "body", "text": "### Checklist"},
+                {"source_id": "body", "text": "#### Testing"},
+                {"source_id": "body", "text": "- [ ] I added performance tests"},
+                {"source_id": "body", "text": "  on real hardware."},
+                {"source_id": "body", "text": "- [x] Existing CI passed."},
+                {"source_id": "body", "text": "### Limits"},
+                {"source_id": "body", "text": "Only one device was tested."},
+            ],
+            "tables": {"tables": []},
+        }
+    )
+    assert [row["text"] for row in targets] == [
+        "The launch step leaks file descriptors.",
+        "- [x] Existing CI passed.",
+        "Only one device was tested.",
+    ]

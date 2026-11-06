@@ -66,6 +66,30 @@ class LabeledValue(Contract):
     value: ResultValue
 
 
+class ReadingSeries(Contract):
+    label: Text
+    values: list[Annotated[Decimal, Field(allow_inf_nan=False)]] = Field(
+        min_length=2, max_length=64
+    )
+
+    @field_validator("values")
+    @classmethod
+    def bounded_readings(cls, values):
+        return [bounded_decimal(value) for value in values]
+
+
+class RepeatedComparison(Contract):
+    unit: Text
+    baseline: ReadingSeries
+    candidate: ReadingSeries
+
+    @model_validator(mode="after")
+    def same_run_count(self):
+        if len(self.baseline.values) != len(self.candidate.values):
+            raise ValueError("repeated measurement run counts differ")
+        return self
+
+
 class ResultContext(Contract):
     context_id: Text
     conditions: list[Text] = Field(default_factory=list)
@@ -73,7 +97,7 @@ class ResultContext(Contract):
 
 
 class ResultUnit(Contract):
-    kind: Literal["comparison", "observation", "statement"]
+    kind: Literal["comparison", "observation", "statement", "repeated_comparison"]
     unit_id: Text
     context_id: Text
     subject: Text
@@ -85,18 +109,22 @@ class ResultUnit(Contract):
     candidate: LabeledValue | None = None
     value: ResultValue | None = None
     predicate: Text | None = None
+    repeated: RepeatedComparison | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def shape(self):
         present = {
             name
-            for name in ("baseline", "candidate", "value", "predicate")
+            for name in ("baseline", "candidate", "value", "predicate", "repeated")
             if getattr(self, name) is not None
         }
         expected = {
             "comparison": {"baseline", "candidate"},
             "observation": {"value"},
             "statement": {"predicate"},
+            "repeated_comparison": {"repeated"},
         }
         if present != expected[self.kind]:
             raise ValueError(f"invalid fields for {self.kind}")
@@ -181,6 +209,12 @@ def render_unit(unit: ResultUnit) -> str:
         )
     elif unit.kind == "observation":
         body = "为" + _value(unit.value)
+    elif unit.kind == "repeated_comparison":
+        series = unit.repeated
+        body = "各次读数为" + "，".join(
+            f"{arm.label} {' / '.join(_number(value) for value in arm.values)} {series.unit}"
+            for arm in (series.baseline, series.candidate)
+        )
     else:
         body = "：" + unit.predicate
     suffix = "；" + "；".join(unit.caveats) if unit.caveats else ""

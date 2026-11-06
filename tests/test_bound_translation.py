@@ -87,3 +87,26 @@ def test_translation_does_not_accept_numeric_substring_as_preservation():
         original, targets, [{"target": "t1", "text": "80个请求，版本v0.26"}]
     )
     assert result["qualitative_findings"][0]["conditions"][0] == "80个请求，版本v0.26"
+
+
+@pytest.mark.parametrize(
+    "original,preserved,changed",
+    [
+        (
+            "Run launch_single_node_pd.py",
+            "运行`launch_single_node_pd.py`",
+            "运行 launch_single_node_pd.sh",
+        ),
+        ("Fix releases/v0.32.0rc", "修复 releases/v0.32.0rc 分支", "修复 releases/v0.32.0"),
+    ],
+)
+def test_translation_checks_complete_file_and_version_tokens(original, preserved, changed):
+    from sage_vllm_daily.editorial.bound_translation import apply_translations, translation_targets
+
+    payload = {"text": original}
+    targets = translation_targets(payload)
+    assert apply_translations(payload, targets, [{"target": "t1", "text": preserved}]) == {
+        "text": preserved,
+    }
+    with pytest.raises(ValueError, match="identifier_changed"):
+        apply_translations(payload, targets, [{"target": "t1", "text": changed}])

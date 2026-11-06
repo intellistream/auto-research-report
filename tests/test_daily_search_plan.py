@@ -140,6 +140,74 @@ def test_date_then_screen_then_details_and_replay(tmp_path):
     assert any(d.candidate_decision.reason == "not_selected" for d in result.discoveries)
 
 
+def test_merged_scope_only_discovers_in_window_merges_and_replays(tmp_path):
+    from sage_vllm_daily.operators.search.planning import prepare_daily_collection
+    from sage_vllm_daily.retrieval.github import collect_github
+    from sage_vllm_daily.retrieval.replay_github import replay_github
+
+    req = request()
+    req.sources[0] = req.sources[0].model_validate(
+        {**req.sources[0].model_dump(), "discovery_scope": "merged"}
+    )
+    outside = dict(pr(2), merged_at="2026-10-24T16:00:00Z")
+    items = [pr(1), outside]
+    queries = []
+
+    def respond(req):
+        if req.url.path == "/search/issues":
+            queries.append(req.url.params["q"])
+            return httpx.Response(
+                200, json=dict(total_count=2, incomplete_results=False, items=items)
+            )
+        if req.url.path.endswith("/pulls/1"):
+            return httpx.Response(200, json=items[0])
+        if "/pulls/2" in req.url.path or "/issues/2" in req.url.path:
+            pytest.fail("next-day merge must not be fetched")
+        return httpx.Response(200, json=[])
+
+    def screen(rows):
+        (row,) = rows
+        assert row["number"] == 1 and row["date_scope"]["basis"] == "merged_at"
+        return [{"record_id": row["record_id"], "verdict": "relevant", "reason": "test"}]
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        selected, plan = prepare_daily_collection(
+            req, tmp_path / "plan", screen=screen, client=client, now=lambda: NOW
+        )
+        bundle = collect_github(
+            selected,
+            tmp_path / "collect",
+            client=client,
+            now=lambda: NOW,
+            reuse_roots=[tmp_path / "plan"],
+        )
+    assert len(queries) == 1 and "is:pr merged:" in queries[0]
+    assert [row["number"] for row in plan["inventory"]] == [1]
+    assert len(bundle.discoveries) == 1
+    assert replay_github(bundle, tmp_path / "collect").discoveries == bundle.discoveries
+
+
+def test_complete_merge_discovery_survives_missing_pr_details(tmp_path):
+    from sage_vllm_daily.operators.search.events import SearchEvents
+    from sage_vllm_daily.retrieval.storage import snapshot_v1
+
+    req = request()
+    req.sources[0].discovery_scope = "merged"
+
+    def respond(req):
+        if req.url.path == "/search/issues":
+            return httpx.Response(
+                200, json=dict(total_count=1, incomplete_results=False, items=[pr()])
+            )
+        return httpx.Response(404, json={"message": "not found"})
+
+    bundle = collect(tmp_path, respond, req=req)
+    assert bundle.status != "complete"
+    assert bundle.discoveries[0].resolution == "fetch_failed"
+    assert snapshot_v1(bundle).collection_complete
+    assert SearchEvents(bundle, date(2026, 10, 24)).execute()["events"] == []
+
+
 def test_missing_screen_verdict_is_not_silently_excluded():
     from sage_vllm_daily.operators.search.planning import validate_screen
 

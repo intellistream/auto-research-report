@@ -13,6 +13,12 @@ class WritingValidationError(ValueError):
     pass
 
 
+_COMMAND_LABEL = re.compile(
+    r"(?:ruff (?:check|format)|pre-commit run|pytest tests/[A-Za-z0-9_./-]+"
+    r"|python3? tests/[A-Za-z0-9_./-]+\.py)(?: --[a-z-]+)*"
+)
+
+
 class SourceCheck(Contract):
     target: NonEmptyText
     covered: StrictBool
@@ -38,18 +44,46 @@ COVERAGE_PROMPT = (
 
 def source_targets(material):
     targets = []
+    last_source, checklist_depth, unchecked = None, 0, False
     for row in material["prose"]:
         text = row["text"].strip()
-        if text.startswith(("#", "```")) or re.fullmatch(r"[-\w\s:]*https?://\S+", text):
+        if row["source_id"] != last_source:
+            last_source, checklist_depth, unchecked = row["source_id"], 0, False
+        heading = re.match(r"^(#{1,6})\s+(.+)$", text)
+        if heading:
+            depth = len(heading[1])
+            if heading[2].casefold() == "checklist":
+                checklist_depth = depth
+            elif depth <= checklist_depth:
+                checklist_depth = 0
+            unchecked = False
+        if checklist_depth and re.match(r"^[-*+]\s+\[ \]\s+", text):
+            unchecked = True
+            continue
+        if unchecked and row["text"].startswith(("  ", "\t")):
+            continue
+        unchecked = False
+        if (
+            (text.startswith(("#", "```")) and not row.get("fenced"))
+            or text.casefold() == "feedback on the implementation:"
+            or re.fullmatch(r"-{3,}", text)
+            or re.fullmatch(r"[-\w\s:]*https?://\S+", text)
+        ):
             continue
         targets.append(
-            {"target": f"source:{len(targets) + 1}", "source_id": row["source_id"], "text": text}
+            {
+                "target": f"source:{len(targets) + 1}",
+                "source_id": row["source_id"],
+                "text": text,
+                **({"program_unit_id": row["program_unit_id"]} if "program_unit_id" in row else {}),
+            }
         )
     for table in material["tables"]["tables"]:
         targets.append(
             {
                 "target": f"source:{len(targets) + 1}",
                 "source_id": table["item_id"],
+                "table_id": table["table_id"],
                 "text": json.dumps(table, ensure_ascii=False),
                 "table": True,
                 "source_quotes": [ref["quote"] for ref in table["evidence"]],
@@ -119,4 +153,17 @@ def validate_chinese_narrative(content, mechanisms=()):
             not re.search(r"[\u3400-\u9fff]", text)
             and len(re.findall(r"\b[A-Za-z]{2,}\b", text)) >= 4
         ):
+            commands = [
+                re.sub(r"\s*[（(](?:main|this PR)[）)]$", "", value).strip(" `")
+                for value in text.split("、")
+            ]
+            if all(
+                _COMMAND_LABEL.fullmatch(command)
+                and any(
+                    f"`{command}`" in source or command in source.splitlines()
+                    for source in content.packet.sources.values()
+                )
+                for command in commands
+            ):
+                continue
             raise WritingValidationError("untranslated_narrative")

@@ -403,6 +403,91 @@ def test_compiler_structured_tables_and_unsupported_close(card):
         primary_material(card, WritingLimits())
 
 
+def test_importtime_table_keeps_each_arm_and_shared_unit(card):
+    from sage_vllm_daily.operators.report.write_content import WritingLimits, primary_material
+
+    card.evidence_items[0].text = (
+        "| `-X importtime`, CPU, ms (3 runs) | main | this PR |\n"
+        "|---|---|---|\n"
+        "| `vllm.config.reasoning` cumulative | 439 / 408 / 310 | 5.6 / 6.5 / 9.2 |\n"
+    )
+    _, material = primary_material(card, WritingLimits())
+    observations = material["tables"]["observations"]
+    assert [(o["label"], o["kind"], o["unit"]) for o in observations] == [
+        ("main", "sequence", "ms"),
+        ("this PR", "sequence", "ms"),
+    ]
+    assert [[v["value"] for v in o["values"]] for o in observations] == [
+        ["439", "408", "310"],
+        ["5.6", "6.5", "9.2"],
+    ]
+
+
+def test_writer_renders_importtime_reads_without_model_numeric_slots(card, writing_client):
+    from decimal import Decimal
+
+    from sage_vllm_daily.daily_report.prose import three_field_prose
+    from sage_vllm_daily.editorial.card_output import assemble_report_card
+    from sage_vllm_daily.editorial.mechanisms import MechanismUnit
+    from sage_vllm_daily.operators.report.write_content import content_digest
+
+    card.evidence_items[0].text = (
+        "The existing import check covers the startup path.\n\n"
+        "```bash\npython3 tests/standalone_tests/lazy_imports.py\npytest tests/reasoning\n```\n\n"
+        "| `-X importtime`, CPU, ms (3 runs) | main | this PR |\n"
+        "|---|---|---|\n"
+        "| `vllm.config.reasoning` cumulative | 439 / 408 / 310 | 5.6 / 6.5 / 9.2 |\n"
+        "| `import vllm.config` total | 4987 / 4705 / 4395 | 4364 / 4071 / 3864 |\n"
+    )
+    batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
+    (result,) = batch["cards"]
+    (receipt,) = batch["writing_audit"]
+    assert receipt["status"] == "written", (
+        receipt["error_code"],
+        [(a["stage"], a["status"]) for a in receipt["attempts"]],
+    )
+    assert valid_writing_receipt(result, receipt)
+    units = [u for u in result.report_content.packet.units if u.kind == "repeated_comparison"]
+    assert [u.repeated.unit for u in units] == ["ms", "ms"]
+    assert [str(v) for v in units[0].repeated.baseline.values] == ["439", "408", "310"]
+    assert [str(v) for v in units[0].repeated.candidate.values] == ["5.6", "6.5", "9.2"]
+    assert [str(v) for v in units[1].repeated.baseline.values] == ["4987", "4705", "4395"]
+    assert [str(v) for v in units[1].repeated.candidate.values] == ["4364", "4071", "3864"]
+    frames = [MechanismUnit.model_validate(frame) for frame in receipt["mechanisms"]]
+    fields, mapping = three_field_prose(result.report_content, frames)
+    assert [u.unit_id for u in units] == [
+        i for i in mapping["effects_and_limits"] if i in {u.unit_id for u in units}
+    ]
+    assert "main 439 / 408 / 310 ms" in fields["effects_and_limits"]
+    assert "this PR 5.6 / 6.5 / 9.2 ms" in fields["effects_and_limits"]
+    assert "`python3 tests/standalone_tests/lazy_imports.py`" in fields["effects_and_limits"]
+    assert "`pytest tests/reasoning`" in fields["effects_and_limits"]
+
+    packet = result.report_content.packet.model_copy(deep=True)
+    unit = next(u for u in packet.units if u.kind == "repeated_comparison")
+    unit.repeated.candidate.values[0] = Decimal("5.60")
+    changed = assemble_report_card(result, intro=result.report_content.intro, packet=packet)
+    assert not valid_writing_receipt(
+        changed, {**receipt, "body_digest": content_digest(changed.report_content)}
+    )
+
+
+def test_importtime_count_mismatch_does_not_emit_partial_measurement(card):
+    from sage_vllm_daily.operators.report.write_content import (
+        WritingFailure,
+        WritingLimits,
+        primary_material,
+    )
+
+    card.evidence_items[0].text = (
+        "| `-X importtime`, CPU, ms (3 runs) | main | this PR |\n"
+        "|---|---|---|\n"
+        "| import target | 9 / 8 / 7 | 5 / 4 |\n"
+    )
+    with pytest.raises(WritingFailure, match="unsupported_table"):
+        primary_material(card, WritingLimits())
+
+
 def test_writer_does_not_invalidate_original_section_receipt(card, writing_client):
     from sage_vllm_daily.contracts.report_sections import (
         SECTION_POLICY_REVISION,
@@ -880,3 +965,53 @@ def test_bot_comment_exclusion_recorded_without_discarding_other_comments(card, 
     assert batch["cards"][0].report_content is None
     assert set(receipt["candidates"][-1]["packet"]["sources"]) == {"body", "review-limitation"}
     assert len(batch["cards"][0].evidence_items) == 3
+
+
+def test_independent_contexts_across_finding_types():
+    from sage_vllm_daily.editorial.reference_protocol import restore_scopes
+    from sage_vllm_daily.operators.report.write_content import WireExtraction
+
+    ref = {"source_id": "body", "quote": "exact source"}
+    findings = [
+        {
+            "unit_id": f"finding-{i}",
+            "subject": "对象",
+            "metric": "事实",
+            "predicate": "观察",
+            "source_refs": [ref],
+        }
+        for i in range(16)
+    ]
+    comparisons = [
+        {
+            "unit_id": "comparison",
+            "subject": "对象",
+            "metric": "耗时",
+            "source_refs": [ref],
+            "baseline": {
+                "label": "基线",
+                "value": {"value": "10", "unit": "ms", "origin": "observed"},
+            },
+            "candidate": {
+                "label": "候选",
+                "value": {"value": "9", "unit": "ms", "origin": "observed"},
+            },
+        }
+    ]
+    packet = (
+        WireExtraction.model_validate(
+            restore_scopes(
+                {
+                    "qualitative_findings": findings,
+                    "comparisons": comparisons,
+                    "numeric_measurements": [],
+                }
+            )
+        )
+        .normalized()
+        .packet_data()
+    )
+    assert [c["context_id"] for c in packet["contexts"]] == [
+        u["context_id"] for u in packet["units"]
+    ]
+    assert len(packet["units"]) == 17

@@ -155,9 +155,12 @@ class ReferenceProtocol:
                 raise ReferenceProtocolError("span_only_reference_required")
             refs = []
             for ref in v:
-                if not isinstance(ref, dict) or set(ref) != {"span_id"}:
+                if isinstance(ref, str):
+                    span_id = ref
+                elif isinstance(ref, dict) and set(ref) == {"span_id"}:
+                    span_id = ref["span_id"]
+                else:
                     raise ReferenceProtocolError("span_only_reference_required")
-                span_id = ref["span_id"]
                 if not isinstance(span_id, str) or span_id not in self.wire_to_span:
                     raise ReferenceProtocolError("unknown_span")
                 refs.append(copy.deepcopy(self.spans[self.wire_to_span[span_id]]))

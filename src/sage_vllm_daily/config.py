@@ -26,10 +26,25 @@ class ModelConfig:
     max_tokens: int = 1536
     provider: str = "sage"
     thinking: bool = False
+    longcat_native_tools: bool = False
+
+    @property
+    def supports_native_tools(self) -> bool:
+        return self.provider != "longcat" or self.longcat_native_tools
 
     @property
     def api_key_env(self):
         return "LONGCAT_API_KEY" if self.provider == "longcat" else "SAGE_CODEX_API_KEY"
+
+    @classmethod
+    def for_report(cls, backend: str | None = None):
+        selected = backend or os.getenv("SAGE_DAILY_BACKEND", DEFAULT_BACKEND)
+        if selected != "longcat":
+            raise ValueError("Report generation requires LongCat; set SAGE_DAILY_BACKEND=longcat")
+        config = cls.from_env(selected)
+        if not config.model.casefold().startswith("longcat-"):
+            raise ValueError("Report generation requires a LongCat model; check SAGE_DAILY_MODEL")
+        return config
 
     @classmethod
     def from_env(cls, backend: str | None = None):
@@ -59,11 +74,17 @@ class ModelConfig:
         )
         if thinking not in {"enabled", "disabled"}:
             raise ValueError("LONGCAT_THINKING must be enabled or disabled")
+        native_tools = (
+            os.getenv("LONGCAT_NATIVE_TOOLS", "disabled") if selected == "longcat" else "disabled"
+        )
+        if native_tools not in {"enabled", "disabled"}:
+            raise ValueError("LONGCAT_NATIVE_TOOLS must be enabled or disabled")
         return cls(
             base_url=base,
             model=os.getenv("SAGE_DAILY_MODEL", BACKEND_MODELS[selected]),
             provider="longcat" if selected == "longcat" else "sage",
             thinking=thinking == "enabled",
+            longcat_native_tools=native_tools == "enabled",
         )
 
 

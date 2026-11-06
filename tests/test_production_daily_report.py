@@ -1,5 +1,6 @@
 """Real production contracts and graph feeding the grouped report exporter, offline."""
 
+import hashlib
 import json
 from datetime import date, timedelta
 from xml.etree import ElementTree as ET
@@ -139,6 +140,117 @@ def test_pending_not_promoted_and_visible(card, tmp_path, mode):
     assert json.loads((out / "pending.json").read_text(encoding="utf-8"))[0]["unresolved"]
 
 
+def test_merged_inventory_keeps_all_outcomes_in_strict_word(card, tmp_path, writing_client):
+    from pydantic import HttpUrl
+
+    from sage_vllm_daily.operators.report.write_content import WriteReportCards
+
+    passed(card)
+    uncertain = card.model_copy(deep=True)
+    uncertain.report_section.status = "proposed"
+    uncertain.event.event_id = "uncertain-event"
+    uncertain.event.pr_number += 3
+    uncertain.event.url = HttpUrl(
+        f"https://github.com/{uncertain.event.repository}/pull/{uncertain.event.pr_number}"
+    )
+    uncertain.analysis.problem = "本条现有的问题说明。"
+    uncertain.analysis.mechanism = "本条现有的改动说明。"
+    batch = WriteReportCards(client=writing_client).execute({"cards": [card, uncertain]})
+    assert batch["writing_audit"][0]["status"] == "written"
+    source = tmp_path / "cards.jsonl"
+    source.write_text("".join(c.model_dump_json() + "\n" for c in batch["cards"]), encoding="utf-8")
+    (tmp_path / "writing-audit.json").write_text(
+        json.dumps(batch["writing_audit"]), encoding="utf-8"
+    )
+    candidates = [
+        {
+            "repository": card.event.repository,
+            "pr_number": card.event.pr_number,
+            "title": card.event.title,
+            "event_id": card.card_id,
+        },
+        {
+            "repository": uncertain.event.repository,
+            "pr_number": uncertain.event.pr_number,
+            "title": "未确认栏目",
+            "event_id": uncertain.card_id,
+        },
+        {
+            "repository": card.event.repository,
+            "pr_number": card.event.pr_number + 1,
+            "title": "prefill 内核切分",
+            "event_id": "failed-event",
+        },
+        {
+            "repository": card.event.repository,
+            "pr_number": card.event.pr_number + 2,
+            "title": "文档变更",
+            "exclusion_reason": "仅调整文档",
+        },
+    ]
+    inventory = tmp_path / "pr-inventory.json"
+    inventory.write_text(
+        json.dumps(
+            {
+                "day": DAY.isoformat(),
+                "cards_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "collection_complete": False,
+                "collection_notes": ["详情采集有缺口"],
+                "analysis_failures": [{"event_id": "failed-event", "error_type": "HarnessError"}],
+                "candidates": candidates,
+            }
+        ),
+        encoding="utf-8",
+    )
+    generator = Generator()
+    output = run_daily_report(source, tmp_path / "report", generator, day=DAY, synthetic=True)
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["candidate_coverage"] == {
+        "total": 4,
+        "included": 1,
+        "pending": 2,
+        "excluded": 1,
+    }
+    assert manifest["pending_cards"] == 2
+    assert manifest["status"] == "complete_with_pending"
+    assert (output / inventory.name).read_bytes() == inventory.read_bytes()
+    assert "部分详情采集失败" in (output / "report.md").read_text("utf-8")
+    diagnostics = json.loads((output / "diagnostics.json").read_text("utf-8"))
+    assert diagnostics["collection_notes"] == ["详情采集有缺口"]
+    with ZipFile(output / "report.docx") as archive:
+        tree = ET.fromstring(archive.read("word/document.xml"))
+        w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        paragraphs = ["".join(t.text or "" for t in p.iter(w + "t")) for p in tree.iter(w + "p")]
+    text = "".join(paragraphs)
+    assert "需人工核查" not in paragraphs
+    assert "HarnessError" not in text
+    assert "合入候选 4 项" not in text
+    assert "本条现有的问题说明。" in text and "本条现有的改动说明。" in text
+    assert sum(p.endswith("需要人工核查。") for p in paragraphs) == 2
+    report = json.loads((output / "report.json").read_text("utf-8"))
+    chapters = {c["key"]: c for c in report["chapters"]}
+    (schedule,) = chapters["scheduling"]["groups"]
+    assert len(schedule["entries"]) == 2
+    assert any(
+        e["card"]["needs_review"]
+        for e in schedule["entries"]
+        if e["card"]["card_id"] == uncertain.card_id
+    )
+    assert (
+        chapters["prefill"]["groups"][0]["entries"][0]["card"]["content"]["title_zh"]
+        == "prefill 内核切分"
+    )
+    assert "本条现有的问题说明。" not in json.dumps(
+        [row for row in generator.payloads if "chapter" in row], ensure_ascii=False
+    )
+    assert "文档变更" not in text
+    content = batch["cards"][0].report_content
+    assert all(content.text[s.start : s.end] in text for s in content.spans)
+    source.write_bytes(source.read_bytes() + b"\n")
+    with pytest.raises(DailyReportFailed, match="at input"):
+        run_daily_report(source, tmp_path / "stale", Generator(), day=DAY, synthetic=True)
+
+
 def test_event_dedup_and_conflicts(card):
     passed(card)
     later = card.model_copy(deep=True)
@@ -269,7 +381,7 @@ def test_single_production_graph_to_word(
             assert all(label in text for label in ("问题：", "优化方法：", "效果与边界："))
             assert c.report_content.intro in text
             for span in c.report_content.spans:
-                assert c.report_content.text[span.start:span.end] in text
+                assert c.report_content.text[span.start : span.end] in text
     if initial_failures != "all":
         assert written
         kernel = next(c for c in written if c.card_id == "synthetic-kernel-1")
@@ -284,13 +396,10 @@ def test_single_production_graph_to_word(
         if initial_failures != "all"
         else manifest["selected_cards"] == 0
     )
-    assert manifest["status"] == (
-        "no_cards"
-        if initial_failures == "all"
-        else "partial_draft"
-        if initial_failures
-        else "completed_program_checks"
-    )
+    assert manifest["status"] == "partial_draft"
+    report_md = (out / "daily-report/report.md").read_text(encoding="utf-8")
+    assert manifest["pending_cards"] > 0
+    assert report_md.count("需要人工核查。") == manifest["pending_cards"]
     if initial_failures:
         root = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         assert root["status"] == "partial_draft" and root["report_review"] == "escalated"
@@ -298,7 +407,7 @@ def test_single_production_graph_to_word(
         for event_id in failed_ids:
             assert event_id in (out / "report.json").read_text(encoding="utf-8")
             assert event_id in (out / "daily-report/diagnostics.json").read_text(encoding="utf-8")
-            assert event_id not in (out / "daily-report/report.json").read_text(encoding="utf-8")
+            assert event_id in (out / "daily-report/report.json").read_text(encoding="utf-8")
         assert (out / "analysis-failures.json").read_bytes() == (
             out / "daily-report/analysis-failures.json"
         ).read_bytes()
@@ -486,7 +595,7 @@ def test_strict_handoff_fails_before_generation(card, writing_client, tmp_path, 
 
 
 @pytest.mark.parametrize("mixed", [True, False])
-def test_writer_failure_excluded_with_diagnostics_and_raw_bytes(
+def test_writer_failure_included_as_draft_with_diagnostics_and_raw_bytes(
     card, writing_client, tmp_path, mixed
 ):
     from pydantic import HttpUrl
@@ -509,7 +618,7 @@ def test_writer_failure_excluded_with_diagnostics_and_raw_bytes(
     out = export(tmp_path, batch["cards"], writing_audit=batch["writing_audit"], legacy=False)
     manifest = json.loads((out / "manifest.json").read_text("utf-8"))
     assert manifest["writing_failures"] == 1 and manifest["pending_cards"] == 1
-    assert manifest["status"] == ("partial_draft" if mixed else "no_cards")
+    assert manifest["status"] == "partial_draft"
     assert manifest["selected_cards"] == int(mixed)
     assert (tmp_path / "cards.jsonl").read_bytes() == (out / "cards.jsonl").read_bytes()
     assert [c.model_dump(mode="json") for c in batch["cards"]] == original
@@ -517,11 +626,11 @@ def test_writer_failure_excluded_with_diagnostics_and_raw_bytes(
     with ZipFile(out / "report.docx") as archive:
         text = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
         assert failed.card_id not in text and "truncated_primary_evidence" not in text
-        assert "正文生成失败 1 项" in text
+        assert "正文生成失败" not in text and "需要人工核查。" in text
         if mixed:
             content = batch["cards"][0].report_content
             assert content.intro in text
-            assert all(content.text[s.start:s.end] in text for s in content.spans)
+            assert all(content.text[s.start : s.end] in text for s in content.spans)
             assert all(label in text for label in ("问题：", "优化方法：", "效果与边界："))
 
 
@@ -599,7 +708,6 @@ def test_coverage_distinguishes_incomplete_from_unknown(complete, expected, excl
     batch, _ = production_input([], DAY, collection_complete=complete)
     assert expected in batch.coverage_notice
     assert excluded not in batch.coverage_notice
-    assert "待核实 0 项（其中正文生成失败 0 项）；初始分析失败 0 项" in batch.coverage_notice
 
 
 def test_invalid_receipt_preserves_early_diagnostics(card, writing_client, tmp_path):

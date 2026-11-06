@@ -15,7 +15,13 @@ from sage_vllm_daily.contracts.base import Contract, NonEmptyText
 from sage_vllm_daily.retrieval.budget import BudgetLedger
 from sage_vllm_daily.retrieval.dispatch import SourceSession
 from sage_vllm_daily.retrieval.github import GitHubCollector
-from sage_vllm_daily.retrieval.github_normalize import candidate_queries, read_body, timestamp
+from sage_vllm_daily.retrieval.github_normalize import (
+    candidate_queries,
+    merge_time,
+    query_items,
+    read_body,
+    timestamp,
+)
 from sage_vllm_daily.retrieval.http import CollectionError, utcnow
 from sage_vllm_daily.retrieval.reuse import ResponseArchive
 from sage_vllm_daily.retrieval.transport import RawRecorder
@@ -86,6 +92,8 @@ class ModelScreen:
 
     def __call__(self, rows):
         inference = asdict(self.config)
+        # Screening is a structured model call and never sends tools.
+        inference.pop("longcat_native_tools")
         digest = hashlib.sha256(
             json.dumps(
                 {"input": rows, "prompt": SCREEN_PROMPT, "inference": inference},
@@ -174,17 +182,25 @@ def prepare_daily_collection(
     request = request.model_copy(deep=True)
     source = next(s for s in request.sources if s.source_type == "github")
     source.candidate_policy, source.selected_records = "all", None
-    source.search_split_threshold = 100
-    source.discovery_cutoff = (
-        source.discovery_cutoff
-        or ResponseArchive(reuse_roots).cutoff(request.window, source.repositories)
-        or now().replace(microsecond=0)
-    )
+    merged_only = source.discovery_scope == "merged"
+    source.search_split_threshold = 1000 if merged_only else 100
+    if not merged_only:
+        source.discovery_cutoff = (
+            source.discovery_cutoff
+            or ResponseArchive(reuse_roots).cutoff(request.window, source.repositories)
+            or now().replace(microsecond=0)
+        )
     (directory / "request.json").write_text(request.model_dump_json(indent=2), encoding="utf-8")
     ledger = BudgetLedger(request.budget)
     recorder = RawRecorder(directory, ledger, now)
     session = SourceSession(
-        source, request, directory, ledger, now(), 4 * len(source.repositories), recorder=recorder
+        source,
+        request,
+        directory,
+        ledger,
+        now(),
+        len(source.search_qualifiers) * len(source.repositories),
+        recorder=recorder,
     )
     owned = client is None
     client = client or httpx.Client()
@@ -193,7 +209,7 @@ def prepare_daily_collection(
         collector = GitHubCollector(session, client=client, now=now, reuse_roots=reuse_roots)
         start = request.window.start.astimezone(timezone.utc).replace(microsecond=0)
         end = request.window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
-        for qualifier in ("created", "merged", "closed", "updated"):
+        for qualifier in source.search_qualifiers:
             for repo in source.repositories:
                 collector.search(
                     repo,
@@ -221,15 +237,20 @@ def prepare_daily_collection(
         for raw, repo in supplemental_search(collector.view()):
             for item in read_body(directory, raw).get("items", []):
                 observations[repo, item["number"]] = item
-        by_id = {r.response_id: r for r in recorder.responses}
-        for query in session.queries:
-            for rid in query.response_ids:
-                for item in read_body(directory, by_id[rid]).get("items", []):
-                    observations[query.repository, item["number"]] = item
+        for query, item in query_items(collector.view(), directory):
+            observations[query.repository, item["number"]] = item
         candidates = candidate_queries(collector.view(), directory)
         for repo, number in sorted(candidates):
             item = observations[repo, number]
-            scope = date_scope(item, request.window)
+            scope = (
+                {
+                    "status": "confirmed",
+                    "basis": "merged_at",
+                    "timestamp": merge_time(item).isoformat(),
+                }
+                if merged_only
+                else date_scope(item, request.window)
+            )
             if scope["status"] == "uncertain":
                 path = f"/repos/{repo}/issues/{number}/timeline"
                 try:

@@ -49,7 +49,7 @@ def add_command(commands):
     mode.add_argument(
         "--model",
         action="store_true",
-        help="Call once per nonempty chapter (papers: introduction only), plus the daily summary",
+        help="Edit verified entries and generate chapter groups, introductions, and daily summary",
     )
     parser.add_argument(
         "--model-proxy",
@@ -61,7 +61,7 @@ def add_command(commands):
         type=Path,
         help="CJK font file for the fixed diagram; repeat to load multiple fonts",
     )
-    parser.add_argument("--backend", choices=["longcat", "a100", "a6000"])
+    parser.add_argument("--backend", choices=["longcat"])
 
 
 def run_command(args):
@@ -84,7 +84,11 @@ def run_command(args):
                 else None,
             )
         else:
-            config = replace(ModelConfig.from_env(args.backend), max_tokens=8192)
+            try:
+                config = replace(ModelConfig.for_report(args.backend), max_tokens=8192)
+            except ValueError as error:
+                print(str(error), file=sys.stderr)
+                return 2
             if args.model_proxy:
                 proxy = urlsplit(args.model_proxy)
                 if (

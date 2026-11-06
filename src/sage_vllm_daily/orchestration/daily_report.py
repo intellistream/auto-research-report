@@ -6,6 +6,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from uuid import uuid4
 
 from sage_vllm_daily.contracts.daily_report import DailyReportInput
 from sage_vllm_daily.daily_report.adapter import adapt_cards
@@ -21,7 +22,14 @@ class DailyReportFailed(RuntimeError):
 
 
 def write_json(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.pending")
+    try:
+        temporary.write_text(
+            json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def input_hash(batch):
@@ -59,6 +67,7 @@ def run_daily_report(
     analysis_failures=None,
     writing_audit=None,
     allow_legacy_analysis=False,
+    pr_candidates=None,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
@@ -88,6 +97,17 @@ def run_daily_report(
         responses[kind] = value
         write_json(output / "responses.json", responses)
 
+    def select_effects(card_id, payload):
+        selection = generator.select_effects(card_id, payload)
+        responses.setdefault("effect_selections", {})[card_id] = selection
+        return selection
+
+    def polish_entry(card_id, material):
+        draft = generator.polish_entry(card_id, material)
+        if draft is not None:
+            responses.setdefault("entry_prose", {})[card_id] = draft
+        return draft
+
     diagnostics = {
         "source_input_path": str(Path(input_path).resolve()),
         "collection_notes": collection_notes or [],
@@ -112,15 +132,40 @@ def run_daily_report(
         save_diagnostics()
         from sage_vllm_daily.contracts.stages import AnalysisFailure
 
+        input_path = Path(input_path)
+        raw_input = input_path.read_bytes()
+        inventory_path = input_path.with_name("pr-inventory.json")
+        if pr_candidates is None and input_path.suffix == ".jsonl" and inventory_path.is_file():
+            raw_inventory = inventory_path.read_bytes()
+            inventory = json.loads(raw_inventory)
+            if (
+                day is None
+                or inventory["day"] != day.isoformat()
+                or inventory["cards_sha256"] != hashlib.sha256(raw_input).hexdigest()
+            ):
+                raise ValueError("Merged inventory checkpoint does not match the report input")
+            pr_candidates = inventory["candidates"]
+            if collection_complete is None:
+                collection_complete = inventory.get("collection_complete")
+            if collection_notes is None:
+                collection_notes = inventory.get("collection_notes")
+                diagnostics["collection_notes"] = collection_notes or []
+            if analysis_failures is None:
+                analysis_failures = inventory["analysis_failures"]
+                diagnostics["analysis_failures"] = analysis_failures
+            elif diagnostics["analysis_failures"] != inventory["analysis_failures"]:
+                raise ValueError("Analysis failures do not match the merged inventory checkpoint")
+            (output / "pr-inventory.json").write_bytes(raw_inventory)
+            manifest["pr_inventory_sha256"] = hashlib.sha256(raw_inventory).hexdigest()
         failures = [AnalysisFailure.model_validate(f) for f in (analysis_failures or [])]
         write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
         manifest["analysis_failures"] = len(failures)
-        raw = Path(input_path).read_text(encoding="utf-8-sig")
-        if Path(input_path).suffix == ".jsonl":
+        raw = raw_input.decode("utf-8-sig")
+        if input_path.suffix == ".jsonl":
             from sage_vllm_daily.daily_report.production import production_input
-            from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2
+            from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, RawEvent
 
-            (output / "cards.jsonl").write_bytes(Path(input_path).read_bytes())
+            (output / "cards.jsonl").write_bytes(raw_input)
             if writing_audit is None:
                 adjacent = Path(input_path).with_name("writing-audit.json")
                 writing_audit = (
@@ -133,6 +178,14 @@ def run_daily_report(
             manifest["handoff_mode"] = (
                 "legacy_analysis" if allow_legacy_analysis else "strict_writer"
             )
+            reader_view = (
+                bool(getattr(generator, "reader_view", False)) and not allow_legacy_analysis
+            )
+            if reader_view:
+                responses["reader_view"] = True
+            plain_chinese = reader_view and getattr(generator, "plain_chinese", False)
+            if plain_chinese:
+                responses["plain_chinese"] = True
             if day is None:
                 raise ValueError("production cards.jsonl requires --date")
             values = [json.loads(line) for line in raw.splitlines() if line.strip()]
@@ -140,6 +193,24 @@ def run_daily_report(
                 (EvidenceCardV2 if "origin" in value else EvidenceCard).model_validate(value)
                 for value in values
             ]
+            failed_events = []
+            events_path = input_path.with_name("events.jsonl")
+            if (
+                failures
+                and pr_candidates is None
+                and not allow_legacy_analysis
+                and events_path.is_file()
+            ):
+                failed_ids = {failure.event_id for failure in failures}
+                for line in events_path.read_text("utf-8-sig").splitlines():
+                    if line.strip():
+                        event = json.loads(line)
+                        if event["event_id"] in failed_ids:
+                            failed_events.append(RawEvent.model_validate(event))
+                (output / events_path.name).write_text(
+                    "".join(event.model_dump_json() + "\n" for event in failed_events),
+                    encoding="utf-8",
+                )
             batch, selection = production_input(
                 originals,
                 day,
@@ -148,7 +219,13 @@ def run_daily_report(
                 collection_notes=collection_notes,
                 writing_audit=writing_audit,
                 allow_legacy_analysis=allow_legacy_analysis,
-                initial_failure_count=len(failures),
+                pr_candidates=pr_candidates,
+                analysis_failures=failures,
+                failed_events=failed_events,
+                select_effects=select_effects if hasattr(generator, "select_effects") else None,
+                polish_entry=polish_entry if hasattr(generator, "polish_entry") else None,
+                reader_view=reader_view,
+                plain_chinese=plain_chinese,
             )
             write_json(output / "selection.json", selection.model_dump(mode="json"))
             write_json(
@@ -156,18 +233,44 @@ def run_daily_report(
                 [e.model_dump(mode="json") for e in selection.pending_entries],
             )
             write_json(output / "event-chains.json", selection.event_chains)
-            manifest["pending_cards"] = len(selection.pending_entries)
+            manifest["pending_cards"] = (
+                len(selection.pending_entries)
+                if allow_legacy_analysis
+                else len(batch.pending_cards)
+            )
             manifest["selected_cards"] = len(batch.cards)
             manifest["review_status"] = "needs_review"
         else:
             batch = DailyReportInput.model_validate_json(raw)
             manifest["handoff_mode"] = "legacy_typed_input"
+            if batch.pr_outcomes is not None and not batch.pending_cards:
+                from sage_vllm_daily.daily_report.production import pending_display_card
+
+                batch.pending_cards = [
+                    pending_display_card(candidate=row.candidate)
+                    for row in batch.pr_outcomes
+                    if row.status == "pending"
+                ]
             if failures:
                 warning = f"初始分析失败 {len(failures)} 项；仅覆盖本次输入材料，不代表全量更新，仍需人工审核。"
                 batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, warning]))
         if Path(input_path).suffix == ".jsonl":
             diagnostics["selection"] = selection.model_dump(mode="json")
         save_diagnostics()
+        if batch.pr_outcomes is not None:
+            outcomes = batch.pr_outcomes
+            write_json(
+                output / "candidate-outcomes.json",
+                [row.model_dump(mode="json") for row in outcomes],
+            )
+            manifest["candidate_coverage"] = {
+                "total": len(outcomes),
+                **{
+                    status: sum(row.status == status for row in outcomes)
+                    for status in ("included", "pending", "excluded")
+                },
+            }
+            manifest["pending_cards"] = manifest["candidate_coverage"]["pending"]
         manifest["synthetic"] = batch.synthetic
         fingerprint = input_hash(batch)
         manifest["input_sha256"] = fingerprint
@@ -183,6 +286,9 @@ def run_daily_report(
             raise ValueError("replay responses do not match this input version")
         stage("grouping_and_summary")
         report = assemble(batch, generator, checkpoint=checkpoint)
+        generation_fallbacks = getattr(generator, "fallbacks", [])
+        if generation_fallbacks:
+            manifest["generation_fallbacks"] = generation_fallbacks
         write_json(output / "report.json", report.model_dump(mode="json"))
         write_json(output / "responses.json", responses)
         validate_report(report, cards)
@@ -209,12 +315,18 @@ def run_daily_report(
         manifest["status"] = (
             (
                 "partial_draft"
-                if failures or manifest.get("writing_failures")
+                if failures or generation_fallbacks or any(c.needs_review for c in cards)
                 else "completed_program_checks"
             )
             if cards
             else "no_cards"
         )
+        if batch.pr_outcomes is not None:
+            manifest["status"] = (
+                "complete_with_pending"
+                if manifest["candidate_coverage"]["pending"]
+                else "completed_program_checks"
+            )
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__

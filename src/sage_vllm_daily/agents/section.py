@@ -181,7 +181,9 @@ class SectionClassifier:
             trace=self.trace,
             roles={"research": RoleConfig(temperature=0, max_tokens=512)},
         ) as connection:
-            return AgentHarness(connection, max_retries=0).run_structured(
+            return AgentHarness(
+                connection, max_retries=int(verify), retry_schema=False
+            ).run_structured(
                 "research",
                 system + "\n" + classification_rules(),
                 json.dumps(payload, ensure_ascii=False),

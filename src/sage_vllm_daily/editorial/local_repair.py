@@ -93,6 +93,8 @@ def apply_local_revision(
     units = []
     for old in packet.units:
         new = replacements.get(old.unit_id, old)
+        if old.kind == "repeated_comparison" and new != old:
+            raise ValueError("patch_changes_protected_measurement")
         if new.context_id != old.context_id or new.kind != old.kind:
             raise ValueError("patch_changes_context_or_kind")
         for field, relation in (("conditions", "triggers"), ("caveats", "boundaries")):

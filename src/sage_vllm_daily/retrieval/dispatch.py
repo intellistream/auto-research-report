@@ -87,7 +87,11 @@ def collect_sources(request, root: Path, *, adapters: dict[str, Callable], now=N
     sessions = []
     for source in request.sources:
         kind = source.source_type
-        planned = 4 * len(source.repositories) if kind == "github" else len(source.queries)
+        planned = (
+            len(source.search_qualifiers) * len(source.repositories)
+            if kind == "github"
+            else len(source.queries)
+        )
         session = SourceSession(source, request, root, ledger, started, planned, recorder=recorder)
         sessions.append(session)
         if kind not in adapters:

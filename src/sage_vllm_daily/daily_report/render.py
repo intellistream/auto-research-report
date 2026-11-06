@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 TITLE = "vLLM 与 vLLM Ascend 性能优化日报"
 INTRO = "本报告按推理流程整理 vLLM 与 vLLM Ascend 的性能优化，重点说明已有开销、改动位置，以及实验能支持的收益和适用边界。"
+REVIEW_SUFFIX = "需要人工核查。"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 WORD_FONT = "Microsoft YaHei"
@@ -29,6 +30,7 @@ class Block:
     text: str
     label: str = ""
     links: tuple = ()
+    suffix: str = ""
 
     @property
     def visible_text(self):
@@ -36,6 +38,7 @@ class Block:
             self.label
             + self.text
             + ("（" + "；".join(s.label for s in self.links) + "）" if self.links else "")
+            + self.suffix
         )
 
 
@@ -78,7 +81,15 @@ def blocks(report):
     if report.summary:
         result.append(Block("summary", report.summary))
     if not report.summary:
-        result.append(Block("text", "本次输入没有条目，不作趋势归纳。"))
+        has_entries = any(chapter.groups for chapter in report.chapters)
+        result.append(
+            Block(
+                "text",
+                "本次没有已核实条目可用于归纳。"
+                if has_entries
+                else "本次输入没有条目，不作趋势归纳。",
+            )
+        )
     result.extend(
         [
             Block("h1", "二 推理流程与优化位置"),
@@ -120,6 +131,7 @@ def blocks(report):
                 result.append(Block("h2", f"（{chinese_number(i)}）{group.title}"))
             for entry in group.entries:
                 c = entry.card.content
+                suffix = REVIEW_SUFFIX if entry.card.needs_review else ""
                 result.append(
                     Block(
                         "h2" if chapter.key == "papers" else "h3", entry.number + " " + c.title_zh
@@ -127,13 +139,25 @@ def blocks(report):
                 )
                 if c.body is not None:
                     result.append(Block("body", c.body))
-                    result.append(Block("text", "来源：", links=tuple(c.source_links)))
+                    result.append(
+                        Block("text", "来源：", links=tuple(c.source_links), suffix=suffix)
+                    )
                     continue
+                if c.body_source is not None:
+                    result.append(
+                        Block("field", chapter.title.split(" ", 1)[1] + "。", "环节定位：")
+                    )
                 result.extend(
                     [
                         Block("field", c.problem, "问题："),
                         Block("field", c.optimization, "优化方法："),
-                        Block("field", c.effects_and_limits, "效果与边界：", tuple(c.source_links)),
+                        Block(
+                            "field",
+                            c.effects_and_limits,
+                            "效果与边界：",
+                            tuple(c.source_links),
+                            suffix,
+                        ),
                     ]
                 )
     return result
@@ -170,7 +194,7 @@ def markdown(report):
                     )
                     + "）"
                 )
-        lines.extend([line, ""])
+        lines.extend([line + escape(b.suffix), ""])
     return "\n".join(lines)
 
 
@@ -264,6 +288,8 @@ def word(report, output, image):
                 hyperlink.append(run)
                 para._p.append(hyperlink)
             para.add_run("）")
+        if b.suffix:
+            para.add_run(b.suffix)
     # Include ordinary runs and OOXML hyperlinks; do not rely on app theme inheritance.
     for run in doc.element.iter(W + "r"):
         if run.find(W + "t") is not None:

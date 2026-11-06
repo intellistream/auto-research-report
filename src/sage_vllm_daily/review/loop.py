@@ -298,7 +298,7 @@ def _search_round(card, search_issues, searcher, budget, round, empty_searches, 
                 mode="json"
             )
         )
-        if issue.issue_type == "evidence_gap":
+        if issue.needs_evidence:
             empty_searches[issue.fingerprint] = (
                 0 if new_ids else empty_searches.get(issue.fingerprint, 0) + 1
             )

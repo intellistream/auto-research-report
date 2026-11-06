@@ -30,7 +30,11 @@ class ReviewAgentNode(_AgentNode):
             )
         return CompositeReviewer(
             _BudgetReviewer(
-                LLMReviewer(self.connections[message.run_id], profile=self.profile),
+                LLMReviewer(
+                    self.connections[message.run_id],
+                    profile=self.profile,
+                    check_positive_relevance=self.targeted_rework,
+                ),
                 message.budget,
             ),
             profile=self.profile,
@@ -88,7 +92,44 @@ class ReviewAgentNode(_AgentNode):
         # may not pass automatically; anything that cannot pass lands in human review.
         if reason is None and blocked is not None and message.verdict.decision == "pass":
             reason = blocked
+        if self.targeted_rework and reason is None and message.verdict.decision == "revise":
+            reason = _targeted_rework_reason(message)
         if reason is not None or message.verdict.decision in {"pass", "escalate"}:
             return _finish_round(message, reason)
         message.seen_content.add(content)
         return message
+
+
+def _targeted_rework_reason(message):
+    if message.round >= 2:
+        return "max_rounds: one targeted repair was already attempted"
+    blockers = [issue for issue in message.verdict.issues if issue.severity != "minor"]
+    if any(issue.field == "relevance" for issue in blockers):
+        return "relevance_disputed: source eligibility requires review"
+    available = {item.item_id for item in message.card.evidence_items}
+    anchored = {
+        (check.field, check.claim)
+        for check in message.verdict.claim_checks
+        if available.intersection(check.evidence_item_ids)
+    }
+    searchable = {(issue.field, issue.claim) for issue in blockers if issue.needs_evidence}
+    section = message.card.report_section
+    if not blockers or any(
+        not (
+            issue.needs_evidence
+            or (
+                issue.target == "research"
+                and (
+                    (issue.field, issue.claim) in anchored | searchable
+                    or (
+                        issue.field == "report_section"
+                        and section is not None
+                        and available.intersection(section.evidence_item_ids)
+                    )
+                )
+            )
+        )
+        for issue in blockers
+    ):
+        return "unanchored_repair: a blocking issue has no actionable source anchor"
+    return None

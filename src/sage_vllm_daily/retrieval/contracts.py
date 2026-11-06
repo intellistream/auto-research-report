@@ -66,9 +66,22 @@ class GitHubSource(Contract):
     selected_records: list[str] | None = None
     discovery_cutoff: AwareDatetime | None = None
     search_split_threshold: Literal[100, 1000] | None = None
+    discovery_scope: Literal["activity", "merged"] = Field(
+        default="activity", exclude_if=lambda scope: scope == "activity"
+    )
+
+    @property
+    def search_qualifiers(self) -> tuple[str, ...]:
+        return (
+            ("merged",)
+            if self.discovery_scope == "merged"
+            else ("created", "merged", "closed", "updated")
+        )
 
     @model_validator(mode="after")
     def unique(self):
+        if self.discovery_scope == "merged" and self.candidate_policy == "performance-v1":
+            raise ValueError("Merged inventory cannot be limited by the performance policy")
         if self.candidate_policy == "selected-v1" and self.selected_records is None:
             raise ValueError("selected-v1 requires an explicit selection plan")
         if self.selected_records is not None and len(set(self.selected_records)) != len(
@@ -374,6 +387,23 @@ class CollectionBundle(Contract):
     statistics: dict[str, int] = Field(default_factory=dict)
     authentication_mode: Literal["anonymous", "token", "not_applicable"] = "not_applicable"
     collector_version: Literal["1.0"] = "1.0"
+
+    @property
+    def complete_merge_discovery(self) -> bool:
+        """A full merge cohort can survive failures fetching individual details."""
+        source = next((s for s in self.request.sources if s.source_type == "github"), None)
+        return (
+            source is not None
+            and source.discovery_scope == "merged"
+            and any(
+                o.source_type == "github"
+                and o.completed_scopes == o.planned_scopes == len(source.repositories)
+                for o in self.source_outcomes
+            )
+            and all(
+                o.status == "complete" for o in self.source_outcomes if o.source_type != "github"
+            )
+        )
 
     @model_validator(mode="before")
     @classmethod

@@ -261,8 +261,8 @@ class SearchAgent:
             raise ValueError("Search round must not precede the card round")
         if any(i.card_id != card.card_id or i.target != "search" for i in issues):
             raise ValueError("Search requires this card's target=search issues")
-        if any(i.issue_type != "evidence_gap" or i.field == "format" for i in issues):
-            raise ValueError("Search accepts only evidence_gap, never formatting or fact rewrites")
+        if any(not i.needs_evidence for i in issues):
+            raise ValueError("Search accepts evidence_gap or condition_missing for conditions")
         if len({i.issue_id for i in issues}) != len(issues):
             raise ValueError("Duplicate search issue IDs")
         self.budget.round = round
@@ -470,7 +470,6 @@ class SearchAgent:
                 if not (
                     body_completed
                     and matches[i.issue_id]
-                    and i.issue_type == "evidence_gap"
                     and _route(kind, i.search_hint or "") == ["pr_body"]
                 )
             ]

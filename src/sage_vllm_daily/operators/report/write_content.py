@@ -30,6 +30,7 @@ from sage_vllm_daily.editorial.local_repair import (
 from sage_vllm_daily.editorial.mechanisms import AtomicBehavior, MechanismUnit, validate_mechanisms
 from sage_vllm_daily.editorial.object_review import (
     OBJECT_REVIEW_PROMPT,
+    ObjectCheck,
     ObjectReview,
     accepted_clauses,
     expand_review,
@@ -39,7 +40,7 @@ from sage_vllm_daily.editorial.object_review import (
     reusable_groups,
     review_chunks,
 )
-from sage_vllm_daily.editorial.protected_results import UnitPacket, bounded_decimal
+from sage_vllm_daily.editorial.protected_results import ResultUnit, UnitPacket, bounded_decimal
 from sage_vllm_daily.editorial.reference_protocol import (
     ReferenceProtocol,
     ReferenceProtocolError,
@@ -48,9 +49,10 @@ from sage_vllm_daily.editorial.reference_protocol import (
     validate_object_scopes,
 )
 from sage_vllm_daily.editorial.sources import catalog_from_items
-from sage_vllm_daily.editorial.tables import compile_tables
+from sage_vllm_daily.editorial.tables import compile_tables, repeated_import_results
 from sage_vllm_daily.editorial.writing_validation import (
     COVERAGE_PROMPT,
+    SourceCheck,
     SourceCoverage,
     WritingValidationError,
     coverage_schema,
@@ -125,8 +127,12 @@ class StatementUnit(WritingUnit):
     predicate: ChineseText
 
 
+# A scoped response carries a distinct context for every accepted unit.
+MAX_WRITING_UNITS = 32
+
+
 class Extraction(Contract):
-    contexts: list[WritingContext] = Field(min_length=1, max_length=16)
+    contexts: list[WritingContext] = Field(min_length=1, max_length=MAX_WRITING_UNITS)
     qualitative_findings: list[StatementUnit] = Field(max_length=16)
     comparisons: list[ComparisonUnit] = Field(max_length=16)
     numeric_measurements: list[ObservationUnit] = Field(max_length=16)
@@ -143,7 +149,7 @@ class Extraction(Contract):
                 {**unit.model_dump(mode="json"), "kind": kind} for unit in getattr(self, name)
             )
         units.extend(frame.result_unit().model_dump(mode="json") for frame in self.mechanisms)
-        if not 1 <= len(units) <= 16:
+        if not 1 <= len(units) <= MAX_WRITING_UNITS:
             raise WritingFailure("invalid_unit_count")
         return {"contexts": [c.model_dump(mode="json") for c in self.contexts], "units": units}
 
@@ -163,6 +169,11 @@ class WireExtraction(Extraction):
 
 class QualitativeExtraction(WireExtraction):
     qualitative_findings: list[dict] = Field(max_length=0)
+    comparisons: list[dict] = Field(max_length=0)
+    numeric_measurements: list[dict] = Field(max_length=0)
+
+
+class RepeatedMeasurementNarrative(WireExtraction):
     comparisons: list[dict] = Field(max_length=0)
     numeric_measurements: list[dict] = Field(max_length=0)
 
@@ -299,6 +310,7 @@ class WritingReceipt(Contract):
         "relation-protected-v3",
         "span-scoped-v4",
         "object-relations-v5",
+        "object-relations-v6",
     ] = "object-relations-v5"
 
 
@@ -329,6 +341,11 @@ def validate_numeric_render_bounds(packet):
             if v is not None
         )
     count = 0
+    for unit in packet.units:
+        if unit.repeated:
+            count += len(unit.repeated.baseline.values) + len(unit.repeated.candidate.values)
+    if count > 256:
+        raise WritingFailure("numeric_render_bound")
     while pending:
         value = pending.pop()
         count += 1
@@ -342,7 +359,90 @@ def content_digest(content):
     return hashlib.sha256(content.model_dump_json().encode("utf-8")).hexdigest()
 
 
-def primary_material(card, limits):
+_TEST_COMMAND = re.compile(r"(?:python3? tests/[A-Za-z0-9_./-]+\.py|pytest tests/[A-Za-z0-9_./-]+)")
+_TEST_UNIT_PREFIX = "source-test:"
+
+
+def _measurement_prose(item, table_lines):
+    """Keep verbatim source blocks and leave PR form metadata outside the narrative."""
+    lines = item.text.splitlines(keepends=True)
+    rows, exclusions, commands = [], [], []
+    index = 0
+    while index < len(lines):
+        number, first = index + 1, lines[index].strip()
+        index += 1
+        if not first or number in table_lines:
+            continue
+        reason = None
+        fenced = False
+        if first.casefold().startswith("ai assistance:"):
+            reason = "pr_authoring_disclosure"
+        elif (
+            first.casefold() == "<details>"
+            and index < len(lines)
+            and re.fullmatch(
+                r"<summary>\s*pull request checklist\s*</summary>", lines[index].strip(), re.I
+            )
+        ):
+            close = next(
+                (i for i in range(index + 1, len(lines)) if lines[i].strip() == "</details>"),
+                None,
+            )
+            if close is not None:
+                index = close + 1
+                reason = "pull_request_checklist"
+        elif match := re.match(r"^(`{3,}|~{3,})", first):
+            close = next(
+                (i for i in range(index, len(lines)) if lines[i].strip() == match[1]),
+                None,
+            )
+            if close is not None and not table_lines.intersection(range(number, close + 2)):
+                index = close + 1
+                fenced = True
+        if reason:
+            exclusions.append(
+                {
+                    "source_id": item.item_id,
+                    "source_type": item.source_type,
+                    "locator": item.locator,
+                    "reason": reason,
+                    "line_start": number,
+                    "line_end": index,
+                }
+            )
+        else:
+            row = {
+                "source_id": item.item_id,
+                "line": number,
+                "text": "".join(lines[number - 1 : index]).rstrip("\r\n"),
+            }
+            if fenced:
+                row["fenced"] = True
+                body = [line.strip() for line in lines[number : index - 1] if line.strip()]
+                if (
+                    first == "```bash"
+                    and body
+                    and all(_TEST_COMMAND.fullmatch(line) for line in body)
+                ):
+                    source_key = hashlib.sha256(item.item_id.encode("utf-8")).hexdigest()[:16]
+                    unit_id = f"{_TEST_UNIT_PREFIX}{source_key}:{number}"
+                    row["program_unit_id"] = unit_id
+                    commands.append(
+                        ResultUnit(
+                            kind="statement",
+                            unit_id=unit_id,
+                            context_id=f"unit:{unit_id}",
+                            subject="验证命令",
+                            metric="结果",
+                            predicate="原文列出" + "、".join(f"`{line}`" for line in body),
+                            source_refs=[SourceRef(source_id=item.item_id, quote=row["text"])],
+                        ).model_dump(mode="json")
+                    )
+            rows.append(row)
+    return rows, exclusions, commands
+
+
+def primary_material(card, limits, *, protect_repeated=True):
     # Comments have no author identity in the legacy contract. They cannot establish
     # primary provenance. A bot marker contaminates the whole item conservatively.
     bot = re.compile(
@@ -361,13 +461,22 @@ def primary_material(card, limits):
     compiled = compile_tables(items, catalog)
     if compiled.issues or any(not table.supported for table in compiled.tables):
         raise WritingFailure("unsupported_table")
+    repeated = repeated_import_results(compiled) if protect_repeated else {}
     table_lines = {}
     for table in compiled.tables:
         table_lines.setdefault(table.item_id, set()).update(
             range(table.line_start, table.line_end + 1)
         )
-    prose = []
+    prose, prose_exclusions, commands = [], [], []
     for item in items:
+        if repeated and item.source_type == "pr_body":
+            rows, omitted, source_commands = _measurement_prose(
+                item, table_lines.get(item.item_id, set())
+            )
+            prose.extend(rows)
+            prose_exclusions.extend(omitted)
+            commands.extend(source_commands)
+            continue
         prose.extend(
             {"source_id": item.item_id, "line": number, "text": line}
             for number, line in enumerate(item.text.splitlines(), 1)
@@ -375,7 +484,7 @@ def primary_material(card, limits):
         )
     # Tables enter as parsed cells/headers/captions with exact provenance, never a
     # flattened Markdown dump. Packet source anchors remain original EvidenceItems.
-    return {item.item_id: item.text for item in items}, {
+    material = {
         "prose": prose,
         "tables": compiled.model_dump(mode="json"),
         "source_aliases": {block.source_id: block.item_id for block in catalog.blocks},
@@ -396,8 +505,16 @@ def primary_material(card, limits):
                 "reason": "known_bot_marker",
             }
             for item in excluded
-        ],
+        ]
+        + prose_exclusions,
     }
+    if repeated:
+        material["repeated_measurements"] = {
+            table_id: [unit.model_dump(mode="json") for unit in units]
+            for table_id, units in repeated.items()
+        }
+        material["protected_test_commands"] = commands
+    return {item.item_id: item.text for item in items}, material
 
 
 def validate_rendered_contexts(packet):
@@ -425,6 +542,8 @@ def make_reference_protocol(sources, material, *, short_ids=True):
 
     aliased = rename(material)
     aliased.pop("source_aliases", None)
+    aliased.pop("repeated_measurements", None)
+    aliased.pop("protected_test_commands", None)
     return ReferenceProtocol(
         {aliases[key]: text for key, text in sources.items()}, aliased, short_ids=short_ids
     )
@@ -472,27 +591,43 @@ def valid_writing_receipt(card, receipt):
             or receipt.semantic_review is None
         ):
             return False
-        sources, material = primary_material(card, receipt.limits)
+        sources, material = primary_material(
+            card, receipt.limits, protect_repeated=receipt.policy == "object-relations-v6"
+        )
         if card.report_content.packet.sources != sources:
+            return False
+        relation_policy = receipt.policy in {"object-relations-v5", "object-relations-v6"}
+        actual_protected = [
+            unit.model_dump(mode="json")
+            for unit in card.report_content.packet.units
+            if unit.kind == "repeated_comparison" or unit.unit_id.startswith(_TEST_UNIT_PREFIX)
+        ]
+        expected_protected = [
+            unit for rows in material.get("repeated_measurements", {}).values() for unit in rows
+        ] + material.get("protected_test_commands", [])
+        if receipt.policy == "object-relations-v6":
+            if not expected_protected or actual_protected != expected_protected:
+                return False
+        elif actual_protected:
             return False
         validate_semantics(
             receipt.semantic_review,
             card.report_content,
             receipt.mechanisms
-            if receipt.policy in {"relation-protected-v3", "span-scoped-v4", "object-relations-v5"}
+            if relation_policy or receipt.policy in {"relation-protected-v3", "span-scoped-v4"}
             else (),
-            scoped=receipt.policy in {"span-scoped-v4", "object-relations-v5"},
-            relations=receipt.policy == "object-relations-v5",
+            scoped=relation_policy or receipt.policy == "span-scoped-v4",
+            relations=relation_policy,
         )
         validate_mechanisms(receipt.mechanisms, card.report_content.packet)
-        if receipt.policy in {"relation-protected-v3", "span-scoped-v4", "object-relations-v5"}:
+        if relation_policy or receipt.policy in {"relation-protected-v3", "span-scoped-v4"}:
             if receipt.source_coverage is None:
                 return False
             validate_chinese_narrative(card.report_content, receipt.mechanisms)
             validate_source_coverage(
                 receipt.source_coverage, source_targets(material), card.report_content.packet
             )
-        if receipt.policy == "object-relations-v5":
+        if relation_policy:
             if receipt.object_review is None or any(
                 f.behavior_role == "legacy_change"
                 or f.before is not None
@@ -511,11 +646,9 @@ def valid_writing_receipt(card, receipt):
                 != receipt.semantic_review
             ):
                 return False
-        if receipt.policy in {"span-scoped-v4", "object-relations-v5"}:
+        if relation_policy or receipt.policy == "span-scoped-v4":
             validate_object_scopes(card.report_content.packet)
-            protocol = make_reference_protocol(
-                sources, material, short_ids=receipt.policy == "object-relations-v5"
-            )
+            protocol = make_reference_protocol(sources, material, short_ids=relation_policy)
             if receipt.span_catalog_digest != protocol.digest():
                 return False
             allowed = list(protocol.spans.values())
@@ -655,9 +788,10 @@ class WriteReportCards(MapFunction):
                     continue
                 if not isinstance(card, EvidenceCard):
                     raise WritingFailure("unsupported_card_version")
-                if previous.get(card.card_id, {}).get(
-                    "policy"
-                ) == receipt.policy and valid_writing_receipt(card, previous.get(card.card_id)):
+                if previous.get(card.card_id, {}).get("policy") in {
+                    "object-relations-v5",
+                    "object-relations-v6",
+                } and valid_writing_receipt(card, previous.get(card.card_id)):
                     receipt = WritingReceipt.model_validate(previous[card.card_id])
                     receipt.status = "reused"
                     continue
@@ -665,6 +799,12 @@ class WriteReportCards(MapFunction):
                 card = card.model_copy(update={"report_content": None})
                 card = EvidenceCard.model_validate(card.model_dump(mode="json"))
                 sources, material = primary_material(card, self.limits)
+                repeated_tables = material.get("repeated_measurements", {})
+                repeated_units = [unit for units in repeated_tables.values() for unit in units]
+                commands = material.get("protected_test_commands", [])
+                protected_units = repeated_units + commands
+                if repeated_units:
+                    receipt.policy = "object-relations-v6"
                 protocol = make_reference_protocol(sources, material)
                 receipt.span_catalog_digest = protocol.digest()
                 coverage_targets = source_targets(material)
@@ -705,9 +845,34 @@ class WriteReportCards(MapFunction):
                     return value
 
                 material = protocol.material
+                extraction_material = material
+                if repeated_units:
+                    extraction_material = {
+                        **material,
+                        "prose": [r for r in material["prose"] if "program_unit_id" not in r],
+                        "tables": {
+                            **material["tables"],
+                            "tables": [
+                                t
+                                for t in material["tables"]["tables"]
+                                if t["table_id"] not in repeated_tables
+                            ],
+                            "observations": [
+                                o
+                                for o in material["tables"]["observations"]
+                                if o["table_id"] not in repeated_tables
+                            ],
+                        },
+                        "program_owned_measurements": [
+                            {key: unit[key] for key in ("subject", "metric", "conditions")}
+                            for unit in repeated_units
+                        ],
+                    }
                 extracted = self.call(
                     "research",
-                    extraction_schema(material),
+                    RepeatedMeasurementNarrative
+                    if repeated_units and not extraction_material["tables"]["tables"]
+                    else extraction_schema(extraction_material),
                     "从原始材料提取完整的中文事实。所有描述字段（含mechanisms.text）用中文，"
                     "仅代码标识符、单位和逐字引文保留原文。不要用英文句子填描述。\n"
                     "1. 按不同对象与阶段分开写机制：对象subject、触发triggers、动作action、边界boundaries。"
@@ -734,8 +899,20 @@ class WriteReportCards(MapFunction):
                     "所有conditions、triggers和行为说明使用中文短句；只保留代码/模型/后端标识符，"
                     "不要把完整英文句子放进中文字段。一个action只表达当前subject的一个动作或结果；"
                     "若需描述另一对象保持不变，建立该对象的独立机制，禁止用逗号拼到当前对象结果后。"
+                    + (
+                        "\nprogram_owned_measurements 中的重复计时表已由程序独立入稿。"
+                        "不要重新提取这些计时的数值或近似范围，也不要把斜线读数写入单值字段。"
+                        "文中对同一测量的描述只保留其他独立条件、方法和方向，并引用对应原句。"
+                        "若comparisons和numeric_measurements为空数组，用定性事实保留表外的实际数字与布尔结果；"
+                        "数字须逐字保留，并区分计数、CI、退出码和耗时。"
+                        "按实质命题写，每个原始日志或命令块最多一个事实，保留执行方法和关键结果，"
+                        "同一事实只出现在一个机制或验证单元。先按10到14个单元组织主要事实与边界。"
+                        if repeated_units
+                        else ""
+                    )
+                    + f"所有数组合计最多{MAX_WRITING_UNITS - len(protected_units)}个单元；避免重复列出同一事实。"
                     + SOURCE_ROLE_RULES,
-                    material,
+                    extraction_material,
                     budget,
                     receipt,
                     protocol=protocol,
@@ -762,7 +939,17 @@ class WriteReportCards(MapFunction):
                         return result
                     return value
 
-                packet = UnitPacket(sources=sources, **restore_refs(extracted.packet_data()))
+                def complete_packet():
+                    data = restore_refs(extracted.packet_data())
+                    if len(data["units"]) + len(protected_units) > MAX_WRITING_UNITS:
+                        raise WritingFailure("invalid_unit_count")
+                    data["units"].extend(protected_units)
+                    data["contexts"].extend(
+                        {"context_id": u["context_id"]} for u in protected_units
+                    )
+                    return UnitPacket(sources=sources, **data)
+
+                packet = complete_packet()
                 frames = [
                     MechanismUnit.model_validate(restore_refs(f.model_dump(mode="json")))
                     for f in extracted.mechanisms
@@ -785,7 +972,7 @@ class WriteReportCards(MapFunction):
                     ),
                     (
                         {
-                            "source": material,
+                            "source": extraction_material,
                             "translation_targets": [
                                 {
                                     "target": t["target"],
@@ -797,7 +984,7 @@ class WriteReportCards(MapFunction):
                         }
                         if slots
                         else {
-                            "source": material,
+                            "source": extraction_material,
                             "packet": alias_refs(extracted.packet_data()),
                             "mechanisms": [f.model_dump(mode="json") for f in extracted.mechanisms],
                         }
@@ -814,7 +1001,7 @@ class WriteReportCards(MapFunction):
                             [t.model_dump(mode="json") for t in intro.translations],
                         )
                     )
-                    packet = UnitPacket(sources=sources, **restore_refs(extracted.packet_data()))
+                    packet = complete_packet()
                     frames = [
                         MechanismUnit.model_validate(restore_refs(f.model_dump(mode="json")))
                         for f in extracted.mechanisms
@@ -831,12 +1018,24 @@ class WriteReportCards(MapFunction):
                         else "本PR的结果与适用条件如下。"
                     )
                 candidate = assemble_report_card(card, intro=intro.text, packet=packet)
+                protected_checks = [
+                    ObjectCheck(
+                        target="unit:" + unit["unit_id"],
+                        unsupported_fields=[],
+                        reason="程序从原表或验证命令块逐字绑定事实。",
+                        source_refs=unit["source_refs"],
+                    )
+                    for unit in protected_units
+                ]
+                protected_ids = {check.target for check in protected_checks}
+                protected_unit_ids = {unit["unit_id"] for unit in protected_units}
                 prior_review, prior_groups = None, []
                 for iteration in range(self.limits.max_repairs + 1):
                     receipt.candidates.append(candidate.report_content.model_dump(mode="json"))
                     wire_packet = alias_refs(packet.model_dump(mode="json", exclude={"sources"}))
                     groups = object_groups(candidate.report_content, frames)
-                    reused = reusable_groups(prior_review, prior_groups, groups)
+                    narrative_groups = [g for g in groups if g["target"] not in protected_ids]
+                    reused = reusable_groups(prior_review, prior_groups, narrative_groups)
                     reused_ids = {g.target for g in reused}
                     if reused:
                         receipt.review_reuse.append(
@@ -855,25 +1054,42 @@ class WriteReportCards(MapFunction):
                         )
                     reviews = []
                     for chunk in review_chunks(
-                        [g for g in groups if g["target"] not in reused_ids]
+                        [g for g in narrative_groups if g["target"] not in reused_ids],
+                        size=6 if repeated_units else 4,
                     ):
                         ids = {
                             g["target"].removeprefix("unit:")
                             for g in chunk
                             if g["target"].startswith("unit:")
                         }
+                        chunk_units = [u for u in wire_packet["units"] if u["unit_id"] in ids]
                         chunk_packet = {
                             **wire_packet,
-                            "units": [u for u in wire_packet["units"] if u["unit_id"] in ids],
+                            "units": chunk_units,
                         }
+                        wire_chunk = alias_refs(chunk)
+                        review_material = extraction_material
+                        if repeated_units:
+                            if all(g["target"].startswith("unit:") for g in chunk):
+                                cited = {
+                                    ref["span_id"]
+                                    for group in protocol.project(wire_chunk)
+                                    for ref in group["source_refs"]
+                                }
+                                review_material = {
+                                    **extraction_material,
+                                    "prose": [
+                                        r for r in material["prose"] if r["span_id"] in cited
+                                    ],
+                                }
                         result = self.call(
                             "review",
-                            object_schema(chunk),
+                            ObjectReview if repeated_units else object_schema(chunk),
                             OBJECT_REVIEW_PROMPT + SOURCE_ROLE_RULES,
                             {
-                                "source": material,
-                                "required_groups": alias_refs(chunk),
-                                "packet": chunk_packet,
+                                "source": review_material,
+                                "required_groups": wire_chunk,
+                                **({} if repeated_units else {"packet": chunk_packet}),
                             },
                             budget,
                             receipt,
@@ -885,7 +1101,11 @@ class WriteReportCards(MapFunction):
                         expand_review(result, chunk)  # Reject missing/foreign targets per batch.
                         reviews.append(result)
                     object_review = ObjectReview(
-                        groups=[*reused, *(g for r in reviews for g in r.groups)],
+                        groups=[
+                            *protected_checks,
+                            *reused,
+                            *(g for r in reviews for g in r.groups),
+                        ],
                         coverage_complete=all(r.coverage_complete for r in reviews),
                         coverage_reason="；".join(r.coverage_reason for r in reviews),
                         omissions=[o for r in reviews for o in r.omissions],
@@ -922,7 +1142,7 @@ class WriteReportCards(MapFunction):
                         LocalRevision,
                         REPAIR_PROMPT + SOURCE_ROLE_RULES,
                         {
-                            "source": material,
+                            "source": extraction_material,
                             "packet": wire_packet,
                             "mechanisms": alias_refs([f.model_dump(mode="json") for f in frames]),
                             "intro": candidate.report_content.intro,
@@ -967,22 +1187,47 @@ class WriteReportCards(MapFunction):
                         after=candidate.report_content.model_dump(mode="json"),
                     )
                 validate_chinese_narrative(candidate.report_content, frames)
+                protected_sources = [
+                    SourceCheck(
+                        target=target["target"],
+                        covered=True,
+                        unit_ids=[target["program_unit_id"]]
+                        if "program_unit_id" in target
+                        else [u["unit_id"] for u in repeated_tables[target["table_id"]]],
+                        reason="程序保留已绑定的原表或验证命令。",
+                    )
+                    for target in coverage_targets
+                    if target.get("table_id") in repeated_tables or "program_unit_id" in target
+                ]
+                covered_targets = {check.target for check in protected_sources}
+                narrative_targets = [
+                    target for target in coverage_targets if target["target"] not in covered_targets
+                ]
                 coverage = self.call(
                     "review",
-                    coverage_schema(coverage_targets),
+                    coverage_schema(narrative_targets),
                     COVERAGE_PROMPT + SOURCE_ROLE_RULES,
                     {
-                        "source": material,
-                        "source_targets": alias_refs(coverage_targets),
-                        "packet": alias_refs(packet.model_dump(mode="json", exclude={"sources"})),
+                        "source": extraction_material,
+                        "source_targets": alias_refs(narrative_targets),
+                        "packet": alias_refs(
+                            {
+                                "contexts": [c.model_dump(mode="json") for c in packet.contexts],
+                                "units": [
+                                    u.model_dump(mode="json")
+                                    for u in packet.units
+                                    if u.unit_id not in protected_unit_ids
+                                ],
+                            }
+                        ),
                         "rendered": candidate.report_content.text,
                     },
                     budget,
                     receipt,
                     protocol=protocol,
                 )
-                receipt.source_coverage = SourceCoverage.model_validate(
-                    coverage.model_dump(mode="json")
+                receipt.source_coverage = SourceCoverage(
+                    source_checks=[*coverage.source_checks, *protected_sources]
                 )
                 validate_source_coverage(receipt.source_coverage, coverage_targets, packet)
                 card = candidate
