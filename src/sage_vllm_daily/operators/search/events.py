@@ -206,7 +206,9 @@ class SearchEvents(BatchFunction):
                 for event in events
                 if event.event_type == "merged"
             }
-            events = [event for event in events if (event.repository, event.pr_number) in merged_prs]
+            events = [
+                event for event in events if (event.repository, event.pr_number) in merged_prs
+            ]
         raw_count = len(events)
         chains = {}
         if self.one_event_per_work:

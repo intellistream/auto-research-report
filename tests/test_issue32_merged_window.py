@@ -640,9 +640,7 @@ def test_failed_fanout_still_preserves_reserved_merged_pr(tmp_path):
     assert [record.metadata.pr_number for record in bundle.records] == [1]
     assert any(f.code == "record_budget" for f in bundle.failures)
     assert len([raw for raw in bundle.raw_responses if raw.status_code == 503]) == 5
-    assert all(
-        f"/pulls/2/{kind}" not in called for kind in ("reviews", "comments", "commits")
-    )
+    assert all(f"/pulls/2/{kind}" not in called for kind in ("reviews", "comments", "commits"))
     assert bundle.status == "partial"
     saved = save_collection(bundle, staging, tmp_path / "archive")
     assert replay_collection(saved) == bundle
