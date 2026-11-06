@@ -167,11 +167,56 @@ def test_analyze_uses_supplementary_evidence(card, annotation):
 
 
 @pytest.mark.parametrize("text", ["Latency: 999 us.", "Latency: ８１ us.", "吞吐提升三倍。"])
-def test_analyze_rejects_invented_numbers(snapshot, annotation, text):
-    annotation["performance_summary"] = text
-    agent, _ = agent_for(annotation)
-    with pytest.raises(ValueError, match="numbers"):
-        agent.analyze(snapshot.events[0], [])
+def test_analyze_retains_the_card_without_unverified_performance(snapshot, annotation, text):
+    annotation.update(performance_summary=text, evidence_level="microbenchmark")
+    agent, requests = agent_for(None, sequence=[annotation, {"performance_summary": text}])
+    result = agent.analyze(snapshot.events[0])
+    assert result.analysis.problem == annotation["problem"]
+    assert result.analysis.mechanism == annotation["mechanism"]
+    assert result.analysis.evidence_quotes == annotation["evidence_quotes"]
+    assert result.analysis.performance_summary is None
+    assert result.analysis.evidence_level == "none"
+    assert result.final_status == "pending"
+    assert len(requests) == 2
+    assert agent.trace.records[-1]["status"] == "discarded_performance"
+
+
+def test_analyze_accepts_chinese_file_count_when_source_states_it(snapshot, annotation):
+    source = "Two files import an unavailable function: sample.py and sampler.py."
+    event = snapshot.events[0].model_copy(update={"body": source})
+    annotation.update(
+        problem="采样模块导入了不存在的函数。",
+        mechanism="更正两个文件中的导入。",
+        evidence_level="correctness_only",
+        performance_summary=None,
+        limitations=[],
+        evidence_quotes=[source],
+    )
+    agent, requests = agent_for(annotation)
+    result = agent.analyze(event)
+    assert result.analysis.mechanism == annotation["mechanism"]
+    assert len(requests) == 1
+
+
+def test_analyze_repairs_only_the_offending_field_from_original_evidence(snapshot, annotation):
+    source = "The sampling module imports an unavailable function in sample.py and sampler.py."
+    event = snapshot.events[0].model_copy(update={"body": source})
+    annotation.update(
+        problem="采样模块导入了不存在的函数。",
+        mechanism="更正两个文件中的导入。",
+        evidence_level="correctness_only",
+        performance_summary=None,
+        limitations=[],
+        evidence_quotes=[source],
+    )
+    repair = {"mechanism": "更正采样模块及其初始化文件中的导入。"}
+    agent, requests = agent_for(None, sequence=[annotation, repair])
+    result = agent.analyze(event)
+    assert result.analysis == Analysis.model_validate({**annotation, **repair})
+    assert len(requests) == 2
+    assert source in requests[-1]["messages"][1]["content"]
+    assert agent.trace.records[-1]["fields"] == ["mechanism"]
+    assert agent.trace.records[-1]["status"] == "repaired"
 
 
 @pytest.mark.parametrize(
@@ -181,9 +226,11 @@ def test_analyze_still_rejects_invented_numbers_after_metadata_allowance(
     snapshot, annotation, text
 ):
     annotation["limitations"] = [text]
-    agent, _ = agent_for(annotation)
+    agent, requests = agent_for(None, sequence=[annotation, {"limitations": [text]}])
     with pytest.raises(ValueError, match="numbers"):
         agent.analyze(snapshot.events[0], [])
+    assert len(requests) == 2
+    assert agent.trace.records[-1]["status"] == "rejected"
 
 
 @pytest.mark.parametrize(

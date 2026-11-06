@@ -112,12 +112,29 @@ class ModelGenerator:
         if not dense:
             return draft
         source = entry_writer_material(material)
-        payload = {"fields": {key: source["fields"][key] for key in dense}, "draft": dense}
+        payload = {"fields": {key: source["fields"][key] for key in dense}}
         if plain:
             payload.update(
                 plain_chinese=True,
+                needs_review=material.get("needs_review", False),
                 allowed_reader_terms=source["allowed_reader_terms"],
                 untranslated_terms={key: unexplained_english(text) for key, text in dense.items()},
+            )
+            correction = (
+                "\n根据 fields 重新写这几个栏位，只返回与 fields 同键的扁平 JSON。"
+                "说清原来发生了什么和改动怎样起作用。源码名用其中文用途代替，"
+                "例如文件名改写为对应模块，函数名改写为它执行的动作。"
+                "每段只允许使用 allowed_reader_terms 中的英文术语及底稿中的具体型号，"
+                "不要保留任何文件名、函数名、参数、代码路径或英文异常文本。"
+                "保留触发条件、故障范围和不确定性。"
+            )
+        else:
+            payload["draft"] = dense
+            correction = (
+                "\n只改写 draft 中列出的栏位。第一句只讲一个场景或动作，"
+                "第二句讲代价、后果或保留的路径。用组件的作用代替全套类名、函数名和参数名，"
+                "必要时保留最能定位改动的一个代码名。不要写异常类型、英文包装名或实现坐标。"
+                "不能改变触发条件、行为、结论或不确定性。只返回与 draft 同键的扁平 JSON 对象。"
             )
         try:
             simpler = json.loads(
@@ -126,15 +143,7 @@ class ModelGenerator:
                     payload,
                     identity + ":readability",
                     require_json=True,
-                    correction="\n只改写 draft 中列出的栏位。第一句只讲一个场景或动作，"
-                    "第二句讲代价、后果或保留的路径。用组件的作用代替全套类名、函数名和参数名，"
-                    "必要时保留最能定位改动的一个代码名。不要写异常类型、英文包装名或实现坐标。"
-                    "不能改变触发条件、行为、结论或不确定性。只返回与 draft 同键的扁平 JSON 对象。"
-                    + (
-                        "\n把 untranslated_terms 都改为其中文含义或组件用途。不得把英文原词放在括号里。篇幅可以为解释让步。"
-                        if plain
-                        else ""
-                    ),
+                    correction=correction,
                 )
             )
             if plain and isinstance(simpler, dict) and simpler.keys() == dense.keys():

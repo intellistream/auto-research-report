@@ -88,6 +88,11 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
         effect = None
     if disputed & {"conditions", "limitations"}:
         limits = []
+    missing_problem = (
+        "首次分析未完成，暂缺问题说明。"
+        if failure is not None
+        else "现有材料尚不足以概括原有问题。"
+    )
     return DisplayCard(
         card_id=card_id,
         work_id=work_id,
@@ -97,7 +102,7 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
             "chapter": chapter,
             "title_zh": title,
             "body_source": "analysis_projection",
-            "problem": problem.strip() or "现有材料尚不足以概括原有问题。",
+            "problem": problem.strip() or missing_problem,
             "optimization": method.strip() or f"原始条目描述的改动为「{title}」。",
             "effects_and_limits": "\n\n".join(
                 item.strip() for item in [effect, *limits] if item and item.strip()

@@ -22,6 +22,8 @@
 
 SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。可用 patch 优先用于核对实际代码改动，性能数字必须能在非 diff 证据中定位。事件列表说明当日发生的活动，机制说明归属于选定代码版本。
 
+数字检查按字段执行，「两」「二」与 `2` 统一识别。遇到无对应来源的数字时，用原证据和同一张卡的预算定向修正一次，其他字段和引用保持原样。性能数字仍无法核对时撤下性能结论，保留问题、改法和核查记录，卡片继续进入审查。非性能字段的数字仍无依据时记录 `InitialNumericError`。
+
 ## 接口与初始化
 
 ```python
@@ -67,7 +69,7 @@ def execute(self, batch):
 
 ## 异常与限制
 
-配置错误在运行前拒绝；每分析单元的annotation、结构、引用、模型或预算错误收集为AnalysisFailure。处理完本批后，如有失败则保存AnalysisCheckpoint并抛InitialAnalysisFailed；已成功卡片保留，不生成正常报告。空输入生成空cards。
+配置错误在运行前拒绝。各分析单元的 annotation、结构、引用、模型或预算错误收集为 AnalysisFailure。处理完本批后如有失败，保存 AnalysisCheckpoint。默认抛 InitialAnalysisFailed，生产日报可继续用成功卡片组稿并保留失败条目的核查标记。空输入生成空 cards。
 
 ## 状态与副作用
 

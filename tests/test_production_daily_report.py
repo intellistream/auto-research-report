@@ -401,6 +401,8 @@ def test_single_production_graph_to_word(
     assert manifest["pending_cards"] > 0
     assert report_md.count("需要人工核查。") == manifest["pending_cards"]
     if initial_failures:
+        assert report_md.count("首次分析未完成，暂缺问题说明。") == len(failed_ids)
+        assert "现有材料尚不足以概括原有问题。" not in report_md
         root = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         assert root["status"] == "partial_draft" and root["report_review"] == "escalated"
         assert {f["event_id"] for f in root["analysis_failures"]} == set(failed_ids)

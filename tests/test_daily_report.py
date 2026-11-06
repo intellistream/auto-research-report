@@ -414,6 +414,9 @@ def test_plain_chinese_repairs_even_short_fields_and_leaves_test_names(monkeypat
 
     def generate(prompt, payload, identity, **kwargs):
         if identity.endswith(":readability"):
+            assert "draft" not in payload
+            assert set(payload["fields"]) == {"problem", "optimization"}
+            assert "不要保留任何文件名、函数名" in kwargs["correction"]
             assert payload["untranslated_terms"] == {
                 "problem": ["ValidatorIterator", "content"],
                 "optimization": ["content", "list", "worker"],
