@@ -58,6 +58,10 @@ def normalize(bundle: CollectionBundle, root: Path):
         if raw.status_code == 200 and raw.error is None and raw.body_sha256:
             by_path.setdefault(httpx.URL(str(raw.url)).path, []).append(raw)
     records, materials, events, discoveries, failures = [], [], [], [], []
+    versioned_patches = any(
+        source.source_type == "github" and source.versioned_patch_evidence
+        for source in bundle.request.sources
+    )
     for (repository, number), queries in sorted(candidates.items()):
         record_id = f"github:pull:{repository}:{number}"
         path = f"/repos/{repository}/pulls/{number}"
@@ -69,7 +73,13 @@ def normalize(bundle: CollectionBundle, root: Path):
             continue
         try:
             record, item_materials, item_events = normalize_pr(
-                bundle.request.window, root, repository, number, detail_raws[-1], by_path
+                bundle.request.window,
+                root,
+                repository,
+                number,
+                detail_raws[-1],
+                by_path,
+                versioned_patches=versioned_patches,
             )
         except (ValueError, TypeError, KeyError, AttributeError, ValidationError):
             failures.append(
@@ -108,7 +118,7 @@ def normalize(bundle: CollectionBundle, root: Path):
     )
 
 
-def normalize_pr(window, root, repository, number, raw, by_path):
+def normalize_pr(window, root, repository, number, raw, by_path, *, versioned_patches=False):
     data = read_body(root, raw)
     if data["number"] != number:
         raise ValueError("PR identity mismatch")
@@ -250,7 +260,10 @@ def normalize_pr(window, root, repository, number, raw, by_path):
                 elif kind == "commit":
                     commit = obj["commit"]
                     value = commit["committer"]["date"]
-                    if not window.contains(timestamp(value)):
+                    # Keep the archived commit even when it predates the report day:
+                    # an opened/commented/merged PR may legitimately be analyzed at
+                    # that head. Only an in-window commit becomes a dated activity.
+                    if not versioned_patches and not window.contains(timestamp(value)):
                         continue
                     m = material(
                         obj,
@@ -326,9 +339,18 @@ def normalize_pr(window, root, repository, number, raw, by_path):
                 if not name or name in named:
                     continue
                 named.add(name)
-                summary.append(
-                    {key: obj.get(key) for key in ("filename", "status", "additions", "deletions")}
-                )
+                entry = {
+                    key: obj.get(key) for key in ("filename", "status", "additions", "deletions")
+                }
+                if versioned_patches:
+                    patch = obj.get("patch")
+                    if isinstance(patch, str) and patch:
+                        entry.update(patch_status="available_fragment", patch=patch)
+                    elif patch == "":
+                        entry.update(patch_status="empty_patch")
+                    else:
+                        entry.update(patch_status="binary_or_unavailable")
+                summary.append(entry)
         material(
             None,
             pages[0],
@@ -340,6 +362,11 @@ def normalize_pr(window, root, repository, number, raw, by_path):
                     "base_sha": data["base"]["sha"],
                     "head_sha": data["head"]["sha"],
                     "files": sorted(summary, key=lambda entry: entry["filename"]),
+                    **(
+                        {"patch_scope": "github_files_api_fragments_may_be_truncated"}
+                        if versioned_patches
+                        else {}
+                    ),
                 },
                 sort_keys=True,
             ),

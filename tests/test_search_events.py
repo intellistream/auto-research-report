@@ -4,7 +4,8 @@ The graphs run the production operators inside a real `LocalEnvironment`; only t
 model agent and the HTTP transport are offline substitutes.
 """
 
-from datetime import date
+import json
+from datetime import date, datetime, timezone
 
 import httpx
 import pytest
@@ -133,6 +134,7 @@ def test_selected_events_carry_only_eligible_materials(tmp_path):
     )
     assert batch["search"] == {
         "events": len(prepared.events),
+        "pull_requests": 1,
         "evidence": len(prepared.evidence),
         "events_without_evidence": [],
         "gap_reasons": {},
@@ -144,10 +146,26 @@ def test_selected_events_carry_only_eligible_materials(tmp_path):
 def test_events_sharing_one_record_reuse_the_same_material_identity(tmp_path):
     prepared = PreparedInput.from_batch(search(collect(tmp_path)))
     assert len(prepared.events) >= 2, "opened and merged both fall inside the window"
+    assert len(prepared.subjects) == 1, "one PR is one analysis/card unit"
+    subject = prepared.subjects[0]
+    assert {event.event_id for event in subject.activity_events} == {
+        event.event_id for event in prepared.events
+    }
+    assert set(prepared.evidence_index()) == {subject.subject_id}
 
-    by_event = prepared.evidence_index()
-    identities = [set(entry.item_id for entry in items) for items in by_event.values()]
-    assert set.intersection(*identities), "the same PR reuses its materials"
+
+def test_prepared_input_rejects_activity_attached_to_another_pr(tmp_path):
+    prepared = PreparedInput.from_batch(search(collect(tmp_path)))
+    subject = prepared.subjects[0]
+    forged = subject.model_copy(update={"pr_number": subject.pr_number + 1})
+    forged = forged.model_copy(
+        update={
+            "subject_id": f"github:pull:{subject.repository}:{subject.pr_number + 1}",
+            "url": f"https://github.com/{subject.repository}/pull/{subject.pr_number + 1}",
+        }
+    )
+    with pytest.raises(ValueError, match="another pull request"):
+        PreparedInput(**prepared.model_dump(exclude={"subjects"}), subjects=[forged])
 
 
 def test_inline_review_survives_long_earlier_discussion(tmp_path):
@@ -175,7 +193,7 @@ def test_inline_review_survives_long_earlier_discussion(tmp_path):
 
     batch = SearchEvents(collect(tmp_path, respond), DAY, 100, max_chars_per_event=1200).execute()
     prepared = PreparedInput.from_batch(batch)
-    first = prepared.evidence_index()[prepared.events[0].event_id]
+    first = prepared.evidence_index()[prepared.subjects[0].subject_id]
     assert any(i.source_type == "review_comment" and "new branch" in i.text for i in first)
     assert any(i.source_type == "issue_comment" and i.truncated for i in first)
 
@@ -188,10 +206,8 @@ def test_event_without_eligible_material_is_kept_and_reported(tmp_path):
 
     assert prepared.events
     assert prepared.evidence == []
-    assert batch["search"]["events_without_evidence"] == sorted(
-        event.event_id for event in prepared.events
-    )
-    # The loss is structured, not just a log count: one gap per event with causes.
+    assert batch["search"]["events_without_evidence"] == [prepared.subjects[0].subject_id]
+    # The loss is structured, not just a log count: one gap per PR card with causes.
     assert {gap.reason for gap in prepared.evidence_gaps} == {"material_excluded"}
     assert all(gap.excluded for gap in prepared.evidence_gaps)
     assert all(
@@ -244,9 +260,7 @@ def test_char_budget_gap_does_not_fail_the_run(tmp_path):
     assert prepared.events, "events stay in the batch so Review still sees them"
     assert prepared.evidence == []
     assert {gap.reason for gap in prepared.evidence_gaps} == {"char_budget"}
-    assert batch["search"]["events_without_evidence"] == sorted(
-        event.event_id for event in prepared.events
-    )
+    assert batch["search"]["events_without_evidence"] == [prepared.subjects[0].subject_id]
 
 
 def test_gap_event_enters_analysis_without_the_flattened_body(tmp_path):
@@ -361,6 +375,7 @@ def head_matching_files_handler():
                         "status": "modified",
                         "additions": 12,
                         "deletions": 3,
+                        "patch": "@@ -10,2 +10,2 @@\n-old_path()\n+fast_path()",
                     }
                 ],
             )
@@ -393,10 +408,170 @@ def test_diff_is_evidence_when_its_head_commit_is_archived_in_window(tmp_path):
     diffs = [item for item in prepared.evidence if item.item.source_type == "diff"]
     assert diffs, "a diff bound to an in-window head commit is usable evidence"
     assert '"filename": "csrc/attention.cpp"' in diffs[0].item.text
+    assert '"patch": "@@ -10,2 +10,2 @@\\n-old_path()\\n+fast_path()"' in diffs[0].item.text
+    assert prepared.subjects[0].version.patch.files_with_patch == 1
+    assert prepared.subjects[0].version.head_sha == "c" * 40
     assert not prepared.evidence_gaps
     # Prose stays ahead of the file list in the prompt.
     kinds = [item.item.source_type for item in prepared.evidence]
     assert kinds.index("diff") > 0
+    invalid = prepared.model_dump(mode="json")
+    invalid["subjects"][0]["version"]["patch"]["material_id"] = "a-different-version"
+    with pytest.raises(ValueError, match="Evidence diff does not match the selected PR version"):
+        PreparedInput.model_validate(invalid)
+
+
+def test_missing_patch_is_recorded_without_inventing_code(tmp_path):
+    from test_github_retrieval import files_request
+
+    base = head_matching_files_handler()
+
+    def respond(req):
+        if req.url.path.endswith("/pulls/1/files"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "filename": "tests/data.bin",
+                        "status": "modified",
+                        "additions": 0,
+                        "deletions": 0,
+                    }
+                ],
+            )
+        return base(req)
+
+    prepared = PreparedInput.from_batch(search(collect(tmp_path, respond, req=files_request())))
+    coverage = prepared.subjects[0].version.patch
+    assert coverage.files_with_patch == 0
+    assert coverage.unavailable == {"tests/data.bin": "binary_or_unavailable"}
+    diff = next(item.item.text for item in prepared.evidence if item.item.source_type == "diff")
+    assert '"patch_status": "binary_or_unavailable"' in diff
+    assert '"patch":' not in diff
+
+
+def test_pre_window_head_commit_can_prove_the_version_without_becoming_today_event(tmp_path):
+    from test_github_retrieval import files_request
+
+    base = head_matching_files_handler()
+
+    def respond(req):
+        if req.url.path.endswith("/commits"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "sha": "c" * 40,
+                        "html_url": f"https://github.com/{REPO}/commit/" + "c" * 40,
+                        "commit": {
+                            "message": "earlier head",
+                            "author": {"date": "2026-10-23T12:00:00Z"},
+                            "committer": {"date": "2026-10-23T12:00:00Z"},
+                        },
+                    }
+                ],
+            )
+        return base(req)
+
+    prepared = PreparedInput.from_batch(search(collect(tmp_path, respond, req=files_request())))
+    assert prepared.subjects[0].version.head_sha == "c" * 40
+    assert all(
+        event.event_type != "code_revision" for event in prepared.subjects[0].activity_events
+    )
+    assert any(item.item.source_type == "diff" for item in prepared.evidence)
+
+
+def test_one_pr_selects_latest_version_without_creating_another_card(tmp_path):
+    from test_github_retrieval import files_request
+
+    from sage_vllm_daily.retrieval.contracts import Material, SourceEvent
+
+    bundle = collect(tmp_path, head_matching_files_handler(), req=files_request())
+    record = bundle.records[0]
+    response_id = bundle.raw_responses[0].response_id
+    captured = datetime(2026, 10, 26, tzinfo=timezone.utc)
+    head = "d" * 40
+    commit = Material.create(
+        record_id=record.record_id,
+        object_id=f"commit:{head}",
+        kind="commit",
+        url=f"https://github.com/{REPO}/commit/{head}",
+        created_at=datetime(2026, 10, 24, 5, tzinfo=timezone.utc),
+        updated_at=None,
+        captured_at=captured,
+        content="second optimization",
+        response_id=response_id,
+        locator="/commit/message",
+        temporality="versioned_record",
+    )
+    diff = Material.create(
+        record_id=record.record_id,
+        object_id=f"files:{head}",
+        kind="code_diff",
+        url=f"https://github.com/{REPO}/pull/1/files",
+        created_at=None,
+        updated_at=None,
+        captured_at=captured,
+        content=json.dumps(
+            {
+                "base_sha": "c" * 40,
+                "head_sha": head,
+                "patch_scope": "github_files_api_fragments_may_be_truncated",
+                "files": [
+                    {
+                        "filename": "csrc/kernel.cu",
+                        "status": "modified",
+                        "additions": 1,
+                        "deletions": 1,
+                        "patch_status": "available_fragment",
+                        "patch": "@@ -7 +7 @@\n-sync();\n+fused();",
+                    }
+                ],
+            },
+            sort_keys=True,
+        ),
+        response_id=response_id,
+        locator="/",
+        temporality="versioned_record",
+    )
+    revision = SourceEvent(
+        event_id=f"{record.record_id}:code_revision:{head}",
+        record_id=record.record_id,
+        event_type="code_revision",
+        occurred_at=commit.created_at,
+        date_membership="in_window",
+        time_basis="commit.committer.date",
+        response_id=response_id,
+        locator="/commit/committer/date",
+        material_ids=[commit.material_id],
+        date_note="Synthetic archived revision for version-selection regression.",
+    )
+    bundle = bundle.model_copy(
+        update={
+            "materials": [*bundle.materials, commit, diff],
+            "events": [*bundle.events, revision],
+            "records": [
+                record.model_copy(
+                    update={
+                        "material_ids": [*record.material_ids, commit.material_id, diff.material_id]
+                    }
+                )
+            ],
+        }
+    )
+
+    prepared = PreparedInput.from_batch(search(bundle))
+    assert len(prepared.subjects) == 1
+    subject = prepared.subjects[0]
+    assert subject.version.head_sha == head
+    assert subject.version.base_sha == "c" * 40
+    assert any(event.version_relation == "selected_head" for event in subject.activity_events)
+    diff_items = [item for item in prepared.evidence if item.item.source_type == "diff"]
+    assert [item.material_id for item in diff_items] == [diff.material_id]
+    assert any(
+        entry.material_id != diff.material_id and "other than" in entry.cause
+        for entry in prepared.omitted
+    )
 
 
 def test_diff_cannot_borrow_a_head_commit_from_another_record(tmp_path):
@@ -484,17 +659,18 @@ class Recorder:
 
         self.seen.append((event.event_id, [entry.item_id for entry in evidence]))
         self.fallbacks.append(body_fallback)
+        quote = evidence[0].text[:1] if evidence else ""
         return EvidenceCard(
             event=event,
             analysis=Analysis(
-                relevant=True,
+                relevant=bool(evidence),
                 category="kernel",
                 problem="p",
                 mechanism="m",
                 evidence_level="proposal",
                 performance_summary=None,
                 limitations=[],
-                evidence_quotes=["m"],
+                evidence_quotes=[quote] if quote else [],
                 relevance_reason="r",
             ),
             analysis_source="fixture",
@@ -515,9 +691,54 @@ def test_collection_seam_feeds_analyze_events(tmp_path):
         env.close()
 
     assert results and recorder.seen
-    assert all(items for _, items in recorder.seen), "every event here has materials"
+    assert len(recorder.seen) == 1, "all report-window activity for one PR is analyzed once"
+    assert all(items for _, items in recorder.seen), "the PR card has materials"
     cards = results[0]["cards"]
+    assert len(cards) == 1
+    assert len(cards[0].event.activity_events) == len(results[0]["events"])
     assert all(card.evidence_items for card in cards)
+
+
+def test_pr_card_report_keeps_activity_and_analyzed_version(tmp_path):
+    from test_github_retrieval import files_request
+
+    from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
+    from sage_vllm_daily.reporting import ReportProfile, entry_from_card
+    from sage_vllm_daily.schemas import LoopGuardConfig
+
+    batch = search(collect(tmp_path, head_matching_files_handler(), req=files_request()))
+    subject = batch["subjects"][0]
+    annotation = {
+        subject.subject_id: {
+            "relevant": True,
+            "relevance_reason": "patch",
+            "category": "kernel",
+            "problem": "old path",
+            "mechanism": "fast path",
+            "evidence_level": "proposal",
+            "performance_summary": None,
+            "limitations": ["No measurement."],
+            "evidence_quotes": ["fast_path()"],
+        }
+    }
+    analyzed = AnalyzeEvents(
+        annotation,
+        None,
+        LoopGuardConfig(
+            max_tokens_per_card=100,
+            max_tool_calls_per_card=1,
+            max_seconds_per_card=1,
+        ),
+    ).execute(batch)
+    pending = analyzed["cards"][0]
+    pending_entry = entry_from_card(pending, highlight=False, profile=ReportProfile())
+    assert "当日事件" in pending_entry.facts and "分析版本" in pending_entry.facts
+    card = pending.model_copy(update={"review_status": "auto_passed", "final_status": "passed"})
+    entry = entry_from_card(card, highlight=False, profile=ReportProfile())
+    assert "当日事件" in entry.facts and "分析版本" in entry.facts
+    assert subject.version.head_sha in entry.facts["分析版本"]
+    assert "files_with_patch" in entry.facts["Patch覆盖"]
+    assert entry.facts["Patch交付"] == "已交付归档 API 片段"
 
 
 def test_pipeline_requires_exactly_one_source(tmp_path):
@@ -565,6 +786,7 @@ def test_run_collect_builds_a_dated_request_from_the_report_day():
     assert request.window == Window.for_day(DAY), "the window follows --date, not the caller"
     assert [source.source_type for source in request.sources] == ["github", "arxiv"]
     assert request.sources[0].repositories == [REPO]
+    assert request.sources[0].archive_pull_files is True
     assert request.sources[1].queries == ['all:"KV cache"']
 
 

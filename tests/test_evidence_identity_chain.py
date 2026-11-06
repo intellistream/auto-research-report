@@ -86,10 +86,10 @@ def github_api(row):
 
 
 def first_round_card(bundle, *, max_chars):
-    """Run the production SearchEvents and hand this event's items to a card."""
+    """Run production SearchEvents and hand the PR subject's items to one card."""
     batch = SearchEvents(bundle, DAY, 20, max_chars_per_event=max_chars).execute()
     prepared = PreparedInput.from_batch(batch)
-    event = prepared.events[0]
+    event = prepared.subjects[0]
     card = EvidenceCard(
         event=event,
         analysis=Analysis(
@@ -104,7 +104,7 @@ def first_round_card(bundle, *, max_chars):
             relevance_reason="r",
         ),
         analysis_source="fixture",
-        # One card is one event: a PR's other events reuse the same materials.
+        # One card is one PR: all report-window events share this evidence set.
         evidence_items=[
             attachment.item
             for attachment in prepared.evidence

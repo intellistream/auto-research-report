@@ -19,7 +19,7 @@ LIMITATIONS = [
     "PR body, comments, labels and status are captured state; historical text is not reconstructed.",
     "Commit dates are not PR push times; force-pushed-away commits may be absent.",
     "Latest updated/closed timestamps do not enumerate all earlier edits or close/reopen transitions.",
-    "Patch text is archived only when archive_pull_files is set; the recorded diff is a file summary bound to base/head, not a quoted patch.",
+    "Patch text is archived only when archive_pull_files is set; GitHub exposes per-file patch fragments that may be truncated, and an absent patch cannot distinguish binary files from size limits.",
 ]
 
 

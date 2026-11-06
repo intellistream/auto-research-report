@@ -478,10 +478,16 @@ def files_handler(req):
     return handler(req)
 
 
-def files_request(**budget):
+def files_request(*, versioned=True, **budget):
     req = request(**budget)
     return req.model_copy(
-        update={"sources": [req.sources[0].model_copy(update={"archive_pull_files": True})]}
+        update={
+            "sources": [
+                req.sources[0].model_copy(
+                    update={"archive_pull_files": True, "versioned_patch_evidence": versioned}
+                )
+            ]
+        }
     )
 
 
@@ -498,6 +504,9 @@ def test_pull_files_are_archived_and_versioned_by_head(tmp_path):
         "csrc/attention.cpp",
         "csrc/kernel.cu",
     ]
+    assert payload["patch_scope"] == "github_files_api_fragments_may_be_truncated"
+    assert all(entry["patch_status"] == "available_fragment" for entry in payload["files"])
+    assert payload["files"][0]["patch"] == "@@ -1 +1 @@"
     assert f":files:{'a' * 40}:" in diffs[0].material_id
     assert diffs[0].temporality == "versioned_record"
     # A diff shows content; it must not be invented into a lifecycle event.
@@ -525,6 +534,32 @@ def test_archive_with_pull_files_replays(tmp_path):
     replayed = replay_collection(archive)
     assert replayed.status == bundle.status
     assert [material.kind for material in replayed.materials].count("code_diff") == 1
+
+
+def test_legacy_file_summary_archive_retains_its_replay_format(tmp_path):
+    import json
+
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+
+    staging = tmp_path / "run"
+    bundle = collect(staging, files_handler, files_request(versioned=False))
+    assert "versioned_patch_evidence" not in bundle.request.sources[0].model_dump()
+    diff = next(material for material in bundle.materials if material.kind == "code_diff")
+    assert json.loads(diff.content) == {
+        "base_sha": "b" * 40,
+        "head_sha": "a" * 40,
+        "files": [
+            {
+                "filename": "csrc/attention.cpp",
+                "status": "modified",
+                "additions": 12,
+                "deletions": 3,
+            },
+            {"filename": "csrc/kernel.cu", "status": "added", "additions": 40, "deletions": 0},
+        ],
+    }
+    archive = save_collection(bundle, staging, tmp_path / "archive")
+    assert replay_collection(archive).materials == bundle.materials
 
 
 def test_tampered_pull_files_blob_is_rejected_by_replay(tmp_path):
