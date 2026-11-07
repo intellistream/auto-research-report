@@ -18,7 +18,6 @@ from urllib.parse import quote
 from pydantic import Field, model_validator
 
 from sage_vllm_daily.contracts.report_sections import (
-    LEGACY_SECTION_DEFINITIONS,
     SECTION_DEFINITIONS,
     SectionId,
     valid_section_verification,
@@ -35,9 +34,7 @@ from sage_vllm_daily.schemas import (
 
 Card = EvidenceCard | EvidenceCardV2
 SectionKey = (
-    Literal["highlights", "process", "ascend", "upstream", "publications", "pending"]
-    | SectionId
-    | Literal["output_reclamation"]
+    Literal["highlights", "process", "ascend", "upstream", "publications", "pending"] | SectionId
 )
 
 
@@ -49,7 +46,7 @@ class SectionDefinition(Contract):
 
 
 class ReportProfile(CardReportProfile):
-    layout: Literal["legacy", "inference-v1", "inference-v2"] = "legacy"
+    layout: Literal["legacy", "inference-v2"] = "legacy"
     sections: tuple[SectionDefinition, ...] = (
         SectionDefinition(
             key="highlights",
@@ -88,11 +85,11 @@ class ReportProfile(CardReportProfile):
     )
 
     @classmethod
-    def inference(cls, *, taxonomy_version="inference-v2", **kwargs) -> "ReportProfile":
+    def inference(cls, **kwargs) -> "ReportProfile":
         """Opt in to the fixed taxonomy and its mandatory card review policy."""
         return cls(
-            layout=taxonomy_version,
-            required_report_taxonomy=taxonomy_version,
+            layout="inference-v2",
+            required_report_taxonomy="inference-v2",
             sections=(
                 SectionDefinition(key="highlights", title="一 本日归纳", purpose="汇总接口"),
                 SectionDefinition(
@@ -100,11 +97,7 @@ class ReportProfile(CardReportProfile):
                 ),
                 *(
                     SectionDefinition(key=key, title=title, purpose="确认栏目条目")
-                    for key, title in (
-                        LEGACY_SECTION_DEFINITIONS
-                        if taxonomy_version == "inference-v1"
-                        else SECTION_DEFINITIONS
-                    )
+                    for key, title in SECTION_DEFINITIONS
                 ),
             ),
             **kwargs,
@@ -112,11 +105,9 @@ class ReportProfile(CardReportProfile):
 
     @model_validator(mode="after")
     def check_layout(self):
-        if self.layout in {"inference-v1", "inference-v2"}:
+        if self.layout == "inference-v2":
             expected = [("highlights", "一 本日归纳"), ("process", "二 推理流程与优化位置")]
-            expected.extend(
-                LEGACY_SECTION_DEFINITIONS if self.layout == "inference-v1" else SECTION_DEFINITIONS
-            )
+            expected.extend(SECTION_DEFINITIONS)
             if self.required_report_taxonomy != self.layout:
                 raise ValueError("inference layout requires matching taxonomy review policy")
             if [(s.key, s.title) for s in self.sections] != expected:
@@ -159,7 +150,7 @@ class StructuredReport(Contract):
     total_cards: int
     relevant_cards: int
     sections: list[ReportSection]
-    layout: Literal["legacy", "inference-v1", "inference-v2"] = "legacy"
+    layout: Literal["legacy", "inference-v2"] = "legacy"
     pending_entries: list[ReportEntry] = Field(default_factory=list)
     event_chains: dict[str, list[str]] = Field(default_factory=dict)
 
@@ -198,12 +189,12 @@ def relevance_counts(cards: list[Card], review_log: list[dict]) -> dict[str, int
 
 
 def card_section(card: Card, profile: ReportProfile | None = None) -> SectionKey:
-    if profile is not None and profile.layout in {"inference-v1", "inference-v2"}:
+    if profile is not None and profile.layout == "inference-v2":
         assignment = card.report_section
         if assignment is None or assignment.status != "confirmed" or assignment.section_id is None:
             raise ValueError("Report card requires confirmed classification")
         if assignment.taxonomy_version != profile.required_report_taxonomy:
-            raise ValueError("Report classification requires taxonomy upgrade")
+            raise ValueError("Report classification taxonomy mismatch")
         if assignment.verification is not None and not valid_section_verification(card):
             raise ValueError("Report classification verification is stale")
         return assignment.section_id
@@ -379,7 +370,7 @@ def compose_report(
 ) -> StructuredReport:
     profile = profile or ReportProfile()
     profile = ReportProfile.model_validate(profile.model_dump())
-    if profile.layout in {"inference-v1", "inference-v2"}:
+    if profile.layout == "inference-v2":
         return _compose_inference(
             day,
             cards,
@@ -469,7 +460,7 @@ def _compose_inference(day, cards, *, synthetic, collection_complete, collection
             a is not None and a.taxonomy_version != profile.required_report_taxonomy
             for a in assignments
         ):
-            reasons.append("一级分类协议需要上游升级并重新核查；不推测旧合并分类。")
+            reasons.append("一级分类协议与报告要求不匹配。")
         if any(a is None or a.status != "confirmed" for a in assignments):
             reasons.append("报告栏目缺失或尚未确认。")
         if any(

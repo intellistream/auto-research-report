@@ -15,7 +15,6 @@ Chapter = Literal[
     "pd_transfer",
     "decode",
     "speculative",
-    "output",
     "output_return",
     "resource_reclaim",
     "papers",
@@ -117,7 +116,7 @@ class DisplayCard(Contract):
 
 
 class DailyReportInput(Contract):
-    schema_version: Literal["daily-report-input/0.1", "daily-report-input/0.2"]
+    schema_version: Literal["daily-report-input/0.2"]
     day: date
     synthetic: bool
     coverage_notice: NonEmptyText | None
@@ -167,7 +166,7 @@ class DailyChapter(Contract):
 
 
 class DailyReport(Contract):
-    schema_version: Literal["daily-report/0.3", "daily-report/0.4"] = "daily-report/0.4"
+    schema_version: Literal["daily-report/0.4"] = "daily-report/0.4"
     day: date
     synthetic: bool
     coverage_notice: NonEmptyText | None

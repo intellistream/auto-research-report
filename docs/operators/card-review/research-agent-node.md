@@ -144,4 +144,4 @@ record_undisclosed 仅接受原始材料明确的未披露声明。完整正文�
 
 ## 2026-11-06 一级分类协议核对
 
-当前日报策略为 inference-v2 / stage-role-v5，输出返回与状态更新、结束后回收与缓存保留按主要改动职责单选。旧 inference-v1 分类需 SectionClassifier.verify 从原始证据重新提议并独立核查；previous_assignment 保留历史，旧确认或旧凭据不能直接证明新版分类。单卡共享预算、正文审查及节点状态不变；标题补全发生在独立展示投影，不改本节点的 Card 审查结果。公共字段和关键边界见[日报契约](../../contracts/daily-report.md)，离线示例及本轮验证见[维护清单](../../daily-display-v2-maintenance.md)。
+当前日报策略为 inference-v2 / stage-role-v5，输出返回与状态更新、结束后回收与缓存保留按主要改动职责单选。分类接口只接受 inference-v2，凭据按 stage-role-v5 核对；初判与核验均直接使用新类别，不保留旧分类读取、升级或历史字段。单卡共享预算、正文审查及节点状态不变；标题补全发生在独立展示投影，不改本节点的 Card 审查结果。公共字段和关键边界见[日报契约](../../contracts/daily-report.md)，离线示例及本轮验证见[维护清单](../../daily-display-v2-maintenance.md)。

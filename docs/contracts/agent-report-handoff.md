@@ -23,7 +23,7 @@ report = compose_report(day, cards, synthetic=False, profile=profile)
 
 当前 StructuredReport 布局固定十一章：一二保留总览/流程图接口，三至十一来自注册表。使用下文 `--daily-report` 时，新增组稿单元会生成总览和流程图。`StructuredReport.pending_entries`保留未放行或未确认分类条目，不额外新增待处理章；待处理项存在时报告审查不能通过。`event_chains`保留同一PR的事件ID链；分类一致且全部可用时选occurred_at、observed_at、card_id排序最新的Card展示，分类冲突则整组留待处理，不覆盖冲突。摘要引用不等于重复放置PR正文。
 
-当前Schema：[report-section-v2](../../schemas/report-section-v2.schema.json)；[历史v1](../../schemas/report-section-v1.schema.json)只保留读取。下列实测均为历史v1结果，不代表v2模型质量。最新[主要职责与空候选实验](../report-section-primary-role-20261104.md)：同初稿类别正确17/28→20/28，错确认3→0，但仍有正确候选误改、格式失败和预算限制；9条生产输入本轮无整卡放行。以下保留上一轮记录。最新[独立分类复核结果](../report-section-validation-20261104.md)：同初稿新裁定口径14/28→17/28，但仍有3个错误确认，功能尚未通过效果验收。以下保留上一轮基线。已完成[43个真实PR的在线初判与环路对照](../report-section-validation-20261103.md)：默认预算下仅1个案例完成正确分类确认并放行，当前功能尚未通过效果验收。Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)；其中33个工程条目涉及34个PR，3条为论文。不应把章标题或人工“环节定位”文本当作评测输入。
+当前Schema：[report-section-v2](../../schemas/report-section-v2.schema.json)；[历史v1](../../schemas/report-section-v1.schema.json)仅为原实验资料，运行时不再读取。下列实测均为历史v1结果，不代表v2模型质量。最新[主要职责与空候选实验](../report-section-primary-role-20261104.md)：同初稿类别正确17/28→20/28，错确认3→0，但仍有正确候选误改、格式失败和预算限制；9条生产输入本轮无整卡放行。以下保留上一轮记录。最新[独立分类复核结果](../report-section-validation-20261104.md)：同初稿新裁定口径14/28→17/28，但仍有3个错误确认，功能尚未通过效果验收。以下保留上一轮基线。已完成[43个真实PR的在线初判与环路对照](../report-section-validation-20261103.md)：默认预算下仅1个案例完成正确分类确认并放行，当前功能尚未通过效果验收。Schema/离线测试通过不代表栏目语义准确率。36条用户日报开发标签见[分类评测标签](../../examples/eval/report-sections-20261102.json)；其中33个工程条目涉及34个PR，3条为论文。不应把章标题或人工“环节定位”文本当作评测输入。
 
 ## 直接读取什么
 
@@ -153,7 +153,7 @@ sage-daily assemble-report --input outputs/2026-11-01/live-ID/cards.jsonl --date
 
 安装需包含 `pip install -e '.[report]'`。`run/demo --daily-report` 强制采用 inference-v2 审查/选卡策略，图与 Word 可传 `--font-file`；未指定该选项时旧运行行为保持兼容。demo 的 Card 分析可使用 fixture，但日报导语/分组/归纳默认仍调用配置模型，需要模型凭据；没有确认栏目或没有放行 Card 时只输出明确的 `no_cards`，不推测分类。Python `run_pipeline(..., daily_report=True, daily_report_generator=...)` 可注入离线测试生成器。
 
-复用 `compose_report(..., profile=ReportProfile.inference())`（当前默认 inference-v2） 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_return→output_return、resource_reclaim→resource_reclaim、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。当前默认 inference-v2：响应/流式交付及状态更新与结束/取消后的清理和缓存保留按主要职责单选。旧 inference-v1 需上游重新提议并独立核查，历史赋值保留 previous_assignment；报告不重分一级类。已确认工程条目按类别填唯一图位置（包含合入清单入口），论文及待处理不填图。中文标题复用已有生成和检查，缺项只补标题；原题及失败状态独立保存。协议细节见 [日报契约](daily-report.md)。
+复用 `compose_report(..., profile=ReportProfile.inference())`（当前默认 inference-v2） 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_return→output_return、resource_reclaim→resource_reclaim、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。当前默认 inference-v2：响应/流式交付及状态更新与结束/取消后的清理和缓存保留按主要职责单选。当前运行只接受 inference-v2 分类，不读取或迁移旧分类；报告直接沿用上游已确认的一级类。已确认工程条目按类别填唯一图位置（包含合入清单入口），论文及待处理不填图。中文标题复用已有生成和检查，缺项只补标题；原题及失败状态独立保存。协议细节见 [日报契约](daily-report.md)。
 
 生产图在 CollectCards 后执行 [WriteReportCards](../operators/report/write-report-cards.md)。写作分为主来源结果提取、中文引言、语义检查及反向来源覆盖审查。局部事实被拒绝时至多修复一次，受每卡 40000 tokens、300 秒、32000 来源字符和 10 次模型调用的默认预算约束。重复测量保留基线、候选、单位和各次读数。Python 可注入 `writing_client` 和 `writing_limits`。
 

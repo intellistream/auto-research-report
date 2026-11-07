@@ -4,7 +4,7 @@ import hashlib
 import json
 from typing import Literal
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
 
@@ -30,11 +30,6 @@ SECTION_DEFINITIONS = (
     ("resource_reclaim", "十 资源回收与缓存保留"),
     ("papers", "十一 论文"),
 )
-LEGACY_SECTION_DEFINITIONS = (
-    *SECTION_DEFINITIONS[:6],
-    ("output_reclamation", "九 输出返回与资源回收"),
-    ("papers", "十 论文"),
-)
 SECTION_POLICY_REVISION = "stage-role-v5"
 TAXONOMY_VERSION = "inference-v2"
 
@@ -48,44 +43,15 @@ class SectionVerification(Contract):
 
 
 class ReportSectionAssignment(Contract):
-    model_config = ConfigDict(
-        json_schema_extra={
-            "allOf": [
-                {
-                    "if": {
-                        "properties": {"taxonomy_version": {"const": "inference-v1"}},
-                        "required": ["taxonomy_version"],
-                    },
-                    "then": {
-                        "properties": {
-                            "section_id": {"enum": [None, *dict(LEGACY_SECTION_DEFINITIONS)]}
-                        }
-                    },
-                    "else": {
-                        "properties": {"section_id": {"enum": [None, *dict(SECTION_DEFINITIONS)]}}
-                    },
-                }
-            ]
-        }
-    )
-    taxonomy_version: Literal["inference-v1", "inference-v2"] = "inference-v2"
-    section_id: SectionId | Literal["output_reclamation"] | None
+    taxonomy_version: Literal["inference-v2"] = "inference-v2"
+    section_id: SectionId | None
     reason: NonEmptyText
     evidence_item_ids: list[NonEmptyText] = Field(default_factory=list)
     status: Literal["proposed", "confirmed", "needs_review"] = "proposed"
     verification: SectionVerification | None = None
 
-    previous_assignment: dict | None = Field(default=None, exclude_if=lambda value: value is None)
-
     @model_validator(mode="after")
     def consistent(self):
-        allowed = dict(
-            LEGACY_SECTION_DEFINITIONS
-            if self.taxonomy_version == "inference-v1"
-            else SECTION_DEFINITIONS
-        )
-        if self.section_id is not None and self.section_id not in allowed:
-            raise ValueError("section ID does not belong to taxonomy version")
         if self.status in {"proposed", "confirmed"} and (
             self.section_id is None or not self.evidence_item_ids
         ):
@@ -124,9 +90,7 @@ def section_input_digest(card, assignment: ReportSectionAssignment) -> str:
     ):
         data.pop(key, None)
     payload = {
-        "policy_revision": "stage-role-v4"
-        if assignment.taxonomy_version == "inference-v1"
-        else SECTION_POLICY_REVISION,
+        "policy_revision": SECTION_POLICY_REVISION,
         "card": data,
         "assignment": assignment.model_dump(mode="json", exclude={"status", "verification"}),
     }
@@ -147,12 +111,8 @@ def valid_section_verification(card) -> bool:
         assignment.section_id
         and assignment.evidence_item_ids
         and set(assignment.evidence_item_ids) <= available
-        and receipt.policy_revision
-        == (
-            "stage-role-v4"
-            if assignment.taxonomy_version == "inference-v1"
-            else SECTION_POLICY_REVISION
-        )
+        and assignment.taxonomy_version == TAXONOMY_VERSION
+        and receipt.policy_revision == SECTION_POLICY_REVISION
         and receipt.input_digest == section_input_digest(card, assignment)
     )
 
@@ -175,6 +135,6 @@ def classification_rules() -> str:
             "背景基准或范围外的旧prefill测试不能证明本次改动主要面向prefill。"
             "来源明确证明通用模型计算且无当前主导阶段时归decode；不能证明职责或范围时返回null。"
             "保留原文阶段标签、否定和共享范围限定，不把普通collective通信当成P/D缓存交接。"
-            "主要改动对象的直接职责优先于执行位置、收益场景和附带兼容能力。在D端拉取P端KV仍属P/D交接，不是因为运行在decode就归decode；图输入与索引的整理、持久缓冲区绑定属调度准备，不因支持推测而归草稿验证。量化算子和缓存格式即使顺带由现有P/D链路传输，也不等于改动主体是P/D交接。当前协议inference-v2拆分输出返回与资源回收；旧inference-v1合并分类必须重新提议并独立核查，不得直接改名或复用旧凭据。"
+            "主要改动对象的直接职责优先于执行位置、收益场景和附带兼容能力。在D端拉取P端KV仍属P/D交接，不是因为运行在decode就归decode；图输入与索引的整理、持久缓冲区绑定属调度准备，不因支持推测而归草稿验证。量化算子和缓存格式即使顺带由现有P/D链路传输，也不等于改动主体是P/D交接。当前协议inference-v2将输出返回与资源回收分为两个独立类别。"
         )
     )

@@ -232,12 +232,6 @@ class SectionClassifier:
         result = card.model_copy(deep=True)
         payload, owners = compact_section_input(card)
         candidate = result.report_section
-        previous = None
-        if candidate is not None and candidate.taxonomy_version == "inference-v1":
-            # Upgrade is an explicit upstream classification operation. Never send
-            # the old merged label as a candidate for the new verification step.
-            previous = candidate.model_dump(mode="json")
-            candidate = None
         if candidate is None:
             result.report_section = ReportSectionAssignment(
                 section_id=None,
@@ -245,7 +239,6 @@ class SectionClassifier:
                 status="needs_review",
             )
         if candidate is not None:
-            previous = candidate.previous_assignment
             candidate.verification = None
             candidate.status = "proposed" if candidate.section_id else "needs_review"
         needs_proposal = candidate is None or candidate.section_id is None
@@ -282,7 +275,6 @@ class SectionClassifier:
             if has_candidate:
                 if raw.supported:
                     result.report_section = reviewed
-                    reviewed.previous_assignment = previous or candidate.previous_assignment
                     reviewed.status = "confirmed"
                     reviewed.verification = SectionVerification(
                         policy_revision=SECTION_POLICY_REVISION,
@@ -305,6 +297,4 @@ class SectionClassifier:
                     break
                 needs_proposal = False
             # At most two calls. A proposal on the final call is never confirmation.
-        if previous is not None:
-            result.report_section.previous_assignment = previous
         return result

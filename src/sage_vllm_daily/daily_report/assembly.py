@@ -18,11 +18,6 @@ CHAPTERS = {
     "resource_reclaim": "十 资源回收与缓存保留",
     "papers": "十一 论文",
 }
-LEGACY_CHAPTERS = {
-    **dict(list(CHAPTERS.items())[:6]),
-    "output": "九 输出返回与资源回收",
-    "papers": "十 论文",
-}
 NODE_CHAPTER = {k: k for k in CHAPTERS if k != "papers"}
 PREFIX = {"ascend": "A", "upstream": "V", "paper": "P"}
 
@@ -191,10 +186,7 @@ def assemble(batch, generator, *, checkpoint=None):
 
 
 def validate_report(report, cards):
-    current = report.schema_version == "daily-report/0.4"
-    if [(c.key, c.title) for c in report.chapters] != list(
-        (CHAPTERS if current else LEGACY_CHAPTERS).items()
-    ):
+    if [(c.key, c.title) for c in report.chapters] != list(CHAPTERS.items()):
         raise ValueError("chapter template mismatch")
     for chapter in report.chapters:
         if any(not g.entries for g in chapter.groups):
@@ -218,14 +210,13 @@ def validate_report(report, cards):
         card = entry.card
         if card != originals[card.card_id] or chapter.key != card.content.chapter:
             raise ValueError("original text, sources, or chapter changed")
-        if current:
-            expected_nodes = (
-                [] if card.needs_review or card.source_type == "paper" else [card.content.chapter]
-            )
-            if card.content.diagram_nodes != expected_nodes:
-                raise ValueError("current report requires a unique verified diagram location")
-            if card.content.title_status is None or card.content.original_title is None:
-                raise ValueError("current report requires explicit title completion status")
+        expected_nodes = (
+            [] if card.needs_review or card.source_type == "paper" else [card.content.chapter]
+        )
+        if card.content.diagram_nodes != expected_nodes:
+            raise ValueError("current report requires a unique verified diagram location")
+        if card.content.title_status is None or card.content.original_title is None:
+            raise ValueError("current report requires explicit title completion status")
         prefix = PREFIX[card.source_type]
         counts[prefix] += 1
         if entry.number != prefix + str(counts[prefix]):

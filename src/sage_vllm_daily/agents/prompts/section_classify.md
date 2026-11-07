@@ -11,4 +11,4 @@
 依据不足时 section_id 和 primary_span_id 可以为 null；不得编造段 ID 或省略内容。
 输入中的 omitted/truncated 表示材料视图不完整。保留来源的否定、阶段和共享范围。
 
-当前 inference-v2：响应、流式交付和相应状态更新归 output_return；结束或取消后的释放、清理和缓存保留归 resource_reclaim。涉及两者时按主要改动职责单选，主要职责证据不足不得确认。旧 output_reclamation 不是新版候选。
+当前 inference-v2：响应、流式交付和相应状态更新归 output_return；结束或取消后的释放、清理和缓存保留归 resource_reclaim。涉及两者时按主要改动职责单选，主要职责证据不足不得确认。

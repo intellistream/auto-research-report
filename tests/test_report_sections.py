@@ -6,7 +6,6 @@ from pydantic import ValidationError
 
 from sage_vllm_daily.agents import Budget
 from sage_vllm_daily.contracts.report_sections import (
-    LEGACY_SECTION_DEFINITIONS,
     SECTION_DEFINITIONS,
     ReportSectionAssignment,
     classification_claim,
@@ -39,7 +38,14 @@ def test_taxonomy_matches_user_report():
     assert len(data["cases"]) == 36
     assert sum(c["source_kind"] == "github_pr" for c in data["cases"]) == 33
     assert {c["expected_section"] for c in data["cases"]} == {
-        k for k, _ in LEGACY_SECTION_DEFINITIONS
+        "startup_model_prep",
+        "request_scheduling",
+        "prefill",
+        "pd_cache_handoff",
+        "decode",
+        "speculative_decoding",
+        "output_reclamation",
+        "papers",
     }
 
 
@@ -185,7 +191,7 @@ def test_graph_keeps_strict_policy_for_injected_reviewer(card, card_graph_runner
         {"cards": [card], "budgets": {card.card_id: Budget.from_config(card.card_id, guard)}},
         guard,
         reviewer=CoveredReviewer(),
-        profile=ReportProfile(required_report_taxonomy="inference-v1"),
+        profile=ReportProfile(required_report_taxonomy="inference-v2"),
     )["cards"][0]
     assert result.final_status == "escalated"
     assert any(i.field == "report_section" for i in result.review_history[-1].issues)

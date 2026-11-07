@@ -173,7 +173,6 @@
             "pd_transfer",
             "decode",
             "speculative",
-            "output",
             "output_return",
             "resource_reclaim",
             "papers"
@@ -366,10 +365,7 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "enum": [
-        "daily-report-input/0.1",
-        "daily-report-input/0.2"
-      ],
+      "const": "daily-report-input/0.2",
       "title": "Schema Version",
       "type": "string"
     },

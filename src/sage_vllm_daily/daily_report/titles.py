@@ -82,46 +82,17 @@ def finalize_title(content, card_id, original=None, polish_title=None):
 
 
 def prepare_batch(batch, polish_title=None):
-    """Complete titles and upgrade unchanged display chapters without guessing v1 output.
-
-    Old reports/inputs remain readable. A legacy merged output chapter must be
-    upgraded upstream from its source evidence before generating current reports.
-    """
-    from sage_vllm_daily.daily_report.assembly import ReportCheckFailed
-
+    """Complete display titles without changing delivered classifications or prose."""
     result = batch.model_copy(deep=True)
     for raw in result.cards:
         key = "display_content" if "display_content" in raw else "report_content"
         content = ReportContent.model_validate(raw[key])
-        assignment = raw.get("report_section")
-        legacy_assignment = (
-            assignment is not None
-            and assignment.get("taxonomy_version", "inference-v1") != "inference-v2"
-        )
-        if content.chapter == "output" or (
-            legacy_assignment and not raw.get("display_needs_review", False)
-        ):
-            raise ReportCheckFailed(
-                "legacy_section_upgrade_required",
-                {"card_id": raw.get("card_id", raw.get("event", {}).get("event_id"))},
-            )
         original = raw.get("title") or raw.get("event", {}).get("title") or content.title_zh
         identity = raw.get("card_id", raw.get("event", {}).get("event_id"))
         content = finalize_title(content, identity, original, polish_title)
-        # Preserve all historical input fields, including its old diagram claims.
-        # Only the separately named display projection is current-format data.
-        if result.schema_version == "daily-report-input/0.1":
-            content.diagram_nodes = (
-                []
-                if content.chapter == "papers" or raw.get("display_needs_review", False)
-                else [content.chapter]
-            )
         raw["display_content"] = content.model_dump(mode="json")
     for pending in result.pending_cards:
-        if pending.content.chapter == "output":
-            raise ReportCheckFailed("legacy_section_upgrade_required", {"card_id": pending.card_id})
         pending.content = finalize_title(
             pending.content, pending.card_id, polish_title=polish_title
         )
-    result.schema_version = "daily-report-input/0.2"
     return DailyReportInput.model_validate(result.model_dump())
