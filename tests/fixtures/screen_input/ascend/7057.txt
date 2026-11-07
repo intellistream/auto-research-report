@@ -1,0 +1,17 @@
+### What this PR does / why we need it?
+
+DeepSeek v3.2 in A2 dual-node configuration intermittently hits `TimeoutError` in `multiproc_executor.get_response` on the first inference step. The root cause is that the upstream vLLM default `VLLM_RPC_TIMEOUT` (10s) is too short for Ascend NPU ACL graph compilation, which can take several minutes for large models in multi-node setups.
+
+This PR adds `_ensure_rpc_timeout` in `check_and_update_config` to:
+- Auto-set `VLLM_RPC_TIMEOUT` to 600000ms (10 min) when not explicitly configured
+- Auto-set `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS` to 600s when not explicitly configured
+- Log appropriate info messages, with extra detail for multi-node configurations
+- Preserve any user-set timeout values (no override if already configured)
+
+The recommended values from the DeepSeek deployment docs (`VLLM_RPC_TIMEOUT=3600000`, `VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=30000`) can still be set explicitly for production deployments.
+
+Fixes https://github.com/vllm-project/vllm-ascend/issues/7015
+
+### Does this PR introduce _any_ user-facing change?
+
+Yes - changes the effective default `VLLM_RPC_TIMEOUT` from 10s (upstream default) to 600s for Ascend NPU deployments. T

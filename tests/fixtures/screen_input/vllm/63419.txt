@@ -1,0 +1,30 @@
+## Overview
+
+ROCm vLLM CI should succeed with `VLLM_ROCM_USE_AITER=1`, since most `vllm serve` commands run with that env var. This PR routes Aiter sigmoid calls to `rocm_aiter_ops.sigmoid_gating` instead of `rocm_aiter_ops.topk_sigmoid` when applicable. This is useful because 
+
++ Aiter will soon deprecate `topk_sigmoid`
++ `rocm_aiter_ops.sigmoid_gating` supports renormalize
+
+## Validation
+
+The test
+```bash
+VLLM_ROCM_USE_AITER=1 pytest tests/kernels/moe/test_fused_topk.py::test_fused_topk -k sigmoid
+```
+now succeeds. Without this PR -- without renormalization -- the test fails with the 96 error messages
+> AssertionError: Tensor-likes are not close!
+
+## Details
+
+`rocm_aiter_ops.topk_gating` already supports sigmoid, so similarly to how softmax is routed to `topk_gating`, sigmoid is routed to `topk_gating`.
+
+---
+
+<details>
+<summary> Pull Request Checklist </summary>
+
+- [ ] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).
+- [X] AI assistance was used during the creation of this PR.
+
+- [X] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.
+- [X] **Testing and V

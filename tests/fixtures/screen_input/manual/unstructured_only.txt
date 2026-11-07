@@ -1,0 +1,6 @@
+# Notes
+
+We changed the scheduler to hand a batch to the engine in one call instead of walking the
+queue per request, and the queue walk is gone.
+
+Nothing here is under a heading the module recognises, so the selection is prose only.
