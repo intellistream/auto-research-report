@@ -1,0 +1,62 @@
+[
+  {
+    "file": "vllm/8424.txt",
+    "repository": "vllm-project/vllm",
+    "pr_number": 8424,
+    "title": "[Kernel] Factor registrations",
+    "source": "tests/fixtures/github/candidates-20261103.json",
+    "body_chars": 1200,
+    "source_complete": false,
+    "note": "captured from the 2026-11-03 search page; bodies were capped at 1200 chars at capture time"
+  },
+  {
+    "file": "vllm/9886.txt",
+    "repository": "vllm-project/vllm",
+    "pr_number": 9886,
+    "title": "[Kernels] Add an inductor pass to rewrite and fuse collective communication ops with gemms",
+    "source": "tests/fixtures/github/candidates-20261103.json",
+    "body_chars": 1200,
+    "source_complete": false,
+    "note": "captured from the 2026-11-03 search page; bodies were capped at 1200 chars at capture time"
+  },
+  {
+    "file": "vllm/63419.txt",
+    "repository": "vllm-project/vllm",
+    "pr_number": 63419,
+    "title": "[ROCm] Migrate Aiter sigmoid to topk_gating",
+    "source": "tests/fixtures/github/candidates-20261103.json",
+    "body_chars": 1200,
+    "source_complete": false,
+    "note": "captured from the 2026-11-03 search page; bodies were capped at 1200 chars at capture time"
+  },
+  {
+    "file": "ascend/7057.txt",
+    "repository": "vllm-project/vllm-ascend",
+    "pr_number": 7057,
+    "title": "[BugFix][Platform] Fix DeepSeek v3.2 A2 multi-node TimeoutError by ensuring sufficient RPC timeout",
+    "source": "tests/fixtures/github/candidates-20261103-ascend.json",
+    "body_chars": 1200,
+    "source_complete": false,
+    "note": "captured from the 2026-11-03 search page; bodies were capped at 1200 chars at capture time"
+  },
+  {
+    "file": "ascend/20714.txt",
+    "repository": "vllm-project/vllm-ascend",
+    "pr_number": 20714,
+    "title": "[Doc]Update Qwen3.5-27B & Qwen3.6-27B documentation",
+    "source": "tests/fixtures/github/candidates-20261103-ascend.json",
+    "body_chars": 1186,
+    "source_complete": false,
+    "note": "captured from the 2026-11-03 search page; bodies were capped at 1200 chars at capture time"
+  },
+  {
+    "file": "ascend/20789.txt",
+    "repository": "vllm-project/vllm-ascend",
+    "pr_number": 20789,
+    "title": "[Feature] Align adaptive verification backend interfaces with upstream vLLM",
+    "source": "tests/fixtures/github/candidates-20261103-ascend.json",
+    "body_chars": 1118,
+    "source_complete": false,
+    "note": "captured from the 2026-11-03 search page; bodies were capped at 1200 chars at capture time"
+  }
+]

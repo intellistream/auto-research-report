@@ -1,0 +1,20 @@
+This change moves the scheduler's block-table lookup from a linear scan to an index keyed by
+request id, which removes a per-step scan whose cost grew with the number of concurrent
+requests. The scan was cheap at eight requests and expensive at two hundred; the index keeps
+the cost flat. Nothing about batching, eviction or preemption changes, and the ordering of
+requests inside a batch is preserved, so the emitted tokens are unchanged for a fixed seed.
+We measured the change on a single node with the production workload trace and saw the
+scheduler step time drop by roughly a third at 256 concurrent requests, with no measurable
+change below 32 requests. The index is rebuilt when the block table is resized and stays
+consistent across preemption. One caveat worth stating up front: the index adds a small
+allocation per request, so at very small batch sizes the step time is marginally worse than
+the scan it replaces, and we did not tune that case. The implementation is deliberately
+narrow: it does not touch the eviction policy, it does not change the public scheduler API,
+and it does not make any assumption about the attention backend. Reviewers who want to check
+the claim can run the scheduler microbenchmark, which now prints both the scan and the index
+path side by side. We kept the old path behind a flag for one release so that a regression
+can be bisected without a revert. The flag defaults to the new path and is documented in the
+scheduler README. There is no behaviour change for requests that never touch the block table,
+which includes all requests served entirely from the prefill path. We expect the benefit to
+grow with concurrency and to be negligible for single-request serving, and the numbers above
+should be read as a scheduler-side measurement rather than an end-to-end throughput claim.
