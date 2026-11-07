@@ -142,6 +142,15 @@ def main() -> int:
         help="Reuse archived successful GitHub responses, including interrupted runs",
     )
     live.add_argument(
+        "--screen-input-policy",
+        choices=["segments", "prefix1800"],
+        default="segments",
+        help=(
+            "How the screening input is built: selected segments (default) or the old "
+            "fixed 1800-character prefix, kept so the two can be compared on one run"
+        ),
+    )
+    live.add_argument(
         "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
     )
     validate = commands.add_parser(
@@ -234,6 +243,7 @@ def main() -> int:
             ),
             reuse_collections=getattr(args, "reuse_collection", []),
             search_plan_directory=getattr(args, "search_plan_directory", None),
+            screen_input_policy=getattr(args, "screen_input_policy", "segments"),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,

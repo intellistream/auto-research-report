@@ -64,6 +64,7 @@ def run_pipeline(
     screen_performance=False,
     reuse_collections=(),
     search_plan_directory=None,
+    screen_input_policy="segments",
     analysis_checkpoint: Path | None = None,
 ) -> Path:
     if daily_report:
@@ -122,6 +123,7 @@ def run_pipeline(
                 search_plan_directory,
                 config=config or ModelConfig.for_report(backend),
                 reuse_roots=reuse_roots,
+                input_policy=screen_input_policy,
             )
             screening = search_plan.get("verdicts", ())
             reuse_roots.append(search_plan_directory)
