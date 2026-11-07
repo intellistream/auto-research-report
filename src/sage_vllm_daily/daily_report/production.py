@@ -109,58 +109,79 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
     )
 
 
-def merged_pr_inventory(collection, root, snapshot, screening=()):
-    from sage_vllm_daily.retrieval.github_normalize import merge_time, query_items
+#: The only two states the report never shows, because both say the merge belongs to
+#: another day. Everything else — including a failure or a budget stop — stays visible so
+#: that nothing disappears from the run without a line in the outcome table.
+OUT_OF_RANGE = ("confirmed_out", "index_out_unverified")
 
+
+def audit_inventory(collection, root):
+    """Every candidate the search pages mentioned, with its evidence and its fate.
+
+    This is the audit view: it is never rendered as the report's candidate list, and it
+    exists so that `report_inventory` can be narrower without being a silent filter.
+    """
+    from sage_vllm_daily.retrieval.candidate_ledger import from_archive
+
+    return from_archive(collection, root)
+
+
+def merged_pr_inventory(collection, root, snapshot, screening=()):
+    """The report's candidate list: one row per candidate that is not dated out of range.
+
+    Sourced from the candidate ledger rather than by re-walking the search pages, so the
+    report and the audit view cannot disagree about who was a candidate. A merge the detail
+    placed outside the window, or one the index placed outside and nobody fetched, is
+    excluded here and kept in the ledger with its evidence; it must not resurface as a
+    pending report item, which is exactly what the old `continue` on a missing discovery
+    allowed.
+    """
+    ledger = audit_inventory(collection, root)
     events = {(event.repository, event.pr_number): event for event in snapshot.events}
     decisions = {row["record_id"]: row for row in screening}
-    discovered = {row.record_id: row for row in collection.discoveries}
-    inventory = {}
-    for query, item in query_items(collection, root):
-        key = (query.repository, item["number"])
-        record_id = f"github:pull:{key[0]}:{key[1]}"
-        discovery = discovered.get(record_id)
-        screen = decisions.get(record_id, {})
-        event = events.get(key)
-        if discovery is None:
-            # A search item can announce an in-window merge whose authoritative
-            # detail places it outside. Normalization excludes that PR from the
-            # report cohort and records the discrepancy in coverage_limitations.
-            # The complete, per-candidate date receipt belongs to Issue #38.
-            if event is not None:
-                raise ValueError("Merged event has no discovery receipt")
+    rows = {entry.record_id: entry for entry in ledger.entries}
+
+    for event in snapshot.events:
+        if event.event_type != "merged":
             continue
-        merge_time_conflict = False
-        if event:
-            try:
-                announced = merge_time(item)
-            except ValueError:
-                # An absent search timestamp is not a conflict with the detail.
-                announced = None
-            merge_time_conflict = announced is not None and event.occurred_at != announced
-        skipped = discovery.resolution == "excluded_by_policy"
-        exclusion_reason = (
-            screen.get("reason") if skipped and screen.get("verdict") == "irrelevant" else None
+        entry = rows.get(f"github:pull:{event.repository}:{event.pr_number}")
+        if entry is None or entry.date_state != "confirmed_in":
+            raise ValueError("Merged event has no confirmed ledger row")
+
+    inventory = {}
+    for entry in ledger.entries:
+        if entry.disposition in OUT_OF_RANGE:
+            continue
+        key = (entry.repository, entry.number)
+        event = events.get(key)
+        decision = decisions.get(entry.record_id, {})
+        # The index announced a different merge instant than the detail proved. Only a
+        # detail timestamp decides eligibility, but the disagreement is worth a note.
+        conflict = (
+            entry.index_merged_at is not None
+            and entry.detail_merged_at is not None
+            and entry.index_merged_at != entry.detail_merged_at
         )
+        excluded = entry.disposition == "screened_out"
+        reason = decision.get("reason") if excluded else None
         inventory[key] = PRCandidate(
-            repository=key[0],
-            pr_number=key[1],
-            title=item["title"],
-            event_id=record_id if event else None,
-            screening=screen.get(
-                "verdict",
-                "uncertain" if discovery.candidate_decision and not exclusion_reason else None,
-            ),
-            exclusion_reason=exclusion_reason,
+            repository=entry.repository,
+            pr_number=entry.number,
+            title=entry.title or f"PR #{entry.number}",
+            event_id=entry.record_id if event else None,
+            screening=None if entry.screening == "not_screened" else entry.screening,
+            exclusion_reason=reason,
             source_issue=(
-                "PR 详情采集失败"
-                if discovery.resolution == "fetch_failed"
+                f"PR 详情采集失败（{entry.failure}）"
+                if entry.disposition == "failed"
+                else "采集预算中断，未完成详情或扇出"
+                if entry.disposition == "budget_stopped"
                 else "缺少原筛选回执，需核查排除依据"
-                if skipped and not exclusion_reason
+                if excluded and not reason
                 else "合入事件未在详情中核实"
-                if not event and not exclusion_reason
+                if event is None and not excluded
                 else "搜索索引与PR详情合入时间不一致；以详情为准"
-                if merge_time_conflict
+                if conflict
                 else None
             ),
         )

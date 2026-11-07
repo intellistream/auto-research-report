@@ -120,3 +120,45 @@ repo:<repo> is:pr merged:START..END_MINUS_ONE_SECOND
 `candidate_policy`（`all` / `performance-v1` / `selected-v1`）是**唯一**的候选筛选器，`performance_profile` 与 `retrieval/relevance.py` 已从本分支移除——那是 PR #31 的独立议题。合并窗口与 `performance-v1` 互斥，由契约校验直接拒绝：完整合并清单不能被按分数取 Top‑N 的筛选器削掉，两者叠加就会二次误筛。
 
 - **`complete` 的含义随之收窄**：它只表示"声明窗口内合并的 PR 已采集完成"，不表示仓库当天没有别的活动——未合并 PR 的评论、评审、提交不在范围内。这条限制固定写入 `coverage_limitations`。
+
+### 候选台账 `candidate-ledger.json`
+
+`discoveries.jsonl` 只记录走到扇出的候选，`coverage_limitations` 只记数字。两者都无法回答"搜索页提到过的那 N 个 PR 各自怎么了"。归档因此多一个文件：
+
+```text
+<archive>/candidate-ledger.json      # 每个唯一 (repository, number) 一行，含证据与结局
+<archive>/manifest.json              # files 中列出并哈希该文件；另有 candidate_ledger 摘要
+```
+
+**它是派生视图，不是新的事实来源。** `build(bundle, root)` 只读归档里的搜索响应、详情响应、`failures`、`discoveries` 与 `request.sources[].screening_receipts`，不读临时目录、不联网、不调用模型。因此 `save_collection` 会先写它、再算 manifest 哈希；`replay_collection` 会重新推导并与归档逐字段比对。**manifest 只能证明字节没变，证明不了台账与证据一致**，所以两者都要。
+
+两轴一态：
+
+| 字段 | 取值 | 含义 |
+| --- | --- | --- |
+| `index_date` | `in` / `out` / `unknown` | 搜索页自己说的合并日期，只是观察 |
+| `detail_date` | `in` / `out` / `unmerged` / `invalid` / `absent` | 详情 `merged_at`，唯一的准入依据 |
+| `date_state` | `confirmed_in` / `confirmed_out` / `index_only_in` / `index_only_out` / `unresolved` | 派生 |
+
+`index_only_in` = "索引说在窗口内，但详情从未取过"。它**不是**已确认的合并，报告不得据此声称已合入。`index_only_out` 同理：它是**未经验证**的排除，绝不并入 `confirmed_out`。
+
+`disposition` 是唯一当前业务状态，由这两轴加 `screening` / `policy` / `failure` / `budget_stopped` 派生，并在 `CandidateEntry` 的 validator 里重算比对——手改一行让它显得更有利，会先被模型拒绝，再被回放拒绝。
+
+| disposition | 含义 |
+| --- | --- |
+| `confirmed_out` | 详情证明合并在窗口外 |
+| `index_out_unverified` | 索引说窗口外，未取详情 |
+| `failed` | 有失败记录（身份不符、时间非法、详情缺失） |
+| `screened_out` | 相关性判定为无关，或被 `candidate_policy` 排除 |
+| `budget_stopped` | 预算在读完该候选前停止 |
+| `retained` | 判定相关/不确定，等待分析 |
+| `not_screened` | 日期已确认，没有筛选结论 |
+| `date_unconfirmed` | 日期问题未解决，且没有其它结论 |
+
+三条轴各自对所有候选做一次划分（`date_states` / `dispositions` / `screening` 三个计数，写盘前校验总和等于候选数），因此"全部唯一候选 = 范围外 + 日期未解决 + 日期已确认"可以直接从归档算出来。
+
+**报告只排除两种状态**：`confirmed_out` 与 `index_out_unverified`。其余状态（含 `failed`、`budget_stopped`、`screened_out`）都进报告清单，作为 pending / excluded 行出现——否则一次详情失败会从报告里消失。`audit_inventory` 永远返回全部候选，`merged_pr_inventory` 只返回报告行，两者读同一个台账。
+
+`discovery_complete` 与 `complete_merge_discovery` 是两个问题：前者说"搜索发现本身完整"（每条 `merged` 查询都 `complete`，且没有读不出的响应），后者仍是 #34 的定义（`source_outcomes` 判定的合并集合完整）。台账不改后者。
+
+旧归档没有这个文件：`replay_collection` 仅在 manifest 列出它时才校验（源码里 `LEDGER_FILE in manifest["files"]`），因此 1.0/1.1 历史归档原样可读；`activity` 范围的请求得到空台账加一条说明，不猜合并日期。
