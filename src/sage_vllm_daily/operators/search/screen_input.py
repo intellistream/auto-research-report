@@ -190,13 +190,6 @@ _SEPARATOR = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
 _TEMPLATE_HTML = re.compile(r"\s*</?(?:p|ul|ol|li|h[1-6])[ >/]", re.I)
 _PING = re.compile(r"^\s*(?:cc|/cc)\s+@", re.I)
 _SENTENCE = re.compile(r"[^。！？!?.]*(?:[。！？!?]+|\.(?=\s|$)|$)")
-#: A sentence worth protecting from a mid-segment cut. Negations and rollbacks change the
-#: meaning of a claim, so they are re-admitted after the greedy prefix.
-_PROTECTED = re.compile(
-    r"\b(?:not|no|never|only|except|unless|without|revert|rollback|disable|fallback|"
-    r"fail|regress|degrades?|slower)\b|不|仅|只|除|回退|禁用|下降|变慢|未",
-    re.I,
-)
 
 
 @dataclass(frozen=True)

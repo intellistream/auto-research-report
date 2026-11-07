@@ -435,7 +435,7 @@ partition_ok(body, screen) -> bool
 ### 10.4 已知限制
 
 1. 只认 9 个 checklist 标签（从两仓真实语料统计：Ascend 5 个、vLLM 新旧两套各 3/4 个）。作者若在**同名的**标签下写自己的结论，会被当作模板省略——可从 `omitted` 精确复原，但不会进入模型输入。
-2. 段内否定的保序策略有边界：它只有在完整单元装得下时才保留。`negation_and_rollback` 在预算 250 时，段内的 "not used for padded batches" 被丢弃（已记录 `over_budget`），而独立成节的回退说明被保留。取舍写在 `_fit` 的 docstring 里。
+2. 段内（同一 block 内）的否定与回退**没有**特殊优先级：只有"限制/风险"独立成节时才靠自己的份额被保住。`negation_and_rollback` 在预算 250 时，段内的 "not used for padded batches" 被丢弃（已记录 `over_budget`），而独立成节的回退说明被保留。早期版本尝试过"预留额度给否定句"，实测会让机制首句被挤掉（读者拿到一个没有机制的限定），因此放弃；取舍写在 `_fit` 的 docstring 里。
 3. `<details>` 内若出现 `_TEMPLATE_HTML` 未覆盖的标签（如 `<table>`），内容会保留为 `template_residual`，但语义分类可能落不到 `verification`。
 4. 空段落标题（`#### Testing` 后全是模板）会留下十几字符的孤立标题，属于已知噪声，未做后处理。
 5. `material_state` 的 `template_only` 判定依赖 `CORE_KINDS`；一个只有 `other` 段落的正文会被判成 `template_only`，实际是"无结构长文本"，此处语义偏保守。
