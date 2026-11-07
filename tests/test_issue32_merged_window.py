@@ -684,7 +684,6 @@ def test_replay_rejects_duplicate_merge_eligibility_failure(tmp_path):
         )
 
 
-
 @pytest.mark.parametrize(
     "authoritative, expected",
     [
@@ -713,8 +712,7 @@ def test_inventory_detail_time_overrides_search(tmp_path, authoritative, expecte
         assert "以详情为准" in inventory[0].source_issue
     else:
         assert any(
-            "excluded after their detail disagreed" in note
-            for note in bundle.coverage_limitations
+            "excluded after their detail disagreed" in note for note in bundle.coverage_limitations
         )
 
 
