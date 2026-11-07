@@ -119,18 +119,25 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
     for query, item in query_items(collection, root):
         key = (query.repository, item["number"])
         record_id = f"github:pull:{key[0]}:{key[1]}"
-        discovery = discovered[record_id]
+        discovery = discovered.get(record_id)
         screen = decisions.get(record_id, {})
         event = events.get(key)
+        if discovery is None:
+            # A search item can announce an in-window merge whose authoritative
+            # detail places it outside. Normalization excludes that PR from the
+            # report cohort and records the discrepancy in coverage_limitations.
+            # The complete, per-candidate date receipt belongs to Issue #38.
+            if event is not None:
+                raise ValueError("Merged event has no discovery receipt")
+            continue
+        merge_time_conflict = False
         if event:
             try:
                 announced = merge_time(item)
             except ValueError:
-                # A search item may omit merge time; the detail-derived event is the
-                # authority, so there is nothing to disagree with.
+                # An absent search timestamp is not a conflict with the detail.
                 announced = None
-            if announced is not None and event.occurred_at != announced:
-                raise ValueError("PR detail and discovery disagree about the merge time")
+            merge_time_conflict = announced is not None and event.occurred_at != announced
         skipped = discovery.resolution == "excluded_by_policy"
         exclusion_reason = (
             screen.get("reason") if skipped and screen.get("verdict") == "irrelevant" else None
@@ -152,6 +159,8 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
                 if skipped and not exclusion_reason
                 else "合入事件未在详情中核实"
                 if not event and not exclusion_reason
+                else "搜索索引与PR详情合入时间不一致；以详情为准"
+                if merge_time_conflict
                 else None
             ),
         )
