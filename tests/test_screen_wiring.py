@@ -358,3 +358,29 @@ def test_the_legacy_policy_still_produces_the_old_row(tmp_path, patched_llm):
     assert "segments" not in row and row["body"] and "body_truncated" in row
     assert plan["screening"]["input_policy"] == "prefix1800"
     assert request.sources[0].screening_receipts[0].policy_version == "model-screen-v1"
+
+
+class FailingHarness:
+    """A model outage: the call never returns an answer."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def run_structured(self, role, prompt, user, schema, budget):
+        raise planning.HarnessError("protocol failure")
+
+
+def test_a_failed_screen_keeps_the_candidate_and_records_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(planning, "LLMClient", FakeLLM)
+    monkeypatch.setattr(planning, "AgentHarness", FailingHarness)
+    with httpx.Client(transport=httpx.MockTransport(day_handler(item()))) as client:
+        request, plan = collect(tmp_path, client=client)
+
+    (receipt,) = request.sources[0].screening_receipts
+    assert receipt.outcome == "failed"
+    assert receipt.verdict == "uncertain"
+    assert receipt.gap.startswith("screening_failed")
+    # The candidate is retained: a model outage must not become an exclusion list.
+    assert request.sources[0].selected_records == [receipt.record_id]
+    assert plan["selected_records"] == [receipt.record_id]
+    assert plan["unverified"] == [receipt.record_id]
