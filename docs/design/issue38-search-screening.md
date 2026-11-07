@@ -492,3 +492,53 @@ partition_ok(body, screen) -> bool
 ### 11.4 未做
 
 S4（`ScreeningReceipt` 公共字段 + `screen_input` 接线）、S5（有界复核）未开始。`planning.py` 仍是 `body[:1800]`。
+
+---
+
+## 12. S3 修正与 S4 交付记录
+
+### 12.1 只把已核实合入当作当日 PR
+
+`merged_pr_inventory` 只返回 `date_state == confirmed_in`。其余候选进入 `report_diagnostics`，
+第一字段是 `date_state`，理由以"日期未确认"或"日期已核实"开头。`daily.py` 把诊断写进
+`pr-inventory.json` 的 `diagnostics`，并给 `snapshot.collection_notes` 追加一行汇总，因此
+报告正文也能看到"另有 N 个候选未进入本日清单"。
+
+筛选理由改从归档里的 `GitHubSource.screening_receipts` 取；外部 plan 只用于核对：
+候选不在台账、回执缺失、verdict 不一致都直接报错。这样 `--collection` 独立出稿与
+`run --collect` 走同一条判据。
+
+台账加两条自证：`discovery_complete` 要求每个配置仓库都被扫过（split 父查询不算叶子）；
+`candidate-ledger.json`、manifest 的 `files` 条目与 `candidate_ledger` 摘要三件套必须同时
+存在或同时缺失，否则回放拒绝——删文件再删条目不能把新归档伪装成旧归档。
+
+### 12.2 S4：屏幕输入与回执
+
+| 项 | 实现 |
+| --- | --- |
+| 输入 | `prepare()` 的 segments（带 id/kind/offset/digest），替换 `body[:1800]` |
+| 旧策略 | `input_policy="prefix1800"`，行与 wire 与旧代码逐字节一致，可作 A/B 对照臂 |
+| 来源完整性 | `proven_source()`：缓存详情相等→`True`，严格前缀→`False`，其余→`None`（`source_unknown`） |
+| 模型输出 | `object/action/consequence/gap + citations[{segment,quote}]` |
+| 定位 | `resolve_citation()` 算 offset 与 sha256；引用无效不得排除 |
+| 失败 | `outcome="failed"`，候选保留；只写 `.failed.json`，不写成功检查点 |
+| 检查点 | 存模型原始答案，加载时重新校验；摘要含 rows/prompt/inference/RULE_VERSION |
+| 回执 | `outcome` 与 `verdict` 正交；唯一自动排除 `judged + irrelevant` |
+
+### 12.3 A/B 输入覆盖（实测，非估算）
+
+| 夹具 | 正文 | 前缀发送 | 其中模板 | 选取后发送 | 其中模板 | 前缀看不到的正文 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| vllm/8424 | 1200 | 1200 | 1008 | 122 | 0 | 0 |
+| vllm/9886 | 1200 | 1200 | 0 | 1138 | 0 | 0 |
+| vllm/63419 | 1200 | 1200 | 325 | 845 | 0 | 0 |
+| ascend/7057 | 1200 | 1200 | 0 | 1200 | 0 | 0 |
+| ascend/20714 | 1186 | 1186 | 955 | 224 | 0 | 0 |
+| ascend/20789 | 1118 | 1118 | 955 | 156 | 0 | 0 |
+| 六份合计 | — | 7104 | **3243** | 3685 | **0** | 0 |
+| 人工 long_prose | 1824 | 1800 | 0 | 1824 | 0 | 24 |
+| 人工 mechanism_in_tail | 1958 | 1800 | 0 | 1958 | 0 | 158 |
+
+结论只能说到这里：**真实抓取的 3243 字符模板不再进入模型输入（占六份前缀的 46%），
+而前缀看不到的正文只出现在人工长文本（182 字符）**。现有归档全部 ≤1200 字符，因此
+本表**不能**证明召回改善——它证明的是噪声与可定位性。召回必须等完整冻结日。
