@@ -530,6 +530,18 @@ def test_fixed_pr_keeps_supported_prose_through_word(
         elif "draft" in payload:
             assert all(payload["draft"][field] == text for field, text in plain.items())
             output = {key: {"ok": True, "reason": "忠实于底稿"} for key in payload["draft"]}
+        elif set(payload) == {"sources"}:
+            output = {"facts": [{"fact": plain["problem"], "quote": payload["sources"][0][:12]}]}
+        elif "claims" in payload:
+            output = {
+                key: {
+                    "source_fact": "来源事实",
+                    "claim_fact": "草稿事实",
+                    "ok": True,
+                    "quote": payload["sources"][0][:12],
+                }
+                for key in payload["claims"]
+            }
         elif "fields" in payload:
             output = {"title_zh": title, **fields}
         else:
@@ -613,6 +625,48 @@ def test_pending_effect_review_is_not_rewritten_as_missing_material(card):
     (entry,) = batch.pending_cards
     assert entry.content.effects_and_limits == "现有结果与适用条件仍待核对。"
     assert entry.needs_review
+
+
+def test_pending_source_correction_reaches_word_and_replays_without_changing_card(card, tmp_path):
+    from sage_vllm_daily.daily_report.generation import ReplayGenerator
+
+    passed(card, "resource_reclaim")
+    card.review_status, card.final_status = "escalated", "escalated"
+    card.analysis.problem = "已经转存的块先被淘汰。"
+    card.evidence_items[0].text = "The CPU-held blocks outlive the blocks not held by the CPU."
+    original = card.model_dump(mode="json")
+    corrected = "已经转存的块保留更久，尚未转存的块先被淘汰。"
+
+    class SourceGenerator(Generator):
+        reader_view = True
+        plain_chinese = True
+
+        def polish_entry(self, _id, _material):
+            return None
+
+        def ground_pending(self, _id, fields, sources):
+            assert fields["problem"] == card.analysis.problem
+            assert card.evidence_items[0].text in sources
+            return {"problem": corrected}
+
+    out = export(tmp_path, [card], SourceGenerator(), legacy=False)
+    assert json.loads((out / "cards.jsonl").read_text("utf-8")) == original
+    assert card.model_dump(mode="json") == original
+    responses = json.loads((out / "responses.json").read_text("utf-8"))
+    assert responses["pending_prose"][card.card_id] == {"problem": corrected}
+    replay = run_daily_report(
+        tmp_path / "cards.jsonl",
+        tmp_path / "replay",
+        ReplayGenerator(responses),
+        day=DAY,
+        synthetic=True,
+    )
+    assert (out / "report.md").read_bytes() == (replay / "report.md").read_bytes()
+    for output in (out, replay):
+        with ZipFile(output / "report.docx") as archive:
+            word = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
+        assert corrected in word and card.analysis.problem not in word
+        assert word.count("需要人工核查。") == 1
 
 
 def test_body_is_plain_prose_with_paragraph_boundaries(card):

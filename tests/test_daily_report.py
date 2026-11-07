@@ -1,6 +1,7 @@
 """Report-only chain regressions. Fixtures are synthetic; no personal key or HTTP."""
 
 import copy
+import html
 import json
 from pathlib import Path
 
@@ -211,7 +212,7 @@ def test_same_card_can_be_regrouped_for_changed_peer_batch():
     assert "## 四 请求接入与调度\n\n" + second.chapters[1].intro in markdown(second)
 
 
-def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
+def test_model_transport_uses_chapter_only_sources_and_independent_fact_review():
     batch, replies = fixture()
     requests = []
 
@@ -219,7 +220,18 @@ def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
         payload = json.loads(request.content)
         requests.append(payload)
         text = payload["messages"][1]["content"]
-        if "daily-summary" in text:
+        if ":facts" in text.split("\n", 1)[0]:
+            fact_input = json.loads(html.unescape(text.split("\n", 1)[1].rsplit("\n", 1)[0]))
+            result = {
+                key: {
+                    "source_fact": "来源事实",
+                    "claim_fact": "草稿事实",
+                    "ok": True,
+                    "quote": fact_input["sources"][0][:12],
+                }
+                for key in fact_input["claims"]
+            }
+        elif "daily-summary" in text:
             result = replies["summary"]
         else:
             key = next(
@@ -250,16 +262,15 @@ def test_model_transport_uses_chapter_only_minimal_json_and_no_review():
         api_key="offline-key",
     ) as client:
         report = assemble(batch, ModelGenerator(client))
-        assert len(requests) == 7
+        assert len(requests) == 14
         assert all("tools" not in p for p in requests)
         assert report.summary == replies["summary"]
-        assert "Final JSON schema" not in requests[-1]["messages"][0]["content"]
-        assert "支持身份" not in requests[-1]["messages"][1]["content"]
-        import html
+        assert "Final JSON schema" not in requests[-2]["messages"][0]["content"]
+        assert "支持身份" not in requests[-2]["messages"][1]["content"]
 
         supplied = json.loads(
             html.unescape(
-                requests[-1]["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
+                requests[-2]["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
             )
         )
         assert set(supplied) == {"entries"}
@@ -314,6 +325,152 @@ def test_live_group_retries_partition_and_keeps_every_card_on_failure():
     assert generator.fallbacks == [
         {"stage": "group:scheduling", "reason": "group_members_not_exact_partition"}
     ]
+
+
+def test_pending_prose_rechecks_order_and_repairs_only_the_rejected_field(monkeypatch):
+    generator = ModelGenerator(None)
+    evidence = "The blocks already held by the CPU outlive newer blocks it does not hold."
+    correct = "已经转存到 CPU 的块留得更久，分配器先淘汰尚未转存的新块。"
+    fields = {
+        "problem": "分配器先淘汰已经转存到 CPU 的块。",
+        "optimization": "调整缓存块的释放顺序。",
+    }
+    replies = [
+        {"facts": [{"fact": correct, "quote": evidence}]},
+        {
+            "problem": {
+                "source_fact": "来源事实",
+                "claim_fact": "草稿事实",
+                "ok": False,
+                "quote": "",
+            },
+            "optimization": {
+                "source_fact": "来源事实",
+                "claim_fact": "草稿事实",
+                "ok": True,
+                "quote": evidence,
+            },
+        },
+        {"problem": correct},
+        {
+            "problem": {
+                "source_fact": "来源事实",
+                "claim_fact": "草稿事实",
+                "ok": True,
+                "quote": evidence,
+            }
+        },
+    ]
+    payloads = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        payloads.append(payload)
+        return json.dumps(replies[len(payloads) - 1])
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.ground_pending("cache-order", fields, [evidence]) == {"problem": correct}
+    assert payloads[0] == {"sources": [evidence]}
+    assert payloads[2]["fields"] == {"problem": ""}
+    assert payloads[-1]["claims"] == {"problem": correct}
+    assert generator.fallbacks == []
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    ["整个模块的耗时由数百毫秒降到个位数毫秒。", "整个模块快了几倍。", "整个模块快了数倍。"],
+)
+def test_summary_cannot_transfer_measurements_between_modules(monkeypatch, wrong):
+    generator = ModelGenerator(None)
+    entries = [
+        {
+            "title": "按需加载依赖",
+            "effects_and_limits": "子模块降至 5.6–9.2 ms，整个模块仍需 3864–4364 ms。",
+        }
+    ]
+    safe = "本次收录关注配置加载时的依赖开销，改动减少运行时不需要的导入。"
+    calls = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return wrong
+        if prompt == "summary":
+            assert "具体测量留给正文" in kwargs["correction"]
+            return safe
+        assert payload["claims"] == {"summary": safe}
+        return json.dumps(
+            {
+                "summary": {
+                    "source_fact": "来源事实",
+                    "claim_fact": "草稿事实",
+                    "ok": True,
+                    "quote": "按需加载依赖",
+                }
+            }
+        )
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.summarize(entries) == safe
+    assert calls == ["summary", "summary", "fact_review"]
+
+
+@pytest.mark.parametrize("quote", ["not in the evidence", ""])
+def test_unanchored_source_extraction_withholds_only_displayed_fields(monkeypatch, quote):
+    generator = ModelGenerator(None)
+    monkeypatch.setattr(
+        generator,
+        "_generate",
+        lambda *_args, **_kwargs: json.dumps({"facts": [{"fact": "无依据的事实", "quote": quote}]}),
+    )
+    result = generator.ground_pending("one", {"problem": "旧说法"}, ["original evidence"])
+    assert result == {"problem": "原有行为及其影响仍待核对。"}
+    assert generator.fallbacks[-1]["reason"] == "source_fact_unconfirmed"
+
+
+def test_fact_quotes_allow_source_line_breaks_without_changing_words(monkeypatch):
+    generator = ModelGenerator(None)
+    monkeypatch.setattr(
+        generator,
+        "_generate",
+        lambda *_args, **_kwargs: json.dumps(
+            {
+                "problem": {
+                    "source_fact": "来源事实",
+                    "claim_fact": "草稿事实",
+                    "ok": True,
+                    "quote": "A outlives B",
+                }
+            }
+        ),
+    )
+    assert generator._fact_check("one", {"problem": "B 先淘汰"}, ["A\r\noutlives B"]) == {"problem"}
+    assert generator._fact_check("one", {"problem": "B 先淘汰"}, ["A outlives C"]) == set()
+
+
+def test_rejected_chapter_intro_preserves_group_membership(monkeypatch):
+    generator = ModelGenerator(None)
+    groups = [{"title": "调整缓存回收顺序", "card_ids": ["one"]}]
+    card = {"card_id": "one", "title": "调整缓存回收顺序"}
+
+    def generate(prompt, payload, identity, **kwargs):
+        if prompt == "grouping":
+            return json.dumps({"intro": "已经转存的块先被淘汰。", "groups": groups})
+        return json.dumps(
+            {
+                "intro": {
+                    "source_fact": "来源事实",
+                    "claim_fact": "草稿事实",
+                    "ok": True,
+                    "quote": "无法在来源中定位的引文",
+                }
+            }
+        )
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    reply = generator.group("resource_reclaim", [card])
+    assert reply.groups[0].card_ids == ["one"]
+    assert "淘汰" not in reply.intro
+    assert generator.fallbacks[-1]["reason"] == "source_fact_unconfirmed"
 
 
 @pytest.mark.parametrize("failure", [None, "reading_order", "cross_field", "review"])

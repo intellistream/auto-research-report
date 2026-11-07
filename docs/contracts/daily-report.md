@@ -1,6 +1,6 @@
 # 已交付 Card 的日报组装接口
 
-核对日期：2026-11-07。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，冻结响应 `daily-report-responses/0.3`。开发阶段统一使用当前版本，不提供旧分类、旧输入或旧报告的读取和迁移。
+核对日期：2026-11-08。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，冻结响应 `daily-report-responses/0.3`。开发阶段统一使用当前版本，不提供旧分类、旧输入或旧报告的读取和迁移。
 
 ## 上游一级分类
 
@@ -50,10 +50,12 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 程序先按工作身份排序，再每章调用一次分组模型。工程章返回 `{"intro":"当天单段导语","groups":[{"title":"动态二级标题","card_ids":["当前章标识"]}]}`；空章不调用，论文只返回 intro 与空 groups。模型不返回一级类、正文、编号或图位置。程序检查覆盖、唯一性、引用合法性与输出格式；组内按身份、组间按最早成员身份排序。分组语义规则见 [grouping.md](../../src/sage_vllm_daily/daily_report/grouping.md)，结构通过不等于语义质量已验证。
 
-归纳单独接收最终章节、最终中文标题和展示正文，排除待处理条目，不接收模型二级组名。模型返回完整中文纯文本，Markdown 整体插入，Word 按空行成段；程序只检查基本格式，不增加归纳模型复核。分组、归纳与标题补全均自动运行，没有日常人工审批节点。
+归纳单独接收最终章节、最终中文标题和展示正文，排除待处理条目。归纳只概括问题和改动方向，测量读数及量级留在条目正文。模型仍返回完整中文纯文本。实时模型组稿对章首导语和归纳增加独立事实核对，须在交付条目中定位逐字依据。核对失败时只替换对应导语或归纳，保留原分组与正文。
+
+对于待核查且已有证据的 Card，实时模型在排版前先仅从原始证据提取至多六项事实，展开对象、相对顺序与测量层级，再核对可见字段。事实与复核均须提供可定位的原文，程序只归一化换行空白，不更改词句。原始证据优先取 PR 正文或论文摘要，总量上限 16000 字符。核对按字段先分别展开来源关系和草稿关系，再作裁定。失败字段至多局部重写和复核一次，返工不携带旧错误句子，仍未确认时按字段说明待核对。待核查状态、原 Card 和审查凭据保留。报告级自动事实复核结果不能替代人工验收。
 
 ## 输出
 
-`report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose 和独立 entry_titles，保存已生成的标题、分组与归纳并绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
+`report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose、entry_titles 和 pending_prose，分别保存正文润色、独立标题及待核查字段的最终替换。分组与归纳保存复核后结果，全部绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
 
 最终输出 Markdown、原生可编辑 Word、flow.svg/png；程序核对文本、链接、字体声明、图图片字节及编号。页面排版由开发验证另外渲染检查，运行时记为 not_checked_by_runtime。成功状态 completed_program_checks 仅表示程序检查完成，始终记录 semantic_quality=not_assessed；待处理、正文失败和标题失败分别记录。未包含自动发布或周期任务。

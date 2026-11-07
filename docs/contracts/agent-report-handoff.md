@@ -1,6 +1,6 @@
 # Agent Card → 报告生成：给 caozhe 的接口
 
-接口核对日期：2026-11-06。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
+接口核对日期：2026-11-07。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
 
 ## 固定一级栏目（已实现）
 
@@ -207,3 +207,7 @@ Card.report_content / UnitPacket 的业务接口保持不变，机制账本在�
 默认上限为单卡 40000 tokens、300 秒、10 次调用及一次局部修复；单请求默认 90 秒，并受剩余总时限约束。`WritingLimits.request_timeout_seconds` 可配置；调用数可配置为 3～12。注入自有 `writing_client` 时沿用该客户端的请求配置，单卡总预算仍生效。分批增加请求数但不增加默认总 token/时间预算，超预算保留待核实。
 
 被明确拒绝的 `mechanism:<ID>:triggers/boundaries` 允许逐槽纠正条件文本及依据，不能减少条目；否则无法修正已有的错误条件。只拒绝整个 unit 不构成任意修改条件的许可，已通过字段仍冻结。程序检查条目保留不等于条件语义保留，修正结果必须重新接受来源审查。非机制条件继续使用原有包含检查。
+
+## 2026-11-07 组稿事实核对
+
+首次分类仍在 AnalyzeEvents 的正文分析前按 inference-v2 提议，第九、第十章分别为输出返回与状态更新、资源回收与缓存保留。独立组稿对有证据的待核查 Card 先提取原文事实，再核对并局部修正展示字段。原 Card、审查结果和写作凭据保持原交接语义。章首导语与本日归纳生成后独立核对，归纳的测量数值与量级留在正文。冻结响应可选 pending_prose 保存最终字段替换，详见[日报契约](daily-report.md)。

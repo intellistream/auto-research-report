@@ -1,6 +1,7 @@
 """Generate group JSON and a complete summary body using the existing safe transport."""
 
 import json
+import re
 from pathlib import Path
 from typing import Protocol
 
@@ -15,12 +16,35 @@ from sage_vllm_daily.daily_report.assembly import (
 )
 from sage_vllm_daily.daily_report.prose import (
     PLAIN_FIELDS,
+    PROSE_FIELDS,
     dense_prose_fields,
     entry_writer_material,
     unexplained_english,
     validate_effect_selection,
     validate_entry_prose,
 )
+
+_MEASUREMENT_IN_SUMMARY = re.compile(
+    r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万亿点]+|[个十百千万]位数|[数几][十百千万亿]?)\s*"
+    r"(?:毫秒|微秒|纳秒|秒|[%％倍]|ms\b|[µu]s\b|ns\b|tok(?:ens)?/s\b)"
+)
+_PENDING_FACT_FALLBACK = {
+    "problem": "原有行为及其影响仍待核对。",
+    "optimization": "改动做法及适用范围仍待核对。",
+    "effects_and_limits": "现有结果与适用条件仍待核对。",
+}
+
+
+def _report_sources(entries):
+    return [
+        "\n".join(entry[key] for key in ("title", "body", *PROSE_FIELDS) if entry.get(key))
+        for entry in entries
+    ]
+
+
+def _source_quote_matches(quote, sources):
+    normalized = " ".join(quote.split())
+    return bool(normalized) and any(normalized in " ".join(source.split()) for source in sources)
 
 
 class Generator(Protocol):
@@ -81,8 +105,126 @@ class ModelGenerator:
                 correction = "\n上一次回复未通过结构校验。只按原始输入重答，严格遵守格式。" + (
                     " 核对每个 card_id 在要求的分组中恰好出现一次。" if prompt == "grouping" else ""
                 )
+                if reason == "summary_measurement_in_overview":
+                    correction = (
+                        "\n上一稿转述了测量数值或量级。只概括问题和改动方向，具体测量留给正文。"
+                    )
         self.fallbacks.append({"stage": identity, "reason": reason})
         return fallback
+
+    def _fact_check(self, identity, claims, sources):
+        try:
+            verdict = json.loads(
+                self._generate(
+                    "fact_review",
+                    {"claims": claims, "sources": sources},
+                    identity,
+                    require_json=True,
+                    role="review",
+                )
+            )
+        except (HarnessError, ValueError):
+            return set()
+        if not isinstance(verdict, dict) or verdict.keys() != claims.keys():
+            return set()
+        return {
+            key
+            for key, row in verdict.items()
+            if isinstance(row, dict)
+            and row.keys() == {"source_fact", "claim_fact", "ok", "quote"}
+            and all(
+                isinstance(row[key], str) and row[key].strip()
+                for key in ("source_fact", "claim_fact")
+            )
+            and row["ok"] is True
+            and isinstance(row["quote"], str)
+            and row["quote"].strip()
+            and _source_quote_matches(row["quote"], sources)
+        }
+
+    def ground_pending(self, card_id, fields, sources):
+        """Recheck displayed draft facts against evidence, including fallback prose."""
+        identity = "pending-facts:" + card_id
+        try:
+            extracted = json.loads(
+                self._generate(
+                    "fact_extract",
+                    {"sources": sources},
+                    identity + ":source",
+                    require_json=True,
+                    role="review",
+                )
+            )
+            facts = extracted.get("facts") if isinstance(extracted, dict) else None
+            if not isinstance(facts, list) or not 1 <= len(facts) <= 6:
+                raise ValueError("invalid source facts")
+            grounded = []
+            for fact in facts:
+                if (
+                    not isinstance(fact, dict)
+                    or fact.keys() != {"fact", "quote"}
+                    or not isinstance(fact["fact"], str)
+                    or not fact["fact"].strip()
+                    or not isinstance(fact["quote"], str)
+                    or not fact["quote"].strip()
+                    or not _source_quote_matches(fact["quote"], sources)
+                ):
+                    continue
+                grounded.append(fact["fact"] + "\n原文依据\n" + fact["quote"])
+            if not grounded:
+                raise ValueError("ungrounded source facts")
+            sources = [*grounded, *sources]
+        except (HarnessError, ValueError):
+            self.fallbacks.append(
+                {"stage": identity + ":source", "reason": "source_fact_unconfirmed"}
+            )
+            return {key: _PENDING_FACT_FALLBACK[key] for key in fields}
+        rejected = fields.keys() - self._fact_check(identity, fields, sources)
+        if not rejected:
+            return {}
+        approved = {}
+        try:
+            repaired = json.loads(
+                self._generate(
+                    "skills/vllm-daily-writing/SKILL",
+                    {
+                        "fields": {key: "" for key in sorted(rejected)},
+                        "sources": sources,
+                        "plain_chinese": True,
+                    },
+                    identity + ":repair",
+                    require_json=True,
+                    correction="\n这是原文核对失败后的局部返工。旧说法已移除，"
+                    "只根据 sources 重写 fields 列出的字段。用自然中文写清哪个对象先发生什么、另一个对象怎样，"
+                    "以及本次改动何时生效。只返回以下扁平 JSON，不能嵌套或加其他字段。"
+                    + json.dumps(
+                        {key: "单段中文正文" for key in sorted(rejected)}, ensure_ascii=False
+                    ),
+                )
+            )
+            if isinstance(repaired, dict) and repaired and repaired.keys() <= rejected:
+                for key, text in repaired.items():
+                    material = {
+                        "fields": {key: text},
+                        "reader_view": True,
+                        "plain_chinese": True,
+                        "repeated_measurements": [],
+                    }
+                    try:
+                        approved.update(validate_entry_prose({key: text}, material, partial=True))
+                    except (TypeError, ValueError):
+                        continue
+        except (HarnessError, ValueError):
+            pass
+        if approved:
+            checked = self._fact_check(identity + ":recheck", approved, sources)
+            approved = {key: text for key, text in approved.items() if key in checked}
+        for key in sorted(rejected - approved.keys()):
+            approved[key] = _PENDING_FACT_FALLBACK[key]
+            self.fallbacks.append(
+                {"stage": f"{identity}:{key}", "reason": "source_fact_unconfirmed"}
+            )
+        return approved
 
     def select_effects(self, card_id, payload):
         unit_ids = [unit["unit_id"] for unit in payload["units"]]
@@ -331,33 +473,56 @@ class ModelGenerator:
                 validate_groups(reply, card_ids)
             return reply
 
-        return self._validated(
+        identity = ("intro:" if intro_only else "group:") + chapter
+        fallback = GroupReply(
+            intro="本章组稿生成待核查，以下按原卡片保留本次已收录条目。",
+            groups=[]
+            if intro_only
+            else [Group(title="已收录更新（分组待核查）", card_ids=card_ids)],
+        )
+        reply = self._validated(
             "grouping",
             {"cards": cards, "intro_only": intro_only},
-            ("intro:" if intro_only else "group:") + chapter,
+            identity,
             validate,
-            GroupReply(
-                intro="本章组稿生成待核查，以下按原卡片保留本次已收录条目。",
-                groups=[]
-                if intro_only
-                else [Group(title="已收录更新（分组待核查）", card_ids=card_ids)],
-            ),
+            fallback,
             require_json=True,
         )
+        if reply is not fallback and "intro" not in self._fact_check(
+            identity + ":facts", {"intro": reply.intro}, _report_sources(cards)
+        ):
+            self.fallbacks.append(
+                {"stage": identity + ":facts", "reason": "source_fact_unconfirmed"}
+            )
+            return reply.model_copy(
+                update={"intro": "本章条目按下列主题展开，具体事实见各条正文。"}
+            )
+        return reply
 
     def summarize(self, entries):
         def validate(text):
             validate_summary(text)
+            if _MEASUREMENT_IN_SUMMARY.search(text):
+                raise ReportCheckFailed("summary_measurement_in_overview", {})
             return text
 
-        return self._validated(
+        fallback = "本日归纳生成待核查。本次已收录条目见各章。"
+        summary = self._validated(
             "summary",
             {"entries": entries},
             "daily-summary",
             validate,
-            "本日归纳生成待核查。本次已收录条目见各章。",
+            fallback,
             require_json=False,
         )
+        if summary != fallback and "summary" not in self._fact_check(
+            "daily-summary:facts", {"summary": summary}, _report_sources(entries)
+        ):
+            self.fallbacks.append(
+                {"stage": "daily-summary:facts", "reason": "source_fact_unconfirmed"}
+            )
+            return fallback
+        return summary
 
 
 class ReplayGenerator:
@@ -366,7 +531,14 @@ class ReplayGenerator:
     def __init__(self, responses: dict):
         if (
             set(responses)
-            - {"effect_selections", "entry_prose", "entry_titles", "reader_view", "plain_chinese"}
+            - {
+                "effect_selections",
+                "entry_prose",
+                "entry_titles",
+                "pending_prose",
+                "reader_view",
+                "plain_chinese",
+            }
             != {"schema_version", "input_sha256", "groups", "summary"}
             or responses["schema_version"] != "daily-report-responses/0.3"
             or not isinstance(responses["groups"], dict)
@@ -374,6 +546,7 @@ class ReplayGenerator:
             or not isinstance(responses.get("effect_selections", {}), dict)
             or not isinstance(responses.get("entry_prose", {}), dict)
             or not isinstance(responses.get("entry_titles", {}), dict)
+            or not isinstance(responses.get("pending_prose", {}), dict)
             or type(responses.get("reader_view", False)) is not bool
             or type(responses.get("plain_chinese", False)) is not bool
         ):
@@ -395,6 +568,9 @@ class ReplayGenerator:
 
     def polish_title(self, card_id, material):
         return self.responses.get("entry_titles", {}).get(card_id)
+
+    def ground_pending(self, card_id, fields, sources):
+        return self.responses.get("pending_prose", {}).get(card_id, {})
 
     def group(self, chapter, cards):
         self.calls.append((chapter, [c["card_id"] for c in cards]))
