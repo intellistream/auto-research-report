@@ -668,3 +668,109 @@ def test_replay_rejects_duplicate_merge_eligibility_failure(tmp_path):
             tmp_path / "staging",
             adapters=REPLAY_ADAPTERS,
         )
+
+
+def test_merged_report_inventory_uses_detail_merge_time_without_crashing(tmp_path):
+    """Conflicting search and detail dates may not abort the whole daily report."""
+    from test_github_retrieval import pr
+
+    from sage_vllm_daily.daily_report.production import merged_pr_inventory
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection, snapshot_v1
+
+    window = Window.for_day(date(2026, 11, 3))
+    announced = "2026-11-03T08:00:00Z"
+
+    for number, authoritative in (
+        (1, "2026-11-03T08:01:00Z"),  # still within the day
+        (2, "2026-11-03T16:00:00Z"),  # precisely on the next-day boundary
+    ):
+        def responder(request):
+            if request.url.path == "/search/issues":
+                return httpx.Response(
+                    200,
+                    json={
+                        "total_count": 1,
+                        "incomplete_results": False,
+                        "items": [{
+                            "number": number,
+                            "title": "Reduce inference overhead",
+                            "pull_request": {"merged_at": announced},
+                        }],
+                    },
+                )
+            if request.url.path == f"/repos/vllm-project/vllm/pulls/{number}":
+                row = pr(number)
+                row.update(
+                    merged_at=authoritative,
+                    closed_at=authoritative,
+                    created_at="2026-11-01T00:00:00Z",
+                )
+                return httpx.Response(200, json=row)
+            return httpx.Response(200, json=[])
+
+        root = tmp_path / str(number)
+        staging = root / "staging"
+        req = RetrievalRequest(
+            window=window,
+            sources=[GitHubSource(
+                repositories=["vllm-project/vllm"],
+                discovery_scope="merged",
+            )],
+        )
+        with httpx.Client(transport=httpx.MockTransport(responder)) as client:
+            bundle = collect_github(
+                req, staging, client=client,
+                now=lambda: datetime(2026, 11, 5, tzinfo=timezone.utc),
+                sleep=lambda _: None,
+            )
+        archive = save_collection(bundle, staging, root / "archive")
+        assert replay_collection(archive) == bundle
+        inventory = merged_pr_inventory(bundle, archive, snapshot_v1(bundle))
+        if number == 1:
+            assert len(inventory) == 1
+            assert inventory[0].event_id
+            assert "以详情为准" in inventory[0].source_issue
+        else:
+            assert inventory == []
+            assert not bundle.records
+            assert any("excluded after their detail disagreed" in note
+                       for note in bundle.coverage_limitations)
+
+
+def test_replay_accepts_legacy_inclusive_merged_archive(tmp_path):
+    """Older mainline merged archives used an inclusive QueryTrace interval."""
+    from sage_vllm_daily.retrieval.contracts import CollectionBundle
+    from sage_vllm_daily.retrieval.search_query import build_query
+    from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+
+    request = RetrievalRequest(
+        window=Window.for_day(date(2026, 11, 6)),
+        sources=[GitHubSource(
+            repositories=["vllm-project/vllm"], discovery_scope="merged",
+        )],
+    )
+    staging = tmp_path / "staging"
+    with httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(
+            200, json={"total_count": 0, "incomplete_results": False, "items": []},
+        )
+    )) as client:
+        bundle = collect_github(
+            request, staging, client=client,
+            now=lambda: datetime(2026, 11, 7, tzinfo=timezone.utc),
+            sleep=lambda _: None,
+        )
+    legacy = bundle.model_dump(mode="json")
+    trace = legacy["queries"][0]
+    trace["end_inclusive"] = trace.pop("end_exclusive")
+    # The legacy collector searched through the declared inclusive end.
+    old_q = build_query(
+        "vllm-project/vllm", "merged",
+        request.window.start, request.window.end_exclusive, exclusive=False,
+    )
+    legacy["raw_responses"][0]["url"] = str(
+        httpx.URL(legacy["raw_responses"][0]["url"]).copy_set_param("q", old_q)
+    )
+    older = CollectionBundle.model_validate(legacy)
+    archive = save_collection(older, staging, tmp_path / "legacy")
+    assert replay_collection(archive) == older
