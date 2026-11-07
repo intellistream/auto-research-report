@@ -11,10 +11,11 @@ _STANDALONE_NUMBER = re.compile(
 )
 PROSE_FIELDS = ("problem", "optimization", "effects_and_limits")
 PLAIN_FIELDS = ("problem", "optimization")
+UNWRITTEN_READER_FIELD = "这一栏的中文说明尚未整理完成，具体内容见来源。"
 PLAIN_TERMS = frozenset(
     "CPU GPU NPU KV Prefill Decode FP8 FP16 FP32 BF16 INT4 INT8 LoRA CUDA ROCm CANN "
     "Triton PyTorch Python Rust JSON HCCL PCIe NVLink SSD TCP HTTP API RoPE Mamba PLE "
-    "vLLM Ascend DeepSeek Qwen GLM Gemma Llama GPT OpenAI MoE KDA GDN DFlash".split()
+    "vLLM vLLM-Ascend Ascend DeepSeek Qwen GLM Gemma Llama GPT OpenAI MoE KDA GDN DFlash".split()
 )
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")
 _MODEL_OR_HARDWARE = re.compile(
@@ -52,12 +53,19 @@ def unexplained_english(text):
     )
 
 
+def source_terms_readable(text, sources):
+    """Allow a short list of literal source names in otherwise Chinese pending prose."""
+    terms = unexplained_english(text)
+    return not terms or (
+        len(terms) <= 2
+        and re.search(r"[\u4e00-\u9fff]", text) is not None
+        and _FILE_PATH.search(text) is None
+        and all(any(term in source for source in sources) for term in terms)
+    )
+
+
 def plain_chinese_fallback(fields):
-    return {
-        key: "这一栏的中文说明尚未整理完成，具体内容见来源。"
-        for key in PLAIN_FIELDS
-        if unexplained_english(fields[key])
-    }
+    return {key: UNWRITTEN_READER_FIELD for key in PLAIN_FIELDS if unexplained_english(fields[key])}
 
 
 def entry_writer_material(material):

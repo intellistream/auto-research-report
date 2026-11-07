@@ -524,8 +524,10 @@ def production_input(
         drafts = [draft for work_id, draft in by_work.items() if work_id not in delivered_work]
     if reader_view and polish_entry:
         from sage_vllm_daily.daily_report.prose import (
+            PLAIN_FIELDS,
             PROSE_FIELDS,
             plain_chinese_fallback,
+            source_terms_readable,
             validate_entry_prose,
         )
 
@@ -583,8 +585,15 @@ def production_input(
                     ):
                         raise ValueError("invalid pending fact replacements")
                     validate_entry_prose(
-                        replacements, {**material, "fields": replacements}, partial=True
+                        replacements,
+                        {**material, "fields": replacements, "plain_chinese": False},
+                        partial=True,
                     )
+                    if plain_chinese and any(
+                        key in PLAIN_FIELDS and not source_terms_readable(text, sources)
+                        for key, text in replacements.items()
+                    ):
+                        raise ValueError("invalid source terms in pending fact replacements")
                     pending.content = pending.content.model_copy(update=replacements)
     from sage_vllm_daily.daily_report.titles import prepare_batch
 

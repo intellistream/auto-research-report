@@ -531,14 +531,16 @@ def test_fixed_pr_keeps_supported_prose_through_word(
             assert all(payload["draft"][field] == text for field, text in plain.items())
             output = {key: {"ok": True, "reason": "忠实于底稿"} for key in payload["draft"]}
         elif set(payload) == {"sources"}:
-            output = {"facts": [{"fact": plain["problem"], "quote": payload["sources"][0][:12]}]}
+            output = {
+                "facts": [{"fact": plain["problem"], "source_id": next(iter(payload["sources"]))}]
+            }
         elif "claims" in payload:
             output = {
                 key: {
                     "source_fact": "来源事实",
                     "claim_fact": "草稿事实",
                     "ok": True,
-                    "quote": payload["sources"][0][:12],
+                    "source_ids": [next(iter(payload["sources"]))],
                 }
                 for key in payload["claims"]
             }
@@ -627,15 +629,21 @@ def test_pending_effect_review_is_not_rewritten_as_missing_material(card):
     assert entry.needs_review
 
 
-def test_pending_source_correction_reaches_word_and_replays_without_changing_card(card, tmp_path):
+@pytest.mark.parametrize("retain_source_term", [False, True])
+def test_pending_source_correction_reaches_word_and_replays_without_changing_card(
+    card, tmp_path, retain_source_term
+):
     from sage_vllm_daily.daily_report.generation import ReplayGenerator
 
     passed(card, "resource_reclaim")
     card.review_status, card.final_status = "escalated", "escalated"
     card.analysis.problem = "已经转存的块先被淘汰。"
     card.evidence_items[0].text = "The CPU-held blocks outlive the blocks not held by the CPU."
-    original = card.model_dump(mode="json")
     corrected = "已经转存的块保留更久，尚未转存的块先被淘汰。"
+    if retain_source_term:
+        card.evidence_items[0].text += " Block release uses free_blocks."
+        corrected += "释放操作通过 free_blocks 执行。"
+    original = card.model_dump(mode="json")
 
     class SourceGenerator(Generator):
         reader_view = True

@@ -16,9 +16,12 @@ from sage_vllm_daily.daily_report.assembly import (
 )
 from sage_vllm_daily.daily_report.prose import (
     PLAIN_FIELDS,
+    PLAIN_TERMS,
     PROSE_FIELDS,
+    UNWRITTEN_READER_FIELD,
     dense_prose_fields,
     entry_writer_material,
+    source_terms_readable,
     unexplained_english,
     validate_effect_selection,
     validate_entry_prose,
@@ -29,22 +32,21 @@ _MEASUREMENT_IN_SUMMARY = re.compile(
     r"(?:毫秒|微秒|纳秒|秒|[%％倍]|ms\b|[µu]s\b|ns\b|tok(?:ens)?/s\b)"
 )
 _PENDING_FACT_FALLBACK = {
-    "problem": "原有行为及其影响仍待核对。",
-    "optimization": "改动做法及适用范围仍待核对。",
-    "effects_and_limits": "现有结果与适用条件仍待核对。",
+    "problem": "问题描述未通过自动核对，具体情况见来源。",
+    "optimization": "改动描述未通过自动核对，具体做法见来源。",
+    "effects_and_limits": "效果描述未通过自动核对，具体结果见来源。",
 }
 
 
+def _numbered_sources(sources):
+    return {f"s{i}": source for i, source in enumerate(sources, 1) if source.strip()}
+
+
 def _report_sources(entries):
-    return [
+    return _numbered_sources(
         "\n".join(entry[key] for key in ("title", "body", *PROSE_FIELDS) if entry.get(key))
         for entry in entries
-    ]
-
-
-def _source_quote_matches(quote, sources):
-    normalized = " ".join(quote.split())
-    return bool(normalized) and any(normalized in " ".join(source.split()) for source in sources)
+    )
 
 
 class Generator(Protocol):
@@ -112,12 +114,14 @@ class ModelGenerator:
         self.fallbacks.append({"stage": identity, "reason": reason})
         return fallback
 
-    def _fact_check(self, identity, claims, sources):
+    def _fact_check(self, identity, claims, sources, *, source_notes=()):
+        if not claims:
+            return set()
         try:
             verdict = json.loads(
                 self._generate(
                     "fact_review",
-                    {"claims": claims, "sources": sources},
+                    {"claims": claims, "sources": sources, "source_notes": source_notes},
                     identity,
                     require_json=True,
                     role="review",
@@ -125,105 +129,141 @@ class ModelGenerator:
             )
         except (HarnessError, ValueError):
             return set()
-        if not isinstance(verdict, dict) or verdict.keys() != claims.keys():
+        if not isinstance(verdict, dict):
             return set()
         return {
             key
             for key, row in verdict.items()
-            if isinstance(row, dict)
-            and row.keys() == {"source_fact", "claim_fact", "ok", "quote"}
+            if key in claims
+            and isinstance(row, dict)
             and all(
-                isinstance(row[key], str) and row[key].strip()
-                for key in ("source_fact", "claim_fact")
+                isinstance(row.get(field), str) and row[field].strip()
+                for field in ("source_fact", "claim_fact")
             )
-            and row["ok"] is True
-            and isinstance(row["quote"], str)
-            and row["quote"].strip()
-            and _source_quote_matches(row["quote"], sources)
+            and row.get("ok") is True
+            and isinstance(row.get("source_ids"), list)
+            and row["source_ids"]
+            and all(isinstance(ref, str) and ref in sources for ref in row["source_ids"])
         }
 
-    def ground_pending(self, card_id, fields, sources):
-        """Recheck displayed draft facts against evidence, including fallback prose."""
-        identity = "pending-facts:" + card_id
+    def _source_notes(self, identity, sources):
         try:
             extracted = json.loads(
                 self._generate(
-                    "fact_extract",
-                    {"sources": sources},
-                    identity + ":source",
-                    require_json=True,
-                    role="review",
+                    "fact_extract", {"sources": sources}, identity, require_json=True, role="review"
                 )
             )
-            facts = extracted.get("facts") if isinstance(extracted, dict) else None
-            if not isinstance(facts, list) or not 1 <= len(facts) <= 6:
-                raise ValueError("invalid source facts")
-            grounded = []
-            for fact in facts:
-                if (
-                    not isinstance(fact, dict)
-                    or fact.keys() != {"fact", "quote"}
-                    or not isinstance(fact["fact"], str)
-                    or not fact["fact"].strip()
-                    or not isinstance(fact["quote"], str)
-                    or not fact["quote"].strip()
-                    or not _source_quote_matches(fact["quote"], sources)
-                ):
-                    continue
-                grounded.append(fact["fact"] + "\n原文依据\n" + fact["quote"])
-            if not grounded:
-                raise ValueError("ungrounded source facts")
-            sources = [*grounded, *sources]
         except (HarnessError, ValueError):
-            self.fallbacks.append(
-                {"stage": identity + ":source", "reason": "source_fact_unconfirmed"}
-            )
-            return {key: _PENDING_FACT_FALLBACK[key] for key in fields}
-        rejected = fields.keys() - self._fact_check(identity, fields, sources)
-        if not rejected:
-            return {}
-        approved = {}
+            return []
+        facts = extracted.get("facts") if isinstance(extracted, dict) else None
+        if not isinstance(facts, list):
+            return []
+        return [
+            {"fact": fact["fact"], "source_id": fact["source_id"]}
+            for fact in facts[:6]
+            if isinstance(fact, dict)
+            and isinstance(fact.get("fact"), str)
+            and fact["fact"].strip()
+            and isinstance(fact.get("source_id"), str)
+            and fact["source_id"] in sources
+        ]
+
+    def _rewrite_pending(self, identity, fields, sources, notes, terms, reviewed, *, compact):
         try:
-            repaired = json.loads(
+            draft = json.loads(
                 self._generate(
-                    "skills/vllm-daily-writing/SKILL",
+                    "pending_prose",
                     {
-                        "fields": {key: "" for key in sorted(rejected)},
+                        "fields": sorted(fields),
                         "sources": sources,
-                        "plain_chinese": True,
+                        "source_notes": [] if compact else notes,
+                        "allowed_reader_terms": sorted(PLAIN_TERMS),
+                        "untranslated_terms": terms,
+                        "reviewed_drafts": reviewed,
                     },
-                    identity + ":repair",
+                    identity,
                     require_json=True,
-                    correction="\n这是原文核对失败后的局部返工。旧说法已移除，"
-                    "只根据 sources 重写 fields 列出的字段。用自然中文写清哪个对象先发生什么、另一个对象怎样，"
-                    "以及本次改动何时生效。只返回以下扁平 JSON，不能嵌套或加其他字段。"
-                    + json.dumps(
-                        {key: "单段中文正文" for key in sorted(rejected)}, ensure_ascii=False
+                    correction=(
+                        "\n每栏缩成一句原文明确支持的核心描述，省去次要机制和未确认的细节。"
+                        "untranslated_terms 中的词全部改用中文用途或动作描述。"
+                        "已有 reviewed_drafts 的栏位只缩写已核对的事实，不重新解释技术细节。"
+                        if compact
+                        else ""
                     ),
                 )
             )
-            if isinstance(repaired, dict) and repaired and repaired.keys() <= rejected:
-                for key, text in repaired.items():
-                    material = {
-                        "fields": {key: text},
-                        "reader_view": True,
-                        "plain_chinese": True,
-                        "repeated_measurements": [],
-                    }
-                    try:
-                        approved.update(validate_entry_prose({key: text}, material, partial=True))
-                    except (TypeError, ValueError):
-                        continue
         except (HarnessError, ValueError):
-            pass
-        if approved:
-            checked = self._fact_check(identity + ":recheck", approved, sources)
-            approved = {key: text for key, text in approved.items() if key in checked}
-        for key in sorted(rejected - approved.keys()):
-            approved[key] = _PENDING_FACT_FALLBACK[key]
-            self.fallbacks.append(
-                {"stage": f"{identity}:{key}", "reason": "source_fact_unconfirmed"}
+            draft = None
+        candidates, rejected = {}, {}
+        for key in sorted(fields):
+            text = draft.get(key) if isinstance(draft, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                rejected[key] = "pending_rewrite_missing_text"
+                continue
+            text = " ".join(text.split())
+            material = {
+                "fields": {key: text},
+                "reader_view": True,
+                "repeated_measurements": [],
+            }
+            try:
+                candidates.update(validate_entry_prose({key: text}, material, partial=True))
+            except ValueError as error:
+                rejected[key] = str(error)
+        return candidates, rejected
+
+    def ground_pending(self, card_id, fields, sources):
+        """Keep supported prose and retry only fields that need a source-based rewrite."""
+        identity = "pending-facts:" + card_id
+        sources = _numbered_sources(
+            paragraph
+            for source in sources
+            for paragraph in re.split(r"(?:\r?\n[ \t]*){2,}", source)
+        )
+        notes = self._source_notes(identity + ":source", sources)
+        claims = {key: text for key, text in fields.items() if text != UNWRITTEN_READER_FIELD}
+        rejected = fields.keys() - self._fact_check(identity, claims, sources, source_notes=notes)
+        approved, supported_with_terms, reasons, terms = {}, {}, {}, {}
+        for stage in ("repair", "simplify"):
+            if not rejected:
+                break
+            draft, reasons = self._rewrite_pending(
+                f"{identity}:{stage}",
+                rejected,
+                sources,
+                notes,
+                terms,
+                supported_with_terms,
+                compact=stage == "simplify",
             )
+            checked = self._fact_check(f"{identity}:{stage}:recheck", draft, sources)
+            terms = {
+                key: words
+                for key in PLAIN_FIELDS
+                if key in draft and (words := unexplained_english(draft[key]))
+            }
+            for key, text in draft.items():
+                if key not in checked:
+                    continue
+                if key not in terms:
+                    approved[key] = text
+                elif key not in supported_with_terms or source_terms_readable(
+                    text, sources.values()
+                ):
+                    supported_with_terms[key] = text
+            rejected -= approved.keys()
+        for key in sorted(rejected):
+            reviewed = supported_with_terms.get(key)
+            retain_terms = reviewed is not None and source_terms_readable(
+                reviewed, sources.values()
+            )
+            approved[key] = reviewed if retain_terms else _PENDING_FACT_FALLBACK[key]
+            reason = reasons.get(key, "source_fact_unconfirmed")
+            if reviewed is not None:
+                reason = (
+                    "pending_source_terms_retained" if retain_terms else "pending_prose_unreadable"
+                )
+            self.fallbacks.append({"stage": f"{identity}:{key}", "reason": reason})
         return approved
 
     def select_effects(self, card_id, payload):
