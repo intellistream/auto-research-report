@@ -684,6 +684,7 @@ def test_merged_report_inventory_uses_detail_merge_time_without_crashing(tmp_pat
         (1, "2026-11-03T08:01:00Z"),  # still within the day
         (2, "2026-11-03T16:00:00Z"),  # precisely on the next-day boundary
     ):
+
         def responder(request):
             if request.url.path == "/search/issues":
                 return httpx.Response(
@@ -691,11 +692,13 @@ def test_merged_report_inventory_uses_detail_merge_time_without_crashing(tmp_pat
                     json={
                         "total_count": 1,
                         "incomplete_results": False,
-                        "items": [{
-                            "number": number,
-                            "title": "Reduce inference overhead",
-                            "pull_request": {"merged_at": announced},
-                        }],
+                        "items": [
+                            {
+                                "number": number,
+                                "title": "Reduce inference overhead",
+                                "pull_request": {"merged_at": announced},
+                            }
+                        ],
                     },
                 )
             if request.url.path == f"/repos/vllm-project/vllm/pulls/{number}":
@@ -712,14 +715,18 @@ def test_merged_report_inventory_uses_detail_merge_time_without_crashing(tmp_pat
         staging = root / "staging"
         req = RetrievalRequest(
             window=window,
-            sources=[GitHubSource(
-                repositories=["vllm-project/vllm"],
-                discovery_scope="merged",
-            )],
+            sources=[
+                GitHubSource(
+                    repositories=["vllm-project/vllm"],
+                    discovery_scope="merged",
+                )
+            ],
         )
         with httpx.Client(transport=httpx.MockTransport(responder)) as client:
             bundle = collect_github(
-                req, staging, client=client,
+                req,
+                staging,
+                client=client,
                 now=lambda: datetime(2026, 11, 5, tzinfo=timezone.utc),
                 sleep=lambda _: None,
             )
@@ -733,8 +740,10 @@ def test_merged_report_inventory_uses_detail_merge_time_without_crashing(tmp_pat
         else:
             assert inventory == []
             assert not bundle.records
-            assert any("excluded after their detail disagreed" in note
-                       for note in bundle.coverage_limitations)
+            assert any(
+                "excluded after their detail disagreed" in note
+                for note in bundle.coverage_limitations
+            )
 
 
 def test_replay_accepts_legacy_inclusive_merged_archive(tmp_path):
@@ -745,18 +754,24 @@ def test_replay_accepts_legacy_inclusive_merged_archive(tmp_path):
 
     request = RetrievalRequest(
         window=Window.for_day(date(2026, 11, 6)),
-        sources=[GitHubSource(
-            repositories=["vllm-project/vllm"], discovery_scope="merged",
-        )],
+        sources=[
+            GitHubSource(
+                repositories=["vllm-project/vllm"], discovery_scope="merged"
+            )
+        ],
     )
     staging = tmp_path / "staging"
-    with httpx.Client(transport=httpx.MockTransport(
-        lambda _: httpx.Response(
-            200, json={"total_count": 0, "incomplete_results": False, "items": []},
+
+    def empty_search(_):
+        return httpx.Response(
+            200, json={"total_count": 0, "incomplete_results": False, "items": []}
         )
-    )) as client:
+
+    with httpx.Client(transport=httpx.MockTransport(empty_search)) as client:
         bundle = collect_github(
-            request, staging, client=client,
+            request,
+            staging,
+            client=client,
             now=lambda: datetime(2026, 11, 7, tzinfo=timezone.utc),
             sleep=lambda _: None,
         )
@@ -765,8 +780,11 @@ def test_replay_accepts_legacy_inclusive_merged_archive(tmp_path):
     trace["end_inclusive"] = trace.pop("end_exclusive")
     # The legacy collector searched through the declared inclusive end.
     old_q = build_query(
-        "vllm-project/vllm", "merged",
-        request.window.start, request.window.end_exclusive, exclusive=False,
+        "vllm-project/vllm",
+        "merged",
+        request.window.start,
+        request.window.end_exclusive,
+        exclusive=False,
     )
     legacy["raw_responses"][0]["url"] = str(
         httpx.URL(legacy["raw_responses"][0]["url"]).copy_set_param("q", old_q)
