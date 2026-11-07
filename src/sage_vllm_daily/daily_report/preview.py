@@ -42,9 +42,8 @@ def preview_input(cards, day, *, selected_events, initial_failures):
             "source_links": [
                 {"label": f"{label} #{card.event.pr_number}", "url": str(card.event.url)}
             ],
-            # A provisional chapter is not a verified execution-position claim.
-            # The report prints its chapter-number correspondence below the figure.
-            "diagram_nodes": [],
+            # Placement follows the delivered chapter, without granting approval.
+            "diagram_nodes": [SECTION_CHAPTER[section.section_id]],
         }
         delivered.append(original)
     notice = (

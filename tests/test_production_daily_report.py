@@ -403,9 +403,7 @@ def test_single_production_graph_to_word(
         number for values in report_value["diagram_numbers"].values() for number in values
     ]
     verified_numbers = [
-        entry["number"]
-        for entry in report_entries
-        if not entry["card"].get("needs_review") and entry["card"]["source_type"] != "paper"
+        entry["number"] for entry in report_entries if entry["card"]["source_type"] != "paper"
     ]
     assert sorted(diagram_numbers) == sorted(verified_numbers)
     assert len(diagram_numbers) == len(set(diagram_numbers))

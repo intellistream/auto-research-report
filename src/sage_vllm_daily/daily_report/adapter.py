@@ -62,11 +62,18 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
             )
         )
     for card in result:
-        expected = (
-            [] if card.needs_review or card.source_type == "paper" else [card.content.chapter]
-        )
+        if (card.source_type == "paper") != (card.content.chapter == "papers"):
+            raise ValueError("paper identity and delivered chapter disagree")
+        if card.content.location_basis != "delivered_chapter" and not card.needs_review:
+            raise ValueError("provisional diagram locations require a review marker")
+        if (
+            card.content.location_basis == "default_scheduling"
+            and card.content.chapter != "scheduling"
+        ):
+            raise ValueError("default diagram location must be scheduling")
+        expected = [] if card.source_type == "paper" else [card.content.chapter]
         if card.content.diagram_nodes != expected:
-            raise ValueError("current input requires a unique verified diagram location")
+            raise ValueError("current input requires a unique chapter diagram location")
     if len({c.card_id for c in result}) != len(result):
         raise ValueError("duplicate Card identity")
     if len({c.work_id for c in result}) != len(result):

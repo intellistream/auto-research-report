@@ -1,0 +1,34 @@
+{
+  "schema_version": "daily-report-responses/0.3",
+  "input_sha256": "8dd5e5da60d6269b6947c394b9450917bdde1753c9750a040c129391fc4900bf",
+  "groups": {
+    "startup": {
+      "intro": "合成样例展示两项模型准备工作。",
+      "groups": [
+        {
+          "title": "准备模型运行依赖",
+          "card_ids": [
+            "s-v",
+            "pending-101"
+          ]
+        }
+      ]
+    },
+    "scheduling": {
+      "intro": "合成样例保留尚缺分类的待核查工作。",
+      "groups": [
+        {
+          "title": "待核对的请求处理",
+          "card_ids": [
+            "pending-102"
+          ]
+        }
+      ]
+    },
+    "papers": {
+      "intro": "合成论文条目继续独立呈现。",
+      "groups": []
+    }
+  },
+  "summary": "合成样例仅归纳已通过的模型准备条目，不代表真实性能结论。"
+}
