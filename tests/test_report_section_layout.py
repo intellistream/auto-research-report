@@ -77,7 +77,7 @@ def test_fixed_registry_empty_chapters_and_summary_interfaces(card):
 
 def test_policy_must_match_layout():
     with pytest.raises(ValidationError, match="review policy"):
-        ReportProfile(layout="inference-v1")
+        ReportProfile(layout="inference-v2")
     data = ReportProfile.inference().model_dump()
     data["sections"] = list(reversed(data["sections"]))
     with pytest.raises(ValidationError, match="registry"):

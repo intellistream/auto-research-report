@@ -34,7 +34,6 @@
         "pd_transfer",
         "decode",
         "speculative",
-        "output",
         "output_return",
         "resource_reclaim",
         "papers"

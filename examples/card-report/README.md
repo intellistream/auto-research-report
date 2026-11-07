@@ -8,7 +8,7 @@
 python examples/card-report/demo.py --output outputs/card-report-handoff-demo
 ```
 
-验证最新十章布局：`python examples/card-report/demo.py --report-layout inference-v1 --output outputs/card-report-inference-demo`。该样例使用明确标注的合成确认分类，仅验证接口和真实报告算子，不是模型分类准确率实验。
+验证当前十一章布局：`python examples/card-report/demo.py --report-layout inference-v2 --output outputs/card-report-inference-demo`。该样例使用明确标注的合成确认分类，仅验证接口和真实报告算子，不是模型分类准确率实验。
 
 示例使用合成材料，无网络、无模型调用。它构造合成通过状态Card，将新正文写入report_content，通过真实CollectCards、RenderDraft、ReportReviewLoopOperator、SaveRun算子，输出cards.jsonl、report.json、report.md及运行记录。目标目录必须不存在；重复运行请指定新目录。
 

@@ -1,4 +1,4 @@
-"""Current titles, explicit taxonomy upgrades and one verified diagram location.
+"""Current titles, current-only taxonomy and one verified diagram location.
 
 All sources/responses are synthetic. These checks make no semantic-quality claim.
 """
@@ -29,10 +29,9 @@ from sage_vllm_daily.contracts.report_sections import (
     valid_section_verification,
 )
 from sage_vllm_daily.daily_report.adapter import adapt_cards
-from sage_vllm_daily.daily_report.assembly import CHAPTERS, ReportCheckFailed, assemble
+from sage_vllm_daily.daily_report.assembly import CHAPTERS, assemble
 from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
 from sage_vllm_daily.daily_report.production import production_input
-from sage_vllm_daily.daily_report.render import markdown
 from sage_vllm_daily.daily_report.titles import TITLE_UNAVAILABLE, finalize_title, prepare_batch
 from sage_vllm_daily.operators.report.write_content import WriteReportCards
 from sage_vllm_daily.orchestration.daily_report import run_daily_report
@@ -275,54 +274,17 @@ def test_title_failure_stays_partial_even_when_inventory_is_fully_included(
     assert written["cards"][0].final_status == "passed"
 
 
-def legacy_assignment(card):
-    return ReportSectionAssignment(
-        taxonomy_version="inference-v1",
-        section_id="output_reclamation",
-        reason="历史合并分类",
-        evidence_item_ids=["body"],
-        status="confirmed",
-    )
-
-
-def test_old_combined_card_is_readable_but_never_implicitly_upgraded(card):
-    passed(card)
-    card.report_section = legacy_assignment(card)
-    card.report_section.verification = SectionVerification(
-        policy_revision="stage-role-v4",
-        model="old",
-        input_digest=section_input_digest(card, card.report_section),
-    )
-    before = card.model_dump()
-    assert valid_section_verification(card)
-    historical = compose_report(
-        DAY,
-        [card],
-        synthetic=True,
-        profile=ReportProfile.inference(taxonomy_version="inference-v1"),
-    )
-    assert any(s.key == "output_reclamation" and s.entries for s in historical.sections)
-    current = compose_report(DAY, [card], synthetic=True, profile=ReportProfile.inference())
-    assert not any(s.entries for s in current.sections)
-    assert "升级" in "".join(current.pending_entries[0].unresolved)
-    assert card.model_dump() == before
-    with pytest.raises(ValueError, match="taxonomy"):
-        ReportSectionAssignment(
-            section_id="output_reclamation", reason="fake", evidence_item_ids=["body"]
-        )
-
-
 @pytest.mark.parametrize(
     "section,supported",
     [("output_return", True), ("resource_reclaim", True), (None, False), ("output_return", False)],
 )
-def test_explicit_upstream_upgrade_reproposes_and_checks_new_evidence(card, section, supported):
+def test_current_classification_is_proposed_and_independently_checked(card, section, supported):
     passed(card)
-    card.report_section = legacy_assignment(card)
+    card.report_section = None
     before = card.model_dump()
     calls = []
 
-    class Upgrade(SectionClassifier):
+    class Classifier(SectionClassifier):
         def _run(self, payload, *, verify=False):
             calls.append(copy.deepcopy(payload))
             span = payload["source_spans"][0]["span_id"]
@@ -339,10 +301,9 @@ def test_explicit_upstream_upgrade_reproposes_and_checks_new_evidence(card, sect
             assert "candidate" not in payload
             return _Proposal(section_id=section, **common)
 
-    result = Upgrade(SimpleNamespace(model="offline"), budget=Budget(card.card_id)).verify(card)
+    result = Classifier(SimpleNamespace(model="offline"), budget=Budget(card.card_id)).verify(card)
     assert len(calls) == (1 if section is None else 2)
     assert result.report_section.taxonomy_version == "inference-v2"
-    assert result.report_section.previous_assignment == before["report_section"]
     assert valid_section_verification(result) == supported
     assert result.report_content == card.report_content and result.analysis == card.analysis
     assert result.final_status == card.final_status and card.model_dump() == before
@@ -350,32 +311,36 @@ def test_explicit_upstream_upgrade_reproposes_and_checks_new_evidence(card, sect
         assert result.report_section.verification.policy_revision == SECTION_POLICY_REVISION
 
 
-def test_legacy_display_input_and_report_read_without_fabricated_current_placement():
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"taxonomy_version": "inference-v1"},
+        {"section_id": "output_reclamation"},
+        {"previous_assignment": {}},
+    ],
+)
+def test_obsolete_classification_fields_are_rejected(change):
+    with pytest.raises(ValueError):
+        ReportSectionAssignment.model_validate(
+            {
+                "section_id": "output_return",
+                "reason": "合成来源依据",
+                "evidence_item_ids": ["body"],
+                **change,
+            }
+        )
+
+
+def test_old_daily_input_and_report_versions_are_rejected():
     value = json.loads(Path("examples/daily-report/input.json").read_text(encoding="utf-8"))
     value["schema_version"] = "daily-report-input/0.1"
-    for raw in value["cards"]:
-        if raw["report_content"]["chapter"] in {"output_return", "resource_reclaim"}:
-            raw["report_content"]["chapter"] = "output"
-    old = DailyReportInput.model_validate(value)
-    assert any(c.content.chapter == "output" for c in adapt_cards(old))
-    with pytest.raises(ReportCheckFailed, match="legacy_section_upgrade_required"):
-        prepare_batch(old)
-    value["cards"] = [raw for raw in value["cards"] if raw["report_content"]["chapter"] != "output"]
-    unchanged = prepare_batch(DailyReportInput.model_validate(value))
-    assert unchanged.schema_version == "daily-report-input/0.2"
-    assert all(
-        c.content.diagram_nodes == ([] if c.source_type == "paper" else [c.content.chapter])
-        for c in adapt_cards(unchanged)
-    )
+    with pytest.raises(ValueError):
+        DailyReportInput.model_validate(value)
+    value["schema_version"] = "daily-report-input/0.2"
     replies = json.loads(Path("examples/daily-report/responses.json").read_text(encoding="utf-8"))
-    report = assemble(unchanged, ReplayGenerator(replies))
-    historical = report.model_dump(mode="json")
-    historical["schema_version"] = "daily-report/0.3"
-    historical["chapters"] = historical["chapters"][:6] + [
-        {"key": "output", "title": "九 输出返回与资源回收", "intro": "", "groups": []},
-        {**historical["chapters"][-1], "title": "十 论文"},
-    ]
-    assert "## 十 论文" in markdown(DailyReport.model_validate(historical))
+    report = assemble(DailyReportInput.model_validate(value), ReplayGenerator(replies))
+    with pytest.raises(ValueError):
+        DailyReport.model_validate({**report.model_dump(), "schema_version": "daily-report/0.3"})
 
 
 def test_rules_and_order_bind_to_the_two_primary_responsibilities():
@@ -392,16 +357,14 @@ def test_current_schema_snapshot_matches_source():
     )
 
 
-def test_updating_old_id_and_version_cannot_reuse_a_historical_receipt(card):
+def test_obsolete_policy_receipt_cannot_confirm_a_current_classification(card):
     passed(card)
-    card.report_section = legacy_assignment(card)
+    card.report_section.section_id = "output_return"
     card.report_section.verification = SectionVerification(
         policy_revision="stage-role-v4",
         model="old",
         input_digest=section_input_digest(card, card.report_section),
     )
-    card.report_section.taxonomy_version = "inference-v2"
-    card.report_section.section_id = "output_return"
     assert not valid_section_verification(card)
     report = compose_report(DAY, [card], synthetic=True, profile=ReportProfile.inference())
     assert report.pending_entries and not any(section.entries for section in report.sections)
@@ -418,8 +381,8 @@ def test_typed_display_projection_cannot_disguise_legacy_source_classification()
     batch = DailyReportInput.model_validate(value)
     with pytest.raises(ValueError, match="current confirmed"):
         adapt_cards(batch)
-    with pytest.raises(ReportCheckFailed, match="legacy_section_upgrade_required"):
-        prepare_batch(batch)
+    with pytest.raises(ValueError, match="current confirmed"):
+        adapt_cards(prepare_batch(batch))
 
 
 @pytest.mark.parametrize("success", [True, False])

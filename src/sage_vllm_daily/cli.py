@@ -167,7 +167,7 @@ def main() -> int:
             help="Continue successful Cards as a partial draft; retain initial failures",
         )
         command.add_argument(
-            "--report-layout", choices=["legacy", "inference-v1", "inference-v2"], default="legacy"
+            "--report-layout", choices=["legacy", "inference-v2"], default="legacy"
         )
         command.add_argument(
             "--max-review-rounds",
@@ -247,7 +247,7 @@ def main() -> int:
             daily_report=args.daily_report,
             daily_report_font_files=args.font_file,
             report_profile=ReportProfile.inference(taxonomy_version=args.report_layout)
-            if args.report_layout in {"inference-v1", "inference-v2"}
+            if args.report_layout == "inference-v2"
             else None,
         )
     except ValidationError:

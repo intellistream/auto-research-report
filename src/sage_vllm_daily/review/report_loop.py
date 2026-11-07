@@ -117,7 +117,7 @@ def rule_review_report(
     if [(s.key, s.title) for s in report.sections] != expected_sections:
         add("栏目名称、顺序或数量不符合 ReportProfile")
     by_id = {card.card_id: card for card in cards}
-    inference = profile.layout in {"inference-v1", "inference-v2"}
+    inference = profile.layout == "inference-v2"
     if inference and canonical.pending_entries:
         add(f"报告存在 {len(canonical.pending_entries)} 张待处理卡片，不能正式放行", "evidence_gap")
     canonical_ids = {entry.card_id for section in canonical.sections for entry in section.entries}

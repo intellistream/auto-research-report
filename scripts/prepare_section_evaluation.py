@@ -18,16 +18,22 @@ from evaluate_report_pair import adapt_case, digest, indexed, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from sage_vllm_daily.contracts.report_sections import (  # noqa: E402
-    LEGACY_SECTION_DEFINITIONS,
-    SECTION_DEFINITIONS,
-)
 from sage_vllm_daily.contracts.stages import PreparedInput  # noqa: E402
 from sage_vllm_daily.schemas import Snapshot  # noqa: E402
 
 NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PR = re.compile(r"https://github\.com/vllm-project/(vllm(?:-ascend)?)/pull/(\d+)(?:[/?#].*)?$")
+HISTORICAL_SECTIONS = (
+    ("startup_model_prep", "三 服务启动与模型准备"),
+    ("request_scheduling", "四 请求接入与调度"),
+    ("prefill", "五 Prefill 输入上下文处理"),
+    ("pd_cache_handoff", "六 P/D 分离部署的缓存交接"),
+    ("decode", "七 Decode 常规生成"),
+    ("speculative_decoding", "八 推测解码"),
+    ("output_reclamation", "九 输出返回与资源回收"),
+    ("papers", "十 论文"),
+)
 DAYS = ("2026-11-02", "2026-11-01")
 
 
@@ -37,7 +43,7 @@ def word_labels(path, day):
         document = ET.fromstring(archive.read("word/document.xml"))
         relationships = ET.fromstring(archive.read("word/_rels/document.xml.rels"))
     links = {r.attrib["Id"]: r.attrib["Target"] for r in relationships}
-    headings = {title: key for key, title in (*LEGACY_SECTION_DEFINITIONS, *SECTION_DEFINITIONS)}
+    headings = {title: key for key, title in HISTORICAL_SECTIONS}
     section, entry = None, None
     labels, papers = {}, []
     for position, paragraph in enumerate(document.findall(".//w:p", NS)):
@@ -82,7 +88,7 @@ def select_heldout(labels, diagnostic, count=9):
         section: sorted(
             k for k, v in labels.items() if k not in diagnostic and v["expected_section"] == section
         )
-        for section, _ in dict((*LEGACY_SECTION_DEFINITIONS, *SECTION_DEFINITIONS)).items()
+        for section, _ in dict(HISTORICAL_SECTIONS).items()
         if section != "papers"
     }
     result = []
