@@ -2,11 +2,13 @@
 
 ## 先看什么
 
+先看[项目基线 v1（2026-11-07）](project-baseline.md)，区分最新分组、现有需求、已核实主干事实与待决事项。过时任务中的当前能力和个人分工不可直接作为新任务依据。
+
 先用[项目目录与依赖边界](contributing/project-layout.md)定位代码、规范导入路径和兼容入口。
 
 新成员先看[四段工作流协作指南](contributing/workflows.md)、[职责与负责人](contributing/ownership.md)、[阶段交接契约](contracts/stages.md)和[离线全链/子流程调试](offline-debugging.md)。具体算子接口继续沿用下面的手册。
 
-Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/agent-report-handoff.md)，包含report_content、完整JSON Schema及可执行样例。
+Agent与报告生成的最新对接：[Card 正文交接接口](contracts/agent-report-handoff.md)，包含report_content、完整JSON Schema及可执行样例。
 
 1. [架构与当前数据流](architecture.md)：主流程、卡片反馈和失败语义；流程图见[项目README](../README.md#当前算子图)，可[打开横向高清图](images/current-operator-graph.svg)。
 2. [算子接口手册](operators/README.md)：按当前图的中文标签、实例名和上下游定位，按五类查19个公共算子类的职责、输入输出、调用与例子。
@@ -29,13 +31,13 @@ Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/a
 | 逐断言绑定与分句审查 | [同源提取、前提保留与有限修订](agent-loop-claims-20261103.md)，区分模型误判、程序验收和服务失败 |
 | 冻结版本与整稿对照 | [同材料复测及完整阅读稿评估](agent-loop-validation-20261103.md)，区分诊断收益与日报质量，不再按少数失败样例叠加规则 |
 | 一级栏目分类在线验证 | [43 个真实 PR 的初判与环路对照](report-section-validation-20261103.md)，含限流恢复、预算失败、漏字段和标签争议；当前未通过上线效果验收 |
-| 日报聚类与组装初版 | [十章格式、字段拼接与优化位置图母版](templates/daily-report/README.md)；已接通生产 Card，参见 [集成命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成) |
+| 日报聚类与组装初版 | [日报格式、字段拼接与优化位置图母版（当前十一章）](templates/daily-report/README.md)；已接通生产 Card，参见 [集成命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成) |
 | 评估 | [examples/eval](../examples/eval/README.md) |
 | 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |
 | 历史分工 | [student-tasks](student-tasks.md)；当前文档维护认领填负责人表 |
 
-现有专题保持原路径；按算子使用时从手册进入，共享字段引用公共结构说明。主链当前输入是快照，采集命令产出的snapshot-v1.json用于交接。
+现有专题保持原路径；按算子使用时从手册进入，共享字段引用公共结构说明。当前支持快照、已有采集包及自动采集入口，具体调用与兼容边界见 README 和 Collect 兼容说明。
 
 ## 技术参考
 

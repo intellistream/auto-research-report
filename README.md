@@ -1,5 +1,7 @@
 # Auto Research Report
 
+当前分工、已有需求、主干事实与待决事项见[项目基线 v1（2026-11-07）](docs/project-baseline.md)。基线记录不等于功能验收；网站设计与未合入论文链仍分别跟踪。
+
 基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报工具。采集包入口先用当日事件筛出 PR，再把同一批次的同一 PR 聚合为一张版本明确的卡片；旧快照入口仍按事件生成卡片。系统整理优化方法、性能结果及适用条件，经过审查后生成日报草稿。
 
 有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。`run --collect` 一条命令完成采集与首次分析（`SearchEvents`），`run --collection` 可复用已有采集包，默认 `run --input` 仍走快照链；旧 `collect` 命令与迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
@@ -178,7 +180,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 代码入口与迁移说明见[项目目录与依赖边界](docs/contributing/project-layout.md)：`orchestration/` 组装生产流程，`operators/` 实现各段算子，`contracts/` 定义交接数据，`devtools/` 提供离线调试与协议导出。旧 `workflow/` 仅保留兼容导出。
 
-协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。MingXuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，Ruicheng 牵头与 Zhe、Changwu 负责 Agent 环路，ziao 负责报告组稿，具体交接见[职责表](docs/contributing/ownership.md)。搜索阶段有两条入口：`run --input` 走标准快照（`SnapshotSource → SelectDailyEvents`），`run --collection` / `run --collect` 走 `SearchEvents`（事件筛选 → 同批次按 PR 聚合 → 选择版本及证据）。arXiv 论文尚未进入首次分析。
+协作开发从[四段工作流指南](docs/contributing/workflows.md)进入。`orchestration/daily.py` 集中组装搜索/输入准备、首次分析、审查/修订、报告四段；实际节点分别位于 `operators/`，业务交接模型在 `contracts/stages.py`，运行时资源位于 `runtime/`。最新分工为：采集组（明轩、世文）、Agent 组（李昶吾、王子澳、张睿诚）、网站组（曹哲）。SearchEvents、AnalyzeEvents 继续由采集组联合交接；各组个人节点及报告生产和网站的细分责任见[职责表](docs/contributing/ownership.md)，未明确的事项保持待定。搜索阶段有两条入口：`run --input` 走标准快照（`SnapshotSource → SelectDailyEvents`），`run --collection` / `run --collect` 走 `SearchEvents`（事件筛选 → 同批次按 PR 聚合 → 选择版本及证据）。arXiv 论文尚未进入首次分析。
 
 新增[离线调试入口](docs/offline-debugging.md)：`sage-daily debug --stage search|analysis|review|report|all` 可按标准 JSON 独立运行子流程；`sage-daily debug --node AnalyzeEvents` 调用已有节点案例。默认不联网，各阶段 JSON 不含运行时预算和连接，重放不能当作生产断点恢复。
 
@@ -190,7 +192,7 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 | --- | --- | --- |
 | **采集（A）** | ① `run --collect` 已串联采集、回放与日报，但尚无一次完整真实采集到日报的端到端验证。② arXiv 已能按日批量发现并与 GitHub 共用一份 `CollectionBundle`，但论文尚未进入日报首次分析；双来源的完整真实运行仍受匿名 GitHub 额度与 arXiv 限流制约，尚无一次双来源全 complete 的实跑记录。③ 同一 PR 的跨日进展没有合并。 | 验证一次真实采集到日报草稿；论文进入每日来源；采集缺口有明确记录 |
 | **分析与评估（B）** | ① 重写成功率低：最近一次 119 次修订中 86 次失败（模型给出与原文相同的文本 28 次；条件其实在证据里，却试图记为“来源未说明” 17 次；记录“来源未说明”时漏写条件名 14 次）。② 正确卡误报 2–3/5，且同一张卡在不同运行中结果会翻转，目前只有单次运行数据。③ 只有 5 张 gold 卡，尚未经课题组审定；vllm-62850 的 gold 卡 `model` 应标注“不适用”。④ 日报主链仍用 v1 证据卡，v2 只用于评估；v2 卡被判“误判为不相关”时生产 Research 还不能重新分析，只能升级到“待核实”（离线评估中这一路径由脚本化 fake 完成，真实能力未验证）。⑤ “不相关”审查尚未用真实模型评估过，会给每张不相关卡增加一次审查调用。 | 修复后放行率明显提高且错误放行保持 0；约 30 张经审定的样本、多次运行的指标区间；主链切换到 v2 |
-| **集成与交付（C）** | ① 真实运行偏慢偏贵（约 50–80k token、30–40 秒/卡），全部串行，没有有界并发；默认预算偏小。② 节点异常仍会导致少量漏检（本次 1 例）。③ 没有持久化恢复、备用后端自动切换、定时调度。④ 报告级 LLM 审查 CLI 未接入；重点排序只按证据等级；Word 导出和发布未做。 | 一份真实日报在可接受时间内完成；中断可恢复；每日定时产出草稿 |
+| **集成与交付（C）** | ① 真实运行偏慢偏贵（约 50–80k token、30–40 秒/卡），全部串行，没有有界并发；默认预算偏小。② 节点异常仍会导致少量漏检（本次 1 例）。③ 没有持久化恢复、备用后端自动切换、定时调度。④ 报告级 LLM 审查 CLI 未接入；重点排序只按证据等级；Word 导出已接入生产日报，公开发布与审核记录仍待完善。 | 一份真实日报在可接受时间内完成；中断可恢复；每日定时产出草稿 |
 | **负责人** | 人工审核入口仍只是 `needs_review` 标记：没有“谁审核、改了什么、发布哪一版”的记录；日报验收口径与模型调用预算待定。 | 审核记录可追溯；每周统计漏报、误报与人工修改时间 |
 
 尚未验证：`parallelism > 1`、FlowNet `loop()`、分布式执行。
