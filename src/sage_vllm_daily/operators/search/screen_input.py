@@ -48,10 +48,13 @@ Material states (most severe first)
 ``absent``            nothing to screen: empty or whitespace-only body.
 ``template_only``     the selection is entirely template residue; no statement survived.
 ``budget_truncated``  core material was dropped to fit ``budget`` (``truncated`` is true).
-``source_truncated``  the caller declared the body incomplete and nothing was dropped here.
+``source_truncated``  the caller knows the body is incomplete; nothing was dropped here.
+``source_unknown``    the caller could not certify completeness either way. Distinct from
+                      ``source_truncated``: unknown is not evidence of a cut, and a receipt
+                      that needs to claim full material must not read this as one.
 ``unstructured``      only prose under unrecognised headings survived — real text, no
                       recognised section, so the caller should read it rather than screen it.
-``complete``          full body, nothing dropped.
+``complete``          the caller certified a full body, and nothing was dropped.
 """
 
 from __future__ import annotations
@@ -94,6 +97,7 @@ MaterialState = Literal[
     "template_only",
     "budget_truncated",
     "source_truncated",
+    "source_unknown",
     "unstructured",
     "complete",
 ]
@@ -241,7 +245,7 @@ class ScreenInput:
     body_sha256: str
     body_chars: int
     budget: int
-    source_complete: bool
+    source_complete: bool | None
     segments: tuple[Segment, ...] = ()
     omitted: tuple[OmittedRange, ...] = ()
     material_state: MaterialState = "complete"
@@ -496,9 +500,16 @@ def prepare(
     repository: str,
     *,
     budget: int = DEFAULT_BUDGET,
-    source_complete: bool = True,
+    source_complete: bool | None = True,
 ) -> ScreenInput:
-    """Select excerpts of ``body`` for screening. Pure, deterministic, replayable."""
+    """Select excerpts of ``body`` for screening. Pure, deterministic, replayable.
+
+    ``source_complete`` is the caller's knowledge about the *source*, not about this
+    selection: ``True`` when the archive can prove the body is whole, ``False`` when it
+    proves it is not, ``None`` when it can prove neither. A production caller that has not
+    compared the body against a detail response should pass ``None`` rather than assume
+    completeness.
+    """
     if budget < 0:
         raise ValueError("budget must not be negative")
     text = body or ""
@@ -618,8 +629,10 @@ def prepare(
         # Prose under an unrecognised heading is still prose. Only a selection made purely
         # of template residue has nothing to screen.
         state = "unstructured" if any(s.kind == "other" for s in segments) else "template_only"
-    elif not source_complete:
+    elif source_complete is False:
         state = "source_truncated"
+    elif source_complete is None:
+        state = "source_unknown"
     return ScreenInput(
         repository=repository,
         rule_version=RULE_VERSION,
@@ -675,3 +688,33 @@ def partition_ok(body: str, screen: ScreenInput) -> bool:
             return False
         cursor = end
     return cursor == len(body)
+
+
+def from_segments(segments: object) -> ScreenInput:
+    """Rebuild a selection from its serialised segments.
+
+    Screening receipts are validated in a different process from the one that prepared the
+    input, so citation lookup cannot rely on the original object. Only the segments matter
+    for that: they carry the absolute offsets the citation resolver needs.
+    """
+    built = tuple(
+        Segment(
+            segment_id=entry["id"],
+            kind=entry["kind"],
+            text=entry["text"],
+            start=entry["start"],
+            end=entry["end"],
+            sha256=entry["sha256"],
+        )
+        for entry in segments or ()
+    )
+    return ScreenInput(
+        repository="",
+        rule_version=RULE_VERSION,
+        body_sha256="0" * 64,
+        body_chars=built[-1].end if built else 0,
+        budget=sum(len(segment.text) for segment in built),
+        source_complete=True,
+        segments=built,
+        material_state="complete",
+    )

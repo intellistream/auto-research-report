@@ -421,7 +421,16 @@ def test_screen_failure_splits_once_retains_every_candidate_and_checkpoints(tmp_
     verdicts = screen(rows)
     assert sizes == [20, 5, 5, 5, 5]
     assert len(verdicts) == 20 and all(v["verdict"] == "uncertain" for v in verdicts)
-    assert screen(rows) == verdicts and len(sizes) == 5
+    assert {v["outcome"] for v in verdicts} == {"failed"}, "a failed screen is not a judgment"
+
+    # The failure is recorded, and no success checkpoint exists. Writing one would let the
+    # next run read a failed screen as a decided one, which is how a model outage becomes a
+    # silent exclusion list.
+    assert list(tmp_path.glob("screen-*.failed.json"))
+    cached = [p for p in tmp_path.glob("screen-*.json") if not p.name.endswith(".failed.json")]
+    assert cached == [], f"a failed screen must not leave a success checkpoint: {cached}"
+    assert screen(rows) == verdicts
+    assert len(sizes) == 10, "the retry must run again rather than replay a checkpoint"
 
 
 def test_default_daily_screening_has_room_for_scope_before_selected_details():
