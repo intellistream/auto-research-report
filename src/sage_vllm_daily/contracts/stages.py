@@ -7,6 +7,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 
 from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.reporting import StructuredReport
+from sage_vllm_daily.retrieval.contracts import ScreeningReceipt
 from sage_vllm_daily.schemas import (
     EvidenceCard,
     EvidenceItem,
@@ -145,6 +146,9 @@ class PreparedInput(Handoff):
     evidence: list[EvidenceAttachment] = Field(default_factory=list)
     evidence_gaps: list[EvidenceGap] = Field(default_factory=list)
     omitted: list[OmittedMaterial] = Field(default_factory=list)
+    # Only retained decisions cross this boundary.  The complete inventory and
+    # irrelevant receipts remain in the archived selection plan/request.
+    screening: list[ScreeningReceipt] = Field(default_factory=list)
     # `event.body` is a verbatim single material only on the legacy snapshot path;
     # `snapshot_v1` joins several materials into one string.
     body_semantics: Literal["single_material", "flattened_summary"] = "single_material"
@@ -256,6 +260,18 @@ class PreparedInput(Handoff):
                 raise ValueError("An event with a gap already lists what it lacks")
         return self
 
+    @model_validator(mode="after")
+    def screening_accounted(self):
+        if not self.screening:
+            return self  # Legacy snapshots and collections have no receipt field.
+        selected = self.analysis_ids()
+        ids = [receipt.record_id for receipt in self.screening]
+        if len(ids) != len(set(ids)) or set(ids) != selected:
+            raise ValueError("Screening receipts must cover every analysis input exactly once")
+        if any(receipt.verdict == "irrelevant" for receipt in self.screening):
+            raise ValueError("Irrelevant screening receipts cannot enter analysis")
+        return self
+
     def evidence_index(self) -> dict[str, list[EvidenceItem]]:
         """Internal index: event -> its evidence items, in declared order."""
         index: dict[str, list[EvidenceItem]] = {}
@@ -267,11 +283,41 @@ class PreparedInput(Handoff):
         """Internal index: event -> why its evidence is incomplete."""
         return {gap.event_id: gap for gap in self.evidence_gaps}
 
+    def screening_index(self) -> dict[str, ScreeningReceipt]:
+        """Internal index: analysis unit -> its auditable routing decision."""
+        return {receipt.record_id: receipt for receipt in self.screening}
+
+
+class AnalysisUsage(Handoff):
+    tokens: int = Field(default=0, ge=0, strict=True)
+    tool_calls: int = Field(default=0, ge=0, strict=True)
+    seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
+
+
+class AnalysisReceipt(Handoff):
+    """One current-run outcome for one initial-analysis input."""
+
+    event_id: str = Field(min_length=1)
+    status: Literal["succeeded", "failed", "reused"]
+    input_sha256: Digest
+    analysis_fingerprint: Digest
+    usage: AnalysisUsage = Field(default_factory=AnalysisUsage)
+    error_type: str | None = None
+    retryable: bool | None = None
+
+    @model_validator(mode="after")
+    def outcome_matches(self):
+        failed = self.status == "failed"
+        if failed != (self.error_type is not None) or failed != (self.retryable is not None):
+            raise ValueError("Only failed analysis receipts carry failure metadata")
+        return self
+
 
 class AnalysisFailure(Handoff):
     event_id: str
     stage: Literal["analysis"] = "analysis"
     error_type: str
+    retryable: bool = False
     report_section: ReportSectionAssignment | None = None
 
 
@@ -279,6 +325,8 @@ class AnalyzedBatch(PreparedInput):
     cards: list[EvidenceCard]
 
     analysis_failures: list[AnalysisFailure] = Field(default_factory=list)
+    analysis_fingerprint: Digest | None = None
+    analysis_receipts: list[AnalysisReceipt] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def cards_match(self):
@@ -293,6 +341,19 @@ class AnalyzedBatch(PreparedInput):
             raise ValueError("Card IDs must match successful analysis inputs in order")
         if any(card.event != inputs[card.card_id] for card in self.cards):
             raise ValueError("Card input does not match prepared input")
+        if self.analysis_receipts:
+            receipts = {receipt.event_id: receipt for receipt in self.analysis_receipts}
+            if len(receipts) != len(self.analysis_receipts) or set(receipts) != set(inputs):
+                raise ValueError("Analysis receipts must partition the analysis inputs")
+            if self.analysis_fingerprint is None or any(
+                receipt.analysis_fingerprint != self.analysis_fingerprint
+                for receipt in receipts.values()
+            ):
+                raise ValueError("Analysis receipts require one matching fingerprint")
+            if any(receipts[key].status == "failed" for key in success):
+                raise ValueError("Successful cards cannot carry failed receipts")
+            if any(receipts[key].status != "failed" for key in failed):
+                raise ValueError("Analysis failures require failed receipts")
         return self
 
 
@@ -329,6 +390,8 @@ class AnalysisCheckpoint(PreparedInput):
     status: Literal["failed"] = "failed"
     cards: list[EvidenceCard]
     failures: list[AnalysisFailure]
+    analysis_fingerprint: Digest | None = None
+    analysis_receipts: list[AnalysisReceipt] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def accounted_results(self):
@@ -341,4 +404,17 @@ class AnalysisCheckpoint(PreparedInput):
             raise ValueError("Failure checkpoint must account for every analysis input")
         if any(card.event != inputs[card.card_id] for card in self.cards):
             raise ValueError("Checkpoint card does not match analysis input")
+        if self.analysis_receipts:
+            receipts = {receipt.event_id: receipt for receipt in self.analysis_receipts}
+            if len(receipts) != len(self.analysis_receipts) or set(receipts) != set(inputs):
+                raise ValueError("Checkpoint receipts must cover every analysis input")
+            if self.analysis_fingerprint is None or any(
+                receipt.analysis_fingerprint != self.analysis_fingerprint
+                for receipt in receipts.values()
+            ):
+                raise ValueError("Checkpoint receipts require one matching fingerprint")
+            if any(receipts[key].status == "failed" for key in success):
+                raise ValueError("Checkpoint cards cannot carry failed receipts")
+            if any(receipts[key].status != "failed" for key in failed):
+                raise ValueError("Checkpoint failures require failed receipts")
         return self

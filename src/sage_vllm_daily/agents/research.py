@@ -512,6 +512,7 @@ class ResearchAgent:
         evidence: Sequence[EvidenceItem] = (),
         *,
         body_fallback: bool = True,
+        screening: dict | None = None,
     ) -> EvidenceCard:
         """Extract a v1 Analysis from the event and its initial evidence.
 
@@ -535,7 +536,7 @@ class ResearchAgent:
                 )
             ]
         resolved = _evidence(items, 0)
-        return self._analyze(event, resolved, 0)
+        return self._analyze(event, resolved, 0, screening=screening)
 
     def section_classifier(self, card_id=None):
         """Use the same transport, trace and cumulative card budget for placement."""
@@ -550,19 +551,23 @@ class ResearchAgent:
             api_key=self.api_key,
         )
 
-    def _analyze(self, event, items, round):
+    def _analyze(self, event, items, round, *, screening=None):
         """Shared complete analysis prompt, numeric checks and quote validation."""
         evidence, spans = _initial_spans(items)
+        payload = {
+            # A flattened body must not bypass the evidence selection boundary.
+            "event": event.model_dump(mode="json", exclude={"body"}),
+            "evidence": evidence,
+        }
+        if screening is not None:
+            # This explains why Search retained the PR and which uncertainty to
+            # resolve. It is never included in the evidence span map.
+            payload["screening"] = screening
         analysis = self._run(
             event.event_id,
             round,
             SYSTEM_PROMPT,
-            {
-                # The body is already represented by an evidence item when usable.
-                # A flattened body must not bypass the evidence selection boundary.
-                "event": event.model_dump(mode="json", exclude={"body"}),
-                "evidence": evidence,
-            },
+            payload,
             _Extraction,
         )
         selected = getattr(analysis, "evidence_span_ids", [])

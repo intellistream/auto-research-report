@@ -17,6 +17,7 @@
       "candidate_policy": "all",
       "candidate_limit": 24,
       "selected_records": null,
+      "screening_receipts": [],
       "discovery_cutoff": null,
       "search_split_threshold": null
     }

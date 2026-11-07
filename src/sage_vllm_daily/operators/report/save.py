@@ -18,7 +18,7 @@ class SaveRun(SinkFunction):
         self.metadata = metadata
 
     def execute(self, batch):
-        ReportBatch.from_batch(batch)
+        validated = ReportBatch.from_batch(batch)
         # A unique staging directory prevents a failed run from looking complete.
         staging = self.destination.with_name(self.destination.name + ".pending")
         staging.mkdir(parents=True, exist_ok=False)
@@ -30,8 +30,26 @@ class SaveRun(SinkFunction):
         failures = [
             failure.model_dump(mode="json") for failure in batch.get("analysis_failures", [])
         ]
+        analysis_receipts = [
+            receipt.model_dump(mode="json") for receipt in batch.get("analysis_receipts", [])
+        ]
+        analysis_statuses = Counter(row["status"] for row in analysis_receipts)
+        analysis_inputs = len(validated.analysis_ids())
+        analysis_tracked = len(analysis_receipts)
+        analysis_accounting = {
+            "complete": analysis_tracked == analysis_inputs,
+            "inputs": analysis_inputs,
+            "succeeded": analysis_statuses["succeeded"],
+            "reused": analysis_statuses["reused"],
+            "failed": analysis_statuses["failed"],
+            "untracked": analysis_inputs - analysis_tracked,
+        }
         (staging / "analysis-failures.json").write_text(
             json.dumps(failures, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        (staging / "analysis-receipts.json").write_text(
+            json.dumps(analysis_receipts, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
         )
         (staging / "search.json").write_text(
             json.dumps(batch.get("search", {}), ensure_ascii=False, indent=2) + "\n",
@@ -67,6 +85,14 @@ class SaveRun(SinkFunction):
             "writing_audit_path": "writing-audit.json",
             "writing_failures": sum(r["status"] == "failed" for r in writing_audit),
             "analysis_failures": failures,
+            "analysis_fingerprint": batch.get("analysis_fingerprint"),
+            "analysis_receipts_path": "analysis-receipts.json",
+            "analysis_accounting": analysis_accounting,
+            "analysis_usage": {
+                "tokens": sum(row["usage"]["tokens"] for row in analysis_receipts),
+                "tool_calls": sum(row["usage"]["tool_calls"] for row in analysis_receipts),
+                "seconds": sum(row["usage"]["seconds"] for row in analysis_receipts),
+            },
             "review_status": "needs_review",
             "report_review": batch["report_review"],
             "report_review_issues": batch["report_review_issues"],

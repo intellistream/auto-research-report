@@ -134,8 +134,84 @@ def test_date_then_screen_then_details_and_replay(tmp_path):
             reuse_roots=[tmp_path / "plan"],
         )
     assert plan["selected_records"] == [f"github:pull:{REPO}:1"]
+    assert [receipt.record_id for receipt in req.sources[0].screening_receipts] == [
+        f"github:pull:{REPO}:1",
+        f"github:pull:{REPO}:2",
+    ]
+    assert [receipt.verdict for receipt in req.sources[0].screening_receipts] == [
+        "relevant",
+        "irrelevant",
+    ]
+    assert plan["screening"]["policy_version"] == "custom-screen-v1"
+    assert len(plan["receipts"]) == 2
     assert len(result.records) == 1
-    assert replay_github(result, tmp_path / "collected").discoveries == result.discoveries
+    replayed = replay_github(result, tmp_path / "collected")
+    assert replayed.discoveries == result.discoveries
+    assert result.request.sources[0].screening_receipts == req.sources[0].screening_receipts
+    from sage_vllm_daily.operators.search.events import SearchEvents
+
+    prepared = SearchEvents(result, date(2026, 10, 24)).execute()
+    assert [(receipt.record_id, receipt.verdict) for receipt in prepared["screening"]] == [
+        (f"github:pull:{REPO}:1", "relevant")
+    ]
+    from sage_vllm_daily.agents import HarnessError
+    from sage_vllm_daily.contracts.stages import PreparedInput
+    from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
+    from sage_vllm_daily.schemas import Analysis, EvidenceCard, LoopGuardConfig
+
+    handed_off = PreparedInput.from_batch(prepared)
+    seen_screening = []
+
+    class Agent:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def analyze(self, event, evidence, *, body_fallback, screening):
+            seen_screening.append(screening)
+            quotes = [evidence[0].text[:20]] if evidence else []
+            return EvidenceCard(
+                event=event,
+                evidence_items=list(evidence),
+                analysis_source="fixture",
+                analysis=Analysis(
+                    relevant=bool(quotes),
+                    relevance_reason="按已交接材料判断。",
+                    category="kv_cache",
+                    problem="缓存路径存在重复工作。",
+                    mechanism="复用已有缓存结果。",
+                    evidence_level="proposal",
+                    performance_summary=None,
+                    limitations=["尚无量化结果"],
+                    evidence_quotes=quotes,
+                ),
+            )
+
+    guard = LoopGuardConfig(
+        max_tokens_per_card=20000, max_tool_calls_per_card=16, max_seconds_per_card=900
+    )
+    analyzed = AnalyzeEvents(None, None, guard, agent_factory=Agent).execute(
+        handed_off.apply_to({})
+    )
+    assert {card.card_id for card in analyzed["cards"]} == handed_off.analysis_ids()
+    assert [(row.status, row.event_id) for row in analyzed["analysis_receipts"]] == [
+        ("succeeded", f"github:pull:{REPO}:1")
+    ]
+    assert seen_screening == [handed_off.screening[0].model_dump(mode="json")]
+
+    class BrokenAgent(Agent):
+        def analyze(self, *args, **kwargs):
+            raise HarnessError("synthetic analysis failure")
+
+    failed = AnalyzeEvents(
+        None,
+        None,
+        guard,
+        agent_factory=BrokenAgent,
+        continue_analysis_failures=True,
+    ).execute(handed_off.apply_to({}))
+    assert not failed["cards"]
+    assert failed["analysis_receipts"][0].status == "failed"
+    assert failed["analysis_receipts"][0].retryable is True
     assert len([p for p in seen if p == "/search/issues"]) == 4
     assert any(d.candidate_decision.reason == "not_selected" for d in result.discoveries)
 

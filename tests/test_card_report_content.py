@@ -173,6 +173,15 @@ def test_production_collect_render_review_save_preserves_new_body(card, packet, 
     batch = ReportReviewLoopOperator(guard).execute(batch)
     assert batch["report_review"] == "auto_passed"
     SaveRun(tmp_path / "run", {}).execute(batch)
+    manifest = json.loads((tmp_path / "run/manifest.json").read_text("utf-8"))
+    assert manifest["analysis_accounting"] == {
+        "complete": False,
+        "inputs": 1,
+        "succeeded": 0,
+        "reused": 0,
+        "failed": 0,
+        "untracked": 1,
+    }
     saved = EvidenceCard.model_validate_json((tmp_path / "run/cards.jsonl").read_text("utf-8"))
     assert saved.report_content == card.report_content
     report = json.loads((tmp_path / "run/report.json").read_text("utf-8"))

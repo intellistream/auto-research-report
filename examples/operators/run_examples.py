@@ -806,10 +806,19 @@ def save_run():
         assert SaveRun(destination, {"run_id": "example"}).execute(batch) is None
         manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["review_status"] == "needs_review"
+        assert manifest["analysis_accounting"] == {
+            "complete": True,
+            "inputs": 0,
+            "succeeded": 0,
+            "reused": 0,
+            "failed": 0,
+            "untracked": 0,
+        }
         files = sorted(p.name for p in destination.iterdir())
-        assert len(files) == 12
+        assert len(files) == 13
         assert {
             "analysis-failures.json",
+            "analysis-receipts.json",
             "writing-audit.json",
             "search.json",
             "snapshot.json",
