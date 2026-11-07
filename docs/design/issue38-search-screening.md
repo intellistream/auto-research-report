@@ -449,3 +449,46 @@ partition_ok(body, screen) -> bool
 2. `omitted` 直接进 `ScreeningReceipt` 的 `input_chars` 与 gap 说明；`material_state` 映射到 receipt 的同名字段。
 3. `screen_input` 只依赖 `(body, repository, budget)`，因此 S2 的缓存键可以定为 `sha256(rule_version + repository + budget + body_sha256)`，无需把整个 `ScreenInput` 序列化进 receipt。
 4. 预算单位是**字符**，与现有 `max_chars_per_event=8000` 同一量纲；S2 若要按 token 定量，应在调用侧换算，不在本模块内引入 tokenizer。
+
+---
+
+## 11. S2 / S3 交付记录（`feat/issue38-s2-candidate-ledger`）
+
+### 11.1 S2：候选台账
+
+`retrieval/candidate_ledger.py`（纯函数 `build(bundle, root)`），产出 `candidate-ledger.json`。
+
+| 项 | 实现 |
+| --- | --- |
+| 身份 | `github:pull:<repo>:<number>`，跨仓同号不合并（有测试） |
+| 来源 | `query_ids` + `index_response_ids`，同一 PR 命中多页时并集（有测试） |
+| 日期双轴 | `index_date ∈ {in,out,unknown}` / `detail_date ∈ {in,out,unmerged,invalid,absent}`，`date_state` 派生 |
+| 五态 | `confirmed_in / confirmed_out / index_only_in / index_only_out / unresolved` |
+| 八态 disposition | `confirmed_out / index_out_unverified / failed / screened_out / budget_stopped / retained / not_screened / date_unconfirmed` |
+| 守恒 | 三条轴各自求和 = 候选数，写盘前校验；`CandidateEntry` validator 重算 `date_state` 与 `disposition` |
+| 完整性 | `discovery_complete`（查询全 `complete` 且无读不出的响应）+ `unreadable_responses` |
+| 持久化 | 写入 staging → manifest `files` 哈希 → `staging.rename()`；`replay_collection` 重算比对 |
+| 兼容 | 旧归档无该文件不校验；`activity` 范围得到空台账 + 说明 |
+
+不改 `complete_merge_discovery`：台账新增的是 `discovery_complete`，两者回答不同问题。
+
+**为什么不能只写 JSON 文件**：manifest 只能证明字节未变。测试里删掉一行候选 *并* 修好三条计数 *并* 重算 manifest 哈希后，`read_ledger` 仍能通过校验——只有从搜索页重新推导才会发现。这正是"独立 JSON 文件不足以证明 Replay 完整性"的具体反例。
+
+### 11.2 S3：报告清单接线
+
+- `audit_inventory(collection, root)` → 全部候选（含 `index_only_out`），永不渲染。
+- `merged_pr_inventory(...)` → 只排除 `confirmed_out` 与 `index_out_unverified`；`failed` / `budget_stopped` / `screened_out` 保留为 pending / excluded 行。
+- 合并事件没有对应的 `confirmed_in` 台账行时抛错：同一份归档推出两个结论，说明归档坏了。
+
+### 11.3 实测
+
+| 归档 | 候选 | `confirmed_in` | `index_only_out` | 其它 |
+| --- | ---: | ---: | ---: | ---: |
+| vLLM 2026-11-03 | 100 | 69 | 31 | 0 |
+| vLLM-Ascend 2026-11-03 | 53 | 53 | 0 | 0 |
+
+69/53 与 `bundle.records` 完全一致；31 条从"coverage 里的一句话"变成 31 行带 `response_id` 的记录。
+
+### 11.4 未做
+
+S4（`ScreeningReceipt` 公共字段 + `screen_input` 接线）、S5（有界复核）未开始。`planning.py` 仍是 `body[:1800]`。
