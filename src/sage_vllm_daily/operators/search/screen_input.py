@@ -25,7 +25,8 @@ Invariants
 4. **Source completeness is an input, not a guess.** ``source_complete`` is supplied by
    the caller: this module cannot tell a body that GitHub truncated from a short body.
    ``truncated`` in the result means *this stage* dropped material, never that the
-   upstream archive was capped.
+   upstream archive was capped — and ``material_state`` never reports ``complete`` for a
+   body the caller declared incomplete.
 
 Omission reasons (closed set)
 -----------------------------
@@ -41,6 +42,16 @@ Omission reasons (closed set)
 Template handling is deliberately line-scoped: an unknown HTML fragment inside
 ``<details>`` is kept, not deleted, and is reported as ``template_residual``. Only lines
 that match a known signature are dropped.
+
+Material states (most severe first)
+-----------------------------------
+``absent``            nothing to screen: empty or whitespace-only body.
+``template_only``     the selection is entirely template residue; no statement survived.
+``budget_truncated``  core material was dropped to fit ``budget`` (``truncated`` is true).
+``source_truncated``  the caller declared the body incomplete and nothing was dropped here.
+``unstructured``      only prose under unrecognised headings survived — real text, no
+                      recognised section, so the caller should read it rather than screen it.
+``complete``          full body, nothing dropped.
 """
 
 from __future__ import annotations
@@ -75,7 +86,17 @@ OmitReason = Literal[
     "over_budget",
 ]
 
-MaterialState = Literal["absent", "template_only", "budget_truncated", "complete"]
+#: What the selection actually contains, most severe first. ``source_truncated`` exists
+#: because a body the archive capped at 1200 characters is not a complete body, and calling
+#: it ``complete`` would let a downstream receipt claim evidence it never had.
+MaterialState = Literal[
+    "absent",
+    "template_only",
+    "budget_truncated",
+    "source_truncated",
+    "unstructured",
+    "complete",
+]
 
 #: Lower number wins the budget. A limitation outranks motivation on purpose: the product
 #: rule is that a stated limit or rollback must survive a tight budget.
@@ -234,10 +255,6 @@ class ScreenInput:
     def selected_chars(self) -> int:
         return sum(len(segment.text) for segment in self.segments)
 
-    @property
-    def kept_kinds(self) -> frozenset[str]:
-        return frozenset(segment.kind for segment in self.segments)
-
     def segment(self, segment_id: str) -> Segment | None:
         return next((s for s in self.segments if s.segment_id == segment_id), None)
 
@@ -263,7 +280,7 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def kind_of_heading(text: str) -> str:
+def _kind_of_heading(text: str) -> str:
     """Map a heading to a section kind. Unknown headings are ``other``, never dropped."""
     low = text.casefold()
     for kind, needles in _HEADING_LEXICON:
@@ -300,7 +317,6 @@ def _blocks(body: str) -> list[_Block]:
     # A body that opens with prose before any heading is the description itself; vLLM
     # pull requests mostly have no headings at all, so this cannot be `other`.
     section = "change"
-    seen_heading = False
     in_details = False
     template_block = False
     prompt_continuation = False
@@ -315,13 +331,18 @@ def _blocks(body: str) -> list[_Block]:
         blocks.append(_Block(start, end, kind, reason))
 
     comment_spans = [(m.start(), m.end()) for m in _HTML_COMMENT.finditer(body)]
+    comment_at = 0
 
     for match in re.finditer(r"[^\n]*\n|[^\n]+$", body):
         line, start = match.group(0), match.start()
         end = match.end()
         stripped = line.strip()
 
-        if any(c_start < end and start < c_end for c_start, c_end in comment_spans):
+        # Comments are found by scanning the body once; advance the cursor instead of
+        # testing every span against every line.
+        while comment_at < len(comment_spans) and comment_spans[comment_at][1] <= start:
+            comment_at += 1
+        if comment_at < len(comment_spans) and comment_spans[comment_at][0] < end:
             add(start, end, None, "html_comment")
             prompt_continuation = False
             continue
@@ -348,8 +369,7 @@ def _blocks(body: str) -> list[_Block]:
                 add(start, end, None, "template_prompt")
                 template_block = True
             else:
-                section = kind_of_heading(label)
-                seen_heading = True
+                section = _kind_of_heading(label)
                 add(start, end, section)
             prompt_continuation = False
             continue
@@ -374,8 +394,7 @@ def _blocks(body: str) -> list[_Block]:
             if any(title in text_only.casefold() for title in _TEMPLATE_TITLES):
                 add(start, end, None, "template_prompt")
             else:
-                section = kind_of_heading(stripped)
-                seen_heading = True
+                section = _kind_of_heading(stripped)
                 add(start, end, section)
             prompt_continuation = False
             continue
@@ -407,7 +426,6 @@ def _blocks(body: str) -> list[_Block]:
         # unlabelled fold falls back to template_residual so it stays visible.
         add(start, end, section if not in_details or section != "other" else "template_residual")
 
-    _ = seen_heading
     return blocks
 
 
@@ -597,7 +615,11 @@ def prepare(
     if any(item.reason == "over_budget" for item in omitted):
         state = "budget_truncated"
     elif not any(segment.kind in CORE_KINDS for segment in segments):
-        state = "template_only"
+        # Prose under an unrecognised heading is still prose. Only a selection made purely
+        # of template residue has nothing to screen.
+        state = "unstructured" if any(s.kind == "other" for s in segments) else "template_only"
+    elif not source_complete:
+        state = "source_truncated"
     return ScreenInput(
         repository=repository,
         rule_version=RULE_VERSION,

@@ -408,6 +408,7 @@ partition_ok(body, screen) -> bool
 ```
 
 `ScreenInput` 暴露 `segments / omitted / material_state / truncated / selected_chars / body_sha256`。
+`material_state` 的取值域：`absent / template_only / budget_truncated / source_truncated / unstructured / complete`。
 无网络、无模型、无时钟、无随机；同一 `(body, repository, budget, rule)` 恒等（有测试）。
 
 ### 10.2 四条不变量（均有测试）
@@ -421,14 +422,16 @@ partition_ok(body, screen) -> bool
 
 | 夹具 | 正文 | 1800 前缀内的模板字符 | 选取后 | 状态 |
 | --- | ---: | ---: | ---: | --- |
-| vllm/8424 | 1200 | 1008 | 122 | complete |
-| vllm/9886 | 1200 | 0 | 1138 | complete |
-| vllm/63419 | 1200 | 325 | 845 | complete |
-| ascend/7057 | 1200 | 0 | 1200 | complete |
-| ascend/20714 | 1186 | 955 | 224 | complete |
-| ascend/20789 | 1118 | 955 | 156 | complete |
+| vllm/8424 | 1200 | 1008 | 122 | source_truncated |
+| vllm/9886 | 1200 | 0 | 1138 | source_truncated |
+| vllm/63419 | 1200 | 325 | 845 | source_truncated |
+| ascend/7057 | 1200 | 0 | 1200 | source_truncated |
+| ascend/20714 | 1186 | 955 | 224 | source_truncated |
+| ascend/20789 | 1118 | 955 | 156 | source_truncated |
 
 合计 **3243 个模板字符**不再进入模型输入。8424 的正文有 84% 是 checklist。
+
+六份正文都由 `source_complete=False` 传入，因此状态是 `source_truncated` 而不是 `complete`——上一版把它们标成 `complete` 是把"我们没裁剪"错当成"材料完整"，这一版已修：`material_state` 在调用方声明来源不完整时**永远不会**返回 `complete`。
 
 必须说明的测量边界：真实抓取的正文在采集时已被截到 1200，**1800 的上限在这 6 份里从未触发**。因此本表只能证明"去噪"，不能证明"截断修复"。截断相关的行为只在人工长文本夹具上可测（`mechanism_in_tail` 1958 字符，机制段落在 1399 之后；`body[:400]` 不含 "capability table"，选取后包含）。
 
@@ -438,7 +441,7 @@ partition_ok(body, screen) -> bool
 2. 段内（同一 block 内）的否定与回退**没有**特殊优先级：只有"限制/风险"独立成节时才靠自己的份额被保住。`negation_and_rollback` 在预算 250 时，段内的 "not used for padded batches" 被丢弃（已记录 `over_budget`），而独立成节的回退说明被保留。早期版本尝试过"预留额度给否定句"，实测会让机制首句被挤掉（读者拿到一个没有机制的限定），因此放弃；取舍写在 `_fit` 的 docstring 里。
 3. `<details>` 内若出现 `_TEMPLATE_HTML` 未覆盖的标签（如 `<table>`），内容会保留为 `template_residual`，但语义分类可能落不到 `verification`。
 4. 空段落标题（`#### Testing` 后全是模板）会留下十几字符的孤立标题，属于已知噪声，未做后处理。
-5. `material_state` 的 `template_only` 判定依赖 `CORE_KINDS`；一个只有 `other` 段落的正文会被判成 `template_only`，实际是"无结构长文本"，此处语义偏保守。
+5. `material_state` 的判定顺序是 `absent > template_only > budget_truncated > source_truncated > unstructured > complete`，写在同一处并有测试。`template_only` 现在只在**选取结果里没有任何 `other` 段落**时成立；只有 `other` 段落的正文（如标题全是不认识的小节）判 `unstructured`，因为它确实有内容，只是没有可识别的小节。
 
 ### 10.5 交给 S2 的接口建议
 

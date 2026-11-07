@@ -63,6 +63,7 @@ def test_real_fixture_partition_is_exact(name, repository):
         "negation_and_rollback",
         "substantive_in_details",
         "unicode_emoji",
+        "unstructured_only",
     ],
 )
 @pytest.mark.parametrize("budget", [1, 40, 400, 3000])
@@ -222,7 +223,27 @@ def test_source_completeness_is_carried_not_inferred():
     assert complete.source_complete is True and capped.source_complete is False
     # The stage only reports what it trimmed; it never claims the source was cut.
     assert complete.truncated is False and capped.truncated is False
-    assert complete.material_state == capped.material_state == "complete"
+    # But a body the caller declared incomplete is never reported as complete.
+    assert complete.material_state == "complete"
+    assert capped.material_state == "source_truncated"
+
+
+def test_a_capped_archive_is_never_reported_as_complete():
+    """Every real fixture came from a capture that stopped at 1200 characters."""
+    capped = [row["file"] for row in MANIFEST if not row["source_complete"]]
+    assert capped, "the manifest must say these bodies were capped"
+    for row in MANIFEST:
+        screen = prepare(body_of(row["file"]), row["repository"], source_complete=False)
+        assert screen.material_state != "complete", row["file"]
+
+
+def test_prose_without_a_recognised_heading_is_unstructured_not_template():
+    """A body whose sections are all unknown still says something; it is not a template."""
+    body = manual("unstructured_only")
+    screen = prepare(body, "vllm-project/vllm")
+    assert {segment.kind for segment in screen.segments} == {"other"}
+    assert screen.material_state == "unstructured"
+    assert "queue walk is gone" in selected_text(screen)
 
 
 def test_unicode_offsets_are_code_points():
