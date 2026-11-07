@@ -45,7 +45,7 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 | responses.json | 已生成的当天导语、规范化分组、归纳和输入哈希；可用 --responses 显式重放 |
 | report.json / numbers.json | 冻结报告结构与统一编号图位置映射 |
 | report.md / report.docx | 相同顺序与正文的 Markdown、原生可编辑 Word 段落和来源超链接 |
-| flow.svg / flow.png | 固定母版填号，2200×2100；已确认工程条目唯一位置，论文和待处理无图号，空位置清空 |
+| flow.svg / flow.png | 固定母版填号，2200×2100；全部展示工程条目唯一位置，待审核工程条目同样有唯一图号，论文无图号，空位置清空 |
 | model.trace.jsonl | 仅真实/注入模型模式产生的安全调用元数据和用量，无凭据或模型正文 |
 | titles.json | 每项原题、最终中文标题、完成状态与安全失败代码 |
 | manifest.json | 终态、执行阶段、检查结果、耗时、输入及产物哈希 |

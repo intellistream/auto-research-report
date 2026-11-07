@@ -327,6 +327,17 @@
           },
           "title": "Diagram Nodes",
           "type": "array"
+        },
+        "location_basis": {
+          "default": "delivered_chapter",
+          "description": "Display placement only; title/default fallback is provisional, never a review receipt.",
+          "enum": [
+            "delivered_chapter",
+            "title_hint",
+            "default_scheduling"
+          ],
+          "title": "Location Basis",
+          "type": "string"
         }
       },
       "required": [

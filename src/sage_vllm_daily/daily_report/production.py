@@ -57,13 +57,17 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
             "url": f"https://github.com/{repository}/pull/{number}",
         }
         chapter = SECTION_CHAPTER.get(getattr(assignment, "section_id", None))
+        location_basis = "delivered_chapter"
         if chapter in {None, "papers"}:
             chapter = next(
                 (key for key, pattern in _TITLE_CHAPTERS if re.search(pattern, title, re.I)),
-                "scheduling",
+                None,
             )
+            location_basis = "title_hint" if chapter else "default_scheduling"
+            chapter = chapter or "scheduling"
     else:
         source_type, chapter = "paper", "papers"
+        location_basis = "delivered_chapter"
         title = card.title
         work_id = "paper:" + card.origin.identifier
         source = {"label": "论文原文", "url": str(card.origin.url)}
@@ -111,7 +115,8 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
             )
             or "现有材料尚不足以确认效果和适用边界。",
             "source_links": [source],
-            "diagram_nodes": [],
+            "diagram_nodes": [] if chapter == "papers" else [chapter],
+            "location_basis": location_basis,
         },
     )
 

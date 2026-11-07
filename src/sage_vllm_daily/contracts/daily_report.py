@@ -88,6 +88,11 @@ class ReportContent(Contract):
     effects_and_limits: NonEmptyText | None = None
     source_links: Annotated[list[SourceLink], Field(min_length=1)]
     diagram_nodes: list[DiagramNode]
+    location_basis: Literal["delivered_chapter", "title_hint", "default_scheduling"] = Field(
+        default="delivered_chapter",
+        exclude_if=lambda basis: basis == "delivered_chapter",
+        description="Display placement only; title/default fallback is provisional, never a review receipt.",
+    )
 
     @model_validator(mode="after")
     def unique_nodes(self):
@@ -133,8 +138,8 @@ class DailyReportInput(Contract):
     def synthetic_notice(self):
         if self.synthetic and not self.coverage_notice:
             raise ValueError("synthetic batches require an explicit coverage notice")
-        if any(not card.needs_review or card.content.diagram_nodes for card in self.pending_cards):
-            raise ValueError("Draft entries require a review marker and no diagram locations")
+        if any(not card.needs_review for card in self.pending_cards):
+            raise ValueError("Draft entries require a review marker")
         return self
 
 

@@ -22,6 +22,7 @@ def test_preview_keeps_pending_status_and_projects_actual_model_fields(card):
     assert content.problem == card.analysis.problem
     assert content.optimization == card.analysis.mechanism
     assert content.effects_and_limits and content.body is None
+    assert content.diagram_nodes == ["scheduling"]
     assert card.model_dump(mode="json") == before
     assert batch.cards[0]["final_status"] == "pending"
     assert batch.cards[0]["report_section"]["status"] == "proposed"

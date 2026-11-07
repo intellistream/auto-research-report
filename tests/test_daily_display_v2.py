@@ -217,9 +217,9 @@ def test_inventory_and_standalone_use_one_new_location(card, writing_client, tmp
         entries = [e for ch in report.chapters for g in ch.groups for e in g.entries]
         confirmed = next(e for e in entries if not e.card.needs_review)
         counts = Counter(number for values in report.diagram_numbers.values() for number in values)
-        assert counts == {confirmed.number: 1}
+        assert counts == {e.number: 1 for e in entries}
         assert report.diagram_numbers[section] == [confirmed.number]
-        assert all(not e.card.content.diagram_nodes for e in entries if e.card.needs_review)
+        assert all(e.card.content.diagram_nodes == [e.card.content.chapter] for e in entries)
         assert all(e.card.content.title_status in {"generated", "reused"} for e in entries)
         md = (out / "report.md").read_text(encoding="utf-8")
         with ZipFile(out / "report.docx") as archive:

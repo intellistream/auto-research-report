@@ -25,3 +25,13 @@ Word 导出统一使用 Microsoft YaHei（微软雅黑），标题、正文与�
 Word中的流程图与图题均在正文区域水平居中，manifest.checks.word_figure_alignment记录机械检查结果。冻结响应保持原样，用于程序回归；修改生成提示词不会改变重放文本，不能用重放声称新版导语或归纳已变短。
 
 当前真实实测输出已于2026-11-03被用户确认为初版：26项、17组、6条导语，第一章315字符，Word12页。其输入与原始回复留在本地，不复制进本目录。这里的8项合成输入、冻结响应和预期Markdown已于2026-11-06同步新版章节与唯一图号，继续用于程序回归，与确认初版的真实模型结果明确区分。
+
+## 待审核条目共同填图的离线样例
+
+`pending-input.json` 和 `pending-responses.json` 是固定合成输入及模型替身，不调用网络或真实模型：
+
+```bash
+sage-daily assemble-report --input examples/daily-report/pending-input.json --responses examples/daily-report/pending-responses.json --output outputs/pending-display-offline
+```
+
+四项分别为一项普通工程、一项按标题暂列启动章的待核查工程、一项缺少分类与标题线索而暂列调度章的待核查工程，以及一项待核查论文。三个工程编号全部恰好填图一次，论文 P1 不填图；三项待核查正文均保留末尾核查标记。图下明确说明两项临时位置，不把填图当作分类确认或审查放行。正文不再追加环节定位第四行。冻结响应只验证程序交接及排版，不验证语义质量。

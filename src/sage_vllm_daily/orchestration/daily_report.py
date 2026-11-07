@@ -290,6 +290,19 @@ def run_daily_report(
         write_json(output / "input.json", batch.model_dump(mode="json"))
         cards = adapt_cards(batch)
         write_json(output / "normalized-cards.json", [c.model_dump(mode="json") for c in cards])
+        diagnostics["diagram_locations"] = [
+            {
+                "card_id": c.card_id,
+                "chapter": c.content.chapter,
+                "basis": c.content.location_basis,
+                "needs_review": c.needs_review,
+            }
+            for c in cards
+            if c.source_type != "paper"
+        ]
+        manifest["provisional_locations"] = sum(
+            c.content.location_basis != "delivered_chapter" for c in cards
+        )
         title_audit = [
             {
                 "card_id": c.card_id,

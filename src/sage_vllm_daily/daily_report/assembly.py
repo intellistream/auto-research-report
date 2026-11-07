@@ -210,11 +210,9 @@ def validate_report(report, cards):
         card = entry.card
         if card != originals[card.card_id] or chapter.key != card.content.chapter:
             raise ValueError("original text, sources, or chapter changed")
-        expected_nodes = (
-            [] if card.needs_review or card.source_type == "paper" else [card.content.chapter]
-        )
+        expected_nodes = [] if card.source_type == "paper" else [card.content.chapter]
         if card.content.diagram_nodes != expected_nodes:
-            raise ValueError("current report requires a unique verified diagram location")
+            raise ValueError("current report requires a unique chapter diagram location")
         if card.content.title_status is None or card.content.original_title is None:
             raise ValueError("current report requires explicit title completion status")
         prefix = PREFIX[card.source_type]
