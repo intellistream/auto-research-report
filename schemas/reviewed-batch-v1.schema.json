@@ -1719,9 +1719,49 @@
       "title": "RevisionNote",
       "type": "object"
     },
+    "ScreenCitation": {
+      "additionalProperties": false,
+      "description": "An exact quote the judgment rests on, located in the original body by code.\n\nThe model returns a segment id and the quote verbatim; offsets and the digest are\ncomputed from the archived text, never supplied by the model, so a fabricated\ncoordinate cannot enter a receipt.",
+      "properties": {
+        "segment_id": {
+          "minLength": 1,
+          "title": "Segment Id",
+          "type": "string"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        },
+        "end": {
+          "minimum": 0,
+          "title": "End",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "segment_id",
+        "quote",
+        "start",
+        "end",
+        "sha256"
+      ],
+      "title": "ScreenCitation",
+      "type": "object"
+    },
     "ScreeningReceipt": {
       "additionalProperties": false,
-      "description": "Auditable relevance decision retained with the collection request.\n\nThe reason is routing context, not source evidence.  Keeping the hashes here\nlets downstream analysis identify the exact screen without copying source\nbodies or model configuration into every card.",
+      "description": "Auditable relevance decision retained with the collection request.\n\nThe reason is routing context, not source evidence.  Keeping the hashes here\nlets downstream analysis identify the exact screen without copying source\nbodies or model configuration into every card.\n\n``verdict`` and ``outcome`` are orthogonal. The verdict answers \"what did the screen\nsay\"; the outcome answers \"did the screen actually run\". Only a receipt that ran and\nreturned ``irrelevant`` may be excluded automatically:\n\n* ``judged`` — the model answered and the answer passed validation.\n* ``failed`` — the call or the validation failed. The candidate is kept.\n* ``budget_stopped`` — the run ran out of screening budget. The candidate is kept.\n* ``legacy_unknown`` — written before outcomes existed (the default). Kept, because an\n  archive cannot be retroactively declared verified.",
       "properties": {
         "record_id": {
           "minLength": 1,
@@ -1799,6 +1839,72 @@
           ],
           "default": null,
           "title": "Inference Sha256"
+        },
+        "outcome": {
+          "default": "legacy_unknown",
+          "enum": [
+            "judged",
+            "failed",
+            "budget_stopped",
+            "legacy_unknown"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "attempt": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "citations": {
+          "items": {
+            "$ref": "#/$defs/ScreenCitation"
+          },
+          "title": "Citations",
+          "type": "array"
+        },
+        "gap": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gap"
+        },
+        "object": {
+          "default": "",
+          "title": "Object",
+          "type": "string"
+        },
+        "action": {
+          "default": "",
+          "title": "Action",
+          "type": "string"
+        },
+        "material_state": {
+          "default": "complete",
+          "enum": [
+            "absent",
+            "template_only",
+            "budget_truncated",
+            "source_truncated",
+            "source_unknown",
+            "unstructured",
+            "complete"
+          ],
+          "title": "Material State",
+          "type": "string"
+        },
+        "input_rule_version": {
+          "default": "screen-input-v0",
+          "minLength": 1,
+          "title": "Input Rule Version",
+          "type": "string"
         }
       },
       "required": [

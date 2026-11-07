@@ -27,12 +27,45 @@ EventKind = Literal[
 ]
 
 
+class ScreenCitation(Contract):
+    """An exact quote the judgment rests on, located in the original body by code.
+
+    The model returns a segment id and the quote verbatim; offsets and the digest are
+    computed from the archived text, never supplied by the model, so a fabricated
+    coordinate cannot enter a receipt.
+    """
+
+    segment_id: Text
+    quote: Text
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    sha256: Digest
+
+    @model_validator(mode="after")
+    def located(self):
+        if self.end < self.start or self.end - self.start != len(self.quote):
+            raise ValueError("Citation range must span exactly the quote")
+        if hashlib.sha256(self.quote.encode("utf-8")).hexdigest() != self.sha256:
+            raise ValueError("Citation sha256 does not match the quote")
+        return self
+
+
 class ScreeningReceipt(Contract):
     """Auditable relevance decision retained with the collection request.
 
     The reason is routing context, not source evidence.  Keeping the hashes here
     lets downstream analysis identify the exact screen without copying source
     bodies or model configuration into every card.
+
+    ``verdict`` and ``outcome`` are orthogonal. The verdict answers "what did the screen
+    say"; the outcome answers "did the screen actually run". Only a receipt that ran and
+    returned ``irrelevant`` may be excluded automatically:
+
+    * ``judged`` — the model answered and the answer passed validation.
+    * ``failed`` — the call or the validation failed. The candidate is kept.
+    * ``budget_stopped`` — the run ran out of screening budget. The candidate is kept.
+    * ``legacy_unknown`` — written before outcomes existed (the default). Kept, because an
+      archive cannot be retroactively declared verified.
     """
 
     record_id: Text
@@ -44,6 +77,44 @@ class ScreeningReceipt(Contract):
     prompt_sha256: Digest | None = None
     model: Text | None = None
     inference_sha256: Digest | None = None
+    # --- S4 additions: all optional, so a 1.1 archive keeps validating unchanged --------
+    outcome: Literal["judged", "failed", "budget_stopped", "legacy_unknown"] = "legacy_unknown"
+    attempt: int = Field(default=1, ge=1)
+    citations: list[ScreenCitation] = Field(default_factory=list)
+    #: What the screen could not decide from the material it had; required for `uncertain`.
+    gap: str | None = None
+    #: The object and action the judgment is about, in the author's words where possible.
+    object: str = ""
+    action: str = ""
+    #: Completeness of the material the screen actually saw, and the rule that built it.
+    material_state: Literal[
+        "absent",
+        "template_only",
+        "budget_truncated",
+        "source_truncated",
+        "source_unknown",
+        "unstructured",
+        "complete",
+    ] = "complete"
+    input_rule_version: Text = "screen-input-v0"
+
+    @property
+    def excludes(self) -> bool:
+        """The only automatic exclusion: the screen ran and judged the change out of scope."""
+        return self.verdict == "irrelevant" and self.outcome == "judged"
+
+    @model_validator(mode="after")
+    def exclusions_carry_evidence(self):
+        # Only the exclusion claim is enforced here, because it is the one that removes a
+        # candidate from the pipeline. The softer requirements on `relevant` and `uncertain`
+        # belong to the screen that produced them — it can still downgrade the answer.
+        #
+        # `custom-*` policies are the injection point for an alternative screen. That screen
+        # never sees segments and cannot cite them, so it keeps its own contract; it is
+        # marked as such in `policy_version` rather than being silently treated as validated.
+        if self.excludes and not self.citations and not self.policy_version.startswith("custom-"):
+            raise ValueError("A judged irrelevant receipt must cite the text that excludes it")
+        return self
 
 
 class Window(Contract):
@@ -126,10 +197,15 @@ class GitHubSource(Contract):
         if self.screening_receipts and self.candidate_policy != "selected-v1":
             raise ValueError("Screening receipts require selected-v1")
         if self.screening_receipts:
+            # A receipt that never ran must not be excluded, so the retained set is "not a
+            # verified exclusion" rather than "not irrelevant". Archives written before
+            # `outcome` existed recorded the old rule; replay preserves what they recorded
+            # instead of re-judging them, but never promotes them to verified.
+            tracked = any(r.outcome != "legacy_unknown" for r in self.screening_receipts)
             retained = {
                 receipt.record_id
                 for receipt in self.screening_receipts
-                if receipt.verdict != "irrelevant"
+                if not (receipt.excludes if tracked else receipt.verdict == "irrelevant")
             }
             if retained != set(self.selected_records or ()):
                 raise ValueError("Screening receipts disagree with selected records")

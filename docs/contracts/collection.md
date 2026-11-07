@@ -162,3 +162,30 @@ repo:<repo> is:pr merged:START..END_MINUS_ONE_SECOND
 `discovery_complete` 与 `complete_merge_discovery` 是两个问题：前者说"搜索发现本身完整"（每条 `merged` 查询都 `complete`，且没有读不出的响应），后者仍是 #34 的定义（`source_outcomes` 判定的合并集合完整）。台账不改后者。
 
 旧归档没有这个文件：`replay_collection` 仅在 manifest 列出它时才校验（源码里 `LEDGER_FILE in manifest["files"]`），因此 1.0/1.1 历史归档原样可读；`activity` 范围的请求得到空台账加一条说明，不猜合并日期。
+
+### 筛选回执 `ScreeningReceipt`：verdict 与 outcome 正交
+
+`ScreeningReceipt` 是唯一的相关性回执（与 PR #58 共用，不另建一套）。S4 只做**增量可选字段**，旧 1.1 归档原样通过校验。
+
+| 字段 | 取值 | 含义 |
+| --- | --- | --- |
+| `verdict` | `relevant` / `irrelevant` / `uncertain` | 筛选说了什么 |
+| `outcome` | `judged` / `failed` / `budget_stopped` / `legacy_unknown`（默认） | 筛选是否真的跑完并校验通过 |
+| `citations[]` | `{segment_id, quote, start, end, sha256}` | 判断依据；坐标与哈希由 `resolve_citation` 从原文算出，模型只给 id 和逐字引用 |
+| `object` / `action` / `gap` | 文本 | 改动对象、动作、以及缺什么材料 |
+| `material_state` | 与 `screen_input.prepare()` 同域 | 模型实际看到的材料完整度 |
+| `input_rule_version` / `attempt` | 文本 / 整数 | 输入构造规则版本、第几次判断 |
+
+**唯一合法的自动排除是 `verdict == "irrelevant" and outcome == "judged"`**（`receipt.excludes`）。等价地，保留集合是"不是一次经校验的排除"，而**不是** `verdict != "irrelevant" and outcome == "judged"`——后者会把 `failed` 与 `budget_stopped` 的候选一起丢掉，正是要避免的事。
+
+- `failed`：模型调用或输出校验失败。候选保留，`gap` 写明 `screening_failed:<type>`。
+- `budget_stopped`：筛选预算耗尽。候选保留。
+- `legacy_unknown`：字段出现前写入的回执。**不**被视为已验证；旧归档重放时按它当时记录的规则核对 `selected_records`，但不会被提升为"已验证"。
+
+`outcome == "judged" and verdict == "irrelevant"` 必须至少带一条 citation，由 `ScreeningReceipt` 自身校验。`custom-*` policy（替代筛选器注入点）看不到 segment，无法引用，因此不受这条约束，并在 `policy_version` 中显式标出。
+
+软约束（`relevant` 必须有 object/action、`uncertain` 必须有 gap）由筛选器在 `validate_screen` 里执行：它可以降级为 `uncertain` 并标 `failed`，而不是把不合规的答案存成判定。
+
+**缓存键**：`ModelScreen` 的检查点摘要覆盖 `(screened rows, SCREEN_PROMPT, inference 配置, RULE_VERSION)`；`ScreeningReceipt.input_sha256` 是经筛选输入的摘要，因此规则版本、prompt、模型或推理参数任一变化都会让旧检查点与旧回执失配。检查点里存的是**模型原始答案**，加载时重新校验，规则变化不会被缓存的判定掩盖。失败的调用只写 `screen-*.failed.json`，**不写**成功检查点。
+
+`PreparedInput.screening` 的约束同步收紧：只有 `receipt.excludes` 的回执不得进入分析；未验证的 `uncertain`/`irrelevant` 是因为"没跑完"而被保留，不是被认可。
