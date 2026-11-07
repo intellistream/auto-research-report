@@ -158,12 +158,26 @@ def replay_collection(directory: Path) -> CollectionBundle:
     # The manifest version governs replay; never guess from the archive contents.
     if bundle.schema_version != version:
         raise ValueError("Manifest and collection versions disagree")
-    if LEDGER_FILE in manifest["files"]:
+    # The ledger is declared, hashed and present as a triple. Accepting any one of them on
+    # its own is how an archive "loses" its ledger: delete the file, delete its manifest
+    # entry, and a strict reader would call the remainder a legacy archive.
+    declared = "candidate_ledger" in manifest
+    hashed = LEDGER_FILE in manifest["files"]
+    present = (root / LEDGER_FILE).is_file()
+    if declared != hashed or hashed != present:
+        raise ValueError("Manifest and archive disagree about the candidate ledger")
+    if declared:
+        archived_ledger = read_ledger(root / LEDGER_FILE)
+        summary = manifest["candidate_ledger"]
+        if summary.get("version") != archived_ledger.version:
+            raise ValueError("Ledger summary version disagrees with the file")
+        if summary.get("entries") != len(archived_ledger.entries):
+            raise ValueError("Ledger summary entry count disagrees with the file")
         # Re-derive from the archived responses and compare. This catches a dropped
         # candidate or a flipped verdict even when every file hash still matches, which a
         # manifest alone cannot do: the manifest proves the bytes did not change, not that
         # the ledger agrees with them.
-        if read_ledger(root / LEDGER_FILE) != build_ledger(bundle, root):
+        if archived_ledger != build_ledger(bundle, root):
             raise ValueError("Candidate ledger disagrees with the archived evidence")
     if version == "1.1":
         return verify_reconstruction(bundle, root, adapters=REPLAY_ADAPTERS)

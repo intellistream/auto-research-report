@@ -325,21 +325,25 @@ def test_the_archive_carries_and_re_derives_its_ledger(tmp_path):
 
 
 def _rewrite_ledger(directory, mutate):
-    """Edit the ledger and repair its manifest hash, so only the derivation can object."""
+    """Edit the ledger, its manifest summary and its manifest hash.
+
+    Everything a reader can check *without* re-reading the evidence is repaired on purpose,
+    so the test proves the derivation check is doing the work rather than a format check.
+    """
     path = directory / LEDGER_FILE
-    data = json.loads(path.read_text(encoding="utf-8"))
-    mutate(data)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     manifest_path = directory / "manifest.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    mutate(data, manifest)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     manifest["files"][LEDGER_FILE] = hashlib.sha256(path.read_bytes()).hexdigest()
     manifest_path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
 
 
-def _drop_one_entry(data):
-    """Remove a candidate *and* repair the counts, so only the evidence can object."""
+def _drop_one_entry(data, manifest):
+    """Remove a candidate *and* repair every count that a reader could check."""
     entry = data["entries"].pop()
     for axis, key in (
         ("date_states", entry["date_state"]),
@@ -347,6 +351,7 @@ def _drop_one_entry(data):
         ("screening", entry["screening"]),
     ):
         data[axis][key] -= 1
+    manifest["candidate_ledger"]["entries"] -= 1
 
 
 def test_replay_detects_a_dropped_candidate_even_with_a_repaired_hash(tmp_path):
@@ -369,7 +374,7 @@ def test_replay_detects_a_rewritten_row(tmp_path):
     saved = save_collection(bundle, staging, tmp_path / "saved")
 
     # A field the derivation can disagree about without breaking the row's own invariants.
-    _rewrite_ledger(saved, lambda data: data["entries"][0].update(title="a better story"))
+    _rewrite_ledger(saved, lambda data, manifest: data["entries"][0].update(title="a better story"))
     with pytest.raises(ValueError, match="Candidate ledger disagrees"):
         replay_collection(saved)
 
@@ -463,3 +468,48 @@ def test_the_captured_day_is_fully_accounted_for(tmp_path, repository, filename,
         + ledger.date_states["unresolved"]
         == expected
     )
+
+
+# --- S3: the ledger's own completeness claims ---------------------------------
+
+
+def test_discovery_is_incomplete_when_a_configured_repository_was_never_swept(tmp_path):
+    """A repository nobody queried leaves candidates no per-query status can report."""
+    day = Day(pages={(REPO, 1): [item(1)]}, details={(REPO, 1): detail(1)})
+    bundle, ledger, staging = collect(tmp_path, day)
+    assert ledger.discovery_complete is True
+
+    # Ask for the second repository after the fact: the archive cannot satisfy it.
+    widened = bundle.model_copy(deep=True)
+    widened.request.sources[0].repositories.append(ASCEND)
+    assert build(widened, staging).discovery_complete is False
+
+
+def test_a_new_archive_must_carry_its_ledger_and_its_manifest_entry(tmp_path):
+    day = Day(pages={(REPO, 1): [item(1)]}, details={(REPO, 1): detail(1)})
+    bundle, _, staging = collect(tmp_path, day)
+    saved = save_collection(bundle, staging, tmp_path / "saved")
+
+    (saved / LEDGER_FILE).unlink()
+    # The manifest's own path check fires first; either way the archive is refused rather
+    # than silently read as one that predates the ledger.
+    with pytest.raises(ValueError, match="Invalid manifest path|disagree about the ledger"):
+        replay_collection(saved)
+
+
+def test_deleting_the_manifest_entry_does_not_downgrade_an_archive_to_legacy(tmp_path):
+    """The file and its declaration leave together, or neither does."""
+    day = Day(pages={(REPO, 1): [item(1)]}, details={(REPO, 1): detail(1)})
+    bundle, _, staging = collect(tmp_path, day)
+    saved = save_collection(bundle, staging, tmp_path / "saved")
+
+    manifest_path = saved / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"].pop(LEDGER_FILE)
+    manifest.pop("candidate_ledger")
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="disagree about the candidate ledger"):
+        replay_collection(saved)

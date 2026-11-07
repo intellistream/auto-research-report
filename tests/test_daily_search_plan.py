@@ -267,7 +267,7 @@ def test_merged_scope_only_discovers_in_window_merges_and_replays(tmp_path):
 def test_complete_merge_discovery_survives_missing_pr_details(tmp_path, missing_details):
     from test_github_retrieval import handler
 
-    from sage_vllm_daily.daily_report.production import merged_pr_inventory
+    from sage_vllm_daily.daily_report.production import merged_pr_inventory, report_diagnostics
     from sage_vllm_daily.operators.search.events import SearchEvents
     from sage_vllm_daily.retrieval.storage import snapshot_v1
 
@@ -282,14 +282,20 @@ def test_complete_merge_discovery_survives_missing_pr_details(tmp_path, missing_
     bundle = collect(tmp_path, respond, req=req)
     snapshot = snapshot_v1(bundle)
     assert snapshot.collection_complete
-    (candidate,) = merged_pr_inventory(bundle, tmp_path, snapshot)
+    inventory = merged_pr_inventory(bundle, tmp_path, snapshot)
     batch = SearchEvents(bundle, date(2026, 10, 24)).execute()
     if missing_details:
         assert bundle.status != "complete"
         assert bundle.discoveries[0].resolution == "fetch_failed"
         assert batch["events"] == []
-        assert candidate.event_id is None
+        # No detail means no verified merge date, so the candidate is a diagnostic — it is
+        # still reported, with the failure named, but it is not a PR of the day.
+        assert inventory == []
+        (row,) = report_diagnostics(bundle, tmp_path)
+        assert row.reason.startswith("日期未确认")
+        assert "详情采集失败" in row.reason
     else:
+        (candidate,) = inventory
         (subject,) = batch["subjects"]
         assert candidate.event_id == subject.subject_id
         assert candidate.event_id not in {event.event_id for event in batch["events"]}

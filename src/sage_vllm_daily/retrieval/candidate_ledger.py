@@ -459,8 +459,21 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
         )
         entries.append(entry)
 
+    # Discovery is complete only when every configured repository was actually swept: a
+    # missing repository leaves candidates nobody ever asked about, which no per-query
+    # status can report. Split parents are excluded from the check — they are containers,
+    # their children carry the coverage.
+    parents = {query.query_id for query in merged_queries if query.status == "split"}
+    leaves = [query for query in merged_queries if query.query_id not in parents]
+    discovery_complete = (
+        bool(leaves)
+        and {query.repository for query in leaves} >= set(source.repositories)
+        and all(query.status == "complete" and query.response_ids for query in leaves)
+        and not unreadable
+    )
+
     notes = []
-    unverified_out = sum(1 for entry in entries if entry.index_date == "out")
+    unverified_out = sum(1 for entry in entries if entry.disposition == "index_out_unverified")
     if unverified_out:
         notes.append(
             f"{unverified_out} candidates were dated outside the window by the search page "
@@ -478,9 +491,7 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
         date_states=_counts((entry.date_state for entry in entries), DATE_STATES),
         dispositions=_counts((entry.disposition for entry in entries), DISPOSITIONS),
         screening=_counts((entry.screening for entry in entries), SCREENING),
-        discovery_complete=bool(merged_queries)
-        and all(query.status == "complete" for query in merged_queries)
-        and not unreadable,
+        discovery_complete=discovery_complete,
         unreadable_responses=sorted(set(unreadable)),
         budget_truncated=budget_truncated,
         notes=notes,

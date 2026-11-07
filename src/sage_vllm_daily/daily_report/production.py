@@ -5,6 +5,7 @@ from functools import partial
 
 from sage_vllm_daily.collectors.snapshot import REPORT_TZ
 from sage_vllm_daily.contracts.daily_report import (
+    CandidateDiagnostic,
     DailyReportInput,
     DisplayCard,
     PRCandidate,
@@ -109,61 +110,93 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
     )
 
 
-#: The only two states the report never shows, because both say the merge belongs to
-#: another day. Everything else — including a failure or a budget stop — stays visible so
-#: that nothing disappears from the run without a line in the outcome table.
-OUT_OF_RANGE = ("confirmed_out", "index_out_unverified")
+#: The only date state the report treats as a candidate for this day. Everything else is
+#: still in the ledger and appears in the diagnostics list — never as a merged PR of today.
+REPORTABLE_DATE = "confirmed_in"
 
 
 def audit_inventory(collection, root):
     """Every candidate the search pages mentioned, with its evidence and its fate.
 
     This is the audit view: it is never rendered as the report's candidate list, and it
-    exists so that `report_inventory` can be narrower without being a silent filter.
+    exists so that the report projection can be narrower without being a silent filter.
     """
     from sage_vllm_daily.retrieval.candidate_ledger import from_archive
 
     return from_archive(collection, root)
 
 
+def screening_receipts(collection):
+    """The archived screening decisions. The archive is the only source of a reason."""
+    source = next(
+        (source for source in collection.request.sources if source.source_type == "github"), None
+    )
+    return {receipt.record_id: receipt for receipt in (source.screening_receipts if source else ())}
+
+
+def _reconciled_plan(rows, receipts, ledger_rows):
+    """Check an external search plan against the archive; it may explain, never overrule.
+
+    A plan produced in the same run agrees with the receipts by construction. A plan carried
+    in from another directory is useful context, but if it names a candidate this collection
+    never discovered, or states a verdict the archive does not, the two artifacts describe
+    different runs and one of them is wrong.
+    """
+    reconciled = {}
+    for row in rows:
+        record_id = row.get("record_id")
+        if record_id not in ledger_rows:
+            raise ValueError("Search plan names a candidate this collection never discovered")
+        receipt = receipts.get(record_id)
+        if receipt is None:
+            raise ValueError("Search plan verdict has no archived screening receipt")
+        if row.get("verdict") != receipt.verdict:
+            raise ValueError("Search plan verdict disagrees with the archived receipt")
+        reconciled[record_id] = row
+    return reconciled
+
+
+def _conflict(entry):
+    return (
+        entry.index_merged_at is not None
+        and entry.detail_merged_at is not None
+        and entry.index_merged_at != entry.detail_merged_at
+    )
+
+
 def merged_pr_inventory(collection, root, snapshot, screening=()):
-    """The report's candidate list: one row per candidate that is not dated out of range.
+    """The report's candidate list: only merges whose detail confirmed the date.
 
     Sourced from the candidate ledger rather than by re-walking the search pages, so the
-    report and the audit view cannot disagree about who was a candidate. A merge the detail
-    placed outside the window, or one the index placed outside and nobody fetched, is
-    excluded here and kept in the ledger with its evidence; it must not resurface as a
-    pending report item, which is exactly what the old `continue` on a missing discovery
-    allowed.
+    report and the audit view cannot disagree about who was a candidate. A candidate dated
+    by the index but never read, or one the detail placed outside the window, stays in the
+    ledger and in the diagnostics list; it must not resurface here as a merged PR of the
+    day, which is what the old `continue` on a missing discovery allowed.
     """
     ledger = audit_inventory(collection, root)
-    events = {(event.repository, event.pr_number): event for event in snapshot.events}
-    decisions = {row["record_id"]: row for row in screening}
+    receipts = screening_receipts(collection)
     rows = {entry.record_id: entry for entry in ledger.entries}
+    # Validation side effect: a plan carried in from elsewhere must not contradict the
+    # archive it is being applied to.
+    _reconciled_plan(screening, receipts, rows)
+    events = {(event.repository, event.pr_number): event for event in snapshot.events}
 
     for event in snapshot.events:
         if event.event_type != "merged":
             continue
         entry = rows.get(f"github:pull:{event.repository}:{event.pr_number}")
-        if entry is None or entry.date_state != "confirmed_in":
+        if entry is None or entry.date_state != REPORTABLE_DATE:
             raise ValueError("Merged event has no confirmed ledger row")
 
     inventory = {}
     for entry in ledger.entries:
-        if entry.disposition in OUT_OF_RANGE:
+        if entry.date_state != REPORTABLE_DATE:
             continue
         key = (entry.repository, entry.number)
         event = events.get(key)
-        decision = decisions.get(entry.record_id, {})
-        # The index announced a different merge instant than the detail proved. Only a
-        # detail timestamp decides eligibility, but the disagreement is worth a note.
-        conflict = (
-            entry.index_merged_at is not None
-            and entry.detail_merged_at is not None
-            and entry.index_merged_at != entry.detail_merged_at
-        )
+        receipt = receipts.get(entry.record_id)
         excluded = entry.disposition == "screened_out"
-        reason = decision.get("reason") if excluded else None
+        reason = receipt.reason if excluded and receipt is not None else None
         inventory[key] = PRCandidate(
             repository=entry.repository,
             pr_number=entry.number,
@@ -181,11 +214,87 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
                 else "合入事件未在详情中核实"
                 if event is None and not excluded
                 else "搜索索引与PR详情合入时间不一致；以详情为准"
-                if conflict
+                if _conflict(entry)
                 else None
             ),
         )
     return list(inventory.values())
+
+
+#: How each date state is described to a reader. The first word is always whether the
+#: date was verified, because that is the difference between a merge of this day and a
+#: candidate somebody mentioned.
+DATE_NOTE = {
+    "index_only_in": "日期未确认：搜索索引称合并发生在窗口内，但未取 PR 详情核实",
+    "index_only_out": "日期未确认：搜索索引称合并发生在窗口外，未取 PR 详情核实；按未验证排除处理",
+    "confirmed_out": "日期已核实：PR 详情 merged_at 在窗口外，不属于本报告日",
+    "unresolved": "日期未确认：归档证据不足以判定合并日期",
+}
+
+
+def report_diagnostics(collection, root, screening=()):
+    """Every candidate that is not a confirmed merge of this day, with the reason spelled out.
+
+    This is the "pending diagnostics" list: it is reported next to the day's inventory, never
+    as part of it. A candidate whose date nobody verified appears here with that fact first,
+    so an index observation can never be read as a merge.
+    """
+    ledger = audit_inventory(collection, root)
+    receipts = screening_receipts(collection)
+    plan = _reconciled_plan(screening, receipts, {e.record_id: e for e in ledger.entries})
+    rows = []
+    for entry in ledger.entries:
+        if entry.date_state == REPORTABLE_DATE:
+            continue
+        receipt = receipts.get(entry.record_id)
+        parts = [DATE_NOTE[entry.date_state]]
+        if entry.failure:
+            parts.append(f"详情采集失败：{entry.failure}")
+        if entry.budget_stopped:
+            parts.append("采集预算中断，未完成该候选")
+        if receipt is not None and receipt.verdict == "irrelevant":
+            parts.append(f"相关性排除：{receipt.reason}")
+        elif entry.disposition == "screened_out":
+            parts.append("候选筛选器排除，归档中没有相关性回执")
+        elif receipt is not None:
+            parts.append(f"相关性判定：{receipt.verdict}")
+        if entry.record_id in plan:
+            parts.append("外部筛选计划一致")
+        rows.append(
+            CandidateDiagnostic(
+                record_id=entry.record_id,
+                repository=entry.repository,
+                pr_number=entry.number,
+                title=entry.title,
+                url=entry.url,
+                date_state=entry.date_state,
+                disposition=entry.disposition,
+                reason="；".join(parts),
+                evidence=sorted(
+                    {
+                        *entry.index_response_ids,
+                        *([entry.detail_response_id] if entry.detail_response_id else []),
+                    }
+                ),
+            )
+        )
+    return rows
+
+
+def diagnostics_note(diagnostics):
+    """One line per date state, for the report's coverage notes."""
+    if not diagnostics:
+        return None
+    counts = {}
+    for row in diagnostics:
+        counts[row.date_state] = counts.get(row.date_state, 0) + 1
+    parts = [
+        f"{DATE_NOTE[state].split('：')[0]} {count} 项" for state, count in sorted(counts.items())
+    ]
+    return (
+        f"另有 {len(diagnostics)} 个候选未进入本日清单（{('，'.join(parts))}）；"
+        "逐项原因见 pr-inventory.json 的 diagnostics，均未按已核实合入处理。"
+    )
 
 
 def measurement_prose(measurements):
