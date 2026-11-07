@@ -268,8 +268,11 @@ class PreparedInput(Handoff):
         ids = [receipt.record_id for receipt in self.screening]
         if len(ids) != len(set(ids)) or set(ids) != selected:
             raise ValueError("Screening receipts must cover every analysis input exactly once")
-        if any(receipt.verdict == "irrelevant" for receipt in self.screening):
-            raise ValueError("Irrelevant screening receipts cannot enter analysis")
+        # Only a verified exclusion is barred here. A receipt whose screen failed or never
+        # ran is retained on purpose, so its conservative verdict may still be "irrelevant"
+        # in an archive that predates outcomes; that one is analysed rather than dropped.
+        if any(receipt.excludes for receipt in self.screening):
+            raise ValueError("A verified irrelevant receipt cannot enter analysis")
         return self
 
     def evidence_index(self) -> dict[str, list[EvidenceItem]]:

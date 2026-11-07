@@ -449,3 +449,96 @@ partition_ok(body, screen) -> bool
 2. `omitted` 直接进 `ScreeningReceipt` 的 `input_chars` 与 gap 说明；`material_state` 映射到 receipt 的同名字段。
 3. `screen_input` 只依赖 `(body, repository, budget)`，因此 S2 的缓存键可以定为 `sha256(rule_version + repository + budget + body_sha256)`，无需把整个 `ScreenInput` 序列化进 receipt。
 4. 预算单位是**字符**，与现有 `max_chars_per_event=8000` 同一量纲；S2 若要按 token 定量，应在调用侧换算，不在本模块内引入 tokenizer。
+
+---
+
+## 11. S2 / S3 交付记录（`feat/issue38-s2-candidate-ledger`）
+
+### 11.1 S2：候选台账
+
+`retrieval/candidate_ledger.py`（纯函数 `build(bundle, root)`），产出 `candidate-ledger.json`。
+
+| 项 | 实现 |
+| --- | --- |
+| 身份 | `github:pull:<repo>:<number>`，跨仓同号不合并（有测试） |
+| 来源 | `query_ids` + `index_response_ids`，同一 PR 命中多页时并集（有测试） |
+| 日期双轴 | `index_date ∈ {in,out,unknown}` / `detail_date ∈ {in,out,unmerged,invalid,absent}`，`date_state` 派生 |
+| 五态 | `confirmed_in / confirmed_out / index_only_in / index_only_out / unresolved` |
+| 八态 disposition | `confirmed_out / index_out_unverified / failed / screened_out / budget_stopped / retained / not_screened / date_unconfirmed` |
+| 守恒 | 三条轴各自求和 = 候选数，写盘前校验；`CandidateEntry` validator 重算 `date_state` 与 `disposition` |
+| 完整性 | `discovery_complete`（查询全 `complete` 且无读不出的响应）+ `unreadable_responses` |
+| 持久化 | 写入 staging → manifest `files` 哈希 → `staging.rename()`；`replay_collection` 重算比对 |
+| 兼容 | 旧归档无该文件不校验；`activity` 范围得到空台账 + 说明 |
+
+不改 `complete_merge_discovery`：台账新增的是 `discovery_complete`，两者回答不同问题。
+
+**为什么不能只写 JSON 文件**：manifest 只能证明字节未变。测试里删掉一行候选 *并* 修好三条计数 *并* 重算 manifest 哈希后，`read_ledger` 仍能通过校验——只有从搜索页重新推导才会发现。这正是"独立 JSON 文件不足以证明 Replay 完整性"的具体反例。
+
+### 11.2 S3：报告清单接线
+
+- `audit_inventory(collection, root)` → 全部候选（含 `index_only_out`），永不渲染。
+- `merged_pr_inventory(...)` → 只排除 `confirmed_out` 与 `index_out_unverified`；`failed` / `budget_stopped` / `screened_out` 保留为 pending / excluded 行。
+- 合并事件没有对应的 `confirmed_in` 台账行时抛错：同一份归档推出两个结论，说明归档坏了。
+
+### 11.3 实测
+
+| 归档 | 候选 | `confirmed_in` | `index_only_out` | 其它 |
+| --- | ---: | ---: | ---: | ---: |
+| vLLM 2026-11-03 | 100 | 69 | 31 | 0 |
+| vLLM-Ascend 2026-11-03 | 53 | 53 | 0 | 0 |
+
+69/53 与 `bundle.records` 完全一致；31 条从"coverage 里的一句话"变成 31 行带 `response_id` 的记录。
+
+### 11.4 未做
+
+S4（`ScreeningReceipt` 公共字段 + `screen_input` 接线）、S5（有界复核）未开始。`planning.py` 仍是 `body[:1800]`。
+
+---
+
+## 12. S3 修正与 S4 交付记录
+
+### 12.1 只把已核实合入当作当日 PR
+
+`merged_pr_inventory` 只返回 `date_state == confirmed_in`。其余候选进入 `report_diagnostics`，
+第一字段是 `date_state`，理由以"日期未确认"或"日期已核实"开头。`daily.py` 把诊断写进
+`pr-inventory.json` 的 `diagnostics`，并给 `snapshot.collection_notes` 追加一行汇总，因此
+报告正文也能看到"另有 N 个候选未进入本日清单"。
+
+筛选理由改从归档里的 `GitHubSource.screening_receipts` 取；外部 plan 只用于核对：
+候选不在台账、回执缺失、verdict 不一致都直接报错。这样 `--collection` 独立出稿与
+`run --collect` 走同一条判据。
+
+台账加两条自证：`discovery_complete` 要求每个配置仓库都被扫过（split 父查询不算叶子）；
+`candidate-ledger.json`、manifest 的 `files` 条目与 `candidate_ledger` 摘要三件套必须同时
+存在或同时缺失，否则回放拒绝——删文件再删条目不能把新归档伪装成旧归档。
+
+### 12.2 S4：屏幕输入与回执
+
+| 项 | 实现 |
+| --- | --- |
+| 输入 | `prepare()` 的 segments（带 id/kind/offset/digest），替换 `body[:1800]` |
+| 旧策略 | `input_policy="prefix1800"`，行与 wire 与旧代码逐字节一致，可作 A/B 对照臂 |
+| 来源完整性 | `proven_source()`：缓存详情相等→`True`，严格前缀→`False`，其余→`None`（`source_unknown`） |
+| 模型输出 | `object/action/consequence/gap + citations[{segment,quote}]` |
+| 定位 | `resolve_citation()` 算 offset 与 sha256；引用无效不得排除 |
+| 失败 | `outcome="failed"`，候选保留；只写 `.failed.json`，不写成功检查点 |
+| 检查点 | 存模型原始答案，加载时重新校验；摘要含 rows/prompt/inference/RULE_VERSION |
+| 回执 | `outcome` 与 `verdict` 正交；唯一自动排除 `judged + irrelevant` |
+
+### 12.3 A/B 输入覆盖（实测，非估算）
+
+| 夹具 | 正文 | 前缀发送 | 其中模板 | 选取后发送 | 其中模板 | 前缀看不到的正文 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| vllm/8424 | 1200 | 1200 | 1008 | 122 | 0 | 0 |
+| vllm/9886 | 1200 | 1200 | 0 | 1138 | 0 | 0 |
+| vllm/63419 | 1200 | 1200 | 325 | 845 | 0 | 0 |
+| ascend/7057 | 1200 | 1200 | 0 | 1200 | 0 | 0 |
+| ascend/20714 | 1186 | 1186 | 955 | 224 | 0 | 0 |
+| ascend/20789 | 1118 | 1118 | 955 | 156 | 0 | 0 |
+| 六份合计 | — | 7104 | **3243** | 3685 | **0** | 0 |
+| 人工 long_prose | 1824 | 1800 | 0 | 1824 | 0 | 24 |
+| 人工 mechanism_in_tail | 1958 | 1800 | 0 | 1958 | 0 | 158 |
+
+结论只能说到这里：**真实抓取的 3243 字符模板不再进入模型输入（占六份前缀的 46%），
+而前缀看不到的正文只出现在人工长文本（182 字符）**。现有归档全部 ≤1200 字符，因此
+本表**不能**证明召回改善——它证明的是噪声与可定位性。召回必须等完整冻结日。
