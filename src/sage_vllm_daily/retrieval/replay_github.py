@@ -57,7 +57,16 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
 
     A trace and its URL may agree with each other yet both refer to a repo
     absent from the request. Roots are therefore constructed independently.
+    A pre-half-open merged archive uses end_inclusive, whereas newer merged
+    archives use end_exclusive. Validate each archive against its own protocol,
+    never silently rewrite the interval.
     """
+    end_modes = {q.end_exclusive is not None for q in saved_queries}
+    if len(end_modes) > 1:
+        raise ValueError("GitHub query plan mixes interval protocols")
+    exclusive = next(iter(end_modes), source.discovery_scope == "merged")
+    if exclusive and source.discovery_scope != "merged":
+        raise ValueError("Activity query plan cannot use half-open merge protocol")
     if not saved_queries:
         if (
             raws
@@ -67,9 +76,8 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
             or failures[0].response_id is not None
         ):
             raise ValueError("GitHub plan has no queries and no dispatch failure")
-        return
+        return exclusive
 
-    exclusive = source.discovery_scope == "merged"
     window = bundle.request.window
     start = window.start.astimezone(timezone.utc).replace(microsecond=0)
     end = interval_end(window.end_exclusive, exclusive=exclusive)
@@ -136,6 +144,7 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
         raise ValueError("GitHub query plan has extra or detached split children")
     if sum(q.status == "split" for q in saved_queries) > bundle.request.budget.max_query_splits:
         raise ValueError("GitHub split tree exceeds the Request split budget")
+    return exclusive
 
 
 def _rebuild_trace(saved, raws, root, failures, *, exclusive):
@@ -278,7 +287,7 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
 
     saved_queries = [q for q in bundle.queries if isinstance(q, QueryTrace)]
     failures = [f for f in bundle.failures if f.source_type == "github"]
-    _validate_plan(bundle, source, saved_queries, raws, failures)
+    query_exclusive = _validate_plan(bundle, source, saved_queries, raws, failures)
     failures_by_scope = defaultdict(list)
     for failure in failures:
         failures_by_scope[failure.scope].append(failure)
@@ -294,7 +303,7 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
             by_query.get(saved.query_id, []),
             root,
             failures_by_scope[saved.query_id],
-            exclusive=exclusive,
+            exclusive=query_exclusive,
         )
         if not terminal:
             rebuilt.status = _status_of(
