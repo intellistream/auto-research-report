@@ -1,6 +1,8 @@
 """Regression checks for fail-closed screening and retryable model output."""
 
 import hashlib
+import json
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -160,3 +162,62 @@ def test_mixed_valid_and_fabricated_exclusion_citations_fail_closed():
     assert result["verdict"] == "uncertain"
     assert result["outcome"] == "failed"
     assert result["gap"].startswith("citation_invalid:")
+
+
+def test_legacy_cached_bad_quote_is_quarantined_and_retried(tmp_path, monkeypatch):
+    """Existing successful cache entries must be revalidated before reuse."""
+    class RecoveryHarness:
+        calls = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run_structured(self, role, prompt, user, schema, budget):
+            RecoveryHarness.calls += 1
+            (wire,) = json.loads(user)
+            segment = wire["segments"][0]
+            value = _forged_verdict()
+            value["verdict"] = "relevant"
+            value["object"] = "inference scheduler"
+            value["action"] = "remove redundant synchronization"
+            value["citations"] = [
+                {"segment": segment["id"], "quote": segment["text"][:24]}
+            ]
+            answer = SimpleNamespace(record_id="p1", model_dump=lambda: value)
+            return SimpleNamespace(verdicts=[answer])
+
+    row = row_for()
+    model = ModelConfig("https://offline.invalid/v1", "fixture")
+    inference = asdict(model)
+    inference.pop("longcat_native_tools")
+    input_rows = [row]
+    digest_payload = {
+        "input": input_rows,
+        "prompt": planning.SCREEN_PROMPT,
+        "inference": inference,
+        "rule": planning.RULE_VERSION,
+    }
+    key = json.dumps(digest_payload, sort_keys=True, ensure_ascii=False)
+    path = tmp_path / f"screen-{hashlib.sha256(key.encode()).hexdigest()}.json"
+    old = _forged_verdict()
+    old["record_id"] = row["record_id"]
+    data = {**digest_payload, "verdicts": [old]}
+    original = json.dumps(data, ensure_ascii=False).encode()
+    path.write_bytes(original)
+
+    RecoveryHarness.calls = 0
+    monkeypatch.setattr(planning, "LLMClient", FakeLLM)
+    monkeypatch.setattr(planning, "AgentHarness", RecoveryHarness)
+    screen = planning.ModelScreen(model, tmp_path)
+    first = screen(input_rows)
+    second = screen(input_rows)
+
+    assert first == second
+    assert first[0]["verdict"] == "relevant"
+    assert first[0]["outcome"] == "judged"
+    assert RecoveryHarness.calls == 1
+    archived = list(tmp_path.glob("screen-*.invalid-*.json"))
+    assert len(archived) == 1
+    assert archived[0].read_bytes() == original
+    assert path.exists() and path.read_bytes() != original
+    assert list(tmp_path.glob("screen-*.failed.json"))
