@@ -414,10 +414,12 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
             # body. A self-consistent quote/hash pair is not source provenance.
             search_bodies = [str(item.get("body") or "") for item in items]
             for citation in receipt.citations:
-                if not any(
-                    body[citation.start : citation.end] == citation.quote
-                    for body in search_bodies
-                ):
+                matched = False
+                for body in search_bodies:
+                    if body[citation.start : citation.end] == citation.quote:
+                        matched = True
+                        break
+                if not matched:
                     raise ValueError(
                         f"Screening citation not found in archived source: {record_id}"
                     )
