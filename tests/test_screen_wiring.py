@@ -430,3 +430,28 @@ def test_invalid_model_citation_is_retryable_not_a_success_checkpoint(tmp_path, 
         if not path.name.endswith(".failed.json")
     ]
     assert not success, "a failed evidence validation must leave no success checkpoint"
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["absent", "template_only", "budget_truncated", "source_truncated", "source_unknown"],
+)
+def test_a_located_quote_in_incomplete_material_cannot_exclude(state):
+    """A real quote does not prove that omitted runtime changes do not exist."""
+    row = row_for()
+    row["material_state"] = state
+    quote = row["segments"][0]["text"][:24]
+    (verdict,) = planning.validate_screen(
+        [row],
+        [
+            answer(
+                verdict="irrelevant",
+                reason="Only docs changed",
+                citations=[{"segment": row["segments"][0]["id"], "quote": quote}],
+            )
+        ],
+    )
+    assert verdict["citations"], "the quote itself must be valid for this test"
+    assert verdict["verdict"] == "uncertain"
+    assert verdict["outcome"] == "failed"
+    assert verdict["gap"] == "material_incomplete_for_exclusion"
