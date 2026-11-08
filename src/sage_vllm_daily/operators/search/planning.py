@@ -168,6 +168,18 @@ def validate_screen(rows, verdicts, *, require_evidence=True):
                 value["gap"] = value["gap"] or (
                     f"citation_invalid:{rejected[0]}" if rejected else "exclusion_without_citation"
                 )
+            elif value["verdict"] == "irrelevant" and row.get("material_state") in {
+                "absent",
+                "template_only",
+                "budget_truncated",
+                "source_truncated",
+                "source_unknown",
+            }:
+                # A located excerpt proves what the snippet says, not that omitted
+                # runtime changes do not exist elsewhere in the original PR body.
+                outcome = "failed"
+                value["verdict"] = "uncertain"
+                value["gap"] = "material_incomplete_for_exclusion"
             elif value["verdict"] == "relevant" and not (
                 value["object"].strip() and value["action"].strip()
             ):
