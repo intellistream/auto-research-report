@@ -133,7 +133,8 @@ def test_an_exclusion_is_diagnosed_with_the_archived_reason(tmp_path):
 
     assert report(bundle, staging) == {}
     (row,) = diagnostics(bundle, staging).values()
-    assert "相关性排除：只更新 benchmark 文档" in row.reason
+    assert "历史或策略筛选排除" in row.reason
+    assert "相关性排除：" not in row.reason
 
 
 def test_a_search_plan_cannot_contradict_the_archive(tmp_path):
