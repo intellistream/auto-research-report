@@ -388,6 +388,7 @@ def test_a_failed_screen_keeps_the_candidate_and_records_why(tmp_path, monkeypat
 
 def test_invalid_model_citation_is_retryable_not_a_success_checkpoint(tmp_path, monkeypatch):
     """A syntactically valid response with forged evidence must be retried next time."""
+
     class BadCitationHarness:
         calls = 0
 
@@ -407,9 +408,7 @@ def test_invalid_model_citation_is_retryable_not_a_success_checkpoint(tmp_path, 
                 "citations": [{"segment": "s999", "quote": "nonexistent original text"}],
             }
             return SimpleNamespace(
-                verdicts=[
-                    SimpleNamespace(record_id="p1", model_dump=lambda: response)
-                ]
+                verdicts=[SimpleNamespace(record_id="p1", model_dump=lambda: response)]
             )
 
     monkeypatch.setattr(planning, "LLMClient", FakeLLM)
