@@ -175,10 +175,12 @@ def validate_screen(rows, verdicts, *, require_evidence=True):
                 "source_truncated",
                 "source_unknown",
             }:
-                # A located excerpt proves what the snippet says, not that omitted
-                # runtime changes do not exist elsewhere in the original PR body.
-                outcome = "failed"
+                # The model answered coherently, but a located excerpt cannot prove
+                # the absence of changes in material we never received. This is an
+                # evidence gap, not a model failure: keep a reusable uncertain decision
+                # so rerunning the same source does not endlessly spend model tokens.
                 value["verdict"] = "uncertain"
+                value["reason"] = "现有材料不完整，无法证实改动仅限无关范围"
                 value["gap"] = "material_incomplete_for_exclusion"
             elif (
                 value["verdict"] == "relevant"
