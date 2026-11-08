@@ -20,3 +20,30 @@ student-keys*
 *credentials*
 .DS_Store
 Thumbs.db
+
+# Read-only report website
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+
+# Keep only the two reviewed synthetic bundles; all other data stays local.
+!web/public/data/
+web/public/data/*
+!web/public/data/normal/
+!web/public/data/pending/
+web/public/data/normal/*
+web/public/data/pending/*
+!web/public/data/normal/report.json
+!web/public/data/normal/report.md
+!web/public/data/normal/report.docx
+!web/public/data/normal/flow.png
+!web/public/data/normal/run.json
+!web/public/data/pending/report.json
+!web/public/data/pending/report.md
+!web/public/data/pending/report.docx
+!web/public/data/pending/flow.png
+!web/public/data/pending/run.json
+
+# Local real-data website exports (recreate with explicit import command)
+web/public/data/r-*/
+web/public/data/catalog.json
