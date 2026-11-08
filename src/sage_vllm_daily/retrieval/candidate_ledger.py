@@ -283,6 +283,27 @@ def _read(root: Path, raw) -> object | None:
         return None
 
 
+def _review_document(root: Path, receipt, detail_raws, by_path, repository):
+    """Rebuild the exact text a review decision cited, or None when it is not archived."""
+    from sage_vllm_daily.retrieval.github_normalize import files_document
+
+    rule = receipt.input_rule_version or ""
+    if rule.endswith("+files"):
+        _, _, number = receipt.record_id.rpartition(":")
+        pages = by_path.get(f"/repos/{repository}/pulls/{number}/files", [])
+        entries = []
+        for raw in pages:
+            payload = _read(root, raw)
+            if isinstance(payload, list):
+                entries.extend(item for item in payload if isinstance(item, dict))
+        return files_document(entries) if entries else None
+    if not detail_raws:
+        return None
+    payload = _read(root, detail_raws[-1])
+    body = payload.get("body") if isinstance(payload, dict) else None
+    return body if isinstance(body, str) else None
+
+
 def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
     """Derive the ledger from the archive. Pure: same bytes, same ledger."""
     root = Path(root)
@@ -405,6 +426,16 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
 
         failure = failures.get(record_id)
         receipt = receipts.get(record_id)
+        if receipt is not None and receipt.stage == "bounded_review" and receipt.citations:
+            # A review decision rests on material the plan fetched later: a pull-request
+            # body or a file listing. Both are rebuildable from this archive, so the quote
+            # is checked against the rebuilt document rather than against its own hash.
+            document = _review_document(root, receipt, detail_raws, by_path, repository)
+            if document is None:
+                raise ValueError(f"Review citation has no archived material: {record_id}")
+            for citation in receipt.citations:
+                if document[citation.start : citation.end] != citation.quote:
+                    raise ValueError(f"Review citation not found in archived material: {record_id}")
         if (
             receipt is not None
             and receipt.stage == "initial"

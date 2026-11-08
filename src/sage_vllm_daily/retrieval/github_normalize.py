@@ -142,6 +142,38 @@ def search_items(bundle: CollectionBundle, root: Path):
                 yield query, item
 
 
+def files_document(files, *, limit=400):
+    """A stable text listing of changed files, for screening and for replay.
+
+    Pure and order-independent (the rows are sorted), so the same archived pages always
+    produce the same document — which is what lets replay re-check a citation that was made
+    against it. ``limit`` exists so one enormous PR cannot blow the input budget; callers
+    must treat the result as incomplete when it triggers, and the screening gate already
+    refuses to exclude on incomplete material.
+    """
+    rows = sorted(
+        (row for row in files if isinstance(row, dict) and row.get("filename")),
+        key=lambda row: row["filename"],
+    )
+    lines = [f"## Changed files ({len(rows)})", ""]
+    for row in rows[:limit]:
+        lines.append(
+            f"- {row['filename']} ({row.get('status', 'modified')}, "
+            f"+{row.get('additions', 0)} -{row.get('deletions', 0)})"
+        )
+    if len(rows) > limit:
+        lines.append(f"- ... {len(rows) - limit} more files not listed")
+    return "\n".join(lines) + "\n"
+
+
+def files_complete(files, payload):
+    """Whether the listing covers every file the detail says the PR changed."""
+    declared = payload.get("changed_files") if isinstance(payload, dict) else None
+    if not isinstance(declared, int) or declared < 0:
+        return True  # Nothing to check against; the caller cannot claim more than it has.
+    return len(files) >= declared
+
+
 def announced_scope(window, item) -> str:
     """What the search page itself says about the merge date.
 
