@@ -195,12 +195,10 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
         key = (entry.repository, entry.number)
         event = events.get(key)
         receipt = receipts.get(entry.record_id)
-        excluded = (
-            entry.disposition == "screened_out"
-            and receipt is not None
-            and receipt.excludes
-        )
-        legacy_exclusion = entry.disposition == "screened_out" and not excluded
+        policy_excluded = entry.disposition == "screened_out"
+        verified_irrelevant = receipt is not None and receipt.excludes
+        excluded = policy_excluded and verified_irrelevant
+        legacy_exclusion = policy_excluded and not excluded
         reason = receipt.reason if excluded else None
         if receipt is None:
             verified_screening = None
