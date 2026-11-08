@@ -162,7 +162,7 @@ def validate_screen(rows, verdicts, *, require_evidence=True):
         )
         outcome = "judged"
         if require_evidence:
-            if value["verdict"] == "irrelevant" and not located:
+            if value["verdict"] == "irrelevant" and (not located or rejected):
                 outcome = "failed"
                 value["verdict"] = "uncertain"
                 value["gap"] = value["gap"] or (
