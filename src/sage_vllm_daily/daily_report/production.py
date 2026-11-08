@@ -195,13 +195,19 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
         key = (entry.repository, entry.number)
         event = events.get(key)
         receipt = receipts.get(entry.record_id)
-        excluded = entry.disposition == "screened_out" and receipt is not None and receipt.excludes
+        excluded = (
+            entry.disposition == "screened_out"
+            and receipt is not None
+            and receipt.excludes
+        )
         legacy_exclusion = entry.disposition == "screened_out" and not excluded
         reason = receipt.reason if excluded else None
-        verified_screening = (
-            receipt.verdict if receipt is not None and receipt.outcome == "judged"
-            else "uncertain" if receipt is not None else None
-        )
+        if receipt is None:
+            verified_screening = None
+        elif receipt.outcome != "judged":
+            verified_screening = "uncertain"
+        else:
+            verified_screening = receipt.verdict
         inventory[key] = PRCandidate(
             repository=entry.repository,
             pr_number=entry.number,
