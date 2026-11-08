@@ -145,3 +145,18 @@ def test_receipt_cannot_relabel_incomplete_material_as_judged_irrelevant():
             ScreeningReceipt.model_validate({**data, "material_state": state})
     valid = ScreeningReceipt.model_validate({**data, "material_state": "complete"})
     assert valid.excludes
+
+
+def test_mixed_valid_and_fabricated_exclusion_citations_fail_closed():
+    row = row_for()
+    segment = row["segments"][0]
+    good = {"segment": segment["id"], "quote": segment["text"][:24]}
+    bad = {"segment": "s999", "quote": "not part of this PR"}
+    (result,) = planning.validate_screen(
+        [row], [answer(verdict="irrelevant", citations=[good, bad])]
+    )
+    assert result["citations"], "the first quote must locate correctly"
+    assert result["rejected_citations"], "the forged quote must be visible"
+    assert result["verdict"] == "uncertain"
+    assert result["outcome"] == "failed"
+    assert result["gap"].startswith("citation_invalid:")
