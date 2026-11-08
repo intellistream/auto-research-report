@@ -208,6 +208,20 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
             verified_screening = "uncertain"
         else:
             verified_screening = receipt.verdict
+        if entry.disposition == "failed":
+            issue = f"PR 详情采集失败（{entry.failure}）"
+        elif entry.disposition == "budget_stopped":
+            issue = "采集预算中断，未完成详情或扇出"
+        elif legacy_exclusion:
+            issue = "历史或策略筛选排除，缺少已验证的相关性依据"
+        elif receipt is not None and receipt.outcome != "judged":
+            issue = f"相关性初筛未验证（{receipt.outcome}），保留候选"
+        elif event is None and not excluded:
+            issue = "合入事件未在详情中核实"
+        elif _conflict(entry):
+            issue = "搜索索引与PR详情合入时间不一致；以详情为准"
+        else:
+            issue = None
         inventory[key] = PRCandidate(
             repository=entry.repository,
             pr_number=entry.number,
@@ -215,21 +229,7 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
             event_id=entry.record_id if event else None,
             screening=verified_screening,
             exclusion_reason=reason,
-            source_issue=(
-                f"PR 详情采集失败（{entry.failure}）"
-                if entry.disposition == "failed"
-                else "采集预算中断，未完成详情或扇出"
-                if entry.disposition == "budget_stopped"
-                else "历史或策略筛选排除，缺少已验证的相关性依据"
-                if legacy_exclusion
-                else f"相关性初筛未验证（{receipt.outcome}），保留候选"
-                if receipt is not None and receipt.outcome != "judged"
-                else "合入事件未在详情中核实"
-                if event is None and not excluded
-                else "搜索索引与PR详情合入时间不一致；以详情为准"
-                if _conflict(entry)
-                else None
-            ),
+            source_issue=issue,
         )
     return list(inventory.values())
 
