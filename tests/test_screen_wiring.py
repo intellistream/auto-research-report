@@ -386,7 +386,7 @@ def test_a_failed_screen_keeps_the_candidate_and_records_why(tmp_path, monkeypat
     assert plan["unverified"] == [receipt.record_id]
 
 
-def test_invalid_model_citation_is_retryable_not_a_success_checkpoint(tmp_path, monkeypatch):
+def test_invalid_citation_retries_without_success_checkpoint(tmp_path, monkeypatch):
     """A syntactically valid response with forged evidence must be retried next time."""
 
     class BadCitationHarness:
