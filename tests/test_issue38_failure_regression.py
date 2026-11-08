@@ -1,11 +1,14 @@
 """Regression checks for fail-closed screening and retryable model output."""
 
+import hashlib
 from types import SimpleNamespace
 
+from pydantic import ValidationError
 from test_screen_wiring import FakeLLM, answer, row_for
 
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.operators.search import planning
+from sage_vllm_daily.retrieval.contracts import ScreeningReceipt
 
 
 def test_incomplete_material_cannot_exclude():
@@ -109,3 +112,35 @@ def test_missing_source_caches_uncertain(tmp_path, monkeypatch):
     assert first[0]["gap"] == "material_incomplete_for_exclusion"
     assert IncompleteSourceHarness.calls == 1
     assert list(tmp_path.glob("screen-*.json"))
+
+
+def test_receipt_cannot_relabel_incomplete_material_as_judged_irrelevant():
+    quote = "Only docs"
+    data = {
+        "record_id": "github:pull:vllm-project/vllm:1",
+        "verdict": "irrelevant",
+        "reason": "Only documentation changed",
+        "outcome": "judged",
+        "input_sha256": "0" * 64,
+        "policy_version": "model-screen-v2",
+        "citations": [
+            {
+                "segment_id": "s1",
+                "quote": quote,
+                "start": 0,
+                "end": len(quote),
+                "sha256": hashlib.sha256(quote.encode()).hexdigest(),
+            }
+        ],
+    }
+    for state in (
+        "absent",
+        "template_only",
+        "budget_truncated",
+        "source_truncated",
+        "source_unknown",
+    ):
+        with pytest.raises(ValidationError, match="incomplete source"):
+            ScreeningReceipt.model_validate({**data, "material_state": state})
+    valid = ScreeningReceipt.model_validate({**data, "material_state": "complete"})
+    assert valid.excludes
