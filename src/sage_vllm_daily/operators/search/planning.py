@@ -180,7 +180,7 @@ def validate_screen(rows, verdicts, *, require_evidence=True):
                 outcome = "failed"
                 value["verdict"] = "uncertain"
                 value["gap"] = "material_incomplete_for_exclusion"
-            elif value["verdict"] == "relevant" and not (
+            elif value["verdict"] == "relevant" and screen is not None and not (
                 value["object"].strip() and value["action"].strip()
             ):
                 outcome = "failed"
