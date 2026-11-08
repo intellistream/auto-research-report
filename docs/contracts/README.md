@@ -6,6 +6,7 @@
 
 | 文档 | 对象与源码 |
 | --- | --- |
+| [三组交接 v1.0](cross-team-handoff.md) | 采集、Agent、报告和网站的交接、独立状态与联调样例 |
 | [四段业务交接](stages.md) | PullRequestSubject/Version/PatchCoverage、PreparedInput、AnalyzedBatch、ReviewedBatch、ReportBatch、AnalysisCheckpoint；schemas.py、contracts/stages.py |
 | [日报批次](daily-batch.md) | dict、Snapshot、RawEvent；pipeline.py、schemas.py |
 | [单卡消息](card-message.md) | CardBatch、CardMessage、EmptyBatch；runtime/card.py，review/graph.py 保留兼容导出 |

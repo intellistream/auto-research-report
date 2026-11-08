@@ -70,6 +70,7 @@ def run_daily_report(
     writing_audit=None,
     allow_legacy_analysis=False,
     pr_candidates=None,
+    expected_pr_inventory_sha256=None,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
@@ -149,8 +150,19 @@ def run_daily_report(
         input_path = Path(input_path)
         raw_input = input_path.read_bytes()
         inventory_path = input_path.with_name("pr-inventory.json")
-        if pr_candidates is None and input_path.suffix == ".jsonl" and inventory_path.is_file():
+        read_inventory = (
+            pr_candidates is None and input_path.suffix == ".jsonl" and inventory_path.is_file()
+        )
+        if expected_pr_inventory_sha256 is not None and not read_inventory:
+            raise ReportCheckFailed("required_pr_inventory_missing", {})
+        if read_inventory:
             raw_inventory = inventory_path.read_bytes()
+            inventory_sha256 = hashlib.sha256(raw_inventory).hexdigest()
+            if (
+                expected_pr_inventory_sha256 is not None
+                and inventory_sha256 != expected_pr_inventory_sha256
+            ):
+                raise ReportCheckFailed("pr_inventory_hash_mismatch", {})
             inventory = json.loads(raw_inventory)
             if (
                 day is None
@@ -170,7 +182,14 @@ def run_daily_report(
             elif diagnostics["analysis_failures"] != inventory["analysis_failures"]:
                 raise ValueError("Analysis failures do not match the merged inventory checkpoint")
             (output / "pr-inventory.json").write_bytes(raw_inventory)
-            manifest["pr_inventory_sha256"] = hashlib.sha256(raw_inventory).hexdigest()
+            manifest["pr_inventory_sha256"] = inventory_sha256
+        manifest["pr_inventory_status"] = (
+            "bound"
+            if expected_pr_inventory_sha256 is not None
+            else "unverified"
+            if pr_candidates is not None
+            else "not_supplied"
+        )
         failures = [AnalysisFailure.model_validate(f) for f in (analysis_failures or [])]
         write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
         manifest["analysis_failures"] = len(failures)

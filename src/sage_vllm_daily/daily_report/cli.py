@@ -40,6 +40,10 @@ def add_command(commands):
         "--analysis-failures", type=Path, help="Initial failure audit JSON from the source run"
     )
     parser.add_argument(
+        "--expected-pr-inventory-sha256",
+        help="Require the merged PR inventory with the digest recorded by the trusted parent run",
+    )
+    parser.add_argument(
         "--output", type=Path, required=True, help="A new output directory; never overwrite"
     )
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -82,6 +86,7 @@ def run_command(args):
                 analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
                 if args.analysis_failures
                 else None,
+                expected_pr_inventory_sha256=args.expected_pr_inventory_sha256,
             )
         else:
             try:
@@ -126,6 +131,7 @@ def run_command(args):
                         )
                         if args.analysis_failures
                         else None,
+                        expected_pr_inventory_sha256=args.expected_pr_inventory_sha256,
                     )
     except DailyReportFailed as error:
         print(str(error), file=sys.stderr)

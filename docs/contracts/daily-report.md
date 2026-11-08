@@ -36,7 +36,7 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 ## 身份、章节和图编号
 
-[adapter.py](../../src/sage_vllm_daily/daily_report/adapter.py) 读取身份：v1 来自 event；v2 来自 card_id 与 origin。PR 工作身份 `github:<repository>#<pr_number>`；论文 `paper:<identifier>`。Card ID 与工作身份均须唯一。原生产选卡仍由 compose_report 做事件链去重，已交付批次不在组装时合并工作。
+[adapter.py](../../src/sage_vllm_daily/daily_report/adapter.py) 优先读取显式 `card_id`。v1 未显式提供时从 `event.subject_id`（采集 PR）或 `event.event_id`（历史快照事件）取得，v2 的来源身份由 `origin` 提供。PR 工作身份 `github:<repository>#<pr_number>`，论文为 `paper:<identifier>`。Card ID 与工作身份均须唯一。原生产选卡仍由 compose_report 做事件链去重，已交付批次不在组装时合并工作。跨组关联与兼容策略见[三组交接约定](cross-team-handoff.md)。
 
 正常合入清单、独立 cards.jsonl、结构化 JSON 和未审核预览入口共用章节到图位置的一一映射。全部已展示工程条目（包括 needs_review）必须恰好提供 [chapter]，拒绝空位置、错位置或多位置；论文只生成 P 编号并进入第十一章，不填执行图。程序按章节、稳定身份及规范化组序编 A/V/P 连续编号，所有工程编号跨全图恰好一次。needs_review 继续控制效果与边界末尾的「需要人工核查。」标记及归纳排除，填图不再以它为准，不改变原 Card 审查、分类核验或写作凭据。母版不变。
 
@@ -55,6 +55,8 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 对于待核查且已有证据的 Card，程序为原始段落分配编号。原始证据优先取 PR 正文或论文摘要，总量上限 16000 字符。单独提取的至多六项来源事实仅作阅读提示，提取失败时直接核对原文。复核逐栏对照来源关系、草稿关系及来源编号。已通过的字段继续使用，失败字段依据原文局部重写并复核。格式检查通过的候选先接受事实核对，再简化未解释的术语。简写需复核，仍未通过时可保留有依据的中文描述及至多两个来自原文的必要名称，不能保留源码路径。无法保留可读且有依据的描述时显示自动核对未通过，运行清单记录具体原因。待核查状态、原 Card 和审查凭据保留。
 
 ## 输出
+
+合并主链的父运行 manifest 登记 `expected_pr_inventory_sha256`。子 manifest 记录实收的 `pr_inventory_sha256` 及 `pr_inventory_status`。已绑定为 `bound`，仅接收旧清单或调用方提供的候选为 `unverified`，没有清单为 `not_supplied`。独立重放通过 `--expected-pr-inventory-sha256` 指定可信的预期值；清单缺失或错配在输入阶段失败。覆盖绑定与写作凭据、合成预览、语义审核分别表达。
 
 `report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose、entry_titles 和 pending_prose，分别保存正文润色、独立标题及待核查字段的最终替换。分组与归纳保存复核后结果，全部绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
 

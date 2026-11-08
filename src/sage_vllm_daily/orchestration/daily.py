@@ -294,23 +294,29 @@ def run_pipeline(
             if collection is not None
             else snapshot.collection_complete
         )
-        if pr_candidates is not None:
-            write_json(
-                destination / "pr-inventory.json",
-                {
-                    "day": day.isoformat(),
-                    "collection_manifest_sha256": source_digest,
-                    "collection_complete": collection_complete,
-                    "collection_notes": snapshot.collection_notes,
-                    "cards_sha256": hashlib.sha256(
-                        (destination / "cards.jsonl").read_bytes()
-                    ).hexdigest(),
-                    "analysis_failures": analysis_failures,
-                    "candidates": [row.model_dump(mode="json") for row in pr_candidates],
-                },
-            )
-
+        manifest_path = destination / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        inventory_sha256 = None
         try:
+            if pr_candidates is not None:
+                inventory_path = destination / "pr-inventory.json"
+                write_json(
+                    inventory_path,
+                    {
+                        "day": day.isoformat(),
+                        "collection_manifest_sha256": source_digest,
+                        "collection_complete": collection_complete,
+                        "collection_notes": snapshot.collection_notes,
+                        "cards_sha256": hashlib.sha256(
+                            (destination / "cards.jsonl").read_bytes()
+                        ).hexdigest(),
+                        "analysis_failures": analysis_failures,
+                        "candidates": [row.model_dump(mode="json") for row in pr_candidates],
+                    },
+                )
+                inventory_sha256 = hashlib.sha256(inventory_path.read_bytes()).hexdigest()
+                manifest["expected_pr_inventory_sha256"] = inventory_sha256
+                write_json(manifest_path, manifest)
             with ExitStack() as stack:
                 generator = daily_report_generator
                 if generator is None:
@@ -334,26 +340,19 @@ def run_pipeline(
                         (destination / "writing-audit.json").read_text(encoding="utf-8")
                     ),
                     analysis_failures=analysis_failures,
+                    expected_pr_inventory_sha256=inventory_sha256,
                 )
             daily_manifest = json.loads(
                 (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")
             )
-            manifest_path = destination / "manifest.json"
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest.update(
                 daily_report_path="daily-report", daily_report_status=daily_manifest["status"]
             )
-            manifest_path.write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
+            write_json(manifest_path, manifest)
         except Exception as error:
-            manifest_path = destination / "manifest.json"
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest.update(
                 status="daily_report_failed", daily_report_error_type=type(error).__name__
             )
-            manifest_path.write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
+            write_json(manifest_path, manifest)
             raise
     return destination

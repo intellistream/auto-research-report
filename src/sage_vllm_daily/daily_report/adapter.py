@@ -12,7 +12,7 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
             raw["display_content"] if "display_content" in raw else raw["report_content"],
             strict=True,
         )
-        # Existing v2 origin identity, or the existing v1 event identity.
+        # V2 uses origin identity. V1 carries a source event or a PR subject.
         if "origin" in raw:
             origin = raw["origin"]
             card_id = raw["card_id"]
@@ -32,7 +32,8 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
                 raise ValueError("unsupported origin kind for this report template")
         else:
             event = raw["event"]
-            card_id = raw.get("card_id", event["event_id"])
+            event_id = event.get("subject_id", event.get("event_id"))
+            card_id = raw.get("card_id", event_id)
             repository, number = event["repository"], event["pr_number"]
             if type(number) is not int or number < 1:
                 raise ValueError("invalid PR identity")
