@@ -135,8 +135,8 @@ def disposition_of(
       and nobody checked. Collapsing the two would turn an observation into a proof.
     * `failed` before screening: a candidate whose detail failed did not reach analysis,
       whatever the screen said about its title.
-    * `screened_out` covers both a judged-irrelevant receipt and a policy exclusion, and it
-      outranks `budget_stopped`: an exclusion that was decided was not lost.
+    * `screened_out` reflects the collector's actual policy exclusion, never a failed
+      model answer that happened to say `irrelevant`.
     * `budget_stopped` means the run never finished this candidate — the one state that is
       neither a verdict nor a failure.
     * `retained` does not require `confirmed_in`: a retained candidate that is index-only
@@ -149,11 +149,11 @@ def disposition_of(
         return "index_out_unverified"
     if failure is not None:
         return "failed"
-    if policy == "excluded" or screening == "irrelevant":
+    if policy == "excluded":
         return "screened_out"
     if budget_stopped:
         return "budget_stopped"
-    if screening in ("relevant", "uncertain"):
+    if policy == "selected" or screening in ("relevant", "uncertain"):
         return "retained"
     if date_state == "confirmed_in" and detail_date in ("in", "out"):
         return "not_screened"
