@@ -412,12 +412,15 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
         ):
             # The generated receipt must point back to a real, archived search
             # body. A self-consistent quote/hash pair is not source provenance.
+            search_bodies = [str(item.get("body") or "") for item in items]
             for citation in receipt.citations:
                 if not any(
-                    str(item.get("body") or "")[citation.start : citation.end] == citation.quote
-                    for item in items
+                    body[citation.start : citation.end] == citation.quote
+                    for body in search_bodies
                 ):
-                    raise ValueError(f"Screening citation not found in archived source: {record_id}")
+                    raise ValueError(
+                        f"Screening citation not found in archived source: {record_id}"
+                    )
         discovery = discoveries.get(record_id)
         policy = "none"
         if discovery is not None:
