@@ -563,3 +563,40 @@ def test_discovery_complete_obeys_source_outcome_coverage(tmp_path):
     outcome.completed_scopes = 0
     assert not bundle.complete_merge_discovery
     assert not build(bundle, staging).discovery_complete
+
+
+def test_ledger_rejects_citation_forged_against_search_source(tmp_path):
+    rid = f"github:pull:{REPO}:1"
+    source_item = item(1)
+    source_item["body"] = "Change the inference scheduler to avoid synchronization."
+    fake_quote = "Only documentation changed."
+    receipt = ScreeningReceipt(
+        record_id=rid,
+        verdict="relevant",
+        reason="Claimed optimization",
+        outcome="judged",
+        input_sha256="0" * 64,
+        policy_version="model-screen-v2",
+        input_rule_version="screen-input-v1",
+        citations=[
+            {
+                "segment_id": "s1",
+                "quote": fake_quote,
+                "start": 0,
+                "end": len(fake_quote),
+                "sha256": hashlib.sha256(fake_quote.encode()).hexdigest(),
+            }
+        ],
+    )
+    day = Day(
+        pages={(REPO, 1): [source_item]},
+        details={(REPO, 1): detail(1)},
+    )
+    with pytest.raises(ValueError, match="Screening citation not found"):
+        collect(
+            tmp_path,
+            day,
+            candidate_policy="selected-v1",
+            selected_records=[rid],
+            screening_receipts=[receipt],
+        )
