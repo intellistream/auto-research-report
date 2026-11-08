@@ -542,3 +542,88 @@ S4（`ScreeningReceipt` 公共字段 + `screen_input` 接线）、S5（有界复
 结论只能说到这里：**真实抓取的 3243 字符模板不再进入模型输入（占六份前缀的 46%），
 而前缀看不到的正文只出现在人工长文本（182 字符）**。现有归档全部 ≤1200 字符，因此
 本表**不能**证明召回改善——它证明的是噪声与可定位性。召回必须等完整冻结日。
+
+---
+
+## 13. S5：有界按需取材（`feat/issue38-bounded-review`）
+
+### 13.1 先复现：冷启动下排除在结构上不可能
+
+`proven_source()` 需要一份**缓存里的 PR 详情**才能把来源判为 `complete`。首次跑某一天时缓存为空，
+所以每个候选都是 `source_unknown`；#64 的材料门又规定不完整材料不得自动排除，于是：
+
+| 观测（2026-11-03 抓取，vLLM） | 数值 |
+| --- | --- |
+| 计划内候选 | 69 |
+| `material_state = source_unknown` | **69 / 69** |
+| 一个"对所有 PR 都判 irrelevant"的桩模型，实际排除数 | **0** |
+| 这些"本可排除"候选的 gap | 69 × `material_incomplete_for_exclusion` |
+| 最终 `selected_records` | **69 / 69** |
+| 采集网络请求 | **414**（69 detail + 69 timeline + 138 comments + 69 reviews + 69 commits） |
+| 进入分析的记录 | 69 |
+
+即：初筛在当前实现里**无法减少当日任何取材**，每天都按"全部合并 PR"付费。这不是模型质量问题，
+是材料可得性问题。
+
+### 13.2 机制
+
+`operators/search/bounded_review.py`，只处理 `uncertain + judged` 且 gap 属于材料类（4 个）的候选：
+
+| 级 | 动作 | 请求 | 适用 |
+| --- | --- | --- | --- |
+| L1 | 归档里已有 detail | 0（cache） | 复用历史/本轮 |
+| L2 | `GET /repos/{r}/pulls/{n}` | 1 | 默认 |
+| L3 | `GET /pulls/{n}/files`（分页） | 1..n | detail 仍无法判定 |
+
+- 分批：`REVIEW_BATCH_ROWS=6`、`REVIEW_BATCH_CHARS=48000`；初筛也改成按字数+条数分批（`batch_rows`）。
+- 预算：`max_candidates`（默认 40）、`max_requests`（60）、`max_seconds`（180）。耗尽即停，未复核者保持
+  `selected`（显式待处理），不排除。
+- 判定仍走同一个 `ModelScreen` 与同一个 `validate_screen`：排除必须 `judged + irrelevant` 且引用可定位。
+- 回执用**复核材料**描述自己：`stage=bounded_review`、`attempt=2`（detail）/`3`（files）、
+  `input_rule_version=screen-input-v1+detail|+files`、`input_sha256` 是复核行。
+- 计划里保留 initial 与 review 两次判断（`plan["history"]`）。
+
+**证据进归档**：`collect_github._archive_screening_evidence()` 对被复核排除的候选重新读取
+detail（必要时 files）。正常流程走 `reuse_roots` 的缓存，**0 网络**；读不到则记为失败而不是留下
+无法证明的排除。台账因此能核对复核引用：`candidate-ledger.build()` 用归档的 detail body /
+`files_document(pages)` 重建文本，逐条比对 `document[start:end] == quote`。
+
+副作用是好的：被排除候选现在有了已核实日期（`confirmed_in + screened_out`），而不是 `index_only_in`。
+
+### 13.3 A/B/C（离线、固定代理，2026-11-03 抓取）
+
+A = 旧输入（`body[:1800]`）+ 旧判定规则（`require_evidence=False`，无引用要求）；B = 当前 S4（分段输入 + 材料门，无复核）；
+C = S4 + S5（`--review-limit 40`）。代理是确定性词表，**不是模型**，两臂收到同样材料时给同样答案。
+
+| 仓库 | 臂 | 候选 | 选中 | 记录 | rel | irr | unc | 被门拦下 | 复核 | 排除 | 网络请求 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| vllm | A | 69 | 66 | 66 | 62 | 3 | 4 | – | – | – | 397 |
+| vllm | B | 69 | 69 | 69 | 62 | 0 | 7 | 1 | – | – | **415** |
+| vllm | C | 69 | 66 | 66 | 66 | 3 | 0 | 0 | 7 | 3 | 406 |
+| ascend | A | 53 | 47 | 47 | 37 | 6 | 10 | – | – | – | 283 |
+| ascend | B | 53 | 53 | 53 | 37 | 0 | 16 | 6 | – | – | **319** |
+| ascend | C | 53 | 47 | 47 | 47 | 6 | 0 | 0 | 16 | 6 | 299 |
+
+把"全部判 irrelevant"当上界（用来测量**排除能力**，不测准确率）：
+
+| 臂 | 排除 | 选中 | 网络请求 |
+| --- | ---: | ---: | ---: |
+| A（无引用、不可审计） | 69 | 0 | 1 |
+| B（材料门） | **0** | 69 | 415 |
+| C（复核，limit 40） | 40 | 29 | **215** |
+| C（复核，limit 200） | 69 | 0 | **70** |
+
+结论必须分开说：
+
+1. **能力**：B 连一个纯文档 PR 都排除不了；C 能，而且排除有可定位、可回放的依据。C 的排除集合与 A 相同
+   （vllm 3、ascend 6），但 A 的依据是一段 1800 字符前缀上的无引用判断——正是 #64 要禁掉的东西。
+2. **成本**：收益与**真正无关的比例**成正比。代理把 91% 判为 relevant 时，C 比 A 多花 9/16 个请求
+   （复核开销），因为没什么可省的；全无关上界下 C 省 48%（limit 40）到 83%（limit 200）。
+3. **不能宣称**：真实模型下这个比例是多少、召回是否下降、token 与延迟——**都没有测**。
+
+### 13.4 仍未解决
+
+- `review_limit=40` 是拍的：vLLM 当日 69 个候选里 29 个未复核。需要真实分布后定值，或按"剩余预算/候选比"自适应。
+- 全部为 `uncertain` 的候选如果进入分析，PreparedInput 仍会带上 `uncertain` 回执；S5 不改变下游语义。
+- `#63` 的跨组组合夹具在本栈与 #63 分支上都不存在（该分支只有一份 README），未运行。
+- 真实 API、真实模型、人工标签：均未做。本节的每个数字都来自离线 fixture + MockTransport。

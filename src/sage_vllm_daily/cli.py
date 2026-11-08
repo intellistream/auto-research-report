@@ -151,6 +151,15 @@ def main() -> int:
         ),
     )
     live.add_argument(
+        "--review-limit",
+        type=int,
+        default=40,
+        help=(
+            "With --daily-report: cap on candidates re-examined with a fetched detail or file "
+            "listing. 0 disables the review pass; unreviewed candidates stay selected."
+        ),
+    )
+    live.add_argument(
         "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
     )
     validate = commands.add_parser(
@@ -244,6 +253,7 @@ def main() -> int:
             reuse_collections=getattr(args, "reuse_collection", []),
             search_plan_directory=getattr(args, "search_plan_directory", None),
             screen_input_policy=getattr(args, "screen_input_policy", "segments"),
+            review_limit=getattr(args, "review_limit", 40),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,

@@ -174,6 +174,36 @@ class GitHubCollector:
                 raise CollectionError("commit_history_limit", raw.response_id)
             target, params = next_link(raw, path, repository_id=repository_id), None
 
+    def _archive_screening_evidence(self, ordered):
+        """Put the material behind each reviewed exclusion into this archive.
+
+        The screening plan fetches a detail, and sometimes a file listing, into its own
+        directory. Without this step those bytes never reach the collection archive, so a
+        later reader could not check the exclusion it is asked to trust — the plan directory
+        is temporary by design.
+
+        The fetch is served from the reuse archive in the normal flow, so it costs no
+        network; when the evidence is missing anyway, the exclusion is recorded as a failure
+        rather than left unprovable.
+        """
+        source = self.session.source
+        if source.candidate_policy != "selected-v1":
+            return
+        selected = set(ordered)
+        for receipt in source.screening_receipts:
+            if receipt.stage != "bounded_review" or not receipt.excludes:
+                continue
+            repository, _, number = receipt.record_id.removeprefix("github:pull:").rpartition(":")
+            if not number.isdigit() or (repository, int(number)) in selected:
+                continue
+            path = f"/repos/{repository}/pulls/{number}"
+            try:
+                self.http.get(path, query_id=None, page_offset=0)
+                if (receipt.input_rule_version or "").endswith("+files"):
+                    self.lists(path + "/files")
+            except CollectionError as exc:
+                self.session.fail(receipt.record_id + ":screen_evidence", exc)
+
     def _completed_roots(self):
         """A search root counts only when its whole split tree completed."""
         by_id = {query.query_id: query for query in self.queries}
@@ -276,6 +306,7 @@ class GitHubCollector:
                 except CollectionError as exc:
                     self.session.fail(scope + ":" + endpoint.rsplit("/", 1)[-1], exc)
 
+        self._archive_screening_evidence(ordered)
         records, events, materials, discoveries, failures = normalize(self.view(), self.root)
         self.session.raw_responses = [
             raw for raw in self.http.responses if raw.source_type == "github"
