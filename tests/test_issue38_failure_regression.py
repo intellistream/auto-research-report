@@ -1,44 +1,34 @@
-"""Failure and incomplete-evidence regressions for Issue #38 screening."""
+"""Regression checks for fail-closed screening and retryable model output."""
 
 from types import SimpleNamespace
 
-import pytest
 from test_screen_wiring import FakeLLM, answer, row_for
 
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.operators.search import planning
 
 
-@pytest.mark.parametrize(
-    "state",
-    [
+def test_incomplete_material_cannot_exclude():
+    row = row_for()
+    segment = row["segments"][0]
+    verdict = answer(
+        verdict="irrelevant",
+        citations=[{"segment": segment["id"], "quote": segment["text"][:24]}],
+    )
+    states = (
         "absent",
         "template_only",
         "budget_truncated",
         "source_truncated",
         "source_unknown",
-    ],
-)
-def test_incomplete_material_cannot_exclude(state):
-    """A located quote cannot prove there are no changes beyond the material."""
-    row = row_for()
-    row["material_state"] = state
-    segment = row["segments"][0]
-    quote = segment["text"][:24]
-    result = planning.validate_screen(
-        [row],
-        [
-            answer(
-                verdict="irrelevant",
-                citations=[{"segment": segment["id"], "quote": quote}],
-            )
-        ],
     )
-    (verdict,) = result
-    assert verdict["citations"]
-    assert verdict["verdict"] == "uncertain"
-    assert verdict["outcome"] == "failed"
-    assert verdict["gap"] == "material_incomplete_for_exclusion"
+    for state in states:
+        row["material_state"] = state
+        (result,) = planning.validate_screen([row], [verdict])
+        assert result["citations"]
+        assert result["verdict"] == "uncertain"
+        assert result["outcome"] == "failed"
+        assert result["gap"] == "material_incomplete_for_exclusion"
 
 
 def _forged_verdict():
@@ -66,23 +56,20 @@ class InvalidCitationHarness:
         return SimpleNamespace(verdicts=[value])
 
 
-def test_invalid_evidence_does_not_cache_success(tmp_path, monkeypatch):
-    """An invalid model answer must be retried, not cached as a judgment."""
+def test_invalid_evidence_is_retryable(tmp_path, monkeypatch):
     InvalidCitationHarness.calls = 0
     monkeypatch.setattr(planning, "LLMClient", FakeLLM)
     monkeypatch.setattr(planning, "AgentHarness", InvalidCitationHarness)
     model = ModelConfig("https://offline.invalid/v1", "fixture")
     screen = planning.ModelScreen(model, tmp_path)
     row = row_for()
+
     first = screen([row])
     second = screen([row])
-
     assert InvalidCitationHarness.calls == 2
     assert first == second
     assert first[0]["verdict"] == "uncertain"
     assert first[0]["outcome"] == "failed"
     assert list(tmp_path.glob("screen-*.failed.json"))
-    success = [
-        p for p in tmp_path.glob("screen-*.json") if not p.name.endswith(".failed.json")
-    ]
-    assert not success
+    for path in tmp_path.glob("screen-*.json"):
+        assert path.name.endswith(".failed.json")
