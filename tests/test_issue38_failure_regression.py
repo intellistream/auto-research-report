@@ -88,14 +88,12 @@ class IncompleteSourceHarness:
         (row,) = json.loads(user)
         segment = row["segments"][0]
         value = _forged_verdict()
-        value["citations"] = [
-            {"segment": segment["id"], "quote": segment["text"][:24]}
-        ]
+        value["citations"] = [{"segment": segment["id"], "quote": segment["text"][:24]}]
         result = SimpleNamespace(record_id="p1", model_dump=lambda: value)
         return SimpleNamespace(verdicts=[result])
 
 
-def test_missing_source_caches_uncertain_without_repeated_model_calls(tmp_path, monkeypatch):
+def test_missing_source_caches_uncertain(tmp_path, monkeypatch):
     IncompleteSourceHarness.calls = 0
     monkeypatch.setattr(planning, "LLMClient", FakeLLM)
     monkeypatch.setattr(planning, "AgentHarness", IncompleteSourceHarness)
