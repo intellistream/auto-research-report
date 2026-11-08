@@ -24,7 +24,7 @@ from sage_vllm_daily.retrieval.candidate_ledger import (
     build,
     read_ledger,
 )
-from sage_vllm_daily.retrieval.contracts import Budget, GitHubSource, RetrievalRequest, Window
+from sage_vllm_daily.retrieval.contracts import Budget, GitHubSource, RetrievalRequest, ScreeningReceipt, Window
 from sage_vllm_daily.retrieval.github import collect_github
 from sage_vllm_daily.retrieval.storage import LEDGER_FILE, replay_collection, save_collection
 
@@ -513,3 +513,33 @@ def test_deleting_the_manifest_entry_does_not_downgrade_an_archive_to_legacy(tmp
 
     with pytest.raises(ValueError, match="disagree about the candidate ledger"):
         replay_collection(saved)
+
+
+def test_a_failed_irrelevant_answer_keeps_the_selected_candidate(tmp_path):
+    """An unverified model answer cannot contradict the collector's retained set."""
+    rid = f"github:pull:{REPO}:1"
+    day = Day(
+        pages={(REPO, 1): [item(1)]},
+        details={(REPO, 1): detail(1)},
+    )
+    receipt = ScreeningReceipt(
+        record_id=rid,
+        verdict="irrelevant",
+        reason="The model's citation was invalid",
+        outcome="failed",
+        input_sha256="0" * 64,
+        policy_version="model-screen-v2",
+    )
+    bundle, ledger, _ = collect(
+        tmp_path,
+        day,
+        candidate_policy="selected-v1",
+        selected_records=[rid],
+        screening_receipts=[receipt],
+    )
+    (entry,) = ledger.entries
+    assert bundle.request.sources[0].selected_records == [rid]
+    assert entry.screening == "irrelevant"
+    assert entry.policy == "selected"
+    assert entry.date_state == "confirmed_in"
+    assert entry.disposition == "retained", "a failed screen may not erase a selected PR"
