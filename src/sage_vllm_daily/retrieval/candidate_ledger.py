@@ -135,8 +135,8 @@ def disposition_of(
       and nobody checked. Collapsing the two would turn an observation into a proof.
     * `failed` before screening: a candidate whose detail failed did not reach analysis,
       whatever the screen said about its title.
-    * `screened_out` covers both a judged-irrelevant receipt and a policy exclusion, and it
-      outranks `budget_stopped`: an exclusion that was decided was not lost.
+    * `screened_out` reflects the collector's actual policy exclusion, never a failed
+      model answer that happened to say `irrelevant`.
     * `budget_stopped` means the run never finished this candidate — the one state that is
       neither a verdict nor a failure.
     * `retained` does not require `confirmed_in`: a retained candidate that is index-only
@@ -149,11 +149,11 @@ def disposition_of(
         return "index_out_unverified"
     if failure is not None:
         return "failed"
-    if policy == "excluded" or screening == "irrelevant":
+    if policy == "excluded":
         return "screened_out"
     if budget_stopped:
         return "budget_stopped"
-    if screening in ("relevant", "uncertain"):
+    if policy == "selected" or screening in ("relevant", "uncertain"):
         return "retained"
     if date_state == "confirmed_in" and detail_date in ("in", "out"):
         return "not_screened"
@@ -405,6 +405,24 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
 
         failure = failures.get(record_id)
         receipt = receipts.get(record_id)
+        if (
+            receipt is not None
+            and receipt.stage == "initial"
+            and receipt.input_rule_version == "screen-input-v1"
+        ):
+            # The generated receipt must point back to a real, archived search
+            # body. A self-consistent quote/hash pair is not source provenance.
+            search_bodies = [str(item.get("body") or "") for item in items]
+            for citation in receipt.citations:
+                matched = False
+                for body in search_bodies:
+                    if body[citation.start : citation.end] == citation.quote:
+                        matched = True
+                        break
+                if not matched:
+                    raise ValueError(
+                        f"Screening citation not found in archived source: {record_id}"
+                    )
         discovery = discoveries.get(record_id)
         policy = "none"
         if discovery is not None:
@@ -466,7 +484,8 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
     parents = {query.query_id for query in merged_queries if query.status == "split"}
     leaves = [query for query in merged_queries if query.query_id not in parents]
     discovery_complete = (
-        bool(leaves)
+        bundle.complete_merge_discovery
+        and bool(leaves)
         and {query.repository for query in leaves} >= set(source.repositories)
         and all(query.status == "complete" and query.response_ids for query in leaves)
         and not unreadable

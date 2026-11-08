@@ -161,15 +161,31 @@ def validate_screen(rows, verdicts, *, require_evidence=True):
             [CitationRequest.model_validate(c) for c in value.pop("citations")], screen
         )
         outcome = "judged"
-        if require_evidence and screen is not None:
-            if value["verdict"] == "irrelevant" and not located:
+        if require_evidence:
+            if value["verdict"] == "irrelevant" and (not located or rejected):
                 outcome = "failed"
                 value["verdict"] = "uncertain"
                 value["gap"] = value["gap"] or (
                     f"citation_invalid:{rejected[0]}" if rejected else "exclusion_without_citation"
                 )
-            elif value["verdict"] == "relevant" and not (
-                value["object"].strip() and value["action"].strip()
+            elif value["verdict"] == "irrelevant" and row.get("material_state") in {
+                "absent",
+                "template_only",
+                "budget_truncated",
+                "source_truncated",
+                "source_unknown",
+            }:
+                # The model answered coherently, but a located excerpt cannot prove
+                # the absence of changes in material we never received. This is an
+                # evidence gap, not a model failure: keep a reusable uncertain decision
+                # so rerunning the same source does not endlessly spend model tokens.
+                value["verdict"] = "uncertain"
+                value["reason"] = "现有材料不完整，无法证实改动仅限无关范围"
+                value["gap"] = "material_incomplete_for_exclusion"
+            elif (
+                value["verdict"] == "relevant"
+                and screen is not None
+                and not (value["object"].strip() and value["action"].strip())
             ):
                 outcome = "failed"
                 value["verdict"] = "uncertain"
@@ -232,7 +248,8 @@ class ModelScreen:
         ).hexdigest()
         path = self.directory / f"screen-{digest}.json"
         if path.exists():
-            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved_bytes = path.read_bytes()
+            saved = json.loads(saved_bytes)
             if (
                 saved["input"] != rows
                 or saved["prompt"] != SCREEN_PROMPT
@@ -240,7 +257,33 @@ class ModelScreen:
                 or saved.get("rule") != RULE_VERSION
             ):
                 raise ValueError("Screening checkpoint changed")
-            return validate_screen(rows, saved["verdicts"])
+            checked = validate_screen(rows, saved["verdicts"])
+            if all(verdict["outcome"] == "judged" for verdict in checked):
+                return checked
+            # Old versions could persist invalid citations as a *successful* cache.
+            # Preserve those exact bytes for audit, revoke their cache eligibility,
+            # then make one fresh model attempt using the normal bounded call below.
+            content_digest = hashlib.sha256(saved_bytes).hexdigest()
+            quarantine = path.with_name(f"{path.stem}.invalid-{content_digest}.json")
+            if quarantine.exists():
+                if quarantine.read_bytes() != saved_bytes:
+                    raise ValueError("Screening quarantine hash collision")
+                path.unlink()
+            else:
+                path.replace(quarantine)
+            path.with_suffix(".failed.json").write_text(
+                json.dumps(
+                    {
+                        "error_type": "cached_screening_evidence_invalid",
+                        "input": rows,
+                        "quarantined_checkpoint": quarantine.name,
+                        "verdicts": checked,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
         budget = Budget("daily-performance-screen", max_tokens=30000, max_seconds=120)
         wire, schema, mapping = screening_wire(rows)
         with LLMClient(
@@ -279,6 +322,26 @@ class ModelScreen:
                     # One bounded split, never re-search or silently drop a row.
                     return [v for i in range(0, len(rows), 5) for v in self(rows[i : i + 5])]
                 return _failed(rows, type(error).__name__)
+            # A model response can be syntactically valid while its citation or
+            # object/action evidence is invalid. Such a per-row failure is retryable:
+            # never persist it as a successful screening checkpoint.
+            if any(verdict["outcome"] != "judged" for verdict in verdicts):
+                path.with_suffix(".failed.json").write_text(
+                    json.dumps(
+                        {
+                            "input": rows,
+                            "wire_input": wire,
+                            "error_type": "screening_evidence_invalid",
+                            "verdicts": verdicts,
+                            "trace": client.trace.records,
+                            "usage": budget.used,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                return verdicts
             path.write_text(
                 json.dumps(
                     {

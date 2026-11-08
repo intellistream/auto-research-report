@@ -24,7 +24,13 @@ from sage_vllm_daily.retrieval.candidate_ledger import (
     build,
     read_ledger,
 )
-from sage_vllm_daily.retrieval.contracts import Budget, GitHubSource, RetrievalRequest, Window
+from sage_vllm_daily.retrieval.contracts import (
+    Budget,
+    GitHubSource,
+    RetrievalRequest,
+    ScreeningReceipt,
+    Window,
+)
 from sage_vllm_daily.retrieval.github import collect_github
 from sage_vllm_daily.retrieval.storage import LEDGER_FILE, replay_collection, save_collection
 
@@ -513,3 +519,84 @@ def test_deleting_the_manifest_entry_does_not_downgrade_an_archive_to_legacy(tmp
 
     with pytest.raises(ValueError, match="disagree about the candidate ledger"):
         replay_collection(saved)
+
+
+def test_a_failed_irrelevant_answer_keeps_the_selected_candidate(tmp_path):
+    """An unverified model answer cannot contradict the collector's retained set."""
+    rid = f"github:pull:{REPO}:1"
+    day = Day(
+        pages={(REPO, 1): [item(1)]},
+        details={(REPO, 1): detail(1)},
+    )
+    receipt = ScreeningReceipt(
+        record_id=rid,
+        verdict="irrelevant",
+        reason="The model's citation was invalid",
+        outcome="failed",
+        input_sha256="0" * 64,
+        policy_version="model-screen-v2",
+    )
+    bundle, ledger, _ = collect(
+        tmp_path,
+        day,
+        candidate_policy="selected-v1",
+        selected_records=[rid],
+        screening_receipts=[receipt],
+    )
+    (entry,) = ledger.entries
+    assert bundle.request.sources[0].selected_records == [rid]
+    assert entry.screening == "irrelevant"
+    assert entry.policy == "selected"
+    assert entry.date_state == "confirmed_in"
+    assert entry.disposition == "retained", "a failed screen may not erase a selected PR"
+
+
+def test_discovery_complete_obeys_source_outcome_coverage(tmp_path):
+    day = Day(
+        pages={(REPO, 1): [item(1)]},
+        details={(REPO, 1): detail(1)},
+    )
+    bundle, ledger, staging = collect(tmp_path, day)
+    assert ledger.discovery_complete
+    outcome = next(o for o in bundle.source_outcomes if o.source_type == "github")
+    assert outcome.completed_scopes == outcome.planned_scopes
+    outcome.completed_scopes = 0
+    assert not bundle.complete_merge_discovery
+    assert not build(bundle, staging).discovery_complete
+
+
+def test_ledger_rejects_citation_forged_against_search_source(tmp_path):
+    rid = f"github:pull:{REPO}:1"
+    source_item = item(1)
+    source_item["body"] = "Change the inference scheduler to avoid synchronization."
+    fake_quote = "Only documentation changed."
+    receipt = ScreeningReceipt(
+        record_id=rid,
+        verdict="relevant",
+        reason="Claimed optimization",
+        outcome="judged",
+        input_sha256="0" * 64,
+        policy_version="model-screen-v2",
+        input_rule_version="screen-input-v1",
+        citations=[
+            {
+                "segment_id": "s1",
+                "quote": fake_quote,
+                "start": 0,
+                "end": len(fake_quote),
+                "sha256": hashlib.sha256(fake_quote.encode()).hexdigest(),
+            }
+        ],
+    )
+    day = Day(
+        pages={(REPO, 1): [source_item]},
+        details={(REPO, 1): detail(1)},
+    )
+    with pytest.raises(ValueError, match="Screening citation not found"):
+        collect(
+            tmp_path,
+            day,
+            candidate_policy="selected-v1",
+            selected_records=[rid],
+            screening_receipts=[receipt],
+        )
