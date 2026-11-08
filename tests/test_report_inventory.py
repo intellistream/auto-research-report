@@ -230,3 +230,28 @@ def test_the_diagnostic_note_names_every_date_state(tmp_path):
     assert {row.date_state for row in rows} == {"index_only_out", "confirmed_out"}
     note = diagnostics_note(rows)
     assert "日期未确认 1 项" in note and "日期已核实 1 项" in note
+
+
+def test_failed_irrelevant_receipt_is_not_reported_as_a_verified_exclusion(tmp_path):
+    rid = record_id(1)
+    receipt = ScreeningReceipt(
+        record_id=rid,
+        verdict="irrelevant",
+        reason="Model output could not be verified",
+        outcome="failed",
+        input_sha256="0" * 64,
+        policy_version="model-screen-v2",
+    )
+    # The search item is in-window, but the detail cannot be retrieved.
+    day = Day(pages={(REPO, 1): [item(1)]})
+    bundle, _, staging = collect(
+        tmp_path,
+        day,
+        candidate_policy="selected-v1",
+        selected_records=[rid],
+        screening_receipts=[receipt],
+    )
+    (row,) = diagnostics(bundle, staging).values()
+    assert row.date_state == "index_only_in"
+    assert "相关性排除" not in row.reason
+    assert "相关性判定：irrelevant（failed）" in row.reason
