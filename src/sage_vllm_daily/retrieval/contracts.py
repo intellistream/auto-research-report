@@ -112,8 +112,17 @@ class ScreeningReceipt(Contract):
         # `custom-*` policies are the injection point for an alternative screen. That screen
         # never sees segments and cannot cite them, so it keeps its own contract; it is
         # marked as such in `policy_version` rather than being silently treated as validated.
-        if self.excludes and not self.citations and not self.policy_version.startswith("custom-"):
-            raise ValueError("A judged irrelevant receipt must cite the text that excludes it")
+        if self.excludes and not self.policy_version.startswith("custom-"):
+            if not self.citations:
+                raise ValueError("A judged irrelevant receipt must cite the text that excludes it")
+            if self.material_state in {
+                "absent",
+                "template_only",
+                "budget_truncated",
+                "source_truncated",
+                "source_unknown",
+            }:
+                raise ValueError("An incomplete source cannot support a verified exclusion")
         return self
 
 
