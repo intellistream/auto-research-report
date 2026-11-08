@@ -62,6 +62,10 @@ class GitHubSource(Contract):
     # Off by default: one extra request per PR, and the payload can be large.
     archive_pull_files: bool = False
     versioned_patch_evidence: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    # The single discovery axis. "activity" keeps the original four-qualifier sweep;
+    # "merged" restricts discovery to pull requests merged inside the window and makes
+    # the detail `merged_at` the admission authority. candidate_policy is the single
+    # candidate filter for both scopes — see docs/contracts/collection.md.
     candidate_policy: Literal["all", "performance-v1", "selected-v1"] = "all"
     candidate_limit: int = Field(default=24, ge=1)
     selected_records: list[str] | None = None
@@ -77,6 +81,13 @@ class GitHubSource(Contract):
             ("merged",)
             if self.discovery_scope == "merged"
             else ("created", "merged", "closed", "updated")
+        )
+
+    @property
+    def split_threshold(self) -> int:
+        """Page count above which one query is split. Search and replay must agree."""
+        return self.search_split_threshold or (
+            100 if self.candidate_policy == "performance-v1" else 1000
         )
 
     @model_validator(mode="after")
@@ -291,7 +302,12 @@ class QueryTrace(Contract):
     repository: Repository
     qualifier: Literal["created", "merged", "closed", "updated"]
     start: AwareDatetime
-    end_inclusive: AwareDatetime
+    end_inclusive: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    end_exclusive: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     parent_id: str | None = None
     total_count: int | None = None
     incomplete_results: bool = False
@@ -299,6 +315,12 @@ class QueryTrace(Contract):
     fetched: int = 0
     response_ids: list[str] = Field(default_factory=list)
     status: Literal["pending", "complete", "split", "partial"] = "pending"
+
+    @model_validator(mode="after")
+    def exactly_one_end(self):
+        if (self.end_inclusive is None) == (self.end_exclusive is None):
+            raise ValueError("Query requires exactly one interval end")
+        return self
 
 
 class ArxivQueryTrace(Contract):
@@ -411,7 +433,8 @@ class CollectionBundle(Contract):
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_queries(cls, value):
-        # 1.0 queries were GitHub-only and had no discriminator.
+        # 1.0 queries were GitHub-only and had no discriminator. The discovery scope is
+        # not injected: "activity" is the default, which is what every 1.0 archive used.
         if isinstance(value, dict) and value.get("schema_version", "1.0") == "1.0":
             value = dict(value)
             value["queries"] = [

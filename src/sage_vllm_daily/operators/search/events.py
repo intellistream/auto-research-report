@@ -184,22 +184,49 @@ class SearchEvents(BatchFunction):
         self.done = True
         if self.collection.status != "complete" and not self.collection.complete_merge_discovery:
             raise ValueError("Collection is incomplete; initial analysis is blocked")
-        snapshot = snapshot_v1(self.collection)
+        merged_scope = any(
+            source.source_type == "github" and source.discovery_scope == "merged"
+            for source in self.collection.request.sources
+        )
+        # The persisted v1 inventory exports merges only. The analysis handoff must
+        # instead retain every dated activity of the PRs admitted by those merges.
+        snapshot = snapshot_v1(self.collection, include_merged_activity=merged_scope)
         if not snapshot.collection_complete:
             raise ValueError("Snapshot export is incomplete; initial analysis is blocked")
         events = select_events(snapshot.events, self.day)
         if self.as_of is not None:
             events = [event for event in events if event.occurred_at <= self.as_of]
+        merged_prs = set()
+        if merged_scope:
+            # A comment before an intraday cutoff cannot admit a PR whose merge
+            # happens after that cutoff. Select the PR by its merge, then retain
+            # its complete eligible activity sequence for the selected window.
+            merged_prs = {
+                (event.repository, event.pr_number)
+                for event in events
+                if event.event_type == "merged"
+            }
+            events = [
+                event for event in events if (event.repository, event.pr_number) in merged_prs
+            ]
         raw_count = len(events)
         chains = {}
         if self.one_event_per_work:
-            events, chains = collapse_work_events(events)
+            if merged_scope:
+                # PRs are already the analysis units. Never collapse their activity
+                # list: PreparedInput requires the subjects and events to match.
+                _, chains = collapse_work_events(events)
+            else:
+                events, chains = collapse_work_events(events)
+        analysis_units = len(merged_prs) if merged_scope else len(events)
         total_chars = (
-            max(self.max_total_chars, self.max_chars_per_event * len(events))
+            max(self.max_total_chars, self.max_chars_per_event * analysis_units)
             if self.one_event_per_work
             else self.max_total_chars
         )
-        if len(events) > self.max_events:
+        if analysis_units > self.max_events:
+            if merged_scope:
+                raise ValueError("PR budget exceeded; narrow the window or raise --max-events")
             raise ValueError("Event budget exceeded; narrow the window or raise --max-events")
         # The cutoff is the end of the report window: a material captured later is a
         # fresh observation, and one last edited later cannot be attributed to the day.

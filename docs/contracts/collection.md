@@ -68,8 +68,55 @@ manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 完整来源/事件/材料及预算约束见[src/sage_vllm_daily/retrieval/contracts.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/retrieval/contracts.py)；已有[采集协议说明](../operator-contracts.md)可查阅细节。
 
-GitHub 1.1 离线回放支持历史仓库优先和当前限定符优先两种完整根计划；均从请求重建，并校验窗口、拆分树、预算及归档 URL。顺序无法单独证明采集器版本或归档真实性。
+GitHub 1.1 离线回放支持两种完整根计划：合并窗口（每仓库一条 `merged`）与限定符优先的四条生命周期查询；均从请求重建，并校验窗口、拆分树、预算及归档 URL。顺序无法单独证明采集器版本或归档真实性，但区间端点的形状（半开或闭）必须与来源的 `discovery_scope` 一致。
 
-`GitHubSource.archive_pull_files`（默认 `false`）会请求并归档每个 PR 的 `/files` 响应。`run --collect` 和独立的 `collect --archive-pull-files` 同时启用 `versioned_patch_evidence`，将 GitHub 返回的 patch/hunk 与文件路径、状态、增删统计、观察到的 base/head 写入 `Material(kind="code_diff")`。配置文件启用版本化 patch 时必须同时开启这两个字段。`patch_scope=github_files_api_fragments_may_be_truncated` 表示 API 片段，缺少 patch 时记为 `binary_or_unavailable`，空字符串记为 `empty_patch`。旧请求无 `versioned_patch_evidence` 时继续重建原来的文件摘要和材料 ID。
+### GitHub 发现范围：`discovery_scope`
 
-`object_id` 以 head 提交为版本键，换 head 后生成新材料。diff 本身没有创建时间，也不产生生命周期事件。版本化模式保留窗口前的归档 commit。只有同一 PR 归档中能找到日期不晚于截止点的 head commit 时，才使用对应 patch；窗口内的 commit 另生成 `code_revision` 事件。该日期是提交者时间，不能证明该提交何时推到 PR，也不能排除详情和 `/files` 请求之间的更新。每个 PR 至少多一次请求，分页计入预算。旧归档继续可用，只声明观察版本及实际交付的材料。
+`GitHubSource.discovery_scope` 是**唯一**的发现范围开关，取代先前分支里的 `discovery_mode`：
+
+| 取值 | 查询 | 区间端点 | 用途 |
+| --- | --- | --- | --- |
+| `activity`（默认） | `created` / `merged` / `closed` / `updated` 四条 | `end_inclusive`，闭区间 | 普通 `collect`、历史归档兼容 |
+| `merged` | 每仓库一条 `merged` | `end_exclusive`，半开 | 生产日报 `run --collect --daily-report` |
+
+默认保持 `activity`，因为普通 `collect` 的既有归档与回放必须原样可读。合并窗口是**显式选择**，由生产日报路径注入，而不是全局默认值。
+
+合并窗口的持久化 `snapshot-v1.json` 只导出每个 PR 的合并事件，用于日报清单核对；`SearchEvents` 对同一采集包构造完整活动视图，将该 PR 的当日评论、Review 与评审评论保留到 **一 PR 一 Subject / Card**。`PreparedInput.events` 与 `PullRequestSubject.activity_events` 必须精确匹配；此模式下 `--max-events` 按 PR Subject 数量限制，而不是同一 PR 的活动数。日内 cutoff 未到合并时，不得因较早评论提前加入该 PR。
+
+### 合并窗口的查询必须是一个范围限定符
+
+`merged` 范围下，每个配置仓库只发一条：
+
+```text
+repo:<repo> is:pr merged:START..END_MINUS_ONE_SECOND
+```
+
+窗口取自 `RetrievalRequest.window`（默认 `Asia/Shanghai`），两端先换算为 UTC。三条实测约束（2026-11-06，真实 Search API）决定了这个形状：
+
+1. **一个查询里出现两个 `merged:` 限定符时，日期约束会被整体丢弃，而不是取交集。** 2026-11-03（Asia/Shanghai）的 vLLM 窗口，`merged:>=S merged:<E` 返回 24,729 条——约等于该仓库全部已合并历史；`merged:S..(E-1s)` 返回 117 条。vllm-ascend 同样：8,613 对 54。所以范围只能写成一个限定符。
+2. **`..` 范围两端都是闭的。** `merged:X..X` 恰好命中在 X 合并的那个 PR，`merged:X..X` 换成 X 之后一秒返回 0。
+3. **单个 `merged:<B`（24,415）与 `merged:>=A`（314）各自有效，但不能并存**，原因同上。
+
+因此业务半开区间 `[start, end)` 映射为闭区间 `start..(end - 1s)`。窗口是秒粒度的，减一秒正好把闭端点变成半开：`end - 1s` 合并的 PR 入选，`end` 合并的 PR 不入选，中间没有漏掉的秒。实现见 `retrieval/search_query.py`，采集器与回放共用同一个 `build_query()`；回放把归档 URL 与 `build_query()` 的输出做**字符串相等**比较，而不是另写一个解析器，这样协议只有一处定义。
+
+- **半开区间**：`QueryTrace.end_exclusive` 记录右端点，此时 `end_inclusive` 必须为 `null`，二者只能有一个。拆分时子区间是 `[start, middle)` 与 `[middle, end)`，两半各自再映射为闭区间，不留缝、不重叠。`activity` 范围继续用 `end_inclusive` 与原 `middle + 1s` 拆分，旧归档保持原义。
+- **搜索只是发现，合并时间才是准绳**：候选取回 PR 详情后，用详情里的 `merged_at` 校验 `window.start <= merged_at < window.end_exclusive`。`activity` 范围的搜索元数据只用于排序，不参与准入判定。
+
+### 候选消失必须是可审计的
+
+`merged` 范围下，一个候选只有四种结局，其中三种会在归档里留下条目：
+
+| 情况 | 结局 |
+| --- | --- |
+| 详情 `merged_at` 在窗口内 | record → 预留 → 五点扇出 |
+| 详情 `merged_at` 合法但越界 | 正常排除；条数写入 `coverage_limitations` |
+| 详情 `number` 与候选不符 | `detail_identity_mismatch` 失败 |
+| 详情缺 `number` 字段 | `detail_identity_missing` 失败 |
+| `merged_at` 缺失／不可解析／无时区 | `invalid_merged_at` 失败 |
+| 详情根本没取到 | `detail_missing` 失败（预算截断时由一条区间失败覆盖） |
+
+失败条目带 `scope`（`github:pull:<repo>:<number>`）与 `response_id`，因此从归档本身即可定位是哪一次响应判定了哪条候选，不需要重跑采集。回放会用同一份字节重算这套判定，并与归档里的失败集合逐条比对；任何一方多出或少一条都会让回放失败。
+
+`candidate_policy`（`all` / `performance-v1` / `selected-v1`）是**唯一**的候选筛选器，`performance_profile` 与 `retrieval/relevance.py` 已从本分支移除——那是 PR #31 的独立议题。合并窗口与 `performance-v1` 互斥，由契约校验直接拒绝：完整合并清单不能被按分数取 Top‑N 的筛选器削掉，两者叠加就会二次误筛。
+
+- **`complete` 的含义随之收窄**：它只表示"声明窗口内合并的 PR 已采集完成"，不表示仓库当天没有别的活动——未合并 PR 的评论、评审、提交不在范围内。这条限制固定写入 `coverage_limitations`。

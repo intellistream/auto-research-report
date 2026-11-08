@@ -112,7 +112,10 @@ def main() -> int:
     source.add_argument(
         "--collect",
         action="store_true",
-        help="Collect this day's sources first, then analyze them in one command",
+        help=(
+            "Collect this day's sources first, then analyze them in one command; GitHub "
+            "discovery covers pull requests merged inside the reporting window"
+        ),
     )
     live.add_argument(
         "--repository", action="append", choices=["vllm-project/vllm", "vllm-project/vllm-ascend"]

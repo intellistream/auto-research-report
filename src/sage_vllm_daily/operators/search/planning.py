@@ -16,7 +16,6 @@ from sage_vllm_daily.retrieval.budget import BudgetLedger
 from sage_vllm_daily.retrieval.dispatch import SourceSession
 from sage_vllm_daily.retrieval.github import GitHubCollector
 from sage_vllm_daily.retrieval.github_normalize import (
-    candidate_queries,
     merge_time,
     query_items,
     read_body,
@@ -239,18 +238,27 @@ def prepare_daily_collection(
                 observations[repo, item["number"]] = item
         for query, item in query_items(collector.view(), directory):
             observations[query.repository, item["number"]] = item
-        candidates = candidate_queries(collector.view(), directory)
-        for repo, number in sorted(candidates):
+        # The plan's candidate set is the in-window one: `query_items` already narrowed it
+        # by the announced merge time, and the only additions come from supplemental
+        # discovery. Using the collector's wider set here would plan screening for a merge
+        # that belongs to another report day.
+        for repo, number in sorted(observations):
             item = observations[repo, number]
-            scope = (
-                {
-                    "status": "confirmed",
-                    "basis": "merged_at",
-                    "timestamp": merge_time(item).isoformat(),
-                }
-                if merged_only
-                else date_scope(item, request.window)
-            )
+            if merged_only:
+                try:
+                    announced = merge_time(item)
+                except ValueError:
+                    # No merge time on the search item: the day is not confirmed, so the
+                    # plan carries the uncertainty instead of asserting a date.
+                    scope = {"status": "uncertain", "basis": "merged_at_missing"}
+                else:
+                    scope = {
+                        "status": "confirmed",
+                        "basis": "merged_at",
+                        "timestamp": announced.isoformat(),
+                    }
+            else:
+                scope = date_scope(item, request.window)
             if scope["status"] == "uncertain":
                 path = f"/repos/{repo}/issues/{number}/timeline"
                 try:
@@ -294,7 +302,7 @@ def prepare_daily_collection(
                 }
             )
             if len(rows) % 100 == 0:
-                print(f"SearchEvents date scope: {len(rows)}/{len(candidates)}", flush=True)
+                print(f"SearchEvents date scope: {len(rows)}/{len(observations)}", flush=True)
             (directory / "inventory.json").write_text(
                 json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8"
             )

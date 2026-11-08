@@ -16,7 +16,13 @@ REPLAY_ADAPTERS = {"github": replay_github, "arxiv": replay_arxiv}
 SOURCE_PROTOCOLS = {"github": API_VERSION, "arxiv": "arxiv-atom-v1"}
 
 
-def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
+def snapshot_v1(bundle: CollectionBundle, *, include_merged_activity: bool = False) -> Snapshot:
+    """Export a compatibility view without losing the PR analysis activity chain.
+
+    Persisted merge-only snapshots contain one merge event per PR. SearchEvents opts
+    into all in-window activity events for those same merged PRs, so one PR card can
+    retain comments and reviews while the production inventory remains merge-only.
+    """
     records = {r.record_id: r for r in bundle.records}
     materials = {m.material_id: m for m in bundle.materials}
     merged = any(
@@ -27,7 +33,7 @@ def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
     for event in bundle.events:
         if event.source_type != "github" or event.date_membership != "in_window":
             continue
-        if merged and event.event_type != "merged":
+        if merged and not include_merged_activity and event.event_type != "merged":
             continue
         record = records[event.record_id]
         selected = [materials[mid] for mid in event.material_ids]

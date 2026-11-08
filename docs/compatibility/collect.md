@@ -40,6 +40,25 @@ sage-daily run --collect --date 2026-10-27 \
 
 `--collect` 与 `--input`、`--collection` 三选一。`--repository`、`--keyword`、`--category` 只在 `--collect` 下有效。主流程先检查 LongCat 凭据 `LONGCAT_API_KEY`。GitHub `/files` 响应归档为版本绑定的 patch 片段，同一批次同一 PR 聚合成一张卡。生产日报允许在已完整发现当日合入 PR、但部分详情取材失败时继续，并逐项记录缺口。
 
+### 每日发现范围：只看当日合并（`discovery_scope="merged"`）
+
+生产日报（`run --collect --daily-report`）只关心**当日合并**的 PR。GitHub 发现因此改成每个仓库一条合并窗口查询：
+
+```text
+repo:<repo> is:pr merged:START..END_MINUS_ONE_SECOND
+```
+
+半开区间 `[start, end)` 借闭区间 `..(end - 1s)` 表达；窗口默认 `Asia/Shanghai`，两端换算成 UTC 后写入。`collect` 默认仍是 `activity` 范围（四条生命周期查询），历史归档与回放原样可读——合并窗口是生产日报路径注入的显式选择，不是全局默认值。
+
+每个候选仍要多花一次详情请求：详情里的 `merged_at` 才是准入准绳，搜索限定符只是发现。时间合法但越界的候选整条排除并计入 `coverage_limitations`；身份不符、缺字段或时间不可解析的候选记为失败并保留响应 ID。因此当日候选集是"窗口内合并的 PR"，而不是"搜索说合并了的 PR"。
+
+**候选筛选只有一个入口。** `GitHubSource.candidate_policy`（`all` / `performance-v1` / `selected-v1`）是唯一筛选器，由生产日报的分阶段发现驱动；`performance-v1` 与合并窗口互斥，契约校验直接拒绝这种组合，避免完整清单被 Top‑N 削掉。本分支不引入第二套筛选器，先前分支里的 `performance_profile` 与 `retrieval/relevance.py` 已移除——那是 PR #31 的独立议题。
+
+**`complete` 的含义随之收窄。** 它只表示"声明窗口内合并的 PR 已采集完成"，既不能说"该仓库当天没有别的更新"，也不能说被排除的候选都不重要。这条限制固定写入 `coverage_limitations`。
+
+查询语法、端点语义与失败分类的完整说明见[采集契约](../contracts/collection.md)。
+
+
 模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
 
 ## SearchEvents 接入与旧入口退出条件
