@@ -549,3 +549,17 @@ def test_a_failed_irrelevant_answer_keeps_the_selected_candidate(tmp_path):
     assert entry.policy == "selected"
     assert entry.date_state == "confirmed_in"
     assert entry.disposition == "retained", "a failed screen may not erase a selected PR"
+
+
+def test_discovery_complete_obeys_source_outcome_coverage(tmp_path):
+    day = Day(
+        pages={(REPO, 1): [item(1)]},
+        details={(REPO, 1): detail(1)},
+    )
+    bundle, ledger, staging = collect(tmp_path, day)
+    assert ledger.discovery_complete
+    outcome = next(o for o in bundle.source_outcomes if o.source_type == "github")
+    assert outcome.completed_scopes == outcome.planned_scopes
+    outcome.completed_scopes = 0
+    assert not bundle.complete_merge_discovery
+    assert not build(bundle, staging).discovery_complete
