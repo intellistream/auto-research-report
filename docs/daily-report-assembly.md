@@ -37,6 +37,8 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 生产路径为 `run --daily-report`。卡片审查结束后由 WriteReportCards 写入正文和凭据，SaveRun 保存交付文件后再调用十一章组稿。也可以用 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 从已有卡片及相邻写作凭据开始。独立入口的旧分析兼容需要显式指定 `--allow-legacy-analysis`。
 
+独立重放已绑定的合并日报时，保留相邻的 `pr-inventory.json`，从可信父运行 manifest 读取 `expected_pr_inventory_sha256`，并用 `--expected-pr-inventory-sha256 <SHA-256>` 传入。清单缺失或错配会在输入阶段失败。没有传预期值的独立组稿继续支持旧清单与普通 Card 输入，子 manifest 分别标为 `unverified` 或 `not_supplied`。合并主链自动传递预期值。验收命令和双仓合成输入见[三组联调样例](../examples/cross-team-handoff/README.md)。
+
 ## 输出、失败与检查边界
 
 | 文件 | 用途 |

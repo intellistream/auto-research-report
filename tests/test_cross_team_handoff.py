@@ -17,6 +17,7 @@ from sage_vllm_daily.daily_report.production import merged_pr_inventory
 from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
 from sage_vllm_daily.operators.report.write_content import WriteReportCards, valid_writing_receipt
 from sage_vllm_daily.operators.search.events import SearchEvents
+from sage_vllm_daily.orchestration import daily
 from sage_vllm_daily.orchestration.daily_report import (
     DailyReportFailed,
     run_daily_report,
@@ -27,6 +28,7 @@ from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
 from sage_vllm_daily.schemas import Analysis, EvidenceCard, LoopGuardConfig
 
 writing_client = writer_fixtures.writing_client
+ASCEND = "vllm-project/vllm-ascend"
 
 
 def record_id(number):
@@ -35,14 +37,21 @@ def record_id(number):
 
 def archive(root, rows, *, details=None, screen=None, incomplete=False):
     request_value = request()
-    request_value.sources[0].discovery_scope = "merged"
+    source = request_value.sources[0]
+    source.discovery_scope = "merged"
+    source.repositories = [REPO, ASCEND]
     details = {row["number"]: row for row in rows} if details is None else details
 
     def respond(req):
         path = req.url.path
         if path == "/search/issues":
+            is_ascend = f"repo:{ASCEND}" in req.url.params["q"].split()
+            items = [] if is_ascend else rows
             return httpx.Response(
-                200, json=dict(total_count=len(rows), incomplete_results=incomplete, items=rows)
+                200,
+                json=dict(
+                    total_count=len(items), incomplete_results=incomplete and is_ascend, items=items
+                ),
             )
         if path.rsplit("/", 1)[0].endswith("/pulls"):
             detail = details.get(int(path.rsplit("/", 1)[1]))
@@ -196,8 +205,15 @@ def test_candidate_to_report(tmp_path, writing_client):
         failures=batch["analysis_failures"],
         audit=batch["writing_audit"],
     )
+    inventory_path = source.with_name("pr-inventory.json")
+    inventory_sha256 = hashlib.sha256(inventory_path.read_bytes()).hexdigest()
     output = run_daily_report(
-        source, tmp_path / "daily-report", Generator(), day=DAY, synthetic=True
+        source,
+        tmp_path / "daily-report",
+        Generator(),
+        day=DAY,
+        synthetic=True,
+        expected_pr_inventory_sha256=inventory_sha256,
     )
     report = DailyReport.model_validate_json((output / "report.json").read_bytes())
     manifest = json.loads((output / "manifest.json").read_bytes())
@@ -220,6 +236,12 @@ def test_candidate_to_report(tmp_path, writing_client):
     assert cards[2].report_section.status == "proposed"
     assert report.synthetic and manifest["semantic_quality"] == "not_assessed"
     assert manifest["status"] == "complete_with_pending"
+    assert manifest["pr_inventory_status"] == "bound"
+    assert manifest["pr_inventory_sha256"] == inventory_sha256
+    for name in ("report.json", "pr-inventory.json", "candidate-outcomes.json", "report.docx"):
+        assert (
+            manifest["artifacts"][name] == hashlib.sha256((output / name).read_bytes()).hexdigest()
+        )
     display = next(
         entry.card
         for chapter in report.chapters
@@ -229,6 +251,13 @@ def test_candidate_to_report(tmp_path, writing_client):
     )
     assert display.work_id == f"github:{REPO}#1" and not display.needs_review
     card = batch["cards"][0]
+    projected = DailyReportInput.model_validate_json((output / "input.json").read_bytes())
+    (delivered,) = projected.cards
+    assert delivered["card_id"] == display.card_id
+    assert delivered["display_content"]["optimization"] == display.content.optimization
+    unit_ids = delivered["display_provenance"]["unit_ids"]["optimization"]
+    assert unit_ids
+    assert set(unit_ids) <= {unit.unit_id for unit in card.report_content.packet.units}
     for span in card.report_content.spans:
         for ref in span.source_refs:
             assert ref.source_id == evidence.item.item_id and ref.quote in evidence.item.text
@@ -237,7 +266,35 @@ def test_candidate_to_report(tmp_path, writing_client):
     rejected.mkdir()
     rejected_source = rejected / source.name
     rejected_source.write_bytes(source.read_bytes())
-    copyfile(source.with_name("pr-inventory.json"), rejected / "pr-inventory.json")
+    rejected_inventory = rejected / inventory_path.name
+    copyfile(source.with_name("writing-audit.json"), rejected / "writing-audit.json")
+    with pytest.raises(DailyReportFailed, match="at input"):
+        run_daily_report(
+            rejected_source,
+            tmp_path / "missing-inventory",
+            Generator(),
+            day=DAY,
+            expected_pr_inventory_sha256=inventory_sha256,
+        )
+    missing = json.loads((tmp_path / "missing-inventory/manifest.json").read_bytes())
+    assert missing["error_code"] == "required_pr_inventory_missing"
+
+    wrong = json.loads(inventory_path.read_bytes())
+    wrong["collection_manifest_sha256"] = "0" * 64
+    write_json(rejected_inventory, wrong)
+    with pytest.raises(DailyReportFailed, match="at input"):
+        run_daily_report(
+            rejected_source,
+            tmp_path / "mismatched-inventory",
+            Generator(),
+            day=DAY,
+            expected_pr_inventory_sha256=inventory_sha256,
+        )
+    mismatch = json.loads((tmp_path / "mismatched-inventory/manifest.json").read_bytes())
+    assert mismatch["error_code"] == "pr_inventory_hash_mismatch"
+
+    copyfile(inventory_path, rejected_inventory)
+    (rejected / "writing-audit.json").unlink()
     with pytest.raises(DailyReportFailed, match="at input"):
         run_daily_report(rejected_source, tmp_path / "missing-audit", Generator(), day=DAY)
     missing_audit = json.loads((tmp_path / "missing-audit/manifest.json").read_bytes())
@@ -254,6 +311,18 @@ def test_date_conflict(tmp_path):
     path, bundle, _ = archive(tmp_path, [row], details={1: detail})
     with pytest.raises(ValueError, match="disagree about the merge time"):
         merged_pr_inventory(bundle, path, snapshot_v1(bundle))
+
+
+def test_zero_confirmed_with_discovery_is_not_empty(tmp_path):
+    path, bundle, _ = archive(tmp_path, [pr(1)], details={})
+    assert bundle.complete_merge_discovery
+    assert bundle.status == "partial"
+    assert len(bundle.discoveries) == 1
+    snapshot = snapshot_v1(bundle)
+    assert not snapshot.events
+    (candidate,) = merged_pr_inventory(bundle, path, snapshot)
+    assert candidate.event_id is None
+    assert candidate.exclusion_reason is None and candidate.source_issue
 
 
 @pytest.mark.parametrize("incomplete", [False, True], ids=["true-empty", "incomplete-search"])
@@ -275,6 +344,64 @@ def test_empty_and_incomplete_are_distinct(tmp_path, incomplete):
     manifest = json.loads((output / "manifest.json").read_bytes())
     assert manifest["candidate_coverage"] == dict(total=0, included=0, pending=0, excluded=0)
     assert manifest["synthetic"]
+    assert manifest["pr_inventory_status"] == "unverified"
+
+
+def test_merged_run_binds_inventory_and_offline_cli_replay(tmp_path, monkeypatch, capsys):
+    from sage_vllm_daily.cli import main
+
+    path, bundle, _ = archive(tmp_path, [])
+    assert bundle.complete_merge_discovery
+    monkeypatch.setattr(daily, "personal_api_key", lambda _config: "unused-fixture-key")
+    run = daily.run_pipeline(
+        None,
+        DAY,
+        tmp_path / "runs",
+        collection_path=path,
+        synthetic=True,
+        daily_report=True,
+        daily_report_generator=Generator(),
+    )
+    parent = json.loads((run / "manifest.json").read_bytes())
+    child = json.loads((run / "daily-report/manifest.json").read_bytes())
+    expected = parent["expected_pr_inventory_sha256"]
+    assert child["pr_inventory_status"] == "bound" and child["pr_inventory_sha256"] == expected
+    inventory = json.loads((run / "pr-inventory.json").read_bytes())
+    assert inventory["collection_manifest_sha256"] == parent["source_sha256"]
+    assert (
+        parent["source_sha256"] == hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
+    )
+    assert parent["collection_run_id"] == bundle.run_id
+    assert child["candidate_coverage"]["total"] == 0
+    assert child["synthetic"]
+
+    def assemble(source, output):
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "sage-daily",
+                "assemble-report",
+                "--input",
+                str(source),
+                "--date",
+                DAY.isoformat(),
+                "--responses",
+                str(run / "daily-report/responses.json"),
+                "--expected-pr-inventory-sha256",
+                expected,
+                "--synthetic",
+                "--output",
+                str(output),
+            ],
+        )
+        return main()
+
+    assert assemble(run / "cards.jsonl", tmp_path / "replay") == 0
+    detached = tmp_path / "detached"
+    detached.mkdir()
+    copyfile(run / "cards.jsonl", detached / "cards.jsonl")
+    assert assemble(detached / "cards.jsonl", tmp_path / "rejected") == 2
+    assert "failed at input" in capsys.readouterr().err
 
 
 def test_paper_placeholder_and_unknown_schema(tmp_path, examples):

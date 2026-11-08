@@ -56,6 +56,8 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 ## 输出
 
+合并主链的父运行 manifest 登记 `expected_pr_inventory_sha256`。子 manifest 记录实收的 `pr_inventory_sha256` 及 `pr_inventory_status`。已绑定为 `bound`，仅接收旧清单或调用方提供的候选为 `unverified`，没有清单为 `not_supplied`。独立重放通过 `--expected-pr-inventory-sha256` 指定可信的预期值；清单缺失或错配在输入阶段失败。覆盖绑定与写作凭据、合成预览、语义审核分别表达。
+
 `report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose、entry_titles 和 pending_prose，分别保存正文润色、独立标题及待核查字段的最终替换。分组与归纳保存复核后结果，全部绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
 
 最终输出 Markdown、原生可编辑 Word、flow.svg/png；程序核对文本、链接、字体声明、图图片字节及编号。页面排版由开发验证另外渲染检查，运行时记为 not_checked_by_runtime。成功状态 completed_program_checks 仅表示程序检查完成，始终记录 semantic_quality=not_assessed；待处理、正文失败和标题失败分别记录。未包含自动发布或周期任务。
