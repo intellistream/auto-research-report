@@ -252,12 +252,16 @@ def report_diagnostics(collection, root, screening=()):
             parts.append(f"详情采集失败：{entry.failure}")
         if entry.budget_stopped:
             parts.append("采集预算中断，未完成该候选")
-        if receipt is not None and receipt.verdict == "irrelevant":
+        if receipt is not None and receipt.excludes:
             parts.append(f"相关性排除：{receipt.reason}")
         elif entry.disposition == "screened_out":
-            parts.append("候选筛选器排除，归档中没有相关性回执")
+            parts.append(
+                "历史或策略筛选排除（未验证本版本相关性依据）"
+                if receipt is not None
+                else "候选筛选器排除，归档中没有相关性回执"
+            )
         elif receipt is not None:
-            parts.append(f"相关性判定：{receipt.verdict}")
+            parts.append(f"相关性判定：{receipt.verdict}（{receipt.outcome}）")
         if entry.record_id in plan:
             parts.append("外部筛选计划一致")
         rows.append(
