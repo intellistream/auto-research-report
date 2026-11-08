@@ -24,7 +24,13 @@ from sage_vllm_daily.retrieval.candidate_ledger import (
     build,
     read_ledger,
 )
-from sage_vllm_daily.retrieval.contracts import Budget, GitHubSource, RetrievalRequest, ScreeningReceipt, Window
+from sage_vllm_daily.retrieval.contracts import (
+    Budget,
+    GitHubSource,
+    RetrievalRequest,
+    ScreeningReceipt,
+    Window,
+)
 from sage_vllm_daily.retrieval.github import collect_github
 from sage_vllm_daily.retrieval.storage import LEDGER_FILE, replay_collection, save_collection
 
