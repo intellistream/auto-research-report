@@ -3,6 +3,7 @@
 import hashlib
 from types import SimpleNamespace
 
+import pytest
 from pydantic import ValidationError
 from test_screen_wiring import FakeLLM, answer, row_for
 
