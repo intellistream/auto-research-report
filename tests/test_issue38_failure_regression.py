@@ -166,6 +166,7 @@ def test_mixed_valid_and_fabricated_exclusion_citations_fail_closed():
 
 def test_legacy_cached_bad_quote_is_quarantined_and_retried(tmp_path, monkeypatch):
     """Existing successful cache entries must be revalidated before reuse."""
+
     class RecoveryHarness:
         calls = 0
 
@@ -180,9 +181,7 @@ def test_legacy_cached_bad_quote_is_quarantined_and_retried(tmp_path, monkeypatc
             value["verdict"] = "relevant"
             value["object"] = "inference scheduler"
             value["action"] = "remove redundant synchronization"
-            value["citations"] = [
-                {"segment": segment["id"], "quote": segment["text"][:24]}
-            ]
+            value["citations"] = [{"segment": segment["id"], "quote": segment["text"][:24]}]
             answer = SimpleNamespace(record_id="p1", model_dump=lambda: value)
             return SimpleNamespace(verdicts=[answer])
 
