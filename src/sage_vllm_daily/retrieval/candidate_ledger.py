@@ -466,7 +466,8 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
     parents = {query.query_id for query in merged_queries if query.status == "split"}
     leaves = [query for query in merged_queries if query.query_id not in parents]
     discovery_complete = (
-        bool(leaves)
+        bundle.complete_merge_discovery
+        and bool(leaves)
         and {query.repository for query in leaves} >= set(source.repositories)
         and all(query.status == "complete" and query.response_ids for query in leaves)
         and not unreadable
