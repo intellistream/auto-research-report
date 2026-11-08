@@ -405,7 +405,9 @@ def test_invalid_citation_retries_without_success_checkpoint(tmp_path, monkeypat
                 "action": "",
                 "consequence": "",
                 "gap": "",
-                "citations": [{"segment": "s999", "quote": "nonexistent original text"}],
+                "citations": [
+                    {"segment": "s999", "quote": "nonexistent original text"}
+                ],
             }
             return SimpleNamespace(
                 verdicts=[SimpleNamespace(record_id="p1", model_dump=lambda: response)]
@@ -413,12 +415,14 @@ def test_invalid_citation_retries_without_success_checkpoint(tmp_path, monkeypat
 
     monkeypatch.setattr(planning, "LLMClient", FakeLLM)
     monkeypatch.setattr(planning, "AgentHarness", BadCitationHarness)
-    screen = planning.ModelScreen(ModelConfig("https://offline.invalid/v1", "fixture"), tmp_path)
+    screen = planning.ModelScreen(
+        ModelConfig("https://offline.invalid/v1", "fixture"), tmp_path
+    )
     row = row_for()
     first = screen([row])
     second = screen([row])
 
-    assert BadCitationHarness.calls == 2, "invalid evidence must not be reused as success"
+    assert BadCitationHarness.calls == 2, "must retry invalid evidence"
     assert first == second
     assert first[0]["verdict"] == "uncertain"
     assert first[0]["outcome"] == "failed"
@@ -433,7 +437,13 @@ def test_invalid_citation_retries_without_success_checkpoint(tmp_path, monkeypat
 
 @pytest.mark.parametrize(
     "state",
-    ["absent", "template_only", "budget_truncated", "source_truncated", "source_unknown"],
+    [
+        "absent",
+        "template_only",
+        "budget_truncated",
+        "source_truncated",
+        "source_unknown",
+    ],
 )
 def test_a_located_quote_in_incomplete_material_cannot_exclude(state):
     """A real quote does not prove that omitted runtime changes do not exist."""
