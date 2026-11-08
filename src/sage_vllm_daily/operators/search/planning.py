@@ -248,7 +248,8 @@ class ModelScreen:
         ).hexdigest()
         path = self.directory / f"screen-{digest}.json"
         if path.exists():
-            saved = json.loads(path.read_text(encoding="utf-8"))
+            saved_bytes = path.read_bytes()
+            saved = json.loads(saved_bytes)
             if (
                 saved["input"] != rows
                 or saved["prompt"] != SCREEN_PROMPT
@@ -256,7 +257,33 @@ class ModelScreen:
                 or saved.get("rule") != RULE_VERSION
             ):
                 raise ValueError("Screening checkpoint changed")
-            return validate_screen(rows, saved["verdicts"])
+            checked = validate_screen(rows, saved["verdicts"])
+            if all(verdict["outcome"] == "judged" for verdict in checked):
+                return checked
+            # Old versions could persist invalid citations as a *successful* cache.
+            # Preserve those exact bytes for audit, revoke their cache eligibility,
+            # then make one fresh model attempt using the normal bounded call below.
+            content_digest = hashlib.sha256(saved_bytes).hexdigest()
+            quarantine = path.with_name(f"{path.stem}.invalid-{content_digest}.json")
+            if quarantine.exists():
+                if quarantine.read_bytes() != saved_bytes:
+                    raise ValueError("Screening quarantine hash collision")
+                path.unlink()
+            else:
+                path.replace(quarantine)
+            path.with_suffix(".failed.json").write_text(
+                json.dumps(
+                    {
+                        "error_type": "cached_screening_evidence_invalid",
+                        "input": rows,
+                        "quarantined_checkpoint": quarantine.name,
+                        "verdicts": checked,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
         budget = Budget("daily-performance-screen", max_tokens=30000, max_seconds=120)
         wire, schema, mapping = screening_wire(rows)
         with LLMClient(
