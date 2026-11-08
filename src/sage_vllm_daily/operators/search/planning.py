@@ -279,6 +279,26 @@ class ModelScreen:
                     # One bounded split, never re-search or silently drop a row.
                     return [v for i in range(0, len(rows), 5) for v in self(rows[i : i + 5])]
                 return _failed(rows, type(error).__name__)
+            # A model response can be syntactically valid while its citation or
+            # object/action evidence is invalid. Such a per-row failure is retryable:
+            # never persist it as a successful screening checkpoint.
+            if any(verdict["outcome"] != "judged" for verdict in verdicts):
+                path.with_suffix(".failed.json").write_text(
+                    json.dumps(
+                        {
+                            "input": rows,
+                            "wire_input": wire,
+                            "error_type": "screening_evidence_invalid",
+                            "verdicts": verdicts,
+                            "trace": client.trace.records,
+                            "usage": budget.used,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                return verdicts
             path.write_text(
                 json.dumps(
                     {
