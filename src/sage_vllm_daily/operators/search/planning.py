@@ -161,7 +161,7 @@ def validate_screen(rows, verdicts, *, require_evidence=True):
             [CitationRequest.model_validate(c) for c in value.pop("citations")], screen
         )
         outcome = "judged"
-        if require_evidence and screen is not None:
+        if require_evidence:
             if value["verdict"] == "irrelevant" and not located:
                 outcome = "failed"
                 value["verdict"] = "uncertain"
