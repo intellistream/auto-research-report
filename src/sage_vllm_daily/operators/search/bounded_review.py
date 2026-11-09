@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from sage_vllm_daily.operators.search.screen_input import prepare
+from sage_vllm_daily.retrieval.errors import CollectionError
 from sage_vllm_daily.retrieval.github_normalize import (
     REVIEW_SEPARATOR,
     files_complete,
@@ -310,6 +311,11 @@ def _fetch(collector, directory, repository, number, budget):
             collector.lists(path + "/files")
             files = list_entries(directory, path + "/files", collector.http.responses)
     except Exception as error:  # noqa: BLE001 - a review fetch is never fatal to the plan
+        if isinstance(error, CollectionError):
+            if error.code == "request_budget":
+                budget.exhausted = budget.exhausted or "requests"
+            elif error.code in {"elapsed_budget", "retry_wait_budget"}:
+                budget.exhausted = budget.exhausted or "seconds"
         return None, None, f"{type(error).__name__}:{error}"
     finally:
         _settle(collector, start, budget)
