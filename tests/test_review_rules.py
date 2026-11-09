@@ -327,6 +327,21 @@ def test_cache_counter_does_not_inherit_latency_from_another_clause(card):
     assert any("baseline" in issue.claim for issue in issues_of(card, "condition_missing"))
 
 
+def test_zero_byte_counter_is_bound_to_its_own_table_row(card):
+    evidence(
+        card,
+        "| replay | default | retained |\n|---|---|---|\n"
+        "| `kv_offload_load_bytes_total` | 0 | **1.31 GB** |\n"
+        "| `kv_offload_store_bytes_total` | 2 GB | 3 GB |",
+    )
+    no_measurements(card)
+    claim = "`kv_offload_load_bytes_total` 为 0 → 1.31 GB。"
+    effect(card, claim)
+    assert not issues_of(card, "number_mismatch")
+    effect(card, claim.replace("_load_", "_store_"))
+    assert any("[0]" in issue.claim for issue in issues_of(card, "number_mismatch"))
+
+
 @pytest.mark.parametrize(
     ("raw", "claim", "supported"),
     [

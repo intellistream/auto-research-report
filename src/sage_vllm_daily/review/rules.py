@@ -33,6 +33,7 @@ _TIME_RUNS = re.compile(
     r"[ \t]*(?P<unit>ns|us|μs|µs|ms|s|纳秒|微秒|毫秒|秒)(?![a-zA-Z0-9_])",
     re.I,
 )
+_BYTE_COUNTER = re.compile(r"\bkv_offload_(?:load|store)_bytes_total\b", re.I)
 _ALIASES = {
     "μs": "us",
     "µs": "us",
@@ -167,7 +168,7 @@ def _assertions(text: str, profile: ReportProfile) -> list[str]:
 
 
 def _metric(text: str, profile: ReportProfile) -> str | None:
-    hits = []
+    hits = [(match.start(), match[0].lower()) for match in _BYTE_COUNTER.finditer(text)]
     for kind in ("latency", "throughput", "memory", "ttft", "tpot"):
         for alias in profile.glossary.get(kind, ()):
             for match in re.finditer(re.escape(alias), text, re.I):
@@ -270,6 +271,7 @@ def _table_cells(text: str, profile: ReportProfile):
             throughput_unit = None
             continue
         row = []
+        byte_counter = _BYTE_COUNTER.fullmatch(cells[0].strip("`* "))
         # An importtime table can declare its shared unit in the row-label
         # header. Only recognize its slash-separated lists of repeat runs.
         import_table = bool(
@@ -279,6 +281,10 @@ def _table_cells(text: str, profile: ReportProfile):
             cell = cell.strip("*")
             units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(header[column])}
             cell_metric = _metric(header[column], profile)
+            if byte_counter and column:
+                cell_metric = byte_counter[0].lower()
+                if not units and cell.strip() == "0":
+                    units = {"b"}
             if import_table and column and not units:
                 units = {
                     unit
@@ -729,6 +735,8 @@ def _unit_matches(metric: str | None, unit: str) -> bool:
         return True
     dimension = _SCALES.get(unit, (unit, None))[0]
     expected = {"latency": "time", "ttft": "time", "tpot": "time", "memory": "bytes"}.get(metric)
+    if metric and _BYTE_COUNTER.fullmatch(metric):
+        expected = "bytes"
     if expected is not None:
         return dimension == expected
     return metric != "throughput" or dimension in {"tok/s", "req/s", "bandwidth"}
