@@ -632,6 +632,44 @@ def test_pagination_is_charged_as_separate_requests(tmp_path, monkeypatch):
     assert plan["selected_records"] == [], "a complete listing still decides"
 
 
+def test_review_budget_stops_before_an_extra_file_page(tmp_path, monkeypatch):
+    """A logical files operation must not silently exceed the stage's HTTP cap."""
+    install(monkeypatch, lambda entry: verdict(entry, "irrelevant", reason="仅文档"))
+    files = [DOCS_FILE, {"filename": "docs/b.md"}, {"filename": "docs/c.md"}]
+    day = PagedFiles([item()], files=files, changed_files=3)
+    request, plan, _bundle = plan_and_collect(tmp_path, day, review_requests=2)
+
+    review = plan["screening"]["review"]
+    assert review["requests"] == 2, "the third file page must never be sent in review"
+    assert review["exhausted"] == "requests"
+    (receipt,) = request.sources[0].screening_receipts
+    assert receipt.excludes is False
+    assert plan["selected_records"] == [receipt.record_id]
+
+
+class RetryingFilePage(Day):
+    """A transient HTTP failure should spend an attempt, not bypass the stage limit."""
+
+    def __call__(self, request):
+        if request.url.path.endswith("/files"):
+            self.calls.append(request.url.path)
+            return httpx.Response(503, json={"message": "retryable"})
+        return super().__call__(request)
+
+
+def test_review_budget_stops_before_retry_attempt(tmp_path, monkeypatch):
+    install(monkeypatch, lambda entry: verdict(entry, "irrelevant", reason="仅文档"))
+    day = RetryingFilePage([item()])
+    request, plan, _bundle = plan_and_collect(tmp_path, day, review_requests=2)
+
+    review = plan["screening"]["review"]
+    assert review["requests"] == 2, "detail + one failed page, no additional retry"
+    assert review["exhausted"] == "requests"
+    (receipt,) = request.sources[0].screening_receipts
+    assert receipt.excludes is False
+    assert plan["selected_records"] == [receipt.record_id]
+
+
 def test_cache_reads_are_counted_separately_from_requests():
     """A response served from the archive costs no request, and the report must say so."""
     from types import SimpleNamespace

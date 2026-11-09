@@ -2,6 +2,7 @@
 
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 
 from sage_vllm_daily.retrieval.errors import CollectionError
 
@@ -14,13 +15,38 @@ class BudgetLedger:
         self.last_request = {}
         self.identities = set()
         self.sequence = defaultdict(int)
+        self._scoped_request_cap = None
+        self._scoped_deadline = None
+
+    @contextmanager
+    def request_scope(self, *, max_requests: int, max_seconds: float):
+        """Temporarily hard-limit each network attempt, including pages and retries.
+
+        A scoped limit is local to the sequential collection stage. It never changes
+        the request's declared run-wide budget and is restored on every exit path.
+        Cache hits do not invoke ``before_request`` and consume no request slot.
+        """
+        if self._scoped_request_cap is not None:
+            raise RuntimeError("Nested network request scopes are unsupported")
+        if max_requests < 0 or max_seconds < 0:
+            raise ValueError("Negative scoped request budget")
+        self._scoped_request_cap = self.counts["request"] + max_requests
+        self._scoped_deadline = self.clock() + max_seconds
+        try:
+            yield
+        finally:
+            self._scoped_request_cap = None
+            self._scoped_deadline = None
 
     def next_id(self, source, kind):
         self.sequence[source, kind] += 1
         return f"{source}:{kind}:{self.sequence[source, kind]:06d}"
 
     def remaining_seconds(self):
-        return max(0.0, self.deadline - self.clock())
+        deadline = self.deadline
+        if self._scoped_deadline is not None:
+            deadline = min(deadline, self._scoped_deadline)
+        return max(0.0, deadline - self.clock())
 
     def check_time(self):
         if self.remaining_seconds() <= 0:
@@ -38,6 +64,11 @@ class BudgetLedger:
         """Call before EVERY actual network attempt, including failed retries."""
         self.check_time()
         if self.counts["request"] >= self.budget.max_requests:
+            raise CollectionError("request_budget")
+        if (
+            self._scoped_request_cap is not None
+            and self.counts["request"] >= self._scoped_request_cap
+        ):
             raise CollectionError("request_budget")
         previous = self.last_request.get(source)
         pacing = 0.0 if previous is None else previous + minimum_interval - self.clock()

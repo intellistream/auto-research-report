@@ -50,7 +50,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from github_day import FrozenDay  # noqa: E402
+import archived_day  # noqa: E402
+from archived_day import ArchivedSearch, github_token  # noqa: E402
 
 from sage_vllm_daily.config import ModelConfig  # noqa: E402
 from sage_vllm_daily.operators.search import bounded_review, planning  # noqa: E402
@@ -66,68 +67,12 @@ from sage_vllm_daily.retrieval.github_normalize import read_body  # noqa: E402
 
 DAY = date(2026, 11, 3)
 NOW = datetime(2026, 11, 5, tzinfo=timezone.utc)
-FIXTURES = ROOT / "tests" / "fixtures" / "github"
-CASES = {
-    "vllm-project/vllm": "candidates-20261103.json",
-    "vllm-project/vllm-ascend": "candidates-20261103-ascend.json",
-}
-
-
-# --- transport ----------------------------------------------------------------
-
-
-class ArchivedSearch(httpx.BaseTransport):
-    """Search answers from the archive; everything else from GitHub, unchanged.
-
-    The collector signs its own requests from ``GITHUB_TOKEN``, so this only decides *where*
-    a request goes. Replaying the search keeps the candidate set identical between rounds and
-    makes the run reproducible; fetching detail and listings live is what gives a verification
-    decision evidence that the archive never held.
-    """
-
-    def __init__(self, days, *, live=True):
-        self.days = days
-        self.live = live
-        self._http = httpx.HTTPTransport(retries=1)
-        self.routed = Counter()
-
-    def handle_request(self, request):
-        if request.url.path == "/search/issues":
-            query = request.url.params.get("q", "")
-            # Match the repository as a whole qualifier. `repo:vllm-project/vllm` is a prefix
-            # of `repo:vllm-project/vllm-ascend`, so a substring test serves one repository's
-            # archival to the other and invents candidates that do not exist.
-            tokens = {
-                token.split(":", 1)[1] for token in query.split() if token.startswith("repo:")
-            }
-            for repository, day in self.days.items():
-                if repository in tokens:
-                    self.routed["search"] += 1
-                    return day(request)
-            return httpx.Response(422, json={"message": "unarchived repository"})
-        self.routed["live"] += 1
-        if not self.live:
-            return httpx.Response(503, json={"message": "network disabled"})
-        return self._http.handle_request(request)
-
-
-def github_token():
-    token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
-    if token:
-        return token
-    try:
-        return subprocess.run(
-            ["gh", "auth", "token"], capture_output=True, text=True, timeout=20, check=True
-        ).stdout.strip()
-    except Exception:  # noqa: BLE001 - an unauthenticated run is slow, not wrong
-        return ""
-
-
-# --- sampling -----------------------------------------------------------------
+FIXTURES = archived_day.FIXTURES
+CASES = archived_day.CASES
 
 
 def stratum(item):
-    """Which kind of change a title/label suggests. Sampling only; never shown to the screen."""
+    """Which kind of change a title or label suggests. Sampling only, never shown to the screen."""
     text = " ".join([item.get("title") or "", *(item.get("labels") or [])]).lower()
     if "doc" in text or "readme" in text:
         return "docs"
@@ -410,8 +355,8 @@ def code_state():
     def git(*args):
         try:
             return subprocess.run(
-                ["git", *args], capture_output=True, text=True, timeout=20, check=True
-            ).stdout.strip()
+                ["git", *args], capture_output=True, timeout=20, check=True
+            ).stdout.decode("utf-8", "replace").strip()
         except Exception:  # noqa: BLE001 - a source export has no git metadata
             return ""
 
@@ -480,7 +425,7 @@ def main(argv=None):
     if args.limit:
         payloads, picked = sample(payloads, args.limit)
         print(f"sample: {len(picked)} candidates from {len(payloads)} repositories", flush=True)
-    days = {repository: FrozenDay(payload) for repository, payload in payloads.items()}
+    days = archived_day.days_from_payloads(payloads)
 
     token = github_token()
     if token:
