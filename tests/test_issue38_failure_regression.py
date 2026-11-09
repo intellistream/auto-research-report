@@ -15,6 +15,12 @@ from sage_vllm_daily.retrieval.contracts import ScreeningReceipt
 
 
 def test_incomplete_material_cannot_exclude():
+    """The rule survives the policy change; only what it stores changed.
+
+    An exclusion read off material that cannot prove the change's scope is still not a
+    decision — it is stored as `likely`, kept in the candidate set, and sent to verification.
+    What must never happen is that it silently becomes a `judged` exclusion.
+    """
     row = row_for()
     segment = row["segments"][0]
     verdict = answer(
@@ -32,9 +38,10 @@ def test_incomplete_material_cannot_exclude():
         row["material_state"] = state
         (result,) = planning.validate_screen([row], [verdict])
         assert result["citations"]
-        assert result["verdict"] == "uncertain"
-        assert result["outcome"] == "judged", "missing source material is not a model error"
+        assert result["verdict"] == "irrelevant", "the reading is kept, not rewritten"
+        assert result["outcome"] == "likely", "but it is not a decision"
         assert result["gap"] == "material_incomplete_for_exclusion"
+        assert result["citations"], "the quote is still recorded for the reviewer"
 
 
 def _forged_verdict():
@@ -99,7 +106,12 @@ class IncompleteSourceHarness:
         return SimpleNamespace(verdicts=[result])
 
 
-def test_missing_source_caches_uncertain(tmp_path, monkeypatch):
+def test_missing_source_is_cached_as_a_reading(tmp_path, monkeypatch):
+    """A reading is reproducible, so it is cached and reused; a failure never is.
+
+    Caching only `judged` answers would re-spend the entire model budget on every rerun of
+    the same day, because on a cold day every search body is `source_unknown`.
+    """
     IncompleteSourceHarness.calls = 0
     monkeypatch.setattr(planning, "LLMClient", FakeLLM)
     monkeypatch.setattr(planning, "AgentHarness", IncompleteSourceHarness)
@@ -110,11 +122,12 @@ def test_missing_source_caches_uncertain(tmp_path, monkeypatch):
     first = screen([row])
     second = screen([row])
     assert first == second
-    assert first[0]["verdict"] == "uncertain"
-    assert first[0]["outcome"] == "judged"
+    assert first[0]["verdict"] == "irrelevant"
+    assert first[0]["outcome"] == "likely"
     assert first[0]["gap"] == "material_incomplete_for_exclusion"
     assert IncompleteSourceHarness.calls == 1
     assert list(tmp_path.glob("screen-*.json"))
+    assert not list(tmp_path.glob("screen-*.failed.json"))
 
 
 def test_receipt_cannot_relabel_incomplete_material_as_judged_irrelevant():

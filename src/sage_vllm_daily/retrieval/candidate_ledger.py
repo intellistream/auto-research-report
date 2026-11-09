@@ -285,18 +285,31 @@ def _read(root: Path, raw) -> object | None:
 
 def _review_document(root: Path, receipt, detail_raws, by_path, repository):
     """Rebuild the exact text a review decision cited, or None when it is not archived."""
-    from sage_vllm_daily.retrieval.github_normalize import files_document
+    from sage_vllm_daily.retrieval.github_normalize import combined_document, files_document
 
     rule = receipt.input_rule_version or ""
+    _, _, number = receipt.record_id.rpartition(":")
+    entries, listing = [], None
     if rule.endswith("+files"):
-        _, _, number = receipt.record_id.rpartition(":")
         pages = by_path.get(f"/repos/{repository}/pulls/{number}/files", [])
-        entries = []
         for raw in pages:
             payload = _read(root, raw)
             if isinstance(payload, list):
                 entries.extend(item for item in payload if isinstance(item, dict))
-        return files_document(entries) if entries else None
+        listing = files_document(entries) if entries else None
+    if rule.endswith("+detail+files"):
+        # Verification reads the body and the listing as one document, so the citation is
+        # an offset into that concatenation. Rebuilding either half alone would put the
+        # quote in the wrong place — a mismatch, not a moved file.
+        if not detail_raws or listing is None:
+            return None
+        payload = _read(root, detail_raws[-1])
+        body = payload.get("body") if isinstance(payload, dict) else None
+        if not isinstance(body, str):
+            return None
+        return combined_document(body, entries)
+    if rule.endswith("+files"):
+        return listing
     if not detail_raws:
         return None
     payload = _read(root, detail_raws[-1])

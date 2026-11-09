@@ -175,26 +175,30 @@ class GitHubCollector:
             target, params = next_link(raw, path, repository_id=repository_id), None
 
     def _archive_screening_evidence(self, ordered):
-        """Put the material behind each reviewed exclusion into this archive.
+        """Put the material behind every review decision into this archive.
 
-        The screening plan fetches a detail, and sometimes a file listing, into its own
-        directory. Without this step those bytes never reach the collection archive, so a
-        later reader could not check the exclusion it is asked to trust — the plan directory
-        is temporary by design.
+        The screening plan fetches a detail, and a file listing, into its own directory.
+        Without this step those bytes never reach the collection archive, so a later reader
+        could not check the citation it is asked to trust — the plan directory is temporary
+        by design.
+
+        Every reviewed receipt is covered, not only the exclusions. A review that ends
+        "relevant" or "still uncertain" carries citations too, and the ledger verifies those
+        the same way; archiving only the exclusions made the ledger reject perfectly honest
+        receipts for material nobody had copied.
 
         The fetch is served from the reuse archive in the normal flow, so it costs no
-        network; when the evidence is missing anyway, the exclusion is recorded as a failure
+        network; when the evidence is missing anyway, the decision is recorded as a failure
         rather than left unprovable.
         """
         source = self.session.source
         if source.candidate_policy != "selected-v1":
             return
-        selected = set(ordered)
         for receipt in source.screening_receipts:
-            if receipt.stage != "bounded_review" or not receipt.excludes:
+            if receipt.stage != "bounded_review" or not receipt.citations:
                 continue
             repository, _, number = receipt.record_id.removeprefix("github:pull:").rpartition(":")
-            if not number.isdigit() or (repository, int(number)) in selected:
+            if not number.isdigit():
                 continue
             path = f"/repos/{repository}/pulls/{number}"
             try:

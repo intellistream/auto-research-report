@@ -1213,7 +1213,7 @@
     },
     "ScreeningReceipt": {
       "additionalProperties": false,
-      "description": "Auditable relevance decision retained with the collection request.\n\nThe reason is routing context, not source evidence.  Keeping the hashes here\nlets downstream analysis identify the exact screen without copying source\nbodies or model configuration into every card.\n\n``verdict`` and ``outcome`` are orthogonal. The verdict answers \"what did the screen\nsay\"; the outcome answers \"did the screen actually run\". Only a receipt that ran and\nreturned ``irrelevant`` may be excluded automatically:\n\n* ``judged`` — the model answered and the answer passed validation.\n* ``failed`` — the call or the validation failed. The candidate is kept.\n* ``budget_stopped`` — the run ran out of screening budget. The candidate is kept.\n* ``legacy_unknown`` — written before outcomes existed (the default). Kept, because an\n  archive cannot be retroactively declared verified.",
+      "description": "Auditable relevance decision retained with the collection request.\n\nThe reason is routing context, not source evidence.  Keeping the hashes here\nlets downstream analysis identify the exact screen without copying source\nbodies or model configuration into every card.\n\n``verdict`` and ``outcome`` are orthogonal. The verdict answers \"what did the screen\nsay\"; the outcome answers \"did the screen actually run\". Only a receipt that ran and\nreturned ``irrelevant`` may be excluded automatically:\n\n* ``judged`` — the model answered and the answer passed validation.\n* ``likely`` — the model answered, but the material it saw could not prove the claim\n  (a search-page body of unknown completeness). The candidate is kept until a review\n  on material that proves the scope confirms or overturns the reading.\n* ``failed`` — the call or the validation failed. The candidate is kept.\n* ``budget_stopped`` — the run ran out of screening budget. The candidate is kept.\n* ``legacy_unknown`` — written before outcomes existed (the default). Kept, because an\n  archive cannot be retroactively declared verified.",
       "properties": {
         "record_id": {
           "minLength": 1,
@@ -1296,6 +1296,7 @@
           "default": "legacy_unknown",
           "enum": [
             "judged",
+            "likely",
             "failed",
             "budget_stopped",
             "legacy_unknown"

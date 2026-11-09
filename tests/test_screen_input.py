@@ -318,3 +318,24 @@ def test_prefix_keeps_the_template_that_selection_drops():
     assert "Boundary / edge-case coverage" in body[:1800]
     assert "Boundary / edge-case coverage" not in selected_text(screen)
     assert screen.selected_chars < len(body[:1800])
+
+
+def test_a_list_shaped_body_still_spends_its_allowance():
+    """A translation summary is a heading plus paths: no sentence terminators anywhere.
+
+    The unit splitter therefore offered a heading and a tail, the allowance went unused, and
+    8978 characters of pull request became 62. The screen then read that as "documentation
+    only" on almost no text — the first real run hit it on two vLLM-Ascend rows.
+    """
+    body = (
+        "## Auto-Translation Summary\n\nTranslated **66** file(s):\n\n"
+        + "\n".join(
+            f"- docs/source/locale/zh_CN/LC_MESSAGES/guide_{index:02d}.po" for index in range(66)
+        )
+        + "\n\n[Workflow run](https://github.com/vllm-project/vllm-ascend/actions/runs/1)\n"
+    )
+    screen = prepare(body, "vllm-project/vllm-ascend", budget=3000, source_complete=True)
+    assert screen.selected_chars >= 1500, "more than half the budget must actually be spent"
+    assert "guide_10.po" in "".join(segment.text for segment in screen.segments)
+    assert partition_ok(body, screen), "the tiling still has to be exact"
+    assert screen.material_state == "budget_truncated", "the rest is still reported as dropped"

@@ -492,6 +492,23 @@ def _fit(text: str, room: int) -> list[tuple[int, int]]:
             chosen.append((begin, begin + (room - used)))
             used = room
         break
+    if used < room // 2 and len(text) > room:
+        # The splitter can miss: a paragraph made of list lines carries no sentence
+        # terminator, so `_units` offers a heading and a tail and the allowance goes unused.
+        # The first real run hit this on a translation summary — 8978 characters of pull
+        # request reduced to 62, which then read as "documentation only" on almost no text.
+        # Cutting the largest uncovered gap is worse prose than a sentence boundary, but far
+        # better than screening a heading and calling the rest absent.
+        gaps, cursor = [], 0
+        for begin, end in chosen:
+            if begin > cursor:
+                gaps.append((cursor, begin))
+            cursor = max(cursor, end)
+        if cursor < len(text):
+            gaps.append((cursor, len(text)))
+        if gaps:
+            begin, end = max(gaps, key=lambda span: span[1] - span[0])
+            chosen.append((begin, begin + min(room - used, end - begin)))
     return sorted(chosen)
 
 

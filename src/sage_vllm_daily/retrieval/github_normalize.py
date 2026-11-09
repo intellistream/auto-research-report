@@ -166,6 +166,22 @@ def files_document(files, *, limit=400):
     return "\n".join(lines) + "\n"
 
 
+#: What separates a pull-request body from its file listing in verification material. It is
+#: part of the reviewed text, so it must be byte-identical wherever that text is rebuilt.
+REVIEW_SEPARATOR = "\n\n"
+
+
+def combined_document(body, files, *, limit=400):
+    """Verification material: the author's body, then the changed-file scope.
+
+    A body cannot prove which files a pull request touched — the author rarely lists them,
+    and GitHub's search response cuts the body before the checklist ends. A file listing
+    alone cannot say what the change was *for*. An exclusion claim ("this only touches
+    docs") is a claim about both, so the decision is read on both at once.
+    """
+    return (body or "") + REVIEW_SEPARATOR + files_document(files, limit=limit)
+
+
 def files_complete(files, payload):
     """Whether the listing covers every file the detail says the PR changed."""
     declared = payload.get("changed_files") if isinstance(payload, dict) else None

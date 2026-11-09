@@ -153,10 +153,12 @@ def main() -> int:
     live.add_argument(
         "--review-limit",
         type=int,
-        default=40,
+        default=None,
         help=(
-            "With --daily-report: cap on candidates re-examined with a fetched detail or file "
-            "listing. 0 disables the review pass; unreviewed candidates stay selected."
+            "With --daily-report: cap on how many candidates are verified against their detail "
+            "and file listing. Omitted means no count cap, which is the intended setting; the "
+            "pass is bounded by requests and time instead. 0 disables verification, leaving "
+            "every likely-irrelevant candidate selected."
         ),
     )
     live.add_argument(
@@ -253,7 +255,7 @@ def main() -> int:
             reuse_collections=getattr(args, "reuse_collection", []),
             search_plan_directory=getattr(args, "search_plan_directory", None),
             screen_input_policy=getattr(args, "screen_input_policy", "segments"),
-            review_limit=getattr(args, "review_limit", 40),
+            review_limit=getattr(args, "review_limit", None),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,

@@ -62,6 +62,9 @@ class ScreeningReceipt(Contract):
     returned ``irrelevant`` may be excluded automatically:
 
     * ``judged`` — the model answered and the answer passed validation.
+    * ``likely`` — the model answered, but the material it saw could not prove the claim
+      (a search-page body of unknown completeness). The candidate is kept until a review
+      on material that proves the scope confirms or overturns the reading.
     * ``failed`` — the call or the validation failed. The candidate is kept.
     * ``budget_stopped`` — the run ran out of screening budget. The candidate is kept.
     * ``legacy_unknown`` — written before outcomes existed (the default). Kept, because an
@@ -78,7 +81,9 @@ class ScreeningReceipt(Contract):
     model: Text | None = None
     inference_sha256: Digest | None = None
     # --- S4 additions: all optional, so a 1.1 archive keeps validating unchanged --------
-    outcome: Literal["judged", "failed", "budget_stopped", "legacy_unknown"] = "legacy_unknown"
+    outcome: Literal["judged", "likely", "failed", "budget_stopped", "legacy_unknown"] = (
+        "legacy_unknown"
+    )
     attempt: int = Field(default=1, ge=1)
     citations: list[ScreenCitation] = Field(default_factory=list)
     #: What the screen could not decide from the material it had; required for `uncertain`.

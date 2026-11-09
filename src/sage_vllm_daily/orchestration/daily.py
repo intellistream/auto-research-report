@@ -65,7 +65,7 @@ def run_pipeline(
     reuse_collections=(),
     search_plan_directory=None,
     screen_input_policy="segments",
-    review_limit=40,
+    review_limit=None,
     analysis_checkpoint: Path | None = None,
 ) -> Path:
     if daily_report:
