@@ -13,6 +13,7 @@ from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_comm
 from sage_vllm_daily.editorial.cli import add_editorial_command, run_editorial_command
 from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
+from sage_vllm_daily.operators.search.planning import screening_cost
 from sage_vllm_daily.orchestration.daily import run_pipeline
 from sage_vllm_daily.retrieval.arxiv_mapping import keyword_expression
 from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
@@ -164,6 +165,15 @@ def main() -> int:
     live.add_argument(
         "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
     )
+    live.add_argument(
+        "--screen-only",
+        action="store_true",
+        help=(
+            "With --collect --search-scope daily-performance: stop once the selection plan is "
+            "written. Prints candidates, exclusions, review cost and token usage; does not "
+            "collect fanned-out material or run analysis."
+        ),
+    )
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
     )
@@ -256,6 +266,7 @@ def main() -> int:
             search_plan_directory=getattr(args, "search_plan_directory", None),
             screen_input_policy=getattr(args, "screen_input_policy", "segments"),
             review_limit=getattr(args, "review_limit", None),
+            stop_after_screening=getattr(args, "screen_only", False),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,
@@ -291,6 +302,25 @@ def main() -> int:
             f"Run failed ({type(exc).__name__}); no completed draft was published.", file=sys.stderr
         )
         return 2
+    if getattr(args, "screen_only", False):
+        import json
+
+        plan = json.loads((destination / "selection-plan.json").read_text(encoding="utf-8"))
+        review = plan["screening"].get("review") or {}
+        summary = {
+            "plan": str(destination),
+            "candidates": len(plan["inventory"]),
+            "selected": len(plan["selected_records"]),
+            "excluded": len(plan["inventory"]) - len(plan["selected_records"]),
+            "verdicts": {
+                name: sum(1 for v in plan["verdicts"] if v["verdict"] == name)
+                for name in ("relevant", "irrelevant", "uncertain")
+            },
+            "review": {key: review.get(key) for key in ("considered", "requests", "cache_hits")},
+            "cost": screening_cost(destination),
+        }
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
     report_path = (
         destination / "daily-report" / "report.md"
         if args.daily_report

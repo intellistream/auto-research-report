@@ -19,6 +19,6 @@ sage-daily run --collect --repository vllm-project/vllm --repository vllm-projec
 
 归档可以是带 `raw/index.jsonl` 的中断目录，已有内容不会重新下载；损坏字节不会默默当成可复用数据。缺失端点、尚未完成的下一页或不一致搜索清单需要网络补齐。采用固定 discovery_cutoff 后，后续补材不会扩大此次发现扫描的截止点。
 
-`--search-scope all` 显式恢复无相关性预筛选；旧 `--performance-candidates N` 保留标题/标签限额策略作为兼容选项。`run --collection` 回放现成采集包，不隐式重新调用模型筛选。`collect` 独立兼容命令的默认范围不变。
+`--screen-only` 在写完 selection plan 后停止，打印候选数、排除数、复核请求与 token 消耗，不进入取材、分析或成稿；它用于验收筛选本身，避免为了看一次判断而支付后续全部成本。`--search-scope all` 显式恢复无相关性预筛选；旧 `--performance-candidates N` 保留标题/标签限额策略作为兼容选项。`run --collection` 回放现成采集包，不隐式重新调用模型筛选。`collect` 独立兼容命令的默认范围不变。
 
 当前相关性筛选使用截断标记与三态判断，可能有误判；计划文件保留理由供核对。后续正常分析、审查及报告门禁全部保留。此变更不负责将事实账本改写为三段正文，也不声称新的日报质量验收已完成。

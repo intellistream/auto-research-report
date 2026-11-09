@@ -325,6 +325,31 @@ def _reusable(checked):
     )
 
 
+def screening_cost(directory):
+    """What the screen spent, read from the checkpoints it wrote.
+
+    A checkpoint stores the cost of the call that produced it, so the numbers here are
+    measured rather than reconstructed. Failed calls are counted separately: they cost
+    tokens and are never a judgment.
+    """
+    directory = Path(directory)
+    total = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "estimated": False}
+    failed = 0
+    for path in sorted(directory.glob("screen-*.json")):
+        if ".invalid-" in path.name:
+            continue
+        if path.name.endswith(".failed.json"):
+            failed += 1
+            continue
+        cost = json.loads(path.read_text(encoding="utf-8")).get("cost") or {}
+        total["calls"] += int(cost.get("calls") or 0)
+        total["prompt_tokens"] += int(cost.get("prompt_tokens") or 0)
+        total["completion_tokens"] += int(cost.get("completion_tokens") or 0)
+        total["estimated"] = total["estimated"] or bool(cost.get("estimated"))
+    total["failed_calls"] = failed
+    return total
+
+
 class ModelScreen:
     def __init__(self, config, directory):
         self.config, self.directory = config, Path(directory)

@@ -66,6 +66,7 @@ def run_pipeline(
     search_plan_directory=None,
     screen_input_policy="segments",
     review_limit=None,
+    stop_after_screening=False,
     analysis_checkpoint: Path | None = None,
 ) -> Path:
     if daily_report:
@@ -129,6 +130,11 @@ def run_pipeline(
             )
             screening = search_plan.get("verdicts", ())
             reuse_roots.append(search_plan_directory)
+            if stop_after_screening:
+                # Acceptance runs stop here on purpose: the plan, its receipts and its cost
+                # are the whole artefact, and paying for collection and analysis to look at
+                # a screening decision would make the measurement meaningless.
+                return search_plan_directory
         if collector is None and reuse_roots:
             collector = make_default_collector(reuse_roots=reuse_roots)
 
