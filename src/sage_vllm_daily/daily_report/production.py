@@ -321,6 +321,7 @@ def production_input(
     select_effects=None,
     polish_entry=None,
     polish_title=None,
+    ground_pending=None,
     reader_view=False,
     plain_chinese=False,
 ):
@@ -523,8 +524,10 @@ def production_input(
         drafts = [draft for work_id, draft in by_work.items() if work_id not in delivered_work]
     if reader_view and polish_entry:
         from sage_vllm_daily.daily_report.prose import (
+            PLAIN_FIELDS,
             PROSE_FIELDS,
             plain_chinese_fallback,
+            source_terms_readable,
             validate_entry_prose,
         )
 
@@ -559,6 +562,39 @@ def production_input(
                     update["title_status"] = "generated"
             if update:
                 pending.content = pending.content.model_copy(update=update)
+            original = by_id.get(pending.card_id)
+            if ground_pending is not None and original is not None and original.evidence_items:
+                sources = []
+                remaining = 16000
+                for item in sorted(
+                    original.evidence_items,
+                    key=lambda item: item.source_type not in {"pr_body", "arxiv_abstract"},
+                ):
+                    if not remaining:
+                        break
+                    sources.append(item.text[:remaining])
+                    remaining -= len(sources[-1])
+                fields = {key: getattr(pending.content, key) for key in PROSE_FIELDS}
+                if fields["effects_and_limits"].startswith(_EFFECTS_REVIEW_PENDING):
+                    del fields["effects_and_limits"]
+                replacements = ground_pending(pending.card_id, fields, sources)
+                if replacements:
+                    if (
+                        not isinstance(replacements, dict)
+                        or not replacements.keys() <= fields.keys()
+                    ):
+                        raise ValueError("invalid pending fact replacements")
+                    validate_entry_prose(
+                        replacements,
+                        {**material, "fields": replacements, "plain_chinese": False},
+                        partial=True,
+                    )
+                    if plain_chinese and any(
+                        key in PLAIN_FIELDS and not source_terms_readable(text, sources)
+                        for key, text in replacements.items()
+                    ):
+                        raise ValueError("invalid source terms in pending fact replacements")
+                    pending.content = pending.content.model_copy(update=replacements)
     from sage_vllm_daily.daily_report.titles import prepare_batch
 
     return prepare_batch(

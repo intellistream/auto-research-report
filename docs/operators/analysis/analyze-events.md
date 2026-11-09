@@ -4,7 +4,7 @@
 
 分类：事件分析与卡片生成。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-06；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-07；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 2026-11-02 Prompt 校准
 
@@ -21,6 +21,8 @@
 ## 职责与流程位置
 
 SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。可用 patch 优先用于核对实际代码改动，性能数字必须能在非 diff 证据中定位。事件列表说明当日发生的活动，机制说明归属于选定代码版本。
+
+模型路径在生成 Analysis 前单独调用栏目提议，PR 候选为十一章模板的第三至第十章。第九章使用 `output_return`，第十章使用 `resource_reclaim`，二者在首次调用的输出约束中已经拆开。第一、二章由组稿生成，论文有单独的第十一章分类入口。
 
 数字检查按字段执行。常见中文数量、带符号数值与小数按实际数值比较，如「两」「二」与 `2`、「二十四次」与 `24` 次。遇到无对应来源的数字时，用原证据和同一张卡的预算定向修正一次，其他字段和引用保持原样。性能数值只能在非补丁证据中核对，PR 编号和事件时间不能作为测量依据。性能数字仍无法核对时撤下性能结论，保留问题、改法和核查记录，卡片继续进入审查。非性能字段的数字仍无依据时记录 `InitialNumericError`。
 

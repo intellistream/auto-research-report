@@ -116,6 +116,12 @@ def run_daily_report(
             responses.setdefault("entry_titles", {})[card_id] = draft
         return draft
 
+    def ground_pending(card_id, fields, sources):
+        replacements = generator.ground_pending(card_id, fields, sources)
+        if replacements:
+            responses.setdefault("pending_prose", {})[card_id] = replacements
+        return replacements
+
     diagnostics = {
         "source_input_path": str(Path(input_path).resolve()),
         "collection_notes": collection_notes or [],
@@ -232,6 +238,7 @@ def run_daily_report(
                 failed_events=failed_events,
                 select_effects=select_effects if hasattr(generator, "select_effects") else None,
                 polish_entry=polish_entry if hasattr(generator, "polish_entry") else None,
+                ground_pending=ground_pending if hasattr(generator, "ground_pending") else None,
                 polish_title=polish_title if hasattr(generator, "polish_title") else None,
                 reader_view=reader_view,
                 plain_chinese=plain_chinese,

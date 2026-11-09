@@ -8,6 +8,7 @@ from sage_vllm_daily.agents import Budget, HarnessError
 from sage_vllm_daily.agents.section import SectionClassifier, compact_section_input
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.contracts.report_sections import (
+    SECTION_DEFINITIONS,
     ReportSectionAssignment,
     valid_section_verification,
 )
@@ -243,12 +244,17 @@ def test_proposal_short_schema_and_shared_budget(pr_card):
     agent, requests = classifier(pr_card, [raw])
     result = agent.propose(pr_card.event, pr_card.evidence_items)
     assert result.status == "proposed"
+    assert result.taxonomy_version == "inference-v2"
     assert result.evidence_item_ids == ["body"]
     assert agent.budget.tokens == 20
     assert len(requests) == 1
     system = requests[0]["messages"][0]["content"]
     assert "category" not in system and "performance_summary" not in system
-    assert '"papers"' not in system
+    schema = json.loads(system.split("\nFinal JSON schema:\n", 1)[1])
+    section_options = schema["properties"]["section_id"]["anyOf"][0]["enum"]
+    assert set(section_options) == {key for key, _ in SECTION_DEFINITIONS if key != "papers"}
+    assert {"output_return", "resource_reclaim"} <= set(section_options)
+    assert "output_reclamation" not in section_options
 
 
 def test_second_reclassification_cannot_confirm(pr_card):
