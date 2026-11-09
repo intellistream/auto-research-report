@@ -50,3 +50,27 @@
 ![桌面优化方向首页](images/website/optimization-desktop.png)
 
 [查看手机截图](images/website/optimization-mobile.png)
+
+## 2026-11-09 首页推理流程图原型
+
+首屏以请求组批、Prefill 建立缓存、Decode 循环生成、结果返回串起主路径。上方展示模型加载与可选的 P/D 缓存交接、推测解码，下方连接资源回收与复用。PR 作为各环节的旁注，保留核查状态，点击进入对应报告版本的条目与证据。来源和日期筛选作用于图中 PR，同环节的更多条目可展开，待分类和分类不一致另有入口。
+
+![首页推理流程图原型](images/website/inference-flow-prototype.png)
+
+原型截图使用本机 2026-11-04 历史试跑中的四个 PR，分别为 vLLM #65423、#62647、#59383 和 vLLM-Ascend #20857。图位置沿用交付章节，保留待核查及分类待核实提示。这四项仅覆盖该次试跑。
+
+运行方法见 [web/README](../web/README.md#启动)。全新检出会显示流程骨架和等待接入状态，日报档案提供原有五项合成示例。截图中的真实报告需要通过已有导入流程接入本机，数据范围和版本处理见 [导入说明](website-import.md)。手机端通过横向滑动查看完整连接关系。[查看手机截图](images/website/inference-flow-prototype-mobile.png)
+
+请网站主责曹哲 / @xmdhb 基于这个原型分析主路径与分支表达是否准确、多 PR 和跨日期数据怎样呈现、窄屏横向浏览是否需要进一步调整，以及接入 PR #61 的实现方式。
+
+验证包括 35 项现有前端测试、TypeScript/Vite 构建、桌面首屏和手机布局、真实条目跳转、来源筛选及空态。额外浏览器检查使用临时合成输入覆盖八个环节各两个 PR、长标题、展开列表、待处理跳转和减少动态效果偏好。完整真实日链和大规模历史数据接入仍待后续验证。
+
+本次原型的文档与示例核对如下。
+
+| 检查项 | 文件 | 结论及依据 |
+| --- | --- | --- |
+| 算子与接口 | docs/operators/report/render-draft.md、docs/operators/report/save-run.md | 已核对，改动限于网站展示，现有算子契约继续适用 |
+| 案例与验证 | examples/operators/run_examples.py、web/src/data.test.ts、web/src/statistics.test.ts、web/src/optimization.test.ts | 已核对，复用现有离线输入与 35 项前端测试，浏览器另验流程图交互 |
+| 公共结构与受影响页面 | docs/contracts/daily-report.md、examples/daily-report/DailyReport.schema.json、web/README.md、本页 | 公共报告结构继续适用，首页行为和截图已更新；hasEntry 为前端聚合字段，关联所选版本内的条目入口 |
+| 索引与图 | README.md、docs/README.md、docs/architecture.md、docs/operators/README.md | 已核对，现有网站入口有效，原型涉及首页推理示意图，生产算子图仍适用 |
+| 主责与接收方 | docs/contributing/ownership.md | 已核对，网站主责为曹哲 / @xmdhb，采集与报告端继续评审数据交接 |

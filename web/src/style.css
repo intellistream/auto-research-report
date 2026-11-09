@@ -2734,9 +2734,26 @@ footer {
   }
 }
 
-/* First-level report directions take precedence over execution diagnostics. */
+/* Keep the overview compact above the inference map. */
+@media (min-width: 1051px) {
+  .optimization-dashboard {
+    padding-top: 20px;
+  }
+  .optimization-dashboard > .page-eyebrow {
+    display: none;
+  }
+}
+.optimization-dashboard .page-heading {
+  margin-bottom: 10px;
+}
 .optimization-dashboard .page-heading h1 {
-  font-size: 34px;
+  font-size: 28px;
+  line-height: 1.25;
+  margin-bottom: 4px;
+}
+.optimization-dashboard .dashboard-toolbar {
+  padding-block: 0 8px;
+  margin-bottom: 10px;
 }
 .optimization-filters {
   display: flex;
@@ -3191,14 +3208,10 @@ footer {
     font-size: 10px;
   }
   .optimization-filters {
-    flex-wrap: wrap;
     gap: 7px;
   }
-  .optimization-filters select:first-child {
-    flex-basis: 100%;
-  }
   .optimization-filters select {
-    padding: 10px;
+    padding: 10px 6px;
     font-size: 10px;
   }
   .optimization-filters > span {

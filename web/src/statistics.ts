@@ -26,6 +26,7 @@ export type PRStatistic = {
   source: Exclude<Source, "paper">;
   title: string;
   item: CatalogItem;
+  hasEntry: boolean;
   review: "pending" | "unflagged" | "mixed" | "unknown";
   analysisFailed: boolean;
   analysisKnown: boolean;
@@ -119,6 +120,7 @@ export function aggregateStatistics(
         source: sorted[0].source,
         title: sorted[0].title,
         item: sorted[0].item,
+        hasEntry: sorted[0].chapter !== undefined,
         review,
         analysisFailed: rows.some((r) => r.analysis === "failed"),
         analysisKnown: rows.every((r) => r.analysis !== "unknown"),

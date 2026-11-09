@@ -22,6 +22,7 @@ import {
   DirectionTrend,
   type TrendMode,
 } from "./OptimizationCharts";
+import InferenceFlow from "./InferenceFlow";
 import { sourceNames, type Catalog, type CatalogItem } from "./types";
 export default function Dashboard({ catalog }: { catalog: Catalog }) {
   const realItems = useMemo(() => realCatalogItems(catalog.items), [catalog]);
@@ -115,14 +116,14 @@ export default function Dashboard({ catalog }: { catalog: Catalog }) {
   return (
     <div className="page dashboard optimization-dashboard">
       <div className="page-eyebrow">
-        OPTIMIZATION LANDSCAPE <span>一级标题分类 / 真实 PR</span>
+        INFERENCE FLOW <span>推理流程 / 社区优化</span>
       </div>
       <div className="page-heading">
         <div>
           <h1>
-            优化方向与趋势<span className="accent">。</span>
+            推理流程与社区优化<span className="accent">。</span>
           </h1>
-          <p>查看各方向的累计占比，以及 PR 数量与占比随时间的变化。</p>
+          <p>沿着一次推理，看每个环节有哪些社区 PR。</p>
         </div>
         <Link className="button secondary" to="/reports">
           日报档案 <ArrowUpRight size={15} />
@@ -171,6 +172,11 @@ export default function Dashboard({ catalog }: { catalog: Catalog }) {
           </select>
         </div>
       </div>
+      <InferenceFlow
+        directions={stats.directions}
+        incomplete={state.failed.length > 0}
+        hasReports={state.snapshots.length > 0}
+      />
       {!realItems.length ? (
         <div className="state-box">
           <Database size={30} />
