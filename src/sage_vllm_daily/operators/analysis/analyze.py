@@ -129,6 +129,20 @@ class AnalyzeEvents(MapFunction):
                 raise ValueError("Analysis checkpoint lacks a reusable policy fingerprint")
             if self.reuse_checkpoint.analysis_fingerprint != self.analysis_fingerprint:
                 raise ValueError("Analysis checkpoint policy, model, prompt or parameters changed")
+            if not self.reuse_checkpoint.analysis_receipts:
+                raise ValueError("Analysis checkpoint lacks complete per-input receipts")
+            receipt_by_id = {
+                receipt.event_id: receipt for receipt in self.reuse_checkpoint.analysis_receipts
+            }
+            if any(
+                receipt_by_id[card.card_id].status not in {"succeeded", "reused"}
+                for card in self.reuse_checkpoint.cards
+            ):
+                raise ValueError("Reusable cards require successful per-input receipts")
+            if any(not failure.retryable for failure in self.reuse_checkpoint.failures):
+                raise ValueError(
+                    "Analysis checkpoint contains a non-retryable failure; start a new run"
+                )
         if checkpoint_path is not None:
             path = Path(checkpoint_path)
             if path.exists() or path.with_name("manifest.json").exists():
@@ -157,14 +171,30 @@ class AnalyzeEvents(MapFunction):
         cards, failures, receipts = [], [], []
         batch["trace"], batch["budgets"] = GraphTrace(), {}
         inputs = prepared.analysis_inputs() if prepared else batch["events"]
+        input_digests = {
+            event.event_id: analysis_input_digest(
+                event,
+                evidence.get(event.event_id, ()),
+                screening.get(event.event_id),
+                body_fallback=body_fallback,
+            )
+            for event in inputs
+        }
+        if self.reuse_checkpoint is not None:
+            saved_receipts = {
+                receipt.event_id: receipt for receipt in self.reuse_checkpoint.analysis_receipts
+            }
+            if any(
+                saved_receipts[event_id].input_sha256 != input_sha256
+                for event_id, input_sha256 in input_digests.items()
+            ):
+                raise ValueError("Analysis checkpoint per-input digest differs from current input")
         for event in inputs:
             assignment = None
             budget = None
             decision = screening.get(event.event_id)
             initial_items = evidence.get(event.event_id, ())
-            input_sha256 = analysis_input_digest(
-                event, initial_items, decision, body_fallback=body_fallback
-            )
+            input_sha256 = input_digests[event.event_id]
             try:
                 if event.event_id in reused:
                     card = reused[event.event_id].model_copy(deep=True)

@@ -74,7 +74,7 @@ def execute(self, batch):
 
 ## 异常与限制
 
-配置错误在运行前拒绝。各分析单元的 annotation、结构、引用、模型或预算错误收集为 AnalysisFailure。处理完本批后如有失败，保存 AnalysisCheckpoint；其 manifest 通过 `analysis_accounting` 汇总输入、成功、复用、失败和未追踪数量。默认抛 InitialAnalysisFailed，生产日报可继续用成功卡片组稿并保留失败条目的核查标记。恢复只复用 PreparedInput 和 `analysis_fingerprint` 同时一致的 pending 初始卡；旧检查点无指纹、Prompt/模型/预算参数变化或材料变化均拒绝。空输入生成空 cards。
+配置错误在运行前拒绝。各分析单元的 annotation、结构、引用、模型或预算错误收集为 AnalysisFailure。处理完本批后如有失败，保存 AnalysisCheckpoint；其 manifest 通过 `analysis_accounting` 汇总输入、成功、复用、失败和未追踪数量。失败记录与 failed receipt 的 `error_type/retryable` 必须逐项一致，避免恢复路径与审计产物读取到相反状态。默认抛 InitialAnalysisFailed，生产日报可继续用成功卡片组稿并保留失败条目的核查标记。恢复只复用 PreparedInput、`analysis_fingerprint` 和逐项 `input_sha256` 同时一致且带成功回执的 pending 初始卡；缺失/不完整回执、Prompt/模型/预算参数变化或逐项摘要变化均拒绝。普通恢复只重试明确标为 retryable 的失败；不可重试失败要求不带旧 checkpoint 发起新的独立运行。空输入生成空 cards。
 
 
 ## 状态与副作用
