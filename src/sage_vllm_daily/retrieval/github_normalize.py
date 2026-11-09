@@ -182,12 +182,29 @@ def combined_document(body, files, *, limit=400):
     return (body or "") + REVIEW_SEPARATOR + files_document(files, limit=limit)
 
 
+#: GitHub stops listing files past this many. A pull request that declares more cannot be
+#: covered by the listing endpoint at all, so its scope is unknowable here.
+GITHUB_FILE_LISTING_CAP = 3000
+
+
 def files_complete(files, payload):
-    """Whether the listing covers every file the detail says the PR changed."""
+    """Whether the listing covers exactly the files the detail says the PR changed.
+
+    This is the gate that decides whether an exclusion may be *verified*, so every way of
+    being unsure has to answer False. Earlier versions answered True when ``changed_files``
+    was absent or unusable ("nothing to check against"), which inverted the rule: a detail
+    that omitted the count made an unverifiable listing look like proof.
+
+    Distinct file names are counted, not rows: pagination that repeats a page, or an endpoint
+    that repeats an entry, otherwise reaches the declared count while a file is still missing.
+    """
     declared = payload.get("changed_files") if isinstance(payload, dict) else None
-    if not isinstance(declared, int) or declared < 0:
-        return True  # Nothing to check against; the caller cannot claim more than it has.
-    return len(files) >= declared
+    if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
+        return False
+    if declared > GITHUB_FILE_LISTING_CAP:
+        return False
+    names = {row["filename"] for row in files if isinstance(row, dict) and row.get("filename")}
+    return len(names) == declared
 
 
 def announced_scope(window, item) -> str:

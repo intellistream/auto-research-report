@@ -34,6 +34,7 @@ are not part of the screen, and the screen never sees them.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -52,7 +53,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from github_day import FrozenDay  # noqa: E402
 
 from sage_vllm_daily.config import ModelConfig  # noqa: E402
-from sage_vllm_daily.operators.search import planning  # noqa: E402
+from sage_vllm_daily.operators.search import bounded_review, planning  # noqa: E402
 from sage_vllm_daily.retrieval.contracts import (  # noqa: E402
     Budget,
     GitHubSource,
@@ -399,11 +400,63 @@ def render(funnel_data, rows, out):
 # --- the run ------------------------------------------------------------------
 
 
+def code_state():
+    """Which code, prompt and configuration produced this run.
+
+    A report that cannot name its own commit cannot be compared with another one, and the
+    numbers in it cannot be reproduced. Everything here is read, not assumed.
+    """
+
+    def git(*args):
+        try:
+            return subprocess.run(
+                ["git", *args], capture_output=True, text=True, timeout=20, check=True
+            ).stdout.strip()
+        except Exception:  # noqa: BLE001 - a source export has no git metadata
+            return ""
+
+    return {
+        "commit": git("rev-parse", "HEAD"),
+        "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
+        "dirty": bool(git("status", "--porcelain")),
+    }
+
+
+def run_manifest(payloads, args, config):
+    """The frozen inputs and settings, written next to the results they explain."""
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "code": code_state(),
+        "python": sys.version.split()[0],
+        "model": config.model,
+        "base_url": config.base_url,
+        "thinking": config.thinking,
+        "prompt_sha256": planning._digest(planning.SCREEN_PROMPT),
+        "rule_version": planning.RULE_VERSION,
+        "review_body_budget": bounded_review.REVIEW_BODY_BUDGET,
+        "review_files_budget": bounded_review.REVIEW_FILES_BUDGET,
+        "max_declared_files": bounded_review.MAX_DECLARED_FILES,
+        "review_limit": None if args.no_review else args.review_limit,
+        "review_requests": args.review_requests,
+        "collect": not args.no_collect,
+        "sample_limit": args.limit,
+        "inputs": {
+            repository: {
+                "fixture": name,
+                "items": len(payloads[repository]["items"]),
+                "sha256": hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest(),
+            }
+            for repository, name in CASES.items()
+        },
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, help="screen only a stratified sample of this size")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--review-requests", type=int, default=400)
+    parser.add_argument("--review-limit", type=int, default=None)
     parser.add_argument("--no-review", action="store_true", help="first pass only")
     parser.add_argument(
         "--no-collect",
@@ -437,6 +490,10 @@ def main(argv=None):
 
     config = ModelConfig.for_report()
     print(f"model: {config.model} at {config.base_url}", flush=True)
+    (args.out / "run.json").write_text(
+        json.dumps(run_manifest(payloads, args, config), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
 
     request = RetrievalRequest(
         window=Window.for_day(DAY),
@@ -453,7 +510,7 @@ def main(argv=None):
             plan_dir,
             config=config,
             client=client,
-            review_limit=0 if args.no_review else None,
+            review_limit=0 if args.no_review else args.review_limit,
             review_requests=args.review_requests,
         )
     plan_calls = Counter(endpoint(raw.url) for raw in archived_raws(plan_dir))

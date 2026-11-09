@@ -553,8 +553,145 @@ def test_review_budget_reports_which_limit_stopped_it():
     budget = ReviewBudget(max_candidates=1, max_requests=5)
     assert budget.may_start() and budget.may_start() is False
     assert budget.exhausted == "candidates"
-    other = ReviewBudget(max_candidates=5, max_requests=1)
-    assert other.spend_request() and other.spend_request() is False
+    other = ReviewBudget(max_candidates=5, max_requests=2)
+    assert other.spend_requests(2) and other.spend_requests(1) is False
     assert other.exhausted == "requests"
+    assert other.requests == 3, "the overshooting charge is still recorded, never hidden"
     uncapped = ReviewBudget()
     assert uncapped.max_candidates is None, "no count cap by default: a cap is a Top-N"
+
+
+def test_time_is_checked_between_candidates_not_only_at_the_entrance():
+    budget = ReviewBudget(max_requests=100, max_seconds=0.0)
+    assert budget.may_start() is False
+    assert budget.exhausted == "seconds"
+    started = ReviewBudget(max_requests=100, max_seconds=60)
+    assert started.spend_requests(0) is True, "a free operation does not trip the budget"
+    started.max_seconds = 0.0
+    assert started.spend_requests(1) is False
+    assert started.exhausted == "seconds"
+
+
+# --- what the material can prove ----------------------------------------------
+
+
+def test_a_listing_that_cannot_be_checked_never_proves_completeness():
+    """Every way of being unsure has to answer False.
+
+    The earlier version answered True when the detail omitted ``changed_files`` — "nothing
+    to check against" — which turned a missing count into permission to exclude.
+    """
+    from sage_vllm_daily.retrieval.github_normalize import files_complete
+
+    one = [{"filename": "docs/a.md"}]
+    assert files_complete(one, {"changed_files": 1}) is True
+    assert files_complete(one, {}) is False, "a detail without the count proves nothing"
+    assert files_complete(one, {"changed_files": None}) is False
+    assert files_complete(one, {"changed_files": "1"}) is False
+    assert files_complete(one, {"changed_files": -1}) is False
+    assert files_complete(one, {"changed_files": True}) is False
+    assert files_complete(one, {"changed_files": 2}) is False, "a missing file is not a match"
+    assert files_complete(one, {"changed_files": 4000}) is False, "past the listing cap"
+
+
+def test_repeated_pages_cannot_reach_the_declared_count():
+    """Two rows for one file is one file. Counting rows let a gap hide behind a duplicate."""
+    from sage_vllm_daily.retrieval.github_normalize import files_complete
+
+    repeated = [{"filename": "docs/a.md"}, {"filename": "docs/a.md"}]
+    assert files_complete(repeated, {"changed_files": 2}) is False
+
+
+class PagedFiles(Day):
+    """Serves the file listing one file per page, so the stage must paginate."""
+
+    def __call__(self, request):
+        if request.url.path.endswith("/files"):
+            page = int(request.url.params.get("page") or 1)
+            headers = {}
+            if page < len(self.files):
+                headers["link"] = (
+                    f"<https://api.github.com{request.url.path}?per_page=100&page={page + 1}>;"
+                    ' rel="next"'
+                )
+            self.calls.append(request.url.path)
+            return httpx.Response(200, json=self.files[page - 1 : page], headers=headers)
+        return super().__call__(request)
+
+
+def test_pagination_is_charged_as_separate_requests(tmp_path, monkeypatch):
+    install(monkeypatch, lambda entry: verdict(entry, "irrelevant", reason="仅文档"))
+    day = PagedFiles([item()], files=[DOCS_FILE, KERNEL_FILE], changed_files=2)
+    request, plan, _bundle = plan_and_collect(tmp_path, day)
+
+    review = plan["screening"]["review"]
+    # One detail plus two listing pages: the stage asked twice and paid three times.
+    assert review["logical_operations"] == 1
+    assert review["requests"] == 3, "an operation charge would have said two"
+    assert review["cache_hits"] == 0
+    assert plan["selected_records"] == [], "a complete listing still decides"
+
+
+def test_cache_reads_are_counted_separately_from_requests():
+    """A response served from the archive costs no request, and the report must say so."""
+    from types import SimpleNamespace
+
+    from sage_vllm_daily.operators.search.bounded_review import _settle
+
+    responses = [
+        SimpleNamespace(origin="cache"),
+        SimpleNamespace(origin="network"),
+        SimpleNamespace(origin="cache"),
+    ]
+    collector = SimpleNamespace(http=SimpleNamespace(responses=responses))
+    budget = ReviewBudget(max_requests=10)
+    assert _settle(collector, 0, budget) is True
+    assert budget.requests == 1
+    assert budget.cache_hits == 2
+
+
+def test_a_second_pass_over_the_same_day_needs_no_review(tmp_path, monkeypatch):
+    """Once the detail is archived, the first pass can certify completeness itself.
+
+    This is why the review is bounded and not repeated: the second run of the same day
+    pays neither a request nor a model call to reach the same decision.
+    """
+    install(monkeypatch, lambda entry: verdict(entry, "irrelevant", reason="仅文档"))
+    day = Day([item()])
+    request, _plan, _bundle = plan_and_collect(tmp_path, day)
+
+    again = request.model_copy(deep=True)
+    again.sources[0].screening_receipts = []
+    with httpx.Client(transport=httpx.MockTransport(day)) as client:
+        _request, second = planning.prepare_daily_collection(
+            again,
+            tmp_path / "plan",
+            config=ModelConfig("https://offline.invalid/v1", "fixture"),
+            client=client,
+        )
+
+    assert second["screening"]["review"] is None or second["screening"]["review"]["requests"] == 0
+    assert second["selected_records"] == [], "the same exclusion, without paying for it twice"
+    assert second["screening"]["material_states"] == {"complete": 1}
+
+
+def test_a_likely_reading_is_never_a_policy_exclusion(tmp_path, monkeypatch):
+    """The ledger, the collector policy and the report all read `excludes`, not the verdict.
+
+    A reading is reported as what the screen said and simultaneously kept; the moment one
+    layer reads `verdict == "irrelevant"` on its own, the three stop agreeing about the same
+    candidate and the report loses a pull request it never decided to drop.
+    """
+    install(monkeypatch, lambda entry: verdict(entry, "irrelevant", reason="只改了 docs/"))
+    day = Day([item()], files=[DOCS_FILE], changed_files=5)
+    request, plan, bundle = plan_and_collect(tmp_path, day)
+
+    (receipt,) = request.sources[0].screening_receipts
+    assert receipt.verdict == "irrelevant" and receipt.outcome == "likely"
+    assert receipt.excludes is False
+    assert receipt.record_id in plan["selected_records"]
+
+    ledger = build_ledger(bundle, tmp_path / "collect")
+    (entry,) = [e for e in ledger.entries if e.number == 1]
+    assert entry.disposition == "retained", "a reading is not an exclusion"
+    assert entry.screening == "irrelevant", "the reading itself is still reported"

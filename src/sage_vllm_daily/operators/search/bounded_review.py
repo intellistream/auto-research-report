@@ -80,6 +80,14 @@ class ReviewBudget:
     ``max_candidates`` defaults to None: there is no count cap, because a count cap is a
     Top-N in disguise — it decides *which* candidates get checked by their position in a
     list. The real bound is the request and time budget, both of which are reported.
+
+    ``requests`` counts **network requests actually issued**, read back from the recorder,
+    not the number of logical operations the stage asked for. A file listing of 400 files is
+    five pages, and a retry is another attempt; charging one per endpoint call understated
+    the cost by the factor this stage exists to control. Cache hits are counted separately
+    because they are free, and the run-level ``BudgetLedger`` remains the hard stop for both
+    requests and elapsed time — this budget decides when to stop *starting* work, the ledger
+    makes the request itself fail.
     """
 
     max_candidates: int | None = None
@@ -87,26 +95,46 @@ class ReviewBudget:
     max_seconds: float = 900.0
     candidates: int = 0
     requests: int = 0
+    cache_hits: int = 0
     started: float = field(default_factory=time.monotonic)
     exhausted: str | None = None
+
+    def expired(self) -> bool:
+        if time.monotonic() - self.started > self.max_seconds:
+            self.exhausted = self.exhausted or "seconds"
+            return True
+        return False
 
     def may_start(self) -> bool:
         """Claim a slot for one candidate. True means the caller now owns it."""
         if self.max_candidates is not None and self.candidates >= self.max_candidates:
             self.exhausted = self.exhausted or "candidates"
             return False
-        if time.monotonic() - self.started > self.max_seconds:
-            self.exhausted = self.exhausted or "seconds"
+        if self.expired():
+            return False
+        if self.requests >= self.max_requests:
+            self.exhausted = self.exhausted or "requests"
             return False
         self.candidates += 1
         return True
 
-    def spend_request(self) -> bool:
-        if self.requests >= self.max_requests:
+    def spend_requests(self, count: int) -> bool:
+        """Charge what was actually sent. False means the stage is over its budget.
+
+        The charge happens after the fact because pagination decides how many pages a
+        listing needs, and the honest number is the one in the archive. The caller stops
+        starting new candidates on False; the candidate already in hand keeps its material
+        and is judged, because the requests are already spent and dropping the answer would
+        waste them.
+        """
+        if count <= 0:
+            return not self.expired()
+        if self.requests + count > self.max_requests:
+            self.requests += count
             self.exhausted = self.exhausted or "requests"
             return False
-        self.requests += 1
-        return True
+        self.requests += count
+        return not self.expired()
 
 
 def needs_review(verdict) -> bool:
@@ -246,12 +274,25 @@ def _screen(screen, entries):
     return decided, still_open, materials
 
 
+def _settle(collector, start, budget):
+    """Charge the requests the archive actually holds, and count the free ones separately.
+
+    Reading the recorder is what makes ``requests`` true: a listing of 400 files is five
+    pages, a retry is another attempt, and a response served from the reuse archive costs
+    nothing at all. Counting the calls this function makes instead would miss all three.
+    """
+    fresh = collector.http.responses[start:]
+    network = sum(1 for raw in fresh if raw.origin == "network")
+    budget.cache_hits += len(fresh) - network
+    return budget.spend_requests(network)
+
+
 def _fetch(collector, directory, repository, number, budget):
     """Detail + file listing for one candidate. Returns ``(payload, files, error)``."""
     path = f"/repos/{repository}/pulls/{number}"
+    start = len(collector.http.responses)
+    files: list = []
     try:
-        if not budget.spend_request():
-            return None, None, "budget"
         payload, _raw = collector.http.get(path, query_id=None, page_offset=0)
         if not isinstance(payload, dict):
             return None, None, "invalid_pr_shape"
@@ -260,12 +301,12 @@ def _fetch(collector, directory, repository, number, budget):
             # Kept on purpose: proving the scope of a 300-file change costs a dozen pages and
             # the answer is almost never "docs only".
             return None, None, "scope_too_large"
-        if not budget.spend_request():
-            return None, None, "budget"
         collector.lists(path + "/files")
+        files = list_entries(directory, path + "/files", collector.http.responses)
     except Exception as error:  # noqa: BLE001 - a review fetch is never fatal to the plan
         return None, None, f"{type(error).__name__}:{error}"
-    files = list_entries(directory, path + "/files", collector.http.responses)
+    finally:
+        _settle(collector, start, budget)
     return payload, files, None
 
 
@@ -291,6 +332,8 @@ def run_bounded_review(
     report = {
         "considered": len(ordered),
         "requests": 0,
+        "cache_hits": 0,
+        "logical_operations": 0,
         "documents": 0,
         "skipped": [],
         "errors": {},
@@ -346,7 +389,11 @@ def run_bounded_review(
         decided.setdefault(answer["record_id"], {**answer, "stage": "bounded_review", "attempt": 2})
         materials.setdefault(answer["record_id"], row)
 
+    # `requests` is the network cost the run actually paid; `logical_operations` is how
+    # many candidates the stage asked about, which is what a reader means by "reviewed".
     report["requests"] = budget.requests
+    report["cache_hits"] = budget.cache_hits
+    report["logical_operations"] = len(entries) + len(report["errors"])
     report["exhausted"] = budget.exhausted
     report["reviewed"] = len(decided)
     report["excluded"] = sum(1 for v in decided.values() if v["verdict"] == "irrelevant")
