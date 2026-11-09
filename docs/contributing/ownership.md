@@ -2,6 +2,10 @@
 
 以下记录已确认的团队分工，职责同时覆盖代码、测试和文档。mingxuan 与 shiwen 共同负责 SearchEvents、AnalyzeEvents，具体算子分工由两人商定；Ruicheng 牵头 Agent 环路，Zhe、Changwu 参与；ziao 负责报告组稿。未明确安排的共享职责继续标为**待定**。
 
+## 2026-11-07 网站组职责补充
+
+按 issue #41/#45/#51—#53，曹哲（Zhe Cao / @xmdhb）当前负责网站信息架构、只读展示与报告生产端交接；代码在独立仓库 [auto-research-report-website](https://github.com/intellistream/auto-research-report-website)，本仓库保留导入工具与说明，见 [网站交接](../website-preview.md)。采集组提供候选回执，Agent/报告端提供正文、来源、状态和版本，接收范围由对应提供方共同评审。旧段落中 Zhe 参与 Agent 环路的个人分工保留为历史记录，不作为当前网站任务指派依据；不默认承担全项目接口审核或上游模型实现。报告生产、集成及发布细分责任依最新 issue 登记，不据此指派给网站组。原型不表示已完成跨组验收或已经上线。
+
 ## 三组开发任务与交接目标
 
 | 团队 | 开发目标 | 交接要求 |
