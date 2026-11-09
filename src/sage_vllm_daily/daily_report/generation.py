@@ -676,6 +676,12 @@ class ModelGenerator:
                 validate,
                 fallback,
                 require_json=False,
+                instruction=(
+                    "\n这次只交付一个条目。只写一个自然段和两三句话，目标 80 到 100 字，最多 135 字。"
+                    "只保留触发场景、关键改动和会影响判断的一项边界。"
+                    if len(entries) == 1
+                    else ""
+                ),
             )
         if summary != fallback and "summary" not in self._fact_check(
             "daily-summary:facts", {"summary": summary}, _report_sources(selected)
