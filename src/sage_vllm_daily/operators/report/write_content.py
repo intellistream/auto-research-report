@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from markdown_it import MarkdownIt
-from pydantic import Field, StrictBool, create_model, model_validator
+from pydantic import Field, StrictBool, ValidationError, create_model, model_validator
 from sage.foundation import MapFunction
 
 from sage_vllm_daily.agents import Budget, LLMClient, RoleConfig
@@ -973,11 +973,12 @@ class WriteReportCards(MapFunction):
                             for unit in repeated_units
                         ],
                     }
-                extracted = self.call(
-                    "research",
+                extraction_type = (
                     RepeatedMeasurementNarrative
                     if repeated_units and not extraction_material["tables"]["tables"]
-                    else extraction_schema(extraction_material),
+                    else extraction_schema(extraction_material)
+                )
+                extraction_instruction = (
                     "从原始材料提取完整的中文事实。所有描述字段（含mechanisms.text）用中文，"
                     "仅代码标识符、单位和逐字引文保留原文。不要用英文句子填描述。\n"
                     "1. 按不同对象与阶段分开写机制：对象subject、触发triggers、动作action、边界boundaries。"
@@ -1027,13 +1028,23 @@ class WriteReportCards(MapFunction):
                         else ""
                     )
                     + f"所有数组合计最多{MAX_WRITING_UNITS - len(protected_units)}个单元；避免重复列出同一事实。"
-                    + SOURCE_ROLE_RULES,
-                    extraction_material,
-                    budget,
-                    receipt,
-                    protocol=protocol,
-                    scoped=True,
+                    + SOURCE_ROLE_RULES
                 )
+                for attempt in range(2):
+                    try:
+                        extracted = self.call(
+                            "research", extraction_type, extraction_instruction,
+                            extraction_material, budget, receipt, protocol=protocol, scoped=True,
+                        )
+                        break
+                    except ValidationError:
+                        if attempt:
+                            raise
+                        extraction_instruction += (
+                            "\n上一稿未通过字段校验。从同一份原文重新提取。数值 value 只填单个十进制数，"
+                            "单位单列；成功、失败、异常名和输出形状归定性事实，斜线读数不能填入单值。"
+                            "各数组严格遵守 schema 的条数限制，用精简条件表达，保留不同对象和实质边界。"
+                        )
                 extracted = extracted.normalized()
                 translated_literals, receipt.literal_translations = translate_literals(
                     extracted.model_dump(mode="json")

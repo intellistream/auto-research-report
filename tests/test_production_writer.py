@@ -311,6 +311,26 @@ def test_producer_creates_bound_body_and_reuses_receipt(card, writing_client):
     assert not valid_writing_receipt(result, receipt)
 
 
+def test_writer_retries_malformed_extraction_with_same_evidence(card, writing_client, monkeypatch):
+    real = protocol_response
+
+    def respond(payload):
+        result = real(payload)
+        if len(writing_client.requests) == 1:
+            result["comparisons"][0]["baseline"]["value"]["value"] = "failed"
+        return result
+
+    monkeypatch.setattr("test_production_writer.protocol_response", respond)
+    result = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
+    receipt = result["writing_audit"][0]
+    first, second = writing_client.requests[:2]
+    assert first["messages"][1] == second["messages"][1]
+    assert "单个十进制数" in second["messages"][0]["content"]
+    assert receipt["attempts"][0]["error_type"] == "ValidationError"
+    assert receipt["calls"] == 5
+    assert valid_writing_receipt(result["cards"][0], receipt)
+
+
 @pytest.mark.parametrize("mode", ["irrelevant", "escalated", "missing", "bot", "truncated"])
 def test_skip_or_close_without_model_calls(card, writing_client, mode):
     passed(card)
@@ -784,7 +804,7 @@ def test_extreme_numeric_wire_rejected_before_intro(card, writing_client, monkey
     monkeypatch.setattr("test_production_writer.protocol_response", respond)
     result = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
     assert result["writing_audit"][0]["status"] == "failed"
-    assert result["writing_audit"][0]["calls"] == 1
+    assert result["writing_audit"][0]["calls"] == 2
     assert result["cards"][0].report_content is None
 
 
