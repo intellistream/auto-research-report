@@ -27,6 +27,14 @@ def add_command(commands):
     )
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument(
+        "--select-report-body",
+        action="store_true",
+        help="Select independent contributions for today's report body",
+    )
+    parser.add_argument(
+        "--body-history", type=Path, help="Prior-report JSON index for body selection"
+    )
+    parser.add_argument(
         "--writing-audit",
         type=Path,
         help="Writer receipts; defaults to adjacent writing-audit.json",
@@ -79,6 +87,8 @@ def run_command(args):
                 if args.writing_audit
                 else None,
                 allow_legacy_analysis=args.allow_legacy_analysis,
+                select_report_body=args.select_report_body,
+                body_history_path=args.body_history,
                 analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
                 if args.analysis_failures
                 else None,
@@ -121,6 +131,8 @@ def run_command(args):
                         if args.writing_audit
                         else None,
                         allow_legacy_analysis=args.allow_legacy_analysis,
+                        select_report_body=args.select_report_body,
+                        body_history_path=args.body_history,
                         analysis_failures=json.loads(
                             args.analysis_failures.read_text(encoding="utf-8-sig")
                         )

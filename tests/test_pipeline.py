@@ -25,6 +25,14 @@ def test_real_sage_offline_pipeline_and_safe_rerun(examples, tmp_path, monkeypat
         manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
         report = (destination / "report.md").read_text(encoding="utf-8")
         assert manifest["selected_events"] == 3
+        assert manifest["analysis_accounting"] == {
+            "complete": True,
+            "inputs": 3,
+            "succeeded": 3,
+            "reused": 0,
+            "failed": 0,
+            "untracked": 0,
+        }
         assert manifest["relevant_cards"] == 2
         assert manifest["review_status"] == "needs_review"
         assert manifest["sage_version"] == "0.3.2.4"

@@ -403,6 +403,77 @@ def test_compiler_structured_tables_and_unsupported_close(card):
         primary_material(card, WritingLimits())
 
 
+def test_rectangular_unknown_table_keeps_literal_rows_without_numeric_projection(card):
+    from sage_vllm_daily.operators.report.write_content import WritingLimits, primary_material
+
+    card.evidence_items[0].text = (
+        "| Check | Before | After |\n"
+        "| --- | --- | --- |\n"
+        "| 8 padded cases | fail with NaN | 8 pass |\n"
+    )
+    _, material = primary_material(card, WritingLimits())
+    tables = material["tables"]
+    (table,) = tables["tables"]
+    assert tables["literal_table_ids"] == [table["table_id"]]
+    assert tables["observations"] == []
+    assert [cell["raw_cell"] for cell in table["rows"][0]["cells"]] == [
+        "8 padded cases",
+        "fail with NaN",
+        "8 pass",
+    ]
+
+
+def test_bounded_diff_does_not_block_when_full_body_supports_reviewed_claims(card):
+    from sage_vllm_daily.operators.report.write_content import (
+        BOUNDED_DIFF_EXCLUSION,
+        WritingFailure,
+        WritingLimits,
+        primary_material,
+    )
+    from sage_vllm_daily.schemas import ClaimCheck, ReviewVerdict
+
+    card = passed(card)
+    body = card.evidence_items[0]
+    body.locator = str(card.event.url)
+    body.text += "\n\n```python\ncache.allocate()\n...\n```"
+    card.event.body = body.text
+    card.evidence_items.append(
+        body.model_copy(
+            update={
+                "item_id": "bounded",
+                "source_type": "diff",
+                "text": "+...",
+                "truncated": True,
+            }
+        )
+    )
+    checks = [
+        ClaimCheck(field=field, claim=claim, verdict="supported", evidence_item_ids=[body.item_id])
+        for field, claim in (
+            ("problem", card.analysis.problem),
+            ("mechanism", card.analysis.mechanism),
+            ("performance", card.analysis.performance_summary),
+        )
+        if claim
+    ]
+    card.review_history = [
+        ReviewVerdict(
+            card_id=card.card_id, round=1, decision="pass", claim_checks=checks, issues=[]
+        )
+    ]
+    sources, material = primary_material(card, WritingLimits())
+    assert set(sources) == {body.item_id}
+    assert [row["reason"] for row in material["source_exclusions"]] == [BOUNDED_DIFF_EXCLUSION]
+    assert [row["text"] for row in material["prose"] if row.get("fenced")] == [
+        "```python\ncache.allocate()\n...\n```"
+    ]
+    card.review_history[-1].claim_checks = [
+        check for check in card.review_history[-1].claim_checks if check.field != "mechanism"
+    ]
+    with pytest.raises(WritingFailure, match="incomplete_evidence"):
+        primary_material(card, WritingLimits())
+
+
 def test_importtime_table_keeps_each_arm_and_shared_unit(card):
     from sage_vllm_daily.operators.report.write_content import WritingLimits, primary_material
 

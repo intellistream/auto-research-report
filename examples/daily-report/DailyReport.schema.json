@@ -241,6 +241,38 @@
           "pattern": "\\S",
           "title": "Reason",
           "type": "string"
+        },
+        "body_disposition": {
+          "anyOf": [
+            {
+              "enum": [
+                "include",
+                "merge",
+                "supplement",
+                "ledger"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body Disposition"
+        },
+        "body_target_card_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body Target Card Id"
         }
       },
       "required": [

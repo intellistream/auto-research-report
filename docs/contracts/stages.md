@@ -9,7 +9,7 @@
 | 审查与修订 | AnalyzedBatch、审查配置 | ReviewedBatch | 卡片终结或显式关闭审查；保留逐轮记录；关闭审查不代表通过 |
 | 报告 | ReviewedBatch、报告配置 | ReportBatch | 结构报告、Markdown、报告审查状态与日志齐全 |
 
-每个阶段输出继承前段必要的业务字段。PreparedInput 包含兼容用 `snapshot/events`、可选的 PR 分析单元 `subjects`、首轮证据 `evidence`、缺口 `evidence_gaps` 与正文语义 `body_semantics`；AnalyzedBatch 增加 cards；ReviewedBatch 增加 review_log/review_disabled；ReportBatch 增加 report_structured、report、report_review、report_review_issues、report_review_reason、report_review_log。
+每个阶段输出继承前段必要的业务字段。PreparedInput 包含兼容用 `snapshot/events`、可选的 PR 分析单元 `subjects`、首轮证据 `evidence`、缺口 `evidence_gaps`、保留项筛选回执 `screening` 与正文语义 `body_semantics`；AnalyzedBatch 增加 cards、`analysis_fingerprint`、`analysis_receipts` 与失败分区；ReviewedBatch 增加 review_log/review_disabled；ReportBatch 增加 report_structured、report、report_review、report_review_issues、report_review_reason、report_review_log。
 
 ## PR 分析单元与版本
 
@@ -29,6 +29,7 @@
 | `evidence_gaps: list[EvidenceGap]` | 分析没收到什么、为什么。`reason` 为闭集：`record_missing`、`no_materials`、`material_excluded`、`char_budget`；`cause` 保留选择判定的原文；`material_excluded` 与 `char_budget` 必须列出被排除的材料及各自原因 |
 | `evidence_as_of` | 可选的带时区材料截止时间；日内实验必须明确写入。旧快照默认 null。后续 Search 使用该值与运行限制中较早者，不将补查扩展到新时间。 |
 | `body_semantics` | `single_material`（默认，`event.body` 是单一材料原文）或 `flattened_summary`（`event.body` 是多材料拼接摘要）。为 `flattened_summary` 时，无证据的事件不得回退到 `event.body` |
+| `screening: list[ScreeningReceipt]` | 仅包含进入分析的 relevant/uncertain 项，记录理由、阶段、筛选输入摘要和策略/Prompt/模型配置摘要。完整候选及 irrelevant 回执保留在 Collection request 与 selection-plan；筛选理由是路由上下文，不是事实证据 |
 
 约束：有 `subjects` 时证据、缺口和 omitted 的 `event_id` 字段承载 `subject_id`；旧快照输入仍承载事件 ID。每个分析单元至多一条缺口，单元内 locator 唯一；同一 `material_id` 重复出现时必须文本与摘要完全一致；缺口声明“没有证据”时该单元不得同时存在附件。
 
@@ -40,7 +41,7 @@
 
 采集包入口的卡片是**PR 级**：当天事件只负责选入 PR，并说明当天发生了什么；代码结论对应 `version.base_sha → version.head_sha`，不能归因到其中某一事件的发生时刻。实际 patch 可支持机制解释，不能单独证明性能收益。旧快照入口仍是事件级，不能把两种输入语义混用。
 
-`evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
+`evidence_index()`、`gap_index()` 与 `screening_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据、缺口与筛选回执随阶段自动下传，失败检查点也保留。旧快照与旧 Collection 可不含筛选回执；一旦提供，必须恰好覆盖全部分析单元，且不能夹带 irrelevant 项。
 
 `AnalyzeEvents` 在 fixture 与模型路径都把当前分析单元的附件写入卡片。模型代理收到的是附件副本；若返回的卡片改写、删去或增加了已交接的首轮证据，该单元分析失败。`flattened_summary` 且无附件时，卡片必须保持零证据。PR subject 的提示包含事件列表与选定版本，正文和 patch 仍只从所选 `EvidenceItem.text` 进入。
 
@@ -52,7 +53,9 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 ## 首次分析失败
 
-首次分析失败由 InitialAnalysisFailed 携带 AnalysisCheckpoint，保留输入事件/PR subject、成功卡片与 AnalysisFailure 列表。失败记录字段名仍为 `event_id` 以兼容旧检查点；PR 输入时其值是 `subject_id`。记录另含 stage=analysis、error_type，不保存任意异常正文。
+首次分析失败由 InitialAnalysisFailed 携带 AnalysisCheckpoint，保留输入事件/PR subject、成功卡片与 AnalysisFailure 列表。失败记录字段名仍为 `event_id` 以兼容旧检查点；PR 输入时其值是 `subject_id`。记录另含 stage=analysis、error_type、retryable，不保存任意异常正文。
+
+`analysis_fingerprint` 摘要覆盖分析策略版本、Analysis schema、Research Prompt、数字修复 Prompt、模型配置、预算配置、fixture annotation 与 agent 类型。恢复时除 PreparedInput 完全一致外还要求指纹一致；没有旧指纹或模型/Prompt/参数变化时拒绝复用，避免旧 Card 被误当成当前结果。`analysis_receipts` 为每个输入记录 succeeded/failed/reused、实际模型输入摘要、分析指纹、token/tool/active seconds 及安全失败类型；卡片与失败必须共同完整分区，receipt 也必须逐项对齐。SaveRun 将该分区汇总为 manifest 的 `analysis_accounting`；没有回执的兼容输入以 `untracked` 记录，不推断为成功。
 
 数字校验允许针对失败字段修正一次，修正使用原材料与本卡预算。若仅性能字段仍无依据，移除该结论并保留卡片进入审查。若其他字段仍有无依据的数字，`AnalysisFailure.error_type` 记录 `InitialNumericError`。运行追踪记录受影响字段与修正状态，交接字段和 Schema 沿用现有定义。
 

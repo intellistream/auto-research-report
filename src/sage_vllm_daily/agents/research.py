@@ -549,6 +549,7 @@ class ResearchAgent:
         evidence: Sequence[EvidenceItem] = (),
         *,
         body_fallback: bool = True,
+        screening: dict | None = None,
     ) -> EvidenceCard:
         """Extract a v1 Analysis from the event and its initial evidence.
 
@@ -572,7 +573,7 @@ class ResearchAgent:
                 )
             ]
         resolved = _evidence(items, 0)
-        return self._analyze(event, resolved, 0, allow_numeric_repair=True)
+        return self._analyze(event, resolved, 0, allow_numeric_repair=True, screening=screening)
 
     def section_classifier(self, card_id=None):
         """Use the same transport, trace and cumulative card budget for placement."""
@@ -587,7 +588,7 @@ class ResearchAgent:
             api_key=self.api_key,
         )
 
-    def _analyze(self, event, items, round, *, allow_numeric_repair=False):
+    def _analyze(self, event, items, round, *, allow_numeric_repair=False, screening=None):
         """Shared complete analysis prompt, numeric checks and quote validation."""
         evidence, spans = _initial_spans(items)
         payload = {
@@ -595,6 +596,8 @@ class ResearchAgent:
             "event": event.model_dump(mode="json", exclude={"body"}),
             "evidence": evidence,
         }
+        if screening is not None:
+            payload["screening"] = screening
         budget = self.budget or Budget(event.event_id, max_seconds=self.config.timeout_seconds)
         analysis = self._run(
             event.event_id, round, SYSTEM_PROMPT, payload, _Extraction, budget=budget

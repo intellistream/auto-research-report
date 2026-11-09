@@ -1067,3 +1067,96 @@ def test_complete_collection_keeps_sample_scope_in_report_and_both_exports(
         for entry in group["entries"]
     ]
     assert len(entries) == 1 and entries[0]["card"].get("needs_review", False) == pending
+
+
+def test_body_selection_changes_body_membership_not_candidate_coverage(
+    card, tmp_path, writing_client
+):
+    from pydantic import HttpUrl
+
+    from sage_vllm_daily.operators.report.write_content import WriteReportCards
+
+    cards = []
+    dispositions = ["include", "merge", "supplement", "ledger"]
+    for offset, action in enumerate(dispositions):
+        clone = passed(card.model_copy(deep=True))
+        clone.event.event_id = action
+        clone.event.pr_number += offset
+        clone.event.url = HttpUrl(
+            f"https://github.com/{clone.event.repository}/pull/{clone.event.pr_number}"
+        )
+        cards.append(clone)
+    batch = WriteReportCards(client=writing_client).execute({"cards": cards})
+    assert all(row["status"] == "written" for row in batch["writing_audit"])
+    source = tmp_path / "cards.jsonl"
+    source.write_text("".join(c.model_dump_json() + "\n" for c in batch["cards"]), encoding="utf-8")
+    candidates = [
+        {
+            "repository": c.event.repository,
+            "pr_number": c.event.pr_number,
+            "title": c.event.title,
+            "event_id": c.card_id,
+        }
+        for c in cards
+    ]
+
+    class BodyGenerator(Generator):
+        def judge_body(self, phase, payload):
+            if phase == "body-evidence":
+                return {
+                    "decisions": [
+                        {
+                            "id": row["id"],
+                            "action": "consider",
+                            "reason": "已有运行行为证据。",
+                            "claim": "在调度场景下限制待加载的请求数，测试验证了分配边界。",
+                            "evidence": [row["evidence"][0]["id"]],
+                        }
+                        for row in payload
+                    ]
+                }
+            assert {row["id"] for row in payload["catalog"]} == set(dispositions)
+            return {
+                "decisions": [
+                    {
+                        "id": card_id,
+                        "action": card_id,
+                        "reason": "正文取舍。",
+                        "target": "include" if card_id == "merge" else "",
+                    }
+                    for card_id in payload["decide_ids"]
+                ]
+            }
+
+    generator = BodyGenerator()
+    output = run_daily_report(
+        source,
+        tmp_path / "selected-report",
+        generator,
+        day=DAY,
+        synthetic=True,
+        writing_audit=batch["writing_audit"],
+        pr_candidates=candidates,
+        select_report_body=True,
+    )
+    report = json.loads((output / "report.json").read_text("utf-8"))
+    assert report["numbers"].keys() == {"include", "supplement"}
+    entries = [
+        entry
+        for chapter in report["chapters"]
+        for group in chapter["groups"]
+        for entry in group["entries"]
+    ]
+    entries_by_card = {entry["card"]["card_id"]: entry["card"] for entry in entries}
+    assert len(entries_by_card["include"]["content"]["source_links"]) == 2
+    assert entries_by_card["supplement"]["needs_review"]
+    outcomes = json.loads((output / "candidate-outcomes.json").read_text("utf-8"))
+    assert [row["body_disposition"] for row in outcomes] == dispositions
+    assert [row["status"] for row in outcomes] == ["included", "excluded", "pending", "excluded"]
+    assert outcomes[1]["body_target_card_id"] == "include"
+    plan = json.loads((output / "body-selection.json").read_text("utf-8"))
+    cited = next(row for row in plan["decisions"] if row["id"] == "include")["evidence"][0]
+    evidence = next(
+        item.text for item in cards[0].evidence_items if item.item_id == cited["source_id"]
+    )
+    assert evidence[cited["start"] : cited["end"]] == cited["text"]

@@ -384,6 +384,7 @@ class LLMReviewer:
         max_retries: int = 1,
         max_units_per_group: int = 6,
         check_positive_relevance: bool = False,
+        compact_legacy_groups: bool = False,
     ):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
@@ -394,6 +395,7 @@ class LLMReviewer:
         self.max_retries = max_retries
         self.max_units_per_group = max_units_per_group
         self.check_positive_relevance = check_positive_relevance
+        self.compact_legacy_groups = compact_legacy_groups
 
     def review(self, card: Card, *, budget: Budget) -> ReviewVerdict:
         if not isinstance(card, (EvidenceCard, EvidenceCardV2)):
@@ -413,6 +415,15 @@ class LLMReviewer:
         issues = []
         reasons = []
         groups = _groups(payload["units"], self.max_units_per_group)
+        if self.compact_legacy_groups and isinstance(card, EvidenceCard) and card.analysis.relevant:
+            # The three legacy prose fields share the same evidence payload. Keep
+            # each unit independently checked while avoiding a source resend per field.
+            units = payload["units"]
+            size = self.max_units_per_group
+            groups = [
+                (f"F{offset // size + 1}", units[offset : offset + size])
+                for offset in range(0, len(units), size)
+            ]
         analysis = card.analysis if isinstance(card, EvidenceCard) else card
         if self.check_positive_relevance and analysis.relevant:
             groups.insert(

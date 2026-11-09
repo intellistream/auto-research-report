@@ -197,6 +197,14 @@ def test_whole_graph_failure_checkpoint_has_no_report(examples, tmp_path):
     manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
     assert manifest["status"] == "failed"
     assert manifest["successful_events"] == 2
+    assert manifest["analysis_accounting"] == {
+        "complete": True,
+        "inputs": 3,
+        "succeeded": 2,
+        "reused": 0,
+        "failed": 1,
+        "untracked": 0,
+    }
     assert not list((tmp_path / "runs").rglob("report.md"))
 
 

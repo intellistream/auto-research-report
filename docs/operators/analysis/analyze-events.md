@@ -20,7 +20,7 @@
 
 ## 职责与流程位置
 
-SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。可用 patch 优先用于核对实际代码改动，性能数字必须能在非 diff 证据中定位。事件列表说明当日发生的活动，机制说明归属于选定代码版本。
+SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。可用 patch 优先用于核对实际代码改动，性能数字必须能在非 diff 证据中定位。事件列表说明当日发生的活动，机制说明归属于选定代码版本。初筛 relevant/uncertain 回执可随输入进入模型，帮助定位未决疑点，但 Prompt 明确禁止把筛选理由当作结论证据。
 
 模型路径在生成 Analysis 前单独调用栏目提议，PR 候选为十一章模板的第三至第十章。第九章使用 `output_return`，第十章使用 `resource_reclaim`，二者在首次调用的输出约束中已经拆开。第一、二章由组稿生成，论文有单独的第十一章分类入口。
 
@@ -55,6 +55,7 @@ def execute(self, batch):
 | batch.subjects | list[PullRequestSubject]；SearchEvents 提供。非空时是唯一分析单元，每项含当日活动事件和明确 base/head/patch coverage |
 | batch.evidence / evidence_gaps | `PreparedInput` 可选字段；按当前分析单元 ID 取材，PR入口的历史字段 `EvidenceAttachment.event_id` 承载subject_id |
 | batch.body_semantics | `single_material` 或 `flattened_summary`；后者无附件时不合成正文证据，也不向模型传 event.body |
+| batch.screening | 可选 `ScreeningReceipt`；提供时逐分析单元完整覆盖，只允许 relevant/uncertain。理由是路由上下文，不进入 evidence span |
 
 ## 运行输出
 
@@ -65,6 +66,8 @@ def execute(self, batch):
 | cards[*].evidence_items | 该分析单元收到的首轮 EvidenceItem；fixture 和模型路径一致，保留材料 ID 与文本 |
 | batch.trace | GraphTrace，共享运行追踪器 |
 | batch.budgets | dict[card_id,Budget]；fixture模式为空 |
+| batch.analysis_fingerprint | 当前分析策略、Prompt、schema、模型及预算参数的 SHA-256 |
+| batch.analysis_receipts | 每输入一条 succeeded/failed/reused 回执，含模型输入摘要、安全失败分类和实际 token/tool/active seconds |
 | 返回值 | 原 batch，透传其余字段 |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
@@ -75,7 +78,7 @@ def execute(self, batch):
 
 ## 状态与副作用
 
-覆盖batch.trace、budgets和cards。fixture模式离线；模型模式调用模型并累计活动处理预算，其他卡的等待时间不计入。checkpoint_path用于失败审计；agent_factory和budget_factory是依赖注入点。失败检查点保留成功结果，不自动恢复或继续成稿。
+覆盖 batch.trace、budgets、cards、analysis_fingerprint 与 analysis_receipts。fixture 模式离线；模型模式调用模型并累计活动处理预算，其他卡的等待时间不计入。checkpoint_path 用于失败审计；agent_factory 和 budget_factory 是依赖注入点。失败检查点保留成功结果；`--analysis-checkpoint` 显式请求恢复，不能恢复审查环路状态。
 
 ## 输入输出示例
 

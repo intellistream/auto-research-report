@@ -15,11 +15,12 @@ UNWRITTEN_READER_FIELD = "这一栏的中文说明尚未整理完成，具体内
 PLAIN_TERMS = frozenset(
     "CPU GPU NPU KV Prefill Decode FP8 FP16 FP32 BF16 INT4 INT8 LoRA CUDA ROCm CANN "
     "Triton PyTorch Python Rust JSON HCCL PCIe NVLink SSD TCP HTTP API RoPE Mamba PLE "
-    "vLLM vLLM-Ascend Ascend DeepSeek Qwen GLM Gemma Llama GPT OpenAI MoE KDA GDN DFlash".split()
+    "vLLM vLLM-Ascend Ascend DeepSeek Qwen GLM Gemma Llama GPT OpenAI MoE KDA GDN DFlash "
+    "Mooncake NIXL MiniMax Kimi".split()
 )
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")
 _MODEL_OR_HARDWARE = re.compile(
-    r"(?:DeepSeek|Qwen|GLM|Gemma|Llama|GPT)[-0-9][A-Za-z0-9.-]*|"
+    r"(?:DeepSeek|Qwen|GLM|Gemma|Llama|GPT|MiniMax|Kimi)[-0-9][A-Za-z0-9.-]*|"
     r"(?:TP|DP|PP|EP|PCP|DCP)\d+|[ABHL]\d{1,3}|GB\d{2,3}|\d{3}[ABP]|"
     r"V\d+(?:\.\d+)*|\d+(?:\.\d+)?(?:K|B|KiB|MiB|GiB|KB|MB|GB|ms|us)|W\d+A\d+"
 )
@@ -28,7 +29,6 @@ _QUALIFIED_NAME = re.compile(r"\b(?:[A-Za-z_]\w*\.){2,}([A-Za-z_]\w*)\b")
 _EXCEPTION_DETAIL = re.compile(
     r"\b([A-Z][A-Za-z]*(?:Error|Exception)):\s*[^\u3400-\u9fff，。；：\n]+"
 )
-_CODE_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _NO_TEST_PERFORMED = re.compile(
     r"未测|没(?:有)?测(?:过|量)|"
     r"(?:未|没有)(?:在[^。；，]{1,36})?(?:(?:执行|进行|开展|做)(?:过)?[^。；，]{0,12})?(?:测试|测量|验证)"
@@ -89,7 +89,7 @@ def dense_prose_fields(draft):
     return {
         key: draft[key]
         for key in ("problem", "optimization")
-        if key in draft and len(draft[key]) > 120 and len(_CODE_WORD.findall(draft[key])) >= 7
+        if key in draft and len(draft[key]) > 120
     }
 
 
@@ -254,8 +254,8 @@ def three_field_prose(content, mechanisms, *, select_effects=None):
             if (
                 field == "effects_and_limits"
                 and select_effects
-                and len(units) > 5
-                and len(assembly.text) > 600
+                and len(units) > 3
+                and len(assembly.text) > 400
             ):
                 contexts = {context.context_id: context for context in packet.contexts}
                 by_id = {unit.unit_id: unit for unit in units}
@@ -264,9 +264,10 @@ def three_field_prose(content, mechanisms, *, select_effects=None):
                     for unit in units
                     if unit.kind != "statement"
                     or roles.get(unit.unit_id) in {"unchanged", "workaround"}
+                    or unit.caveats
                     or (
                         roles.get(unit.unit_id) not in {"validation", "existing_behavior"}
-                        and (unit.caveats or contexts[unit.context_id].version_boundary)
+                        and contexts[unit.context_id].version_boundary
                     )
                 }
                 if required != by_id.keys():

@@ -7,6 +7,7 @@ from dataclasses import replace
 from decimal import Decimal
 from typing import Annotated, Literal
 
+from markdown_it import MarkdownIt
 from pydantic import Field, StrictBool, create_model, model_validator
 from sage.foundation import MapFunction
 
@@ -361,11 +362,22 @@ def content_digest(content):
 
 _TEST_COMMAND = re.compile(r"(?:python3? tests/[A-Za-z0-9_./-]+\.py|pytest tests/[A-Za-z0-9_./-]+)")
 _TEST_UNIT_PREFIX = "source-test:"
+BOUNDED_DIFF_EXCLUSION = "bounded_diff_view"
+_PR_MARKDOWN = MarkdownIt("commonmark")
 
 
-def _measurement_prose(item, table_lines):
+def _measurement_prose(item, table_lines, *, protect_commands, group_paragraphs=False):
     """Keep verbatim source blocks and leave PR form metadata outside the narrative."""
     lines = item.text.splitlines(keepends=True)
+    blocks = (
+        {
+            token.map[0]: token.map[1]
+            for token in _PR_MARKDOWN.parse(item.text)
+            if token.type in {"paragraph_open", "code_block"} and token.map
+        }
+        if group_paragraphs
+        else {}
+    )
     rows, exclusions, commands = [], [], []
     index = 0
     while index < len(lines):
@@ -377,6 +389,8 @@ def _measurement_prose(item, table_lines):
         fenced = False
         if first.casefold().startswith("ai assistance:"):
             reason = "pr_authoring_disclosure"
+        elif group_paragraphs and re.fullmatch(r"Original author: @[\w-]+", first, re.I):
+            reason = "cherry_pick_author_metadata"
         elif (
             first.casefold() == "<details>"
             and index < len(lines)
@@ -399,6 +413,19 @@ def _measurement_prose(item, table_lines):
             if close is not None and not table_lines.intersection(range(number, close + 2)):
                 index = close + 1
                 fenced = True
+        elif (end := blocks.get(number - 1)) and not table_lines.intersection(
+            range(number, end + 1)
+        ):
+            # Preserve wrapped prose and indented code as one exact source span.
+            # Keep cherry-pick author metadata as its own auditable exclusion.
+            index = next(
+                (
+                    i
+                    for i in range(index, end)
+                    if re.fullmatch(r"Original author: @[\w-]+", lines[i].strip(), re.I)
+                ),
+                end,
+            )
         if reason:
             exclusions.append(
                 {
@@ -420,7 +447,8 @@ def _measurement_prose(item, table_lines):
                 row["fenced"] = True
                 body = [line.strip() for line in lines[number : index - 1] if line.strip()]
                 if (
-                    first == "```bash"
+                    protect_commands
+                    and first == "```bash"
                     and body
                     and all(_TEST_COMMAND.fullmatch(line) for line in body)
                 ):
@@ -451,6 +479,38 @@ def primary_material(card, limits, *, protect_repeated=True):
     primary_types = {"pr_body", "diff", "arxiv_abstract", "arxiv_section", "arxiv_table"}
     excluded = [item for item in card.evidence_items if bot.search(item.text)]
     items = [item for item in card.evidence_items if not bot.search(item.text)]
+    bounded_diffs = []
+    if any(item.source_type == "diff" and item.truncated for item in items):
+        # An initial-analysis patch prefix is neither a complete diff nor a
+        # prerequisite to writing from an independently reviewed full PR body.
+        body_ids = {
+            item.item_id
+            for item in items
+            if item.source_type == "pr_body"
+            and not item.truncated
+            and item.text == card.event.body
+            and item.locator == str(card.event.url)
+        }
+        checks = card.review_history[-1].claim_checks if card.review_history else []
+        body_claims = {
+            (check.field, check.claim)
+            for check in checks
+            if check.verdict == "supported" and body_ids.intersection(check.evidence_item_ids)
+        }
+        required = {
+            (field, claim)
+            for field, claim in (
+                ("problem", card.analysis.problem),
+                ("mechanism", card.analysis.mechanism),
+                ("performance", card.analysis.performance_summary),
+            )
+            if claim and claim.strip()
+        }
+        if body_ids and required and required <= body_claims:
+            bounded_diffs = [
+                item for item in items if item.source_type == "diff" and item.truncated
+            ]
+            items = [item for item in items if item not in bounded_diffs]
     if any(item.truncated for item in items):
         raise WritingFailure("incomplete_evidence")
     if not any(item.source_type in primary_types for item in items):
@@ -459,8 +519,32 @@ def primary_material(card, limits, *, protect_repeated=True):
         raise WritingFailure("source_budget_exceeded")
     catalog = catalog_from_items(items)
     compiled = compile_tables(items, catalog)
-    if compiled.issues or any(not table.supported for table in compiled.tables):
+    # A rectangular, source-bound Markdown grid can be reviewed as literal
+    # evidence even when the numeric adapter cannot assign semantics to cells.
+    # Structural errors, unit conflicts and protected repetitions still fail closed.
+    literal_tables = {issue.message.split(": ", 1)[0] for issue in compiled.issues}
+    readable_tables = {
+        table.table_id
+        for table in compiled.tables
+        if table.format == "markdown" and table.header_cells and table.rows and table.evidence
+    }
+    if (
+        not literal_tables <= readable_tables
+        or any(
+            issue.code not in {"table_unknown_layout", "table_unparsed_value"}
+            for issue in compiled.issues
+        )
+        or any(
+            not table.supported and table.table_id not in literal_tables
+            for table in compiled.tables
+        )
+    ):
         raise WritingFailure("unsupported_table")
+    compiled.observations = [
+        observation
+        for observation in compiled.observations
+        if observation.table_id not in literal_tables
+    ]
     repeated = repeated_import_results(compiled) if protect_repeated else {}
     table_lines = {}
     for table in compiled.tables:
@@ -469,9 +553,12 @@ def primary_material(card, limits, *, protect_repeated=True):
         )
     prose, prose_exclusions, commands = [], [], []
     for item in items:
-        if repeated and item.source_type == "pr_body":
+        if (repeated or bounded_diffs) and item.source_type == "pr_body":
             rows, omitted, source_commands = _measurement_prose(
-                item, table_lines.get(item.item_id, set())
+                item,
+                table_lines.get(item.item_id, set()),
+                protect_commands=bool(repeated),
+                group_paragraphs=bool(bounded_diffs),
             )
             prose.extend(rows)
             prose_exclusions.extend(omitted)
@@ -506,8 +593,19 @@ def primary_material(card, limits, *, protect_repeated=True):
             }
             for item in excluded
         ]
+        + [
+            {
+                "source_id": item.item_id,
+                "source_type": item.source_type,
+                "locator": item.locator,
+                "reason": BOUNDED_DIFF_EXCLUSION,
+            }
+            for item in bounded_diffs
+        ]
         + prose_exclusions,
     }
+    if literal_tables:
+        material["tables"]["literal_table_ids"] = sorted(literal_tables)
     if repeated:
         material["repeated_measurements"] = {
             table_id: [unit.model_dump(mode="json") for unit in units]
@@ -595,6 +693,10 @@ def valid_writing_receipt(card, receipt):
             card, receipt.limits, protect_repeated=receipt.policy == "object-relations-v6"
         )
         if card.report_content.packet.sources != sources:
+            return False
+        if [r for r in receipt.source_exclusions if r.get("reason") == BOUNDED_DIFF_EXCLUSION] != [
+            r for r in material["source_exclusions"] if r["reason"] == BOUNDED_DIFF_EXCLUSION
+        ]:
             return False
         relation_policy = receipt.policy in {"object-relations-v5", "object-relations-v6"}
         actual_protected = [
@@ -809,6 +911,9 @@ class WriteReportCards(MapFunction):
                 receipt.span_catalog_digest = protocol.digest()
                 coverage_targets = source_targets(material)
                 receipt.source_exclusions = material["source_exclusions"]
+                scoped_source = any(
+                    row["reason"] == BOUNDED_DIFF_EXCLUSION for row in receipt.source_exclusions
+                )
                 if self.client is None:
                     if self.config is None:
                         raise WritingFailure("missing_writer_config")
@@ -890,6 +995,9 @@ class WriteReportCards(MapFunction):
                     "绝不能放进数值value。无计时不等于提案；已观察的正确性结果保持已观察。\n"
                     "3. 只有精确数值结果才可使用comparisons/numeric_measurements；若schema限制maxItems=0，"
                     "这两个数组必须为空。表格按编译结构逐行读，保留数值、单位、基线、条件，不新增计算。\n"
+                    "literal_table_ids 对应保留原行列的表，程序未判定单元格语义。"
+                    "仅在表头、行标签和注释明确支持时写量化比较，并引用这些原始行；"
+                    "描述性单元格保留原有验证对象、通过或失败及其限定，不从位置推断单位或比较方向。\n"
                     "4. 按来源段落检查覆盖，尤其是测试中每个对象各自的结果、否定、未改变行为、版本区别、"
                     "开关是否仍存在和未覆盖的路径。不能用一句笼统总结代替这些事实。条件只作用于所属对象。"
                     "先找对象在原文各段的位置，再核对哪个限定词修饰哪个动作；"
@@ -899,6 +1007,14 @@ class WriteReportCards(MapFunction):
                     "所有conditions、triggers和行为说明使用中文短句；只保留代码/模型/后端标识符，"
                     "不要把完整英文句子放进中文字段。一个action只表达当前subject的一个动作或结果；"
                     "若需描述另一对象保持不变，建立该对象的独立机制，禁止用逗号拼到当前对象结果后。"
+                    + (
+                        "\n同一行为只建一个单元。若多个来源段落或代码块共同说明该行为，"
+                        "在该单元引用每个相关段落的span_id，避免反向覆盖检查失去绑定。"
+                        "代码块作为整体取证，只说明能验证的行为，省略号和命令本身不是结果。"
+                        "若原文是分支回移，明确保留目标分支、原PR和当前适用范围。"
+                        if scoped_source
+                        else ""
+                    )
                     + (
                         "\nprogram_owned_measurements 中的重复计时表已由程序独立入稿。"
                         "不要重新提取这些计时的数值或近似范围，也不要把斜线读数写入单值字段。"

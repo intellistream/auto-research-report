@@ -1,0 +1,36 @@
+Add an inductor pass to rewrite and fuse collective communication ops with gemms
+
+See https://github.com/vllm-project/vllm/pull/9883 for version that includes llama hacks.
+
+TODO:
+- find workaround for https://github.com/pytorch/pytorch/issues/139501
+- does not work with graph splitting because first/last subgraphs need special treatment for residual splitting.  this could be worked around if we decide to not split the residual and compute on junk data.
+- try to support non-custom rms norm (nice to have)
+- does not work with new inductor caching mechanism
+- fix deadlock in benchmark serving mode.
+
+cc @tlrmchlsmth , @ProExpertProg , @SageMoore , @youkaichao 
+
+Requires a special config to run:
+```
+config = CompilationConfig(
+    level=3,
+    custom_ops = ["+rms_norm"],
+    splitting_ops = [],
+)
+config.pass_config.enable_collective_fusion = True
+
+llm = LLM(model=model,
+          enforce_eager=eager,
+          tensor_parallel_size=tp_size,
+          disable_custom_all_reduce=not custom_ar,
+          dtype=torch.float16,
+          max_num_batched_tokens=2048,
+          compilation_config=config)
+```
+
+Some benchmark results:
+```
+model = meta-llama/Llama-3.1-70B-Instruct
+tp_size = 4
+chunke

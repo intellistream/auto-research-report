@@ -32,7 +32,7 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
                 raise ValueError("unsupported origin kind for this report template")
         else:
             event = raw["event"]
-            card_id = raw.get("card_id", event["event_id"])
+            card_id = raw["card_id"] if "card_id" in raw else event["event_id"]
             repository, number = event["repository"], event["pr_number"]
             if type(number) is not int or number < 1:
                 raise ValueError("invalid PR identity")
@@ -91,4 +91,6 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
         }
         if displayed != expected:
             raise ValueError("Displayed PRs do not match the candidate outcomes")
-    return sorted(result, key=lambda c: c.work_id)
+    return sorted(
+        (c for c in result if batch.pending_in_body or not c.needs_review), key=lambda c: c.work_id
+    )

@@ -70,6 +70,8 @@ def run_daily_report(
     writing_audit=None,
     allow_legacy_analysis=False,
     pr_candidates=None,
+    select_report_body=False,
+    body_history_path=None,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
@@ -175,6 +177,14 @@ def run_daily_report(
         write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
         manifest["analysis_failures"] = len(failures)
         raw = raw_input.decode("utf-8-sig")
+        replay_body = getattr(generator, "responses", {}).get("body_selection")
+        select_report_body = select_report_body or replay_body is not None
+        if (select_report_body or body_history_path is not None) and (
+            input_path.suffix != ".jsonl" or allow_legacy_analysis or day is None
+        ):
+            raise ValueError("Body selection requires dated production cards.jsonl")
+        if body_history_path is not None and not select_report_body:
+            raise ValueError("Body history requires body selection")
         if input_path.suffix == ".jsonl":
             from sage_vllm_daily.daily_report.production import production_input
             from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, RawEvent
@@ -225,6 +235,31 @@ def run_daily_report(
                     "".join(event.model_dump_json() + "\n" for event in failed_events),
                     encoding="utf-8",
                 )
+            body_history = {}
+            if select_report_body:
+                from collections import Counter
+
+                from sage_vllm_daily.daily_report.body_selection import BodyPlan, select_body
+                from sage_vllm_daily.operators.search.editorial import POLICY_V2, read_history
+
+                body_history = read_history(body_history_path, day, policy=POLICY_V2)
+                manifest["body_history_supplied"] = body_history_path is not None
+                stage("body_selection")
+
+                def plan_body(rows):
+                    if replay_body is not None:
+                        plan = BodyPlan.model_validate(replay_body)
+                    else:
+                        judge = getattr(generator, "judge_body", None)
+                        if judge is None:
+                            raise ValueError("Report generator does not support body selection")
+                        plan = select_body(rows, judge)
+                    value = plan.model_dump(mode="json")
+                    write_json(output / "body-selection.json", value)
+                    responses["body_selection"] = value
+                    manifest["body_dispositions"] = dict(Counter(d.action for d in plan.decisions))
+                    return plan
+
             batch, selection = production_input(
                 originals,
                 day,
@@ -242,6 +277,8 @@ def run_daily_report(
                 polish_title=polish_title if hasattr(generator, "polish_title") else None,
                 reader_view=reader_view,
                 plain_chinese=plain_chinese,
+                select_body=plan_body if select_report_body else None,
+                body_history=body_history,
             )
             write_json(output / "selection.json", selection.model_dump(mode="json"))
             write_json(
@@ -364,7 +401,7 @@ def run_daily_report(
         manifest["status"] = (
             (
                 "partial_draft"
-                if failures or generation_fallbacks or any(c.needs_review for c in cards)
+                if failures or generation_fallbacks or batch.pending_cards
                 else "completed_program_checks"
             )
             if cards

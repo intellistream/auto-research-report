@@ -13,6 +13,7 @@ from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_comm
 from sage_vllm_daily.editorial.cli import add_editorial_command, run_editorial_command
 from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
+from sage_vllm_daily.operators.search.planning import INPUT_POLICIES
 from sage_vllm_daily.orchestration.daily import run_pipeline
 from sage_vllm_daily.retrieval.arxiv_mapping import keyword_expression
 from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
@@ -112,7 +113,10 @@ def main() -> int:
     source.add_argument(
         "--collect",
         action="store_true",
-        help="Collect this day's sources first, then analyze them in one command",
+        help=(
+            "Collect this day's sources first, then analyze them in one command; GitHub "
+            "discovery covers pull requests merged inside the reporting window"
+        ),
     )
     live.add_argument(
         "--repository", action="append", choices=["vllm-project/vllm", "vllm-project/vllm-ascend"]
@@ -139,6 +143,25 @@ def main() -> int:
         help="Reuse archived successful GitHub responses, including interrupted runs",
     )
     live.add_argument(
+        "--screen-input-policy",
+        choices=INPUT_POLICIES,
+        default="segments",
+        help=(
+            "Screening mode: selected segments (default), legacy prefix, or editorial-v1/v2 "
+            "with compact receipts and bounded review"
+        ),
+    )
+    live.add_argument(
+        "--screen-history",
+        type=Path,
+        help="JSON index of prior reports for editorial screening",
+    )
+    live.add_argument(
+        "--shortlist-high-value",
+        action="store_true",
+        help="After editorial-v2, send only high-value PRs to full evidence collection",
+    )
+    live.add_argument(
         "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
     )
     validate = commands.add_parser(
@@ -150,6 +173,14 @@ def main() -> int:
             "--daily-report",
             action="store_true",
             help="Generate grouped Markdown and Word after card review",
+        )
+        command.add_argument(
+            "--select-report-body",
+            action="store_true",
+            help="Select independent contributions for today's report body",
+        )
+        command.add_argument(
+            "--body-history", type=Path, help="Prior-report JSON index for body selection"
         )
         command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
@@ -231,6 +262,9 @@ def main() -> int:
             ),
             reuse_collections=getattr(args, "reuse_collection", []),
             search_plan_directory=getattr(args, "search_plan_directory", None),
+            screen_input_policy=getattr(args, "screen_input_policy", "segments"),
+            screen_history=getattr(args, "screen_history", None),
+            shortlist_high_value=getattr(args, "shortlist_high_value", False),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,
@@ -245,6 +279,8 @@ def main() -> int:
             max_seconds_per_card=args.max_seconds_per_card,
             no_review=args.no_review,
             daily_report=args.daily_report,
+            select_report_body=args.select_report_body,
+            body_history=args.body_history,
             daily_report_font_files=args.font_file,
             report_profile=ReportProfile.inference(taxonomy_version=args.report_layout)
             if args.report_layout == "inference-v2"

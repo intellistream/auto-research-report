@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from pydantic import Field, HttpUrl, model_validator
 
 from sage_vllm_daily.schemas import Contract, NonEmptyText, Repository
 
@@ -64,10 +64,44 @@ class PRCandidate(Contract):
         return self.repository, self.pr_number
 
 
+class CandidateDiagnostic(Contract):
+    """A candidate that is not a confirmed merge of this day.
+
+    Deliberately a different type from `PRCandidate`: this row can never be rendered as a
+    pull request of the day, and `date_state` is required so a reader is told whether the
+    date was verified before anything else about the row is read.
+    """
+
+    record_id: NonEmptyText
+    repository: Repository
+    pr_number: int = Field(gt=0)
+    title: str | None = None
+    url: HttpUrl
+    date_state: Literal["index_only_in", "index_only_out", "confirmed_out", "unresolved"]
+    disposition: Literal[
+        "confirmed_out",
+        "index_out_unverified",
+        "failed",
+        "screened_out",
+        "budget_stopped",
+        "retained",
+        "not_screened",
+        "date_unconfirmed",
+    ]
+    reason: NonEmptyText
+    evidence: list[str] = Field(default_factory=list)
+
+
 class PROutcome(Contract):
     candidate: PRCandidate
     status: Literal["included", "excluded", "pending"]
     reason: NonEmptyText
+    body_disposition: Literal["include", "merge", "supplement", "ledger"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    body_target_card_id: NonEmptyText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ReportContent(Contract):
@@ -133,6 +167,7 @@ class DailyReportInput(Contract):
     pending_cards: list[DisplayCard] = Field(
         default_factory=list, exclude_if=lambda items: not items
     )
+    pending_in_body: bool = Field(default=True, exclude_if=lambda flag: flag)
 
     @model_validator(mode="after")
     def synthetic_notice(self):

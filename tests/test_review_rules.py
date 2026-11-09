@@ -1012,3 +1012,28 @@ def test_latency_label_gap_does_not_become_false_number_mismatch(card):
     assert any(
         i.issue_type == "number_mismatch" for i in rule_review(card, profile=ReportProfile())
     )
+
+
+def test_table_rate_inherits_only_explicit_throughput_label_for_comparison_arms():
+    from sage_vllm_daily.review.rules import _number_supported, extract_numbers
+
+    source = (
+        "**Prefill-only throughput** (total tokens/s; mean of 3 reps).\n"
+        "Measured on one engine after warm-up.\n\n"
+        "| Method | main | this PR | step time saved |\n"
+        "|---|---|---|---|\n"
+        "| EAGLE3 | 33,834 | 34,473 | 0.3 ms |\n\n"
+        "| Method | main | this PR |\n"
+        "|---|---|---|\n"
+        "| Test | 12,345 | 23,456 |\n"
+    )
+    for literal, expected in (
+        ("33,834 tokens/s", True),
+        ("34,473 tokens/s", True),
+        ("34,473 req/s", False),
+        ("0.3 tokens/s", False),
+        ("23,456 tokens/s", False),
+    ):
+        sentence = "吞吐 " + literal
+        (number,) = extract_numbers(sentence)
+        assert _number_supported(number, sentence, [source], ReportProfile()) is expected

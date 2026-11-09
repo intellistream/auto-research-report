@@ -15,7 +15,7 @@
 - **SAGE 数据流**：用 `LocalEnvironment` 执行从快照输入到草稿保存的流程；审查、补查、重写是三个独立算子，通过反馈边进入下一轮审查。
 - **自动审查与放行**：规则审查（零 token）+ LLM 审查；两层都没有 blocker / major 才放行。五种守卫防止死循环：连续相同问题、内容振荡、补查无新证据、单卡预算、轮数上限。未放行的卡进入日报“待核实”栏，不进入结论。
 - **定向补查**：按审查问题读取 GitHub PR 的 diff、评论、关联 issue，以及 arXiv 论文的章节和表格。
-- **兼容采集入口**：`collect` 可采集 GitHub PR 与 arXiv 论文，共享预算、归档和离线回放；`run --collect` 已可采集并分析 GitHub 事件，arXiv 论文尚未进入日报主链。使用方式见[兼容说明](docs/compatibility/collect.md)。
+- **兼容采集入口**：`collect` 可采集 GitHub PR 与 arXiv 论文（GitHub 只发现**报告窗口内合并**的 PR，半开区间，默认 `Asia/Shanghai`），共享预算、归档和离线回放；`run --collect` 已可采集并分析 GitHub 事件，arXiv 论文尚未进入日报主链。使用方式见[兼容说明](docs/compatibility/collect.md)。
 - **可追溯**：每次运行保存证据卡、结构化报告、逐轮审查日志和模型调用 trace。
 - **评估**：`sage-daily eval` 用开发对照样本和埋错变体，统计检出率、误报率和错误放行率；对照样本仍待课题组审定。
 
@@ -110,7 +110,7 @@ flowchart LR
     Bundle["已验证采集包<br/>CollectionBundle"] --> SearchEvents["<b>筛事件 · 聚合 PR · 取证</b><br/>SearchEvents"] --> AnalyzeEvents["<b>每 PR 一次首次分析</b><br/>AnalyzeEvents"]
 ```
 
-- `run --collect` 先跑上排采集链，并默认归档 `/files` 的真实 patch 片段，再回放归档交给 `SearchEvents`；`run --collection` 直接复用已有归档，旧归档没有 patch 时会在 PR 版本字段中明确标记。
+- `run --collect` 先跑上排采集链（GitHub 仅发现当日合并的 PR，逐个用详情 `merged_at` 复核），并默认归档 `/files` 的真实 patch 片段，再回放归档交给 `SearchEvents`；`run --collection` 直接复用已有归档，旧归档没有 patch 时会在 PR 版本字段中明确标记。
 - 归档不是 `complete` 时入口拒绝出稿，不会静默生成草稿。
 
 **维护约定**：修改算子、连接、输入输出、并行度或产物时，在同一个 PR 中更新上图、说明和核对日期，并在 Markdown 预览中确认图没有重叠或裁切。样式类统一用 `arr` 前缀。详见 [协作规则](CONTRIBUTING.md)。

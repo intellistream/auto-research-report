@@ -14,6 +14,7 @@ from sage_vllm_daily.collectors.snapshot import (
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
 from sage_vllm_daily.operators.report.save import SaveRun
+from sage_vllm_daily.operators.search.editorial import EDITORIAL_POLICIES, POLICY_V2
 from sage_vllm_daily.orchestration.analysis import build_analysis_stage
 from sage_vllm_daily.orchestration.report import build_report_stage
 from sage_vllm_daily.orchestration.review import build_card_review_graph
@@ -64,10 +65,25 @@ def run_pipeline(
     screen_performance=False,
     reuse_collections=(),
     search_plan_directory=None,
+    screen_input_policy="segments",
+    screen_history=None,
+    shortlist_high_value=False,
+    select_report_body=False,
+    body_history=None,
     analysis_checkpoint: Path | None = None,
 ) -> Path:
+    if shortlist_high_value and screen_input_policy != POLICY_V2:
+        raise ValueError("--shortlist-high-value requires --screen-input-policy editorial-v2")
+    if (screen_input_policy in EDITORIAL_POLICIES or screen_history is not None) and not (
+        screen_performance and daily_report and collection_request is not None
+    ):
+        raise ValueError("Editorial screening requires run --collect --daily-report with GitHub")
     if daily_report:
         report_profile = ReportProfile.inference()
+    if (select_report_body or body_history is not None) and not daily_report:
+        raise ValueError("Body selection requires --daily-report")
+    if body_history is not None and not select_report_body:
+        raise ValueError("Body history requires --select-report-body")
     targeted_rework = daily_report and annotations_path is None
     if targeted_rework:
         continue_analysis_failures = True
@@ -122,6 +138,9 @@ def run_pipeline(
                 search_plan_directory,
                 config=config or ModelConfig.for_report(backend),
                 reuse_roots=reuse_roots,
+                input_policy=screen_input_policy,
+                history_path=screen_history,
+                shortlist_high_value=shortlist_high_value,
             )
             screening = search_plan.get("verdicts", ())
             reuse_roots.append(search_plan_directory)
@@ -145,12 +164,24 @@ def run_pipeline(
             source.source_type == "github" and source.discovery_scope == "merged"
             for source in collection.request.sources
         ):
-            from sage_vllm_daily.daily_report.production import merged_pr_inventory
+            from sage_vllm_daily.daily_report.production import (
+                audit_inventory,
+                diagnostics_note,
+                merged_pr_inventory,
+                report_diagnostics,
+            )
 
             window = collection.request.window
             if (window.start, window.end_exclusive) != (start, end):
                 raise ValueError("Merged inventory archive must match the full report day")
             pr_candidates = merged_pr_inventory(collection, collection_path, snapshot, screening)
+            # Candidates whose date was never verified are reported next to the day's list,
+            # with the reason first. They are not merged PRs of this day and never become
+            # analysis inputs, but they must not vanish from the run either.
+            diagnostics = report_diagnostics(collection, collection_path, screening)
+            note = diagnostics_note(diagnostics)
+            if note:
+                snapshot.collection_notes.append(note)
             continue_analysis_failures = True
         source_digest = hashlib.sha256((collection_path / "manifest.json").read_bytes()).hexdigest()
     else:
@@ -295,6 +326,7 @@ def run_pipeline(
             else snapshot.collection_complete
         )
         if pr_candidates is not None:
+            ledger_summary = audit_inventory(collection, collection_path)
             write_json(
                 destination / "pr-inventory.json",
                 {
@@ -307,6 +339,12 @@ def run_pipeline(
                     ).hexdigest(),
                     "analysis_failures": analysis_failures,
                     "candidates": [row.model_dump(mode="json") for row in pr_candidates],
+                    "diagnostics": [row.model_dump(mode="json") for row in diagnostics],
+                    "ledger": {
+                        "date_states": ledger_summary.date_states,
+                        "dispositions": ledger_summary.dispositions,
+                        "discovery_complete": ledger_summary.discovery_complete,
+                    },
                 },
             )
 
@@ -334,6 +372,10 @@ def run_pipeline(
                         (destination / "writing-audit.json").read_text(encoding="utf-8")
                     ),
                     analysis_failures=analysis_failures,
+                    select_report_body=select_report_body,
+                    body_history_path=(body_history or screen_history)
+                    if select_report_body
+                    else None,
                 )
             daily_manifest = json.loads(
                 (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")

@@ -20,6 +20,38 @@
 
 本节点按日筛事件，用事件决定哪些 PR 入选；随后同一批次按 `repository + pr_number` 聚合为 PR subject、选择一个明确代码版本、按共享资格判定选材料，再组装 `PreparedInput`。它不发现候选、不做相关性筛选、不取网络数据——采集仍由 `collect` 与 `SourceRetrieval` 负责。
 
+## 试用日报选题
+
+`run --collect --daily-report` 可加 `--screen-input-policy editorial-v1`，在取完整 PR 材料之前进行相关性初筛、有界补材和往期对照。默认的 `segments` 可用于对照。该模式适用于按合入日期发现 PR 的日报入口。
+
+如需往期对照，另传 `--screen-history <history.json>`。索引是从已接受日报整理的 JSON 数组。每条记录包含 `record_id`（例如 `github:pull:vllm-project/vllm:64723`）、`day`（报道日期）和 `summary`（已报道的机制、范围和结论）。可选的 `head_sha` 与 `body_sha256` 必须来自当时所用的归档；缺少这些值时，同一 PR 的疑似重复保留待核对。系统只对照早于报告日的记录。
+
+模型用证据段 ID 返回短回执，程序从原文构造引文。无法判断时，先复用已有详情，必要时读一页改动文件并选取局部 diff；复核有候选数和请求预算。相关项再对照匹配到的往期工作，记录本日新增、增量、重复或待核对。只有证据支持的无关项或能核实的重复项退出完整取材。其他候选及其失败原因继续留在台账中。
+
+`--search-plan-directory` 保存搜索原文、模型调用、逐项检查点和 `selection-plan.json`。复用目录可续跑缺项。重放报告时使用归档中的收录决定；复核引文的 `response_id` 对应该计划的原始响应，`source_field` 标出正文或 patch 所在的 JSON 字段。
+
+使用 `--screen-input-policy editorial-v2` 可试用第二版。初筛可在 5,000 字符内补齐搜索响应中被裁掉的材料，保留对上游正文完整性的标记。正文仍有截断时，复核可依据合入后取得的完整文件清单，以及运行相关文件的完整 diff，排除明确无关的改动。文件数量、分页或 diff 行数不能核实时，局部 diff 仍可作为相关证据。文件范围的排除回执保留对应路径和 diff 的原文引文。
+
+第二版会对照同一 PR 的多期日报。每项候选增量须给出当前证据和往期结论的逐字引文，回执只写已对齐的差异。当前正文与往期取材正文相同时，只有正文之外的证据可支持增量。无法确认版本或报道覆盖时，仍留待核对。往期引文及逐项对照保存在计划目录下的 `history-call-*.json`。
+
+相关性排除后，如果原文仍出现复用权重、减少分配或恢复引擎运行等线索，或者往期报道过同一 PR 而正文有变化，系统用已有材料复核。复核须指明具体运行变化及对应引文才能找回候选。计划中的 `runtime_recheck` 记录复核范围、回执与找回项。
+
+## 完整取材前的高价值初选
+
+`run --collect --daily-report --screen-input-policy editorial-v2 --shortlist-high-value` 在相关性筛选之后，先用已有 PR 正文和复核证据提出值得细读的改动，再把它们放在同一天里比较。重点项须给出可以核查的负载恢复、资源行为变化或部署取舍，以及支持它的原文。原文明确提到启动失败、挂起或 OOM 的暂缓项会另行回查。可用 `--screen-history` 提供往期索引。
+
+最后一次比较同时查看整份预选名单，只放行今天值得优先细读的独立贡献。试用阶段每日报告的完整取材上限为 30 条，证据足以支持入选的条目较少时可以少选。已通过启动阻塞回查的恢复项和已核实的往期增量优先占用上限，其他候选按模型给出的贡献排序使用剩余预算。缺少单项取舍理由的候补仍留在台账，重复理由只引用已进入取材的代表项。同日取舍的输入、排序、原文和决定保存在 `shortlist-focus.json`，回执校验失败会重试，仍无法核实时中止取材。
+
+只有入选项会进入完整取材和后续分析。需要补证的候补项和已判断暂缓的项目保留在筛选账目，相关性结论照常记录。新阶段复用前面的原文，不追加 GitHub 请求。逐项理由、引文和最终取材名单可在 `high-value-shortlist.json` 和 `selection-plan.json` 核对。
+
+## 试用正文入选
+
+`run --daily-report --select-report-body` 或 `assemble-report --model --select-report-body` 在已分析并通过卡片和写作审查的 PR 中再做取舍。先核对推理场景、变化、当日新增结论和对应原文，再与同日贡献一起比较。选题不设固定入稿数。可用 `--body-history <history.json>` 提供往期结论，格式同上。现场运行也可沿用 `--screen-history`。
+
+`daily-report/body-selection.json` 记录每个送审 PR 的一句话贡献、引文范围、取舍理由和合并目标。正文仅给收录项独立编号，合并项保留为对应正文项的来源，补证和留台账项留在诊断。合入日报的 `candidate-outcomes.json` 保留完整候选账目，可分别核对取材覆盖、正文名单和漏项。重放时使用相同的卡片、往期索引和 `responses.json`。
+
+从新采集开始试用两道取舍时，同时使用 `--screen-input-policy editorial-v2 --shortlist-high-value --select-report-body`。一份 `--screen-history <history.json>` 可供两道取舍共用。
+
 ## 接口与初始化
 
 ```python
@@ -62,6 +94,7 @@ def execute(self):
 | `evidence` | `EvidenceAttachment` 列表：`event_id` 在此入口承载 subject_id，并携带 record/material/response 身份与 `sha256`；`truncated` 标记预算前缀 |
 | `evidence_gaps` | `EvidenceGap` 列表：**零可用首轮证据**的 PR subject 一条，说明原因与被排除材料 |
 | `omitted` | 已有证据的 PR 里，因预算、截止时间、类型或版本隔离没有交付的材料；与 `evidence_gaps` 互斥 |
+| `screening` | Collection request 中随 `selected-v1` 归档的保留项回执；每个 subject 恰好一条 relevant/uncertain，含输入与策略摘要。旧归档可以为空 |
 | `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
 | `search` | 运行期计数（`events`/`pull_requests`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`），不属于版本化交接；历史键名 `events_without_evidence` 的值现在是缺证据 subject ID |
 | 后续调用 | `StopSignal("search-events-complete")` |

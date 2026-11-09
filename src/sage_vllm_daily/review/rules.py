@@ -211,9 +211,27 @@ def _table_cells(text: str, profile: ReportProfile):
     """
     header = None
     caption = None
+    throughput_unit = None
     for line in text.replace("\r", "").splitlines():
+        if header is not None and "|" not in line:
+            throughput_unit = None
+            if line.strip():
+                header = None
         if line.lstrip().startswith("#"):
             caption = None
+            throughput_unit = None
+        # Bind only an explicit rate in a bold table label such as
+        # "**Prefill-only throughput** (total tokens/s; mean of 3 reps)".
+        # Never inherit this hint into a later table or other metric column.
+        if re.match(r"\s*\*\*[^*]+\*\*", line) and "|" not in line:
+            throughput = re.match(r"\s*\*\*[^*]*\bthroughput\b[^*]*\*\*\s*\(([^)]*)\)", line, re.I)
+            rates = (
+                {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(throughput[1])}
+                & {"tok/s", "req/s"}
+                if throughput
+                else set()
+            )
+            throughput_unit = next(iter(rates)) if len(rates) == 1 else None
         declaration = re.search(
             r"\b(TTFT|TPOT|latency)\s+in\s+(seconds|milliseconds|microseconds|ms|us|s)\b",
             line,
@@ -239,6 +257,7 @@ def _table_cells(text: str, profile: ReportProfile):
             continue
         if len(cells) != len(header):
             header = None
+            throughput_unit = None
             continue
         row = []
         # An importtime table can declare its shared unit in the row-label
@@ -263,6 +282,12 @@ def _table_cells(text: str, profile: ReportProfile):
             ):
                 cell_metric, caption_unit = caption
                 units = {caption_unit}
+            if (
+                not units
+                and throughput_unit
+                and re.fullmatch(r"main|this pr|before|after|baseline", header[column], re.I)
+            ):
+                cell_metric, units = "throughput", {throughput_unit}
             values = (
                 [part.strip() for part in cell.split("/")]
                 if import_table and column

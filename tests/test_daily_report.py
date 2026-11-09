@@ -276,7 +276,6 @@ def test_model_transport_uses_chapter_only_sources_and_independent_fact_review()
         assert set(supplied) == {"entries"}
         assert len(supplied["entries"]) == len(batch.cards)
         assert set(supplied["entries"][0]) == {
-            "chapter",
             "title",
             "problem",
             "optimization",
@@ -383,6 +382,7 @@ def test_summary_cannot_transfer_measurements_between_modules(monkeypatch, wrong
     generator = ModelGenerator(None)
     entries = [
         {
+            "chapter": "六 P/D 分离部署的缓存交接",
             "title": "按需加载依赖",
             "effects_and_limits": "子模块降至 5.6–9.2 ms，整个模块仍需 3864–4364 ms。",
         }
@@ -392,6 +392,8 @@ def test_summary_cannot_transfer_measurements_between_modules(monkeypatch, wrong
 
     def generate(prompt, payload, identity, **kwargs):
         calls.append(prompt)
+        if prompt == "summary":
+            assert "chapter" not in payload["entries"][0]
         if len(calls) == 1:
             return wrong
         if prompt == "summary":
@@ -412,6 +414,58 @@ def test_summary_cannot_transfer_measurements_between_modules(monkeypatch, wrong
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.summarize(entries) == safe
     assert calls == ["summary", "summary", "fact_review"]
+
+
+def test_daily_overview_uses_only_distinct_themed_entries_and_keeps_full_review_sources(
+    monkeypatch,
+):
+    generator = ModelGenerator(None)
+    entries = [
+        {
+            "title": f"任务 {i}",
+            "chapter": "六 P/D 分离部署的缓存交接",
+            "problem": "重复搬运。",
+            "optimization": "复用设备上的数据。",
+            "effects_and_limits": "耗时降低 2 ms。仅在当前组件测试。",
+        }
+        for i in range(9)
+    ]
+    summary = "多项工作复用设备已有的数据，减少重复搬运。验证集中在组件路径。"
+    stages = []
+
+    def generate(prompt, payload, _identity, **kwargs):
+        stages.append(prompt)
+        if prompt == "summary_plan":
+            assert "chapter" not in payload["entries"]["e1"]
+            return json.dumps({"themes": [["e1", "e1"]] if len(stages) == 1 else [["e2", "e3"]]})
+        if prompt == "summary_theme":
+            assert [entry["title"] for entry in payload["entries"]] == ["任务 1", "任务 2"]
+            assert payload["entries"][0]["effects_and_limits"] == "仅在当前组件测试。"
+            if stages.count("summary_theme") == 1:
+                return "两项改动都减少了 Decode阶段的数据搬运。"
+            assert "同一阶段或部署方式" in kwargs["correction"]
+            return summary
+        assert len(payload["sources"]) == 2 and "2 ms" in payload["sources"]["s1"]
+        return json.dumps(
+            {
+                "summary": {
+                    "ok": True,
+                    "source_ids": ["s1"],
+                    "source_fact": "复用数据",
+                    "claim_fact": "复用数据",
+                }
+            }
+        )
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.summarize(entries) == summary
+    assert stages == [
+        "summary_plan",
+        "summary_plan",
+        "summary_theme",
+        "summary_theme",
+        "fact_review",
+    ]
 
 
 def test_unanchored_source_notes_do_not_erase_supported_prose(monkeypatch):
@@ -1096,3 +1150,10 @@ def test_word_figure_and_caption_must_be_centered(tmp_path, target):
             archive.writestr(name, data)
     with pytest.raises(ValueError, match="not centered"):
         verify_exports(report, output)
+
+
+def test_explicit_report_card_id_does_not_require_legacy_event_id():
+    batch, _ = fixture()
+    raw = next(card for card in batch.cards if "event" in card)
+    raw["card_id"] = raw["event"].pop("event_id")
+    assert any(card.card_id == raw["card_id"] for card in adapt_cards(batch))

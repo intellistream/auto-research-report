@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from sage_vllm_daily.retrieval.candidate_ledger import build as build_ledger
+from sage_vllm_daily.retrieval.candidate_ledger import read_ledger
 from sage_vllm_daily.retrieval.contracts import CollectionBundle
 from sage_vllm_daily.retrieval.github_normalize import normalize
 from sage_vllm_daily.retrieval.http import API_VERSION
@@ -13,10 +15,19 @@ from sage_vllm_daily.retrieval.replay_github import replay_github
 from sage_vllm_daily.schemas import RawEvent, Snapshot
 
 REPLAY_ADAPTERS = {"github": replay_github, "arxiv": replay_arxiv}
+#: Written into staging before the manifest is hashed, so the archive's own integrity
+#: check covers the ledger and replay can compare it against the evidence.
+LEDGER_FILE = "candidate-ledger.json"
 SOURCE_PROTOCOLS = {"github": API_VERSION, "arxiv": "arxiv-atom-v1"}
 
 
-def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
+def snapshot_v1(bundle: CollectionBundle, *, include_merged_activity: bool = False) -> Snapshot:
+    """Export a compatibility view without losing the PR analysis activity chain.
+
+    Persisted merge-only snapshots contain one merge event per PR. SearchEvents opts
+    into all in-window activity events for those same merged PRs, so one PR card can
+    retain comments and reviews while the production inventory remains merge-only.
+    """
     records = {r.record_id: r for r in bundle.records}
     materials = {m.material_id: m for m in bundle.materials}
     merged = any(
@@ -27,7 +38,7 @@ def snapshot_v1(bundle: CollectionBundle) -> Snapshot:
     for event in bundle.events:
         if event.source_type != "github" or event.date_membership != "in_window":
             continue
-        if merged and event.event_type != "merged":
+        if merged and not include_merged_activity and event.event_type != "merged":
             continue
         record = records[event.record_id]
         selected = [materials[mid] for mid in event.material_ids]
@@ -85,6 +96,11 @@ def save_collection(bundle: CollectionBundle, staging: Path, destination: Path) 
         (staging / f"{field}.jsonl").write_text(
             "".join(x.model_dump_json() + "\n" for x in getattr(bundle, field)), encoding="utf-8"
         )
+    ledger = build_ledger(bundle, staging)
+    (staging / LEDGER_FILE).write_text(
+        json.dumps(ledger.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
     files = {
         path.relative_to(staging).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(staging.rglob("*"))
@@ -104,6 +120,16 @@ def save_collection(bundle: CollectionBundle, staging: Path, destination: Path) 
         coverage_limitations=bundle.coverage_limitations,
         record_count=len(bundle.records),
         event_count=len(bundle.events),
+        candidate_ledger={
+            "version": ledger.version,
+            "scope": ledger.scope,
+            "entries": len(ledger.entries),
+            "date_states": ledger.date_states,
+            "dispositions": ledger.dispositions,
+            "screening": ledger.screening,
+            "discovery_complete": ledger.discovery_complete,
+            "budget_truncated": ledger.budget_truncated,
+        },
         review_status="needs_review",
     )
     (staging / "manifest.json").write_text(
@@ -132,6 +158,27 @@ def replay_collection(directory: Path) -> CollectionBundle:
     # The manifest version governs replay; never guess from the archive contents.
     if bundle.schema_version != version:
         raise ValueError("Manifest and collection versions disagree")
+    # The ledger is declared, hashed and present as a triple. Accepting any one of them on
+    # its own is how an archive "loses" its ledger: delete the file, delete its manifest
+    # entry, and a strict reader would call the remainder a legacy archive.
+    declared = "candidate_ledger" in manifest
+    hashed = LEDGER_FILE in manifest["files"]
+    present = (root / LEDGER_FILE).is_file()
+    if declared != hashed or hashed != present:
+        raise ValueError("Manifest and archive disagree about the candidate ledger")
+    if declared:
+        archived_ledger = read_ledger(root / LEDGER_FILE)
+        summary = manifest["candidate_ledger"]
+        if summary.get("version") != archived_ledger.version:
+            raise ValueError("Ledger summary version disagrees with the file")
+        if summary.get("entries") != len(archived_ledger.entries):
+            raise ValueError("Ledger summary entry count disagrees with the file")
+        # Re-derive from the archived responses and compare. This catches a dropped
+        # candidate or a flipped verdict even when every file hash still matches, which a
+        # manifest alone cannot do: the manifest proves the bytes did not change, not that
+        # the ledger agrees with them.
+        if archived_ledger != build_ledger(bundle, root):
+            raise ValueError("Candidate ledger disagrees with the archived evidence")
     if version == "1.1":
         return verify_reconstruction(bundle, root, adapters=REPLAY_ADAPTERS)
     for raw in bundle.raw_responses:

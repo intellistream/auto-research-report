@@ -31,6 +31,14 @@ _MEASUREMENT_IN_SUMMARY = re.compile(
     r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万亿点]+|[个十百千万]位数|[数几][十百千万亿]?)\s*"
     r"(?:毫秒|微秒|纳秒|秒|[%％倍]|ms\b|[µu]s\b|ns\b|tok(?:ens)?/s\b)"
 )
+_SUMMARY_PHASES = tuple(
+    re.compile(pattern, re.I)
+    for pattern in (
+        r"(?<![A-Za-z])prefill(?![A-Za-z])|预填充",
+        r"(?<![A-Za-z])decode(?![A-Za-z])|解码",
+        r"(?<![A-Za-z])P\s*/\s*D(?![A-Za-z])|P、D 分离",
+    )
+)
 _PENDING_FACT_FALLBACK = {
     "problem": "问题描述未通过自动核对，具体情况见来源。",
     "optimization": "改动描述未通过自动核对，具体做法见来源。",
@@ -83,7 +91,9 @@ class ModelGenerator:
         )
         return response.message["content"]
 
-    def _validated(self, prompt, payload, identity, validate, fallback, *, require_json):
+    def _validated(
+        self, prompt, payload, identity, validate, fallback, *, require_json, instruction=""
+    ):
         correction = ""
         for _ in range(2):
             try:
@@ -93,7 +103,7 @@ class ModelGenerator:
                         payload,
                         identity,
                         require_json=require_json,
-                        correction=correction,
+                        correction=instruction + correction,
                     )
                 )
             except (ValueError, HarnessError) as error:
@@ -110,6 +120,17 @@ class ModelGenerator:
                 if reason == "summary_measurement_in_overview":
                     correction = (
                         "\n上一稿转述了测量数值或量级。只概括问题和改动方向，具体测量留给正文。"
+                    )
+                elif reason == "summary_repeats_entry_detail":
+                    correction = (
+                        "\n上一次归纳过长或拆成太多段。"
+                        "每段围绕一种实际工程问题，只保留少量能说明主线的变化和必要取舍。"
+                        "单条材料只写一段，不展开故障树、完整解决步骤或附带测试。"
+                    )
+                elif reason == "summary_unshared_phase":
+                    correction = (
+                        "\n首句把不同条目归到了同一阶段或部署方式。"
+                        "首句只写具体的共同开销，各条自己的阶段或条件只在讲该条时写。"
                     )
         self.fallbacks.append({"stage": identity, "reason": reason})
         return fallback
@@ -280,6 +301,9 @@ class ModelGenerator:
             "effects", payload, "effects:" + card_id, validate, unit_ids, require_json=True
         )
 
+    def judge_body(self, phase, payload):
+        return json.loads(self._generate(phase, payload, phase, require_json=True))
+
     def _repair_plain_fields(self, identity, draft, material):
         pending = {
             key: unexplained_english(draft[key])
@@ -300,7 +324,9 @@ class ModelGenerator:
             if not pending:
                 break
             payload = {
-                "fields": {key: source["fields"][key] for key in pending},
+                # Translate the already condensed draft. The independent prose
+                # review still checks every accepted field against the full input.
+                "fields": {key: draft[key] for key in pending},
                 "plain_chinese": True,
                 "needs_review": material.get("needs_review", False),
                 "allowed_reader_terms": source["allowed_reader_terms"],
@@ -317,7 +343,7 @@ class ModelGenerator:
             try:
                 simpler = json.loads(
                     self._generate(
-                        "skills/vllm-daily-writing/SKILL",
+                        "prose_repair",
                         payload,
                         identity + (":readability:retry" if attempt else ":readability"),
                         require_json=True,
@@ -331,6 +357,8 @@ class ModelGenerator:
             if not isinstance(simpler, dict) or not simpler.keys() <= pending.keys():
                 continue
             for key, text in simpler.items():
+                if isinstance(text, str):
+                    text = " ".join(text.split())
                 try:
                     draft.update(validate_entry_prose({key: text}, material, partial=True))
                 except ValueError:
@@ -349,7 +377,7 @@ class ModelGenerator:
         try:
             simpler = json.loads(
                 self._generate(
-                    "skills/vllm-daily-writing/SKILL",
+                    "prose_repair",
                     payload,
                     identity + ":readability",
                     require_json=True,
@@ -379,48 +407,52 @@ class ModelGenerator:
         identity = "prose:" + card_id
         stage = identity
         try:
-            shape = (
-                '{"title_zh":"…","problem":"…","optimization":"…","effects_and_limits":"…"}'
-                if material.get("reader_view")
-                else '{"problem":"…","optimization":"…","effects_and_limits":"…"}'
-            )
-            if material.get("title_only"):
-                shape = '{"title_zh":"…"}'
-            draft = json.loads(
-                self._generate(
-                    "skills/vllm-daily-writing/SKILL",
-                    material if material.get("title_only") else entry_writer_material(material),
-                    identity,
-                    require_json=True,
-                    correction="\n只返回以下扁平 JSON 对象。" + shape + "\n"
-                    "每栏只依据对应栏位。保留决定行为或结果的数字，各栏不添加新数字。"
-                    "required_effect_numbers 和 measurement_ranges 由程序核对，原样写入每个范围字符串及单位。"
-                    "repeated_measurements 中的读数保留每组的斜线序列，组后写单位。"
-                    "合入状态由程序另加。不要输出标签、来源链接或人工核查标记。"
-                    + (
-                        "本次仅补中文标题，fields仅为上下文，不返回、改写或审查正文。"
-                        if material.get("title_only")
-                        else ""
-                    ),
-                )
-            )
-            if (
-                material.get("reader_view")
-                and isinstance(draft, dict)
-                and draft.keys() == {"title_zh", "fields"}
-                and isinstance(draft["fields"], dict)
-                and draft["fields"].keys() == material["fields"].keys()
-            ):
-                draft = {"title_zh": draft["title_zh"], **draft["fields"]}
             reader_view = material.get("reader_view", False)
-            if reader_view:
-                expected = (
-                    {"title_zh"}
-                    if material.get("title_only")
-                    else material["fields"].keys() | {"title_zh"}
-                )
+            title_only = material.get("title_only", False)
+            expected = (
+                {"title_zh"}
+                if title_only
+                else material["fields"].keys() | ({"title_zh"} if reader_view else set())
+            )
+            shape = json.dumps({key: "…" for key in sorted(expected)}, ensure_ascii=False)
+
+            def validate_draft(text):
+                draft = json.loads(text)
+                if (
+                    reader_view
+                    and isinstance(draft, dict)
+                    and draft.keys() == {"title_zh", "fields"}
+                    and isinstance(draft["fields"], dict)
+                    and draft["fields"].keys() == material["fields"].keys()
+                ):
+                    draft = {"title_zh": draft["title_zh"], **draft["fields"]}
                 if not isinstance(draft, dict) or draft.keys() != expected:
-                    raise ValueError("invalid entry prose fields")
+                    raise ReportCheckFailed("invalid_entry_prose_fields", {})
+                return draft
+
+            draft = self._validated(
+                "skills/vllm-daily-writing/SKILL",
+                material if title_only else entry_writer_material(material),
+                identity,
+                validate_draft,
+                None,
+                require_json=True,
+                instruction="\n只返回以下扁平 JSON 对象。" + shape + "\n"
+                "每栏只依据对应栏位。保留决定行为或结果的数字，各栏不添加新数字。"
+                "required_effect_numbers 和 measurement_ranges 由程序核对，原样写入每个范围字符串及单位。"
+                "repeated_measurements 中的读数保留每组的斜线序列，组后写单位。"
+                "合入状态由程序另加。不要输出标签、来源链接或人工核查标记。"
+                + (
+                    "本次仅补中文标题，fields仅为上下文，不返回、改写或审查正文。"
+                    if title_only
+                    else " 围绕 body_focus 提示的正文主题组织已有事实；该提示本身不是原始证据。"
+                    if material.get("body_focus")
+                    else ""
+                ),
+            )
+            if draft is None:
+                return None
+            if reader_view:
                 if material.get("plain_chinese"):
                     draft = self._repair_plain_fields(identity, draft, material)
                 checked = {}
@@ -435,7 +467,7 @@ class ModelGenerator:
             else:
                 draft = validate_entry_prose(draft, material)
             first_draft = {}
-            if reader_view and not material.get("plain_chinese"):
+            if reader_view and not material.get("needs_review"):
                 edited = self._simplify_dense_fields(identity, draft, material)
                 first_draft = {key: text for key, text in draft.items() if edited[key] != text}
                 draft = edited
@@ -540,23 +572,113 @@ class ModelGenerator:
         return reply
 
     def summarize(self, entries):
+        # A chapter is a placement decision, not evidence of deployment scope.
+        entries = [
+            {key: value for key, value in entry.items() if key != "chapter"} for entry in entries
+        ]
+        themes = None
+        if len(entries) > 8:
+            indexed = {f"e{i}": entry for i, entry in enumerate(entries, 1)}
+
+            def validate_themes(text):
+                plan = json.loads(text)
+                groups = plan.get("themes") if isinstance(plan, dict) else None
+                if (
+                    not isinstance(groups, list)
+                    or not 1 <= len(groups) <= 2
+                    or any(
+                        not isinstance(group, list)
+                        or not 2 <= len(group) <= 3
+                        or not all(isinstance(key, str) and key in indexed for key in group)
+                        for group in groups
+                    )
+                ):
+                    raise ValueError("invalid summary theme plan")
+                ids = [key for group in groups for key in group]
+                if len(ids) != len(set(ids)):
+                    raise ValueError("duplicate summary theme entries")
+                return [[indexed[key] for key in group] for group in groups]
+
+            themes = self._validated(
+                "summary_plan",
+                {"entries": indexed},
+                "daily-summary:plan",
+                validate_themes,
+                None,
+                require_json=True,
+            )
+        selected = entries
+
+        def overview_entry(entry):
+            # Leave measured rows for fact review. The writer needs the
+            # qualitative boundary and the actions that connect the entries.
+            effects = entry.get("effects_and_limits")
+            if effects is None:
+                return entry
+            clauses = re.findall(r"[^。！？\n]+[。！？]?", effects)
+            return {
+                **entry,
+                "effects_and_limits": "".join(
+                    clause for clause in clauses if not _MEASUREMENT_IN_SUMMARY.search(clause)
+                ),
+            }
+
         def validate(text):
             validate_summary(text)
             if _MEASUREMENT_IN_SUMMARY.search(text):
                 raise ReportCheckFailed("summary_measurement_in_overview", {})
-            return text
+            paragraphs = re.split(r"\n\s*\n", text.strip())
+            max_chars = 135 if len(entries) == 1 else 350
+            max_paragraphs = 1 if len(entries) == 1 else 2
+            if len(text.strip()) > max_chars or len(paragraphs) > max_paragraphs:
+                raise ReportCheckFailed("summary_repeats_entry_detail", {})
+            return text.strip()
 
         fallback = "本日归纳生成待核查。本次已收录条目见各章。"
-        summary = self._validated(
-            "summary",
-            {"entries": entries},
-            "daily-summary",
-            validate,
-            fallback,
-            require_json=False,
-        )
+        if themes:
+
+            def validate_paragraph(text, group):
+                paragraph = validate(text)
+                if "\n" in paragraph or len(paragraph) > 210:
+                    raise ReportCheckFailed("summary_repeats_entry_detail", {})
+                lead = paragraph.split("。", 1)[0]
+                sources = _report_sources(group).values()
+                if any(
+                    phase.search(lead) and not all(phase.search(source) for source in sources)
+                    for phase in _SUMMARY_PHASES
+                ):
+                    raise ReportCheckFailed("summary_unshared_phase", {})
+                return paragraph
+
+            paragraphs = [
+                self._validated(
+                    "summary_theme",
+                    {"entries": [overview_entry(entry) for entry in group]},
+                    f"daily-summary:theme:{index}",
+                    lambda text, group=group: validate_paragraph(text, group),
+                    None,
+                    require_json=False,
+                )
+                for index, group in enumerate(themes, 1)
+            ]
+            accepted = [
+                (paragraph, group) for paragraph, group in zip(paragraphs, themes) if paragraph
+            ]
+            if accepted and sum(len(paragraph) for paragraph, _ in accepted) + 2 > 350:
+                accepted = accepted[:1]
+            summary = "\n\n".join(paragraph for paragraph, _ in accepted) or fallback
+            selected = [entry for _, group in accepted for entry in group]
+        else:
+            summary = self._validated(
+                "summary",
+                {"entries": [overview_entry(entry) for entry in entries]},
+                "daily-summary",
+                validate,
+                fallback,
+                require_json=False,
+            )
         if summary != fallback and "summary" not in self._fact_check(
-            "daily-summary:facts", {"summary": summary}, _report_sources(entries)
+            "daily-summary:facts", {"summary": summary}, _report_sources(selected)
         ):
             self.fallbacks.append(
                 {"stage": "daily-summary:facts", "reason": "source_fact_unconfirmed"}

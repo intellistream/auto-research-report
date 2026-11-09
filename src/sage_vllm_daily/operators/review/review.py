@@ -34,6 +34,7 @@ class ReviewAgentNode(_AgentNode):
                     self.connections[message.run_id],
                     profile=self.profile,
                     check_positive_relevance=self.targeted_rework,
+                    compact_legacy_groups=self.targeted_rework,
                 ),
                 message.budget,
             ),
@@ -121,6 +122,7 @@ def _targeted_rework_reason(message):
                 issue.target == "research"
                 and (
                     (issue.field, issue.claim) in anchored | searchable
+                    or _legacy_rule_anchor(message.card, issue, anchored)
                     or (
                         issue.field == "report_section"
                         and section is not None
@@ -133,3 +135,30 @@ def _targeted_rework_reason(message):
     ):
         return "unanchored_repair: a blocking issue has no actionable source anchor"
     return None
+
+
+def _legacy_rule_anchor(card, issue, anchored):
+    """Relate a rule diagnostic to the reviewed legacy performance assertion."""
+    if not isinstance(card, EvidenceCard) or issue.source != "rule":
+        return False
+    claim = card.analysis.performance_summary
+    if not claim or ("performance", claim) not in anchored:
+        return False
+    if issue.field == "conditions" and issue.issue_type == "condition_missing":
+        # RuleReview writes the exact claim followed by the missing condition.
+        return issue.claim.startswith(claim + "：")
+    if issue.field != "performance":
+        return False
+    if issue.issue_type == "number_mismatch":
+        prefix, separator, assertion = issue.claim.partition("：")
+        return bool(
+            separator
+            and prefix.startswith(("数字或单位无证据支持 [", "收益方向与基线/新值相反"))
+            and assertion.strip()
+            and assertion in claim
+        )
+    return (
+        issue.issue_type == "condition_missing"
+        and issue.claim.startswith("指标名称不完整：")
+        and issue.claim.endswith("：" + claim)
+    )

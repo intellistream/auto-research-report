@@ -11,8 +11,13 @@ from sage_vllm_daily.github_urls import base_repository_id
 from sage_vllm_daily.retrieval.candidate_policy import policy_limitations, select_candidates
 from sage_vllm_daily.retrieval.contracts import QueryTrace
 from sage_vllm_daily.retrieval.dispatch import collect_sources
-from sage_vllm_daily.retrieval.github_normalize import candidate_queries, normalize
+from sage_vllm_daily.retrieval.github_normalize import (
+    merged_in_window,
+    normalize,
+    scan_candidates,
+)
 from sage_vllm_daily.retrieval.http import ArchivedHTTP, CollectionError, next_link, utcnow
+from sage_vllm_daily.retrieval.search_query import build_query, interval_end
 
 LIMITATIONS = [
     "complete means the declared request plan completed, not exhaustive historical GitHub coverage.",
@@ -22,6 +27,12 @@ LIMITATIONS = [
     "Latest updated/closed timestamps do not enumerate all earlier edits or close/reopen transitions.",
     "Patch text is archived only when archive_pull_files is set; GitHub exposes per-file patch fragments that may be truncated, and an absent patch cannot distinguish binary files from size limits.",
 ]
+
+MERGED_SCOPE_LIMITATION = (
+    "Discovery covers pull requests merged inside the reporting window only; same-day "
+    "comments, reviews and commits on unmerged or earlier-merged pull requests are out "
+    "of scope, so `complete` does not mean the repository was quiet."
+)
 
 
 class GitHubCollector:
@@ -47,6 +58,10 @@ class GitHubCollector:
             reuse_roots=reuse_roots,
         )
 
+    @property
+    def merged_scope(self):
+        return self.session.source.discovery_scope == "merged"
+
     def view(self):
         """Projection handed to GitHub-only normalization."""
         return SimpleNamespace(
@@ -62,20 +77,25 @@ class GitHubCollector:
         return self.http.get(path, params, query_id=query_id, page_offset=offset)
 
     def search(self, repository, qualifier, start, end, parent=None):
+        """One search root or split child.
+
+        ``end`` is the interval's business end: exclusive under the merged scope, which
+        matches ``RetrievalRequest.window``, and inclusive for the legacy activity sweep,
+        which is what those archives already record.
+        """
+        exclusive = self.merged_scope
         trace = QueryTrace(
             query_id=self.ledger.next_id("github", "query"),
             repository=repository,
             qualifier=qualifier,
             start=start,
-            end_inclusive=end,
+            end_exclusive=end if exclusive else None,
+            end_inclusive=None if exclusive else end,
             parent_id=parent,
         )
         self.queries.append(trace)
 
-        def stamp(value):
-            return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        query = f"repo:{repository} is:pr {qualifier}:{stamp(start)}..{stamp(end)}"
+        query = build_query(repository, qualifier, start, end, exclusive=exclusive)
         target, params = (
             "/search/issues",
             {"q": query, "per_page": 100, "sort": "created", "order": "asc"},
@@ -108,20 +128,11 @@ class GitHubCollector:
                     if not isinstance(item, dict) or not isinstance(item.get("number"), int):
                         raise CollectionError("invalid_search_item", raw.response_id)
                     seen_items.add(item["number"])
-                if (
-                    count
-                    > (
-                        self.session.source.search_split_threshold
-                        or (
-                            100
-                            if self.session.source.candidate_policy == "performance-v1"
-                            else 1000
-                        )
-                    )
-                    or trace.incomplete_results
-                ):
+                if count > self.session.source.split_threshold or trace.incomplete_results:
                     seconds = int((end - start).total_seconds())
-                    if seconds < 1:
+                    # A half-open interval needs two whole seconds before both halves
+                    # remain non-empty; the inclusive sweep only needs one.
+                    if seconds < (2 if exclusive else 1):
                         raise CollectionError("search_truncated", raw.response_id)
                     try:
                         self.ledger.reserve_split()
@@ -131,7 +142,11 @@ class GitHubCollector:
                     trace.status = "split"
                     self.search(repository, qualifier, start, middle, trace.query_id)
                     self.search(
-                        repository, qualifier, middle + timedelta(seconds=1), end, trace.query_id
+                        repository,
+                        qualifier,
+                        middle if exclusive else middle + timedelta(seconds=1),
+                        end,
+                        trace.query_id,
                     )
                     return
                 target, params = next_link(raw, "/search/issues"), None
@@ -182,14 +197,15 @@ class GitHubCollector:
 
     def run(self):
         window = self.request.window
+        source = self.session.source
         start = window.start.astimezone(timezone.utc).replace(microsecond=0)
-        end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
+        end = interval_end(window.end_exclusive, exclusive=self.merged_scope)
         # Qualifier-major order: every repository gets its lifecycle queries before the
         # expensive `updated` sweep, so one busy repository cannot starve the other.
-        for qualifier in self.session.source.search_qualifiers:
-            for repository in self.session.source.repositories:
+        for qualifier in source.search_qualifiers:
+            for repository in source.repositories:
                 upper = (
-                    (self.session.source.discovery_cutoff or self.started).replace(microsecond=0)
+                    (source.discovery_cutoff or self.started).replace(microsecond=0)
                     if qualifier == "updated"
                     else end
                 )
@@ -199,23 +215,20 @@ class GitHubCollector:
                     )
                 self.search(repository, qualifier, start, upper)
 
-        if self.session.source.candidate_policy == "selected-v1":
-            self.http.archive.supplement_discovery(self.http, self.session.source)
-        candidates = candidate_queries(self.view(), self.root)
-        ordered, _ = select_candidates(self.view(), self.root, candidates)
+        if source.candidate_policy == "selected-v1":
+            self.http.archive.supplement_discovery(self.http, source)
+        scan = scan_candidates(self.view(), self.root)
+        ordered, _ = select_candidates(self.view(), self.root, scan.admitted)
 
         exhausted = False
+        # Counters for candidates a search returned but the detail did not admit. The
+        # per-candidate verdict is normalize()'s job, because replay must reach it from
+        # the same archived bytes; the collector only needs the aggregate for its note.
+        out_of_window = 0
+        unverified = 0
         for index, (repository, number) in enumerate(ordered):
             scope = f"github:pull:{repository}:{number}"
             if exhausted:
-                continue
-            try:
-                # Unique records share one run-wide budget with every other source.
-                self.ledger.reserve_record(scope)
-            except CollectionError as exc:
-                # One range failure, not one row per skipped candidate.
-                self.session.fail(f"github:pulls:remaining:{len(ordered) - index}", exc)
-                exhausted = True
                 continue
             path = f"/repos/{repository}/pulls/{number}"
             try:
@@ -225,6 +238,29 @@ class GitHubCollector:
             except CollectionError as exc:
                 self.session.fail(scope, exc)
                 continue
+            if self.merged_scope:
+                # Search is discovery only: the detail's merged_at admits the candidate.
+                if payload.get("number") != number:
+                    unverified += 1
+                    continue  # normalize() records the identity mismatch as a failure
+                try:
+                    in_window = merged_in_window(payload, window)
+                except ValueError:
+                    unverified += 1
+                    continue  # normalize() records invalid merged_at with its response
+                if not in_window:
+                    out_of_window += 1
+                    continue
+            try:
+                # Reserved only after the detail admitted it, so a search false positive
+                # cannot spend report capacity the other sources need. Replay recomputes
+                # the same count from the archived details, in this same order.
+                self.ledger.reserve_record(scope)
+            except CollectionError as exc:
+                # One range failure, not one row per skipped candidate.
+                self.session.fail(f"github:pulls:remaining:{len(ordered) - index}", exc)
+                exhausted = True
+                continue
             endpoints = [
                 f"/repos/{repository}/issues/{number}/timeline",
                 f"/repos/{repository}/issues/{number}/comments",
@@ -232,7 +268,7 @@ class GitHubCollector:
                 path + "/comments",
                 path + "/commits",
             ]
-            if self.session.source.archive_pull_files:
+            if source.archive_pull_files:
                 endpoints.append(path + "/files")
             for endpoint in endpoints:
                 try:
@@ -250,9 +286,22 @@ class GitHubCollector:
         self.session.discoveries = discoveries
         self.session.failures.extend(failures)
         self.session.coverage_limitations.extend(LIMITATIONS)
-        self.session.coverage_limitations.extend(
-            policy_limitations(self.session.source, discoveries)
-        )
+        if self.merged_scope:
+            self.session.coverage_limitations.append(MERGED_SCOPE_LIMITATION)
+        if scan.excluded or out_of_window:
+            self.session.coverage_limitations.append(
+                f"{len(scan.excluded)} search candidates carried a merge time outside the "
+                f"window and were not fetched; {out_of_window} more were excluded after "
+                "their detail disagreed with that reading. The search qualifier is "
+                "discovery, the detail timestamp is the authority."
+            )
+        if unverified:
+            self.session.coverage_limitations.append(
+                f"{unverified} search candidates were rejected by their own detail — it named "
+                "another pull request, or carried an unusable merged_at. Each is a failure in "
+                "failures.jsonl and none of them is a record."
+            )
+        self.session.coverage_limitations.extend(policy_limitations(source, discoveries))
         self.session.authentication_mode = self.http.authentication_mode
         self.session.completed_scopes = self._completed_roots()
 

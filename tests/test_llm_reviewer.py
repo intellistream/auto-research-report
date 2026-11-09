@@ -689,6 +689,33 @@ def test_legacy_whole_unit_text_preserved(snapshot, annotation, card):
     assert set(request_payload(requests[0])["card"]) == {"title", "origin"}
 
 
+def test_compact_legacy_review_keeps_each_assertion_and_relevance_checked(
+    snapshot, annotation, card
+):
+    analysis = Analysis.model_validate(annotation)
+    analysis.performance_summary = "Latency improved in the fixture."
+    analysis.limitations = ["Only the fixture was measured."]
+    legacy = EvidenceCard(
+        event=snapshot.events[0],
+        analysis=analysis,
+        analysis_source="fixture",
+        evidence_items=card.evidence_items,
+    )
+    requests = []
+    with connection([supported, supported], requests) as client:
+        verdict = LLMReviewer(
+            client, check_positive_relevance=True, compact_legacy_groups=True
+        ).review(legacy, budget=Budget(legacy.card_id, round=legacy.round))
+    assert [request_payload(r)["group"] for r in requests] == ["R1", "F1"]
+    assert {row.field for row in verdict.claim_checks} == {
+        "relevance",
+        "problem",
+        "mechanism",
+        "performance",
+        "limitations",
+    }
+
+
 def test_null_conditions_and_no_measurement_reason(card):
     card.measurements[0].conditions.hardware = None
     verdict, requests = run(card, fixture_replies())

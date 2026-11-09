@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from functools import partial
 
 import httpx
@@ -108,10 +109,23 @@ def test_complete_gate_rejects_partial_after_checkpoint_exists(tmp_path):
 
 
 def test_partial_archive_without_any_attempt_still_replays(tmp_path):
+    from sage_vllm_daily.retrieval.contracts import (
+        Budget,
+        GitHubSource,
+        RetrievalRequest,
+        Window,
+    )
     from sage_vllm_daily.retrieval.pipeline import run_collection
     from sage_vllm_daily.retrieval.storage import replay_collection
 
-    path = run_collection(request(max_pages=1), tmp_path, collector=local_collect)
+    # One page of budget, two repositories: the second scope is planned and never
+    # attempted, which is the case this test exists for.
+    req = RetrievalRequest(
+        window=Window.for_day(date(2026, 10, 24)),
+        sources=[GitHubSource(repositories=["vllm-project/vllm", "vllm-project/vllm-ascend"])],
+        budget=Budget(max_pages=1),
+    )
+    path = run_collection(req, tmp_path, collector=local_collect)
     bundle = replay_collection(path)
     assert bundle.status == "partial"
     assert any(query.status == "partial" and not query.response_ids for query in bundle.queries)
