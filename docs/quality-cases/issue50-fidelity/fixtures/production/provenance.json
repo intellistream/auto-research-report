@@ -1,0 +1,18 @@
+{
+  "run_id": "40382396a62c",
+  "created_at": "2026-11-07T10:32:32.432738+08:00",
+  "report_date": "2026-11-04",
+  "timezone": "Asia/Shanghai",
+  "source_sha256": "4df6dae4d9fc27b85d7a09ea80b1903b0c4a578fe7ab6752ae2aa9ef2539a17d",
+  "sage_version": "0.3.2.4",
+  "model": "LongCat-2.5",
+  "review_mode": "rule_and_llm",
+  "review_guard": {
+    "max_rounds": 2,
+    "max_tokens_per_card": 65536,
+    "max_tool_calls_per_card": 8,
+    "max_seconds_per_card": 240.0,
+    "no_progress_rounds": 2
+  },
+  "review_strategy": "targeted_rework"
+}

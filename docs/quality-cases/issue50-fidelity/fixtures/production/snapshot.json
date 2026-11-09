@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "collection_complete": true,
+  "collection_notes": [
+    "固定验证输入，使用四个 PR 的历史原始正文。"
+  ],
+  "events": [
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm:62647",
+      "repository": "vllm-project/vllm",
+      "pr_number": 62647,
+      "title": "[Bugfix][Frontend] Materialize DeepSeek V4.1 content iterators before deepcopy",
+      "url": "https://github.com/vllm-project/vllm/pull/62647",
+      "event_type": "merged",
+      "occurred_at": "2026-11-04T02:21:49Z",
+      "observed_at": "2026-11-05T01:31:14.243819Z",
+      "status": "merged",
+      "body": "## Overview\r\n\r\nFix DeepSeek V4.1 chat requests whose message `content` is an empty array. Before this change, both streaming and non-streaming requests can fail before generation:\r\n\r\n```json\r\n{\r\n  \"model\": \"deepseek-ai/DeepSeek-V4.1-Flash\",\r\n  \"messages\": [{\"role\": \"user\", \"content\": []}],\r\n  \"stream\": false\r\n}\r\n```\r\n\r\nThe non-streaming request returns HTTP 400; the streaming request emits an error SSE. The underlying exception is:\r\n\r\n```text\r\nTypeError: cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object\r\n```\r\n\r\nAfter `ChatCompletionRequest` validation, `content=[]` can remain a Pydantic `ValidatorIterator`. DeepSeek V4.1’s message normalization deep-copies the messages, which raises this exception.\r\n\r\n## Claims\r\n\r\n- Materializing iterator-form `content` before the deep copy allows the affected request to render.\r\n- Saving the resulting list in the message allows repeated rendering without consuming a one-shot iterator.\r\n- The change is confined to the DeepSeek V4.1 tokenizer. General request validation and `tool_calls` handling are unchanged.\r\n\r\n## Validation\r\n\r\n- Reproduced the failure with streaming and non-streaming `content=[]` requests before the fix.\r\n- Added regression coverage for empty content in both modes, text content parts, repeated rendering, and request JSON serialization.\r\n- `python -m pytest --noconftest tests/tokenizers_/test_deepseek_v41.py -q` — **48 passed**.\r\n- Ruff check and format check passed.\r\n\r\n## Details\r\n\r\nThe fix converts `content` to a list only when it is an iterator, immediately before `_normalize_messages()` calls `copy.deepcopy(messages)`. Existing string and list content follows the previous path. Related materialization fixes for `tool_calls` do not cover this `content=[]` case.\r\n",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm:59383",
+      "repository": "vllm-project/vllm",
+      "pr_number": 59383,
+      "title": "[Bugfix][KV Offload] Return lazily offloaded GPU blocks to the eviction end",
+      "url": "https://github.com/vllm-project/vllm/pull/59383",
+      "event_type": "merged",
+      "occurred_at": "2026-11-04T11:47:13Z",
+      "observed_at": "2026-11-05T01:31:15.608435Z",
+      "status": "merged",
+      "body": "## Purpose\r\n\r\nIn lazy mode, SimpleCPUOffloadScheduler offloads the cached blocks at the eviction end of the GPU free queue, then releases them with free_blocks, which appends cached blocks as most recently used. The blocks the CPU now holds outlive fresher blocks it doesn't hold, so the allocator evicts those instead. The scan keeps offloading new blocks, and the CPU cache turns over faster than it can serve hits.\r\n\r\n* Adds evict_first to BlockPool.free_blocks (off by default) to free cached blocks to the front of the queue.\r\n* Lazy store completion uses it, eager mode and abandoned stores are unchanged.\r\n* Adds test_lazy_store_returns_blocks_to_eviction_end, which fails without the fix.\r\n\r\n## Test Plan\r\n\r\nRegression test fails on `main`\r\n\r\n```bash\r\npytest tests/v1/simple_kv_offload/test_scheduler.py -k test_lazy_store_returns_blocks_to_eviction_end\r\n```\r\n\r\nThe bug only affects throughput when the lazy CPU tier is smaller than the GPU KV cache, and the GPU free queue is\r\nmuch longer than one lazy scan (for example `2 × max_num_batched_tokens` tokens). \r\n\r\nWith a small GPU cache, each scan covers the whole free queue, so block order doesn't matter: in a run with a 1,024-block GPU cache on one L4, `main` and this branch served the same CPU hits.\r\n\r\n## Test Result\r\n\r\n## AI assistance\r\n\r\nClaude helped with debugging this problem and wrote the fix, the code changes were reviewed by a human",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm-ascend:20857",
+      "repository": "vllm-project/vllm-ascend",
+      "pr_number": 20857,
+      "title": "[Bugfix] Fix  310p import error",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20857",
+      "event_type": "merged",
+      "occurred_at": "2026-11-04T05:01:12Z",
+      "observed_at": "2026-11-05T00:35:58.847874Z",
+      "status": "merged",
+      "body": "### What this PR does / why we need it?\r\n\r\nThis PR fixes an import error on Ascend 310P by correcting the imported function name from `apply_top_k_top_p_npu` to `apply_top_k_top_p` in `vllm_ascend/_310p/worker/v2/sample/__init__.py` and `vllm_ascend/_310p/worker/v2/sampler.py`. The function `apply_top_k_top_p_npu` does not exist in `vllm_ascend.worker.v2.sample.apply_top_k_top_p`, which instead exports `apply_top_k_top_p`.\r\n\r\n### Does this PR introduce _any_ user-facing change?\r\n\r\nNo.\r\n\r\n### How was this patch tested?\r\n\r\nCI passed with existing tests.\r\n\r\n---\r\n\r\n### Checklist\r\n\r\n#### Testing\r\n\r\n- [ ] **Boundary / edge-case coverage**: I reviewed whether this change involves\r\n  boundary conditions (e.g. empty input, single/zero element, min/max values,\r\n  off-by-one, sequence-length limits, integer overflow). Where applicable, I\r\n  added unit tests covering these edge cases in `tests/ut/` or `tests/e2e/`.\r\n- [ ] **Regression test**: If this PR fixes a bug, I added a regression test\r\n  that would fail without the fix.\r\n- [ ] **Error / failure path coverage**: I covered abnormal paths (exceptions,\r\n  timeouts, out-of-range, division by zero) in addition to the happy path.\r\n- [ ] **Meaningful & reliable tests**: New tests assert real behavior and are\r\n  not written merely to satisfy CI.\r\n- [ ] **Performance impact**: If this PR touches a performance-sensitive path,\r\n  I attached benchmark results and added performance regression tests.\r\n\r\n\n- vLLM main: https://github.com/vllm-project/vllm/commit/24420b7a341af37a9bc3186e6fc6062512e0aa58\n",
+      "provenance": "github"
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "github:pull:vllm-project/vllm:65423",
+      "repository": "vllm-project/vllm",
+      "pr_number": 65423,
+      "title": "[Perf][Startup] Keep openai out of import vllm.config via lazy ToolServer import",
+      "url": "https://github.com/vllm-project/vllm/pull/65423",
+      "event_type": "merged",
+      "occurred_at": "2026-11-03T18:21:45Z",
+      "observed_at": "2026-11-05T01:09:19.397647Z",
+      "status": "merged",
+      "body": "\n\n## Overview\n\nEvery vLLM process imports `vllm.config`, and `vllm.config.reasoning` → `vllm.reasoning` → `abs_reasoning_parsers` imports `vllm.entrypoints.mcp.tool_server` at module level, which pulls in `openai` and `openai_harmony`. `ToolServer` is only used in a type annotation there, so this PR moves the import under `TYPE_CHECKING`. This is the \"`vllm.config.reasoning` → `entrypoints.mcp` → `openai.types`\" item in #59433, and the PR extends `tests/standalone_tests/lazy_imports.py` as the issue proposes.\n\n## Claims\n\n- `import vllm.config` no longer imports `openai` / `openai_harmony` (524 modules before, 0 after on CPU; checked on CUDA as well).\n- `vllm.config.reasoning` cumulative import time drops from ~310-440 ms to ~6-9 ms (`python -X importtime -c \"import vllm.config\"`, CPU, 3 runs).\n- `tests/standalone_tests/lazy_imports.py` now fails if `import vllm.config` imports `openai` again (see the CI note below).\n\n## Validation\n\n```bash\npython3 tests/standalone_tests/lazy_imports.py\npytest tests/reasoning\n```\n\n```text\n# main\nvllm/config/__init__.py:43 from vllm.config.reasoning import ReasoningConfig\nvllm/config/reasoning.py:8 from vllm.reasoning import ReasoningParserManager\nvllm/reasoning/__init__.py:4 from vllm.reasoning.abs_reasoning_parsers import ...\nvllm/reasoning/abs_reasoning_parsers.py:10 from vllm.entrypoints.mcp.tool_server import ToolServer\nvllm/entrypoints/mcp/tool_server.py:9 from vllm.entrypoints.mcp.tool import ...\nvllm/entrypoints/mcp/tool.py:8 from openai.types.responses ...\nModuleNotFoundError: No module named 'openai.types'; 'openai' is not a package\nexit 1\n\n# this PR\nexit 0\n```\n\nSame result on CPU (macOS, `VLLM_TARGET_DEVICE=cpu`) and on 1x NVIDIA B300 with vLLM nightly `76c6f3f2a` (both touched files are identical to this branch's base). After `import vllm.config`, `\"openai\" in sys.modules` is `True` on main and `False` with this PR on both.\n\n| `-X importtime`, CPU, ms (3 runs) | main | this PR |\n|---|---|---|\n| `vllm.config.reasoning` cumulative | 439 / 408 / 310 | 5.6 / 6.5 / 9.2 |\n| `import vllm.config` total | 4987 / 4705 / 4395 | 4364 / 4071 / 3864 |\n\n`pytest tests/reasoning` on CPU: 485 passed on main and with this PR. `ruff check`, `ruff format --check` and `pre-commit run --files` pass on the changed files.\n\n## Details\n\n- `abs_reasoning_parsers.py` has no `from __future__ import annotations`, so the one annotation that uses `ToolServer` (`prepare_structured_tag`) is quoted. Nothing in the file uses `ToolServer` at runtime.\n- `lazy_imports.py` blocks `openai` the same way it blocks `cv2`, and adds `import vllm.config`, since `import vllm` alone does not import the config package.\n- The API server still imports `openai` through the OpenAI entrypoints; this only keeps it out of the shared config import that EngineCore and workers also pay for.\n- CI: `lazy_imports.py` currently runs only in the `(CPU) Params, Env, Tokenizers, Parser` job, which is commented out in `.buildkite/test_areas/misc.yaml` (disabled by #63609). #64414 restores it. I left the Buildkite config alone to keep this PR small.\n- Not a duplicate: no open PR touches `abs_reasoning_parsers.py` or blocks `openai` in `lazy_imports.py`. #57310 also adds lines after `import vllm  # noqa` in `lazy_imports.py`, so whichever lands second needs a trivial rebase.\n\nAI assistance: Claude Code was used to draft the change, the test and this description. I reviewed the changes, the measurements and the test results before submitting.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n",
+      "provenance": "github"
+    }
+  ]
+}

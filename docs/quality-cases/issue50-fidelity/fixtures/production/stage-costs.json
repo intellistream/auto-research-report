@@ -1,0 +1,122 @@
+{
+  "github:pull:vllm-project/vllm-ascend:20857": {
+    "AnalyzeEvents": {
+      "model_calls": 2,
+      "tool_calls": 0,
+      "tokens": 4939,
+      "estimated_calls": 0,
+      "model_seconds": 12.297
+    },
+    "ReviewAgentNode": {
+      "model_calls": 10,
+      "tool_calls": 0,
+      "tokens": 28093,
+      "estimated_calls": 0,
+      "model_seconds": 28.965
+    },
+    "ResearchAgentNode": {
+      "model_calls": 1,
+      "tool_calls": 0,
+      "tokens": 1964,
+      "estimated_calls": 0,
+      "model_seconds": 3.687
+    },
+    "SearchAgentNode": {
+      "model_calls": 0,
+      "tool_calls": 0,
+      "tokens": 0,
+      "estimated_calls": 0,
+      "model_seconds": 0
+    }
+  },
+  "github:pull:vllm-project/vllm:59383": {
+    "AnalyzeEvents": {
+      "model_calls": 9,
+      "tool_calls": 0,
+      "tokens": 31441,
+      "estimated_calls": 0,
+      "model_seconds": 79.994
+    },
+    "ReviewAgentNode": {
+      "model_calls": 4,
+      "tool_calls": 0,
+      "tokens": 11686,
+      "estimated_calls": 0,
+      "model_seconds": 11.255
+    },
+    "ResearchAgentNode": {
+      "model_calls": 0,
+      "tool_calls": 0,
+      "tokens": 0,
+      "estimated_calls": 0,
+      "model_seconds": 0
+    },
+    "SearchAgentNode": {
+      "model_calls": 0,
+      "tool_calls": 0,
+      "tokens": 0,
+      "estimated_calls": 0,
+      "model_seconds": 0
+    }
+  },
+  "github:pull:vllm-project/vllm:62647": {
+    "AnalyzeEvents": {
+      "model_calls": 8,
+      "tool_calls": 0,
+      "tokens": 31835,
+      "estimated_calls": 0,
+      "model_seconds": 75.72
+    },
+    "ReviewAgentNode": {
+      "model_calls": 4,
+      "tool_calls": 0,
+      "tokens": 12052,
+      "estimated_calls": 0,
+      "model_seconds": 14.576
+    },
+    "ResearchAgentNode": {
+      "model_calls": 0,
+      "tool_calls": 0,
+      "tokens": 0,
+      "estimated_calls": 0,
+      "model_seconds": 0
+    },
+    "SearchAgentNode": {
+      "model_calls": 0,
+      "tool_calls": 0,
+      "tokens": 0,
+      "estimated_calls": 0,
+      "model_seconds": 0
+    }
+  },
+  "github:pull:vllm-project/vllm:65423": {
+    "AnalyzeEvents": {
+      "model_calls": 4,
+      "tool_calls": 0,
+      "tokens": 16754,
+      "estimated_calls": 0,
+      "model_seconds": 68.454
+    },
+    "ReviewAgentNode": {
+      "model_calls": 5,
+      "tool_calls": 0,
+      "tokens": 20050,
+      "estimated_calls": 0,
+      "model_seconds": 15.281
+    },
+    "ResearchAgentNode": {
+      "model_calls": 0,
+      "tool_calls": 0,
+      "tokens": 0,
+      "estimated_calls": 0,
+      "model_seconds": 0
+    },
+    "SearchAgentNode": {
+      "model_calls": 0,
+      "tool_calls": 0,
+      "tokens": 0,
+      "estimated_calls": 0,
+      "model_seconds": 0
+    }
+  }
+}

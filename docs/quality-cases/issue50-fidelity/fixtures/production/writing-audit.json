@@ -1,0 +1,90 @@
+[
+  {
+    "card_id": "github:pull:vllm-project/vllm:65423",
+    "input_digest": "f225bf5da0c11a45a636db8c55eeea0ba478dbb2d5f61b65f8d4f335ca0bc5bd",
+    "status": "failed",
+    "error_code": "translation_identifier_changed",
+    "limits": {
+      "max_tokens": 40000,
+      "max_seconds": 300.0,
+      "request_timeout_seconds": 90.0,
+      "max_source_characters": 32000,
+      "max_calls": 10,
+      "max_repairs": 1
+    },
+    "usage": {
+      "tokens": 10108,
+      "tool_calls": 0,
+      "seconds": 50.479132700013
+    },
+    "model": "LongCat-2.5",
+    "calls": 2,
+    "policy": "object-relations-v6"
+  },
+  {
+    "card_id": "github:pull:vllm-project/vllm:62647",
+    "input_digest": "af4a12d7cbb57cc60fbca1e0e0e4c2f6155dfd0246c012895047c04c43a8d005",
+    "status": "failed",
+    "error_code": "untranslated_narrative",
+    "limits": {
+      "max_tokens": 40000,
+      "max_seconds": 300.0,
+      "request_timeout_seconds": 90.0,
+      "max_source_characters": 32000,
+      "max_calls": 10,
+      "max_repairs": 1
+    },
+    "usage": {
+      "tokens": 26944,
+      "tool_calls": 0,
+      "seconds": 63.47139009999228
+    },
+    "model": "LongCat-2.5",
+    "calls": 6,
+    "policy": "object-relations-v5"
+  },
+  {
+    "card_id": "github:pull:vllm-project/vllm-ascend:20857",
+    "input_digest": "fc750dcdc42022a925c666e2a3444304a8589409e1d097eabb12fb67fff60d10",
+    "status": "skipped",
+    "error_code": "ineligible",
+    "limits": {
+      "max_tokens": 40000,
+      "max_seconds": 300.0,
+      "request_timeout_seconds": 90.0,
+      "max_source_characters": 32000,
+      "max_calls": 10,
+      "max_repairs": 1
+    },
+    "usage": {
+      "tokens": 0,
+      "tool_calls": 0,
+      "seconds": 2.800006768666208e-06
+    },
+    "model": null,
+    "calls": 0,
+    "policy": "object-relations-v5"
+  },
+  {
+    "card_id": "github:pull:vllm-project/vllm:59383",
+    "input_digest": "7e13af3c57e24a137a5a1c4003bdc8e0bf4f345b8a090275c09cac1d9cfd8d8b",
+    "status": "failed",
+    "error_code": "source_coverage_rejected",
+    "limits": {
+      "max_tokens": 40000,
+      "max_seconds": 300.0,
+      "request_timeout_seconds": 90.0,
+      "max_source_characters": 32000,
+      "max_calls": 10,
+      "max_repairs": 1
+    },
+    "usage": {
+      "tokens": 26606,
+      "tool_calls": 0,
+      "seconds": 62.50163860000612
+    },
+    "model": "LongCat-2.5",
+    "calls": 7,
+    "policy": "object-relations-v5"
+  }
+]

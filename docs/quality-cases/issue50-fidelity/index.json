@@ -1,0 +1,133 @@
+{
+  "report_baseline": {
+    "commit": "0accdd01601ffd2eb9d032f661ccf740d01a099b",
+    "source_tree": "3b83735a281beb93c0f453543ce55908a1cc7545",
+    "config_tree": "ca907a4e44abd8933ec12e0a2f2a8ef4cc71422d"
+  },
+  "historical_report_commits": {
+    "production": "6d2f771f6ee2c9560b01e03c3921f52d044cab2d",
+    "comparison": "098b5152dcbdf790c5b37b5305d584b377c227f3"
+  },
+  "files": {
+    "adjudication.md": {
+      "sha256": "18a10f6781d791ed052d01d10c3f5441945f28285bb62848e167a61939dcc7b5",
+      "origins": {
+        "逐条核对.md": "18a10f6781d791ed052d01d10c3f5441945f28285bb62848e167a61939dcc7b5"
+      }
+    },
+    "fixtures/comparison/grouping-cost.json": {
+      "sha256": "8ac2d1597e9adb4d4944886ca1475d65acc5d8b1d514dcdaba2c7d5bc554141a",
+      "origins": {
+        "fixtures/comparison/report-trace.jsonl": "274718dd34d45cea0dbce2d46c66172cb31e5b1bc01588ce9807931e54c9b604"
+      }
+    },
+    "fixtures/comparison/report.json": {
+      "sha256": "1ddc301e3004012f50bf9f092e153914150958526214c22533372e62880c4a95",
+      "origins": {
+        "fixtures/comparison/report.json": "1ddc301e3004012f50bf9f092e153914150958526214c22533372e62880c4a95"
+      }
+    },
+    "fixtures/comparison/responses.json": {
+      "sha256": "6a341a5accbe1c112d5987bc242142de7c9065ed4f5a9e3053f140f768976171",
+      "origins": {
+        "fixtures/comparison/responses.json": "6a341a5accbe1c112d5987bc242142de7c9065ed4f5a9e3053f140f768976171"
+      }
+    },
+    "fixtures/expected/analysis-failures.json": {
+      "sha256": "a5338d955b09046ec0b16f3a9625b7955c763aae07dc722e474e6078745f932f",
+      "origins": {
+        "run/report/analysis-failures.json": "a5338d955b09046ec0b16f3a9625b7955c763aae07dc722e474e6078745f932f"
+      }
+    },
+    "fixtures/expected/pending.json": {
+      "sha256": "e44417a2a6b8815f28fff9e1873ac418e470ee1fe3cf87d78cacea8367623742",
+      "origins": {
+        "run/report/pending.json": "e44417a2a6b8815f28fff9e1873ac418e470ee1fe3cf87d78cacea8367623742"
+      }
+    },
+    "fixtures/holdout/provenance.json": {
+      "sha256": "dd7bb2bda8c7bd464c761a5a8a5af089158ac8d6314fb872e20185aed3c34096",
+      "origins": {
+        "fixtures/holdout/manifest.json": "b10dd78720268b564c9af560047483520dd34cbb7df59ae8296ab89c10ec73ea"
+      }
+    },
+    "fixtures/holdout/source.json": {
+      "sha256": "a2aba8ae925cddbef54b1ee016247431a515244853c934c6b0f5e418f04fa6b0",
+      "origins": {
+        "fixtures/holdout/source.json": "a2aba8ae925cddbef54b1ee016247431a515244853c934c6b0f5e418f04fa6b0"
+      }
+    },
+    "fixtures/holdout/vllm-63927.json": {
+      "sha256": "63694ab8a46c8be35eea7a4bdb33990657a785b3f810652fb9cffdc02028d9ec",
+      "origins": {
+        "fixtures/holdout/vllm-63927.json": "c8b6afe88971ee7486504af15e5a4b9992def1a60d38bbee3735439f48f4d365"
+      }
+    },
+    "fixtures/production/analysis-failures.json": {
+      "sha256": "a5338d955b09046ec0b16f3a9625b7955c763aae07dc722e474e6078745f932f",
+      "origins": {
+        "fixtures/production/analysis-failures.json": "a5338d955b09046ec0b16f3a9625b7955c763aae07dc722e474e6078745f932f"
+      }
+    },
+    "fixtures/production/cards.jsonl": {
+      "sha256": "1c1ebf6cb1ce39ee8292b7d04215970af0bc24b7f540a74eb1e86a37d906c6a9",
+      "origins": {
+        "fixtures/production/cards.jsonl": "1c1ebf6cb1ce39ee8292b7d04215970af0bc24b7f540a74eb1e86a37d906c6a9"
+      }
+    },
+    "fixtures/production/grouping-cost.json": {
+      "sha256": "d1318460c5213b45ca559d6fc0c8c451c5ceb9ba484bf1bfdd8211421f3da7ea",
+      "origins": {
+        "fixtures/production/report-trace.jsonl": "d300568e595a04b2f982fef7ddc4448892d5ab07d556d6a3dc634d71f105f516"
+      }
+    },
+    "fixtures/production/provenance.json": {
+      "sha256": "dac08f13ef7201e277d1ee70bfe240356b96e80be2ee43a50ef9fd80839dc6d7",
+      "origins": {
+        "fixtures/production/manifest.json": "73a966f7687246d08c4aa6199c4de4bfd17948e669c06844b47d18b6b4fcddea"
+      }
+    },
+    "fixtures/production/report.json": {
+      "sha256": "ce68b4fa3a875a1f6b7d3f4a76d72fd9fd3b746058474c9d8a9b4089eb446637",
+      "origins": {
+        "fixtures/production/report.json": "ce68b4fa3a875a1f6b7d3f4a76d72fd9fd3b746058474c9d8a9b4089eb446637"
+      }
+    },
+    "fixtures/production/report.md": {
+      "sha256": "3fbcb1a68f76c8e30c484bcca1f0d4f6f8825604c4895d9b691cdea17a528b45",
+      "origins": {
+        "fixtures/production/report.md": "3fbcb1a68f76c8e30c484bcca1f0d4f6f8825604c4895d9b691cdea17a528b45"
+      }
+    },
+    "fixtures/production/responses.json": {
+      "sha256": "ffadf12db8e440c77e0b04fca373e60ed7040f7825722078b8bf669ac17ec3e3",
+      "origins": {
+        "fixtures/production/responses.json": "ffadf12db8e440c77e0b04fca373e60ed7040f7825722078b8bf669ac17ec3e3"
+      }
+    },
+    "fixtures/production/review-rounds.json": {
+      "sha256": "46057bc4a4a19135803f070232381cb19803d005a85ea821084da6f1e02fd66a",
+      "origins": {
+        "fixtures/production/review_log.jsonl": "8e9f98bd6ca9c60af11b82b4068980c71fd8b788ce433eaf9fad58228fd7f91e"
+      }
+    },
+    "fixtures/production/snapshot.json": {
+      "sha256": "4df6dae4d9fc27b85d7a09ea80b1903b0c4a578fe7ab6752ae2aa9ef2539a17d",
+      "origins": {
+        "fixtures/production/snapshot.json": "4df6dae4d9fc27b85d7a09ea80b1903b0c4a578fe7ab6752ae2aa9ef2539a17d"
+      }
+    },
+    "fixtures/production/stage-costs.json": {
+      "sha256": "28d3198426b4689cf43a0ba899faa4baed3fdc1c6bc638c30ccb8adcf9fb221e",
+      "origins": {
+        "fixtures/production/trace.jsonl": "fd14bff32953653c9b58cf050cdb1941a6bcca77b6a7fea2a4d8cc36a4430192"
+      }
+    },
+    "fixtures/production/writing-audit.json": {
+      "sha256": "c07873413af9b26ee9f86033b74e3c3afde0b70cf4b72da0744a5165196671b8",
+      "origins": {
+        "fixtures/production/writing-audit.json": "62b0949429991b2296986d0450b6ff24ba53152f222254884b7f0cf69f828ddf"
+      }
+    }
+  }
+}

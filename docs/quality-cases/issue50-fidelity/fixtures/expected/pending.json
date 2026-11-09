@@ -1,0 +1,57 @@
+[
+  {
+    "card_id": "github:pull:vllm-project/vllm-ascend:20857",
+    "title": "[Bugfix] Fix  310p import error",
+    "source_url": "https://github.com/vllm-project/vllm-ascend/pull/20857",
+    "status": "escalated",
+    "body": null,
+    "facts": {},
+    "quotes": [],
+    "unresolved": [
+      "升级原因：max_rounds: review safety ceiling reached",
+      "unsupported (major)；claim：{\"reason\":\"改动对象是采样器对采样函数的导入，属常规模型计算路径，归 decode。\",\"section_id\":\"decode\",\"taxonomy_version\":\"inference-v2\"}；原因：缺少支持证据或完整的结论审查",
+      "同一来源事件链仍有未放行卡片。",
+      "报告栏目缺失或尚未确认。"
+    ],
+    "ranking_reason": null
+  },
+  {
+    "card_id": "github:pull:vllm-project/vllm:65423",
+    "title": "[Perf][Startup] Keep openai out of import vllm.config via lazy ToolServer import",
+    "source_url": "https://github.com/vllm-project/vllm/pull/65423",
+    "status": "auto_passed",
+    "body": null,
+    "facts": {},
+    "quotes": [],
+    "unresolved": [
+      "正文生成失败：translation_identifier_changed"
+    ],
+    "ranking_reason": null
+  },
+  {
+    "card_id": "github:pull:vllm-project/vllm:62647",
+    "title": "[Bugfix][Frontend] Materialize DeepSeek V4.1 content iterators before deepcopy",
+    "source_url": "https://github.com/vllm-project/vllm/pull/62647",
+    "status": "auto_passed",
+    "body": null,
+    "facts": {},
+    "quotes": [],
+    "unresolved": [
+      "正文生成失败：untranslated_narrative"
+    ],
+    "ranking_reason": null
+  },
+  {
+    "card_id": "github:pull:vllm-project/vllm:59383",
+    "title": "[Bugfix][KV Offload] Return lazily offloaded GPU blocks to the eviction end",
+    "source_url": "https://github.com/vllm-project/vllm/pull/59383",
+    "status": "auto_passed",
+    "body": null,
+    "facts": {},
+    "quotes": [],
+    "unresolved": [
+      "正文生成失败：source_coverage_rejected"
+    ],
+    "ranking_reason": null
+  }
+]
