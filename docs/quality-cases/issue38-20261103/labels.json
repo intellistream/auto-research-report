@@ -1,0 +1,144 @@
+{
+  "date": "2026-11-03",
+  "window": "Asia/Shanghai, half-open day",
+  "source": "archived search + detail + changed-file listing for the 2026-11-03 capture",
+  "note": "Human reading of the original body and the changed-file list. This is a labelled sample for Issue #49 acceptance, not a full gold set: it covers the disputed cases and a few clear positives and negatives so a regression can be spotted, and it must not be reported as recall.",
+  "items": [
+    {
+      "repository": "vllm-project/vllm",
+      "number": 62966,
+      "label": "irrelevant",
+      "object": "EngineCore request admission, watermark config",
+      "action": "Adds an opt-in enforce flag so a deployment can override request-level watermark opt-outs, and warns once when it does",
+      "basis": "The action changes which requests are watermarked, not what they cost. No compute, memory, synchronisation, communication or scheduling change is described. Touching the scheduler is the location, not the mechanism.",
+      "files": [
+        "vllm/config/vllm.py",
+        "vllm/config/watermarking.py",
+        "vllm/v1/core/sched/scheduler.py",
+        "vllm/v1/engine/core.py",
+        "vllm/v1/metrics/stats.py"
+      ]
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 61194,
+      "label": "irrelevant",
+      "object": "Watermark sampling in the GPU sampler and speculative decoding",
+      "action": "Uses ordinary sampling for the first context_width output tokens until a complete generated-token context exists",
+      "basis": "A numerical-correctness fix in the watermark path. Detection behaviour and PRF mappings are preserved, and nothing about throughput, latency, memory or availability is claimed or implied.",
+      "files": [
+        "vllm/v1/watermarking/gpu_sampler.py",
+        "vllm/v1/watermarking/spec_decode.py",
+        "vllm/v1/worker/gpu/sample/watermark.py",
+        "vllm/v1/worker/gpu/spec_decode/rejection_sampler.py"
+      ]
+    },
+    {
+      "repository": "vllm-project/vllm-ascend",
+      "number": 20348,
+      "label": "irrelevant",
+      "object": "AscendStore KV pool scheduler",
+      "action": "Extracts a shared base scheduler and moves in-flight save bookkeeping into its own tracker",
+      "basis": "The body states it is an internal refactor intended to preserve existing transfer behaviour, with no benchmark. An equivalent refactor is not an optimisation; if it were not equivalent that would be a defect, not a performance item.",
+      "files": [
+        "vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/pool_scheduler.py",
+        "vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/layerwise/pool_scheduler.py",
+        "vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/in_flight_save_blocks.py",
+        "vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/ascend_store_connector.py"
+      ]
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 65245,
+      "label": "irrelevant",
+      "object": "Benchmark client dataset loading",
+      "action": "Stops applying the client-side chat template when the backend already applies it",
+      "basis": "Fixes a double-templating bug in the measurement tool. It changes the token counts a benchmark reports, not the cost of serving. Same class as the benchmark-client fixes already excluded.",
+      "files": [
+        "vllm/benchmarks/datasets/datasets.py"
+      ]
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 64312,
+      "label": "irrelevant",
+      "object": "ModelOpt quantized loading, NVFP4 block scales",
+      "action": "Decodes CSF-compressed expert scale streams and loads them as layer parameters",
+      "basis": "Adds support for a checkpoint format. The existing loading path is unchanged for checkpoints that do not use it, and no load-time or memory reduction is claimed for the general case.",
+      "files": [
+        "vllm/model_executor/layers/quantization/modelopt.py",
+        "vllm/model_executor/layers/quantization/utils/nvfp4_utils.py"
+      ]
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 64558,
+      "label": "relevant",
+      "object": "CPU KV offloading admission",
+      "action": "Counts each key once per request toward store_threshold instead of once per offer, so retries and re-offers no longer admit a chunk",
+      "basis": "Changes when a chunk is moved to the CPU tier, which is data movement and host memory on the offload path. A resource-efficiency fix with a stated mechanism, independent of any benchmark number.",
+      "files": [
+        "vllm/v1/kv_offload/cpu/manager.py"
+      ]
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 57519,
+      "label": "irrelevant",
+      "object": "Benchmark client response handling",
+      "action": "Fails a benchmark stream that ends in a server error event",
+      "basis": "Benchmark client only; no model, kernel or serving path is touched.",
+      "files": [
+        "benchmarks/backend_request_func.py",
+        "vllm/benchmarks/lib/endpoint_request_func.py"
+      ]
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 64417,
+      "label": "relevant",
+      "object": "Custom-op dispatch on the eager path",
+      "action": "Skips the custom-op dispatch for dense FlashInfer GEMMs when running eager",
+      "basis": "Removes per-call dispatch work from the execution path. A mechanism is stated and no benchmark is required.",
+      "files": []
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 64442,
+      "label": "relevant",
+      "object": "Markov sampling loop on the decode path",
+      "action": "Fuses the sampling loop into one kernel using inverse CDF",
+      "basis": "Fuses computation and cuts kernel launches on the decode path.",
+      "files": []
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 56996,
+      "label": "relevant",
+      "object": "Triton attention metadata builder",
+      "action": "Sources the metadata geometry from kv_cache_spec instead of recomputing it",
+      "basis": "Reuses existing state instead of recomputing per step; a stated mechanism on the attention path.",
+      "files": []
+    },
+    {
+      "repository": "vllm-project/vllm",
+      "number": 63076,
+      "label": "relevant",
+      "object": "MoE top-k on ROCm",
+      "action": "Adds a Triton sigmoid+bias top-k kernel for the case where grouping eliminates nothing",
+      "basis": "Adds a specialised kernel for a shape the generic path handles slowly.",
+      "files": []
+    },
+    {
+      "repository": "vllm-project/vllm-ascend",
+      "number": 20275,
+      "label": "uncertain",
+      "object": "GLM5.3-Flash deployment tutorial, claiming a worker type fix",
+      "action": "Updates the tutorial and, per its body, corrects a LayerwiseKVPoolWorker type error",
+      "basis": "Body and file list disagree: the change is described as fixing a runtime worker type, while the listing contains Markdown only. One of the two is wrong and the material cannot say which, so it is kept and the gap is stated.",
+      "files": [
+        "docs/source/tutorials/models/GLM5.3-Flash.md"
+      ]
+    }
+  ]
+}
