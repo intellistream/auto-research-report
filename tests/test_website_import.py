@@ -8,7 +8,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
-    "website_importer", ROOT / "web/scripts/import-report.py"
+    "website_importer", ROOT / "scripts/site/import-report.py"
 )
 importer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(importer)
@@ -18,7 +18,7 @@ def bundle(tmp_path, *, pending=False):
     source = tmp_path / "source"
     source.mkdir()
     fixture = "pending" if pending else "normal"
-    report = importer.read(ROOT / f"web/public/data/{fixture}/report.json")
+    report = importer.read(ROOT / f"tests/fixtures/site/{fixture}/report.json")
     if pending:
         report["summary"] = ""
         for chapter in report["chapters"]:

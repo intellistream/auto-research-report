@@ -46,6 +46,6 @@ Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/a
 - [逐项评测、PR #22 接收与真实 Search 联调](agent-loop-assisted-review-20261102.md)
 - [Card动态聚类与日报组装](daily-report-assembly.md)：用户确认的初版基准、独立可执行入口、目标交付接口、示例与检查边界。
 
-- [只读研报网站原型与交接](website-preview.md)：优化方向统计、日期档案、报告阅读、来源与生成情况；附截图、合成样例和本地启动说明。
+- [只读研报网站与交接](website-preview.md)：优化方向统计、日期档案、报告阅读、来源与生成情况；代码与部署在独立仓库 auto-research-report-website，附截图与合成样例说明。
 
-- [真实日报接入网站](website-import.md)：将已有报告、来源和安全运行记录导入本机网站，保留原始日期、范围和待核查状态。
+- [真实日报接入网站](website-import.md)：用本仓库 scripts/site/import-report.py 将已有报告、来源和安全运行记录导入网站仓库，保留原始日期、范围和待核查状态。

@@ -2,11 +2,17 @@
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = ROOT / "web/public/data"
+# The site lives in its own repository; override with SITE_PUBLIC_DIR.
+TARGET = Path(
+    os.environ.get(
+        "SITE_PUBLIC_DIR", ROOT.parent / "auto-research-report-website/public/data"
+    )
+)
 
 
 def read(path):

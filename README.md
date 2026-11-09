@@ -226,4 +226,4 @@ CI 只使用合成样例和模拟 HTTP 响应，不需要密钥，不调用推�
 
 ## 只读研报网站（本地原型）
 
-网站组当前原型位于 [web/](web/README.md)，包含日期档案、十一章阅读、条目来源和生成情况。默认示例为合成数据；支持显式导入真实报告，已接入三个历史真实 PR 试跑，尚未部署；见[交接与验证范围](docs/website-preview.md)。它是既有报告的只读消费者，不是新增算子。
+网站已拆到独立仓库 [intellistream/auto-research-report-website](https://github.com/intellistream/auto-research-report-website)：包含日期档案、十一章阅读、条目来源和生成情况，默认示例为合成数据，真实报告由本仓库 [导入工具](scripts/site/import-report.py) 显式写入。推送 `main` 后由 GitHub Actions 测试、构建并部署到 GitHub Pages；见[交接与验证范围](docs/website-preview.md)与[导入说明](docs/website-import.md)。它是既有报告的只读消费者，不是新增算子。

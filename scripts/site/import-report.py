@@ -1,15 +1,21 @@
-"""Import versioned delivered reports into a local, read-only website."""
+"""Import versioned delivered reports into the separate read-only website repository."""
 
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
-PUBLIC = ROOT / "web/public/data"
+# The site lives in its own repository; override with --public-dir or SITE_PUBLIC_DIR.
+PUBLIC = Path(
+    os.environ.get(
+        "SITE_PUBLIC_DIR", ROOT.parent / "auto-research-report-website/public/data"
+    )
+)
 ARTIFACTS = {"word": "report.docx", "markdown": "report.md", "flow": "flow.png"}
 
 
@@ -285,6 +291,10 @@ def import_report(directory, public=PUBLIC, *, refresh_layout=False):
     source = directory.resolve()
     if not source.is_dir():
         raise ValueError("report_directory_missing")
+    if not public.parent.is_dir():
+        raise ValueError(
+            "public_dir_missing: check out the website repository or pass --public-dir"
+        )
     manifest = read(source / "manifest.json")
     raw = source_file(source, manifest, "report.json", required=True)
     report = DailyReport.model_validate_json(raw.read_bytes())
