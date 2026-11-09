@@ -41,9 +41,13 @@ def github_token():
     if token:
         return token
     try:
-        return subprocess.run(
-            ["gh", "auth", "token"], capture_output=True, text=True, timeout=20, check=True
-        ).stdout.strip()
+        return (
+            subprocess.run(
+                ["gh", "auth", "token"], capture_output=True, timeout=20, check=True
+            )
+            .stdout.decode("utf-8", "replace")
+            .strip()
+        )
     except Exception:  # noqa: BLE001 - an unauthenticated run is slow, not wrong
         return ""
 

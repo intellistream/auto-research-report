@@ -71,13 +71,18 @@ DIGEST_CITED = {
 
 def main_prompt(ref="origin/main"):
     """main's screening prompt, taken from its own source rather than retyped."""
-    source = subprocess.run(
+    # `text=True` alone decodes with the console's code page, which is cp936 on a Chinese
+    # Windows install: git hands us UTF-8, the reader thread dies on the first Chinese
+    # character, and stdout arrives as None. The prompt is Chinese, so this is not an edge.
+    result = subprocess.run(
         ["git", "show", f"{ref}:src/sage_vllm_daily/operators/search/planning.py"],
         capture_output=True,
-        text=True,
         check=True,
         cwd=ROOT,
-    ).stdout
+    )
+    source = result.stdout.decode("utf-8", "replace")
+    if not source.strip():
+        raise SystemExit(f"{ref} has no planning.py; the baseline cannot be reproduced")
     for node in ast.parse(source).body:
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "SCREEN_PROMPT":
             return ast.literal_eval(node.value)
