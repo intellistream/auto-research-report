@@ -13,7 +13,11 @@ from sage_vllm_daily.agents import HarnessError
 from sage_vllm_daily.contracts.daily_report import DailyReport, DailyReportInput, PROutcome
 from sage_vllm_daily.contracts.stages import PreparedInput, ReviewedBatch
 from sage_vllm_daily.daily_report.adapter import adapt_cards
-from sage_vllm_daily.daily_report.production import merged_pr_inventory
+from sage_vllm_daily.daily_report.production import (
+    merged_pr_inventory,
+    report_candidates,
+    report_diagnostics,
+)
 from sage_vllm_daily.operators.analysis.analyze import AnalyzeEvents
 from sage_vllm_daily.operators.report.write_content import WriteReportCards, valid_writing_receipt
 from sage_vllm_daily.operators.search.events import SearchEvents
@@ -133,10 +137,20 @@ def test_candidate_to_report(tmp_path, writing_client):
     assert bundle.status == "partial" and bundle.complete_merge_discovery
     assert [row["record_id"] for row in plan["inventory"]] == [record_id(n) for n in range(1, 7)]
     assert set(plan["selected_records"]) == {record_id(n) for n in (1, 2, 3, 4, 6)}
-    candidates = merged_pr_inventory(bundle, path, snapshot_v1(bundle), plan["verdicts"])
-    replay_without_plan = merged_pr_inventory(bundle, path, snapshot_v1(bundle))
-    assert replay_without_plan[4].exclusion_reason is None
-    assert "回执" in replay_without_plan[4].source_issue
+    # #63 listed every search candidate in the merged inventory. #32 fixed that list to the
+    # merges a detail confirmed; the rest are carried by the diagnostics list the report runs
+    # beside it, and the report's own candidate list is the union of the two.
+    assert [
+        candidate.pr_number for candidate in merged_pr_inventory(bundle, path, snapshot_v1(bundle))
+    ] == [1, 2, 3, 4]
+    pending = {row.pr_number: row for row in report_diagnostics(bundle, path, plan["verdicts"])}
+    assert set(pending) == {5, 6}
+    assert pending[5].disposition == "screened_out"
+    assert "相关性排除" in pending[5].reason, "an exclusion must explain itself"
+    assert pending[6].disposition == "failed"
+    assert "详情采集失败" in pending[6].reason
+    candidates = report_candidates(bundle, path, snapshot_v1(bundle), plan["verdicts"])
+    assert [candidate.pr_number for candidate in candidates] == [1, 2, 3, 4, 5, 6]
 
     batch = SearchEvents(bundle, DAY).execute()
     prepared = PreparedInput.from_batch(batch)
@@ -153,8 +167,17 @@ def test_candidate_to_report(tmp_path, writing_client):
         def __init__(self, *_args, **_kwargs):
             pass
 
-        def analyze(self, event, evidence_items, *, body_fallback):
+        def analyze(self, event, evidence_items, *, body_fallback, screening=None):
+            # `screening` is routing context that #58 passes to the analysis agent. This
+            # fixture predates that kwarg and failed with TypeError on every unit; it must
+            # accept the argument, and it must not let the reason become evidence.
             assert not body_fallback
+            if screening is not None:
+                assert screening["verdict"] in {"relevant", "uncertain", "irrelevant"}
+                quoted = " ".join(
+                    quote for item in evidence_items for quote in getattr(item, "quotes", [])
+                )
+                assert screening["reason"] not in quoted
             if event.pr_number == 3:
                 raise HarnessError("synthetic provider failure")
             return EvidenceCard(
@@ -309,8 +332,11 @@ def test_date_conflict(tmp_path):
     row = pr(1)
     detail = dict(row, merged_at="2026-10-24T09:00:00Z")
     path, bundle, _ = archive(tmp_path, [row], details={1: detail})
-    with pytest.raises(ValueError, match="disagree about the merge time"):
-        merged_pr_inventory(bundle, path, snapshot_v1(bundle))
+    # #63 wanted this to raise. #32 settled the opposite, and it is already merged: the detail
+    # timestamp is the authority and the search page only discovers. The disagreement is not
+    # swallowed — it is reported on the row, which is the part that matters to a reader.
+    (candidate,) = merged_pr_inventory(bundle, path, snapshot_v1(bundle))
+    assert "合入时间不一致" in candidate.source_issue
 
 
 def test_zero_confirmed_with_discovery_is_not_empty(tmp_path):
@@ -320,9 +346,13 @@ def test_zero_confirmed_with_discovery_is_not_empty(tmp_path):
     assert len(bundle.discoveries) == 1
     snapshot = snapshot_v1(bundle)
     assert not snapshot.events
-    (candidate,) = merged_pr_inventory(bundle, path, snapshot)
-    assert candidate.event_id is None
-    assert candidate.exclusion_reason is None and candidate.source_issue
+    # Nothing merged, so the merged inventory is empty — and the day is still not reported as
+    # empty, because the diagnostic list carries the candidate and why it could not be dated.
+    assert merged_pr_inventory(bundle, path, snapshot) == []
+    (candidate,) = report_diagnostics(bundle, path)
+    assert candidate.pr_number == 1
+    assert candidate.date_state == "index_only_in"
+    assert candidate.reason.startswith("日期未确认")
 
 
 @pytest.mark.parametrize("incomplete", [False, True], ids=["true-empty", "incomplete-search"])

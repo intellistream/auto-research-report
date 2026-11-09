@@ -153,6 +153,7 @@ def run_pipeline(
                 audit_inventory,
                 diagnostics_note,
                 merged_pr_inventory,
+                report_candidates,
                 report_diagnostics,
             )
 
@@ -328,7 +329,12 @@ def run_pipeline(
                             (destination / "cards.jsonl").read_bytes()
                         ).hexdigest(),
                         "analysis_failures": analysis_failures,
-                        "candidates": [row.model_dump(mode="json") for row in pr_candidates],
+                        "candidates": [
+                            row.model_dump(mode="json")
+                            for row in report_candidates(
+                                collection, collection_path, snapshot, screening
+                            )
+                        ],
                         "diagnostics": [row.model_dump(mode="json") for row in diagnostics],
                         "ledger": {
                             "date_states": ledger_summary.date_states,

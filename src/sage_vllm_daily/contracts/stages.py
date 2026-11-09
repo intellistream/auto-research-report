@@ -357,6 +357,16 @@ class AnalyzedBatch(PreparedInput):
                 raise ValueError("Successful cards cannot carry failed receipts")
             if any(receipts[key].status != "failed" for key in failed):
                 raise ValueError("Analysis failures require failed receipts")
+            # The failure and its receipt are two views of one event. Letting their metadata
+            # drift means a retry decision can be taken from a receipt that describes a
+            # different error — the tampering this pair of records exists to make visible.
+            for failure in self.analysis_failures:
+                receipt = receipts[failure.event_id]
+                if (receipt.error_type, receipt.retryable) != (
+                    failure.error_type,
+                    failure.retryable,
+                ):
+                    raise ValueError("Analysis failure metadata must match its receipt")
         return self
 
 
@@ -420,4 +430,14 @@ class AnalysisCheckpoint(PreparedInput):
                 raise ValueError("Checkpoint cards cannot carry failed receipts")
             if any(receipts[key].status != "failed" for key in failed):
                 raise ValueError("Checkpoint failures require failed receipts")
+            # Same rule as AnalyzedBatch: the checkpoint is what a recovery reads, so a
+            # receipt whose retry verdict disagrees with the failure it describes would
+            # decide the retry on the wrong error.
+            for failure in self.failures:
+                receipt = receipts[failure.event_id]
+                if (receipt.error_type, receipt.retryable) != (
+                    failure.error_type,
+                    failure.retryable,
+                ):
+                    raise ValueError("Checkpoint failure metadata must match its receipt")
         return self

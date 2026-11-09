@@ -122,9 +122,12 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
     )
 
 
-#: The only date state the report treats as a candidate for this day. Everything else is
-#: still in the ledger and appears in the diagnostics list — never as a merged PR of today.
+#: The date state a row needs before it can be called a merge *of this day*.
 REPORTABLE_DATE = "confirmed_in"
+
+#: States the index or the detail already placed outside the window. They are accounted for
+#: in the ledger, but they are not candidates for this day and do not belong in its report.
+OUT_OF_WINDOW = frozenset({"confirmed_out", "index_only_out"})
 
 
 def audit_inventory(collection, root):
@@ -203,12 +206,19 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
     inventory = {}
     for entry in ledger.entries:
         if entry.date_state != REPORTABLE_DATE:
+            # Not proven to be a merge of this day. It still has a row — in the diagnostics
+            # list, which the report carries next to the inventory — but calling it a merge
+            # here is what the old `continue` on a missing discovery used to allow.
             continue
         key = (entry.repository, entry.number)
         event = events.get(key)
         receipt = receipts.get(entry.record_id)
         policy_excluded = entry.disposition == "screened_out"
         verified_irrelevant = receipt is not None and receipt.excludes
+        # The exclusion stands on the receipt, not on the date: the screen removed this
+        # candidate before anyone fetched a detail, so waiting for a confirmed date would
+        # mean the decision could never be reported. What the missing date does change is
+        # that the row cannot claim to be a merge of this day, which `source_issue` says.
         excluded = policy_excluded and verified_irrelevant
         legacy_exclusion = policy_excluded and not excluded
         reason = receipt.reason if excluded else None
@@ -229,6 +239,9 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
         elif event is None and not excluded:
             issue = "合入事件未在详情中核实"
         elif _conflict(entry):
+            # #32 settled this: the detail timestamp is the authority, the search page only
+            # discovers. The disagreement is still shown, because a silently overridden
+            # source is how a neighbouring day's merge becomes today's news.
             issue = "搜索索引与PR详情合入时间不一致；以详情为准"
         else:
             issue = None
@@ -253,6 +266,39 @@ DATE_NOTE = {
     "confirmed_out": "日期已核实：PR 详情 merged_at 在窗口外，不属于本报告日",
     "unresolved": "日期未确认：归档证据不足以判定合并日期",
 }
+
+
+def report_candidates(collection, root, snapshot, screening=()):
+    """Every candidate the day saw: the merges first, then the ones that could not be dated.
+
+    The merged inventory answers "what merged today" (#32) and stays limited to merges a
+    detail confirmed. The diagnostics list answers "what happened to everything else". A
+    report that prints only the first tells a reader a pull request never existed when it was
+    in fact seen and dropped, so the outcome table is built from both.
+    """
+    merged = merged_pr_inventory(collection, root, snapshot, screening)
+    known = {(row.repository, row.pr_number) for row in merged}
+    receipts = screening_receipts(collection)
+    extra = []
+    for row in report_diagnostics(collection, root, screening):
+        if (row.repository, row.pr_number) in known:
+            continue
+        receipt = receipts.get(row.record_id)
+        excluded = row.disposition == "screened_out" and receipt is not None and receipt.excludes
+        extra.append(
+            PRCandidate(
+                repository=row.repository,
+                pr_number=row.pr_number,
+                title=row.title,
+                event_id=None,
+                screening=(
+                    "irrelevant" if excluded else "uncertain" if receipt is not None else None
+                ),
+                exclusion_reason=receipt.reason if excluded else None,
+                source_issue=row.reason,
+            )
+        )
+    return [*merged, *extra]
 
 
 def report_diagnostics(collection, root, screening=()):
