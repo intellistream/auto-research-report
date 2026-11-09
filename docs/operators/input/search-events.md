@@ -4,7 +4,7 @@
 
 分类：输入与筛选。SAGE类型：BatchFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-02。本文说明当前实现；示例使用已提交的合成采集包，不发真实 HTTP 请求。
+最近源码核对：2026-11-09（Issue #38/#48 组合树；此处不代表组合测试或真实 API 运行已通过）。示例使用已提交的合成采集包，不发真实 HTTP 请求。
 
 ## 图中位置
 
@@ -18,7 +18,7 @@
 
 ## 职责与流程位置
 
-本节点按日筛事件，用事件决定哪些 PR 入选；随后同一批次按 `repository + pr_number` 聚合为 PR subject、选择一个明确代码版本、按共享资格判定选材料，再组装 `PreparedInput`。它不发现候选、不做相关性筛选、不取网络数据——采集仍由 `collect` 与 `SourceRetrieval` 负责。
+`SearchEvents.execute()` 对已验证的采集包按日筛事件，并以 `repository + pr_number` 聚合为 PR subject、选择代码版本、筛选证据、组装 `PreparedInput`；本节点执行时不调用 GitHub API。另一方面，`run --collect --search-scope daily-performance` 会先调用 `SearchEvents.prepare_collection()`，在采集前通过 GitHub Search 发现合并 PR、执行语义初筛及按需复核，生成 `selected-v1` 回执和采集计划，然后才调用原有 `SourceRetrieval`。这两个阶段不能混为一谈。
 
 ## 接口与初始化
 
@@ -66,6 +66,22 @@ def execute(self):
 | `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
 | `search` | 运行期计数（`events`/`pull_requests`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`），不属于版本化交接；历史键名 `events_without_evidence` 的值现在是缺证据 subject ID |
 | 后续调用 | `StopSignal("search-events-complete")` |
+
+## 采集前筛选与复核（Issue #38）
+
+`prepare_collection()` 先从完整的 Search 发现结果构建每个 PR 的记录；对不完整的 Search 正文，`irrelevant + likely` 只表示初步阅读，不是排除。按需复核取回 PR Detail 与完整 Changed Files 后，只有 `judged + irrelevant` 且 Citation 可定位、文件范围可证明完整时才允许排除。`failed`、`uncertain`、缺失/截断和预算停止均保留候选，出现在归档回执/诊断中，不冒充正常分析结果。筛选回执只供 AnalyzeEvents 路由，不能代替分析原始证据。
+
+复核 HTTP 使用共享 `BudgetLedger` 的阶段级请求作用域：**每个真实网络 Attempt（含文件分页和 Retry）在发出前检查阶段预算与截止时间**；缓存复用不占网络请求数。超限时当前候选保持可追踪的未排除状态，后续候选停止复核。仍须由组合树测试证明这些边界；此前“请求结束后再统计”不属于硬预算。
+
+标准离线回归（不需要密钥）：
+
+```bash
+python -m pytest tests/test_bounded_review.py tests/test_analysis_reuse.py tests/test_cross_team_handoff.py
+python examples/operators/run_examples.py --case SearchEvents
+python examples/operators/run_examples.py --all
+```
+
+真实 GitHub + LongCat 验收使用**已实现的正式 CLI** `sage-daily run --collect --search-scope daily-performance --date YYYY-MM-DD --repository vllm-project/vllm --repository vllm-project/vllm-ascend --backend longcat`，通过进程环境临时提供 `LONGCAT_API_KEY` 和 `GITHUB_TOKEN`；该命令会继续首次分析，不是仅消耗筛选 Tokens 的廉价测试。真实运行不得进入默认 CI、不得提交凭据；固定窗口、输入、代码 SHA、成本和错误应在本地记录并审核。已有的 `scripts/evaluate_screening_abc.py` 是独立研究对照工具，不代表生产入口。
 
 ## 异常与限制
 
