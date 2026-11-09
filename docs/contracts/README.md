@@ -6,6 +6,7 @@
 
 | 文档 | 对象与源码 |
 | --- | --- |
+| [三组交接 v1.0](cross-team-handoff.md) | 采集、Agent、报告和网站的交接、独立状态与联调样例 |
 | [四段业务交接](stages.md) | PullRequestSubject/Version/PatchCoverage、PreparedInput、AnalyzedBatch、ReviewedBatch、ReportBatch、AnalysisCheckpoint；schemas.py、contracts/stages.py |
 | [日报批次](daily-batch.md) | dict、Snapshot、RawEvent；pipeline.py、schemas.py |
 | [单卡消息](card-message.md) | CardBatch、CardMessage、EmptyBatch；runtime/card.py，review/graph.py 保留兼容导出 |
@@ -16,4 +17,4 @@
 
 字段声明摘自手册所核对的源码版本，校验器仍以源码为准。不要由Python字段表推定全部对象能直接JSON序列化，也不要将内容轮次视为schema版本。修改类型时，在同一PR同步调用方、相应页面和样例。
 
-- [日报展示交付0.1](daily-report.md)：暂定 report_content 扩展、章内模型 JSON 与最终组装接口；独立入口已实现，旧上游生产交接未接通。
+- [日报展示交付0.2](daily-report.md)：独立 display_content、最终中文标题状态、inference-v2 分类和唯一图位置；正常与独立生产入口共用。

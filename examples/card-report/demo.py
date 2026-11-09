@@ -79,8 +79,8 @@ def run(output: Path, layout="legacy"):
     from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
     from sage_vllm_daily.reporting import ReportProfile
 
-    profile = ReportProfile.inference() if layout == "inference-v1" else ReportProfile()
-    if layout == "inference-v1":
+    profile = ReportProfile.inference() if layout == "inference-v2" else ReportProfile()
+    if layout == "inference-v2":
         card.report_section = ReportSectionAssignment(
             section_id="decode",
             reason="合成联调约定：常规生成内核",
@@ -105,6 +105,6 @@ def run(output: Path, layout="legacy"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--report-layout", choices=["legacy", "inference-v1"], default="legacy")
+    parser.add_argument("--report-layout", choices=["legacy", "inference-v2"], default="legacy")
     args = parser.parse_args()
     run(args.output, args.report_layout)

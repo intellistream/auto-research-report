@@ -33,7 +33,9 @@ def write_json(path, value):
 
 
 def input_hash(batch):
-    data = batch.model_dump(mode="json")
+    from sage_vllm_daily.daily_report.titles import prepare_batch
+
+    data = prepare_batch(batch).model_dump(mode="json")
     # Input list order is immaterial; work identity sorting is enforced in assembly.
     data["cards"] = sorted(
         data["cards"], key=lambda c: json.dumps(c, sort_keys=True, ensure_ascii=False)
@@ -68,6 +70,7 @@ def run_daily_report(
     writing_audit=None,
     allow_legacy_analysis=False,
     pr_candidates=None,
+    expected_pr_inventory_sha256=None,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
@@ -108,6 +111,18 @@ def run_daily_report(
             responses.setdefault("entry_prose", {})[card_id] = draft
         return draft
 
+    def polish_title(card_id, material):
+        draft = generator.polish_title(card_id, material)
+        if draft is not None:
+            responses.setdefault("entry_titles", {})[card_id] = draft
+        return draft
+
+    def ground_pending(card_id, fields, sources):
+        replacements = generator.ground_pending(card_id, fields, sources)
+        if replacements:
+            responses.setdefault("pending_prose", {})[card_id] = replacements
+        return replacements
+
     diagnostics = {
         "source_input_path": str(Path(input_path).resolve()),
         "collection_notes": collection_notes or [],
@@ -135,8 +150,19 @@ def run_daily_report(
         input_path = Path(input_path)
         raw_input = input_path.read_bytes()
         inventory_path = input_path.with_name("pr-inventory.json")
-        if pr_candidates is None and input_path.suffix == ".jsonl" and inventory_path.is_file():
+        read_inventory = (
+            pr_candidates is None and input_path.suffix == ".jsonl" and inventory_path.is_file()
+        )
+        if expected_pr_inventory_sha256 is not None and not read_inventory:
+            raise ReportCheckFailed("required_pr_inventory_missing", {})
+        if read_inventory:
             raw_inventory = inventory_path.read_bytes()
+            inventory_sha256 = hashlib.sha256(raw_inventory).hexdigest()
+            if (
+                expected_pr_inventory_sha256 is not None
+                and inventory_sha256 != expected_pr_inventory_sha256
+            ):
+                raise ReportCheckFailed("pr_inventory_hash_mismatch", {})
             inventory = json.loads(raw_inventory)
             if (
                 day is None
@@ -156,7 +182,14 @@ def run_daily_report(
             elif diagnostics["analysis_failures"] != inventory["analysis_failures"]:
                 raise ValueError("Analysis failures do not match the merged inventory checkpoint")
             (output / "pr-inventory.json").write_bytes(raw_inventory)
-            manifest["pr_inventory_sha256"] = hashlib.sha256(raw_inventory).hexdigest()
+            manifest["pr_inventory_sha256"] = inventory_sha256
+        manifest["pr_inventory_status"] = (
+            "bound"
+            if expected_pr_inventory_sha256 is not None
+            else "unverified"
+            if pr_candidates is not None
+            else "not_supplied"
+        )
         failures = [AnalysisFailure.model_validate(f) for f in (analysis_failures or [])]
         write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
         manifest["analysis_failures"] = len(failures)
@@ -224,6 +257,8 @@ def run_daily_report(
                 failed_events=failed_events,
                 select_effects=select_effects if hasattr(generator, "select_effects") else None,
                 polish_entry=polish_entry if hasattr(generator, "polish_entry") else None,
+                ground_pending=ground_pending if hasattr(generator, "ground_pending") else None,
+                polish_title=polish_title if hasattr(generator, "polish_title") else None,
                 reader_view=reader_view,
                 plain_chinese=plain_chinese,
             )
@@ -254,6 +289,9 @@ def run_daily_report(
             if failures:
                 warning = f"初始分析失败 {len(failures)} 项；仅覆盖本次输入材料，不代表全量更新，仍需人工审核。"
                 batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, warning]))
+        from sage_vllm_daily.daily_report.titles import prepare_batch
+
+        batch = prepare_batch(batch, polish_title if hasattr(generator, "polish_title") else None)
         if Path(input_path).suffix == ".jsonl":
             diagnostics["selection"] = selection.model_dump(mode="json")
         save_diagnostics()
@@ -278,6 +316,36 @@ def run_daily_report(
         write_json(output / "input.json", batch.model_dump(mode="json"))
         cards = adapt_cards(batch)
         write_json(output / "normalized-cards.json", [c.model_dump(mode="json") for c in cards])
+        diagnostics["diagram_locations"] = [
+            {
+                "card_id": c.card_id,
+                "chapter": c.content.chapter,
+                "basis": c.content.location_basis,
+                "needs_review": c.needs_review,
+            }
+            for c in cards
+            if c.source_type != "paper"
+        ]
+        manifest["provisional_locations"] = sum(
+            c.content.location_basis != "delivered_chapter" for c in cards
+        )
+        title_audit = [
+            {
+                "card_id": c.card_id,
+                "original_title": c.content.original_title,
+                "title_zh": c.content.title_zh,
+                "status": c.content.title_status,
+                "error_code": c.content.title_error,
+            }
+            for c in cards
+        ]
+        write_json(output / "titles.json", title_audit)
+        diagnostics["titles"] = title_audit
+        save_diagnostics()
+        manifest["title_failures"] = sum(row["status"] == "failed" for row in title_audit)
+        manifest["checks"]["chinese_titles"] = (
+            "incomplete" if manifest["title_failures"] else "passed"
+        )
         manifest["generation_mode"] = type(generator).__name__
         if (
             hasattr(generator, "responses")
@@ -327,6 +395,8 @@ def run_daily_report(
                 if manifest["candidate_coverage"]["pending"]
                 else "completed_program_checks"
             )
+        if manifest["title_failures"]:
+            manifest["status"] = "partial_draft"
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__

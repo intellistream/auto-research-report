@@ -17,7 +17,7 @@ from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_da
 
 def add_command(commands):
     parser = commands.add_parser(
-        "assemble-report", help="Group delivered Cards and assemble the ten-chapter daily report"
+        "assemble-report", help="Group delivered Cards and assemble the eleven-chapter daily report"
     )
     parser.add_argument(
         "--date", type=date.fromisoformat, help="Required for production cards.jsonl"
@@ -40,6 +40,10 @@ def add_command(commands):
         "--analysis-failures", type=Path, help="Initial failure audit JSON from the source run"
     )
     parser.add_argument(
+        "--expected-pr-inventory-sha256",
+        help="Require the merged PR inventory with the digest recorded by the trusted parent run",
+    )
+    parser.add_argument(
         "--output", type=Path, required=True, help="A new output directory; never overwrite"
     )
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -53,7 +57,7 @@ def add_command(commands):
     )
     parser.add_argument(
         "--model-proxy",
-        help="Explicit HTTP(S) proxy for this model transport; credentials remain in environment",
+        help="Explicit HTTP(S) model proxy; overrides SAGE_DAILY_MODEL_PROXY",
     )
     parser.add_argument(
         "--font-file",
@@ -82,6 +86,7 @@ def run_command(args):
                 analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
                 if args.analysis_failures
                 else None,
+                expected_pr_inventory_sha256=args.expected_pr_inventory_sha256,
             )
         else:
             try:
@@ -105,7 +110,7 @@ def run_command(args):
                 trust_env=False,
                 follow_redirects=False,
                 timeout=config.timeout_seconds,
-                proxy=args.model_proxy,
+                proxy=args.model_proxy or config.proxy,
             ) as transport:
                 with LLMClient(
                     config, client=transport, roles={"research": RoleConfig(temperature=0)}
@@ -126,6 +131,7 @@ def run_command(args):
                         )
                         if args.analysis_failures
                         else None,
+                        expected_pr_inventory_sha256=args.expected_pr_inventory_sha256,
                     )
     except DailyReportFailed as error:
         print(str(error), file=sys.stderr)

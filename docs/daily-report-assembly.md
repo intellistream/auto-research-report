@@ -1,8 +1,10 @@
 # Card 动态聚类与日报组装初版
 
-本页描述2026-11-03用户确认的初版基准：包含图片与图题居中、当天动态章首导语和精简的第一章归纳。目标Card交付文件到固定十章日报的入口已实现。2026-11-04 已接通生产 EvidenceCard，详见[生产链集成接口与命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成)。当前输入为0.1，报告及冻结响应为0.3。
+本页描述2026-11-03用户确认的初版基准：包含图片与图题居中、当天动态章首导语和精简的第一章归纳。目标Card交付文件到固定十一章日报的入口已实现。2026-11-04 已接通生产 EvidenceCard，详见[生产链集成接口与命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成)。当前输入为0.2，报告为0.4，冻结响应保持0.3；只接受当前输入和报告版本。
 
-本阶段新增实际可执行入口 `sage-daily assemble-report`，将已交付的 Card 按上游章节归集，章内动态分组，程序组装固定十章并导出 Markdown、Word 与复用母版的 SVG/PNG。输入目标结构及依据见[接口说明](contracts/daily-report.md)。它直接调用生产领域实现，不是只生成一份展示计划。
+本阶段新增实际可执行入口 `sage-daily assemble-report`，将已交付的 Card 按上游章节归集，章内动态分组，程序组装固定十一章并导出 Markdown、Word 与复用母版的 SVG/PNG。输入目标结构及依据见[接口说明](contracts/daily-report.md)。它直接调用生产领域实现，不是只生成一份展示计划。
+
+2026-11-06 当前行为：第九章为输出返回与状态更新，第十章为资源回收与缓存保留，第十一章为论文。已有合格中文标题直接使用；缺项以标题专用调用补全，原题与沿用/生成/失败状态保存到 titles.json。失败不退回英文当作完成，报告明确标记标题未完成且状态 partial_draft。采样、归档等collection_notes同步进入报告开头，即使collection_complete=true也保留范围；待核查测量沿用主线PR36的固定不确定性说明。分组模型没有新增翻译或一级分类职责。
 
 ## 安装与离线运行
 
@@ -21,9 +23,11 @@ sage-daily assemble-report --input examples/daily-report/input.json --responses 
 sage-daily assemble-report --input delivered-cards.json --model --output outputs/daily-report-model
 ```
 
-组稿使用 LongCat，通过环境变量 `LONGCAT_API_KEY` 配置凭据。章首导语、二级分组和本日归纳按当天输入生成。生产卡片另外经过正文润色及关键事实检查，完整记录保存在运行目录。Word 使用「问题」「优化方法」「效果与边界」三段式，待核查条目与其他条目共用章节和分组，在条目末尾附「需要人工核查。」。
+组稿使用 LongCat，通过环境变量 `LONGCAT_API_KEY` 配置凭据。章首导语和本日归纳在生成后对照交付正文独立核对。归纳只概括问题和改动方向，测量读数及量级留在条目正文。待核查且已有证据的正文按原文编号逐栏核对，独立提取的事实仅用于定位。辅助提取失败时仍直接核对原文。失败字段重写后独立复核。措辞有困难时先保留通过事实核对的候选，再缩成一句通俗中文；简写无法通过时可保留含少量原文名称的已核对描述。每条待核查 Card 的来源提示及首轮核对至多两次调用，返工和复核至多再增加四次。Word 继续使用「问题」「优化方法」「效果与边界」三段式，待核查条目与其他条目共用章节和分组，在条目末尾附「需要人工核查。」。
 
-网络确实需要已配置代理时，可显式增加 `--model-proxy http://127.0.0.1:7890`；该选项只作用于本次模型客户端，不继承任意环境代理，不改全局网络设置。无凭据代理 URL 才被接受。个人端点/代理不作为共享 CI 运行条件。
+「问题」或「优化方法」若残留源码标识，组稿以原分析字段为底稿定向改写，并继续逐栏核对数值、故障范围和适用条件。只返回部分修正时，保留已通过的栏位，并对剩余栏位补修一次。首次分析失败的条目会说明分析未完成。因审查暂缓显示的测量结果会说明仍待核对，避免读者误以为来源缺失。CI 使用固定的合成 PR 从首次分析跑到 Word，断言撤下无依据的性能结论后，章节、中文正文与人工核查标记仍然保留。
+
+网络确实需要已配置代理时，可显式增加 `--model-proxy http://127.0.0.1:7890`；该选项优先于SAGE_DAILY_MODEL_PROXY，只作用于本次模型客户端；完整生产链可在当前进程配置SAGE_DAILY_MODEL_PROXY统一各阶段模型连接。不继承任意环境代理，不改全局网络设置。无凭据代理 URL 才被接受。个人端点/代理不作为共享 CI 运行条件。
 
 ## 程序执行顺序
 
@@ -31,18 +35,21 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 实现分别在 daily_report/adapter.py、assembly.py、generation.py、diagram.py、render.py；公共模型在 contracts/daily_report.py。分章响应包含当天导语intro、动态分组关系与标题groups；归纳请求每项的上游章节与三段原文，直接输出完整中文正文，程序整体插入第一章。生成提示词作为包资源分发，母版与 PR26 的原始 SVG 字节一致；文档编号工具委托同一个运行实现，避免两份算法漂移。
 
-生产路径为 `run --daily-report`。卡片审查结束后由 WriteReportCards 写入正文和凭据，SaveRun 保存交付文件后再调用十章组稿。也可以用 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 从已有卡片及相邻写作凭据开始。独立入口的旧分析兼容需要显式指定 `--allow-legacy-analysis`。
+生产路径为 `run --daily-report`。卡片审查结束后由 WriteReportCards 写入正文和凭据，SaveRun 保存交付文件后再调用十一章组稿。也可以用 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 从已有卡片及相邻写作凭据开始。独立入口的旧分析兼容需要显式指定 `--allow-legacy-analysis`。
+
+独立重放已绑定的合并日报时，保留相邻的 `pr-inventory.json`，从可信父运行 manifest 读取 `expected_pr_inventory_sha256`，并用 `--expected-pr-inventory-sha256 <SHA-256>` 传入。清单缺失或错配会在输入阶段失败。没有传预期值的独立组稿继续支持旧清单与普通 Card 输入，子 manifest 分别标为 `unverified` 或 `not_supplied`。合并主链自动传递预期值。验收命令和双仓合成输入见[三组联调样例](../examples/cross-team-handoff/README.md)。
 
 ## 输出、失败与检查边界
 
 | 文件 | 用途 |
 | --- | --- |
 | input.json / normalized-cards.json | 原始 Card 全量与只用于组装的集中投影 |
-| responses.json | 已生成的当天导语、规范化分组、归纳和输入哈希；可用 --responses 显式重放 |
+| responses.json | 已核对的当天导语、规范化分组、归纳、可选的待核查字段替换和输入哈希。可用 --responses 显式重放 |
 | report.json / numbers.json | 冻结报告结构与统一编号图位置映射 |
 | report.md / report.docx | 相同顺序与正文的 Markdown、原生可编辑 Word 段落和来源超链接 |
-| flow.svg / flow.png | 固定母版填号，2200×2100；多位置重复同号，空位置清空 |
+| flow.svg / flow.png | 固定母版填号，2200×2100；全部展示工程条目唯一位置，待审核工程条目同样有唯一图号，论文无图号，空位置清空 |
 | model.trace.jsonl | 仅真实/注入模型模式产生的安全调用元数据和用量，无凭据或模型正文 |
+| titles.json | 每项原题、最终中文标题、完成状态与安全失败代码 |
 | manifest.json | 终态、执行阶段、检查结果、耗时、输入及产物哈希 |
 
 读取、分组、归纳、填图或导出异常时终态为 failed，保留已经产生的部分文件和安全错误类型；适用时附结构错误位置或固定错误原因。部分 Markdown 成功不算整报成功。配置错误或目标目录已存在在运行前返回退出码 2，不覆盖历史目录。失败没有人工接管节点。
@@ -64,16 +71,16 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 ## 正文归属和稳定引用
 
-各条正文只按Card.chapter收录一次。diagram_nodes仅用于流程图多位置填同号，不再向其他正文段落生成“V9见第七章”列表。非空章在章标题与二级标题之间显示当天动态intro；论文只有导语及P条目，空章使用无条目说明。
+各条正文只按Card.chapter收录一次。当前diagram_nodes由新一级分类确定唯一位置，不再接受旧多位置声明，不再向其他正文段落生成“V9见第七章”列表。非空章在章标题与二级标题之间显示当天动态intro；论文只有导语及P条目，空章使用无条目说明。
 
 上游正文引用其他工作时保留仓库/PR身份，不提前写日报A/V/P编号。旧日报反构测试输入中仅一处已确认的“V9”被改为“vLLM PR #64980”，并另存新输入版本；其他字段及历史输入不改。程序保留这种稳定引用，不猜测任意自由文本旧编号，也不重新改写上游三段。
 
-## 版本和兼容
+## 当前版本
 
-- 输入仍为daily-report-input/0.1；未改动原始事实模型或旧阶段契约。
-- 当前输出daily-report/0.3：DailyChapter新增intro，删除旧references；summary仍为完整正文字符串。
+- 输入仅接受daily-report-input/0.2；分类仅接受inference-v2，不保留旧分类读取、升级和历史记录字段。
+- 输出仅接受daily-report/0.4：DailyChapter新增intro，删除旧references；summary仍为完整正文字符串。
 - 冻结响应daily-report-responses/0.3：每个非空章保存intro和groups；论文groups为空。旧0.1/0.2响应保留，不自动转换或冒充当前响应重放。
-- 每个非空工程章一次模型调用，同时生成导语、动态组和标题；非空论文章一次只生成导语；非空批次另一次生成完整本日归纳。26项无论文测试批次合计7次。没有额外语义复核、自动重试、人工审批或自动发布。
+- 每个非空章生成导语后再做一次独立事实核对。工程章同次生成二级分组及组名，论文章只生成导语。有已核实条目时生成并核对本日归纳。26 项无论文测试批次合计 7 次是早期版本的记录。中文标题缺项走单独补全，原 Card 审查状态保留。
 
 本初版的接口、模板、合成案例和Schema已同步。提示词继续迭代，暂不作为生产发布或语义质量保证。
 
@@ -83,3 +90,23 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 按用户确认，先处理图片/图题居中、章首导语重复标题且偏长、第一章本日归纳过长三项。图片和图题由导出器统一居中并加入机械检查；分章提示词明确导语负责引入章节关注点，二级标题负责区分具体类别，禁止把分类目录串成一句话；归纳提示词改为开篇提要，只取少数重要主线，具体机制、数据和大部分条件留后文，不恢复固定段数或字数限制。
 
 其他分组合理性、术语、因果及结论归属问题，按本轮要求归入模型能力问题暂缓。本次不扩大修改这些部分，也不新增模型复核、自动重试、文本截断或模型调用。新版提示词已完成用户授权的单轮真实实测，当前效果经用户确认为初版。冻结响应重放只验证排版与程序行为；本次确认不代表在更多日期或负载上已验证语义稳定性。
+
+## 2026-11-07 事实核对维护记录
+
+| 检查项 | 实际文件 | 结论与依据 |
+| --- | --- | --- |
+| 算子说明及上下游边界 | docs/operators/analysis/analyze-events.md；docs/operators/report/report-review-loop.md；docs/contracts/agent-report-handoff.md | 已更新首次分类时序及独立组稿事实核对边界。RenderDraft、SaveRun、WriteReportCards 的算子签名与原 Card 交接无变化，已核对对应页面 |
+| 案例、登记及运行 | examples/operators/run_examples.py；examples/operators/README.md；tests/test_daily_report.py；tests/test_production_daily_report.py；tests/test_section_classifier.py | 20 个案例及 CASES 无变化且全部执行通过。新增来源方向修正、字段保留、无锚点拒绝、量级转述拦截及 Word/冻结重放回归 |
+| 公共契约与引用样例 | docs/contracts/daily-report.md；examples/daily-report/README.md；examples/daily-report/{input,responses}.json | 已更新可选 pending_prose 与来源核对行为。Card、报告公共模型及 Schema 不增字段，已核对当前格式的冻结样例及离线导出 |
+| 总索引、图中位置和总览 | docs/operators/README.md；README.md；docs/architecture.md | 算子索引、计数、执行图节点和连接已核对无变化。总览补充独立组稿内部核对及展示响应行为，新增的是生成器内部调用 |
+| 主责与接收评审方 | docs/contributing/ownership.md | 已核对无变化，现有分析与组稿负责人边界保持原样 |
+
+本轮真实模型验证固定使用既有 PR 与 Card，未执行搜索发现。历史原始输入及旧输出保留，展示替换不改变原 Card 的审查状态。小批验证用于检查已发现的事实错误，仍需跨日期与更大样本语义验收。
+
+实际离线验证完成于 2026-11-07，pytest 2243 passed、3 skipped，另有两项既有序列化 warning；ruff check、ruff format --check、20 个算子示例及当前格式的冻结响应导出通过。新版展示替换的 Markdown、报告 JSON、编号、标题和规范化输入已完成同输入精确重放。Word 完成文本、来源和图像等程序检查，原生 Word 逐页预览本轮超时，视觉验收尚未完成。
+
+真实固定卡回归中，旧 #59383 的相反顺序在新字段复核中被拒绝，最后单卡组稿自动重写并复核通过；归纳样例 #65423 保持定性概括，正文分别保留子模块与整个配置模块的实测范围。四卡批次仍有字段无法确认而使用待核对说明。重复实测也显示简短布尔核查会漏错，本轮改为先展开来源关系与草稿关系，再裁定；单例通过不能推定整体准确率。
+
+2026-11-08 同步到 main@e0a4054 后，按当前十一章契约完成离线验证。全量 pytest 2268 项通过、3 项跳过，保留两项既有序列化警告。Ruff 和 20 个算子示例通过。普通及待核查混合样例均导出十一章，旧日报输入 0.1 在 CLI 入口被拒绝。
+
+2026-11-08 待核查正文回归。固定使用相同的四张历史 PR 卡片重新组稿，#62647、Ascend #20857 和 #59383 的问题段均恢复具体描述，#59383 的淘汰方向与来源一致。四条保留原核查状态，原始 Card 文件逐字节一致。冻结重放恢复相同的报告、展示投影、编号和标题。全量 pytest 2272 项通过、3 项跳过，Ruff 和 20 个算子示例通过。此结果覆盖固定样本的组稿环节。

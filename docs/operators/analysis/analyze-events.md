@@ -4,7 +4,7 @@
 
 分类：事件分析与卡片生成。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-07。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-07；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 2026-11-02 Prompt 校准
 
@@ -21,6 +21,10 @@
 ## 职责与流程位置
 
 SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。可用 patch 优先用于核对实际代码改动，性能数字必须能在非 diff 证据中定位。事件列表说明当日发生的活动，机制说明归属于选定代码版本。初筛 relevant/uncertain 回执可随输入进入模型，帮助定位未决疑点，但 Prompt 明确禁止把筛选理由当作结论证据。
+
+模型路径在生成 Analysis 前单独调用栏目提议，PR 候选为十一章模板的第三至第十章。第九章使用 `output_return`，第十章使用 `resource_reclaim`，二者在首次调用的输出约束中已经拆开。第一、二章由组稿生成，论文有单独的第十一章分类入口。
+
+数字检查按字段执行。常见中文数量、带符号数值与小数按实际数值比较，如「两」「二」与 `2`、「二十四次」与 `24` 次。遇到无对应来源的数字时，用原证据和同一张卡的预算定向修正一次，其他字段和引用保持原样。性能数值只能在非补丁证据中核对，PR 编号和事件时间不能作为测量依据。性能数字仍无法核对时撤下性能结论，保留问题、改法和核查记录，卡片继续进入审查。非性能字段的数字仍无依据时记录 `InitialNumericError`。
 
 ## 接口与初始化
 
@@ -71,6 +75,7 @@ def execute(self, batch):
 ## 异常与限制
 
 配置错误在运行前拒绝。各分析单元的 annotation、结构、引用、模型或预算错误收集为 AnalysisFailure。处理完本批后如有失败，保存 AnalysisCheckpoint；其 manifest 通过 `analysis_accounting` 汇总输入、成功、复用、失败和未追踪数量。默认抛 InitialAnalysisFailed，生产日报可继续用成功卡片组稿并保留失败条目的核查标记。恢复只复用 PreparedInput 和 `analysis_fingerprint` 同时一致的 pending 初始卡；旧检查点无指纹、Prompt/模型/预算参数变化或材料变化均拒绝。空输入生成空 cards。
+
 
 ## 状态与副作用
 
@@ -149,3 +154,8 @@ def analyze_events():
 每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
 
 2026-11-02 接收补充：首轮 EvidenceItem 按空行拆成精确原文片段，保留表格和顺序；模型优先选择短 ID，无需重新抄写长引文。Research 私有 wire schema 延后“相关卡必须有引用”的检查，回填后严格验证公共 Analysis，未知 ID 被拒绝；旧离线 quote 适配器仍可使用。真实验证见[联调记录](../../agent-loop-assisted-review-20261102.md)。
+
+
+## 2026-11-06 分类与展示交接核对
+
+当前日报使用 inference-v2 一级分类、输入0.2与报告0.4。输出返回/状态更新与结束后回收/缓存保留由上游按主要职责单选，证据不足保留待确认；开发阶段仅接受新版分类、输入和报告，不保留旧分类读取或升级路径。原 Card 正文、证据与审查结果保持原交接语义。最终展示标题在独立投影中统一补齐，标题专用生成不重写正文；失败保留原题并显式记录。SaveRun 后的正常组稿与独立入口共用唯一图位置规则，待审核工程条目同样填入唯一位置，论文不填执行图。详见[当前日报契约](../../contracts/daily-report.md)及[本轮维护清单](../../daily-display-v2-maintenance.md)。

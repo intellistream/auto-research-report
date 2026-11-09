@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | `RenderDraft` | 组稿 | `CollectCards` | `ReportReviewLoopOperator` |
 
-启用 `--daily-report` 时，上游为 [WriteReportCards](write-report-cards.md)，根报告继续按审查状态组织。最终十章日报在 SaveRun 后另行组装，需要核查的条目按所属栏目排入正文并在条目末尾标注。
+启用 `--daily-report` 时，上游为 [WriteReportCards](write-report-cards.md)，根报告继续按审查状态组织。最终十一章日报在 SaveRun 后另行组装，需要核查的条目按所属栏目排入正文并在条目末尾标注。
 
 ## 职责与流程位置
 
@@ -115,6 +115,11 @@ def render_draft():
 
 每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
 
-## 新十章格式的边界
+## 新十一章格式的边界
 
-本页 RenderDraft 保持旧 Card 与 StructuredReport 接口。新十章格式使用独立 [assemble-report](../../daily-report-assembly.md) 入口，直接接收含暂定 report_content 的已交付Card，不从本算子的旧事实投影重新分类或生成三段。新入口不调用旧报告复核节点。
+本页 RenderDraft 保持旧 Card 与 StructuredReport 接口。新十一章格式使用独立 [assemble-report](../../daily-report-assembly.md) 入口，直接接收含暂定 report_content 的已交付Card，不从本算子的旧事实投影重新分类或生成三段。新入口不调用旧报告复核节点。
+
+
+## 2026-11-06 分类与展示交接核对
+
+当前日报使用 inference-v2 一级分类、输入0.2与报告0.4。输出返回/状态更新与结束后回收/缓存保留由上游按主要职责单选，证据不足保留待确认；开发阶段仅接受新版分类、输入和报告，不保留旧分类读取或升级路径。原 Card 正文、证据与审查结果保持原交接语义。最终展示标题在独立投影中统一补齐，标题专用生成不重写正文；失败保留原题并显式记录。SaveRun 后的正常组稿与独立入口共用唯一图位置规则，待审核工程条目同样填入唯一位置，论文不填执行图。详见[当前日报契约](../../contracts/daily-report.md)及[本轮维护清单](../../daily-display-v2-maintenance.md)。

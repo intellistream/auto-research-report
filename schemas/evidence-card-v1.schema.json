@@ -710,8 +710,8 @@
       "additionalProperties": false,
       "properties": {
         "taxonomy_version": {
-          "const": "inference-v1",
-          "default": "inference-v1",
+          "const": "inference-v2",
+          "default": "inference-v2",
           "title": "Taxonomy Version",
           "type": "string"
         },
@@ -725,7 +725,8 @@
                 "pd_cache_handoff",
                 "decode",
                 "speculative_decoding",
-                "output_reclamation",
+                "output_return",
+                "resource_reclaim",
                 "papers"
               ],
               "type": "string"

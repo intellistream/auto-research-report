@@ -14,11 +14,11 @@ CHAPTERS = {
     "pd_transfer": "六 P/D 分离部署的缓存交接",
     "decode": "七 Decode 常规生成",
     "speculative": "八 推测解码",
-    "output": "九 输出返回与资源回收",
-    "papers": "十 论文",
+    "output_return": "九 输出返回与状态更新",
+    "resource_reclaim": "十 资源回收与缓存保留",
+    "papers": "十一 论文",
 }
-NODE_CHAPTER = {k: k for k in CHAPTERS if k not in {"papers", "output"}}
-NODE_CHAPTER.update(output_return="output", resource_reclaim="output")
+NODE_CHAPTER = {k: k for k in CHAPTERS if k != "papers"}
 PREFIX = {"ascend": "A", "upstream": "V", "paper": "P"}
 
 
@@ -87,6 +87,9 @@ def prose_payload(content):
 
 
 def assemble(batch, generator, *, checkpoint=None):
+    from sage_vllm_daily.daily_report.titles import prepare_batch
+
+    batch = prepare_batch(batch, getattr(generator, "polish_title", None))
     cards = adapt_cards(batch)
     by_id = {c.card_id: c for c in cards}
     counts = Counter()
@@ -207,6 +210,11 @@ def validate_report(report, cards):
         card = entry.card
         if card != originals[card.card_id] or chapter.key != card.content.chapter:
             raise ValueError("original text, sources, or chapter changed")
+        expected_nodes = [] if card.source_type == "paper" else [card.content.chapter]
+        if card.content.diagram_nodes != expected_nodes:
+            raise ValueError("current report requires a unique chapter diagram location")
+        if card.content.title_status is None or card.content.original_title is None:
+            raise ValueError("current report requires explicit title completion status")
         prefix = PREFIX[card.source_type]
         counts[prefix] += 1
         if entry.number != prefix + str(counts[prefix]):

@@ -98,7 +98,7 @@ def blocks(report):
             Block("text", "推测解码：准备候选草稿 → 主模型批量验证 → 接受或拒绝候选并输出。"),
             Block(
                 "text",
-                "常规生成与推测解码是可选分支。图中 A、V 对应工程条目，P 对应论文；正文每项工作只展开一次。",
+                "常规生成与推测解码是可选分支。图中 A、V 对应正文全部工程条目，含待审核条目，每项只标一次；填图不代表审查通过。P 对应论文，不填执行图。正文每项工作只展开一次。",
             ),
         ]
     )
@@ -112,6 +112,30 @@ def blocks(report):
         ]
         result.append(
             Block("text", "本次预览的初步栏目与编号对应如下：" + "；".join(positions) + "。")
+        )
+    provisional = [
+        entry.number
+        + "（"
+        + (
+            "按标题线索暂列"
+            if entry.card.content.location_basis == "title_hint"
+            else "无分类及标题线索，暂列"
+        )
+        + chapter.title.split(" ", 1)[1]
+        + "）"
+        for chapter in report.chapters
+        for group in chapter.groups
+        for entry in group.entries
+        if entry.card.content.location_basis != "delivered_chapter"
+    ]
+    if provisional:
+        result.append(
+            Block(
+                "text",
+                "以下条目缺少可用的上游一级分类，图中位置为临时安排，仍待分类核对："
+                + "；".join(provisional)
+                + "。",
+            )
         )
     for chapter in report.chapters:
         result.append(Block("h1", chapter.title))
@@ -137,16 +161,16 @@ def blocks(report):
                         "h2" if chapter.key == "papers" else "h3", entry.number + " " + c.title_zh
                     )
                 )
+                if c.title_status == "failed":
+                    result.append(
+                        Block("text", "该条中文展示标题生成未完成，原始标题保存在运行记录中。")
+                    )
                 if c.body is not None:
                     result.append(Block("body", c.body))
                     result.append(
                         Block("text", "来源：", links=tuple(c.source_links), suffix=suffix)
                     )
                     continue
-                if c.body_source is not None:
-                    result.append(
-                        Block("field", chapter.title.split(" ", 1)[1] + "。", "环节定位：")
-                    )
                 result.extend(
                     [
                         Block("field", c.problem, "问题："),

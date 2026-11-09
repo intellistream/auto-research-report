@@ -12,7 +12,7 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
             raw["display_content"] if "display_content" in raw else raw["report_content"],
             strict=True,
         )
-        # Existing v2 origin identity, or the existing v1 event identity.
+        # V2 uses origin identity. V1 carries a source event or a PR subject.
         if "origin" in raw:
             origin = raw["origin"]
             card_id = raw["card_id"]
@@ -32,17 +32,49 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
                 raise ValueError("unsupported origin kind for this report template")
         else:
             event = raw["event"]
-            card_id = raw.get("card_id", event["event_id"])
+            event_id = event.get("subject_id", event.get("event_id"))
+            card_id = raw.get("card_id", event_id)
             repository, number = event["repository"], event["pr_number"]
             if type(number) is not int or number < 1:
                 raise ValueError("invalid PR identity")
             source_type = REPOSITORIES[repository]
             work_id = f"github:{repository}#{number}"
+        if raw.get("report_section") is not None and not raw.get("display_needs_review", False):
+            from sage_vllm_daily.daily_report.production import SECTION_CHAPTER
+
+            assignment = raw["report_section"]
+            if (
+                assignment.get("taxonomy_version") != "inference-v2"
+                or assignment.get("status") != "confirmed"
+                or SECTION_CHAPTER.get(assignment.get("section_id")) != content.chapter
+            ):
+                raise ValueError(
+                    "display chapter requires current confirmed upstream classification"
+                )
         if (source_type == "paper") != (content.chapter == "papers"):
             raise ValueError("paper identity and delivered chapter disagree")
         result.append(
-            DisplayCard(card_id=card_id, work_id=work_id, source_type=source_type, content=content)
+            DisplayCard(
+                card_id=card_id,
+                work_id=work_id,
+                source_type=source_type,
+                content=content,
+                needs_review=raw.get("display_needs_review", False),
+            )
         )
+    for card in result:
+        if (card.source_type == "paper") != (card.content.chapter == "papers"):
+            raise ValueError("paper identity and delivered chapter disagree")
+        if card.content.location_basis != "delivered_chapter" and not card.needs_review:
+            raise ValueError("provisional diagram locations require a review marker")
+        if (
+            card.content.location_basis == "default_scheduling"
+            and card.content.chapter != "scheduling"
+        ):
+            raise ValueError("default diagram location must be scheduling")
+        expected = [] if card.source_type == "paper" else [card.content.chapter]
+        if card.content.diagram_nodes != expected:
+            raise ValueError("current input requires a unique chapter diagram location")
     if len({c.card_id for c in result}) != len(result):
         raise ValueError("duplicate Card identity")
     if len({c.work_id for c in result}) != len(result):

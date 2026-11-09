@@ -9,7 +9,15 @@ from pydantic import Field, HttpUrl, model_validator
 from sage_vllm_daily.schemas import Contract, NonEmptyText, Repository
 
 Chapter = Literal[
-    "startup", "scheduling", "prefill", "pd_transfer", "decode", "speculative", "output", "papers"
+    "startup",
+    "scheduling",
+    "prefill",
+    "pd_transfer",
+    "decode",
+    "speculative",
+    "output_return",
+    "resource_reclaim",
+    "papers",
 ]
 DiagramNode = Literal[
     "startup",
@@ -94,6 +102,13 @@ class ReportContent(Contract):
     # Display projection; production retains its distinct original report_content.
     chapter: Chapter
     title_zh: NonEmptyText
+    original_title: NonEmptyText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    title_status: Literal["reused", "generated", "failed"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    title_error: NonEmptyText | None = Field(default=None, exclude_if=lambda value: value is None)
     body: NonEmptyText | None = None
     body_source: Literal["assembled_report_content", "analysis_projection"] | None = None
     problem: NonEmptyText | None = None
@@ -101,6 +116,11 @@ class ReportContent(Contract):
     effects_and_limits: NonEmptyText | None = None
     source_links: Annotated[list[SourceLink], Field(min_length=1)]
     diagram_nodes: list[DiagramNode]
+    location_basis: Literal["delivered_chapter", "title_hint", "default_scheduling"] = Field(
+        default="delivered_chapter",
+        exclude_if=lambda basis: basis == "delivered_chapter",
+        description="Display placement only; title/default fallback is provisional, never a review receipt.",
+    )
 
     @model_validator(mode="after")
     def unique_nodes(self):
@@ -108,7 +128,12 @@ class ReportContent(Contract):
             (self.problem, self.optimization, self.effects_and_limits)
         ):
             raise ValueError("body or all legacy prose fields are required")
-        if self.body is None and not self.diagram_nodes and self.body_source is None:
+        if (
+            self.body is None
+            and not self.diagram_nodes
+            and self.body_source is None
+            and self.chapter != "papers"
+        ):
             raise ValueError("legacy content requires diagram positions")
         if len(set(self.diagram_nodes)) != len(self.diagram_nodes):
             raise ValueError("duplicate diagram position")
@@ -124,7 +149,7 @@ class DisplayCard(Contract):
 
 
 class DailyReportInput(Contract):
-    schema_version: Literal["daily-report-input/0.1"]
+    schema_version: Literal["daily-report-input/0.2"]
     day: date
     synthetic: bool
     coverage_notice: NonEmptyText | None
@@ -141,8 +166,8 @@ class DailyReportInput(Contract):
     def synthetic_notice(self):
         if self.synthetic and not self.coverage_notice:
             raise ValueError("synthetic batches require an explicit coverage notice")
-        if any(not card.needs_review or card.content.diagram_nodes for card in self.pending_cards):
-            raise ValueError("Draft entries require a review marker and no diagram locations")
+        if any(not card.needs_review for card in self.pending_cards):
+            raise ValueError("Draft entries require a review marker")
         return self
 
 
@@ -174,7 +199,7 @@ class DailyChapter(Contract):
 
 
 class DailyReport(Contract):
-    schema_version: Literal["daily-report/0.3"] = "daily-report/0.3"
+    schema_version: Literal["daily-report/0.4"] = "daily-report/0.4"
     day: date
     synthetic: bool
     coverage_notice: NonEmptyText | None

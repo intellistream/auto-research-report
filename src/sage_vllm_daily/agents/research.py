@@ -62,11 +62,19 @@ Card = TypeVar("Card", EvidenceCard, EvidenceCardV2)
 _PROMPTS = Path(__file__).with_name("prompts")
 SYSTEM_PROMPT = (_PROMPTS / "research_system.md").read_text(encoding="utf-8")
 REVISE_PROMPT = (_PROMPTS / "research_revise.md").read_text(encoding="utf-8")
-_NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
-# A lone 一 before a classifier is usually the article "a" (一个问题), not a quantity.
-_CHINESE_QUANTITY = re.compile(
-    r"(?!一(?:个|次|台|卡))[零〇一二两三四五六七八九十百千万亿点]+(?=\s*(?:倍|%|％|秒|次|个|台|卡))"
+INITIAL_NUMERIC_REPAIR_PROMPT = (
+    "你负责修正首次分析中未通过数字校验的字段。只输出 schema 指定的字段，"
+    "保留来源支持的问题、动作和条件。证据逐项列出文件时，可直接指明改动对象，"
+    "无需总结文件数量。所有性能数值必须来自实际测量，不能引用版本号、时间或 PR 编号，"
+    "没有可核对的性能测量时将 performance_summary 设为 null。"
 )
+_NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_CHINESE_QUANTITY = re.compile(
+    r"(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)"
+    r"(?=\s*(?P<unit>倍|%|％|秒|次|个|台|卡))"
+)
+_CHINESE_DIGITS = dict(zip("零一二三四五六七八九", "0123456789", strict=True))
+_CHINESE_DIGITS.update({"两": "2", "〇": "0"})
 
 
 class _Citation(Contract):
@@ -146,6 +154,10 @@ class _Rejected(ValueError):
     """Static, safe rejection reason; never include model/source content."""
 
 
+class InitialNumericError(ValueError):
+    """A numeric claim in a required analysis field remained unsupported."""
+
+
 def _canonical_number(token):
     """Exact decimal identity without context rounding or exponent expansion."""
     token = token.replace(",", "").lower()
@@ -175,6 +187,25 @@ def _canonical_number(token):
     return sign + coefficient + "E" + ("+" if adjusted >= 0 else "") + str(adjusted)
 
 
+def _canonical_chinese_quantity(sign, number):
+    """Normalize unambiguous digit sequences, tens and decimals exactly."""
+    whole, point, fraction = number.partition("点")
+    if point and (not fraction or any(digit not in _CHINESE_DIGITS for digit in fraction)):
+        return sign + number
+    tens, ten, units = whole.partition("十")
+    if ten:
+        if (tens and tens not in _CHINESE_DIGITS) or (units and units not in _CHINESE_DIGITS):
+            return sign + number
+        whole_digits = _CHINESE_DIGITS.get(tens, "1") + _CHINESE_DIGITS.get(units, "0")
+    elif whole and all(digit in _CHINESE_DIGITS for digit in whole):
+        whole_digits = "".join(_CHINESE_DIGITS[digit] for digit in whole)
+    else:
+        return sign + number
+    decimal = "." + "".join(_CHINESE_DIGITS[digit] for digit in fraction) if point else ""
+    prefix = "-" if sign == "负" else ""
+    return _canonical_number(prefix + whole_digits + decimal)
+
+
 def _numbers(value: JsonValue) -> set[str]:
     if isinstance(value, dict):
         return set().union(
@@ -192,7 +223,6 @@ def _numbers(value: JsonValue) -> set[str]:
     # A compact count range (1-3) does not introduce a negative count. Standalone
     # signed changes and scientific exponents retain their signs.
     text = re.sub(r"(?<=\d)[-–—](?=\d)", " ", text)
-    cardinals = dict(zip("零一二三四五六七八九十", range(11), strict=True))
     english = dict(
         zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
     )
@@ -202,11 +232,17 @@ def _numbers(value: JsonValue) -> set[str]:
             r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", text, re.I
         )
     }
-    return (
-        {_canonical_number(token) for token in _NUMBER.findall(text)}
-        | {str(cardinals.get(token, token)) for token in _CHINESE_QUANTITY.findall(text)}
-        | words
-    )
+    # A lone 一 before these classifiers can be the article "a" in prose.
+    quantities = {
+        _canonical_chinese_quantity(match["sign"], match["number"])
+        for match in _CHINESE_QUANTITY.finditer(text)
+        if not (
+            not match["sign"]
+            and match["number"] == "一"
+            and match["unit"] in {"个", "次", "台", "卡"}
+        )
+    }
+    return {_canonical_number(token) for token in _NUMBER.findall(text)} | quantities | words
 
 
 def _number_source(item: EvidenceItem) -> str:
@@ -489,7 +525,7 @@ class ResearchAgent:
         self.trace = trace if trace is not None else Trace()
         self.max_retries = max_retries
 
-    def _run(self, card_id, round, system, payload, schema, *, budget=None):
+    def _run(self, card_id, round, system, payload, schema, *, budget=None, max_retries=None):
         budget = budget or self.budget or Budget(card_id, max_seconds=self.config.timeout_seconds)
         if budget.card_id != card_id:
             raise ValueError("Research budget belongs to another card")
@@ -502,7 +538,8 @@ class ResearchAgent:
             roles={"research": self.role},
             trace=self.trace,
         ) as connection:
-            return AgentHarness(connection, max_retries=self.max_retries).run_structured(
+            retries = self.max_retries if max_retries is None else max_retries
+            return AgentHarness(connection, max_retries=retries).run_structured(
                 "research", system, json.dumps(payload, ensure_ascii=False), schema, budget
             )
 
@@ -536,7 +573,7 @@ class ResearchAgent:
                 )
             ]
         resolved = _evidence(items, 0)
-        return self._analyze(event, resolved, 0, screening=screening)
+        return self._analyze(event, resolved, 0, screening=screening, allow_numeric_repair=True)
 
     def section_classifier(self, card_id=None):
         """Use the same transport, trace and cumulative card budget for placement."""
@@ -551,7 +588,7 @@ class ResearchAgent:
             api_key=self.api_key,
         )
 
-    def _analyze(self, event, items, round, *, screening=None):
+    def _analyze(self, event, items, round, *, screening=None, allow_numeric_repair=False):
         """Shared complete analysis prompt, numeric checks and quote validation."""
         evidence, spans = _initial_spans(items)
         payload = {
@@ -563,12 +600,9 @@ class ResearchAgent:
             # This explains why Search retained the PR and which uncertainty to
             # resolve. It is never included in the evidence span map.
             payload["screening"] = screening
+        budget = self.budget or Budget(event.event_id, max_seconds=self.config.timeout_seconds)
         analysis = self._run(
-            event.event_id,
-            round,
-            SYSTEM_PROMPT,
-            payload,
-            _Extraction,
+            event.event_id, round, SYSTEM_PROMPT, payload, _Extraction, budget=budget
         )
         selected = getattr(analysis, "evidence_span_ids", [])
         if any(key not in spans for key in selected):
@@ -585,18 +619,25 @@ class ResearchAgent:
             moment.strftime("%Y-%m-%dT%H:%M:%SZ")
             for moment in (event.occurred_at, event.observed_at)
         ]
-        # Verbatim evidence is checked against the source by EvidenceCard below.
-        # Its hunk headers and commit IDs are not model-authored numeric claims.
-        if not _numbers(analysis.model_dump(mode="json", exclude={"evidence_quotes"})) <= _numbers(
-            [_number_source(item) for item in items.values()] + metadata
-        ):
-            raise ValueError("Analysis introduced numbers absent from evidence")
-        if analysis.performance_summary and any(
-            item.source_type == "diff" for item in items.values()
-        ):
-            measurements = [item.text for item in items.values() if item.source_type != "diff"]
-            if not _numbers(analysis.performance_summary) <= _numbers(measurements):
-                raise ValueError("Performance numbers must be supported outside code diffs")
+        supported = _numbers([_number_source(item) for item in items.values()] + metadata)
+        measurements = _numbers(
+            [item.text for item in items.values() if item.source_type != "diff"]
+        )
+        # EvidenceCard validates verbatim quotes separately.
+        unsupported = {
+            field
+            for field, value in data.items()
+            if field != "evidence_quotes"
+            and not _numbers(value)
+            <= (measurements if field == "performance_summary" else supported)
+        }
+        if unsupported:
+            if not allow_numeric_repair:
+                raise InitialNumericError("Analysis introduced numbers absent from evidence")
+            self._repair_initial_numbers(
+                event.event_id, round, budget, payload, data, unsupported, supported, measurements
+            )
+            analysis = Analysis.model_validate(data)
         return EvidenceCard(
             event=event.model_copy(deep=True),
             analysis=analysis,
@@ -605,6 +646,60 @@ class ResearchAgent:
             evidence_items=[item.model_copy(deep=True) for item in items.values()],
             round=round,
         )
+
+    def _repair_initial_numbers(
+        self, card_id, round, budget, payload, data, unsupported, supported, measurements
+    ):
+        fields = sorted(unsupported)
+        schema = create_model(
+            "InitialNumericRepair",
+            __base__=Contract,
+            **{
+                field: (
+                    NonEmptyText
+                    if field in {"problem", "mechanism", "relevance_reason"}
+                    else Analysis.model_fields[field].annotation,
+                    ...,
+                )
+                for field in fields
+            },
+        )
+        try:
+            repair = self._run(
+                card_id,
+                round,
+                INITIAL_NUMERIC_REPAIR_PROMPT,
+                {**payload, "fields": {field: data[field] for field in fields}},
+                schema,
+                budget=budget,
+                max_retries=0,
+            )
+        except HarnessError:
+            repaired = {}
+        else:
+            repaired = repair.model_dump(mode="json")
+        for field, value in repaired.items():
+            if _numbers(value) <= (measurements if field == "performance_summary" else supported):
+                data[field] = value
+                unsupported.remove(field)
+        status = "repaired"
+        if unsupported - {"performance_summary"}:
+            status = "rejected"
+        elif "performance_summary" in fields and (unsupported or not data["performance_summary"]):
+            data["performance_summary"] = None
+            if data["evidence_level"] in {"microbenchmark", "end_to_end"}:
+                data["evidence_level"] = "none"
+            data["limitations"].append("首次分析中的性能数值未能与来源核对。")
+            status = "discarded_performance"
+        self.trace.record(
+            kind="initial_numeric_repair",
+            status=status,
+            card_id=card_id,
+            round=round,
+            fields=fields,
+        )
+        if status == "rejected":
+            raise InitialNumericError("Analysis still contains numbers absent from evidence")
 
     def _reanalyze_relevance(self, card, issues, items):
         result = card.model_copy(deep=True)

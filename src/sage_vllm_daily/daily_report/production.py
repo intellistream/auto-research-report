@@ -1,4 +1,4 @@
-"""Production handoff: reuse inference-v1 selection; never issue review verdicts."""
+"""Production handoff: reuse current inference selection; never issue review verdicts."""
 
 import re
 from functools import partial
@@ -22,7 +22,8 @@ SECTION_CHAPTER = {
     "pd_cache_handoff": "pd_transfer",
     "decode": "decode",
     "speculative_decoding": "speculative",
-    "output_reclamation": "output",
+    "output_return": "output_return",
+    "resource_reclaim": "resource_reclaim",
     "papers": "papers",
 }
 
@@ -31,9 +32,10 @@ _TITLE_CHAPTERS = (
     ("startup", r"启动|预热|权重加载|\b(?:warmup|startup|model loader|import error|lazy import)\b"),
     ("pd_transfer", r"缓存交接|\bp/d\b|\bdisaggregat|\bkv (?:transfer|connector)\b"),
     ("prefill", r"\bprefill\b|预填充"),
-    ("output", r"流式输出|\b(?:streaming|detokeniz\w*|completion response)\b"),
+    ("output_return", r"流式输出|\b(?:streaming|detokeniz\w*|completion response)\b"),
     ("decode", r"\bdecode\b|解码"),
 )
+_EFFECTS_REVIEW_PENDING = "现有结果与适用条件仍待核对。"
 
 
 def pending_display_card(*, card=None, candidate=None, failure=None):
@@ -56,13 +58,17 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
             "url": f"https://github.com/{repository}/pull/{number}",
         }
         chapter = SECTION_CHAPTER.get(getattr(assignment, "section_id", None))
+        location_basis = "delivered_chapter"
         if chapter in {None, "papers"}:
             chapter = next(
                 (key for key, pattern in _TITLE_CHAPTERS if re.search(pattern, title, re.I)),
-                "scheduling",
+                None,
             )
+            location_basis = "title_hint" if chapter else "default_scheduling"
+            chapter = chapter or "scheduling"
     else:
         source_type, chapter = "paper", "papers"
+        location_basis = "delivered_chapter"
         title = card.title
         work_id = "paper:" + card.origin.identifier
         source = {"label": "论文原文", "url": str(card.origin.url)}
@@ -86,9 +92,14 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
     if "mechanism" in disputed:
         method = ""
     if disputed & {"performance", "conditions"}:
-        effect = None
+        effect = _EFFECTS_REVIEW_PENDING
     if disputed & {"conditions", "limitations"}:
         limits = []
+    missing_problem = (
+        "首次分析未完成，暂缺问题说明。"
+        if failure is not None
+        else "现有材料尚不足以概括原有问题。"
+    )
     return DisplayCard(
         card_id=card_id,
         work_id=work_id,
@@ -98,14 +109,15 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
             "chapter": chapter,
             "title_zh": title,
             "body_source": "analysis_projection",
-            "problem": problem.strip() or "现有材料尚不足以概括原有问题。",
+            "problem": problem.strip() or missing_problem,
             "optimization": method.strip() or f"原始条目描述的改动为「{title}」。",
             "effects_and_limits": "\n\n".join(
                 item.strip() for item in [effect, *limits] if item and item.strip()
             )
             or "现有材料尚不足以确认效果和适用边界。",
             "source_links": [source],
-            "diagram_nodes": [],
+            "diagram_nodes": [] if chapter == "papers" else [chapter],
+            "location_basis": location_basis,
         },
     )
 
@@ -469,6 +481,8 @@ def production_input(
     failed_events=(),
     select_effects=None,
     polish_entry=None,
+    polish_title=None,
+    ground_pending=None,
     reader_view=False,
     plain_chinese=False,
 ):
@@ -518,14 +532,11 @@ def production_input(
             original["display_content"] = {
                 "chapter": chapter,
                 "title_zh": entry.title,
+                "original_title": entry.title,
                 "body": body,
                 "body_source": source,
                 "source_links": [{"label": label, "url": entry.source_url}],
-                # The output chapter combines two positions; its assignment proves neither.
-                # Papers do not occupy a request execution position.
-                "diagram_nodes": []
-                if pr_candidates is not None or chapter in {"output", "papers"}
-                else [chapter],
+                "diagram_nodes": [] if chapter == "papers" else [chapter],
             }
             if not allow_legacy_analysis or writing_audit:
                 from sage_vllm_daily.daily_report.prose import (
@@ -566,10 +577,15 @@ def production_input(
                         fields = dict(material["fields"])
                         policy = "three-fields/1.3"
                     if draft is not None:
-                        fields = {
-                            **fields,
-                            **validate_entry_prose(draft, material, partial=reader_view),
-                        }
+                        accepted = validate_entry_prose(draft, material, partial=reader_view)
+                        from sage_vllm_daily.daily_report.titles import valid_title
+
+                        if "title_zh" in accepted:
+                            if valid_title(entry.title, {**material, "reader_view": True}):
+                                accepted.pop("title_zh")
+                            else:
+                                original["display_content"]["title_status"] = "generated"
+                        fields = {**fields, **accepted}
                         policy = "three-fields/1.3" if reader_view else "three-fields/1.2"
                         if isinstance(card, EvidenceCard):
                             activity = (
@@ -615,6 +631,11 @@ def production_input(
         notice = "【合成测试材料，不是真实性能结果】" + notice
     if allow_legacy_analysis:
         notice = "【旧分析兼容模式，正文未经过生产写作校验】" + notice
+    # Collection completeness applies to the delivered scope. Keep the scope
+    # itself visible even when that bounded collection completed successfully.
+    notice = "\n\n".join(
+        dict.fromkeys(part for part in [notice, *selected.collection_notes] if part.strip())
+    )
     outcomes = None
     drafts = []
     if pr_candidates is not None:
@@ -664,8 +685,10 @@ def production_input(
         drafts = [draft for work_id, draft in by_work.items() if work_id not in delivered_work]
     if reader_view and polish_entry:
         from sage_vllm_daily.daily_report.prose import (
+            PLAIN_FIELDS,
             PROSE_FIELDS,
             plain_chinese_fallback,
+            source_terms_readable,
             validate_entry_prose,
         )
 
@@ -683,16 +706,67 @@ def production_input(
             update = (
                 validate_entry_prose(draft, material, partial=True) if draft is not None else {}
             )
+            if pending.content.effects_and_limits.startswith(_EFFECTS_REVIEW_PENDING):
+                # A disputed measurement was withheld. Copyediting cannot infer source absence.
+                update = {
+                    key: value for key, value in update.items() if key != "effects_and_limits"
+                }
             if plain_chinese:
                 update = {**update, **plain_chinese_fallback({**material["fields"], **update})}
+            from sage_vllm_daily.daily_report.titles import valid_title
+
+            if "title_zh" in update:
+                if valid_title(pending.content.title_zh, material):
+                    update.pop("title_zh")
+                else:
+                    update["original_title"] = pending.content.title_zh
+                    update["title_status"] = "generated"
             if update:
                 pending.content = pending.content.model_copy(update=update)
-    return DailyReportInput(
-        schema_version="daily-report-input/0.1",
-        day=day,
-        synthetic=synthetic,
-        coverage_notice=notice or None,
-        cards=delivered,
-        pr_outcomes=outcomes,
-        pending_cards=drafts,
+            original = by_id.get(pending.card_id)
+            if ground_pending is not None and original is not None and original.evidence_items:
+                sources = []
+                remaining = 16000
+                for item in sorted(
+                    original.evidence_items,
+                    key=lambda item: item.source_type not in {"pr_body", "arxiv_abstract"},
+                ):
+                    if not remaining:
+                        break
+                    sources.append(item.text[:remaining])
+                    remaining -= len(sources[-1])
+                fields = {key: getattr(pending.content, key) for key in PROSE_FIELDS}
+                if fields["effects_and_limits"].startswith(_EFFECTS_REVIEW_PENDING):
+                    del fields["effects_and_limits"]
+                replacements = ground_pending(pending.card_id, fields, sources)
+                if replacements:
+                    if (
+                        not isinstance(replacements, dict)
+                        or not replacements.keys() <= fields.keys()
+                    ):
+                        raise ValueError("invalid pending fact replacements")
+                    validate_entry_prose(
+                        replacements,
+                        {**material, "fields": replacements, "plain_chinese": False},
+                        partial=True,
+                    )
+                    if plain_chinese and any(
+                        key in PLAIN_FIELDS and not source_terms_readable(text, sources)
+                        for key, text in replacements.items()
+                    ):
+                        raise ValueError("invalid source terms in pending fact replacements")
+                    pending.content = pending.content.model_copy(update=replacements)
+    from sage_vllm_daily.daily_report.titles import prepare_batch
+
+    return prepare_batch(
+        DailyReportInput(
+            schema_version="daily-report-input/0.2",
+            day=day,
+            synthetic=synthetic,
+            coverage_notice=notice or None,
+            cards=delivered,
+            pr_outcomes=outcomes,
+            pending_cards=drafts,
+        ),
+        polish_title,
     ), selected

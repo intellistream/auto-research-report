@@ -11,7 +11,8 @@
             "pd_transfer",
             "decode",
             "speculative",
-            "output",
+            "output_return",
+            "resource_reclaim",
             "papers"
           ],
           "title": "Key",
@@ -261,7 +262,8 @@
             "pd_transfer",
             "decode",
             "speculative",
-            "output",
+            "output_return",
+            "resource_reclaim",
             "papers"
           ],
           "title": "Chapter",
@@ -272,6 +274,51 @@
           "pattern": "\\S",
           "title": "Title Zh",
           "type": "string"
+        },
+        "original_title": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Title"
+        },
+        "title_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "reused",
+                "generated",
+                "failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title Status"
+        },
+        "title_error": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title Error"
         },
         "body": {
           "anyOf": [
@@ -369,6 +416,17 @@
           },
           "title": "Diagram Nodes",
           "type": "array"
+        },
+        "location_basis": {
+          "default": "delivered_chapter",
+          "description": "Display placement only; title/default fallback is provisional, never a review receipt.",
+          "enum": [
+            "delivered_chapter",
+            "title_hint",
+            "default_scheduling"
+          ],
+          "title": "Location Basis",
+          "type": "string"
         }
       },
       "required": [
@@ -407,8 +465,8 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "daily-report/0.3",
-      "default": "daily-report/0.3",
+      "const": "daily-report/0.4",
+      "default": "daily-report/0.4",
       "title": "Schema Version",
       "type": "string"
     },
