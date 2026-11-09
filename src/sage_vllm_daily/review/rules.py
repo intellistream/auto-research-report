@@ -151,8 +151,18 @@ def _assertions(text: str, profile: ReportProfile) -> list[str]:
         metrics = {_metric(part, profile) for part in clauses} - {None}
         if _negated(sentence) or len(metrics) > 1:
             result.extend(part.strip() for part in clauses if part.strip())
-        else:
-            result.append(sentence)
+            continue
+        if len(clauses) > 1:
+            # A later latency label cannot qualify a cache counter or a size
+            # in another clause. Keep same-unit comparisons together.
+            dimensions = {
+                frozenset(_canonical(n)[0] for n in extract_numbers(part) if n.unit not in {"", "%", "x"})
+                for part in clauses
+            } - {frozenset()}
+            if len(dimensions) > 1:
+                result.extend(part.strip() for part in clauses if part.strip())
+                continue
+        result.append(sentence)
     return result
 
 
@@ -452,7 +462,10 @@ _CONDITIONS = {
         r"|\b(?!(?:the|a|an|this|that|so|our|its|each|every|no)\b)\w+\s+model\s*(?:[;；]|$)"
     ),
     "workload": r"workload|负载|batch|并发|concurrency|sequence|prompt|input.length|output.length|elements|tokens|shape|bs\s*=",
-    "baseline": r"baseline|基线|before|旧版本|原始|对照|相比|compared (?:with|to)",
+    "baseline": (
+        r"baseline|基线|before|旧版本|原始|对照|相比|compared (?:with|to)"
+        r"|默认[（(][^）)]+[）)]\s*(?:时|下)"
+    ),
 }
 
 

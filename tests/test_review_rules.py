@@ -306,6 +306,27 @@ def test_numbers_and_units(card, claim, supported):
     assert bool(issues_of(card, "number_mismatch")) is not supported
 
 
+def test_cache_counter_does_not_inherit_latency_from_another_clause(card):
+    evidence(
+        card,
+        "Hardware: GB200. Model: DeepSeek-V4. Workload: replay. "
+        "CPU tier: 32 GiB. Load counter: 1.31 GB. p50 latency: 0.490 s.",
+    )
+    no_measurements(card)
+    claim = (
+        "DeepSeek-V4 重放负载，默认（逐出）时 CPU 缓存为 32 GiB，"
+        "加载量 1.31 GB，p50 延迟 0.490 s。"
+    )
+    effect(card, claim)
+    assert not issues_of(card, "number_mismatch")
+    assert not issues_of(card, "condition_missing")
+
+    effect(card, claim.replace("1.31 GB", "1.30 GB"))
+    assert any("1.30 GB" in issue.claim for issue in issues_of(card, "number_mismatch"))
+    effect(card, claim.replace("默认（逐出）时", "默认"))
+    assert any("baseline" in issue.claim for issue in issues_of(card, "condition_missing"))
+
+
 @pytest.mark.parametrize(
     ("raw", "claim", "supported"),
     [
