@@ -293,16 +293,22 @@ def _fetch(collector, directory, repository, number, budget):
     start = len(collector.http.responses)
     files: list = []
     try:
-        payload, _raw = collector.http.get(path, query_id=None, page_offset=0)
-        if not isinstance(payload, dict):
-            return None, None, "invalid_pr_shape"
-        declared = payload.get("changed_files")
-        if isinstance(declared, int) and declared > MAX_DECLARED_FILES:
-            # Kept on purpose: proving the scope of a 300-file change costs a dozen pages and
-            # the answer is almost never "docs only".
-            return None, None, "scope_too_large"
-        collector.lists(path + "/files")
-        files = list_entries(directory, path + "/files", collector.http.responses)
+        # The run-wide ledger remains authoritative; this narrower scope also stops
+        # pagination/retries BEFORE they exceed the review stage's own budget.
+        remaining_requests = max(0, budget.max_requests - budget.requests)
+        remaining_seconds = max(0.0, budget.max_seconds - (time.monotonic() - budget.started))
+        with collector.http.ledger.request_scope(
+            max_requests=remaining_requests, max_seconds=remaining_seconds
+        ):
+            payload, _raw = collector.http.get(path, query_id=None, page_offset=0)
+            if not isinstance(payload, dict):
+                return None, None, "invalid_pr_shape"
+            declared = payload.get("changed_files")
+            if isinstance(declared, int) and declared > MAX_DECLARED_FILES:
+                # An oversized file listing cannot prove the change is out of scope.
+                return None, None, "scope_too_large"
+            collector.lists(path + "/files")
+            files = list_entries(directory, path + "/files", collector.http.responses)
     except Exception as error:  # noqa: BLE001 - a review fetch is never fatal to the plan
         return None, None, f"{type(error).__name__}:{error}"
     finally:
