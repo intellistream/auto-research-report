@@ -42,9 +42,7 @@ def github_token():
         return token
     try:
         return (
-            subprocess.run(
-                ["gh", "auth", "token"], capture_output=True, timeout=20, check=True
-            )
+            subprocess.run(["gh", "auth", "token"], capture_output=True, timeout=20, check=True)
             .stdout.decode("utf-8", "replace")
             .strip()
         )

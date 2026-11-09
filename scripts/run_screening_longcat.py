@@ -354,9 +354,11 @@ def code_state():
 
     def git(*args):
         try:
-            return subprocess.run(
-                ["git", *args], capture_output=True, timeout=20, check=True
-            ).stdout.decode("utf-8", "replace").strip()
+            return (
+                subprocess.run(["git", *args], capture_output=True, timeout=20, check=True)
+                .stdout.decode("utf-8", "replace")
+                .strip()
+            )
         except Exception:  # noqa: BLE001 - a source export has no git metadata
             return ""
 
