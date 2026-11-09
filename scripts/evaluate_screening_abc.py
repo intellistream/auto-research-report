@@ -99,22 +99,49 @@ class MainPolicyScreen:
 
     def __init__(self, config, prompt):
         self.config, self.prompt = config, prompt
+        # The custom path writes no screening checkpoint, so the arm's cost has to be read
+        # off the client trace as it happens. Reporting zero here would make the baseline
+        # look free, which is the one number a comparison cannot get away with.
+        self.usage = {
+            "calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated": False,
+            "failed": 0,
+        }
+
+    def _record(self, client):
+        records = client.trace.records
+        self.usage["calls"] += len(records)
+        self.usage["prompt_tokens"] += sum(int(r.get("prompt_tokens") or 0) for r in records)
+        self.usage["completion_tokens"] += sum(
+            int(r.get("completion_tokens") or 0) for r in records
+        )
+        self.usage["estimated"] = self.usage["estimated"] or any(
+            r.get("usage_estimated") for r in records
+        )
 
     def __call__(self, rows):
         wire, schema, mapping = planning.screening_wire(rows)
         budget = Budget("daily-performance-screen", max_tokens=30000, max_seconds=120)
-        try:
-            with LLMClient(
-                replace(self.config, max_tokens=4000, timeout_seconds=90),
-                roles={"research": RoleConfig(temperature=0, json_object=True)},
-            ) as client:
+        client = LLMClient(
+            replace(self.config, max_tokens=4000, timeout_seconds=90),
+            roles={"research": RoleConfig(temperature=0, json_object=True)},
+        )
+        result, error = None, None
+        with client:
+            try:
                 result = planning.AgentHarness(client, max_retries=0).run_structured(
                     "research", self.prompt, json.dumps(wire, ensure_ascii=False), schema, budget
                 )
-        except (planning.HarnessError, ValueError) as error:
+            except (planning.HarnessError, ValueError) as caught:
+                error = caught
+        self._record(client)
+        if error is not None:
             # A failed call is a failure, never a judgment: the candidates are kept and the
             # arm reports the reason rather than silently excluding them. The answer is
             # returned in the shape the caller re-validates, not in the internal one.
+            self.usage["failed"] += 1
             return [
                 {
                     "record_id": row["record_id"],
@@ -151,12 +178,13 @@ def run_arm(arm, *, out, config, payloads, collect, review_requests):
         transport=archived_day.ArchivedSearch(archived_day.days_from_payloads(payloads)), timeout=60
     ) as client:
         if arm == "a":
+            screen = MainPolicyScreen(config, main_prompt_text)
             request, plan = planning.prepare_daily_collection(
                 request,
                 directory / "plan",
                 config=config,
                 client=client,
-                screen=MainPolicyScreen(config, main_prompt_text),
+                screen=screen,
                 input_policy="prefix1800",
                 review_limit=0,
             )
@@ -193,7 +221,17 @@ def run_arm(arm, *, out, config, payloads, collect, review_requests):
         }
         ledger = build_ledger(bundle, directory / "collect")
 
-    cost, per_stage, failed = runner.screen_cost(directory / "plan")
+    if arm == "a":
+        cost = {
+            "calls": screen.usage["calls"],
+            "prompt_tokens": screen.usage["prompt_tokens"],
+            "completion_tokens": screen.usage["completion_tokens"],
+            "estimated": screen.usage["estimated"],
+        }
+        per_stage = {"initial": dict(cost), "verify": dict.fromkeys(cost, 0)}
+        failed = screen.usage["failed"]
+    else:
+        cost, per_stage, failed = runner.screen_cost(directory / "plan")
     plan_raws = runner.archived_raws(directory / "plan")
     rows = runner.build_rows(plan, directory / "plan")
     review = plan["screening"].get("review") or {}
