@@ -392,11 +392,11 @@ def test_summary_cannot_transfer_measurements_between_modules(monkeypatch, wrong
 
     def generate(prompt, payload, identity, **kwargs):
         calls.append(prompt)
-        if prompt == "summary":
+        if prompt == "summary_single":
             assert "chapter" not in payload["entries"][0]
         if len(calls) == 1:
             return wrong
-        if prompt == "summary":
+        if prompt == "summary_single":
             assert "具体测量留给正文" in kwargs["correction"]
             return safe
         assert payload["claims"] == {"summary": safe}
@@ -413,7 +413,7 @@ def test_summary_cannot_transfer_measurements_between_modules(monkeypatch, wrong
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.summarize(entries) == safe
-    assert calls == ["summary", "summary", "fact_review"]
+    assert calls == ["summary_single", "summary_single", "fact_review"]
 
 
 def test_daily_overview_uses_only_distinct_themed_entries_and_keeps_full_review_sources(
