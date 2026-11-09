@@ -13,6 +13,7 @@ from pydantic import Field, create_model
 from sage_vllm_daily.agents.harness import AgentHarness, Budget, HarnessError, LLMClient, RoleConfig
 from sage_vllm_daily.contracts.base import Contract, NonEmptyText
 from sage_vllm_daily.retrieval.budget import BudgetLedger
+from sage_vllm_daily.retrieval.contracts import ScreeningReceipt
 from sage_vllm_daily.retrieval.dispatch import SourceSession
 from sage_vllm_daily.retrieval.github import GitHubCollector
 from sage_vllm_daily.retrieval.github_normalize import (
@@ -83,6 +84,12 @@ def validate_screen(rows, verdicts):
     }:
         raise ValueError("screening coverage mismatch")
     return validated
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 class ModelScreen:
@@ -309,6 +316,7 @@ def prepare_daily_collection(
     finally:
         if owned:
             client.close()
+    custom_screen = screen is not None
     screen = screen or ModelScreen(config, directory)
     eligible = [r for r in rows if r["date_scope"]["status"] != "outside"]
     verdicts = []
@@ -317,11 +325,36 @@ def prepare_daily_collection(
         verdicts.extend(validate_screen(batch, screen(batch)))
         print(f"SearchEvents relevance: {len(verdicts)}/{len(eligible)}", flush=True)
     selected = sorted(v["record_id"] for v in verdicts if v["verdict"] != "irrelevant")
+    inference = None
+    if not custom_screen and config is not None:
+        inference = asdict(config)
+        inference.pop("longcat_native_tools")
+    screening_metadata = {
+        "policy_version": "custom-screen-v1" if custom_screen else "model-screen-v1",
+        "prompt_sha256": None if custom_screen else _digest(SCREEN_PROMPT),
+        "model": None if custom_screen or config is None else config.model,
+        "inference_sha256": None if inference is None else _digest(inference),
+    }
+    rows_by_id = {row["record_id"]: row for row in eligible}
+    receipts = [
+        ScreeningReceipt(
+            **verdict,
+            input_sha256=_digest(rows_by_id[verdict["record_id"]]),
+            **screening_metadata,
+        )
+        for verdict in verdicts
+    ]
     source.candidate_policy, source.selected_records = "selected-v1", selected
+    source.screening_receipts = receipts
+    # Assignment validation is intentionally not enabled on the shared request
+    # models; revalidate the completed plan before any detail collection starts.
+    request = type(request).model_validate(request.model_dump(mode="json"))
     plan = {
         "window": request.window.model_dump(mode="json"),
         "inventory": rows,
         "verdicts": verdicts,
+        "screening": screening_metadata,
+        "receipts": [receipt.model_dump(mode="json") for receipt in receipts],
         "selected_records": selected,
         "scope_uncertain": sum(r["date_scope"]["status"] == "uncertain" for r in rows),
     }

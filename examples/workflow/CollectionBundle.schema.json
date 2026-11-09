@@ -639,6 +639,13 @@
           "default": null,
           "title": "Selected Records"
         },
+        "screening_receipts": {
+          "items": {
+            "$ref": "#/$defs/ScreeningReceipt"
+          },
+          "title": "Screening Receipts",
+          "type": "array"
+        },
         "discovery_cutoff": {
           "anyOf": [
             {
@@ -1162,6 +1169,98 @@
         }
       },
       "title": "RetryPolicy",
+      "type": "object"
+    },
+    "ScreeningReceipt": {
+      "additionalProperties": false,
+      "description": "Auditable relevance decision retained with the collection request.\n\nThe reason is routing context, not source evidence.  Keeping the hashes here\nlets downstream analysis identify the exact screen without copying source\nbodies or model configuration into every card.",
+      "properties": {
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "relevant",
+            "irrelevant",
+            "uncertain"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "stage": {
+          "default": "initial",
+          "enum": [
+            "initial",
+            "bounded_review"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "input_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Input Sha256",
+          "type": "string"
+        },
+        "policy_version": {
+          "minLength": 1,
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "prompt_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Sha256"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "inference_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inference Sha256"
+        }
+      },
+      "required": [
+        "record_id",
+        "verdict",
+        "reason",
+        "input_sha256",
+        "policy_version"
+      ],
+      "title": "ScreeningReceipt",
       "type": "object"
     },
     "SourceEvent": {

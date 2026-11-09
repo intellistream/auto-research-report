@@ -1,21 +1,83 @@
 """Initial analysis with cumulative active budgets and durable failure results."""
 
+import hashlib
 import json
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
 
 from sage.foundation import MapFunction
 
 from sage_vllm_daily.agents import Budget, BudgetExceeded, HarnessError
+from sage_vllm_daily.agents import research as research_module
 from sage_vllm_daily.agents.research import ResearchAgent
 from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.contracts.stages import (
     AnalysisCheckpoint,
     AnalysisFailure,
+    AnalysisReceipt,
+    AnalysisUsage,
     AnalyzedBatch,
     PreparedInput,
 )
 from sage_vllm_daily.runtime.card import GraphTrace
 from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem
+
+ANALYSIS_POLICY_VERSION = "initial-analysis-v2"
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _public_config(value):
+    if value is None:
+        return None
+    if is_dataclass(value):
+        return asdict(value)
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    return {"type": f"{type(value).__module__}.{type(value).__qualname__}"}
+
+
+def analysis_policy_fingerprint(annotations, config, guard, agent_factory) -> str:
+    """Hash every declared input that can change an initial analysis result."""
+    factory = agent_factory or ResearchAgent
+    payload = {
+        "policy_version": ANALYSIS_POLICY_VERSION,
+        "mode": "fixture" if annotations is not None else "model",
+        "annotations": annotations,
+        "config": _public_config(config),
+        "guard": _public_config(guard),
+        "agent_factory": f"{factory.__module__}.{factory.__qualname__}",
+        "research_prompt_sha256": _digest(research_module.SYSTEM_PROMPT),
+        "numeric_repair_prompt_sha256": _digest(
+            getattr(research_module, "INITIAL_NUMERIC_REPAIR_PROMPT", None)
+        ),
+        "analysis_schema_sha256": _digest(Analysis.model_json_schema()),
+    }
+    return _digest(payload)
+
+
+def analysis_input_digest(event, evidence, screening, *, body_fallback) -> str:
+    """Hash the actual model-visible material and non-evidentiary routing context."""
+    return _digest(
+        {
+            "event": event.model_dump(mode="json", exclude={"body"}),
+            "body_fallback": event.body if body_fallback and not evidence else None,
+            "evidence": [item.model_dump(mode="json") for item in evidence],
+            "screening": screening.model_dump(mode="json") if screening is not None else None,
+        }
+    )
+
+
+def _usage(budget) -> AnalysisUsage:
+    return AnalysisUsage(**(budget.used if budget is not None else {}))
+
+
+def _retryable(error) -> bool:
+    return isinstance(error, (BudgetExceeded, HarnessError, TimeoutError))
 
 
 class InitialAnalysisFailed(RuntimeError):
@@ -45,6 +107,9 @@ class AnalyzeEvents(MapFunction):
         if annotations is not None and not isinstance(annotations, dict):
             raise ValueError("Fixture annotations must be an object")
         self.annotations, self.config, self.guard = annotations, config, guard
+        self.analysis_fingerprint = analysis_policy_fingerprint(
+            annotations, config, guard, agent_factory
+        )
         self.continue_analysis_failures = continue_analysis_failures
         self.checkpoint_path = checkpoint_path
         self.reuse_checkpoint = None
@@ -60,6 +125,24 @@ class AnalyzeEvents(MapFunction):
                 for card in self.reuse_checkpoint.cards
             ):
                 raise ValueError("Only initial pending cards may be reused; not review-loop state")
+            if self.reuse_checkpoint.analysis_fingerprint is None:
+                raise ValueError("Analysis checkpoint lacks a reusable policy fingerprint")
+            if self.reuse_checkpoint.analysis_fingerprint != self.analysis_fingerprint:
+                raise ValueError("Analysis checkpoint policy, model, prompt or parameters changed")
+            if not self.reuse_checkpoint.analysis_receipts:
+                raise ValueError("Analysis checkpoint lacks complete per-input receipts")
+            receipt_by_id = {
+                receipt.event_id: receipt for receipt in self.reuse_checkpoint.analysis_receipts
+            }
+            if any(
+                receipt_by_id[card.card_id].status not in {"succeeded", "reused"}
+                for card in self.reuse_checkpoint.cards
+            ):
+                raise ValueError("Reusable cards require successful per-input receipts")
+            if any(not failure.retryable for failure in self.reuse_checkpoint.failures):
+                raise ValueError(
+                    "Analysis checkpoint contains a non-retryable failure; start a new run"
+                )
         if checkpoint_path is not None:
             path = Path(checkpoint_path)
             if path.exists() or path.with_name("manifest.json").exists():
@@ -81,16 +164,38 @@ class AnalyzeEvents(MapFunction):
             reused = {card.card_id: card for card in self.reuse_checkpoint.cards}
         # Internal index only: the handoff stays a flat, serializable list.
         evidence = prepared.evidence_index() if prepared else {}
+        screening = prepared.screening_index() if prepared else {}
         # A handoff that flattened several materials into event.body must not have
         # that digest re-labelled as the original PR body.
         body_fallback = prepared is None or prepared.body_semantics == "single_material"
-        cards, failures = [], []
+        cards, failures, receipts = [], [], []
         batch["trace"], batch["budgets"] = GraphTrace(), {}
         inputs = prepared.analysis_inputs() if prepared else batch["events"]
+        input_digests = {
+            event.event_id: analysis_input_digest(
+                event,
+                evidence.get(event.event_id, ()),
+                screening.get(event.event_id),
+                body_fallback=body_fallback,
+            )
+            for event in inputs
+        }
+        if self.reuse_checkpoint is not None:
+            saved_receipts = {
+                receipt.event_id: receipt for receipt in self.reuse_checkpoint.analysis_receipts
+            }
+            if any(
+                saved_receipts[event_id].input_sha256 != input_sha256
+                for event_id, input_sha256 in input_digests.items()
+            ):
+                raise ValueError("Analysis checkpoint per-input digest differs from current input")
         for event in inputs:
             assignment = None
+            budget = None
+            decision = screening.get(event.event_id)
+            initial_items = evidence.get(event.event_id, ())
+            input_sha256 = input_digests[event.event_id]
             try:
-                initial_items = evidence.get(event.event_id, ())
                 if event.event_id in reused:
                     card = reused[event.event_id].model_copy(deep=True)
                     batch["trace"].record(kind="analysis", status="reused", card_id=card.card_id)
@@ -140,10 +245,13 @@ class AnalyzeEvents(MapFunction):
                                         card_id=event.event_id,
                                         round=0,
                                     )
+                            analyze_kwargs = {"body_fallback": body_fallback}
+                            if decision is not None:
+                                analyze_kwargs["screening"] = decision.model_dump(mode="json")
                             card = agent.analyze(
                                 event,
                                 [item.model_copy(deep=True) for item in initial_items],
-                                body_fallback=body_fallback,
+                                **analyze_kwargs,
                             )
                             if assignment is not None:
                                 card.report_section = assignment
@@ -159,6 +267,15 @@ class AnalyzeEvents(MapFunction):
                     if card.evidence_items != list(initial_items):
                         raise ValueError("Analysis changed the handed-off initial evidence")
                 cards.append(card)
+                receipts.append(
+                    AnalysisReceipt(
+                        event_id=event.event_id,
+                        status="reused" if event.event_id in reused else "succeeded",
+                        input_sha256=input_sha256,
+                        analysis_fingerprint=self.analysis_fingerprint,
+                        usage=_usage(budget),
+                    )
+                )
             except Exception as error:
                 batch["trace"].record(
                     kind="analysis",
@@ -170,13 +287,33 @@ class AnalyzeEvents(MapFunction):
                     AnalysisFailure(
                         event_id=event.event_id,
                         error_type=type(error).__name__,
+                        retryable=_retryable(error),
                         report_section=assignment,
                     )
                 )
+                receipts.append(
+                    AnalysisReceipt(
+                        event_id=event.event_id,
+                        status="failed",
+                        input_sha256=input_sha256,
+                        analysis_fingerprint=self.analysis_fingerprint,
+                        usage=_usage(budget),
+                        error_type=type(error).__name__,
+                        retryable=_retryable(error),
+                    )
+                )
         batch["cards"] = cards
+        batch["analysis_fingerprint"] = self.analysis_fingerprint
+        batch["analysis_receipts"] = receipts
         if failures:
             checkpoint = (
-                AnalysisCheckpoint(**prepared.model_dump(), cards=cards, failures=failures)
+                AnalysisCheckpoint(
+                    **prepared.model_dump(),
+                    cards=cards,
+                    failures=failures,
+                    analysis_fingerprint=self.analysis_fingerprint,
+                    analysis_receipts=receipts,
+                )
                 if prepared
                 else {"cards": cards, "failures": failures}
             )
@@ -186,12 +323,24 @@ class AnalyzeEvents(MapFunction):
                 temporary = path.with_suffix(path.suffix + ".pending")
                 temporary.write_text(checkpoint.model_dump_json(indent=2) + "\n", encoding="utf-8")
                 temporary.replace(path)
+                receipt_statuses = {
+                    status: sum(receipt.status == status for receipt in receipts)
+                    for status in ("succeeded", "reused", "failed")
+                }
                 manifest = {
                     "status": "failed",
                     "failed_stage": "analysis",
                     "selected_events": len(batch["events"]),
                     "successful_events": len(cards),
                     "failures": [failure.model_dump(mode="json") for failure in failures],
+                    "analysis_fingerprint": self.analysis_fingerprint,
+                    "analysis_receipts": [receipt.model_dump(mode="json") for receipt in receipts],
+                    "analysis_accounting": {
+                        "complete": len(receipts) == len(inputs),
+                        "inputs": len(inputs),
+                        **receipt_statuses,
+                        "untracked": len(inputs) - len(receipts),
+                    },
                     "checkpoint": path.name,
                 }
                 path.with_name("manifest.json").write_text(

@@ -250,6 +250,26 @@ class SearchEvents(BatchFunction):
             limits=plan.limits,
             excerpts=plan.excerpts,
         )
+        github_source = next(
+            (
+                source
+                for source in self.collection.request.sources
+                if source.source_type == "github"
+            ),
+            None,
+        )
+        receipt_by_id = {
+            receipt.record_id: receipt
+            for receipt in getattr(github_source, "screening_receipts", ())
+        }
+        subject_ids = {subject.subject_id for subject in subjects}
+        screening = [
+            receipt_by_id[subject.subject_id]
+            for subject in subjects
+            if subject.subject_id in receipt_by_id
+        ]
+        if receipt_by_id and {receipt.record_id for receipt in screening} != subject_ids:
+            raise ValueError("Selected PR is missing its screening receipt")
         batch = PreparedInput(
             snapshot=snapshot,
             events=events,
@@ -257,6 +277,7 @@ class SearchEvents(BatchFunction):
             evidence=attachments,
             evidence_gaps=plan.gaps,
             omitted=plan.omitted,
+            screening=screening,
             evidence_as_of=cutoff,
             # snapshot_v1 joins several materials into one body string; the agent
             # must not re-label that digest as the original PR body.
