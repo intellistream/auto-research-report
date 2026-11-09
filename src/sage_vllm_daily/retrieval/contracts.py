@@ -27,6 +27,25 @@ EventKind = Literal[
 ]
 
 
+class ScreeningReceipt(Contract):
+    """Auditable relevance decision retained with the collection request.
+
+    The reason is routing context, not source evidence.  Keeping the hashes here
+    lets downstream analysis identify the exact screen without copying source
+    bodies or model configuration into every card.
+    """
+
+    record_id: Text
+    verdict: Literal["relevant", "irrelevant", "uncertain"]
+    reason: Text
+    stage: Literal["initial", "bounded_review"] = "initial"
+    input_sha256: Digest
+    policy_version: Text
+    prompt_sha256: Digest | None = None
+    model: Text | None = None
+    inference_sha256: Digest | None = None
+
+
 class Window(Contract):
     start: AwareDatetime
     end_exclusive: AwareDatetime
@@ -69,6 +88,7 @@ class GitHubSource(Contract):
     candidate_policy: Literal["all", "performance-v1", "selected-v1"] = "all"
     candidate_limit: int = Field(default=24, ge=1)
     selected_records: list[str] | None = None
+    screening_receipts: list[ScreeningReceipt] = Field(default_factory=list)
     discovery_cutoff: AwareDatetime | None = None
     search_split_threshold: Literal[100, 1000] | None = None
     discovery_scope: Literal["activity", "merged"] = Field(
@@ -100,6 +120,19 @@ class GitHubSource(Contract):
             self.selected_records
         ):
             raise ValueError("Duplicate selected records")
+        receipt_ids = [receipt.record_id for receipt in self.screening_receipts]
+        if len(receipt_ids) != len(set(receipt_ids)):
+            raise ValueError("Duplicate screening receipt")
+        if self.screening_receipts and self.candidate_policy != "selected-v1":
+            raise ValueError("Screening receipts require selected-v1")
+        if self.screening_receipts:
+            retained = {
+                receipt.record_id
+                for receipt in self.screening_receipts
+                if receipt.verdict != "irrelevant"
+            }
+            if retained != set(self.selected_records or ()):
+                raise ValueError("Screening receipts disagree with selected records")
         if len(set(self.repositories)) != len(self.repositories):
             raise ValueError("Duplicate repositories")
         if self.versioned_patch_evidence and not self.archive_pull_files:

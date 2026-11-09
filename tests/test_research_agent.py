@@ -166,6 +166,26 @@ def test_analyze_uses_supplementary_evidence(card, annotation):
     assert result.evidence_items[-1] == extra
 
 
+def test_screening_reason_is_routing_context_not_evidence(snapshot, annotation):
+    reason = "Screening claims a dramatic cache speedup."
+    response = {
+        **annotation,
+        "evidence_level": "proposal",
+        "performance_summary": None,
+        "evidence_quotes": [reason],
+        "evidence_span_ids": [],
+    }
+    agent, requests = agent_for(response)
+    with pytest.raises(ValueError, match="evidence quote"):
+        agent.analyze(
+            snapshot.events[0],
+            [],
+            body_fallback=False,
+            screening={"verdict": "uncertain", "reason": reason},
+        )
+    assert reason in requests[0]["messages"][1]["content"]
+
+
 @pytest.mark.parametrize("text", ["Latency: 999 us.", "Latency: ８１ us.", "吞吐提升三倍。"])
 def test_analyze_rejects_invented_numbers(snapshot, annotation, text):
     annotation["performance_summary"] = text

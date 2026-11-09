@@ -62,6 +62,7 @@ def execute(self):
 | `evidence` | `EvidenceAttachment` 列表：`event_id` 在此入口承载 subject_id，并携带 record/material/response 身份与 `sha256`；`truncated` 标记预算前缀 |
 | `evidence_gaps` | `EvidenceGap` 列表：**零可用首轮证据**的 PR subject 一条，说明原因与被排除材料 |
 | `omitted` | 已有证据的 PR 里，因预算、截止时间、类型或版本隔离没有交付的材料；与 `evidence_gaps` 互斥 |
+| `screening` | Collection request 中随 `selected-v1` 归档的保留项回执；每个 subject 恰好一条 relevant/uncertain，含输入与策略摘要。旧归档可以为空 |
 | `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
 | `search` | 运行期计数（`events`/`pull_requests`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`），不属于版本化交接；历史键名 `events_without_evidence` 的值现在是缺证据 subject ID |
 | 后续调用 | `StopSignal("search-events-complete")` |

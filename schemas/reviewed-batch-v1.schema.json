@@ -106,6 +106,11 @@
           "title": "Error Type",
           "type": "string"
         },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        },
         "report_section": {
           "anyOf": [
             {
@@ -123,6 +128,108 @@
         "error_type"
       ],
       "title": "AnalysisFailure",
+      "type": "object"
+    },
+    "AnalysisReceipt": {
+      "additionalProperties": false,
+      "description": "One current-run outcome for one initial-analysis input.",
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "event_id": {
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "reused"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "input_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Input Sha256",
+          "type": "string"
+        },
+        "analysis_fingerprint": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Analysis Fingerprint",
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/AnalysisUsage"
+        },
+        "error_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Type"
+        },
+        "retryable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retryable"
+        }
+      },
+      "required": [
+        "event_id",
+        "status",
+        "input_sha256",
+        "analysis_fingerprint"
+      ],
+      "title": "AnalysisReceipt",
+      "type": "object"
+    },
+    "AnalysisUsage": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "seconds": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Seconds",
+          "type": "number"
+        }
+      },
+      "title": "AnalysisUsage",
       "type": "object"
     },
     "CardReportContent": {
@@ -1612,6 +1719,98 @@
       "title": "RevisionNote",
       "type": "object"
     },
+    "ScreeningReceipt": {
+      "additionalProperties": false,
+      "description": "Auditable relevance decision retained with the collection request.\n\nThe reason is routing context, not source evidence.  Keeping the hashes here\nlets downstream analysis identify the exact screen without copying source\nbodies or model configuration into every card.",
+      "properties": {
+        "record_id": {
+          "minLength": 1,
+          "title": "Record Id",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "relevant",
+            "irrelevant",
+            "uncertain"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "stage": {
+          "default": "initial",
+          "enum": [
+            "initial",
+            "bounded_review"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "input_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Input Sha256",
+          "type": "string"
+        },
+        "policy_version": {
+          "minLength": 1,
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "prompt_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Sha256"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "inference_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inference Sha256"
+        }
+      },
+      "required": [
+        "record_id",
+        "verdict",
+        "reason",
+        "input_sha256",
+        "policy_version"
+      ],
+      "title": "ScreeningReceipt",
+      "type": "object"
+    },
     "SectionVerification": {
       "additionalProperties": false,
       "description": "Program-issued audit receipt, not a signature or a model-authored assertion.",
@@ -1837,6 +2036,13 @@
       "title": "Omitted",
       "type": "array"
     },
+    "screening": {
+      "items": {
+        "$ref": "#/$defs/ScreeningReceipt"
+      },
+      "title": "Screening",
+      "type": "array"
+    },
     "body_semantics": {
       "default": "single_material",
       "enum": [
@@ -1858,6 +2064,26 @@
         "$ref": "#/$defs/AnalysisFailure"
       },
       "title": "Analysis Failures",
+      "type": "array"
+    },
+    "analysis_fingerprint": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Analysis Fingerprint"
+    },
+    "analysis_receipts": {
+      "items": {
+        "$ref": "#/$defs/AnalysisReceipt"
+      },
+      "title": "Analysis Receipts",
       "type": "array"
     },
     "review_log": {

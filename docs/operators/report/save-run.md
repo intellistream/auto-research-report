@@ -48,13 +48,13 @@ def execute(self, batch):
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
 | Python返回值 | None，Sink不向下游输出业务消息 |
-| 目录产物 | 12 个文件，包括快照、搜索摘要、分析失败及写作凭据。manifest.review_status 固定为 needs_review |
+| 目录产物 | 13 个文件，包括快照、搜索摘要、分析失败、逐项分析回执及写作凭据。manifest.review_status 固定为 needs_review |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
 
 ## 异常与限制
 
-落盘前先校验 ReportBatch。路径冲突、序列化或磁盘错误可能留下 `.pending` 暂存目录。首次分析阶段可留存独立检查点，SaveRun 也将本批失败写入 `analysis-failures.json`。分析或写作有失败时 manifest 记录 `partial_draft`。
+落盘前先校验 ReportBatch。路径冲突、序列化或磁盘错误可能留下 `.pending` 暂存目录。首次分析阶段可留存独立检查点，SaveRun 将本批失败写入 `analysis-failures.json`，并把每项 succeeded/failed/reused、输入/策略摘要及 token/tool/active seconds 写入 `analysis-receipts.json`。manifest 的 `analysis_accounting` 分别记录输入、成功、复用、失败和未追踪数量；`complete` 只有在回执恰好覆盖全部分析输入时为 true。旧产物没有回执时以 `untracked` 明示，不能作为分析完成。分析或写作有失败时 manifest 记录 `partial_draft`。
 
 ## 状态与副作用
 
@@ -80,8 +80,8 @@ def save_run():
         manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["review_status"] == "needs_review"
         files = sorted(p.name for p in destination.iterdir())
-        assert len(files) == 12
-        assert {"analysis-failures.json", "writing-audit.json", "search.json", "snapshot.json"} <= set(
+        assert len(files) == 13
+        assert {"analysis-failures.json", "analysis-receipts.json", "writing-audit.json", "search.json", "snapshot.json"} <= set(
             files
         )
         destination.with_name(destination.name + ".pending").mkdir()
@@ -99,6 +99,7 @@ def save_run():
 {
   "files": [
     "analysis-failures.json",
+    "analysis-receipts.json",
     "cards.jsonl",
     "events.jsonl",
     "manifest.json",
