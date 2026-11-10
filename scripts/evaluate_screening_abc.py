@@ -97,8 +97,8 @@ class MainPolicyScreen:
     owns a different prompt and a stricter gate.
     """
 
-    def __init__(self, config, prompt):
-        self.config, self.prompt = config, prompt
+    def __init__(self, config, prompt, directory=None):
+        self.config, self.prompt, self.directory = config, prompt, directory
         # The custom path writes no screening checkpoint, so the arm's cost has to be read
         # off the client trace as it happens. Reporting zero here would make the baseline
         # look free, which is the one number a comparison cannot get away with.
@@ -120,6 +120,13 @@ class MainPolicyScreen:
         self.usage["estimated"] = self.usage["estimated"] or any(
             r.get("usage_estimated") for r in records
         )
+        if self.directory is not None:
+            # The trace lives in memory only. Writing it beside the plan is what lets an
+            # interrupted comparison still report this arm's cost instead of zero.
+            Path(self.directory).mkdir(parents=True, exist_ok=True)
+            (Path(self.directory) / "screen-usage.json").write_text(
+                json.dumps(self.usage, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
 
     def __call__(self, rows):
         wire, schema, mapping = planning.screening_wire(rows)
@@ -142,6 +149,10 @@ class MainPolicyScreen:
             # arm reports the reason rather than silently excluding them. The answer is
             # returned in the shape the caller re-validates, not in the internal one.
             self.usage["failed"] += 1
+            if len(rows) > 5:
+                # One bounded split, as ModelScreen does: a provider error on a twenty-row
+                # batch must not cost the baseline twenty judgments.
+                return [v for i in range(0, len(rows), 5) for v in self(rows[i : i + 5])]
             return [
                 {
                     "record_id": row["record_id"],
@@ -178,7 +189,7 @@ def run_arm(arm, *, out, config, payloads, collect, review_requests):
         transport=archived_day.ArchivedSearch(archived_day.days_from_payloads(payloads)), timeout=60
     ) as client:
         if arm == "a":
-            screen = MainPolicyScreen(config, main_prompt_text)
+            screen = MainPolicyScreen(config, main_prompt_text, directory / "plan")
             request, plan = planning.prepare_daily_collection(
                 request,
                 directory / "plan",
@@ -405,6 +416,7 @@ def main(argv=None):
                 "collect": not args.no_collect,
                 "review_requests": args.review_requests,
                 "main_prompt_sha256": hashlib.sha256(main_prompt().encode()).hexdigest(),
+                "prompt_sha256": hashlib.sha256(planning.SCREEN_PROMPT.encode()).hexdigest(),
                 "inputs": {
                     repository: {
                         "fixture": name,
@@ -421,32 +433,40 @@ def main(argv=None):
         encoding="utf-8",
     )
 
-    results = []
+    # Arms already measured are read back, so a comparison can be run one arm at a time and
+    # an interrupted run keeps what it finished. A truncated file is replaced rather than
+    # trusted: it cannot be half a measurement.
+    results = {}
+    evaluation = args.out / "evaluation.json"
+    if evaluation.exists():
+        try:
+            results = {row["arm"]: row for row in json.loads(evaluation.read_text("utf-8"))}
+        except (ValueError, KeyError, TypeError):
+            print("warning: unreadable evaluation.json, starting a new file", flush=True)
+            results = {}
+
     for arm in arms:
         print(f"\n=== arm {arm} ===", flush=True)
-        results.append(
-            run_arm(
-                arm,
-                out=args.out,
-                config=config,
-                payloads=payloads,
-                collect=not args.no_collect,
-                review_requests=args.review_requests,
-            )
+        results[arm] = run_arm(
+            arm,
+            out=args.out,
+            config=config,
+            payloads=payloads,
+            collect=not args.no_collect,
+            review_requests=args.review_requests,
         )
+        ordered = [results[key] for key in ("a", "b", "c") if key in results]
+        evaluation.write_text(json.dumps(ordered, ensure_ascii=False, indent=2), encoding="utf-8")
+        render(ordered, args.out)
         print(
             json.dumps(
-                {k: v for k, v in results[-1].items() if k != "exclusions"},
+                {k: v for k, v in results[arm].items() if k != "exclusions"},
                 ensure_ascii=False,
                 indent=2,
             ),
             flush=True,
         )
 
-    (args.out / "evaluation.json").write_text(
-        json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    render(results, args.out)
     print(f"\nwritten to {args.out}", flush=True)
     return 0
 
