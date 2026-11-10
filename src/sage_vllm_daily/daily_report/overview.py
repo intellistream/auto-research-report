@@ -4,11 +4,11 @@ import re
 
 _TOPICS = tuple((name, re.compile(pattern, re.I)) for name, pattern in (
     ("计算图捕获与回放", r"(?:计算图|CUDA\s*图|全图捕获|图捕获|图回放|图重放)"),
-    ("缓存交接与复用", r"(?:前缀|缓存|检查点|卸载)"),
     ("模型加载与启动", r"(?:权重|重载|加载模型|启动|预热)"),
-    ("请求准入与调度", r"(?:请求|准入|调度|排队)"),
-    ("输入处理", r"(?:输入|预填充|编码器|图像|视频)"),
+    ("请求准入与调度", r"(?:准入|调度|排队)"),
+    ("缓存交接与复用", r"(?:前缀(?:复用|命中)|缓存|检查点|卸载)"),
     ("稀疏注意力与索引", r"(?:稀疏|MLA|索引器)"),
+    ("输入处理", r"(?:输入|预填充|编码器|图像|视频)"),
     ("并行计算与通信", r"(?:并行|切分|分片|通信|归约)"),
     ("算子执行与量化", r"(?:量化|内核|算子|融合|矩阵)"),
     ("生成与输出", r"(?:解码|输出|解析|流式|采样)"),
@@ -16,8 +16,8 @@ _TOPICS = tuple((name, re.compile(pattern, re.I)) for name, pattern in (
 ))
 
 
-def _topics(entry):
-    return {name for name, pattern in _TOPICS if pattern.search(entry["title"])}
+def _topic(entry):
+    return next((name for name, pattern in _TOPICS if pattern.search(entry["title"])), None)
 
 
 def select_themes(entries, planned=(), limit=2):
@@ -30,18 +30,15 @@ def select_themes(entries, planned=(), limit=2):
             break
         available = {id(entry) for entry in remaining}
         topics = [name for name, _ in _TOPICS if name not in used]
-        pool = next((
-            group for group in planned if len([e for e in group if id(e) in available]) >= 2
-            and any(sum(name in _topics(e) and id(e) in available for e in group) >= 2 for name in topics)
-        ), remaining)
-        candidates = {
-            name: [e for e in pool if id(e) in available and name in _topics(e)] for name in topics
-        }
-        topic = max(candidates, key=lambda name: len(candidates[name]), default=None)
-        match = candidates.get(topic, [])
+
+        def best(pool):
+            candidates = [[entry for entry in pool if id(entry) in available and _topic(entry) == name]
+                          for name in topics]
+            return max(candidates, key=len, default=[])
+
+        match = next((group for pool in planned if len(group := best(pool)) >= 2), None) or best(remaining)
         group = (match if len(match) >= 2 else remaining)[:2]
-        if topic and len(match) >= 2:
-            used.update(set.intersection(*(_topics(entry) for entry in group)))
+        used.update(_topic(entry) for entry in group)
         groups.append(group)
         selected = {id(entry) for entry in group}
         remaining = [entry for entry in remaining if id(entry) not in selected]
@@ -52,12 +49,13 @@ def render_overview(groups):
     """Only the grouping varies. The action and its object travel together."""
     paragraphs = []
     for index, group in enumerate(groups):
-        shared = set.intersection(*(_topics(entry) for entry in group))
-        topic = next((name for name, _ in _TOPICS if name in shared), None)
+        topic = _topic(group[0])
+        if any(_topic(entry) != topic for entry in group):
+            topic = None
         titles = [entry["title"].strip().rstrip("。！？") for entry in group]
         method = group[0].get("optimization", "").split("。", 1)[0].strip()
         if (topic and 12 <= len(method) <= 55 and not method.startswith(("它", "该", "原", "同时"))
-                and not re.search(r"[；\n]|\d+(?:\.\d+)?\s*(?:[%％倍]|[毫微纳]?秒)", method)):
+                and not re.search(r"[；\n]|\b[a-z][a-z0-9]*_[a-z0-9_]+\b|\d+(?:\.\d+)?\s*(?:[%％倍]|[毫微纳]?秒)", method)):
             lead = f"{topic}方面，"
             joiner = "，" if re.match(r"(?:改用|改为|将|把|新增|按|用|让)", method) else "。"
             detail = f"{titles[0]}{joiner}{method}。"

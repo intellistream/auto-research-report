@@ -288,6 +288,26 @@ def test_reader_overview_uses_approved_titles_without_rewriting_their_objects():
     assert CachedModel(None).summarize_reader(entries) == result
 
 
+def test_reader_overview_replaces_an_overlapping_theme_with_a_distinct_one():
+    from sage_vllm_daily.daily_report.overview import select_themes
+
+    entries = [{"title": title} for title in (
+        "修正编码器图回放查询长度", "减少计算图回放次数", "隔离图回放缓冲区",
+        "移除结构化输出模块的启动依赖", "暂停时选择保留外部缓存", "恢复请求前重建卸载键",
+    )]
+    assert select_themes(entries, [entries[:2], entries[2:4]]) == [entries[:2], entries[4:]]
+
+
+def test_reader_overview_does_not_confuse_checkpoint_name_prefixes_with_cache_reuse():
+    from sage_vllm_daily.daily_report.overview import select_themes
+
+    entries = [{"title": title} for title in (
+        "为 FP8 跳过检查增加后缀回退以修复嵌套前缀",
+        "在跨编码器缓存命中时跳过重复视觉编码", "按缓存组传输键值状态",
+    )]
+    assert select_themes(entries, [entries[:2]], limit=1) == [entries[1:]]
+
+
 def test_failed_analysis_can_use_its_own_archive_without_promoting_card():
     from sage_vllm_daily.contracts.daily_report import PRCandidate
     from sage_vllm_daily.daily_report.production import pending_display_card
