@@ -330,6 +330,10 @@ downstream analysis it avoids (37 analyses for 122 candidates never run) is not 
 
 ## What the 54 verifications decided
 
+The first pass of arm c answered 68 `relevant`, 48 `irrelevant` and 6 `uncertain` for the
+122 candidates. All 54 non-`relevant` rows went to verification — the 48 readings and
+the 6 doubts alike.
+
 | outcome | count | effect |
 |---|---:|---|
 | `relevant` | 14 | the reading is overturned; candidate kept |
