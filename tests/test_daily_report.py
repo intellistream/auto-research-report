@@ -48,18 +48,168 @@ def test_reader_rewrites_invalid_method_from_source(monkeypatch, bad_method):
     checked = []
 
     def generate(prompt, payload, identity, **kwargs):
-        if prompt in {"reader_entry", "reader_shorten"}:
+        if prompt == "reader_evidence":
+            assert payload["requested"] == ["optimization"]
+            return json.dumps({"optimization": [
+                {"source_id": "s1", "quote": "only copies missing blocks"},
+                {"source_id": "s1", "quote": "fabricated claim about throughput"},
+                {"source_id": "s9", "quote": "only copies missing blocks"},
+            ]})
+        if prompt in {"reader_entry", "reader_edit"}:
             draft = {key: valid[key] for key in payload["requested"]}
             if not checked:
                 draft["optimization"] = valid.get(bad_method, "改动描述未通过自动核对，具体做法见来源。")
+            else:
+                assert "sources" not in payload
+                assert payload["material"]["optimization"]["excerpts"] == [
+                    {"source_id": "s1", "quote": "only copies missing blocks"},
+                ]
+                assert payload["approved"] == {k: v for k, v in valid.items() if k != "optimization"}
             return json.dumps(draft)
+        assert prompt in {"reader_review", "reader_effect_review"}
         checked.append(set(payload["claims"]))
         return json.dumps({key: {"source_fact": text, "claim_fact": text, "ok": True,
                                  "source_ids": ["s1"]} for key, text in payload["claims"].items()})
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.write_reader_entry("cache", {"body": source}) == valid
-    assert checked == [set(valid) - {"optimization"}, {"optimization"}]
+    assert checked == [{"title_zh", "problem"}, {"effects_and_limits"}, {"optimization"}]
+
+
+def test_reader_repairs_measurement_scope_with_original_evidence(monkeypatch):
+    generator = ModelGenerator(None)
+    source = "The baseline is 20 ms.\n```python\nprint('repro')\n```\nThe new cache helper takes 15 ms. The end-to-end latency was unchanged."
+    accepted = {"title_zh": "缩短缓存准备的等待时间", "problem": "旧缓存准备每次等待共享队列。",
+                "optimization": "缓存准备改为复用已有的槽位。"}
+    bad = "端到端延迟由 20 毫秒降至 15 毫秒。"
+    good = "缓存准备耗时从 20 毫秒降至 15 毫秒，端到端延迟没有变化。"
+
+    def generate(prompt, payload, *_args, **_kwargs):
+        if prompt == "reader_entry":
+            assert "print" not in payload["sources"]["s1"]
+            return json.dumps({"effects_and_limits": bad})
+        if prompt == "reader_evidence":
+            assert "print" in payload["sources"]["s1"]
+            return json.dumps({"effects_and_limits": [
+                {"source_id": "s1", "quote": "The new cache helper takes 15 ms."},
+            ]})
+        if prompt == "reader_edit":
+            assert payload["material"]["effects_and_limits"]["issue"] == "将端到端改为缓存准备，端到端没有变化。"
+            return json.dumps({"effects_and_limits": [bad, good]})
+        assert prompt == "reader_effect_review" and payload["sources"]["s1"] == source
+        return json.dumps({key: {"source_fact": "缓存准备耗时下降", "claim_fact": claim,
+                                "ok": claim == good, "source_ids": ["s1"],
+                                "correction": "将端到端改为缓存准备，端到端没有变化。"}
+                           for key, claim in payload["claims"].items()})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.write_reader_entry("cache", {"body": source}, existing=accepted) == {
+        **accepted, "effects_and_limits": good,
+    }
+
+
+def test_reader_retries_incomplete_review_without_rewriting(monkeypatch):
+    generator = ModelGenerator(None)
+    draft = {"title_zh": "预热时保留已分配缓存", "problem": "旧路径在预热后重新申请缓存。",
+             "optimization": "将预热申请的缓存交给实际请求使用。",
+             "effects_and_limits": "即时执行仍沿用原路径，CUDA 图复用预热缓存。"}
+    calls = []
+
+    def generate(prompt, payload, identity, **_kwargs):
+        calls.append(prompt)
+        if prompt == "reader_entry":
+            return json.dumps({**draft, "effects_and_limits": "eager仍沿用原路径，CUDA Graph复用预热缓存。"})
+        assert prompt in {"reader_review", "reader_effect_review"}
+        claims = payload["claims"]
+        if identity.endswith(":retry"):
+            assert claims == {"effects_and_limits": draft["effects_and_limits"]}
+        else:
+            claims = {key: value for key, value in claims.items() if key != "effects_and_limits"}
+        return json.dumps({key: {"source_fact": text, "claim_fact": text, "ok": True,
+                                 "source_ids": ["s1"]} for key, text in claims.items()})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.write_reader_entry("cache", {"body": "The graph uses the warmup cache."}) == draft
+    assert calls == ["reader_entry", "reader_review", "reader_effect_review", "reader_effect_review"]
+
+
+def test_reader_recovers_a_missing_comparison_after_behavior_retry(monkeypatch):
+    generator = ModelGenerator(None)
+    source = "The old release took 120 ms; the immediately preceding release took 90 ms; this PR takes 65 ms."
+    accepted = {"title_zh": "预热后复用已有缓存", "problem": "旧路径每次重新申请缓存。",
+                "optimization": "将预热申请的缓存交给后续请求。"}
+    partial = "测试中加载耗时从 120 毫秒缩短到 65 毫秒。"
+    complete = "同一加载测试中，更早版本耗时 120 毫秒，上一版 90 毫秒，本次为 65 毫秒。"
+
+    def generate(prompt, payload, *_args, **_kwargs):
+        if prompt == "reader_evidence":
+            return json.dumps({"effects_and_limits": [{"source_id": "s1", "quote": source}]})
+        if prompt == "reader_single":
+            return partial
+        if prompt == "reader_result":
+            assert "90 毫秒" in payload["correction"]
+            return json.dumps({"effects_and_limits": [complete, partial]})
+        if prompt == "reader_effect_review":
+            return json.dumps({key: {"source_fact": source, "claim_fact": text, "ok": text == complete,
+                                    "source_ids": ["s1"], "correction": "补上直接上一版的 90 毫秒。"}
+                               for key, text in payload["claims"].items()})
+        return json.dumps({"effects_and_limits": partial})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.write_reader_entry("cache", {"body": source}, existing=accepted) == {
+        **accepted, "effects_and_limits": complete,
+    }
+
+
+def test_reader_prefers_a_reviewed_measurement_over_a_behavior_only_draft(monkeypatch):
+    generator = ModelGenerator(None)
+    source = "On an A100, benchmark latency was 120 ms before the change and 85 ms after the change."
+    accepted = {"title_zh": "预热后复用已有缓存", "problem": "旧路径每次重新申请缓存。",
+                "optimization": "将预热申请的缓存交给后续请求。"}
+    behavior = "后续请求可以复用预热时分配的缓存。"
+    measured = "在 A100 的测试中，延迟由 120 毫秒降到 85 毫秒。"
+    reviewed = []
+
+    def generate(prompt, payload, *_args, **_kwargs):
+        if prompt == "reader_entry":
+            return json.dumps({"effects_and_limits": behavior})
+        if prompt == "reader_result":
+            return json.dumps({"effects_and_limits": ["延迟降到原来的 1.42 倍。", measured]})
+        assert prompt == "reader_effect_review"
+        reviewed.extend(payload["claims"].values())
+        return json.dumps({key: {"source_fact": source, "claim_fact": text, "ok": True,
+                                "source_ids": ["s1"], "correction": ""}
+                           for key, text in payload["claims"].items()})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.write_reader_entry("cache", {"body": source}, existing=accepted) == {
+        **accepted, "effects_and_limits": measured,
+    }
+    assert reviewed == [behavior, measured]
+
+
+def test_reader_keeps_the_immediately_preceding_pr_in_the_same_measurement():
+    from sage_vllm_daily.daily_report.reader import measurement_passages, reader_field_issue
+
+    source = "A burst takes 4.8 s on main, 75 ms with #12345 and 65 ms with this PR."
+    draft = "同一批请求的耗时由主线 4.8 秒降至本次的 65 毫秒。"
+    revised = "同一批请求的耗时为主线 4.8 秒、上一版 75 毫秒、本次 65 毫秒。"
+    assert "75 ms" in reader_field_issue("effects_and_limits", draft, [source])
+    assert reader_field_issue("effects_and_limits", revised, [source]) is None
+    assert reader_field_issue("effects_and_limits", draft.replace("65", "60"), [source]) is None
+    assert measurement_passages({"s1": "## Burst benchmark\n" + source}) == [
+        {"source_id": "s1", "heading": "## Burst benchmark", "text": source},
+    ]
+
+
+def test_reader_keeps_the_profile_cases_when_reporting_their_counts():
+    from sage_vllm_daily.daily_report.reader import reader_field_issue
+
+    source = "Exact launch-count reduction (profile window, N=6 and N=18 identical): 250 -> 120 per step."
+    broad = "请求数不少于 5 时，每步内核启动从 250 次减到 120 次。"
+    scoped = "在 6 和 18 请求的两个批次中，每步内核启动从 250 次减到 120 次。"
+    assert "6 和 18" in reader_field_issue("effects_and_limits", broad, [source])
+    assert reader_field_issue("effects_and_limits", scoped, [source]) is None
 
 
 def test_failed_analysis_can_use_its_own_archive_without_promoting_card():
@@ -461,7 +611,7 @@ def test_summary_cannot_transfer_measurements_between_modules(monkeypatch, wrong
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.summarize(entries) == safe
-    assert calls == ["summary_single", "summary_single", "fact_review"]
+    assert calls == ["summary_single", "summary_single", "summary_review"]
 
 
 def test_daily_overview_uses_only_distinct_themed_entries_and_keeps_full_review_sources(
@@ -512,7 +662,7 @@ def test_daily_overview_uses_only_distinct_themed_entries_and_keeps_full_review_
         "summary_plan",
         "summary_theme",
         "summary_theme",
-        "fact_review",
+        "summary_review",
     ]
 
 
@@ -541,6 +691,48 @@ def test_daily_overview_rewrites_only_the_unconfirmed_theme(monkeypatch):
     assert generator.summarize(entries) == f"{first}\n\n{second}"
     assert calls.count("daily-summary:theme:1") == 1
     assert calls.count("daily-summary:theme:2") == 2
+
+
+def test_daily_overview_uses_short_actions_when_theme_prose_is_too_long(monkeypatch):
+    generator = ModelGenerator(None)
+    entries = [{"title": f"改动 {i}", "problem": "重复搬运。", "optimization": "复用缓冲区。"}
+               for i in range(9)]
+    lead = "几项工作都在减少重复搬运"
+    actions = ["工作进程复用已经准备好的缓冲区", "传输时跳过对端已有的缓存块"]
+
+    def generate(prompt, payload, _identity, **_kwargs):
+        if prompt == "summary_plan":
+            return '{"themes":[["e1","e2"]]}'
+        if prompt == "summary_theme":
+            return "优化改动。" * 40
+        if prompt == "summary_compact":
+            assert len(payload["entries"]) == 2
+            return json.dumps({"lead": lead, "actions": actions})
+        assert prompt == "summary_review" and len(payload["sources"]) == 2
+        return '{"summary":{"source_fact":"复用已有数据","claim_fact":"避免重传","ok":true,"source_ids":["s1","s2"]}}'
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.summarize(entries) == "。".join([lead, *actions]) + "。"
+
+
+def test_daily_overview_can_plan_with_numbered_lines_if_json_is_unusable(monkeypatch):
+    generator = ModelGenerator(None)
+    entries = [{"title": f"改动 {i}", "optimization": "复用缓冲区。"} for i in range(9)]
+    overview = "本组改动减少重复准备。两个路径都复用已分配的缓冲区。"
+
+    def generate(prompt, payload, _identity, **kwargs):
+        if prompt == "summary_plan":
+            return "e1 e2"
+        if prompt == "summary_plan_lines":
+            assert not kwargs["require_json"] and len(payload["entries"]) == 9
+            return "e1 e2"
+        if prompt == "summary_theme":
+            assert len(payload["entries"]) == 2
+            return overview
+        return '{"summary":{"source_fact":"复用已有数据","claim_fact":"复用缓冲区","ok":true,"source_ids":["s1","s2"]}}'
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.summarize(entries) == overview
 
 
 def test_unanchored_source_notes_do_not_erase_supported_prose(monkeypatch):

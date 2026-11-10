@@ -138,16 +138,19 @@ class ModelGenerator:
                         "\n上一稿有事实无法由正文直接支持。缩短归纳，只留下来源明确写出的"
                         "原有问题和各项做法。不要合并归因，不补写收益或部署范围。"
                     )
+                elif reason == "summary_missing_theme":
+                    correction = "\n要保留两个不同主题，各用一个短自然段，中间空一行。"
         self.fallbacks.append({"stage": identity, "reason": reason})
         return fallback
 
-    def _fact_check(self, identity, claims, sources, *, source_notes=(), findings=None):
+    def _fact_check(self, identity, claims, sources, *, source_notes=(), findings=None,
+                    prompt="fact_review"):
         if not claims:
             return set()
         try:
             verdict = json.loads(
                 self._generate(
-                    "fact_review",
+                    prompt,
                     {"claims": claims, "sources": sources, "source_notes": source_notes},
                     identity,
                     require_json=True,
@@ -159,9 +162,11 @@ class ModelGenerator:
         if not isinstance(verdict, dict):
             return set()
         if findings is not None:
-            findings.update({key: row["source_fact"][:250] for key, row in verdict.items()
-                             if key in claims and isinstance(row, dict)
-                             and isinstance(row.get("source_fact"), str)})
+            for key, row in verdict.items():
+                if key in claims and isinstance(row, dict):
+                    note = row.get("correction") or row.get("source_fact")
+                    if isinstance(note, str) and note.strip():
+                        findings[key] = note[:250]
         return {
             key
             for key, row in verdict.items()
@@ -178,78 +183,171 @@ class ModelGenerator:
         }
 
     def write_reader_entry(self, card_id, source_texts, *, existing=None):
-        from sage_vllm_daily.daily_report.reader import FIELDS, paragraph, reader_field, repeated_method
+        from sage_vllm_daily.daily_report.reader import (
+            FIELDS,
+            anchored_reader_quotes,
+            compact_reader_sources,
+            measurement_passages,
+            paragraph,
+            prefer_measured_effect,
+            reader_field_issue,
+            repeated_method,
+        )
 
-        sources = _numbered_sources(source_texts.values())
+        original = _numbered_sources(source_texts.values())
+        sources = compact_reader_sources(original)
         accepted = dict(existing or {})
         if repeated_method(accepted):
             accepted.pop("optimization", None)
         feedback = {}
-        drafts = {}
         if not sources:
             return accepted
-        for attempt in range(3):
-            requested = [key for key in FIELDS if key not in accepted]
-            if not requested:
-                break
-            prompt = "reader_shorten" if drafts else "reader_entry"
-            payload = {"requested": requested, "approved": accepted, "review_feedback": feedback}
-            payload["drafts" if drafts else "sources"] = drafts or sources
+
+        def ask(prompt, payload, suffix):
             try:
-                reply = json.loads(self._generate(
-                    prompt, payload,
-                    f"reader-entry:{card_id}:{attempt}", require_json=True,
-                    correction=(
-                        "\n上一稿对应栏未通过核对。缩到原文明确支持的具体行为和边界。"
-                        "把英文术语换成中文。效果栏只写最能确认的一项实际行为或验证结果及触发场景。"
-                        "原文明确给出测量才写数字。省去不必要的测试和未测范围判断。"
-                        if attempt else ""
-                    ),
+                return json.loads(self._generate(
+                    prompt, payload, f"reader-entry:{card_id}:{suffix}", require_json=True,
                 ))
             except (HarnessError, ValueError):
-                continue
-            if not isinstance(reply, dict):
-                continue
-            drafts = {key: reply[key] for key in requested if isinstance(reply.get(key), str)}
-            candidates = {
-                key: text for key, raw in drafts.items()
-                if reader_field(key, text := paragraph(raw), sources.values())
-            }
-            if repeated_method(accepted | candidates):
-                candidates.pop("optimization", None)
+                return None
+
+        def assess(requested, reply, suffix):
+            candidates, issues, owners = {}, {}, {}
+            for key in requested:
+                raw = reply.get(key) if isinstance(reply, dict) else None
+                variants = raw[:2] if isinstance(raw, list) else [raw]
+                for index, value in enumerate(variants):
+                    text = paragraph(value) if isinstance(value, str) else value
+                    if key == "title_zh" and isinstance(text, str):
+                        text = text.removeprefix("标题：").strip().rstrip("。")
+                    issue = reader_field_issue(key, text, original.values())
+                    if issue:
+                        issues[key] = issue
+                    else:
+                        label = key if not index else f"{key}:alternate"
+                        candidates[label] = text
+                        owners[label] = key
+            preferred = {key: candidates[key] for key in requested if key in candidates}
+            if repeated_method(accepted | preferred):
+                key = "optimization" if "optimization" in preferred else "problem"
+                if key in candidates:
+                    del candidates[key]
+                    issues[key] = "问题说清旧行为，方法只写这次新增或替换的具体动作。"
             findings = {}
-            passed = self._fact_check(
-                f"reader-review:{card_id}:{attempt}", candidates, sources, findings=findings,
-            )
-            feedback = {
-                key: findings.get(key, "简化成通顺中文，写一条原文直接支持的工程事实。")
-                for key in requested if key not in passed
+            passed = set()
+            for prompt in ("reader_review", "reader_effect_review"):
+                claims = {label: text for label, text in candidates.items()
+                          if (owners[label] == "effects_and_limits") == (prompt == "reader_effect_review")}
+                if not claims:
+                    continue
+                identity = f"reader-review:{card_id}:{suffix}:{prompt}"
+                passed.update(self._fact_check(identity, claims, original, findings=findings, prompt=prompt))
+                unanswered = {key: text for key, text in claims.items() if key not in findings}
+                if unanswered:
+                    passed.update(self._fact_check(
+                        identity + ":retry", unanswered, original, findings=findings, prompt=prompt,
+                    ))
+            for label, text in candidates.items():
+                key = owners[label]
+                if label in passed and key not in accepted:
+                    if not repeated_method(accepted | {key: text}):
+                        accepted[key] = text
+                        continue
+                    issues[key] = "不要重复标题或旧问题，写清改动动作。"
+                elif label in findings:
+                    issues[key] = findings[label]
+            return {
+                key: issues.get(key, "把这一栏改为来源直接支持的具体行为。")
+                for key in requested if key not in accepted
             }
-            if "optimization" in feedback and repeated_method(accepted | drafts):
-                feedback["optimization"] = "写这次新增或替换的具体动作，不复述标题或旧问题。"
-            accepted.update({key: value for key, value in candidates.items() if key in passed})
-            drafts = {key: drafts[key] for key in feedback if key in drafts and drafts[key].strip()}
-            if len(accepted) == len(FIELDS):
-                break
+
+        effect_key = "effects_and_limits"
+
+        def prefer_result():
+            effect = accepted.get(effect_key)
+            if effect is None or not prefer_measured_effect(sources, effect):
+                return
+            del accepted[effect_key]
+            result = ask("reader_result", {
+                "sources": sources, "measurements": measurement_passages(sources),
+                "mechanism": accepted.get("optimization"),
+                "correction": "原文有性能对照。选择一组最能说明改动的测量，写清对照值、测试范围和必要反例。",
+            }, "prefer-measured")
+            alternatives = result.get(effect_key) if isinstance(result, dict) else None
+            if not isinstance(alternatives, list):
+                alternatives = [alternatives]
+            result = {effect_key: [text for text in alternatives if isinstance(text, str)
+                                   and not prefer_measured_effect(sources, text)]}
+            if assess([effect_key], result, "prefer-measured"):
+                accepted[effect_key] = effect
+
+        requested = [key for key in FIELDS if key not in accepted]
+        if not requested:
+            return accepted
+        draft = ask("reader_entry", {"requested": requested, "sources": sources,
+                                     "approved": accepted}, "draft")
+        feedback = assess(requested, draft, "draft")
+        if not feedback:
+            if effect_key in requested:
+                prefer_result()
+            return accepted
+
+        quotes = anchored_reader_quotes(
+            ask("reader_evidence", {"requested": list(feedback), "sources": original,
+                                    "review_feedback": feedback}, "evidence"), feedback, original,
+        )
+        revision = {}
+        for key, issue in feedback.items():
+            text = draft.get(key) if isinstance(draft, dict) else None
+            material = {"issue": issue, "draft": text[:420] if isinstance(text, str) else "",
+                        "excerpts": quotes.get(key, [])}
+            if not (material["draft"] or material["excerpts"]):
+                material["source_context"] = [value[:1600] for value in list(sources.values())[:2]]
+            revision[key] = material
+        retry = ask("reader_edit", {"requested": list(feedback), "material": revision,
+                                    "approved": accepted}, "rewrite")
+        feedback = assess(feedback, retry, "rewrite")
+
         short = {}
-        for key in (key for key in FIELDS if key not in accepted):
+        for key, issue in feedback.items():
             try:
-                text = paragraph(self._generate(
+                short[key] = self._generate(
                     "reader_single",
-                    {"requested": key, "sources": sources, "approved": accepted,
-                     "review_feedback": feedback.get(key)},
+                    {"requested": key, "approved": accepted, "review_feedback": issue,
+                     **({"excerpts": quotes[key]} if key in quotes else {"sources": sources})},
                     f"reader-single:{card_id}:{key}", require_json=False,
-                ))
+                )
             except (HarnessError, ValueError):
                 continue
-            if reader_field(key, text, sources.values()):
-                short[key] = text
-        if repeated_method(accepted | short):
-            short.pop("optimization", None)
-        if short:
-            passed = self._fact_check(f"reader-review:{card_id}:single", short, sources)
-            accepted.update({key: value for key, value in short.items() if key in passed})
-        feedback = {key: value for key, value in feedback.items() if key not in accepted}
+        if feedback:
+            feedback = assess(feedback, short, "single")
+        if feedback:
+            rescue = ask("reader_rescue", {
+                "requested": list(feedback), "approved": accepted,
+                "material": {key: {"issue": issue, "excerpts": quotes.get(key, [])}
+                             for key, issue in feedback.items()},
+                "sources": {key: value[:2000] for key, value in list(sources.items())[:3]},
+            }, "behavior")
+            feedback = assess(feedback, rescue, "behavior")
+        if effect_key in feedback:
+            correction = feedback.pop(effect_key)
+            result = ask("reader_result", {
+                "sources": sources, "excerpts": quotes.get(effect_key, []),
+                "measurements": measurement_passages(sources),
+                "correction": correction,
+                "mechanism": accepted.get("optimization"),
+            }, "result")
+            feedback.update(assess([effect_key], result, "result"))
+        if feedback:
+            last = ask("reader_resolve", {
+                "requested": list(feedback),
+                "material": {key: {"review_feedback": issue, "excerpts": quotes.get(key, [])}
+                             for key, issue in feedback.items()},
+                "source_lead": next(iter(sources.values()))[:1500],
+            }, "resolve")
+            feedback = assess(feedback, last, "resolve")
+        if effect_key in requested and effect_key not in feedback:
+            prefer_result()
         if feedback:
             self.fallbacks.append({"stage": "reader-entry:" + card_id, "unresolved": feedback})
         return accepted
@@ -663,16 +761,14 @@ class ModelGenerator:
         entries = [
             {key: value for key, value in entry.items() if key != "chapter"} for entry in entries
         ]
-        themes = None
-        if len(entries) > 8:
-            indexed = {f"e{i}": entry for i, entry in enumerate(entries, 1)}
 
-            def validate_themes(text):
-                plan = json.loads(text)
-                groups = plan.get("themes") if isinstance(plan, dict) else None
+        def plan_themes(available, limit, identity):
+            indexed = {f"e{i}": entry for i, entry in enumerate(available, 1)}
+
+            def resolve_groups(groups):
                 if (
                     not isinstance(groups, list)
-                    or not 1 <= len(groups) <= 2
+                    or not 1 <= len(groups) <= limit
                     or any(
                         not isinstance(group, list)
                         or not 2 <= len(group) <= 3
@@ -686,14 +782,35 @@ class ModelGenerator:
                     raise ValueError("duplicate summary theme entries")
                 return [[indexed[key] for key in group] for group in groups]
 
+            def validate_json_themes(text):
+                plan = json.loads(text)
+                return resolve_groups(plan.get("themes") if isinstance(plan, dict) else None)
+
+            payload = {"entries": indexed, "max_themes": limit}
             themes = self._validated(
                 "summary_plan",
-                {"entries": indexed},
-                "daily-summary:plan",
-                validate_themes,
+                payload,
+                identity,
+                validate_json_themes,
                 None,
                 require_json=True,
             )
+            if themes:
+                return themes
+
+            def validate_lines(text):
+                lines = [line.strip() for line in text.splitlines() if line.strip()]
+                return resolve_groups([
+                    re.findall(r"\be[0-9]+\b", line) for line in lines
+                ])
+
+            return self._validated(
+                "summary_plan_lines", payload, identity + ":lines", validate_lines,
+                None, require_json=False,
+            )
+
+        themes = plan_themes(entries, 2, "daily-summary:plan") if len(entries) > 8 else None
+
         def overview_entry(entry):
             # Leave measured rows for fact review. The writer needs the
             # qualitative boundary and the actions that connect the entries.
@@ -725,51 +842,96 @@ class ModelGenerator:
 
         fallback = "本日归纳生成待核查。本次已收录条目见各章。"
 
-        def reviewed(text, sources, identity):
+        def reviewed(text, sources, identity, payload):
+            findings = {}
             if "summary" not in self._fact_check(
-                identity + ":facts", {"summary": text}, _report_sources(sources)
+                identity + ":facts", {"summary": text}, _report_sources(sources), findings=findings,
+                prompt="summary_review",
             ):
+                if findings.get("summary"):
+                    payload["review_feedback"] = findings["summary"]
                 raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
             return text
 
         paragraphs = []
         if themes:
 
-            def validate_paragraph(text, group, identity):
-                paragraph = validate(text)
-                if "\n" in paragraph or len(paragraph) > 210:
-                    raise ReportCheckFailed("summary_repeats_entry_detail", {})
-                lead = paragraph.split("。", 1)[0]
-                sources = _report_sources(group).values()
-                if any(
-                    phase.search(lead) and not all(phase.search(source) for source in sources)
-                    for phase in _SUMMARY_PHASES
-                ):
-                    raise ReportCheckFailed("summary_unshared_phase", {})
-                return reviewed(paragraph, group, identity)
+            def write_theme(group, identity):
+                payload = {"entries": [overview_entry(entry) for entry in group]}
 
-            for index, group in enumerate(themes, 1):
-                identity = f"daily-summary:theme:{index}"
-                paragraph = self._validated(
+                def validate_paragraph(text, review_payload=payload):
+                    paragraph = validate(text)
+                    if "\n" in paragraph or len(paragraph) > 165:
+                        raise ReportCheckFailed("summary_repeats_entry_detail", {})
+                    lead = paragraph.split("。", 1)[0]
+                    sources = _report_sources(group).values()
+                    if any(
+                        phase.search(lead) and not all(phase.search(source) for source in sources)
+                        for phase in _SUMMARY_PHASES
+                    ):
+                        raise ReportCheckFailed("summary_unshared_phase", {})
+                    return reviewed(paragraph, group, identity, review_payload)
+
+                result = self._validated(
                     "summary_theme",
-                    {"entries": [overview_entry(entry) for entry in group]},
+                    payload,
                     identity,
-                    lambda text: validate_paragraph(text, group, identity),
+                    validate_paragraph,
                     None,
                     require_json=False,
                 )
+                if result:
+                    return result
+
+                compact = {"entries": [
+                    {key: entry[key] for key in ("title", "problem", "optimization", "body") if key in entry}
+                    for entry in group
+                ]}
+
+                def validate_compact(text):
+                    reply = json.loads(text)
+                    lead = reply.get("lead") if isinstance(reply, dict) else None
+                    actions = reply.get("actions") if isinstance(reply, dict) else None
+                    if (not isinstance(lead, str) or not 8 <= len(lead.strip()) <= 44
+                        or not isinstance(actions, list) or not 2 <= len(actions) <= len(group)
+                        or not all(isinstance(item, str) and 8 <= len(item.strip()) <= 54 for item in actions)):
+                        raise ReportCheckFailed("summary_repeats_entry_detail", {})
+                    clauses = [item.strip().rstrip("。！？；") for item in [lead, *actions]]
+                    paragraph = "。".join(clauses) + "。"
+                    return validate_paragraph(paragraph, compact)
+
+                return self._validated(
+                    "summary_compact", compact, identity + ":compact", validate_compact,
+                    None, require_json=True,
+                )
+
+            for index, group in enumerate(themes, 1):
+                paragraph = write_theme(group, f"daily-summary:theme:{index}")
                 if paragraph:
                     paragraphs.append(paragraph)
-            summary = "\n\n".join(paragraphs)
-            if len(paragraphs) == len(themes) and len(summary) <= 350:
-                return summary
+            if len(paragraphs) == len(themes):
+                return "\n\n".join(paragraphs)
+            if len(paragraphs) == 1:
+                planned = {id(entry) for group in themes for entry in group}
+                remaining = [entry for entry in entries if id(entry) not in planned]
+                replacement = plan_themes(remaining, 1, "daily-summary:replacement-plan")
+                if replacement and (paragraph := write_theme(replacement[0], "daily-summary:replacement")):
+                    return "\n\n".join([*paragraphs, paragraph])
+
+        payload = {"entries": [overview_entry(entry) for entry in entries]}
+
+        def validate_overview(text):
+            summary = validate(text)
+            if themes and len(themes) == 2 and not re.search(r"\n\s*\n", summary):
+                raise ReportCheckFailed("summary_missing_theme", {})
+            return reviewed(summary, entries, "daily-summary", payload)
 
         return self._validated(
             "summary_single" if len(entries) == 1 else "summary",
-            {"entries": [overview_entry(entry) for entry in entries]},
+            payload,
             "daily-summary",
-            lambda text: reviewed(validate(text), entries, "daily-summary"),
-            paragraphs[0] if paragraphs else fallback,
+            validate_overview,
+            fallback,
             require_json=False,
         )
 

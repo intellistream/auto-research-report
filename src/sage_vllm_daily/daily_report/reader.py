@@ -1,12 +1,17 @@
 """Source and release checks for the reader projection, independent of Card approval."""
 
 import hashlib
+import html
 import json
 import re
 from collections import Counter
 from difflib import SequenceMatcher
 
-from sage_vllm_daily.daily_report.prose import PROSE_FIELDS, source_terms_readable
+from sage_vllm_daily.daily_report.prose import (
+    PROSE_FIELDS,
+    source_terms_readable,
+    unexplained_english,
+)
 
 FIELDS = ("title_zh", *PROSE_FIELDS)
 LIMITS = dict(zip(FIELDS, (42, 130, 130, 235), strict=True))
@@ -14,7 +19,32 @@ PLACEHOLDER = re.compile(
     r"未通过自动核对|具体(?:情况|做法|结果|内容)见来源|尚未整理完成|首次分析未完成|"
     r"暂缺问题|仍待核对|尚不足以(?:概括|确认)|原始条目描述的改动为|"
     r"需要人工核查|中文标题暂未生成|没有已核实|归纳生成待核查|以原文为准|"
-    r"暂无具体(?:说明|内容)|^\s*待核[实查]"
+    r"来源未(?:给出|说明)(?:旧行为|原行为)|暂无具体(?:说明|内容)|^\s*待核[实查]"
+)
+_INCREASE_AS_DECREASE = re.compile(r"降(?:到|至)原来(?:的)?\s*([1-9]\d*(?:\.\d+)?)\s*倍")
+_PERFORMANCE_EVIDENCE = re.compile(r"\b(?:TTFT|ITL|TPOT|throughput|latency|speedup|decode.step time)\b", re.I)
+_PERFORMANCE_READING = re.compile(r"\d[\d,.]*\s*(?:ms\b|[µμu]s\b|s\b|tok(?:ens)?/s\b|x\b|%)", re.I)
+_READER_PERFORMANCE = re.compile(r"(?:吞吐|时延|延迟|耗时|首词元|首次响应|启动次数|内核启动|TTFT|TPOT|ITL)", re.I)
+_READER_READING = re.compile(r"\d[\d,.]*\s*(?:[毫微纳]?秒|词元/秒|倍|次|%|ms\b|s\b|tok/s\b)", re.I)
+_PR_BASELINE = re.compile(
+    r"\bon main\b[^;\r\n]*?(?P<prior>\d+(?:\.\d+)?\s*(?:ms|s))\s+with\s+#(?P<pr>\d+)"
+    r"[^;\r\n]*?(?P<current>\d+(?:\.\d+)?\s*(?:ms|s))\s+with\s+this PR\b", re.I,
+)
+_PROFILE_COMPARISON = re.compile(
+    r"\bprofile window,\s*N\s*=\s*(?P<a>\d+)\s+and\s+N\s*=\s*(?P<b>\d+)\s+identical\)"
+    r"[^\r\n]*?(?P<before>\d+)\s*(?:->|→)\s*(?P<after>\d+)", re.I,
+)
+_COMPARISON_LINE = re.compile(r"(?:->|→|\bvs\.?\b|\bfrom\b.*\bto\b|\bon main\b|\bbaseline\b)", re.I)
+_RESULT_LIMIT_LINE = re.compile(r"\b(?:noise band|run.to.run|does not claim|did not improve|unchanged|not re.run)\b", re.I)
+_FENCED_SAMPLE = re.compile(r"(?ms)^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^ {0,3}(?P=fence)[ \t]*(?=\n|$)")
+_READER_TERMS = {
+    "cuda graph": "CUDA 图", "kv cache": "KV 缓存", "prefix cache": "前缀缓存",
+    "warmup": "预热", "tokens": "词元", "token": "词元", "eager": "即时执行",
+    "prefill": "预填充", "decode": "解码", "bf16": "BF16", "fp8": "FP8",
+    "latency": "延迟", "throughput": "吞吐", "softmax": "指数归一化",
+}
+_READER_TERM = re.compile(
+    r"(?<![\w./-])(?:" + "|".join(_READER_TERMS) + r")(?![a-zA-Z0-9_./-])", re.I | re.ASCII,
 )
 
 
@@ -23,6 +53,7 @@ def reader_source_hash(sources):
 
 
 def paragraph(text):
+    text = _READER_TERM.sub(lambda match: _READER_TERMS[match[0].casefold()], text.replace("`", ""))
     parts = [line.strip() for line in text.splitlines() if line.strip()]
     return "".join(
         part + ("。" if i < len(parts) - 1 and part[-1] not in "。！？；.!?" else "")
@@ -30,20 +61,116 @@ def paragraph(text):
     )
 
 
-def reader_field(key, text, sources):
+def reader_field_issue(key, text, sources):
     if not isinstance(text, str) or not text.strip():
-        return False
+        return "缺少这个栏位。"
+    if PLACEHOLDER.search(text):
+        return "用来源里的具体行为替换过程说明。"
+    if any(float(ratio) > 1 for ratio in _INCREASE_AS_DECREASE.findall(text)):
+        return "核对倍数和增减方向。原耗时与新耗时的比值不能写成新耗时是原来的倍数。"
+    if key == "effects_and_limits":
+        sources = tuple(sources)
+        if baseline := omitted_comparison_baseline(text, sources):
+            return f"同一对照包含直接上一版 #{baseline['pr']} 的 {baseline['prior']}，请与主线和本次读数并列。"
+        if profile := omitted_profile_cases(text, sources):
+            return f"这组读数只来自请求数为 {profile['a']} 和 {profile['b']} 的采样，请写明实测批次。"
+    if len(text) > LIMITS[key]:
+        return f"当前有 {len(text)} 字，缩到 {LIMITS[key]} 字以内，优先删配置和次要测试。"
+    if any(char in text for char in "\n\r`") or (
+        key == "title_zh" and re.search(r"[。！？：；]", text)
+    ):
+        return "写一个自然段。标题只用一个短语，去掉引号、标点和代码格式。"
     chinese = len(re.findall(r"[\u3400-\u9fff]", text))
     latin = len(re.findall(r"[A-Za-z]", text))
-    return (
-        not PLACEHOLDER.search(text)
-        and len(text) <= LIMITS[key]
-        and "\n" not in text and "\r" not in text and "`" not in text
-        and chinese >= (5 if key == "title_zh" else 8)
-        and latin <= max(12, chinese)
-        and source_terms_readable(text, sources)
-        and (key != "title_zh" or not re.search(r"[。！？：；]", text))
+    if (chinese < (5 if key == "title_zh" else 8) or latin > max(12, chinese)
+        or not source_terms_readable(text, sources)):
+        terms = "、".join(unexplained_english(text)[:5])
+        return "用中文描述对象和动作，只保留必要专名和型号。" + (
+            f"优先把这些实现词换成中文或省去：{terms}。" if terms else ""
+        )
+    return None
+
+
+def reader_field(key, text, sources):
+    return reader_field_issue(key, text, sources) is None
+
+
+def omitted_comparison_baseline(text, sources):
+    def contains(reading):
+        value, unit = re.fullmatch(r"([\d.]+)\s*(ms|s)", reading, re.I).groups()
+        unit = "(?:毫秒|ms)" if unit.casefold() == "ms" else "(?:秒|s)"
+        return re.search(r"(?<![\d.])" + re.escape(value) + r"\s*" + unit + r"(?![A-Za-z])", text)
+
+    return next((match for source in sources for match in _PR_BASELINE.finditer(source)
+                 if contains(match["current"]) and not contains(match["prior"])), None)
+
+
+def omitted_profile_cases(text, sources):
+    numbers = set(re.findall(r"\d+", text))
+    return next((match for source in sources for match in _PROFILE_COMPARISON.finditer(source)
+                 if {match["before"], match["after"]} <= numbers
+                 and not {match["a"], match["b"]} <= numbers), None)
+
+
+def compact_reader_sources(sources):
+    """Keep measurements and explanatory prose while removing long reproduction scripts."""
+    return {
+        key: stripped if len(stripped := _FENCED_SAMPLE.sub("", text).strip()) >= 80 else text
+        for key, text in sources.items()
+    }
+
+
+def prefer_measured_effect(sources, text):
+    """Give usable performance evidence a chance when the draft only states behavior."""
+    return not (_READER_PERFORMANCE.search(text) and _READER_READING.search(text)) and any(
+        _PERFORMANCE_EVIDENCE.search(source) and len(_PERFORMANCE_READING.findall(source)) >= 2
+        for source in sources.values()
     )
+
+
+def measurement_passages(sources):
+    """Surface short original comparisons and adjacent scope notes before prose writing."""
+    ranked = []
+    for source_id, source in sources.items():
+        heading = ""
+        for line in source.splitlines():
+            line = line.strip()
+            if line.startswith("#"):
+                heading = line
+            if not 30 <= len(line) <= 1500 or line.startswith(("+", "- ", "import ", "#")):
+                line = line.removeprefix("- ").strip() if line.startswith("- ") else ""
+            if not line or len(line) > 1500:
+                continue
+            score = (4 if _PR_BASELINE.search(line) else 0) + (3 if _RESULT_LIMIT_LINE.search(line) else 0)
+            if _COMPARISON_LINE.search(line) and len(re.findall(r"\d+", line)) >= 2:
+                score += 2 + bool(_PERFORMANCE_READING.search(line))
+            if score:
+                ranked.append((score, {"source_id": source_id, "heading": heading[:180], "text": line}))
+    return [item for _, item in sorted(ranked, key=lambda row: -row[0])[:8]]
+
+
+def anchored_reader_quotes(reply, fields, sources):
+    """Only allow verbatim excerpts from the specified source into a retry packet."""
+    if not isinstance(reply, dict):
+        return {}
+    excerpts = {}
+    for key in fields:
+        rows = reply.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows[:3]:
+            if not isinstance(row, dict):
+                continue
+            source_id, quote = row.get("source_id"), row.get("quote")
+            if not (isinstance(source_id, str) and source_id in sources and isinstance(quote, str)
+                    and 15 <= len(quote.strip()) <= 850):
+                continue
+            source = " ".join(sources[source_id].split())
+            for excerpt in (quote, html.unescape(quote)):
+                if " ".join(excerpt.split()) in source:
+                    excerpts.setdefault(key, []).append({"source_id": source_id, "quote": excerpt.strip()})
+                    break
+    return excerpts
 
 
 def repeated_method(fields):
