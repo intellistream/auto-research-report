@@ -17,14 +17,22 @@ def _checkpoint(directory, name, cost, failed=False):
 def test_cost_is_read_from_the_checkpoints_the_screen_wrote(tmp_path):
     _checkpoint(tmp_path, "a", {"calls": 1, "prompt_tokens": 900, "completion_tokens": 120})
     _checkpoint(tmp_path, "b", {"calls": 1, "prompt_tokens": 100, "completion_tokens": 30})
-    _checkpoint(tmp_path, "c", {"calls": 1}, failed=True)
+    _checkpoint(
+        tmp_path,
+        "c",
+        {"calls": 1, "prompt_tokens": 400, "completion_tokens": 60},
+        failed=True,
+    )
 
     cost = screening_cost(tmp_path)
 
+    # The failed call billed 400 prompt tokens and is still in the total. An earlier version
+    # skipped failed checkpoints entirely, which under-reported a real run by more than half
+    # while making the failure look free.
     assert cost == {
-        "calls": 2,
-        "prompt_tokens": 1000,
-        "completion_tokens": 150,
+        "calls": 3,
+        "prompt_tokens": 1400,
+        "completion_tokens": 210,
         "estimated": False,
         "failed_calls": 1,
     }

@@ -1,0 +1,27 @@
+{
+  "generated_at": "2026-11-10T13:53:37+00:00",
+  "code": {
+    "commit": "de569eff317df4dd7529cc979abed76cd4e267c1",
+    "branch": "stage/issue38-serial-20261109",
+    "dirty": true
+  },
+  "model": "LongCat-2.5",
+  "base_url": "https://api.longcat.chat/openai/v1",
+  "arms": [
+    "c"
+  ],
+  "collect": true,
+  "review_requests": 400,
+  "main_prompt_sha256": "261aadbe25effd39752861d3e497314c310b2a9f6a9e7239e6e7af137c9c7200",
+  "prompt_sha256": "e97ec8bf8a590e8f47fc7e43cef79f91851c75106d8d8e84897fbe858b7c7dc5",
+  "inputs": {
+    "vllm-project/vllm": {
+      "fixture": "candidates-20261103.json",
+      "sha256": "e8ce4c2297e1f840eea4a422acb12ead13c4bac2de4c94e42ccad23b91de8abe"
+    },
+    "vllm-project/vllm-ascend": {
+      "fixture": "candidates-20261103-ascend.json",
+      "sha256": "a8ad34ef5cc655488446231cd578874954121599e3614c66973493b75c9fbfb6"
+    }
+  }
+}

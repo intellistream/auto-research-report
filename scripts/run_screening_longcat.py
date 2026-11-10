@@ -184,9 +184,13 @@ def screen_cost(directory):
     per_stage = {"initial": dict(total), "verify": dict(total)}
     failed_files = 0
     for path in sorted(Path(directory).glob("screen-*.json")):
-        if path.name.endswith(".failed.json") or ".invalid-" in path.name:
+        if ".invalid-" in path.name:
             continue
         saved = json.loads(path.read_text(encoding="utf-8"))
+        if path.name.endswith(".failed.json"):
+            # A call that returned unusable evidence still billed its tokens. Skipping these
+            # files made a run look free exactly where it was most expensive.
+            failed_files += 1
         cost = saved.get("cost") or {}
         stage = "verify" if _is_verification(saved.get("input") or []) else "initial"
         for bucket in (total, per_stage[stage]):
@@ -194,7 +198,6 @@ def screen_cost(directory):
             bucket["prompt_tokens"] += int(cost.get("prompt_tokens") or 0)
             bucket["completion_tokens"] += int(cost.get("completion_tokens") or 0)
             bucket["estimated"] = bucket["estimated"] or bool(cost.get("estimated"))
-    failed_files = len(list(Path(directory).glob("screen-*.failed.json")))
     return total, per_stage, failed_files
 
 

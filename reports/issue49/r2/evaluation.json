@@ -1,0 +1,1143 @@
+[
+  {
+    "arm": "a",
+    "candidates": 122,
+    "verdicts": {
+      "relevant": 69,
+      "irrelevant": 51,
+      "uncertain": 2
+    },
+    "outcomes": {
+      "judged": 122,
+      "likely": 0,
+      "failed": 0
+    },
+    "excluded": 51,
+    "retained": 71,
+    "failed_calls": 0,
+    "review": null,
+    "plan_http": {
+      "search": 2
+    },
+    "collect_http": {
+      "total": 432,
+      "by_endpoint": {
+        "detail": 71,
+        "fanout:timeline": 77,
+        "fanout:comments": 142,
+        "fanout:reviews": 71,
+        "fanout:commits": 71
+      }
+    },
+    "records": 71,
+    "ledger": {
+      "date_states": {
+        "confirmed_in": 71,
+        "confirmed_out": 0,
+        "index_only_in": 51,
+        "index_only_out": 31,
+        "unresolved": 0
+      },
+      "dispositions": {
+        "confirmed_out": 0,
+        "index_out_unverified": 31,
+        "failed": 0,
+        "screened_out": 51,
+        "budget_stopped": 0,
+        "retained": 71,
+        "not_screened": 0,
+        "date_unconfirmed": 0
+      },
+      "discovery_complete": true
+    },
+    "llm": {
+      "calls": 7,
+      "calls_initial": 7,
+      "calls_verify": 0,
+      "prompt_tokens": 52635,
+      "completion_tokens": 8263,
+      "estimated": false,
+      "failed_checkpoints": 0
+    },
+    "digest_excluded": [],
+    "screen_seconds": 233.3,
+    "exclusions": [
+      {
+        "number": "57245",
+        "repo": "vllm-project/vllm",
+        "title": "[LoRA] Add DeepSeek V4.1 language-model adapter support",
+        "reason": "新增 DeepSeek V4.1 LoRA 适配器支持，属于功能注册，未说明实际性能机制或服务阻塞修复。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "57519",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Benchmark] Fail streams that end in a server error event",
+        "reason": "修复 benchmark 客户端将带错误事件的流计为成功的问题，仅影响基准测试报告准确性，不涉及实际推理或服务路径。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "60177",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Benchmark] Preserve Rust SSE payloads across chunks and comments",
+        "reason": "修复 Rust benchmark 客户端 SSE 分块解析问题，仅影响基准测试工具，不涉及实际推理或服务路径。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "61194",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Watermarking] Skip incomplete opening contexts",
+        "reason": "修复 watermarking 在 speculative decoding 下跳过不完整 opening context 的问题，属于功能正确性修复，未说明性能机制或服务阻塞。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "62367",
+        "repo": "vllm-project/vllm",
+        "title": "[Feature] Support batch invariance for ShortConv (LFM2) models",
+        "reason": "为 ShortConv (LFM2) 模型启用 batch invariance 模式，属于功能支持，未说明实际性能机制或服务阻塞修复。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "62470",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][LoRA] Scale embedding LoRA deltas by the base layer's embed_scale",
+        "reason": "修复 embedding LoRA delta 未乘以 embed_scale 的数值错误，属于功能正确性修复，未说明性能机制或服务阻塞。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "62966",
+        "repo": "vllm-project/vllm",
+        "title": "[Core] Add watermark_config.enforce to override request opt-outs in EngineCore",
+        "reason": "仅添加watermark配置开关，未涉及推理性能或服务可用性",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "63204",
+        "repo": "vllm-project/vllm",
+        "title": "[Refactor][ROCm][MoE] Let each AiterExperts subclass own its AITER call args",
+        "reason": "重构AITER调用参数归属，无数值变化，未说明性能机制",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "63434",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Frontend] Pass the caller's prompt_token_ids to the chat derender parser",
+        "reason": "修复chat derender解析器prompt_token_ids传递，未涉及推理性能",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "63641",
+        "repo": "vllm-project/vllm",
+        "title": "[XPU][Test] Use current platform device in test_compile_ranges",
+        "reason": "仅修改测试文件使用当前平台设备，CI测试维护",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "63902",
+        "repo": "vllm-project/vllm",
+        "title": "[Rust Frontend] Add the stateless Responses API (streaming and non-streaming)",
+        "reason": "添加Rust前端Responses API功能，未说明性能机制",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "64396",
+        "repo": "vllm-project/vllm",
+        "title": "[CI][XPU] Extend batch-invariance tests in Intel CI",
+        "reason": "扩展Intel CI batch-invariance测试覆盖，CI测试维护",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "64487",
+        "repo": "vllm-project/vllm",
+        "title": "[MM] Support mm_device_do_normalize for gemma3.",
+        "reason": "支持gemma3的mm_device_do_normalize BCHW布局，功能支持未说明性能机制",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "64651",
+        "repo": "vllm-project/vllm",
+        "title": "[XPU][CI] add EPD test into intel CI",
+        "reason": "仅添加 CI 测试配置，未涉及推理性能机制或服务可用性修复。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "64797",
+        "repo": "vllm-project/vllm",
+        "title": "[Recipes Tool][CPU] Remove obsolete TP/DP NUMA binding workaround",
+        "reason": "移除已废弃的 NUMA 绑定 workaround，依赖上游已修复的原生功能，未说明本次修改直接改变性能机制。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "64974",
+        "repo": "vllm-project/vllm",
+        "title": "[Refactor][DSv4.1] Remove duplicated code",
+        "reason": "纯代码重构去除重复实现，明确声明无行为变化，不涉及性能或可用性。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "64993",
+        "repo": "vllm-project/vllm",
+        "title": "[Test][KV Offload] Update stale partial-tail scheduler expectations",
+        "reason": "更新测试期望值以匹配已有行为变更，属于测试维护，不涉及性能机制。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65036",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Frontend] Report the prompt cache split in the first streamed usage",
+        "reason": "修复流式响应首块缺少 prompt_tokens_details 字段，属于 API 输出格式修复，不涉及推理性能或可用性阻塞。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65047",
+        "repo": "vllm-project/vllm",
+        "title": "[XPU] update triton-xpu 3.9.0 shim layer",
+        "reason": "更新 triton-xpu shim 层以适配 torch 版本升级，属于依赖/构建维护，未说明性能机制变更。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65093",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Pooling] Fix scoring token limits with MistralTokenizer",
+        "reason": "修复 MistralTokenizer 下 token 截断的 TypeError，属于功能 bug 修复，不涉及推理性能或可用性阻塞。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65097",
+        "repo": "vllm-project/vllm",
+        "title": "[XPU][CI]Increase memory for Quantization test and deselect timeout case in v1/shutdown",
+        "reason": "增加 CI 内存配置和取消超时测试，属于 CI 资源调整，不涉及推理性能机制。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65127",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix] Validate global model seed range",
+        "reason": "在配置阶段验证 seed 范围，避免启动时 ValueError，属于输入校验增强，不涉及推理性能或可用性阻塞修复。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65174",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Kimi-VL] Set pad_token_id explicitly in KimiVLConfig",
+        "reason": "修复配置类构造函数的参数传递问题，不涉及推理性能或服务可用性。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65185",
+        "repo": "vllm-project/vllm",
+        "title": "[Compile] Fix compile warning topk `csrc/topk_histogram_4096_overflow.cuh`",
+        "reason": "仅修复编译警告，不改变运行时性能或服务可用性。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65199",
+        "repo": "vllm-project/vllm",
+        "title": "[Docs] List the Nemotron-3-Diarization plugin",
+        "reason": "文档更新，列出插件支持，不涉及性能机制。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "65238",
+        "repo": "vllm-project/vllm",
+        "title": "[CI/Build] Add batch-invariance auto-label rule",
+        "reason": "CI自动标签规则，不涉及推理性能或服务可用性。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "18459",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Feature][EPLB] Fix w4a8 mxfp eplb main",
+        "reason": "为W4A8-MXFP量化添加EPLB支持，属于功能启用，未说明实际性能机制。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20275",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][Misc] Update GLM5.3-Flash tutorial with SSD offloading and configuration optimizations",
+        "reason": "文档更新，配置优化建议，不涉及代码性能机制。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20348",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Refactor] Separate AscendStore pool scheduler modes",
+        "reason": "内部重构，提取共享调度器逻辑，明确保留现有传输行为。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20407",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[BugFix] Fix native MLA Q_B packing for padded heads",
+        "reason": "修复权重打包正确性问题，不涉及性能或服务可用性。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20409",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][Misc] Fix TITO setup and response examples in the RL guide",
+        "reason": "文档修复，更新RL指南示例，不涉及性能机制。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20448",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc] Remove forced eager mode from GLM W4A4 single-node example",
+        "reason": "仅修改文档示例，移除强制eager参数说明，未改变代码性能路径。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20487",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Make the gitleaks secret scan effective in CI",
+        "reason": "仅修复CI密钥扫描脚本逻辑，与推理性能或服务可用性无关。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20509",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI][Model] Add Qwen3.8 Flash Next performance nightly cases for v0.32.0rc",
+        "reason": "仅添加夜间性能测试用例配置，未修改实际推理或服务代码。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20534",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc] Translated Doc files 2026-11-01",
+        "reason": "仅翻译文档文件，不涉及性能或服务路径。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20647",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc] Remove obsolete mooncake LD_LIBRARY_PATH in AscendStore KV cache pool guide",
+        "reason": "仅移除文档中的环境变量导出说明，未修改代码。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20691",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Feature][Model][v0.32.0rc] Backport MiniMax M3.1 Flash DSpark support",
+        "reason": "新增模型支持与加载功能，未说明实际性能机制或服务阻塞修复。",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20701",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI][Feature] Publish image build information for downstream consumers",
+        "reason": "仅CI构建信息收集与发布，不涉及推理性能或服务可用性",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20706",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][Model] Remove jemalloc and LD_PRELOAD overrides from model guides",
+        "reason": "仅文档更新，移除jemalloc/LD_PRELOAD说明，无运行时变更",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20707",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][v0.32] Remove jemalloc and LD_PRELOAD overrides from model guides",
+        "reason": "仅文档更新，移除jemalloc/LD_PRELOAD说明，无运行时变更",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20708",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][v0.30] Remove jemalloc and LD_PRELOAD overrides from model guides",
+        "reason": "仅文档更新，移除jemalloc/LD_PRELOAD说明，无运行时变更",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20731",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Disable static kernels for GLM-5.3-Flash A3 PD nightly",
+        "reason": "仅CI nightly配置变更，禁用static kernel，不涉及生产推理路径",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20745",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[v0.30.0][Doc] Translated Doc files 2026-11-03",
+        "reason": "仅文档翻译，无运行时变更",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20749",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Fix proxy support for recipe preview dispatch",
+        "reason": "仅CI workflow修复，proxy支持与容器选择，不涉及推理性能",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20753",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][Misc] Update GLM5.3-Flash disaggregated prefill deployment guide for A2 series",
+        "reason": "仅文档更新部署指南，无代码变更",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20762",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][BugFix] Fix --served-model-name flag in Qwen3-30B-A3B tutorial",
+        "reason": "仅文档修复CLI参数名，无运行时变更",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20768",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[v0.32.0][Doc] Remove forced eager mode from GLM W4A4 single-node example",
+        "reason": "仅文档移除--enforce-eager示例，无代码变更",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20775",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Sunset the legacy A5 model test cases in the nightly CI",
+        "reason": "仅CI配置移除测试用例，不涉及生产推理路径",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20779",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI][BugFix] Run build information collector in Python container",
+        "reason": "仅CI修复build信息收集器运行环境，不涉及推理性能",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20780",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Fix recipe dispatch payloads for older GitHub CLI versions",
+        "reason": "仅CI修复recipe dispatch payload兼容性，不涉及推理性能",
+        "quote": "",
+        "files": []
+      },
+      {
+        "number": "20794",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI][BugFix] Use Bash and workspace paths for build information collector",
+        "reason": "仅修复CI构建信息收集器的shell与工作区路径问题，不涉及推理性能或服务可用性。",
+        "quote": "",
+        "files": []
+      }
+    ],
+    "prompt_sha256": "261aadbe25effd39752861d3e497314c310b2a9f6a9e7239e6e7af137c9c7200"
+  },
+  {
+    "arm": "b",
+    "candidates": 122,
+    "verdicts": {
+      "relevant": 72,
+      "irrelevant": 48,
+      "uncertain": 2
+    },
+    "outcomes": {
+      "judged": 74,
+      "likely": 48,
+      "failed": 0
+    },
+    "excluded": 0,
+    "retained": 122,
+    "failed_calls": 0,
+    "review": null,
+    "plan_http": {
+      "search": 2
+    },
+    "collect_http": {
+      "total": 741,
+      "by_endpoint": {
+        "detail": 122,
+        "fanout:timeline": 131,
+        "fanout:comments": 244,
+        "fanout:reviews": 122,
+        "fanout:commits": 122
+      }
+    },
+    "records": 122,
+    "ledger": {
+      "date_states": {
+        "confirmed_in": 122,
+        "confirmed_out": 0,
+        "index_only_in": 0,
+        "index_only_out": 31,
+        "unresolved": 0
+      },
+      "dispositions": {
+        "confirmed_out": 0,
+        "index_out_unverified": 31,
+        "failed": 0,
+        "screened_out": 0,
+        "budget_stopped": 0,
+        "retained": 122,
+        "not_screened": 0,
+        "date_unconfirmed": 0
+      },
+      "discovery_complete": true
+    },
+    "llm": {
+      "calls": 15,
+      "calls_initial": 15,
+      "calls_verify": 0,
+      "prompt_tokens": 84471,
+      "completion_tokens": 27379,
+      "estimated": false,
+      "failed_checkpoints": 7
+    },
+    "digest_excluded": [],
+    "screen_seconds": 477.4,
+    "exclusions": [],
+    "prompt_sha256": "e97ec8bf8a590e8f47fc7e43cef79f91851c75106d8d8e84897fbe858b7c7dc5"
+  },
+  {
+    "arm": "c",
+    "candidates": 122,
+    "verdicts": {
+      "relevant": 82,
+      "irrelevant": 37,
+      "uncertain": 3
+    },
+    "outcomes": {
+      "judged": 121,
+      "likely": 0,
+      "failed": 1
+    },
+    "excluded": 37,
+    "retained": 85,
+    "failed_calls": 0,
+    "review": {
+      "considered": 54,
+      "documents": 54,
+      "requests": 108,
+      "cache_hits": 0,
+      "logical_operations": 54,
+      "exhausted": null
+    },
+    "plan_http": {
+      "search": 2,
+      "detail": 54,
+      "files": 54
+    },
+    "collect_http": {
+      "total": 500,
+      "by_endpoint": {
+        "fanout:timeline": 92,
+        "fanout:comments": 170,
+        "fanout:reviews": 85,
+        "fanout:commits": 85,
+        "detail": 68
+      }
+    },
+    "records": 85,
+    "ledger": {
+      "date_states": {
+        "confirmed_in": 122,
+        "confirmed_out": 0,
+        "index_only_in": 0,
+        "index_only_out": 31,
+        "unresolved": 0
+      },
+      "dispositions": {
+        "confirmed_out": 0,
+        "index_out_unverified": 31,
+        "failed": 0,
+        "screened_out": 37,
+        "budget_stopped": 0,
+        "retained": 85,
+        "not_screened": 0,
+        "date_unconfirmed": 0
+      },
+      "discovery_complete": true
+    },
+    "llm": {
+      "calls": 29,
+      "calls_initial": 15,
+      "calls_verify": 14,
+      "prompt_tokens": 159819,
+      "completion_tokens": 39032,
+      "estimated": false,
+      "failed_checkpoints": 7
+    },
+    "digest_excluded": [],
+    "screen_seconds": 862.2,
+    "exclusions": [
+      {
+        "number": "57519",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Benchmark] Fail streams that end in a server error event",
+        "reason": "仅修改 benchmark 客户端对 SSE error 事件的成败分类与统计口径，未触及模型、kernel 或 serving 执行路径。",
+        "quote": "Benchmark client only: no model, kernel or serving path is touched.",
+        "files": [
+          "benchmarks/backend_request_func.py",
+          "tests/benchmarks/test_endpoint_request_func_timing.py",
+          "vllm/benchmarks/lib/endpoint_request_func.py"
+        ]
+      },
+      {
+        "number": "60177",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Benchmark] Preserve Rust SSE payloads across chunks and comments",
+        "reason": "仅修复 Rust benchmark 客户端在 HTTP 分块、换行 framing 与注释行下丢失 SSE 响应数据的问题，不改变模型推理或 serving 引擎。",
+        "quote": "This modifies benchmark response clients, not model inference or the serving engine.",
+        "files": [
+          "rust/src/bench/src/backends/openai_chat.rs",
+          "rust/src/bench/src/backends/openai_completions.rs",
+          "rust/src/bench/src/backends/streaming.rs"
+        ]
+      },
+      {
+        "number": "60213",
+        "repo": "vllm-project/vllm",
+        "title": "[Metrics][Frontend] Expose request render duration metric",
+        "reason": "仅在渲染边界新增 Prometheus 直方图观测，不改变请求处理、计算、同步或调度行为。",
+        "quote": "Purely additive: +140/−0 lines; no change to request handling behavior or model outputs.",
+        "files": [
+          "tests/entrypoints/openai/chat_completion/test_chat_error.py",
+          "tests/entrypoints/openai/chat_completion/test_serving_chat.py",
+          "tests/entrypoints/openai/completion/test_completion_error.py",
+          "tests/entrypoints/openai/completion/test_lora_resolvers.py",
+          "tests/entrypoints/openai/test_render_parity.py",
+          "tests/entrypoints/scale_out/token_in_token_out/test_generate_stream.py",
+          "tests/entrypoints/serve/tokenize/test_serving_tokenization.py",
+          "tests/renderers/test_metrics.py",
+          "vllm/renderers/metrics.py",
+          "vllm/renderers/online_renderer.py"
+        ]
+      },
+      {
+        "number": "62966",
+        "repo": "vllm-project/vllm",
+        "title": "[Core] Add watermark_config.enforce to override request opt-outs in EngineCore",
+        "reason": "新增配置开关以覆盖请求级水印退出，未改变计算量、访存、同步、通信、调度或服务可用性。",
+        "quote": "Add optional `WatermarkConfig.enforce` (default `False`) so deployments can override request-level watermarking opt-outs.",
+        "files": [
+          ".buildkite/test_areas/lm_eval.yaml",
+          "docs/features/watermarking.md",
+          "tests/engine/test_arg_utils.py",
+          "tests/samplers/test_beam_search_online.py",
+          "tests/v1/core/test_scheduler.py",
+          "tests/v1/metrics/test_stats.py",
+          "tests/watermarking/golden_candidates.py",
+          "tests/watermarking/test_compatibility.py",
+          "tests/watermarking/test_watermarking_e2e.py",
+          "tests/watermarking/watermarking_goldens.json",
+          "vllm/config/vllm.py",
+          "vllm/config/watermarking.py",
+          "vllm/v1/core/sched/scheduler.py",
+          "vllm/v1/engine/__init__.py",
+          "vllm/v1/engine/core.py",
+          "vllm/v1/metrics/stats.py"
+        ]
+      },
+      {
+        "number": "63204",
+        "repo": "vllm-project/vllm",
+        "title": "[Refactor][ROCm][MoE] Let each AiterExperts subclass own its AITER call args",
+        "reason": "将 AITER 调用参数下沉到各叶子类并消除共享函数的分支，属声明不改变行为的等价重构。",
+        "quote": "this PR moves each scheme's AITER call arguments into its leaf, so the shared `rocm_aiter_fused_experts()` no longer branches on quant scheme.",
+        "files": [
+          "tests/kernels/moe/test_modular_kernel_combinations.py",
+          "tests/kernels/moe/test_mori_moe.py",
+          "tests/kernels/moe/test_muse_spark_rocm_bf16_moe.py",
+          "tests/kernels/moe/test_rocm_aiter_moe.py",
+          "vllm/model_executor/layers/fused_moe/experts/rocm_aiter_moe.py",
+          "vllm/model_executor/layers/quantization/quark/quark_moe.py",
+          "vllm/models/deepseek_v4/amd/model.py",
+          "vllm/models/muse_spark/amd/muse_moe_runner.py"
+        ]
+      },
+      {
+        "number": "63434",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Frontend] Pass the caller's prompt_token_ids to the chat derender parser",
+        "reason": "修复非流式 chat derender 未向解析器传入 prompt_token_ids 导致推理/内容分类错误，属解析正确性修复，不影响性能或可用性。",
+        "quote": "Non-streaming chat derender passes the parser only `generate_response.prompt_token_ids`",
+        "files": [
+          "docs/serving/online_serving/derenderer.md",
+          "tests/entrypoints/scale_out/derender/test_derender.py",
+          "tests/parser/test_response_template.py",
+          "vllm/entrypoints/scale_out/token_in_token_out/protocol.py",
+          "vllm/renderers/online_derenderer.py"
+        ]
+      },
+      {
+        "number": "63641",
+        "repo": "vllm-project/vllm",
+        "title": "[XPU][Test] Use current platform device in test_compile_ranges",
+        "reason": "仅将测试中硬编码的 cuda 设备改为当前平台设备并纳入 Intel CI，属测试基础设施改动。",
+        "quote": "Use `current_platform.device_type` instead of hardcoded `\"cuda\"` in `tests/compile/test_compile_ranges.py`, and run it in the Intel CI `Fusion Unit Tests` step.",
+        "files": [
+          ".buildkite/intel_jobs/misc_intel.yaml",
+          "tests/compile/test_compile_ranges.py"
+        ]
+      },
+      {
+        "number": "63902",
+        "repo": "vllm-project/vllm",
+        "title": "[Rust Frontend] Add the stateless Responses API (streaming and non-streaming)",
+        "reason": "新增 Responses API 端点与流式/非流式功能，属一般功能新增，未改变计算量、访存、同步、通信、调度或服务可用性",
+        "quote": "Add the stateless Responses API (`POST /v1/responses`, streaming and non-streaming) to the Rust frontend on top of the existing `ChatLlm` pipeline.",
+        "files": [
+          "rust/src/chat/src/lib.rs",
+          "rust/src/chat/src/stream.rs",
+          "rust/src/server/src/middleware/offload.rs",
+          "rust/src/server/src/routes.rs",
+          "rust/src/server/src/routes/http_client_tests.rs",
+          "rust/src/server/src/routes/openai/chat_completions/convert.rs",
+          "rust/src/server/src/routes/openai/mod.rs",
+          "rust/src/server/src/routes/openai/responses.rs",
+          "rust/src/server/src/routes/openai/responses/convert.rs",
+          "rust/src/server/src/routes/openai/responses/streaming.rs",
+          "rust/src/server/src/routes/openai/responses/types.rs",
+          "rust/src/server/src/routes/openai/responses/validate.rs",
+          "rust/src/server/src/routes/openai/utils/types.rs",
+          "rust/src/server/src/routes/tests.rs",
+          "rust/src/server/src/routes/tests/responses.rs",
+          "rust/src/text/src/lib.rs",
+          "rust/src/text/src/lower.rs"
+        ]
+      },
+      {
+        "number": "64396",
+        "repo": "vllm-project/vllm",
+        "title": "[CI][XPU] Extend batch-invariance tests in Intel CI",
+        "reason": "仅扩展 CI 测试覆盖范围，添加 batch-invariance 测试到 Intel CI job，不改变运行时执行路径",
+        "quote": "This adds to the existing job:\r\n- `v1/determinism/test_batch_invariance.py` (single card, TRITON_ATTN)\r\n- `test_batch_invariance.py -k \"bs1_vs_bsN or without_batch_invariance_should_fail\"` with TP=2",
+        "files": [
+          ".buildkite/intel_jobs/misc_intel.yaml"
+        ]
+      },
+      {
+        "number": "64651",
+        "repo": "vllm-project/vllm",
+        "title": "[XPU][CI] add EPD test into intel CI",
+        "reason": "仅向 Intel CI 增加 EPD 测试，未改动推理执行路径或运行时机制。",
+        "quote": "add EPD test into intel CI",
+        "files": [
+          ".buildkite/intel_jobs/misc_intel.yaml"
+        ]
+      },
+      {
+        "number": "64974",
+        "repo": "vllm-project/vllm",
+        "title": "[Refactor][DSv4.1] Remove duplicated code",
+        "reason": "仅删除 deepseek_v41 中与 deepseek_v4 重复的代码并改为导入，声明无行为变化。",
+        "quote": "Remove code that `deepseek_v41` duplicates from `deepseek_v4`. No behavior change.",
+        "files": [
+          "tests/v1/attention/test_flashinfer_sparse_mla_sm120_api.py",
+          "vllm/models/deepseek_v4/attention.py",
+          "vllm/models/deepseek_v4/common/ops/cache_utils.py",
+          "vllm/models/deepseek_v4/nvidia/flashinfer_sparse.py",
+          "vllm/models/deepseek_v41/attention.py",
+          "vllm/models/deepseek_v41/common/ops/cache_utils.py",
+          "vllm/models/deepseek_v41/nvidia/flashinfer_sparse.py",
+          "vllm/models/deepseek_v41/nvidia/model.py",
+          "vllm/models/deepseek_v41/nvidia/specialized_decode/attention/sparse_mla.py"
+        ]
+      },
+      {
+        "number": "64993",
+        "repo": "vllm-project/vllm",
+        "title": "[Test][KV Offload] Update stale partial-tail scheduler expectations",
+        "reason": "仅更新 KV offload 调度器测试中的过期断言，未改动运行时行为。",
+        "quote": "This PR changes test assertions only; it does not change CI configuration or test markers.",
+        "files": [
+          "tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py"
+        ]
+      },
+      {
+        "number": "65036",
+        "repo": "vllm-project/vllm",
+        "title": "[Bugfix][Frontend] Report the prompt cache split in the first streamed usage",
+        "reason": "仅在流式首个 usage chunk 中补报 prompt cache 拆分字段，不改变计算量、访存、同步、调度或服务可用性。",
+        "quote": "The first iteration already reads `num_cached_tokens` and `num_cache_creation_tokens`, but only the final usage chunk passed them to `_make_prompt_tokens_details`. The first chunk now does too.",
+        "files": [
+          "tests/entrypoints/anthropic/test_messages.py",
+          "tests/entrypoints/openai/chat_completion/test_serving_chat.py",
+          "vllm/entrypoints/openai/chat_completion/serving.py"
+        ]
+      },
+      {
+        "number": "65047",
+        "repo": "vllm-project/vllm",
+        "title": "[XPU] update triton-xpu 3.9.0 shim layer",
+        "reason": "仅更新 XPU triton shim 发布脚本，属构建/CI 维护，未触及运行时执行路径。",
+        "quote": "This PR update triton-xpu 3.9.0 shim layer for torch 2.15 upgrade.",
+        "files": [
+          ".buildkite/scripts/xpu/publish-triton-shim.sh"
+        ]
+      },
+      {
+        "number": "65185",
+        "repo": "vllm-project/vllm",
+        "title": "[Compile] Fix compile warning topk `csrc/topk_histogram_4096_overflow.cuh`",
+        "reason": "仅修复编译警告，不改变 kernel 计算逻辑或性能",
+        "quote": "warning #802-D: specifying a default argument when redeclaring an unreferenced function template is nonstandard",
+        "files": [
+          "csrc/topk_histogram_4096.cuh",
+          "csrc/topk_histogram_4096_overflow.cuh"
+        ]
+      },
+      {
+        "number": "65199",
+        "repo": "vllm-project/vllm",
+        "title": "[Docs] List the Nemotron-3-Diarization plugin",
+        "reason": "仅文档改动，在 supported_models.md 中新增一行插件列表，无 vLLM 代码变更，执行路径未变。",
+        "quote": "One row in the plugin table in `supported_models.md`.\n- No vLLM code changes.",
+        "files": [
+          "docs/models/supported_models.md"
+        ]
+      },
+      {
+        "number": "65238",
+        "repo": "vllm-project/vllm",
+        "title": "[CI/Build] Add batch-invariance auto-label rule",
+        "reason": "仅 CI/自动标签规则改动，修改 mergify 与 issue 工作流，不涉及运行时执行路径。",
+        "quote": "Add auto-label rules for the new `batch-invariance` label, so that all batch-invariance and determinism work can be found with one filter.",
+        "files": [
+          ".github/mergify.yml",
+          ".github/workflows/issue_autolabel.yml"
+        ]
+      },
+      {
+        "number": "20275",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][Misc] Update GLM5.3-Flash tutorial with SSD offloading and configuration optimizations",
+        "reason": "仅文档改动，更新 GLM5.3-Flash 教程，虽涉及 SSD offloading 与配置建议，但改动落在 docs 文件，执行路径未变。",
+        "quote": "This PR updates the GLM5.3-Flash tutorial for A2 series deployments to optimize the service configuration and enable SSD offloading for the Mooncake KV Cache Pool.",
+        "files": [
+          "docs/source/tutorials/models/GLM5.3-Flash.md"
+        ]
+      },
+      {
+        "number": "20409",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][Misc] Fix TITO setup and response examples in the RL guide",
+        "reason": "仅修改 RL 指南文档中的环境变量与示例，未触及运行时执行路径。",
+        "quote": "Documentation-only update.",
+        "files": [
+          "docs/source/user_guide/feature_guide/rl.md"
+        ]
+      },
+      {
+        "number": "20448",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc] Remove forced eager mode from GLM W4A4 single-node example",
+        "reason": "仅从文档示例中移除 --enforce-eager 参数，未改动运行时实现或测试。",
+        "quote": "Documentation only. The example uses the runtime's default execution mode instead of forcing eager execution.",
+        "files": [
+          "docs/source/tutorials/models/GLM5.2.md"
+        ]
+      },
+      {
+        "number": "20487",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Make the gitleaks secret scan effective in CI",
+        "reason": "仅修复 CI 中 gitleaks 密钥扫描脚本，属于测试基础设施，不影响运行时性能或可用性。",
+        "quote": "This is a CI/tooling fix, so no release note fragment is required.",
+        "files": [
+          ".github/workflows/scripts/gitleaks.sh"
+        ]
+      },
+      {
+        "number": "20509",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI][Model] Add Qwen3.8 Flash Next performance nightly cases for v0.32.0rc",
+        "reason": "仅新增 Nightly 性能测试用例与基线配置，未改动运行时执行路径。",
+        "quote": "This adds internal Nightly performance coverage without changing serving implementation or public APIs.",
+        "files": [
+          ".github/workflows/configs/nightly_config.yaml",
+          ".github/workflows/misc/model_dataset_list.json",
+          "tests/e2e/cases/models/configs/Qwen/Qwen3.8-Flash-Next-w8a8-mtp-A3.yaml",
+          "tests/e2e/cases/models/configs/Qwen/Qwen3.8-Flash-Next-w8a8-mxfp8-mtp-A5.yaml"
+        ]
+      },
+      {
+        "number": "20534",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc] Translated Doc files 2026-11-01",
+        "reason": "纯文档翻译，仅改动 .po 语言文件，不涉及运行时。",
+        "quote": "Translated **66** file(s):",
+        "files": [
+          "docs/source/locale/zh_CN/LC_MESSAGES/developer_guide/Design_Documents/context_parallel.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/developer_guide/Design_Documents/dynamic_chunked_pipeline_parallel.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/developer_guide/Design_Documents/kvpp.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/developer_guide/Design_Documents/model_runner_v1_eplb.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/developer_guide/Design_Documents/model_runner_v2_eplb.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/developer_guide/Design_Documents/persistent_csrc_build_cache.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/developer_guide/contribution/nightly_ci_test.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/developer_guide/contribution/testing.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/faqs.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/getting_started/installation.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/getting_started/quick_start.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/index.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/features/pd_colocated_mooncake_multi_instance.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/features/pd_disaggregation_mooncake_multi_node.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/DeepSeek-V4-Flash.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/DeepSeek-V4-Pro.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/DeepSeek-V4.1-Flash.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/DeepSeekOCR2.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/GLM5.2.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/GLM5.3-Flash.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/GLM5.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Hunyuan-A13B-Instruct.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Hy4-preview.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/InternVL3.5.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Kimi-K2.6.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Kimi-K3.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/LLaVA-OneVision-Qwen2-0.5B-OV.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/MiniMax-M3.1-Flash.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/MiniMax-M3.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Minitron-8B-Base.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Mixtral-8x7B-Instruct-v0.1.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/PaddleOCR-VL.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen2.5-Math-RM-72B.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3-ASR-1.7B.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3-Coder-30B-A3B.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3-Embedding.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3-Next.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3-Omni-30B-A3B-Thinking.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3-Reranker.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3-VL-Embedding.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3-VL-Reranker.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3.5-27B-Qwen3.6-27B.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3.5-397B-A17B.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3.5-Dense.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3.6-35B-A3B.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3.8-2.4T-A95B.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3.8-27B.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Qwen3.8-Flash-Next.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Step-5-Preview.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/gpt-oss-120b.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/configuration/additional_config.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/Fine_grained_TP.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/context_parallel.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/dynamic_chunk_pipeline_parallel.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/expert_parallelism_load_balancer.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/kv_cache_pool_ascend_store.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/kvpp.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/lora.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/pipeline_parallel.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/rl.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/short_request_first.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/feature_guide/speculative_decoding.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/release_notes.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/support_matrix/feature_matrix.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/support_matrix/supported_features.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/user_guide/support_matrix/supported_models.po"
+        ]
+      },
+      {
+        "number": "20647",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc] Remove obsolete mooncake LD_LIBRARY_PATH in AscendStore KV cache pool guide",
+        "reason": "仅从文档示例中移除 LD_LIBRARY_PATH 导出行，属文档改动。",
+        "quote": "this PR removes the export lines from both script examples (PD scenario and PD-Mixed scenario).",
+        "files": [
+          "docs/source/user_guide/feature_guide/kv_cache_pool_ascend_store.md"
+        ]
+      },
+      {
+        "number": "20701",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI][Feature] Publish image build information for downstream consumers",
+        "reason": "仅 CI 镜像构建信息收集与 OBS 发布，不触及运行时执行路径。",
+        "quote": "No application runtime or public API change. This adds CI build-information publication for downstream automation",
+        "files": [
+          ".github/workflows/_collect_build_info.yaml",
+          ".github/workflows/_nightly_image_build.yaml",
+          ".github/workflows/_schedule_image_build.yaml",
+          ".github/workflows/schedule_image_build_and_push.yaml",
+          ".github/workflows/schedule_nightly_image_build_with_base.yaml",
+          ".github/workflows/scripts/collect_build_info.py",
+          ".pre-commit-config.yaml"
+        ]
+      },
+      {
+        "number": "20706",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][Model] Remove jemalloc and LD_PRELOAD overrides from model guides",
+        "reason": "仅从模型指南中删除 jemalloc 与 LD_PRELOAD 命令，文档改动无运行时实现。",
+        "quote": "Documentation-only update; no runtime implementation changes.",
+        "files": [
+          "docs/source/tutorials/models/DeepSeek-V4-Pro.md",
+          "docs/source/tutorials/models/DeepSeek-V4.1-Flash.md",
+          "docs/source/tutorials/models/Kimi-K3.md",
+          "docs/source/tutorials/models/Qwen3.5-397B-A17B.md"
+        ]
+      },
+      {
+        "number": "20707",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][v0.32] Remove jemalloc and LD_PRELOAD overrides from model guides",
+        "reason": "与 p2 相同的文档删除，仅目标分支不同，无运行时改动。",
+        "quote": "Documentation-only update; no runtime implementation changes.",
+        "files": [
+          "docs/source/tutorials/models/DeepSeek-V4-Pro.md",
+          "docs/source/tutorials/models/DeepSeek-V4.1-Flash.md",
+          "docs/source/tutorials/models/Kimi-K3.md",
+          "docs/source/tutorials/models/Qwen3.5-397B-A17B.md"
+        ]
+      },
+      {
+        "number": "20708",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][v0.30] Remove jemalloc and LD_PRELOAD overrides from model guides",
+        "reason": "与 p2 相同的文档删除，仅目标分支不同，无运行时改动。",
+        "quote": "Documentation-only update; no runtime implementation changes.",
+        "files": [
+          "docs/source/tutorials/models/DeepSeek-V4-Pro.md",
+          "docs/source/tutorials/models/DeepSeek-V4.1-Flash.md",
+          "docs/source/tutorials/models/Kimi-K3.md",
+          "docs/source/tutorials/models/Qwen3.5-397B-A17B.md"
+        ]
+      },
+      {
+        "number": "20745",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[v0.30.0][Doc] Translated Doc files 2026-11-03",
+        "reason": "仅翻译文档 po 文件，未触及运行时执行路径。",
+        "quote": "Translated **4** file(s)",
+        "files": [
+          "docs/source/locale/zh_CN/LC_MESSAGES/getting_started/installation.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/getting_started/installation/install_vllm_ascend.inc.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/DeepSeek-V4-Pro.po",
+          "docs/source/locale/zh_CN/LC_MESSAGES/tutorials/models/Kimi-K3.po"
+        ]
+      },
+      {
+        "number": "20749",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Fix proxy support for recipe preview dispatch",
+        "reason": "仅修改 CI workflow 的代理与容器执行环境，属测试基础设施，不涉及运行时。",
+        "quote": "CI-only fix for recipe preview dispatch. No runtime or recipe configuration changes",
+        "files": [
+          ".github/workflows/recipes-preview.yml"
+        ]
+      },
+      {
+        "number": "20753",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][Misc] Update GLM5.3-Flash disaggregated prefill deployment guide for A2 series",
+        "reason": "仅更新部署文档与模板参数说明，未改动运行时代码或实际配置执行路径。",
+        "quote": "This pull request updates the GLM5.3-Flash disaggregated prefill deployment documentation for the A2 series",
+        "files": [
+          "docs/source/tutorials/models/GLM5.3-Flash.md"
+        ]
+      },
+      {
+        "number": "20762",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[Doc][BugFix] Fix --served-model-name flag in Qwen3-30B-A3B tutorial",
+        "reason": "仅修正教程文档中的 CLI 参数拼写，不触及运行时代码。",
+        "quote": "Documentation-only update.",
+        "files": [
+          "docs/source/tutorials/models/Qwen3-30B-A3B.md"
+        ]
+      },
+      {
+        "number": "20768",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[v0.32.0][Doc] Remove forced eager mode from GLM W4A4 single-node example",
+        "reason": "仅从文档示例中移除 --enforce-eager，属文档同步，未改运行时执行路径。",
+        "quote": "Remove `--enforce-eager` from the 950DT single-node GLM-5.2/GLM-5.3 W4A4C8 example, allowing the default graph execution path.",
+        "files": [
+          "docs/source/tutorials/models/GLM5.2.md"
+        ]
+      },
+      {
+        "number": "20775",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Sunset the legacy A5 model test cases in the nightly CI",
+        "reason": "仅删除 nightly CI 中的 A5 测试用例与配置条目，属测试基础设施维护。",
+        "quote": "Remove the following nightly A5 test case yamls",
+        "files": [
+          ".github/workflows/configs/nightly_config.yaml",
+          "tests/e2e/cases/models/configs/DeepSeek/DeepSeek_V31_Terminus_w4a8_w8a8_A5.yaml",
+          "tests/e2e/cases/models/configs/DeepSeek/DeepSeek_V31_W4A4C8_A5.yaml",
+          "tests/e2e/cases/models/configs/Qwen/Qwen3_235b_w8a8_A5.yaml"
+        ]
+      },
+      {
+        "number": "20779",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI][BugFix] Run build information collector in Python container",
+        "reason": "仅修复 CI 构建信息采集器在容器中的 python3 调用，属 CI 基础设施修复。",
+        "quote": "This fixes CI build-information publication; application behavior and public APIs are unchanged.",
+        "files": [
+          ".github/workflows/_collect_build_info.yaml"
+        ]
+      },
+      {
+        "number": "20780",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI] Fix recipe dispatch payloads for older GitHub CLI versions",
+        "reason": "仅修复 CI 中 GitHub CLI 请求载荷格式，不涉及运行时执行路径。",
+        "quote": "No runtime or public API changes. This fixes the existing recipe preview/production dispatch CI.",
+        "files": [
+          ".github/workflows/recipes-preview.yml"
+        ]
+      },
+      {
+        "number": "20794",
+        "repo": "vllm-project/vllm-ascend",
+        "title": "[CI][BugFix] Use Bash and workspace paths for build information collector",
+        "reason": "仅修复 CI 构建信息采集器的 shell 与工作区路径，不涉及运行时执行路径。",
+        "quote": "No. This fixes CI build-information publication.",
+        "files": [
+          ".github/workflows/_collect_build_info.yaml"
+        ]
+      }
+    ],
+    "prompt_sha256": "e97ec8bf8a590e8f47fc7e43cef79f91851c75106d8d8e84897fbe858b7c7dc5"
+  }
+]
