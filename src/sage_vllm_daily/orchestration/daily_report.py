@@ -327,6 +327,8 @@ def run_daily_report(
         from sage_vllm_daily.daily_report.titles import prepare_batch
 
         if reader_writer is not None and Path(input_path).suffix == ".jsonl":
+            from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
+            from sage_vllm_daily.daily_report.generation import ReplayGenerator
             from sage_vllm_daily.daily_report.reader import (
                 apply_reader_projection,
                 archived_reader_sources,
@@ -335,17 +337,29 @@ def run_daily_report(
 
             stage("reader_projection")
             responses["reader_entries"] = {}
+            diagnostics["reader_benchmarks"] = {}
             original_cards = {card.card_id: card for card in originals}
             archived = archived_reader_sources(source_collection, day, original_cards)
+            protect_benchmarks = not isinstance(generator, ReplayGenerator)
 
             def write_reader(card_id, sources):
-                fields = reader_writer(card_id, sources)
+                fields = dict(reader_writer(card_id, sources))
+                if (benchmark := protected_benchmark(sources)) and (
+                    protect_benchmarks or fields.get("effects_and_limits") == benchmark.render()
+                ):
+                    fields["effects_and_limits"] = benchmark.render()
+                    diagnostics["reader_benchmarks"][card_id] = {
+                        "metric": benchmark.metric, "condition": benchmark.condition,
+                        "readings": benchmark.readings, "limit": benchmark.limit,
+                        "sources": [ref.model_dump(mode="json") for ref in benchmark.sources],
+                    }
                 responses["reader_entries"][card_id] = {
                     "source_sha256": reader_source_hash(sources), "fields": fields,
                 }
                 return fields
 
-            blockers = apply_reader_projection(batch, original_cards, archived, write_reader)
+            blockers = apply_reader_projection(batch, original_cards, archived, write_reader,
+                                               protect_benchmarks=protect_benchmarks)
             diagnostics["reader_blockers"] = blockers
             save_diagnostics()
             write_json(output / "reader-entries.json", responses["reader_entries"])
@@ -415,7 +429,8 @@ def run_daily_report(
         ):
             raise ValueError("replay responses do not match this input version")
         stage("grouping_and_summary")
-        report = assemble(batch, generator, checkpoint=checkpoint)
+        report = assemble(batch, generator, checkpoint=checkpoint,
+                          reader_mode=reader_writer is not None and input_path.suffix == ".jsonl")
         generation_fallbacks = getattr(generator, "fallbacks", [])
         if generation_fallbacks:
             manifest["generation_fallbacks"] = generation_fallbacks

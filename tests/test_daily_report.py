@@ -212,6 +212,82 @@ def test_reader_keeps_the_profile_cases_when_reporting_their_counts():
     assert reader_field_issue("effects_and_limits", scoped, [source]) is None
 
 
+def test_reader_keeps_the_full_uncapped_comparison_instead_of_an_existing_shortcut():
+    from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
+
+    source = ("The capped run took 43 ms. A single uncapped burst of 800 loads takes "
+              "4.5 s on main, 110 ms with #12345 and 90 ms with this PR.")
+    approved = {"title_zh": "减少缓存准入的重复计数", "problem": "旧调度器反复计算等待加载的缓存需求。",
+                "optimization": "让调度器保留等待加载所需的缓存计数。",
+                "effects_and_limits": "缓存计数开销下降。"}
+    result = ModelGenerator(None).write_reader_entry("cache", {"body": source}, existing=approved)
+    assert result["effects_and_limits"] == (
+        "在 800 个加载的单次不限额突发中，单次调度耗时为主线 4.5 秒、上一版 #12345 110 毫秒、本次 90 毫秒。"
+        "这组读数衡量调度开销。"
+    )
+    assert protected_benchmark({"body": source}).sources[0].quote in source
+
+
+def test_reader_keeps_profiler_and_service_cases_separate():
+    from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
+
+    source = ("Exact launch-count reduction (profile window, N=6 and N=18 identical): "
+              "`_kernel` (the MXFP8 activation quant) **250 -> 120 per decode step**.\n"
+              "Only N=3 (-3.1%) and N=18 (-2.3%) are outside the noise band; the rest is within it. "
+              "I therefore do not claim a specific end-to-end gain for this PR;")
+    benchmark = protected_benchmark({"body": source})
+    assert "请求数为 6 和 18 的两个实测批次" in benchmark.render()
+    assert "改动前 250 次、改动后 120 次" in benchmark.render()
+    assert "仅请求数为 3 和 18 的批次改善超出波动范围" in benchmark.render()
+    assert len(benchmark.sources) == 2
+
+
+def test_reader_binds_mean_ttft_to_its_hardware_workload_and_parallel_settings():
+    from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
+
+    source = ("## Performance\r\n- **Model:** `example/gemma-4-test`\r\n"
+              "- **Hardware:** TPU v7x-8 (8 cores)\r\n"
+              "- **Workload:** 512×512 images, 512 input tokens, 64 output tokens\r\n"
+              "| Tensor Parallelism | Mean TTFT (ms) | Median TTFT (ms) |\r\n"
+              "| :---: | :---: | :---: |\r\n"
+              "| **TP=2** | **39,029.73 ms** | 40,205.52 ms |\r\n"
+              "| **TP=8** | **17,705.13 ms** | 18,191.11 ms |\r\n")
+    benchmark = protected_benchmark({"body": source})
+    assert "TPU v7x-8 上用 Gemma-4 测试 512×512 图像" in benchmark.render()
+    assert "在 2 路张量并行时约 39 秒，在 8 路张量并行时约 18 秒" in benchmark.render()
+    assert all(ref.quote in source for ref in benchmark.sources)
+
+
+def test_reader_rejects_unrelated_expert_padding_in_the_encoder_method():
+    from sage_vllm_daily.daily_report.reader import reader_field_issue
+
+    text = "改用批次声明的最大查询长度构建注意力元数据。"
+    source = ["Encoder-only attention uses the promised maximum query length."]
+    assert reader_field_issue("optimization", text, source) is None
+    assert "改动对象" in reader_field_issue("optimization", "专家填充区内核" + text, source)
+
+
+def test_reader_overview_uses_approved_titles_without_rewriting_their_objects():
+    entries = [
+        {"title": "修正编码器的图回放查询长度", "optimization": "改用批次声明的最大查询长度。"},
+        {"title": "为编码器图回放保留输出副本", "optimization": "复制单分片输出。"},
+        {"title": "休眠时允许保留外部缓存", "optimization": "增加保留开关。"},
+        {"title": "恢复流式请求前重建缓存键", "optimization": "恢复前重建缓存键。"},
+    ]
+    result = ModelGenerator(None).summarize_reader(entries)
+    assert result == (
+        "计算图捕获与回放方面，修正编码器的图回放查询长度，改用批次声明的最大查询长度。"
+        "相关改动还包括为编码器图回放保留输出副本。\n\n"
+        "缓存交接与复用方面，休眠时允许保留外部缓存、恢复流式请求前重建缓存键。"
+    )
+
+    class CachedModel(ModelGenerator):
+        def summarize(self, entries):
+            return "手工归纳缓存。"
+
+    assert CachedModel(None).summarize_reader(entries) == result
+
+
 def test_failed_analysis_can_use_its_own_archive_without_promoting_card():
     from sage_vllm_daily.contracts.daily_report import PRCandidate
     from sage_vllm_daily.daily_report.production import pending_display_card

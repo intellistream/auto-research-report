@@ -183,6 +183,7 @@ class ModelGenerator:
         }
 
     def write_reader_entry(self, card_id, source_texts, *, existing=None):
+        from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
         from sage_vllm_daily.daily_report.reader import (
             FIELDS,
             anchored_reader_quotes,
@@ -197,6 +198,8 @@ class ModelGenerator:
         original = _numbered_sources(source_texts.values())
         sources = compact_reader_sources(original)
         accepted = dict(existing or {})
+        if benchmark := protected_benchmark(original):
+            accepted["effects_and_limits"] = benchmark.render()
         if repeated_method(accepted):
             accepted.pop("optimization", None)
         feedback = {}
@@ -756,7 +759,13 @@ class ModelGenerator:
             )
         return reply
 
+    def summarize_reader(self, entries):
+        return self._summarize(entries, bind_actions=True)
+
     def summarize(self, entries):
+        return self._summarize(entries, bind_actions=False)
+
+    def _summarize(self, entries, *, bind_actions):
         # A chapter is a placement decision, not evidence of deployment scope.
         entries = [
             {key: value for key, value in entry.items() if key != "chapter"} for entry in entries
@@ -810,6 +819,11 @@ class ModelGenerator:
             )
 
         themes = plan_themes(entries, 2, "daily-summary:plan") if len(entries) > 8 else None
+        if bind_actions:
+            from sage_vllm_daily.daily_report.overview import render_overview, select_themes
+
+            groups = select_themes(entries, themes or (), limit=2 if len(entries) >= 4 else 1)
+            return render_overview(groups)
 
         def overview_entry(entry):
             # Leave measured rows for fact review. The writer needs the

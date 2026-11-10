@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from difflib import SequenceMatcher
 
+from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
 from sage_vllm_daily.daily_report.prose import (
     PROSE_FIELDS,
     source_terms_readable,
@@ -46,6 +47,10 @@ _READER_TERMS = {
 _READER_TERM = re.compile(
     r"(?<![\w./-])(?:" + "|".join(_READER_TERMS) + r")(?![a-zA-Z0-9_./-])", re.I | re.ASCII,
 )
+_EXPERT_PADDING = re.compile(
+    r"expert[^\r\n]{0,48}padd(?:ing|ed)|padd(?:ing|ed)[^\r\n]{0,48}expert|"
+    r"专家(?:权重|参数)?的?零?填充(?:区|部分|区域|块)", re.I,
+)
 
 
 def reader_source_hash(sources):
@@ -53,7 +58,9 @@ def reader_source_hash(sources):
 
 
 def paragraph(text):
+    text = re.sub(r"预\s*emption|\bpreemption\b", "抢占", text, flags=re.I)
     text = _READER_TERM.sub(lambda match: _READER_TERMS[match[0].casefold()], text.replace("`", ""))
+    text = re.sub(r"(?<=[\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])", "", text)
     parts = [line.strip() for line in text.splitlines() if line.strip()]
     return "".join(
         part + ("。" if i < len(parts) - 1 and part[-1] not in "。！？；.!?" else "")
@@ -68,8 +75,22 @@ def reader_field_issue(key, text, sources):
         return "用来源里的具体行为替换过程说明。"
     if any(float(ratio) > 1 for ratio in _INCREASE_AS_DECREASE.findall(text)):
         return "核对倍数和增减方向。原耗时与新耗时的比值不能写成新耗时是原来的倍数。"
+    if _EXPERT_PADDING.search(text):
+        sources = tuple(sources)
+        if not any(_EXPERT_PADDING.search(source) for source in sources):
+            return "原文不支持专家填充区这一改动对象。按来源描述实际涉及的组件。"
+    if key == "optimization" and re.search(r"(?:退出|退订)时(?:才)?发送", text):
+        sources = tuple(sources)
+        if any("the argument only when opting out" in source for source in sources):
+            return "这里的 opting out 指显式取消默认清除并选择保留缓存，不是退出程序时发送参数。"
     if key == "effects_and_limits":
         sources = tuple(sources)
+        if re.search(r"(?:时延|延迟)[^。；]{0,14}提升\s*\d[^。；]{0,20}倍", text):
+            return "延迟越低越好。请明确写耗时如何变化，或把加速倍数写成速度指标。"
+        if re.fullmatch(r"该表仅在[^。]+(?:。[^。]+仍用原有选择逻辑)?。?", text) and prefer_measured_effect(
+            dict(enumerate(sources)), text
+        ):
+            return "先写原文中的一项验证结果，再交代配置表的生效范围。"
         if baseline := omitted_comparison_baseline(text, sources):
             return f"同一对照包含直接上一版 #{baseline['pr']} 的 {baseline['prior']}，请与主线和本次读数并列。"
         if profile := omitted_profile_cases(text, sources):
@@ -233,7 +254,7 @@ def reader_sources(card, archived):
     return dict(list(sources.items())[:8])
 
 
-def apply_reader_projection(batch, originals, archived, writer):
+def apply_reader_projection(batch, originals, archived, writer, *, protect_benchmarks=True):
     """Keep the upstream status and placement while replacing display prose only."""
     blockers = {}
 
@@ -241,12 +262,17 @@ def apply_reader_projection(batch, originals, archived, writer):
         card = originals.get(card_id)
         sources = reader_sources(card, archived.get(record_id, {}))
         fields = {key: getattr(content, key) for key in FIELDS}
+        benchmark = protected_benchmark(sources) if protect_benchmarks else None
+        if benchmark and (fields["effects_and_limits"] != benchmark.render() or content.body is not None):
+            return recover(content, card_id, sources)
         if all(reader_field(key, text, sources.values()) for key, text in fields.items()) and not repeated_method(fields):
             return None
         return recover(content, card_id, sources)
 
     def recover(content, card_id, sources):
-        fields = writer(card_id, sources) if sources else {}
+        fields = dict(writer(card_id, sources)) if sources else {}
+        if protect_benchmarks and (benchmark := protected_benchmark(sources)):
+            fields["effects_and_limits"] = benchmark.render()
         missing = [key for key in FIELDS if not reader_field(key, fields.get(key), sources.values())]
         if not missing and repeated_method(fields):
             missing = ["optimization"]

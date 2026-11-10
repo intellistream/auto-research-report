@@ -131,7 +131,7 @@ def blocks(report):
         )
     for chapter in report.chapters:
         result.append(Block("h1", chapter.title))
-        if chapter.intro:
+        if chapter.intro and chapter.intro != "本章条目按下列主题展开，具体事实见各条正文。":
             result.append(Block("text", chapter.intro))
         if not chapter.groups:
             text = (

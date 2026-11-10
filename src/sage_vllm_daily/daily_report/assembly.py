@@ -86,7 +86,7 @@ def prose_payload(content):
     return {k: getattr(content, k) for k in ("problem", "optimization", "effects_and_limits")}
 
 
-def assemble(batch, generator, *, checkpoint=None):
+def assemble(batch, generator, *, checkpoint=None, reader_mode=False):
     from sage_vllm_daily.daily_report.titles import prepare_batch
 
     batch = prepare_batch(batch, getattr(generator, "polish_title", None))
@@ -156,7 +156,8 @@ def assemble(batch, generator, *, checkpoint=None):
             {"chapter": chapter.title, "title": e.card.content.title_zh, **prose_payload(e.card.content)}
             for chapter in chapters for group in chapter.groups for e in group.entries
         ]
-        summary = generator.summarize(inputs)
+        summarize = getattr(generator, "summarize_reader", generator.summarize) if reader_mode else generator.summarize
+        summary = summarize(inputs)
         from sage_vllm_daily.daily_report.reader import PLACEHOLDER, compact_overview_source
 
         if not summary or PLACEHOLDER.search(summary):
