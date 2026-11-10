@@ -26,6 +26,7 @@ def add_command(commands):
         "--synthetic", action="store_true", help="Explicitly label synthetic production cards"
     )
     parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--source-collection", type=Path, help="Verified source collection for reader prose")
     parser.add_argument(
         "--select-report-body",
         action="store_true",
@@ -89,6 +90,7 @@ def run_command(args):
                 allow_legacy_analysis=args.allow_legacy_analysis,
                 select_report_body=args.select_report_body,
                 body_history_path=args.body_history,
+                source_collection_path=args.source_collection,
                 analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
                 if args.analysis_failures
                 else None,
@@ -133,6 +135,7 @@ def run_command(args):
                         allow_legacy_analysis=args.allow_legacy_analysis,
                         select_report_body=args.select_report_body,
                         body_history_path=args.body_history,
+                        source_collection_path=args.source_collection,
                         analysis_failures=json.loads(
                             args.analysis_failures.read_text(encoding="utf-8-sig")
                         )

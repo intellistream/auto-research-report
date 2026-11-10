@@ -553,6 +553,7 @@ def production_input(
     ground_pending=None,
     reader_view=False,
     plain_chinese=False,
+    edit_pending=True,
     select_body=None,
     body_history=None,
 ):
@@ -718,11 +719,7 @@ def production_input(
         notice = "【合成测试材料，不是真实性能结果】" + notice
     if allow_legacy_analysis:
         notice = "【旧分析兼容模式，正文未经过生产写作校验】" + notice
-    # Collection completeness applies to the delivered scope. Keep the scope
-    # itself visible even when that bounded collection completed successfully.
-    notice = "\n\n".join(
-        dict.fromkeys(part for part in [notice, *selected.collection_notes] if part.strip())
-    )
+    # Raw collection notes remain in the selection and diagnostics artifacts.
     outcomes = None
     drafts = []
     if pr_candidates is not None:
@@ -777,7 +774,7 @@ def production_input(
         delivered_work = {f"github:{repo}#{number}" for repo, number in delivered_prs - {None}}
         delivered_work.update("paper:" + identifier for identifier in delivered_papers)
         drafts = [draft for work_id, draft in by_work.items() if work_id not in delivered_work]
-    if reader_view and polish_entry:
+    if reader_view and polish_entry and edit_pending:
         from sage_vllm_daily.daily_report.prose import (
             PLAIN_FIELDS,
             PROSE_FIELDS,

@@ -372,6 +372,7 @@ def run_pipeline(
                         (destination / "writing-audit.json").read_text(encoding="utf-8")
                     ),
                     analysis_failures=analysis_failures,
+                    source_collection_path=collection_path,
                     select_report_body=select_report_body,
                     body_history_path=(body_history or screen_history)
                     if select_report_body

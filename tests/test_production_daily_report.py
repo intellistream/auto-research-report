@@ -244,7 +244,7 @@ def test_merged_inventory_keeps_all_outcomes_in_strict_word(card, tmp_path, writ
         chapters["prefill"]["groups"][0]["entries"][0]["card"]["content"]["title_zh"]
         == "prefill 内核切分"
     )
-    assert "本条现有的问题说明。" not in json.dumps(
+    assert "本条现有的问题说明。" in json.dumps(
         [row for row in generator.payloads if "chapter" in row], ensure_ascii=False
     )
     assert "文档变更" not in text
@@ -546,6 +546,8 @@ def test_fixed_pr_keeps_supported_prose_through_word(
             }
         elif "fields" in payload:
             output = {"title_zh": title, **fields}
+        elif "entries" in payload:
+            output = "采样模块修正了导入路径，避免加载时找不到对应函数。"
         else:
             assert [row["card_id"] for row in payload["cards"]] == [event.event_id]
             output = {
@@ -555,7 +557,7 @@ def test_fixed_pr_keeps_supported_prose_through_word(
         return httpx.Response(
             200,
             json={
-                "choices": [{"message": {"content": json.dumps(output)}, "finish_reason": "stop"}],
+                "choices": [{"message": {"content": output if isinstance(output, str) else json.dumps(output)}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
             },
         )
@@ -1029,7 +1031,7 @@ def test_legacy_typed_input_discloses_initial_failure_count(examples, tmp_path, 
 
 
 @pytest.mark.parametrize("pending", [False, True])
-def test_complete_collection_keeps_sample_scope_in_report_and_both_exports(
+def test_complete_collection_keeps_scope_notes_only_in_diagnostics(
     card, writing_client, tmp_path, pending
 ):
     from sage_vllm_daily.operators.report.write_content import WriteReportCards
@@ -1055,10 +1057,9 @@ def test_complete_collection_keeps_sample_scope_in_report_and_both_exports(
     md = (out / "report.md").read_text("utf-8")
     with ZipFile(out / "report.docx") as archive:
         word = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
+    assert json.loads((out / "diagnostics.json").read_text("utf-8"))["collection_notes"] == notes
     for note in notes:
-        assert note in report["coverage_notice"] and note in md and note in word
-        assert md.index(note) < md.index("## 一 本日归纳")
-        assert word.index(note) < word.index("一 本日归纳")
+        assert note not in (report["coverage_notice"] or "") and note not in md and note not in word
     assert written["cards"][0].model_dump(mode="json") == original
     entries = [
         entry

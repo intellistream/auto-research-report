@@ -72,6 +72,7 @@ def run_daily_report(
     pr_candidates=None,
     select_report_body=False,
     body_history_path=None,
+    source_collection_path=None,
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
@@ -151,6 +152,7 @@ def run_daily_report(
         input_path = Path(input_path)
         raw_input = input_path.read_bytes()
         inventory_path = input_path.with_name("pr-inventory.json")
+        inventory = None
         if pr_candidates is None and input_path.suffix == ".jsonl" and inventory_path.is_file():
             raw_inventory = inventory_path.read_bytes()
             inventory = json.loads(raw_inventory)
@@ -177,6 +179,20 @@ def run_daily_report(
         write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
         manifest["analysis_failures"] = len(failures)
         raw = raw_input.decode("utf-8-sig")
+        reader_writer = getattr(generator, "write_reader_entry", None)
+        if not getattr(generator, "reader_projection", False) or allow_legacy_analysis or synthetic:
+            reader_writer = None
+        if source_collection_path is not None:
+            from sage_vllm_daily.retrieval.storage import replay_collection
+
+            source_collection_path = Path(source_collection_path)
+            digest = hashlib.sha256((source_collection_path / "manifest.json").read_bytes()).hexdigest()
+            if inventory is not None and inventory.get("collection_manifest_sha256") != digest:
+                raise ValueError("Reader source archive differs from the original collection")
+            source_collection = replay_collection(source_collection_path)
+            diagnostics["reader_source_sha256"] = digest
+        else:
+            source_collection = None
         replay_body = getattr(generator, "responses", {}).get("body_selection")
         select_report_body = select_report_body or replay_body is not None
         if (select_report_body or body_history_path is not None) and (
@@ -274,9 +290,10 @@ def run_daily_report(
                 select_effects=select_effects if hasattr(generator, "select_effects") else None,
                 polish_entry=polish_entry if hasattr(generator, "polish_entry") else None,
                 ground_pending=ground_pending if hasattr(generator, "ground_pending") else None,
-                polish_title=polish_title if hasattr(generator, "polish_title") else None,
+                polish_title=(polish_title if reader_writer is None and hasattr(generator, "polish_title") else None),
                 reader_view=reader_view,
                 plain_chinese=plain_chinese,
+                edit_pending=reader_writer is None,
                 select_body=plan_body if select_report_body else None,
                 body_history=body_history,
             )
@@ -309,6 +326,33 @@ def run_daily_report(
                 batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, warning]))
         from sage_vllm_daily.daily_report.titles import prepare_batch
 
+        if reader_writer is not None and Path(input_path).suffix == ".jsonl":
+            from sage_vllm_daily.daily_report.reader import (
+                apply_reader_projection,
+                archived_reader_sources,
+                reader_source_hash,
+            )
+
+            stage("reader_projection")
+            responses["reader_entries"] = {}
+            original_cards = {card.card_id: card for card in originals}
+            archived = archived_reader_sources(source_collection, day, original_cards)
+
+            def write_reader(card_id, sources):
+                fields = reader_writer(card_id, sources)
+                responses["reader_entries"][card_id] = {
+                    "source_sha256": reader_source_hash(sources), "fields": fields,
+                }
+                return fields
+
+            blockers = apply_reader_projection(batch, original_cards, archived, write_reader)
+            diagnostics["reader_blockers"] = blockers
+            save_diagnostics()
+            write_json(output / "reader-entries.json", responses["reader_entries"])
+            if blockers:
+                if batch.pr_outcomes is not None:
+                    write_json(output / "candidate-outcomes.json", [r.model_dump(mode="json") for r in batch.pr_outcomes])
+                raise ValueError("Reader prose could not be sourced for all displayed entries")
         batch = prepare_batch(batch, polish_title if hasattr(generator, "polish_title") else None)
         if Path(input_path).suffix == ".jsonl":
             diagnostics["selection"] = selection.model_dump(mode="json")
@@ -378,6 +422,13 @@ def run_daily_report(
         write_json(output / "report.json", report.model_dump(mode="json"))
         write_json(output / "responses.json", responses)
         validate_report(report, cards)
+        if reader_writer is not None:
+            from sage_vllm_daily.daily_report.reader import PLACEHOLDER
+            from sage_vllm_daily.daily_report.render import blocks
+
+            if any(PLACEHOLDER.search(block.visible_text) for block in blocks(report)):
+                raise ValueError("Reader report still contains a diagnostic placeholder")
+            manifest["checks"]["reader_placeholders"] = "passed"
         manifest["checks"]["structure_coverage_originals_numbers_intros"] = "passed"
         stage("diagram")
         master = Path(__file__).parents[1] / "daily_report" / "master.svg"

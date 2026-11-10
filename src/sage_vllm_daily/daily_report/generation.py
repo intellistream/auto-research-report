@@ -65,6 +65,7 @@ class Generator(Protocol):
 class ModelGenerator:
     reader_view = True
     plain_chinese = True
+    reader_projection = True
 
     def __init__(self, client: LLMClient):
         self.client = client
@@ -132,10 +133,15 @@ class ModelGenerator:
                         "\n首句把不同条目归到了同一阶段或部署方式。"
                         "首句只写具体的共同开销，各条自己的阶段或条件只在讲该条时写。"
                     )
+                elif reason == "summary_source_fact_unconfirmed":
+                    correction = (
+                        "\n上一稿有事实无法由正文直接支持。缩短归纳，只留下来源明确写出的"
+                        "原有问题和各项做法。不要合并归因，不补写收益或部署范围。"
+                    )
         self.fallbacks.append({"stage": identity, "reason": reason})
         return fallback
 
-    def _fact_check(self, identity, claims, sources, *, source_notes=()):
+    def _fact_check(self, identity, claims, sources, *, source_notes=(), findings=None):
         if not claims:
             return set()
         try:
@@ -152,6 +158,10 @@ class ModelGenerator:
             return set()
         if not isinstance(verdict, dict):
             return set()
+        if findings is not None:
+            findings.update({key: row["source_fact"][:250] for key, row in verdict.items()
+                             if key in claims and isinstance(row, dict)
+                             and isinstance(row.get("source_fact"), str)})
         return {
             key
             for key, row in verdict.items()
@@ -166,6 +176,83 @@ class ModelGenerator:
             and row["source_ids"]
             and all(isinstance(ref, str) and ref in sources for ref in row["source_ids"])
         }
+
+    def write_reader_entry(self, card_id, source_texts, *, existing=None):
+        from sage_vllm_daily.daily_report.reader import FIELDS, paragraph, reader_field, repeated_method
+
+        sources = _numbered_sources(source_texts.values())
+        accepted = dict(existing or {})
+        if repeated_method(accepted):
+            accepted.pop("optimization", None)
+        feedback = {}
+        drafts = {}
+        if not sources:
+            return accepted
+        for attempt in range(3):
+            requested = [key for key in FIELDS if key not in accepted]
+            if not requested:
+                break
+            prompt = "reader_shorten" if drafts else "reader_entry"
+            payload = {"requested": requested, "approved": accepted, "review_feedback": feedback}
+            payload["drafts" if drafts else "sources"] = drafts or sources
+            try:
+                reply = json.loads(self._generate(
+                    prompt, payload,
+                    f"reader-entry:{card_id}:{attempt}", require_json=True,
+                    correction=(
+                        "\n上一稿对应栏未通过核对。缩到原文明确支持的具体行为和边界。"
+                        "把英文术语换成中文。效果栏只写最能确认的一项实际行为或验证结果及触发场景。"
+                        "原文明确给出测量才写数字。省去不必要的测试和未测范围判断。"
+                        if attempt else ""
+                    ),
+                ))
+            except (HarnessError, ValueError):
+                continue
+            if not isinstance(reply, dict):
+                continue
+            drafts = {key: reply[key] for key in requested if isinstance(reply.get(key), str)}
+            candidates = {
+                key: text for key, raw in drafts.items()
+                if reader_field(key, text := paragraph(raw), sources.values())
+            }
+            if repeated_method(accepted | candidates):
+                candidates.pop("optimization", None)
+            findings = {}
+            passed = self._fact_check(
+                f"reader-review:{card_id}:{attempt}", candidates, sources, findings=findings,
+            )
+            feedback = {
+                key: findings.get(key, "简化成通顺中文，写一条原文直接支持的工程事实。")
+                for key in requested if key not in passed
+            }
+            if "optimization" in feedback and repeated_method(accepted | drafts):
+                feedback["optimization"] = "写这次新增或替换的具体动作，不复述标题或旧问题。"
+            accepted.update({key: value for key, value in candidates.items() if key in passed})
+            drafts = {key: drafts[key] for key in feedback if key in drafts and drafts[key].strip()}
+            if len(accepted) == len(FIELDS):
+                break
+        short = {}
+        for key in (key for key in FIELDS if key not in accepted):
+            try:
+                text = paragraph(self._generate(
+                    "reader_single",
+                    {"requested": key, "sources": sources, "approved": accepted,
+                     "review_feedback": feedback.get(key)},
+                    f"reader-single:{card_id}:{key}", require_json=False,
+                ))
+            except (HarnessError, ValueError):
+                continue
+            if reader_field(key, text, sources.values()):
+                short[key] = text
+        if repeated_method(accepted | short):
+            short.pop("optimization", None)
+        if short:
+            passed = self._fact_check(f"reader-review:{card_id}:single", short, sources)
+            accepted.update({key: value for key, value in short.items() if key in passed})
+        feedback = {key: value for key, value in feedback.items() if key not in accepted}
+        if feedback:
+            self.fallbacks.append({"stage": "reader-entry:" + card_id, "unresolved": feedback})
+        return accepted
 
     def _source_notes(self, identity, sources):
         try:
@@ -607,8 +694,6 @@ class ModelGenerator:
                 None,
                 require_json=True,
             )
-        selected = entries
-
         def overview_entry(entry):
             # Leave measured rows for fact review. The writer needs the
             # qualitative boundary and the actions that connect the entries.
@@ -625,6 +710,10 @@ class ModelGenerator:
 
         def validate(text):
             validate_summary(text)
+            from sage_vllm_daily.daily_report.reader import PLACEHOLDER
+
+            if PLACEHOLDER.search(text):
+                raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
             if _MEASUREMENT_IN_SUMMARY.search(text):
                 raise ReportCheckFailed("summary_measurement_in_overview", {})
             paragraphs = re.split(r"\n\s*\n", text.strip())
@@ -635,9 +724,18 @@ class ModelGenerator:
             return text.strip()
 
         fallback = "本日归纳生成待核查。本次已收录条目见各章。"
+
+        def reviewed(text, sources, identity):
+            if "summary" not in self._fact_check(
+                identity + ":facts", {"summary": text}, _report_sources(sources)
+            ):
+                raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
+            return text
+
+        paragraphs = []
         if themes:
 
-            def validate_paragraph(text, group):
+            def validate_paragraph(text, group, identity):
                 paragraph = validate(text)
                 if "\n" in paragraph or len(paragraph) > 210:
                     raise ReportCheckFailed("summary_repeats_entry_detail", {})
@@ -648,43 +746,32 @@ class ModelGenerator:
                     for phase in _SUMMARY_PHASES
                 ):
                     raise ReportCheckFailed("summary_unshared_phase", {})
-                return paragraph
+                return reviewed(paragraph, group, identity)
 
-            paragraphs = [
-                self._validated(
+            for index, group in enumerate(themes, 1):
+                identity = f"daily-summary:theme:{index}"
+                paragraph = self._validated(
                     "summary_theme",
                     {"entries": [overview_entry(entry) for entry in group]},
-                    f"daily-summary:theme:{index}",
-                    lambda text, group=group: validate_paragraph(text, group),
+                    identity,
+                    lambda text: validate_paragraph(text, group, identity),
                     None,
                     require_json=False,
                 )
-                for index, group in enumerate(themes, 1)
-            ]
-            accepted = [
-                (paragraph, group) for paragraph, group in zip(paragraphs, themes) if paragraph
-            ]
-            if accepted and sum(len(paragraph) for paragraph, _ in accepted) + 2 > 350:
-                accepted = accepted[:1]
-            summary = "\n\n".join(paragraph for paragraph, _ in accepted) or fallback
-            selected = [entry for _, group in accepted for entry in group]
-        else:
-            summary = self._validated(
-                "summary_single" if len(entries) == 1 else "summary",
-                {"entries": [overview_entry(entry) for entry in entries]},
-                "daily-summary",
-                validate,
-                fallback,
-                require_json=False,
-            )
-        if summary != fallback and "summary" not in self._fact_check(
-            "daily-summary:facts", {"summary": summary}, _report_sources(selected)
-        ):
-            self.fallbacks.append(
-                {"stage": "daily-summary:facts", "reason": "source_fact_unconfirmed"}
-            )
-            return fallback
-        return summary
+                if paragraph:
+                    paragraphs.append(paragraph)
+            summary = "\n\n".join(paragraphs)
+            if len(paragraphs) == len(themes) and len(summary) <= 350:
+                return summary
+
+        return self._validated(
+            "summary_single" if len(entries) == 1 else "summary",
+            {"entries": [overview_entry(entry) for entry in entries]},
+            "daily-summary",
+            lambda text: reviewed(validate(text), entries, "daily-summary"),
+            paragraphs[0] if paragraphs else fallback,
+            require_json=False,
+        )
 
 
 class ReplayGenerator:
@@ -700,6 +787,7 @@ class ReplayGenerator:
                 "pending_prose",
                 "reader_view",
                 "plain_chinese",
+                "reader_entries",
             }
             != {"schema_version", "input_sha256", "groups", "summary"}
             or responses["schema_version"] != "daily-report-responses/0.3"
@@ -709,6 +797,7 @@ class ReplayGenerator:
             or not isinstance(responses.get("entry_prose", {}), dict)
             or not isinstance(responses.get("entry_titles", {}), dict)
             or not isinstance(responses.get("pending_prose", {}), dict)
+            or not isinstance(responses.get("reader_entries", {}), dict)
             or type(responses.get("reader_view", False)) is not bool
             or type(responses.get("plain_chinese", False)) is not bool
         ):
@@ -718,6 +807,7 @@ class ReplayGenerator:
         self.responses = responses
         self.reader_view = responses.get("reader_view", False)
         self.plain_chinese = responses.get("plain_chinese", False)
+        self.reader_projection = "reader_entries" in responses
         self.calls = []
 
     def select_effects(self, card_id, payload):
@@ -733,6 +823,14 @@ class ReplayGenerator:
 
     def ground_pending(self, card_id, fields, sources):
         return self.responses.get("pending_prose", {}).get(card_id, {})
+
+    def write_reader_entry(self, card_id, sources):
+        from sage_vllm_daily.daily_report.reader import reader_source_hash
+
+        receipt = self.responses["reader_entries"][card_id]
+        if receipt["source_sha256"] != reader_source_hash(sources):
+            raise ValueError("Reader prose replay uses different evidence")
+        return receipt["fields"]
 
     def group(self, chapter, cards):
         self.calls.append((chapter, [c["card_id"] for c in cards]))

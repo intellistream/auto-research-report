@@ -35,6 +35,54 @@ def fixture():
     return batch, replies
 
 
+@pytest.mark.parametrize("bad_method", ["placeholder", "problem", "title_zh"])
+def test_reader_rewrites_invalid_method_from_source(monkeypatch, bad_method):
+    source = "The old worker copied the entire cache. The new worker only copies missing blocks."
+    valid = {
+        "title_zh": "只传输接收端缺失的缓存块",
+        "problem": "工作进程每次都复制整份缓存。",
+        "optimization": "只复制接收端还没有的缓存块。",
+        "effects_and_limits": "接收端已有的缓存块不再重复传输。",
+    }
+    generator = ModelGenerator(None)
+    checked = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        if prompt in {"reader_entry", "reader_shorten"}:
+            draft = {key: valid[key] for key in payload["requested"]}
+            if not checked:
+                draft["optimization"] = valid.get(bad_method, "改动描述未通过自动核对，具体做法见来源。")
+            return json.dumps(draft)
+        checked.append(set(payload["claims"]))
+        return json.dumps({key: {"source_fact": text, "claim_fact": text, "ok": True,
+                                 "source_ids": ["s1"]} for key, text in payload["claims"].items()})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.write_reader_entry("cache", {"body": source}) == valid
+    assert checked == [set(valid) - {"optimization"}, {"optimization"}]
+
+
+def test_failed_analysis_can_use_its_own_archive_without_promoting_card():
+    from sage_vllm_daily.contracts.daily_report import PRCandidate
+    from sage_vllm_daily.daily_report.production import pending_display_card
+    from sage_vllm_daily.daily_report.reader import apply_reader_projection
+
+    batch, _ = fixture()
+    batch.cards = []
+    candidate = PRCandidate(repository="vllm-project/vllm", pr_number=100, title="Cache transfer")
+    pending = pending_display_card(candidate=candidate)
+    batch.pending_cards = [pending]
+    valid = {"title_zh": "只传输缺失的缓存块", "problem": "工作进程会复制整份缓存。",
+             "optimization": "只复制接收端缺失的缓存块。", "effects_and_limits": "接收端已有的缓存块可直接复用。"}
+    assert apply_reader_projection(batch, {}, {}, lambda *_: valid)[pending.card_id]["sources"] == []
+    assert not apply_reader_projection(
+        batch, {}, {"github:pull:vllm-project/vllm:100": {"body": "Copy only missing blocks."}},
+        lambda *_: valid,
+    )
+    assert pending.needs_review and pending.content.reader_checked
+    assert pending.content.effects_and_limits == valid["effects_and_limits"]
+
+
 def test_ordering_chapter_isolation_numbering_and_source_preservation():
     batch, replies = fixture()
     original = batch.model_dump(mode="json")
@@ -466,6 +514,33 @@ def test_daily_overview_uses_only_distinct_themed_entries_and_keeps_full_review_
         "summary_theme",
         "fact_review",
     ]
+
+
+def test_daily_overview_rewrites_only_the_unconfirmed_theme(monkeypatch):
+    generator = ModelGenerator(None)
+    entries = [{"title": f"工作 {i}", "problem": "减少重复准备。"} for i in range(9)]
+    first = "两项改动都复用已经准备好的数据。"
+    second = "另一组工作减少重复准备，改为按需加载。"
+    rejected = "另一组工作消除了全部加载成本。"
+    calls = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        calls.append(identity)
+        if prompt == "summary_plan":
+            return '{"themes":[["e1","e2"],["e3","e4"]]}'
+        if prompt == "summary_theme":
+            if identity.endswith(":1"):
+                return first
+            return second if "事实无法由正文直接支持" in kwargs["correction"] else rejected
+        assert len(payload["sources"]) == 2
+        ok = payload["claims"]["summary"] != rejected
+        return json.dumps({"summary": {"ok": ok, "source_fact": "减少开销",
+                                       "claim_fact": "准备工作", "source_ids": ["s1"]}})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.summarize(entries) == f"{first}\n\n{second}"
+    assert calls.count("daily-summary:theme:1") == 1
+    assert calls.count("daily-summary:theme:2") == 2
 
 
 def test_unanchored_source_notes_do_not_erase_supported_prose(monkeypatch):

@@ -87,7 +87,7 @@ def rewrite(card, text="Revised claim.", **kwargs):
     }
 
 
-def agent_for(response, *, max_retries=0, sequence=None, **kwargs):
+def agent_for(response, *, max_retries=0, sequence=None, finish_reasons=None, **kwargs):
     requests = []
 
     def handle(request):
@@ -101,7 +101,7 @@ def agent_for(response, *, max_retries=0, sequence=None, **kwargs):
                         "message": {
                             "content": output if isinstance(output, str) else json.dumps(output)
                         },
-                        "finish_reason": "stop",
+                        "finish_reason": finish_reasons[len(requests) - 1] if finish_reasons else "stop",
                     }
                 ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
@@ -229,18 +229,31 @@ def test_initial_guard_normalizes_common_chinese_quantities(word, literal):
     assert _numbers(word) == _numbers(literal)
 
 
+def test_initial_analysis_retries_truncated_output_with_same_evidence(snapshot, annotation):
+    agent, requests = agent_for(
+        None, max_retries=1, sequence=["{", annotation], finish_reasons=["length", "stop"],
+    )
+    result = agent.analyze(snapshot.events[0], [])
+    assert result.analysis.problem == annotation["problem"]
+    assert requests[0]["messages"][1] == requests[1]["messages"][1]
+    assert requests[0]["max_tokens"] == 2560
+    assert "到达输出上限" in requests[1]["messages"][-1]["content"]
+    assert agent.trace.records[0]["status"] == "output_truncated"
+
+
 @pytest.mark.parametrize(
     "text", ["Latency: 81 us across 2 runs.", "吞吐提升两倍。", "共 3 台机器。"]
 )
-def test_analyze_still_rejects_invented_numbers_after_metadata_allowance(
+def test_analyze_drops_only_unresolved_numeric_limitation(
     snapshot, annotation, text
 ):
-    annotation["limitations"] = [text]
-    agent, requests = agent_for(None, sequence=[annotation, {"limitations": [text]}])
-    with pytest.raises(ValueError, match="numbers"):
-        agent.analyze(snapshot.events[0], [])
-    assert len(requests) == 2
-    assert agent.trace.records[-1]["status"] == "rejected"
+    safe = "仅验证了当前路径。"
+    annotation["limitations"] = [text, safe]
+    agent, requests = agent_for(None, sequence=[annotation, *[{"limitations": [text, safe]}] * 2])
+    result = agent.analyze(snapshot.events[0], [])
+    assert len(requests) == 3
+    assert result.analysis.limitations == [safe]
+    assert agent.trace.records[-1]["discarded_limitations"] == 1
 
 
 @pytest.mark.parametrize(
@@ -282,8 +295,8 @@ def test_analyze_does_not_treat_diff_sha_digits_as_numeric_evidence(
         evidence_quotes=[quote],
     )
     agent, _ = agent_for(annotation)
-    with pytest.raises(ValueError, match="numbers"):
-        agent.analyze(event, [diff])
+    result = agent.analyze(event, [diff])
+    assert all("1234567890" not in item for item in result.analysis.limitations)
 
 
 def test_verbatim_diff_citation_can_include_sha_without_authorizing_numeric_claims(snapshot):

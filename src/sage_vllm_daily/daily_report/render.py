@@ -81,15 +81,7 @@ def blocks(report):
     if report.summary:
         result.append(Block("summary", report.summary))
     if not report.summary:
-        has_entries = any(chapter.groups for chapter in report.chapters)
-        result.append(
-            Block(
-                "text",
-                "本次没有已核实条目可用于归纳。"
-                if has_entries
-                else "本次输入没有条目，不作趋势归纳。",
-            )
-        )
+        result.append(Block("text", "本日无收录条目。"))
     result.extend(
         [
             Block("h1", "二 推理流程与优化位置"),
@@ -98,7 +90,7 @@ def blocks(report):
             Block("text", "推测解码：准备候选草稿 → 主模型批量验证 → 接受或拒绝候选并输出。"),
             Block(
                 "text",
-                "常规生成与推测解码是可选分支。图中 A、V 对应正文全部工程条目，含待审核条目，每项只标一次；填图不代表审查通过。P 对应论文，不填执行图。正文每项工作只展开一次。",
+                "常规生成与推测解码是可选分支。图中 A、V 对应正文工程条目，每项只标一次。P 对应论文。",
             ),
         ]
     )
@@ -126,7 +118,7 @@ def blocks(report):
         for chapter in report.chapters
         for group in chapter.groups
         for entry in group.entries
-        if entry.card.content.location_basis != "delivered_chapter"
+        if entry.card.content.location_basis != "delivered_chapter" and not entry.card.content.reader_checked
     ]
     if provisional:
         result.append(
@@ -155,7 +147,7 @@ def blocks(report):
                 result.append(Block("h2", f"（{chinese_number(i)}）{group.title}"))
             for entry in group.entries:
                 c = entry.card.content
-                suffix = REVIEW_SUFFIX if entry.card.needs_review else ""
+                suffix = REVIEW_SUFFIX if entry.card.needs_review and not c.reader_checked else ""
                 result.append(
                     Block(
                         "h2" if chapter.key == "papers" else "h3", entry.number + " " + c.title_zh

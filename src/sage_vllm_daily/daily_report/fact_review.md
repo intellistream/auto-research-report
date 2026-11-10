@@ -10,4 +10,6 @@
 
 归纳中的「不再占用」「消除」「全部」也要按实际对象核对。来源仅说减少一项开销，不能支持消除整条路径的开销。作者提出的做法也不能写成已部署效果。
 
+核对三栏时，problem 要说明旧问题，optimization 必须写这次采取的动作，effects_and_limits 必须说明改动后可以确认的结果或行为。若优化方法只复述旧问题，或只用一句泛泛标题重复承诺的效果，判该栏不通过，即使其中的旧问题确有来源。
+
 只返回 JSON，键与 claims 对应。每项按 source_fact、claim_fact、ok、source_ids 的顺序输出四个字段，前两项各用一句中文。例如 {"problem":{"source_fact":"A 留得更久，B 先淘汰","claim_fact":"草稿说 A 先淘汰","ok":false,"source_ids":[]}}。

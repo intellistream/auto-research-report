@@ -78,6 +78,10 @@ class _InvalidFinalJSON(HarnessError):
         self.trace_index: int | None = None
 
 
+class _OutputTruncated(HarnessError):
+    """The service reached its generation limit before returning a complete result."""
+
+
 @dataclass
 class Budget:
     card_id: str
@@ -472,6 +476,9 @@ class LLMClient:
                     ids.add(call["id"])
                 message = {"role": "assistant", "content": None, "tool_calls": calls}
             else:
+                if choice.get("finish_reason") == "length":
+                    status = "output_truncated"
+                    raise _OutputTruncated("Model response did not finish normally: generation limit reached")
                 if choice.get("finish_reason") != "stop":
                     raise HarnessError(
                         "Model response did not finish normally; draft was not produced"
@@ -536,13 +543,15 @@ class LLMClient:
 
 
 class AgentHarness:
-    def __init__(self, client: LLMClient, *, max_retries: int = 1, retry_schema: bool = True):
+    def __init__(self, client: LLMClient, *, max_retries: int = 1, retry_schema: bool = True,
+                 retry_truncated: bool = False):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
         self.client = client
         self.trace = client.trace
         self.max_retries = max_retries
         self.retry_schema = retry_schema
+        self.retry_truncated = retry_truncated
 
     def _messages(self, system: str, user: str, schema: type[Result], budget: Budget) -> list[dict]:
         return [
@@ -592,6 +601,15 @@ class AgentHarness:
         for attempt in range(self.max_retries + 1):
             try:
                 response = self.client.complete(role, messages, budget)
+            except _OutputTruncated:
+                if not self.retry_truncated or attempt >= self.max_retries:
+                    raise
+                messages.append({
+                    "role": "user",
+                    "content": "上一稿到达输出上限。保持同一结构和原文依据，重新输出完整 JSON。"
+                    "问题、机制各一句，效果只保留关键对照或定性结果。限制最多两条，引用使用段 ID。",
+                })
+                continue
             except _InvalidFinalJSON as error:
                 self._retry_invalid_json(error, messages, attempt)
                 continue

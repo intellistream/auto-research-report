@@ -424,6 +424,11 @@
           "default": null,
           "title": "Effects And Limits"
         },
+        "reader_checked": {
+          "default": false,
+          "title": "Reader Checked",
+          "type": "boolean"
+        },
         "source_links": {
           "items": {
             "$ref": "#/$defs/SourceLink"

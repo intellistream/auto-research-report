@@ -149,22 +149,20 @@ def assemble(batch, generator, *, checkpoint=None):
         chapters.append(DailyChapter(key=key, title=title, groups=rendered_groups, intro=intro))
     entries = [e for chapter in chapters for group in chapter.groups for e in group.entries]
     summary = ""
-    if any(not e.card.needs_review for e in entries):
+    if entries:
         if checkpoint:
             checkpoint("phase", "summary")
-        summary = generator.summarize(
-            [
-                {
-                    "chapter": chapter.title,
-                    "title": e.card.content.title_zh,
-                    **prose_payload(e.card.content),
-                }
-                for chapter in chapters
-                for group in chapter.groups
-                for e in group.entries
-                if not e.card.needs_review
-            ]
-        )
+        inputs = [
+            {"chapter": chapter.title, "title": e.card.content.title_zh, **prose_payload(e.card.content)}
+            for chapter in chapters for group in chapter.groups for e in group.entries
+        ]
+        summary = generator.summarize(inputs)
+        from sage_vllm_daily.daily_report.reader import PLACEHOLDER, compact_overview_source
+
+        if not summary or PLACEHOLDER.search(summary):
+            if getattr(generator, "reader_projection", False):
+                raise ReportCheckFailed("reader_summary_unconfirmed", {})
+            summary = compact_overview_source(inputs)
         validate_summary(summary)
         if checkpoint:
             checkpoint("summary", summary)
@@ -229,7 +227,7 @@ def validate_report(report, cards):
             validate_intro(chapter.intro)
         elif chapter.intro:
             raise ValueError("empty chapter must not invent an introduction")
-    if any(not card.needs_review for card in cards):
+    if cards:
         validate_summary(report.summary)
     elif report.summary:
         raise ValueError("empty report must not invent a summary")

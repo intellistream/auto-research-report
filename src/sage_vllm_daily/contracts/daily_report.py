@@ -120,6 +120,7 @@ class ReportContent(Contract):
     problem: NonEmptyText | None = None
     optimization: NonEmptyText | None = None
     effects_and_limits: NonEmptyText | None = None
+    reader_checked: bool = Field(default=False, exclude_if=lambda flag: not flag)
     source_links: Annotated[list[SourceLink], Field(min_length=1)]
     diagram_nodes: list[DiagramNode]
     location_basis: Literal["delivered_chapter", "title_hint", "default_scheduling"] = Field(

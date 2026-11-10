@@ -530,8 +530,12 @@ class ResearchAgent:
         if budget.card_id != card_id:
             raise ValueError("Research budget belongs to another card")
         budget.round = round
+        from dataclasses import replace
+
+        config = (replace(self.config, max_tokens=max(self.config.max_tokens, 2560))
+                  if system == SYSTEM_PROMPT else self.config)
         with LLMClient(
-            self.config,
+            config,
             client=self.client,
             transport=self.transport,
             api_key=self.api_key,
@@ -539,7 +543,9 @@ class ResearchAgent:
             trace=self.trace,
         ) as connection:
             retries = self.max_retries if max_retries is None else max_retries
-            return AgentHarness(connection, max_retries=retries).run_structured(
+            return AgentHarness(
+                connection, max_retries=retries, retry_truncated=system == SYSTEM_PROMPT,
+            ).run_structured(
                 "research", system, json.dumps(payload, ensure_ascii=False), schema, budget
             )
 
@@ -649,38 +655,61 @@ class ResearchAgent:
         self, card_id, round, budget, payload, data, unsupported, supported, measurements
     ):
         fields = sorted(unsupported)
-        schema = create_model(
-            "InitialNumericRepair",
-            __base__=Contract,
-            **{
-                field: (
-                    NonEmptyText
-                    if field in {"problem", "mechanism", "relevance_reason"}
-                    else Analysis.model_fields[field].annotation,
-                    ...,
-                )
-                for field in fields
-            },
-        )
-        try:
-            repair = self._run(
-                card_id,
-                round,
-                INITIAL_NUMERIC_REPAIR_PROMPT,
-                {**payload, "fields": {field: data[field] for field in fields}},
-                schema,
-                budget=budget,
-                max_retries=0,
+        for attempt in range(2):
+            requested = sorted(unsupported if not attempt else unsupported - {"performance_summary"})
+            if not requested:
+                break
+            schema = create_model(
+                "InitialNumericRepair",
+                __base__=Contract,
+                **{
+                    field: (
+                        NonEmptyText
+                        if field in {"problem", "mechanism", "relevance_reason"}
+                        else Analysis.model_fields[field].annotation,
+                        ...,
+                    )
+                    for field in requested
+                },
             )
-        except HarnessError:
-            repaired = {}
-        else:
-            repaired = repair.model_dump(mode="json")
-        for field, value in repaired.items():
-            if _numbers(value) <= (measurements if field == "performance_summary" else supported):
-                data[field] = value
-                unsupported.remove(field)
-        status = "repaired"
+            try:
+                repair = self._run(
+                    card_id,
+                    round,
+                    INITIAL_NUMERIC_REPAIR_PROMPT + (
+                        "上一稿仍有无依据数字。按证据重新写一句定性表述，保留具体触发条件或边界。"
+                        "不重用推算数字、编号、版本或清单数量。"
+                        if attempt else ""
+                    ),
+                    {
+                        **payload,
+                        "fields": {field: data[field] for field in requested},
+                        "unsupported_numbers": {
+                            field: sorted(_numbers(data[field]) - (
+                                measurements if field == "performance_summary" else supported
+                            ))
+                            for field in requested
+                        },
+                    },
+                    schema,
+                    budget=budget,
+                    max_retries=0,
+                )
+            except BudgetExceeded:
+                raise
+            except HarnessError:
+                continue
+            for field, value in repair.model_dump(mode="json").items():
+                if _numbers(value) <= (measurements if field == "performance_summary" else supported):
+                    data[field] = value
+                    unsupported.remove(field)
+        discarded_limitations = 0
+        if "limitations" in unsupported:
+            retained = [item for item in data["limitations"] if _numbers(item) <= supported]
+            discarded_limitations = len(data["limitations"]) - len(retained)
+            data["limitations"] = retained
+            unsupported.remove("limitations")
+        status = "repaired" if not discarded_limitations else "discarded_unsupported_limitations"
         if unsupported - {"performance_summary"}:
             status = "rejected"
         elif "performance_summary" in fields and (unsupported or not data["performance_summary"]):
@@ -695,6 +724,7 @@ class ResearchAgent:
             card_id=card_id,
             round=round,
             fields=fields,
+            discarded_limitations=discarded_limitations,
         )
         if status == "rejected":
             raise InitialNumericError("Analysis still contains numbers absent from evidence")

@@ -22,7 +22,7 @@ from sage_vllm_daily.contracts.stages import (
 from sage_vllm_daily.runtime.card import GraphTrace
 from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem
 
-ANALYSIS_POLICY_VERSION = "initial-analysis-v2"
+ANALYSIS_POLICY_VERSION = "initial-analysis-v3"
 
 
 def _digest(value) -> str:
