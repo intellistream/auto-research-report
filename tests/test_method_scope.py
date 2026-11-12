@@ -9,8 +9,12 @@ def test_shortening_preserves_relative_placement_and_the_separate_unsplit_route(
     route = "开启该功能也会初始化并行组，未被拆分的纯解码步因此走并行路径。"
     assert method_scope_conflict("把块放回队列前端。", placement, complete_entry=True)
     assert not method_scope_conflict("将块插回队列头部空闲块后面。", placement, complete_entry=True)
-    assert method_scope_conflict("缩小扫描范围。", placement, complete_entry=True, title="修正空闲队列顺序")
-    assert not method_scope_conflict("缩小扫描范围。", placement, complete_entry=True, title="减少无效扫描")
+    assert method_scope_conflict(
+        "缩小扫描范围。", placement, complete_entry=True, title="修正空闲队列顺序"
+    )
+    assert not method_scope_conflict(
+        "缩小扫描范围。", placement, complete_entry=True, title="减少无效扫描"
+    )
     assert method_scope_conflict("开启该功能时初始化并行组。", route, complete_entry=True)
     assert not method_scope_conflict("无需分段的普通解码也走并行路径。", route, complete_entry=True)
 
@@ -27,12 +31,15 @@ def test_brief_preserves_role_assignments_and_distinguishes_shared_coordination(
     assert "各模式" in method_scope_conflict(collapse + measured, original, complete_entry=True)
     assert "共同协调" in method_scope_conflict(dispatch, original, complete_entry=True)
     assert "共同协调" in method_scope_conflict(
-        dispatch.replace("本机握手", "本机统一握手"), original, complete_entry=True,
+        dispatch.replace("本机握手", "本机统一握手"),
+        original,
+        complete_entry=True,
     )
     assert not method_scope_conflict(dispatch + shared, original, complete_entry=True)
     assert not method_scope_conflict(
         "每个节点一个前端，每个秩一个前端；非零前端本地握手，其余引擎由第0秩统一调度。",
-        original, complete_entry=True,
+        original,
+        complete_entry=True,
     )
     assert not method_scope_conflict(collapse, original)
 
@@ -44,15 +51,18 @@ def test_benchmark_mentions_do_not_replace_concrete_methods_for_named_branches()
     )
     assert "各分支" in method_scope_conflict(
         "调度器置跳过标记，推测器零草稿运行。EAGLE3 吞吐提升 1.9%，DFlash 约 7.3%；草稿预填充仍保留。",
-        original, complete_entry=True,
+        original,
+        complete_entry=True,
     )
     assert not method_scope_conflict(
         "EAGLE3 保留草稿预填充来同步缓存，DFlash 只写上下文 KV 并跳过查询。",
-        original, complete_entry=True,
+        original,
+        complete_entry=True,
     )
     assert not method_scope_conflict(
         "前者保留草稿预填充以同步缓存，后者只存上下文键值。",
-        original, complete_entry=True,
+        original,
+        complete_entry=True,
     )
 
 
@@ -63,7 +73,8 @@ def test_brief_may_explain_the_same_two_backend_actions_in_plain_chinese():
     )
     assert not method_scope_conflict(
         "FlashInfer 分半写入，其他后端沿用末位重复使填充段为零长。",
-        original, complete_entry=True,
+        original,
+        complete_entry=True,
     )
 
 
@@ -71,11 +82,15 @@ def test_parallel_axis_is_checked_only_for_an_explicit_implementation_condition(
     exact = "This branch is used only for collective communication without PCP."
     assert parallel_scope_conflict("该分支仅在无流水线并行时生效。", [exact])
     assert not parallel_scope_conflict("该分支仅在未启用预填充上下文并行时生效。", [exact])
-    assert not parallel_scope_conflict("该分支仅在无流水线并行时生效。",
-                                       ["The benchmark run without PCP had better throughput."])
-    assert not parallel_scope_conflict("该分支仅在无流水线并行时生效。", [
-        "This branch is used only for configurations without PCP and without PP.",
-    ])
+    assert not parallel_scope_conflict(
+        "该分支仅在无流水线并行时生效。", ["The benchmark run without PCP had better throughput."]
+    )
+    assert not parallel_scope_conflict(
+        "该分支仅在无流水线并行时生效。",
+        [
+            "This branch is used only for configurations without PCP and without PP.",
+        ],
+    )
 
 
 def test_overview_rejects_stronger_actions_before_asking_for_a_verdict(monkeypatch):
@@ -95,15 +110,26 @@ def test_overview_rejects_stronger_actions_before_asking_for_a_verdict(monkeypat
     def generate(prompt, payload, *_args, **_kwargs):
         assert prompt == "summary_bound_review"
         assert set(payload["claims"]) == {"example_1_2"}
-        return json.dumps({
-            "example_1_2": {"source_fact": sources["s2"], "claim_fact": claims["example_1_2"],
-                            "ok": True, "source_ids": ["s2"]},
-        })
+        return json.dumps(
+            {
+                "example_1_2": {
+                    "source_fact": sources["s2"],
+                    "claim_fact": claims["example_1_2"],
+                    "ok": True,
+                    "source_ids": ["s2"],
+                },
+            }
+        )
 
     monkeypatch.setattr(model, "_generate", generate)
     assert model._fact_check(
-        "check", claims, sources, source_notes=allowed, prompt="summary_bound_review",
-        checked_methods={ref: {"text": method, "excerpts": []} for ref, method in sources.items()}, findings=findings,
+        "check",
+        claims,
+        sources,
+        source_notes=allowed,
+        prompt="summary_bound_review",
+        checked_methods={ref: {"text": method, "excerpts": []} for ref, method in sources.items()},
+        findings=findings,
     ) == {"example_1_2"}
     assert "仍等待" in findings["example_1_1"]
     assert "符合条件" in findings["example_2_1"]

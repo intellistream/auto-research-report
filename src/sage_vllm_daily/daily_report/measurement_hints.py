@@ -12,14 +12,18 @@ _SECTION = re.compile(
     r"|<summary>[^\r\n]+?</summary>)|</?details\b[^>\r\n]*>)"
 )
 _PARAGRAPH_BREAK = re.compile(r"(?:\r*\n[ \t]*){2,}")
-_COMPARE = re.compile(r"\b(?:baseline|candidate|main|before|after|this PR|vs)\b|→|->|改动前|改动后", re.I)
+_COMPARE = re.compile(
+    r"\b(?:baseline|candidate|main|before|after|this PR|vs)\b|→|->|改动前|改动后", re.I
+)
 _METRIC = re.compile(
     r"\b(?:TTFT|ITL|TPOT|QPS|throughput|latency|duration|speedup|capacity|"
     r"memory|storage|device time|host time|KV cache size)\b"
     r"|\d\s*(?:[uµμ]s|ms|GiB|MiB|tok/s|tokens/s|req/s)\b|吞吐|时延|耗时|容量",
     re.I,
 )
-_EARLIER_HEADING = re.compile(r"\bearlier (?:measurements|benchmarks|results) on the parent\b", re.I)
+_EARLIER_HEADING = re.compile(
+    r"\bearlier (?:measurements|benchmarks|results) on the parent\b", re.I
+)
 _MAX_TABLE_CHARS = 1_400
 _MAX_CONTEXT_CHARS = 520
 _FOLLOWUP_RESULTS = re.compile(
@@ -41,22 +45,36 @@ _MEASURED_REVISION = re.compile(
 )
 _NEEDS_CURRENT_RUN = re.compile(
     r"\bre[- ]?(?:measure|run|test)\b[^.\r\n]{0,120}\b(?:current|latest|final) "
-    r"(?:head|commit|revision|version)\b", re.I,
+    r"(?:head|commit|revision|version)\b",
+    re.I,
 )
-_ALL_RUNS_SETUP = re.compile(r"^all (?:[\w-]+ )?(?:runs|measurements|benchmarks|tests) used\b", re.I)
-_FEATURE_COMMIT = re.compile(r"(?im)^[-*] (?:feature|tested|candidate) commit:\s*`([\da-f]{7,40})`\s*$")
+_ALL_RUNS_SETUP = re.compile(
+    r"^all (?:[\w-]+ )?(?:runs|measurements|benchmarks|tests) used\b", re.I
+)
+_FEATURE_COMMIT = re.compile(
+    r"(?im)^[-*] (?:feature|tested|candidate) commit:\s*`([\da-f]{7,40})`\s*$"
+)
 _LOCAL_BUILD = re.compile(
     r"\b(?:ran|reran|tested|measured|benchmarked)\b[^.\r\n]{0,50}\b"
-    r"(?:current|latest|another|different|final) (?:commit|revision|head|build)\b", re.I,
+    r"(?:current|latest|another|different|final) (?:commit|revision|head|build)\b",
+    re.I,
 )
-_QUALITY_BENCHMARK = r"(?<![A-Za-z0-9_-])(?:GSM8K|MMLU(?:-Pro)?|AIME(?:\d{2,4})?|GPQA|HumanEval)(?![A-Za-z0-9_-])"
+_QUALITY_BENCHMARK = (
+    r"(?<![A-Za-z0-9_-])(?:GSM8K|MMLU(?:-Pro)?|AIME(?:\d{2,4})?|GPQA|HumanEval)(?![A-Za-z0-9_-])"
+)
 _PERFORMANCE_METRIC = r"throughput|latency|TTFT|TPOT|ITL|吞吐|时延|延迟|耗时"
 _REPEATS = r"(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|single)"
-_REPEAT_WORDS = dict(zip("one two three four five six seven eight nine ten single".split(),
-                         (*range(1, 11), 1), strict=True))
+_REPEAT_WORDS = dict(
+    zip(
+        "one two three four five six seven eight nine ten single".split(),
+        (*range(1, 11), 1),
+        strict=True,
+    )
+)
 _QUALITY_REPEAT = re.compile(
     rf"\b(?P<count>{_REPEATS})(?:\s+[\w.=-]+){{0,4}}\s+runs?\s+(?:per|for each)\s+"
-    r"(?:arm|configuration|setting|variant)\b", re.I,
+    r"(?:arm|configuration|setting|variant)\b",
+    re.I,
 )
 _PERFORMANCE_REPEAT = re.compile(
     rf"\b(?P<count>{_REPEATS})[ -]run\s+(?:median|mean|average)\b[^\r\n]{{0,70}}(?:{_PERFORMANCE_METRIC})",
@@ -66,7 +84,8 @@ _QUALITY_RATIOS = re.compile(r"(?<![\d/])(\d+\s*/\s*\d+)(?![\d/])")
 _TRIAL_PERCENT = re.compile(r"(?<![\d.])(\d{1,5}(?:\.\d{1,5})?)\s*[%％]")
 _SAME_QUALITY_RUN = re.compile(
     rf"(?:同轮|同次|同一[次轮])\s*(?:服务)?(?:运行|实测|测试|实验|评估)?[，,中内的\s]{{0,4}}"
-    rf"(?:{_QUALITY_BENCHMARK}|准确率|正确率|精度)", re.I,
+    rf"(?:{_QUALITY_BENCHMARK}|准确率|正确率|精度)",
+    re.I,
 )
 _QUALITY_NAMES = re.compile(_QUALITY_BENCHMARK, re.I)
 _PERFORMANCE_NAMES = re.compile(_PERFORMANCE_METRIC, re.I)
@@ -79,7 +98,10 @@ def _nearby_paragraphs(text, *, before):
     result = []
     total = 0
     for paragraph in paragraphs[:2]:
-        if paragraph.startswith(("#", "|", "```", "~~~")) or total + len(paragraph) > _MAX_CONTEXT_CHARS:
+        if (
+            paragraph.startswith(("#", "|", "```", "~~~"))
+            or total + len(paragraph) > _MAX_CONTEXT_CHARS
+        ):
             break
         result.append(paragraph)
         total += len(paragraph)
@@ -96,17 +118,20 @@ def table_measurement_hints(source_id, source, tables):
         start, end = item["start"], item["end"]
         heading = next((match for match in reversed(sections) if match.end() <= start), None)
         following = next((match.start() for match in sections if match.start() >= end), len(source))
-        setup = _nearby_paragraphs(source[heading.end() if heading else 0:start], before=True)
+        setup = _nearby_paragraphs(source[heading.end() if heading else 0 : start], before=True)
         scope = _nearby_paragraphs(source[end:following], before=False)
         section = (heading["title"] or "") if heading else ""
         tested_revisions = {
-            revision for paragraph in (section, *setup)
+            revision
+            for paragraph in (section, *setup)
             if (revision := measured_before_current_run(paragraph))
         }
         if not tested_revisions and not _COMPARE.search(table):
             continue
-        earlier = tested_revisions or _EARLIER_HEADING.search(section) or any(
-            OTHER_REVISION.search(paragraph) for paragraph in (section, *setup, *scope)
+        earlier = (
+            tested_revisions
+            or _EARLIER_HEADING.search(section)
+            or any(OTHER_REVISION.search(paragraph) for paragraph in (section, *setup, *scope))
         )
         yield {
             "source_id": source_id,
@@ -115,7 +140,11 @@ def table_measurement_hints(source_id, source, tables):
             **({"setup": setup} if setup else {}),
             **({"scope": scope} if scope else {}),
             **({"version_note": "earlier_measurement"} if earlier else {}),
-            **({"tested_revision": next(iter(tested_revisions))} if len(tested_revisions) == 1 else {}),
+            **(
+                {"tested_revision": next(iter(tested_revisions))}
+                if len(tested_revisions) == 1
+                else {}
+            ),
         }
 
 
@@ -133,17 +162,19 @@ def earlier_comparison_tables(catalog):
         source_id = note["source_id"]
         if heading := _HEADING_DEPTH.match(note["quote"]):
             depth[source_id] = len(heading[1])
-        candidates = passages[index + 1:index + 10]
+        candidates = passages[index + 1 : index + 10]
         tested_revision = _FOLLOWUP_RESULTS.search(note["quote"])
         measured = measured_before_current_run(note["quote"])
         before_rework = BEFORE_FINAL_REWORK.search(note["quote"])
-        if not any((tested_revision, measured, before_rework, _TABLE_NOT_RERUN.search(note["quote"]))):
+        if not any(
+            (tested_revision, measured, before_rework, _TABLE_NOT_RERUN.search(note["quote"]))
+        ):
             continue
         revision = tested_revision[1].casefold() if tested_revision else measured or ""
         if measured:
             candidates = candidates[:1]
         elif not revision:
-            candidates = candidates[:3 if before_rework else 1]
+            candidates = candidates[: 3 if before_rework else 1]
         found_candidate = not tested_revision
         for result_ref, result in candidates:
             quote = result["quote"]
@@ -209,8 +240,12 @@ def _evaluation_ratios(text):
 
 def _matches_trial_percent(displayed, source):
     readings = [Decimal(value) for value in _TRIAL_PERCENT.findall(source)]
-    return any(value == actual.quantize(Decimal(1).scaleb(value.as_tuple().exponent), rounding=ROUND_HALF_UP)
-               for value in displayed for actual in readings)
+    return any(
+        value
+        == actual.quantize(Decimal(1).scaleb(value.as_tuple().exponent), rounding=ROUND_HALF_UP)
+        for value in displayed
+        for actual in readings
+    )
 
 
 def different_trial_repetitions(display, catalog):
@@ -219,7 +254,7 @@ def different_trial_repetitions(display, catalog):
     for sentence in re.split(r"[。！？；\r\n]", display):
         if not (scope := _SAME_QUALITY_RUN.search(sentence)):
             continue
-        performance_claim = sentence[:scope.start()]
+        performance_claim = sentence[: scope.start()]
         if not _PERFORMANCE_NAMES.search(performance_claim):
             continue
         percentages = [Decimal(value) for value in _TRIAL_PERCENT.findall(performance_claim)]
@@ -234,12 +269,14 @@ def different_trial_repetitions(display, catalog):
         if not _QUALITY_NAMES.search(quote) or not (quality := _QUALITY_REPEAT.search(quote)):
             continue
         ratios = _evaluation_ratios(quote)
-        applicable = [percentages for reported, percentages in claims if len(reported & ratios) >= 2]
+        applicable = [
+            percentages for reported, percentages in claims if len(reported & ratios) >= 2
+        ]
         if not applicable:
             continue
         trials = [
             (_repeat_count(performance), ref)
-            for ref in passages[max(0, index - 6):index + 7]
+            for ref in passages[max(0, index - 6) : index + 7]
             if ref["source_id"] == result["source_id"]
             and (performance := _PERFORMANCE_REPEAT.search(ref["quote"]))
         ]

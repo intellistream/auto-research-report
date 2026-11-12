@@ -92,9 +92,13 @@ def run_pipeline(
     if daily_report:
         report_profile = ReportProfile.inference()
     if direct_reader_writing and (not daily_report or synthetic or snapshot_path is not None):
-        raise ValueError("Direct reader writing requires a production daily report from merged archives")
+        raise ValueError(
+            "Direct reader writing requires a production daily report from merged archives"
+        )
     if defer_reader_rework and (not direct_reader_writing or no_review or select_report_body):
-        raise ValueError("Reader rework deferral requires upstream review and direct source-bound reader writing without body selection")
+        raise ValueError(
+            "Reader rework deferral requires upstream review and direct source-bound reader writing without body selection"
+        )
     if (select_report_body or body_history is not None) and not daily_report:
         raise ValueError("Body selection requires --daily-report")
     if compact_report and not daily_report:
@@ -234,7 +238,8 @@ def run_pipeline(
     destination = output_root.resolve() / day.isoformat() / f"{mode}-{run_id}"
     analysis_progress = (
         destination.with_name(destination.name + ".analysis") / "analysis.json"
-        if daily_report else None
+        if daily_report
+        else None
     )
     metadata = {
         "run_id": run_id,
@@ -265,7 +270,10 @@ def run_pipeline(
         else "rule_and_llm",
         "review_guard": guard.model_dump(),
         "review_strategy": "targeted_rework_reader_handoff"
-        if defer_reader_rework else "targeted_rework" if targeted_rework else "standard",
+        if defer_reader_rework
+        else "targeted_rework"
+        if targeted_rework
+        else "standard",
         "writing_enabled": daily_report and not direct_reader_writing,
         "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
     }

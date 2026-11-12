@@ -98,13 +98,14 @@ def _validate_assessment(row, raw):
     prior = row.get("shortlist_context", {}).get("prior") or {}
     # This routes a grounded candidate to the final comparison. That pass still
     # decides whether the cited mechanism, workload change or measurement suffices.
-    major_change = (
-        reply.impact == "material"
-        and (reply.novelty == "independent" or prior.get("status") == "increment")
+    major_change = reply.impact == "material" and (
+        reply.novelty == "independent" or prior.get("status") == "increment"
     )
     evidenced_increment = (
-        reply.impact == "local" and reply.support == "direct"
-        and prior.get("status") == "increment" and prior.get("evidence")
+        reply.impact == "local"
+        and reply.support == "direct"
+        and prior.get("status") == "increment"
+        and prior.get("evidence")
     )
     if reply.evidence and (major_change or evidenced_increment):
         status = "selected"
@@ -149,8 +150,18 @@ def _check_blockers(model, inputs, decided):
 
 
 def apply_shortlist(
-    receipts, rows, editorial_log, config, directory, *, history=None, read_source=None,
-    recheck_archived=False, recheck_mechanisms_enabled=False, cutoff=None, read_patch=None,
+    receipts,
+    rows,
+    editorial_log,
+    config,
+    directory,
+    *,
+    history=None,
+    read_source=None,
+    recheck_archived=False,
+    recheck_mechanisms_enabled=False,
+    cutoff=None,
+    read_patch=None,
     source_scope_hints=False,
     separate_focus_evidence=False,
 ):
@@ -260,15 +271,24 @@ def apply_shortlist(
     before_focus = sorted(rid for rid, decision in decided.items() if decision.status == "selected")
     focus_calls = []
     if not evidence_outage:
+
         def current_body(cite):
-            return body_updated_after_cutoff(read_source, cite.response_id, cite.source_field, cutoff) is False
+            return (
+                body_updated_after_cutoff(read_source, cite.response_id, cite.source_field, cutoff)
+                is False
+            )
 
         def recovery_proof(cite):
             return current_body(cite) and reverted_hardware_recovery(cite.quote)
 
         dated_sources = cutoff is not None and read_source is not None
         decided, focus_calls = focus_shortlist(
-            inputs, decided, config, directory, confirmed=confirmed, read_source=read_source,
+            inputs,
+            decided,
+            config,
+            directory,
+            confirmed=confirmed,
+            read_source=read_source,
             source_scope_hints=source_scope_hints,
             separate_focus_evidence=separate_focus_evidence,
             current_body=current_body if dated_sources else None,
@@ -289,14 +309,19 @@ def apply_shortlist(
     pre_recheck_calls = len(model.calls)
     recheck = {}
     terminal_prompt = (
-        SPLIT_EVIDENCE_PROMPT if separate_focus_evidence
+        SPLIT_EVIDENCE_PROMPT
+        if separate_focus_evidence
         else FOCUS_PROMPT + (SCOPE_HINT_PROMPT if source_scope_hints else "")
     )
     prompts = [PROMPT, BLOCKER_PROMPT, terminal_prompt]
     if recheck_archived and not evidence_outage:
         additions, recheck = recheck_reportability(
-            model, (row for row in inputs if row["record_id"] not in same_body),
-            decided, read_source, _validate, cutoff=cutoff,
+            model,
+            (row for row in inputs if row["record_id"] not in same_body),
+            decided,
+            read_source,
+            _validate,
+            cutoff=cutoff,
         )
         decided.update(additions)
         duplicates = deduplicate_selected(inputs, decided, read_source) if additions else {}
@@ -306,7 +331,10 @@ def apply_shortlist(
         )
         if duplicates:
             recheck["duplicates_removed"] = duplicates
-        prompts.append(ARCHIVE_RECHECK_PROMPT + (SERVING_LOG_RULES if recheck.get("serving_log_reviewed") else ""))
+        prompts.append(
+            ARCHIVE_RECHECK_PROMPT
+            + (SERVING_LOG_RULES if recheck.get("serving_log_reviewed") else "")
+        )
         if recheck.get("runtime_reviewed"):
             prompts.append(ARCHIVE_RUNTIME_PROMPT)
         if recheck.get("scoped_runtime_reviewed"):
@@ -314,22 +342,37 @@ def apply_shortlist(
     mechanism_audit = {}
     if recheck_mechanisms_enabled and not evidence_outage:
         additions, mechanism_audit = recheck_mechanisms(
-            model, (row for row in inputs if row["record_id"] not in same_body),
-            decided, retained, read_source, _validate, cutoff=cutoff,
+            model,
+            (row for row in inputs if row["record_id"] not in same_body),
+            decided,
+            retained,
+            read_source,
+            _validate,
+            cutoff=cutoff,
             unresolved=set(recheck.get("unresolved", [])),
             read_patch=read_patch,
         )
-        duplicates = deduplicate_selected(inputs, {**decided, **additions}, read_source) if additions else {}
+        duplicates = (
+            deduplicate_selected(inputs, {**decided, **additions}, read_source) if additions else {}
+        )
         # A supplement may add independent work but cannot displace the existing shortlist.
         blocked = {loser: winner for loser, winner in duplicates.items() if loser in additions}
         blocked.update(
-            {winner: loser for loser, winner in duplicates.items() if loser not in additions and winner in additions}
+            {
+                winner: loser
+                for loser, winner in duplicates.items()
+                if loser not in additions and winner in additions
+            }
         )
         decided.update({rid: item for rid, item in additions.items() if rid not in blocked})
         mechanism_audit["added"] = sorted(additions.keys() - blocked.keys())
         mechanism_audit["duplicates_removed"] = blocked
-        used_patches = any(rid in mechanism_audit.get("patch_sources", {}) for rid in mechanism_audit["reviewed"])
-        prompts.append(ARCHIVE_MECHANISM_PROMPT + PATCH_RULES if used_patches else ARCHIVE_MECHANISM_PROMPT)
+        used_patches = any(
+            rid in mechanism_audit.get("patch_sources", {}) for rid in mechanism_audit["reviewed"]
+        )
+        prompts.append(
+            ARCHIVE_MECHANISM_PROMPT + PATCH_RULES if used_patches else ARCHIVE_MECHANISM_PROMPT
+        )
     policy = "high-value-shortlist-v7+archive-recheck-v5" if recheck else "high-value-shortlist-v7"
     if mechanism_audit:
         policy += "+archive-mechanism-v2"
@@ -356,9 +399,13 @@ def apply_shortlist(
             if decision.status != "selected":
                 continue
             later = [
-                citation.segment_id for citation in decision.citations
+                citation.segment_id
+                for citation in decision.citations
                 if body_updated_after_cutoff(
-                    read_source, citation.response_id, citation.source_field, cutoff,
+                    read_source,
+                    citation.response_id,
+                    citation.source_field,
+                    cutoff,
                 )
             ]
             if later:

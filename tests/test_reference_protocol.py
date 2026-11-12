@@ -103,11 +103,14 @@ def test_compact_table_review_retains_whole_matching_grid_and_rejects_unseen_spa
     assert scoped["prose"] == compact["prose"]
     assert scoped["tables"]["tables"] == [first]
     assert [row["text"] for row in first["grid"]] == [
-        "| Config | Before | After |", "| --- | --- | --- |", "| H100 | 12 | 9 |",
+        "| Config | Before | After |",
+        "| --- | --- | --- |",
+        "| H100 | 12 | 9 |",
     ]
     with pytest.raises(ValueError, match="unseen_review_span"):
-        protocol.resolve({"source_refs": [second["grid"][-1]["span_id"]]},
-                         visible_spans=_span_ids(scoped))
+        protocol.resolve(
+            {"source_refs": [second["grid"][-1]["span_id"]]}, visible_spans=_span_ids(scoped)
+        )
 
 
 def test_scoped_extraction_cannot_spread_conditions():

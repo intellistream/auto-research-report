@@ -101,7 +101,9 @@ def agent_for(response, *, max_retries=0, sequence=None, finish_reasons=None, **
                         "message": {
                             "content": output if isinstance(output, str) else json.dumps(output)
                         },
-                        "finish_reason": finish_reasons[len(requests) - 1] if finish_reasons else "stop",
+                        "finish_reason": finish_reasons[len(requests) - 1]
+                        if finish_reasons
+                        else "stop",
                     }
                 ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
@@ -229,13 +231,18 @@ def test_initial_guard_normalizes_common_chinese_quantities(word, literal):
     assert _numbers(word) == _numbers(literal)
 
 
-@pytest.mark.parametrize(("written", "source"), [
-    ("seq_len - 4*(k-1-j)", "seq_len - 4 * (k - 1 - j)"),
-    ("offset - stride*(tile_count-16+row)", "offset - stride * (tile_count - 16 + row)"),
-    ("运行波动为 ±15%", "run-to-run spread (+-15%)"),
-    ("误差在 ±2.5% 内", "error band +/-2.5%"),
-])
-def test_initial_guard_preserves_numeric_identity_under_formula_spacing_and_uncertainty_notation(written, source):
+@pytest.mark.parametrize(
+    ("written", "source"),
+    [
+        ("seq_len - 4*(k-1-j)", "seq_len - 4 * (k - 1 - j)"),
+        ("offset - stride*(tile_count-16+row)", "offset - stride * (tile_count - 16 + row)"),
+        ("运行波动为 ±15%", "run-to-run spread (+-15%)"),
+        ("误差在 ±2.5% 内", "error band +/-2.5%"),
+    ],
+)
+def test_initial_guard_preserves_numeric_identity_under_formula_spacing_and_uncertainty_notation(
+    written, source
+):
     from sage_vllm_daily.agents.research import _numbers
 
     assert _numbers(written) == _numbers(source)
@@ -247,7 +254,10 @@ def test_initial_guard_preserves_numeric_identity_under_formula_spacing_and_unce
 
 def test_initial_analysis_retries_truncated_output_with_same_evidence(snapshot, annotation):
     agent, requests = agent_for(
-        None, max_retries=1, sequence=["{", annotation], finish_reasons=["length", "stop"],
+        None,
+        max_retries=1,
+        sequence=["{", annotation],
+        finish_reasons=["length", "stop"],
     )
     result = agent.analyze(snapshot.events[0], [])
     assert result.analysis.problem == annotation["problem"]
@@ -260,9 +270,7 @@ def test_initial_analysis_retries_truncated_output_with_same_evidence(snapshot, 
 @pytest.mark.parametrize(
     "text", ["Latency: 81 us across 2 runs.", "吞吐提升两倍。", "共 3 台机器。"]
 )
-def test_analyze_drops_only_unresolved_numeric_limitation(
-    snapshot, annotation, text
-):
+def test_analyze_drops_only_unresolved_numeric_limitation(snapshot, annotation, text):
     safe = "仅验证了当前路径。"
     annotation["limitations"] = [text, safe]
     agent, requests = agent_for(None, sequence=[annotation, *[{"limitations": [text, safe]}] * 2])
@@ -1582,7 +1590,9 @@ def test_initial_analysis_sends_only_screening_states_to_the_model(snapshot, ann
     agent.analyze(snapshot.events[0], screening=screening)
     payload = json.loads(requests[0]["messages"][-1]["content"].splitlines()[1])
     assert payload["screening"] == {
-        "verdict": "relevant", "outcome": "judged", "report_selection": {"status": "increment"},
+        "verdict": "relevant",
+        "outcome": "judged",
+        "report_selection": {"status": "increment"},
     }
     assert "999" not in json.dumps(payload)
     assert screening["report_selection"]["reason"] == "Later measurement 999."
@@ -1674,14 +1684,19 @@ def test_revision_batches_keep_one_conflict_ledger(card):
 
 def test_shared_numeric_diagnostics_use_one_rewrite_and_keep_each_receipt(card):
     problems = [
-        issue(card, issue_id=f"i{index}", source="rule", issue_type="number_mismatch",
-              claim=f"数字或单位无证据支持 [{value}]：已有耗时对照。")
+        issue(
+            card,
+            issue_id=f"i{index}",
+            source="rule",
+            issue_type="number_mismatch",
+            claim=f"数字或单位无证据支持 [{value}]：已有耗时对照。",
+        )
         for index, value in enumerate((12, 8, 6, 4))
     ]
     agent, requests = agent_for({"rewrites": [rewrite(card, "按原文保留对照。", issue_id="i0")]})
     revised = agent.revise(card, problems, card.evidence_items)
     assert len(requests) == 1
-    diagnostic, = request_payload(requests[0])["issues"]
+    (diagnostic,) = request_payload(requests[0])["issues"]
     assert diagnostic["issue_id"] == "i0"
     assert [item["claim"] for item in diagnostic["same_unit_diagnostics"]] == [
         problem.claim for problem in problems[1:]

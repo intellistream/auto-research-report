@@ -314,8 +314,7 @@ def test_cache_counter_does_not_inherit_latency_from_another_clause(card):
     )
     no_measurements(card)
     claim = (
-        "DeepSeek-V4 重放负载，默认（逐出）时 CPU 缓存为 32 GiB，"
-        "加载量 1.31 GB，p50 延迟 0.490 s。"
+        "DeepSeek-V4 重放负载，默认（逐出）时 CPU 缓存为 32 GiB，加载量 1.31 GB，p50 延迟 0.490 s。"
     )
     effect(card, claim)
     assert not issues_of(card, "number_mismatch")
@@ -623,29 +622,56 @@ def test_legacy_card_uses_quotes_to_select_items(card, snapshot):
     assert {"overclaim", "number_mismatch"} <= kinds
 
 
-@pytest.mark.parametrize(("setup", "claim", "missing_model"), (
-    ("Microbenchmark, hidden=5120, BF16.", "算子微基准的耗时从 40 降至 30 毫秒。", False),
-    ("Microbenchmark, tensor shape: 64x128.", "算子微基准的耗时从 40 降至 30 毫秒。", False),
-    ("## Changes\nDeepSeek uses this operator.\n\n## Validation\nMicrobenchmark, hidden=5120.",
-     "算子微基准的耗时从 40 降至 30 毫秒。", False),
-    ("Microbenchmark, hidden=5120, BF16.\n\nModel: Qwen3.",
-     "算子微基准的耗时从 40 降至 30 毫秒。", True),
-    ("Microbenchmark, hidden=5120, BF16.", "算子微基准的端到端服务时延从 40 降至 30 毫秒。", True),
-))
-def test_legacy_review_checks_model_condition_at_the_measured_scope(snapshot, setup, claim, missing_model):
+@pytest.mark.parametrize(
+    ("setup", "claim", "missing_model"),
+    (
+        ("Microbenchmark, hidden=5120, BF16.", "算子微基准的耗时从 40 降至 30 毫秒。", False),
+        ("Microbenchmark, tensor shape: 64x128.", "算子微基准的耗时从 40 降至 30 毫秒。", False),
+        (
+            "## Changes\nDeepSeek uses this operator.\n\n## Validation\nMicrobenchmark, hidden=5120.",
+            "算子微基准的耗时从 40 降至 30 毫秒。",
+            False,
+        ),
+        (
+            "Microbenchmark, hidden=5120, BF16.\n\nModel: Qwen3.",
+            "算子微基准的耗时从 40 降至 30 毫秒。",
+            True,
+        ),
+        (
+            "Microbenchmark, hidden=5120, BF16.",
+            "算子微基准的端到端服务时延从 40 降至 30 毫秒。",
+            True,
+        ),
+    ),
+)
+def test_legacy_review_checks_model_condition_at_the_measured_scope(
+    snapshot, setup, claim, missing_model
+):
     raw = setup + "\n\nOn H100, baseline operator latency was 40 ms and optimized was 30 ms."
     event = snapshot.events[0].model_copy(update={"body": raw})
     legacy = EvidenceCard(
         event=event,
         analysis=Analysis(
-            relevant=True, category="kernel", problem="旧算子多次读写显存。",
-            mechanism="把相邻算子融合成一次读写。", evidence_level="microbenchmark",
-            performance_summary=claim, limitations=["Hardware: H100; workload: fixed shape; baseline: old operator."],
+            relevant=True,
+            category="kernel",
+            problem="旧算子多次读写显存。",
+            mechanism="把相邻算子融合成一次读写。",
+            evidence_level="microbenchmark",
+            performance_summary=claim,
+            limitations=["Hardware: H100; workload: fixed shape; baseline: old operator."],
             evidence_quotes=[raw],
         ),
         analysis_source="fixture",
-        evidence_items=[EvidenceItem(item_id="body", source_type="pr_body", locator=str(event.url),
-                                     text=raw, retrieved_at=event.observed_at, retrieved_round=0)],
+        evidence_items=[
+            EvidenceItem(
+                item_id="body",
+                source_type="pr_body",
+                locator=str(event.url),
+                text=raw,
+                retrieved_at=event.observed_at,
+                retrieved_round=0,
+            )
+        ],
     )
     issues = issues_of(legacy, "condition_missing")
     assert any(issue.claim.endswith("model") for issue in issues) == missing_model
@@ -856,23 +882,29 @@ def test_table_header_is_column_specific(card, unit, bad):
     assert bool(issues_of(card, "number_mismatch")) == bad
 
 
-@pytest.mark.parametrize(("claim", "supported"), [
-    ("TTFT 从 1,150 ms 降至 956 ms，p99 从 3,807 ms 降至 3,696 ms。", True),
-    ("TPOT 从 34.91 ms 降至 32.66 ms。", True),
-    ("输出吞吐从 140.06 tok/s 升至 148.23 tok/s。", True),
-    ("TPOT 从 34.91 us 降至 32.66 us。", False),
-    ("TTFT 从 34.91 ms 降至 32.66 ms。", False),
-    ("输出吞吐从 140.06 req/s 升至 148.23 req/s。", False),
-])
+@pytest.mark.parametrize(
+    ("claim", "supported"),
+    [
+        ("TTFT 从 1,150 ms 降至 956 ms，p99 从 3,807 ms 降至 3,696 ms。", True),
+        ("TPOT 从 34.91 ms 降至 32.66 ms。", True),
+        ("输出吞吐从 140.06 tok/s 升至 148.23 tok/s。", True),
+        ("TPOT 从 34.91 us 降至 32.66 us。", False),
+        ("TTFT 从 34.91 ms 降至 32.66 ms。", False),
+        ("输出吞吐从 140.06 req/s 升至 148.23 req/s。", False),
+    ],
+)
 def test_table_values_bind_to_their_metric_row(card, claim, supported):
-    evidence(card, (
-        "vllm bench serve.\n\n"
-        "| Setup | Metric | Base | This PR |\n"
-        "| --- | --- | --- | --- |\n"
-        "| short | TTFT mean / p99 (ms) | 1,150 / 3,807 | 956 / 3,696 |\n"
-        "| long | Mean TPOT (ms) | 34.91 | 32.66 |\n"
-        "| long | Output token throughput (tok/s) | 140.06 | 148.23 (+5.8%) |"
-    ))
+    evidence(
+        card,
+        (
+            "vllm bench serve.\n\n"
+            "| Setup | Metric | Base | This PR |\n"
+            "| --- | --- | --- | --- |\n"
+            "| short | TTFT mean / p99 (ms) | 1,150 / 3,807 | 956 / 3,696 |\n"
+            "| long | Mean TPOT (ms) | 34.91 | 32.66 |\n"
+            "| long | Output token throughput (tok/s) | 140.06 | 148.23 (+5.8%) |"
+        ),
+    )
     no_measurements(card)
     effect(card, claim)
     assert bool(issues_of(card, "number_mismatch")) is not supported
@@ -880,7 +912,9 @@ def test_table_values_bind_to_their_metric_row(card, claim, supported):
 
 @pytest.mark.parametrize(("unit", "bad"), [("ms", False), ("us", True)])
 def test_measurement_quote_keeps_units_from_the_metric_row(card, unit, bad):
-    evidence(card, "| Metric | Before | After |\n| --- | --- | --- |\n| TPOT (ms) | 34.91 | 32.66 |")
+    evidence(
+        card, "| Metric | Before | After |\n| --- | --- | --- |\n| TPOT (ms) | 34.91 | 32.66 |"
+    )
     card.evidence[0].quote = "34.91 | 32.66"
     effect(card, "报告逐词元耗时的局部对照。")
     m = card.measurements[0]

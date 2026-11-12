@@ -90,7 +90,9 @@ def test_rejects_changed_material_or_reviewed_cards(snapshot, card, tmp_path):
         )
 
 
-def test_interrupted_analysis_reuses_only_matching_inputs_when_selection_changes(snapshot, card, tmp_path):
+def test_interrupted_analysis_reuses_only_matching_inputs_when_selection_changes(
+    snapshot, card, tmp_path
+):
     path = tmp_path / "run.analysis" / "analysis.json"
     other = next(event for event in snapshot.events if event != card.event)
     original = PreparedInput(snapshot=snapshot, events=[card.event, other])
@@ -112,7 +114,11 @@ def test_interrupted_analysis_reuses_only_matching_inputs_when_selection_changes
     )
     with pytest.raises(KeyboardInterrupt):
         AnalyzeEvents(
-            None, None, guard, agent_factory=Agent, progress_path=path,
+            None,
+            None,
+            guard,
+            agent_factory=Agent,
+            progress_path=path,
         ).execute(original.apply_to({}))
     saved = AnalysisCheckpoint.model_validate_json(path.read_bytes())
     assert saved.status == "running"
@@ -124,26 +130,44 @@ def test_interrupted_analysis_reuses_only_matching_inputs_when_selection_changes
     selected = PreparedInput(snapshot=snapshot, events=[card.event])
     completed = tmp_path / "resumed.analysis" / "analysis.json"
     result = AnalyzeEvents(
-        None, None, guard, agent_factory=Agent, reuse_checkpoint=path, progress_path=completed,
+        None,
+        None,
+        guard,
+        agent_factory=Agent,
+        reuse_checkpoint=path,
+        progress_path=completed,
     ).execute(selected.apply_to({}))
     assert calls == []
     assert result["analysis_receipts"][0].status == "reused"
     assert AnalysisCheckpoint.model_validate_json(completed.read_bytes()).status == "complete"
 
     changed = PreparedInput(
-        snapshot=snapshot, events=[card.event], screening=[ScreeningReceipt(
-            record_id=card.card_id, verdict="uncertain", reason="另行核对当前证据。",
-            input_sha256="b" * 64, policy_version="model-screen-v1",
-        )],
+        snapshot=snapshot,
+        events=[card.event],
+        screening=[
+            ScreeningReceipt(
+                record_id=card.card_id,
+                verdict="uncertain",
+                reason="另行核对当前证据。",
+                input_sha256="b" * 64,
+                policy_version="model-screen-v1",
+            )
+        ],
     )
     result = AnalyzeEvents(
-        None, None, guard, agent_factory=Agent, reuse_checkpoint=path,
+        None,
+        None,
+        guard,
+        agent_factory=Agent,
+        reuse_checkpoint=path,
     ).execute(changed.apply_to({}))
     assert calls == [card.card_id]
     assert result["analysis_receipts"][0].status == "succeeded"
 
 
-def test_initial_analysis_rebinds_activity_response_ids_in_the_current_archive(snapshot, card, tmp_path):
+def test_initial_analysis_rebinds_activity_response_ids_in_the_current_archive(
+    snapshot, card, tmp_path
+):
     event = card.event
     subject = PullRequestSubject(
         subject_id=f"github:pull:{event.repository}:{event.pr_number}",
@@ -155,17 +179,38 @@ def test_initial_analysis_rebinds_activity_response_ids_in_the_current_archive(s
         observed_at=event.observed_at,
         body=event.body,
         provenance=event.provenance,
-        version={"base_sha": "base", "head_sha": "head", "selection": "observed_record_without_patch"},
-        activity_events=[{
-            "event_id": event.event_id, "event_type": event.event_type, "occurred_at": event.occurred_at,
-            "response_id": "archive:1", "locator": str(event.url), "time_basis": "event_time",
-        }],
+        version={
+            "base_sha": "base",
+            "head_sha": "head",
+            "selection": "observed_record_without_patch",
+        },
+        activity_events=[
+            {
+                "event_id": event.event_id,
+                "event_type": event.event_type,
+                "occurred_at": event.occurred_at,
+                "response_id": "archive:1",
+                "locator": str(event.url),
+                "time_basis": "event_time",
+            }
+        ],
     )
-    item, = card.evidence_items
-    prepared = PreparedInput(snapshot=snapshot, events=[event], subjects=[subject], evidence=[{
-        "event_id": subject.subject_id, "record_id": subject.subject_id, "material_id": item.item_id,
-        "response_id": "archive:1", "sha256": hashlib.sha256(item.text.encode()).hexdigest(), "item": item,
-    }])
+    (item,) = card.evidence_items
+    prepared = PreparedInput(
+        snapshot=snapshot,
+        events=[event],
+        subjects=[subject],
+        evidence=[
+            {
+                "event_id": subject.subject_id,
+                "record_id": subject.subject_id,
+                "material_id": item.item_id,
+                "response_id": "archive:1",
+                "sha256": hashlib.sha256(item.text.encode()).hexdigest(),
+                "item": item,
+            }
+        ],
+    )
     path = tmp_path / "initial.analysis" / "analysis.json"
     calls = []
 
@@ -177,8 +222,12 @@ def test_initial_analysis_rebinds_activity_response_ids_in_the_current_archive(s
             calls.append(current)
             return card.model_copy(deep=True, update={"event": current, "evidence_items": evidence})
 
-    guard = LoopGuardConfig(max_tokens_per_card=20_000, max_tool_calls_per_card=16, max_seconds_per_card=900)
-    first = AnalyzeEvents(None, None, guard, agent_factory=Agent, progress_path=path).execute(prepared.apply_to({}))
+    guard = LoopGuardConfig(
+        max_tokens_per_card=20_000, max_tool_calls_per_card=16, max_seconds_per_card=900
+    )
+    first = AnalyzeEvents(None, None, guard, agent_factory=Agent, progress_path=path).execute(
+        prepared.apply_to({})
+    )
     calls.clear()
     resumed = prepared.model_copy(deep=True)
     resumed.subjects[0].activity_events[0].response_id = "archive:27"
@@ -211,10 +260,22 @@ def test_daily_cli_passes_the_initial_analysis_checkpoint(tmp_path, monkeypatch,
         return tmp_path
 
     monkeypatch.setattr(cli, "run_pipeline", run)
-    monkeypatch.setattr(sys, "argv", [
-        "sage-vllm-daily", "run", "--input", str(tmp_path / "snapshot.json"), "--date", "2026-11-04",
-        "--daily-report", "--analysis-checkpoint", str(checkpoint),
-    ] + (["--backend", backend] if backend else []))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sage-vllm-daily",
+            "run",
+            "--input",
+            str(tmp_path / "snapshot.json"),
+            "--date",
+            "2026-11-04",
+            "--daily-report",
+            "--analysis-checkpoint",
+            str(checkpoint),
+        ]
+        + (["--backend", backend] if backend else []),
+    )
     assert cli.main() == 0
     assert calls == [(checkpoint, backend)]
 

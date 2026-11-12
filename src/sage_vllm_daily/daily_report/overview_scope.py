@@ -24,12 +24,16 @@ _DURATION_CHANGE = re.compile(
 )
 _SCOPES = {
     "first_token": re.compile(
-        r"首(?:字|个?词元|个?令牌|\s*token)(?:的)?(?:等待|延迟|时延|时间|耗时)|\bTTFT\b", re.I,
+        r"首(?:字|个?词元|个?令牌|\s*token)(?:的)?(?:等待|延迟|时延|时间|耗时)|\bTTFT\b",
+        re.I,
     ),
     "token_interval": re.compile(
-        r"(?:词元|令牌)间隔|每(?:个)?输出(?:词元|令牌)(?:的)?(?:耗时|时间|时延|延迟)|\b(?:ITL|TPOT)\b", re.I,
+        r"(?:词元|令牌)间隔|每(?:个)?输出(?:词元|令牌)(?:的)?(?:耗时|时间|时延|延迟)|\b(?:ITL|TPOT)\b",
+        re.I,
     ),
-    "request": re.compile(r"(?:端到端|整次请求|完整请求|请求响应|整体服务)(?:的)?(?:延迟|时延|耗时|用时|时间)"),
+    "request": re.compile(
+        r"(?:端到端|整次请求|完整请求|请求响应|整体服务)(?:的)?(?:延迟|时延|耗时|用时|时间)"
+    ),
     "startup": re.compile(
         r"(?:引擎|服务|进程|模型)(?:的)?(?:启动|初始化|就绪|加载)(?:的)?(?:延迟|时延|耗时|用时|时间)?"
         r"|(?:启动|初始化|加载)(?:的)?(?:延迟|时延|耗时|用时|时间)"
@@ -43,17 +47,22 @@ _LATENCY_LABELS = {
     "bare": "请求延迟",
 }
 _CLAUSE_BREAK = re.compile(r"[，；;。！？\r\n]|,(?!\d)")
-_ROUTE = re.compile(r"分流|切换|分别(?:走|用|采用)|(?:选|挑)(?:择|用)?[^，。；]{0,12}(?:算子|内核|路径|预算图)")
+_ROUTE = re.compile(
+    r"分流|切换|分别(?:走|用|采用)|(?:选|挑)(?:择|用)?[^，。；]{0,12}(?:算子|内核|路径|预算图)"
+)
 _AXES = {
     "可见历史长度": re.compile(
         r"逻辑可见(?:的)?\s*(?:KV|键值)\s*(?:缓存\s*)?长度"
-        r"|(?:历史|已缓存|已见|可见|已有)[^，。；]{0,6}(?:词元数|前缀(?:长度|长短)|缓存长度)", re.I,
+        r"|(?:历史|已缓存|已见|可见|已有)[^，。；]{0,6}(?:词元数|前缀(?:长度|长短)|缓存长度)",
+        re.I,
     ),
     "当前块长度": re.compile(
         r"(?:当前|本次)?(?:分块|输入块|该块)(?:的)?(?:长度|长短|大小|词元数)"
         r"|短块[^，。；]{0,9}长块|长块[^，。；]{0,9}短块",
     ),
-    "整批大小": re.compile(r"(?:整批|全批|批次)(?:的)?(?:大小|预算|词元总数|总词元数)|批内总词元数"),
+    "整批大小": re.compile(
+        r"(?:整批|全批|批次)(?:的)?(?:大小|预算|词元总数|总词元数)|批内总词元数"
+    ),
     "单项大小": re.compile(r"(?:单张|每张|单个|每个)(?:图片|图像|样本)(?:的)?(?:大小|长度|词元数)"),
 }
 _GATE = re.compile(
@@ -64,8 +73,12 @@ _ALTERNATE = re.compile(
     r"否则|(?:其他|其余|不满足|未开启|未启用)[^。；]{0,28}(?:仍|保持|沿用|回退)"
 )
 _SHAPE_GATE = re.compile(r"形状[^，；。]{0,12}(?:匹配|模式条件|条件)|布局[^，；。]{0,10}匹配")
-_SHAPE_RETAINED = re.compile(r"形状|布局匹配|符合(?:条件|要求)|满足(?:条件|要求)|适用(?:的)?(?:形状|模式|配置|场景)")
-_SWITCH_GATE = re.compile(r"(?:启用|开启|打开)\s*(?P<name>[\u3400-\u9fffA-Za-z0-9 /_-]{2,22}?)(?:且|并|时|$)")
+_SHAPE_RETAINED = re.compile(
+    r"形状|布局匹配|符合(?:条件|要求)|满足(?:条件|要求)|适用(?:的)?(?:形状|模式|配置|场景)"
+)
+_SWITCH_GATE = re.compile(
+    r"(?:启用|开启|打开)\s*(?P<name>[\u3400-\u9fffA-Za-z0-9 /_-]{2,22}?)(?:且|并|时|$)"
+)
 _ACTION = re.compile(
     r"打分|选择|筛选|写入|复制|合并|分片|回传|草稿数|主机|内核|重放|捕获|预留|"
     r"传输|搬运|分配|计算|投影|握手|缓存|专家|路由|读取|索引"
@@ -91,16 +104,33 @@ _SERVICE_DENIAL = re.compile(
 _HARDWARE_LABEL = r"(?:gfx\d{3,4}|sm[_ ]?\d{2,3}|mi\d{3}[a-z]?)"
 _HARDWARE = re.compile(rf"(?<![a-z0-9]){_HARDWARE_LABEL}(?![a-z0-9])", re.I)
 _EXCLUSIVE_HARDWARE = re.compile(rf"^\s*[-*]\s*({_HARDWARE_LABEL})\s+only\s*[;.]?\s*$", re.I)
-_HARDWARE_PREFIX = re.compile(rf"^\s*(?:仅在|只在|在)?\s*{_HARDWARE_LABEL}\s*(?:上|下|部署中)\s*$", re.I)
-_CHINESE_WIDTHS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "六": 6, "八": 8,
-                   "十六": 16, "三十二": 32, "六十四": 64}
+_HARDWARE_PREFIX = re.compile(
+    rf"^\s*(?:仅在|只在|在)?\s*{_HARDWARE_LABEL}\s*(?:上|下|部署中)\s*$", re.I
+)
+_CHINESE_WIDTHS = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "六": 6,
+    "八": 8,
+    "十六": 16,
+    "三十二": 32,
+    "六十四": 64,
+}
 _TP_WIDTH = r"(?<![a-z0-9])TP\s*(\d+)(?![a-z0-9])"
 _PARALLEL_WIDTH = re.compile(
-    rf"{_TP_WIDTH}|(\d+|六十四|三十二|十六|[一二两三四六八])\s*(?:路|卡)", re.I,
+    rf"{_TP_WIDTH}|(\d+|六十四|三十二|十六|[一二两三四六八])\s*(?:路|卡)",
+    re.I,
 )
 _TENSOR_PARALLEL = re.compile(rf"张量并行|{_TP_WIDTH}", re.I)
-_PARALLEL_EXPANSION = re.compile(r"放宽|放开|扩展|扩大|新增支持|改走|也(?:能|可)?(?:走|采用|启用|支持|使用)")
-_RETAINED_LIMIT = re.compile(r"仍(?:然)?\s*(?:限|只|仅)|限制[^，。；]{0,10}(?:不变|保留)|保留[^，。；]{0,10}限制")
+_PARALLEL_EXPANSION = re.compile(
+    r"放宽|放开|扩展|扩大|新增支持|改走|也(?:能|可)?(?:走|采用|启用|支持|使用)"
+)
+_RETAINED_LIMIT = re.compile(
+    r"仍(?:然)?\s*(?:限|只|仅)|限制[^，。；]{0,10}(?:不变|保留)|保留[^，。；]{0,10}限制"
+)
 _HARDWARE_SCOPE = re.compile(
     r"(?:适用|受支持|受限|限定)(?:的)?(?:硬件|架构|设备)"
     r"|(?:满足|符合)(?:硬件|架构|设备)(?:条件|要求)|支持(?:此|该)路径的(?:硬件|架构|设备)"
@@ -116,7 +146,7 @@ def _gain_scopes(text):
             scopes.add("bare")
         for kind, pattern in _SCOPES.items():
             for match in pattern.finditer(clause):
-                before, after = clause[:match.start()], clause[match.end():]
+                before, after = clause[: match.start()], clause[match.end() :]
                 suffix_gain = (
                     _DURATION_CHANGE.match(after)
                     if kind == "startup" and not re.search(r"延迟|时延|耗时|用时|时间", match[0])
@@ -129,14 +159,18 @@ def _gain_scopes(text):
 
 def _routing_axes(text):
     return {
-        axis for clause in _CLAUSE_BREAK.split(text) if _ROUTE.search(clause)
-        for axis, marker in _AXES.items() if marker.search(clause)
+        axis
+        for clause in _CLAUSE_BREAK.split(text)
+        if _ROUTE.search(clause)
+        for axis, marker in _AXES.items()
+        if marker.search(clause)
     }
 
 
 def _service_gain(text):
     return any(
-        _SERVICE_GAIN.search(clause) and not (_NOT_OBSERVED.search(clause) or _SERVICE_DENIAL.search(clause))
+        _SERVICE_GAIN.search(clause)
+        and not (_NOT_OBSERVED.search(clause) or _SERVICE_DENIAL.search(clause))
         for clause in _CLAUSE_BREAK.split(text)
     )
 
@@ -169,11 +203,15 @@ def _parallel_deployment_issue(claim, row):
     if len(limits) != 1:
         return None
     restricted, width = next(iter(limits))
-    expanded = {count for count in _parallel_widths(claim) & _parallel_widths(method) if count > width}
+    expanded = {
+        count for count in _parallel_widths(claim) & _parallel_widths(method) if count > width
+    }
     if not expanded:
         return None
     excerpts = tuple(row.get("method_excerpts") or ())
-    if not any(_TENSOR_PARALLEL.search(text) for text in (method, row.get("problem") or "", *excerpts)):
+    if not any(
+        _TENSOR_PARALLEL.search(text) for text in (method, row.get("problem") or "", *excerpts)
+    ):
         return None
     if (restricted, width) in _retained_hardware_limits(claim) or _HARDWARE_SCOPE.search(claim):
         return None
@@ -186,8 +224,11 @@ def _parallel_deployment_issue(claim, row):
         if set(_HARDWARE.findall(scoped)) - {restricted}:
             return None
     targets = {
-        match[1] for excerpt in excerpts
-        if _TENSOR_PARALLEL.search(excerpt) and expanded & _parallel_widths(excerpt) and restricted in excerpt.lower()
+        match[1]
+        for excerpt in excerpts
+        if _TENSOR_PARALLEL.search(excerpt)
+        and expanded & _parallel_widths(excerpt)
+        and restricted in excerpt.lower()
         for line in excerpt.lower().splitlines()
         if (match := _EXCLUSIVE_HARDWARE.fullmatch(line))
     } - {restricted}
@@ -215,7 +256,9 @@ def _implementation_issues(claim, method):
             yield "此动作有明确的形状或模式门槛，其他配置仍走原路径。例句保留适用条件，不必复述参数。"
         if switch := _SWITCH_GATE.search(condition):
             label = switch["name"].strip()
-            stated = re.search(rf"(?:启用|开启|打开)\s*{re.escape(label)}|{re.escape(label)}(?:开关)?已开", claim)
+            stated = re.search(
+                rf"(?:启用|开启|打开)\s*{re.escape(label)}|{re.escape(label)}(?:开关)?已开", claim
+            )
             if not stated:
                 yield f"此动作要求启用{label}。复述动作时保留这个启用条件。"
 
@@ -228,24 +271,38 @@ def overview_scope_issues(claim, approved_fields):
     issues = []
     if _DISK.search(claim) and not any(
         _DISK.search(row.get(field) or "")
-        for row in entries for field in ("title", "title_zh", "problem", "optimization", "effects_and_limits")
+        for row in entries
+        for field in ("title", "title_zh", "problem", "optimization", "effects_and_limits")
     ):
-        issues.append("本句写到落盘或磁盘，但允许引用的条目没有该存储介质。按条目写具体的中间结果、缓冲或搬运。")
+        issues.append(
+            "本句写到落盘或磁盘，但允许引用的条目没有该存储介质。按条目写具体的中间结果、缓冲或搬运。"
+        )
     requested = _gain_scopes(claim)
     if requested and all(row.get("effects_and_limits") for row in entries):
-        supported = set().union(*(_gain_scopes(row["effects_and_limits"]) for row in entries)) - {"bare"}
+        supported = set().union(*(_gain_scopes(row["effects_and_limits"]) for row in entries)) - {
+            "bare"
+        }
         if supported & {"first_token", "token_interval", "request"}:
             supported.add("bare")
         missing = requested - supported
         if missing:
             labels = "、".join(label for key, label in _LATENCY_LABELS.items() if key in missing)
-            issues.append(f"允许引用的效果栏没有支持所称的{labels}下降。按已写明的指标及范围陈述，或只写省去的工作。")
+            issues.append(
+                f"允许引用的效果栏没有支持所称的{labels}下降。按已写明的指标及范围陈述，或只写省去的工作。"
+            )
     if len(entries) == 1:
         row = entries[0]
         issues.extend(_implementation_issues(claim, row.get("optimization") or ""))
         if issue := _parallel_deployment_issue(claim, row):
             issues.append(issue)
         effect = row.get("effects_and_limits") or ""
-        if _service_gain(claim) and _LOCAL_MEASUREMENT.search(effect) and _SERVICE_LIMIT.search(effect) and not _service_gain(effect):
-            issues.append("原文区分局部测量与服务结果。本句保留测量的具体环节，不把局部收益扩大到整机或服务。")
+        if (
+            _service_gain(claim)
+            and _LOCAL_MEASUREMENT.search(effect)
+            and _SERVICE_LIMIT.search(effect)
+            and not _service_gain(effect)
+        ):
+            issues.append(
+                "原文区分局部测量与服务结果。本句保留测量的具体环节，不把局部收益扩大到整机或服务。"
+            )
     return tuple(issues)

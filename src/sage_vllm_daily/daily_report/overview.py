@@ -14,7 +14,9 @@ _IMPLEMENTATION_DETAIL = re.compile(
     r"|(?:这些|上述|以上|这组)(?:数字|读数|数据)"
 )
 _BOUNDARY_SIGNALS = {
-    "opt_in": re.compile(r"可选开关|默认关闭|需(?:要)?显式(?:启用|开启)|需(?:要)?手动(?:启用|开启)"),
+    "opt_in": re.compile(
+        r"可选开关|默认关闭|需(?:要)?显式(?:启用|开启)|需(?:要)?手动(?:启用|开启)"
+    ),
     "unreproduced": re.compile(
         r"(?:此前|先前|旧版本|旧版|主线|改动前)"
         r"(?:(?!修复后|改动后|新版本|新版)[^。！？]){0,70}(?:未能?|尚未|没有)[^，。！？]{0,22}复现"
@@ -38,14 +40,12 @@ IMPLEMENTATION_PATH_REVIEW = (
     "主题只概括不同工作各自减少的开销时，不要求罗列每个条件，也不能把单项条件套给其他工作。"
     "仅测过某个设置不等于其他设置不支持，全文仍是依据。"
 )
-STRUCTURED_OVERVIEW_WRITE = (
-    "\n并列的两项写入 lead_parts，分别填各自例子的来源。"
-)
+STRUCTURED_OVERVIEW_WRITE = "\n并列的两项写入 lead_parts，分别填各自例子的来源。"
 EXAMPLE_BOUND_THEME_WRITE = (
     "\n主题先写读者遇到的具体障碍、重复工作或运行取舍。"
     "同段举两项时，只有两条正文各自都能说明同一个问题，才把它写成共同 lead。"
     "重要方向各不相同时，可分段各写一个，也可将独立任务写成可选的 lead_parts。"
-    "用 lead_parts 时 lead 为 null，各项为 {\"source_id\":\"s1\",\"text\":\"本例的工程问题\"}，"
+    '用 lead_parts 时 lead 为 null，各项为 {"source_id":"s1","text":"本例的工程问题"}，'
     "数量、顺序和出处与 examples 一一对应。"
     "例子用日常中文说清对象、改动动作和它消除的工作或恢复的能力。"
     "内部布局和数据类型名可换成读者能理解的作用，保留决定动作能否生效的条件。"
@@ -117,23 +117,27 @@ def overview_boundary_cues(sources, source_notes):
 
 def implementation_detail(text):
     """The overview describes operating choices. Exact settings stay in the entry."""
-    return bool(_IMPLEMENTATION_DETAIL.search(text)) or sum(
-        term.isupper() for term in unexplained_english(text)
-    ) > 1
+    return (
+        bool(_IMPLEMENTATION_DETAIL.search(text))
+        or sum(term.isupper() for term in unexplained_english(text)) > 1
+    )
 
 
-_TOPICS = tuple((name, re.compile(pattern, re.I)) for name, pattern in (
-    ("计算图捕获与回放", r"(?:计算图|CUDA\s*图|全图捕获|图捕获|图回放|图重放)"),
-    ("模型加载与启动", r"(?:权重|重载|加载模型|检查点加载|加载检查点|启动|预热)"),
-    ("请求准入与调度", r"(?:准入|调度|排队)"),
-    ("缓存交接与复用", r"(?:前缀(?:复用|命中)|缓存|Mamba\s*检查点|卸载|同机传输|NIXL)"),
-    ("稀疏注意力与索引", r"(?:稀疏|MLA|索引器)"),
-    ("输入处理", r"(?:输入|预填充|编码器|图像|视频)"),
-    ("并行计算与通信", r"(?:并行|切分|分片|通信|归约)"),
-    ("算子执行与量化", r"(?:量化|内核|算子|融合|矩阵)"),
-    ("生成与输出", r"(?:解码|输出|解析|流式|采样)"),
-    ("资源预留与回收", r"(?:显存|缓冲区|工作区|资源|内存|回收)"),
-))
+_TOPICS = tuple(
+    (name, re.compile(pattern, re.I))
+    for name, pattern in (
+        ("计算图捕获与回放", r"(?:计算图|CUDA\s*图|全图捕获|图捕获|图回放|图重放)"),
+        ("模型加载与启动", r"(?:权重|重载|加载模型|检查点加载|加载检查点|启动|预热)"),
+        ("请求准入与调度", r"(?:准入|调度|排队)"),
+        ("缓存交接与复用", r"(?:前缀(?:复用|命中)|缓存|Mamba\s*检查点|卸载|同机传输|NIXL)"),
+        ("稀疏注意力与索引", r"(?:稀疏|MLA|索引器)"),
+        ("输入处理", r"(?:输入|预填充|编码器|图像|视频)"),
+        ("并行计算与通信", r"(?:并行|切分|分片|通信|归约)"),
+        ("算子执行与量化", r"(?:量化|内核|算子|融合|矩阵)"),
+        ("生成与输出", r"(?:解码|输出|解析|流式|采样)"),
+        ("资源预留与回收", r"(?:显存|缓冲区|工作区|资源|内存|回收)"),
+    )
+)
 
 
 def _topic(entry):
@@ -152,8 +156,10 @@ def select_themes(entries, planned=(), limit=2):
         topics = [name for name, _ in _TOPICS if name not in used]
 
         def best(pool):
-            candidates = [[entry for entry in pool if id(entry) in available and _topic(entry) == name]
-                          for name in topics]
+            candidates = [
+                [entry for entry in pool if id(entry) in available and _topic(entry) == name]
+                for name in topics
+            ]
             return max(candidates, key=len, default=[])
 
         def planned_group(pool):
@@ -164,7 +170,9 @@ def select_themes(entries, planned=(), limit=2):
             if id(head) not in available or topic in used:
                 return []
             if topic or len(pool) == 1:
-                return [entry for entry in pool if id(entry) in available and _topic(entry) == topic]
+                return [
+                    entry for entry in pool if id(entry) in available and _topic(entry) == topic
+                ]
             group = best(pool)
             return group if len(group) >= 2 else []
 
@@ -193,9 +201,16 @@ def render_overview(groups):
             group = [entry for entry, title in zip(group, titles, strict=True) if title in readable]
             titles = readable
         method = group[0].get("optimization", "").split("。", 1)[0].strip()
-        if (topic and 12 <= len(method) <= 55 and not method.startswith(("它", "该", "原", "同时"))
-                and not implementation_detail(method)
-                and not re.search(r"[；\n]|\b[a-z][a-z0-9]*_[a-z0-9_]+\b|\d+(?:\.\d+)?\s*(?:[%％倍]|[毫微纳]?秒)", method)):
+        if (
+            topic
+            and 12 <= len(method) <= 55
+            and not method.startswith(("它", "该", "原", "同时"))
+            and not implementation_detail(method)
+            and not re.search(
+                r"[；\n]|\b[a-z][a-z0-9]*_[a-z0-9_]+\b|\d+(?:\.\d+)?\s*(?:[%％倍]|[毫微纳]?秒)",
+                method,
+            )
+        ):
             lead = f"{topic}方面，"
             joiner = "，" if re.match(r"(?:改用|改为|将|把|新增|按|用|让)", method) else "。"
             detail = f"{titles[0]}{joiner}{method}。"

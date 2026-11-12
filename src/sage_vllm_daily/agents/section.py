@@ -164,7 +164,15 @@ def _compact_section_input(title, kind, items):
 
 class SectionClassifier:
     def __init__(
-        self, config, *, budget: Budget, trace=None, client=None, transport=None, api_key=None, connection=None
+        self,
+        config,
+        *,
+        budget: Budget,
+        trace=None,
+        client=None,
+        transport=None,
+        api_key=None,
+        connection=None,
     ):
         if budget is None:
             raise ValueError("SectionClassifier requires the shared card Budget")
@@ -188,13 +196,17 @@ class SectionClassifier:
                 "只有本次变更确实以预填充为主时才从常规模型计算归入prefill。"
                 "证据不足时返回null。"
             )
-        context = nullcontext(self.connection) if self.connection is not None else LLMClient(
-            self.config,
-            client=self.client,
-            transport=self.transport,
-            api_key=self.api_key,
-            trace=self.trace,
-            roles={"research": RoleConfig(temperature=0, max_tokens=512)},
+        context = (
+            nullcontext(self.connection)
+            if self.connection is not None
+            else LLMClient(
+                self.config,
+                client=self.client,
+                transport=self.transport,
+                api_key=self.api_key,
+                trace=self.trace,
+                roles={"research": RoleConfig(temperature=0, max_tokens=512)},
+            )
         )
         with context as connection:
             return AgentHarness(
@@ -258,11 +270,15 @@ class SectionClassifier:
                 payload["candidate"] = {"section_id": section}
                 approved = self._run(payload, verify=True)
                 if approved.supported:
-                    reviewed = _Proposal(section_id=section, **approved.model_dump(exclude={"supported"}))
+                    reviewed = _Proposal(
+                        section_id=section, **approved.model_dump(exclude={"supported"})
+                    )
                     assignment = self._assignment(reviewed, owners)
                     break
                 self.trace.record(
-                    kind="section_verification", card_id=self.budget.card_id, status="rejected",
+                    kind="section_verification",
+                    card_id=self.budget.card_id,
+                    status="rejected",
                     reason=approved.reason,
                 )
             else:

@@ -55,16 +55,21 @@ from sage_vllm_daily.review.rules import _has_condition, extract_numbers
 
 _PERFORMANCE_COLUMN = re.compile(
     r"\b(?:TTFT|TPOT|ITL|throughput|latency|QPS|time per token)\b"
-    r"|\b(?:toks?|tokens?|reqs?|requests?)/s\b|吞吐|延迟|时延|耗时", re.I,
+    r"|\b(?:toks?|tokens?|reqs?|requests?)/s\b|吞吐|延迟|时延|耗时",
+    re.I,
 )
-_RESULT_COLUMN = re.compile(r"→|->|\b(?:baseline|before|after|change|delta)\b|基线|改动[前后]|变化量", re.I)
+_RESULT_COLUMN = re.compile(
+    r"→|->|\b(?:baseline|before|after|change|delta)\b|基线|改动[前后]|变化量", re.I
+)
 _CACHE_WRITE = r"(?:KV(?:缓存)?|键值缓存)"
 _OMITTED_REPLAY_WRITE = re.compile(
-    rf"(?:去掉|取消|跳过|省去|裁剪)[^，。；]{{0,16}}{_CACHE_WRITE}写入(?=$|以|来)", re.I,
+    rf"(?:去掉|取消|跳过|省去|裁剪)[^，。；]{{0,16}}{_CACHE_WRITE}写入(?=$|以|来)",
+    re.I,
 )
 _RETAINED_BATCH_WRITE = re.compile(
     rf"(?:只|仅|仍|继续)(?:需|会)?写入(?:全批|整个批次)(?:的)?{_CACHE_WRITE}"
-    rf"|(?:仍)?保留(?:全批|整个批次)(?:的)?{_CACHE_WRITE}写入", re.I,
+    rf"|(?:仍)?保留(?:全批|整个批次)(?:的)?{_CACHE_WRITE}写入",
+    re.I,
 )
 _PAIR_VALUE = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 _DECLINE_PERCENT = re.compile(
@@ -106,7 +111,9 @@ _EARLIER_MEASUREMENT_TIMING = re.compile(
     r"(?:aligned|changed|adjusted|fixed|updated)\b",
     re.I,
 )
-_MEASUREMENT_ADJUSTMENT = r"(?:更新主线|同步主线|变基|宽度对齐|步长调整|布局调整|填充调整|内核修改|实现调整)"
+_MEASUREMENT_ADJUSTMENT = (
+    r"(?:更新主线|同步主线|变基|宽度对齐|步长调整|布局调整|填充调整|内核修改|实现调整)"
+)
 _ALTERNATE_BUILD_CONTEXT = re.compile(
     r"回移(?:植|版|实现)?|回补(?:版|实现)|(?:旧版|较早版本|早期版本)上(?:复现|启用|运行|实测|[，,])"
     r"|[（(]\s*(?:较早|早期)(?:的)?(?:代码)?版本(?=[，,、）)])"
@@ -115,7 +122,8 @@ _ALTERNATE_BUILD_CONTEXT = re.compile(
     rf"|{_MEASUREMENT_ADJUSTMENT}(?:之前|前)(?:的)?(?:实测|测试|对照|测得|读数|数据|结果)"
     rf"|(?:实测|测试|对照|读数|数据|结果)[^。！？]{{0,12}}"
     rf"(?:早于{_MEASUREMENT_ADJUSTMENT}|(?:测于|采于|来自){_MEASUREMENT_ADJUSTMENT}(?:之前|前))"
-    r"|(?:内部|厂商|(?:较早的?)?部署)分支|\bbackport(?:ed)?\b", re.I,
+    r"|(?:内部|厂商|(?:较早的?)?部署)分支|\bbackport(?:ed)?\b",
+    re.I,
 )
 _MEASUREMENT_REFERENCE = re.compile(
     r"^(?:该|这组|这次|这轮|上述|前述)(?:组|次|轮)?(?:服务|端到端)?(?:实测|读数|数据|对照|验证|结果)"
@@ -128,7 +136,9 @@ _TABLE_REVISION_ZH = re.compile(
     r"(?:版本|构建|基线|实测|测试|对照|读数|数据|结果|(?:单机|服务)?基准|[，,])"
     r"|(?:该表|这张表)未(?:用|按|在)本次提交重跑"
 )
-_TABLE_REFERENCE = re.compile(r"^(?:该表|这张表|该项实测|这项实测|(?:这些|以上)(?:读数|实测结果|对照结果))")
+_TABLE_REFERENCE = re.compile(
+    r"^(?:该表|这张表|该项实测|这项实测|(?:这些|以上)(?:读数|实测结果|对照结果))"
+)
 _GROUP_READING_REFERENCE = re.compile(
     r"(?:这些|以上|上述|前述|这组|该组|整组|全组|各档|全部)(?:的)?"
     r"(?:读数|实测|对照|数据|结果)|(?:该表|这张表)"
@@ -145,7 +155,8 @@ _SERVICE_RESULT = re.compile(r"服务(?:实测|测试|对照)|通过率|达标�
 _SERVICE_SCOPE = re.compile(
     r"服务|端到端|整机|请求(?:的)?(?:吞吐|耗时|延迟|时延)|首(?:字|词元)(?:等待|耗时|延迟|时延)"
     r"|(?:输出)?词元间隔|(?:每|逐)(?:输出)?词元(?:耗时|延迟|时延)"
-    r"|\b(?:serving|e2e|TTFT|TPOT|ITL)\b", re.I,
+    r"|\b(?:serving|e2e|TTFT|TPOT|ITL)\b",
+    re.I,
 )
 _COMPONENT_SCOPE = re.compile(r"局部|算子|内核|写入耗时|单次(?:调用|复制)|单(?:组件|步)耗时")
 _SAME_EXPERIMENT = re.compile(
@@ -155,7 +166,9 @@ _SAME_EXPERIMENT = re.compile(
 _TEST_WEIGHTS = re.compile(r"\b(?:dummy|synthetic|stub)[ -]weights?\b", re.I)
 _TEST_WEIGHTS_ZH = re.compile(r"(?:替代|占位|测试|合成|模拟|虚拟|假)权重")
 _MOCK_TRANSPORT = re.compile(r"\b(?:fake|mock(?:ed)?|stub|simulated) transport\b", re.I)
-_MOCK_TRANSPORT_ZH = re.compile(r"模拟(?:的)?(?:传输|链路|搬运)|(?:传输|链路)(?:用|由|为|采用|是)?模拟")
+_MOCK_TRANSPORT_ZH = re.compile(
+    r"模拟(?:的)?(?:传输|链路|搬运)|(?:传输|链路)(?:用|由|为|采用|是)?模拟"
+)
 _NO_CRASH_ONLY = re.compile(r"(?im)^[ \t]*no crash[.!]?[ \t]*(?=\r?$)")
 _REQUEST_RESULT = re.compile(
     r"(?:请求|响应|答案|输出)[^。！？；]{0,12}(?:正常|成功|正确|顺利)(?:返回|生成|完成|输出)"
@@ -182,11 +195,17 @@ _OBSERVED_LOADING_AND_GENERATION = re.compile(
 _PREFILL_TO_DECODE = re.compile(r"\bprefill\s+TP\s*\d+\s*(?:→|->|to)\s*decode\s+TP\s*\d+", re.I)
 _BASELINE_TOPOLOGY_FAILURE = re.compile(
     r"\b(?:prefill\s+)?TP\s*(\d+)\s*(?:→|->|to)\s*(?:decode\s+)?TP\s*(\d+)\s+"
-    r"(?:crashed|hung|failed) on (?:main|(?:the )?baseline)\b", re.I
+    r"(?:crashed|hung|failed) on (?:main|(?:the )?baseline)\b",
+    re.I,
 )
-_PARALLELISM = r"(?:端|侧)?(?:的)?\s*(?:(?:张量)?并行(?:度)?|TP)\s*(?:为|=)?\s*([0-9一二两三四五六七八九十]+)"
+_PARALLELISM = (
+    r"(?:端|侧)?(?:的)?\s*(?:(?:张量)?并行(?:度)?|TP)\s*(?:为|=)?\s*([0-9一二两三四五六七八九十]+)"
+)
 _DISPLAYED_BASELINE_TOPOLOGY = re.compile(
-    r"(预填充|解码)" + _PARALLELISM + r"\s*(?:→|->|到|至|转向)\s*(预填充|解码)" + _PARALLELISM
+    r"(预填充|解码)"
+    + _PARALLELISM
+    + r"\s*(?:→|->|到|至|转向)\s*(预填充|解码)"
+    + _PARALLELISM
     + r"[^。！？；]{0,20}(?:主线|基线|旧版|改动前|修复前)[^。！？；]{0,15}(?:崩溃|挂起|失败)",
     re.I,
 )
@@ -197,25 +216,31 @@ _SEPARATE_ACCURACY = re.compile(
     r"|(?:准确率|正确率|精度|接受率)[^。！？\r\n]{0,30}(?:另行|分别|单独)(?:测量|测试|评估|验证)",
     re.I,
 )
-_SEPARATE_WRITING = re.compile(r"(?:另行|分别|单独)(?:测量|测试|评估|验证|对照)|另(?:一次|一组|一轮)(?:实验|对照|测试)")
+_SEPARATE_WRITING = re.compile(
+    r"(?:另行|分别|单独)(?:测量|测试|评估|验证|对照)|另(?:一次|一组|一轮)(?:实验|对照|测试)"
+)
 _ACCURACY = re.compile(r"准确率|正确率|精度|接受(?:长度|率)|\baccuracy\b", re.I)
 _PERFORMANCE = re.compile(
-    r"耗时|吞吐|延迟|时延|每(?:输出)?词元时间|首(?:字|词元)等待|\b(?:TTFT|TPOT|ITL)\b", re.I,
+    r"耗时|吞吐|延迟|时延|每(?:输出)?词元时间|首(?:字|词元)等待|\b(?:TTFT|TPOT|ITL)\b",
+    re.I,
 )
 _BASELINE_BACKEND = re.compile(
     r"\b(?:baseline|control|stock)\b[^.\r\n]{0,30}\b(?:using|uses|used|runs? with|ran with)\s+"
-    r"(?!the same\b|same\b|an? identical\b)[^.\r\n]{1,85}\bbackend\b", re.I,
+    r"(?!the same\b|same\b|an? identical\b)[^.\r\n]{1,85}\bbackend\b",
+    re.I,
 )
 _CANDIDATE_BACKEND = re.compile(
     r"\b(?:requires?|required)\b[^.\r\n]{1,85}\b(?:to be default|as the default)\b"
     r"|\b(?:candidate|patched|this PR)\b[^.\r\n]{0,25}\b(?:uses|used|runs? with|ran with)\b"
-    r"[^.\r\n]{1,85}\bbackend\b", re.I,
+    r"[^.\r\n]{1,85}\bbackend\b",
+    re.I,
 )
 _BACKEND_CHANGE_DISPLAY = re.compile(
     r"(?:同时|同步|一并|额外|还)[^。！？]{0,18}(?:换(?:用|成|了)|更换|切换|改用|变更)[^。！？]{0,22}后端"
     r"|(?:对照|两组|基线)[^。！？]{0,20}(?:使用|采用|用了|换了)(?:了)?不同(?:的)?[^。！？]{0,12}后端"
     r"|(?:基线|改动前)[^。！？]{0,32}后端[，,、；][^。！？]{0,30}(?:新|改动后)[^。！？]{0,28}后端"
-    r"|后端[^。！？]{0,14}(?:同步|同时|一并|也)[^。！？]{0,8}(?:换了|更换|切换|改变)", re.I,
+    r"|后端[^。！？]{0,14}(?:同步|同时|一并|也)[^。！？]{0,8}(?:换了|更换|切换|改变)",
+    re.I,
 )
 _BENCHMARK_ARM = re.compile(r"^(a|b|baseline|candidate|before|after|stock|patched)\s+(.+)$", re.I)
 _ARM_ORDERS = (("a", "b"), ("baseline", "candidate"), ("before", "after"), ("stock", "patched"))
@@ -226,11 +251,13 @@ _ENUMERATED_RESULT = re.compile(
 _BENCHMARK_CONDITIONS = {"并发": "concurrency", "批量": "batch size"}
 _DEVICE = re.compile(
     rf"(?<![A-Za-z0-9_.-])(?:{_ARCHITECTURE_NAME.pattern}|(?:GB|[ABHL])\d{{2,3}}|RTX[ \t]+\d{{4}})"
-    r"(?![A-Za-z0-9_.-])", re.I,
+    r"(?![A-Za-z0-9_.-])",
+    re.I,
 )
 _TEST_SCOPE_HEADER = re.compile(
     r"^(?:e2e|end[- ]to[- ]end|(?:tested|measured|testing) on|validation on)\b"
-    r"|^[^.!?:]{1,90}\b(?:validation|test results|benchmark results)\b", re.I,
+    r"|^[^.!?:]{1,90}\b(?:validation|test results|benchmark results)\b",
+    re.I,
 )
 _MODEL_SCOPE_REFERENCE = re.compile(
     r"(?:仅|只)\s*(?:在|用|针对|覆盖|验证了?|测试了?|测了|评测了?)\s*(?:该|此|上述)模型"
@@ -288,7 +315,9 @@ class ReaderReviewProtocol(ValueError):
 
 def reader_key_facts(receipt):
     """Text of independently checked results and limits, without duplicate source material."""
-    return list(dict.fromkeys((fact["kind"], fact["fact"]) for fact in receipt.get("key_facts", [])))
+    return list(
+        dict.fromkeys((fact["kind"], fact["fact"]) for fact in receipt.get("key_facts", []))
+    )
 
 
 def _single_passage_groups(sources, catalog):
@@ -296,7 +325,8 @@ def _single_passage_groups(sources, catalog):
     for ref, row in catalog.items():
         passages.setdefault(row["source_id"], []).append(ref)
     return {
-        f"s{index}": refs[0] for index, source_id in enumerate(sources, 1)
+        f"s{index}": refs[0]
+        for index, source_id in enumerate(sources, 1)
         if len(refs := passages.get(source_id, ())) == 1
     }
 
@@ -347,8 +377,11 @@ def _bound_headline_reviews(clauses, decisions, method, catalog, groups):
         elif refs or (action == "a1" and decision.disposition == "purpose"):
             raise ReaderReviewProtocol("reader_review_headline_method_refs")
         verdicts[action] = {
-            "clause": clause, "disposition": decision.disposition,
-            "method_passages": {ref: method_passages[ref] for ref in method_passages if ref in refs},
+            "clause": clause,
+            "disposition": decision.disposition,
+            "method_passages": {
+                ref: method_passages[ref] for ref in method_passages if ref in refs
+            },
             "citations": _bind_citations(decision.citations, catalog, groups),
         }
     return verdicts
@@ -359,7 +392,9 @@ def _fact_numbers_anchored(fact, excerpts):
     if not missing:
         return True
     declines = {
-        number.value for number in extract_numbers(excerpts) if number.unit == "%" and number.value < 0
+        number.value
+        for number in extract_numbers(excerpts)
+        if number.unit == "%" and number.value < 0
     }
     # Chinese prose expresses the sign in the verb, while a table can use −N%.
     for match in _DECLINE_PERCENT.finditer(fact):
@@ -402,8 +437,9 @@ def _supported_display(kind, fact, quote, fields):
     if len(quote) < 6:
         return None
     # Explicit pass/fail counts cannot be credited to an unrelated result sentence.
-    counts = re.findall(r"(?<![\d.])(\d+)\s*/\s*(\d+)(?=\s*(?:[个项条例组]|cases?\b|[（(、，。]|$))",
-                        fact, re.I)
+    counts = re.findall(
+        r"(?<![\d.])(\d+)\s*/\s*(\d+)(?=\s*(?:[个项条例组]|cases?\b|[（(、，。]|$))", fact, re.I
+    )
     if counts:
         displayed_numbers = _numbers(quote)
         if any(not _numbers("/".join(pair)) <= displayed_numbers for pair in counts):
@@ -415,9 +451,15 @@ def _supported_display(kind, fact, quote, fields):
     provenance = r"(?i)\bnightly\b|夜间构建|二进制.{0,10}(?:叠加|未重建|未重新编译)|未从.{0,12}(?:重建|重新构建)"
     if kind == "boundary" and re.search(provenance, fact) and not re.search(provenance, quote):
         return None
-    if _EARLIER_BRANCH.search(fact) and not (_EARLIER_BRANCH.search(quote) or _EARLIER_EXPERIMENT.search(quote)):
+    if _EARLIER_BRANCH.search(fact) and not (
+        _EARLIER_BRANCH.search(quote) or _EARLIER_EXPERIMENT.search(quote)
+    ):
         return None
-    locations = ("effects_and_limits",) if kind == "result" else ("effects_and_limits", "optimization", "problem")
+    locations = (
+        ("effects_and_limits",)
+        if kind == "result"
+        else ("effects_and_limits", "optimization", "problem")
+    )
     for field in locations:
         try:
             return field, exact_citation_quote(quote, fields[field])
@@ -429,8 +471,10 @@ def _supported_display(kind, fact, quote, fields):
 def _drops_retained_replay_write(fields):
     title, method = fields["title_zh"], fields["optimization"]
     return (
-        "重放" in title and "重放" in method
-        and _OMITTED_REPLAY_WRITE.search(title) and _RETAINED_BATCH_WRITE.search(method)
+        "重放" in title
+        and "重放" in method
+        and _OMITTED_REPLAY_WRITE.search(title)
+        and _RETAINED_BATCH_WRITE.search(method)
     )
 
 
@@ -451,7 +495,9 @@ def _omits_experiment_version(fact, display, citations):
         return True
     # Extra background citations cannot hide a pair of readings found only in the older test.
     earlier_values = readings("\n".join(earlier))
-    other_values = readings("\n".join(ref["quote"] for ref in citations if ref["quote"] not in earlier))
+    other_values = readings(
+        "\n".join(ref["quote"] for ref in citations if ref["quote"] not in earlier)
+    )
     return len((displayed & earlier_values) - other_values) >= 2
 
 
@@ -459,7 +505,9 @@ def _mixes_separate_experiments(display, citations):
     if not any(describes_separate_evaluation(ref["quote"]) for ref in citations):
         return False
     return any(
-        _SAME_EXPERIMENT.search(sentence) and _ACCURACY.search(sentence) and _PERFORMANCE.search(sentence)
+        _SAME_EXPERIMENT.search(sentence)
+        and _ACCURACY.search(sentence)
+        and _PERFORMANCE.search(sentence)
         and not _SEPARATE_WRITING.search(sentence)
         for sentence in re.split(r"[。！？\n]", display)
     )
@@ -471,7 +519,9 @@ def describes_separate_evaluation(text):
 
 
 def describes_limited_runtime(text):
-    return bool(_TEST_WEIGHTS.search(text) or _MOCK_TRANSPORT.search(text) or _NO_CRASH_ONLY.search(text))
+    return bool(
+        _TEST_WEIGHTS.search(text) or _MOCK_TRANSPORT.search(text) or _NO_CRASH_ONLY.search(text)
+    )
 
 
 def _uses_scoped_trial(display, excerpts, marker):
@@ -492,7 +542,9 @@ def _uses_scoped_trial(display, excerpts, marker):
     if not displayed and not _TRIAL_OBSERVATION.search(display):
         if not _LOADING_AND_GENERATION.search(display):
             return False
-        observed = [line for line in excerpts.splitlines() if _OBSERVED_LOADING_AND_GENERATION.search(line)]
+        observed = [
+            line for line in excerpts.splitlines() if _OBSERVED_LOADING_AND_GENERATION.search(line)
+        ]
         return bool(observed) and all(marker.search(line) for line in observed)
     return not (displayed & separate) or bool(displayed & (scoped - separate))
 
@@ -500,16 +552,25 @@ def _uses_scoped_trial(display, excerpts, marker):
 def _runtime_scope_issues(display, citations):
     excerpts = "\n".join(ref["quote"] for ref in citations)
     issues = []
-    if _uses_scoped_trial(display, excerpts, _TEST_WEIGHTS) and not _TEST_WEIGHTS_ZH.search(display):
+    if _uses_scoped_trial(display, excerpts, _TEST_WEIGHTS) and not _TEST_WEIGHTS_ZH.search(
+        display
+    ):
         issues.append("这组设备验证使用替代权重。保留结果时交代权重和运行路径的范围。")
-    if _uses_scoped_trial(display, excerpts, _MOCK_TRANSPORT) and not _MOCK_TRANSPORT_ZH.search(display):
+    if _uses_scoped_trial(display, excerpts, _MOCK_TRANSPORT) and not _MOCK_TRANSPORT_ZH.search(
+        display
+    ):
         issues.append("原文使用真实缓存张量和模拟传输。请明确传输是模拟的。")
-    if (_NO_CRASH_ONLY.search(excerpts) and _REQUEST_RESULT.search(display)
-            and not _OBSERVED_RESPONSE.search(excerpts)):
+    if (
+        _NO_CRASH_ONLY.search(excerpts)
+        and _REQUEST_RESULT.search(display)
+        and not _OBSERVED_RESPONSE.search(excerpts)
+    ):
         issues.append("当前记录只说未再崩溃。请写这一观察结果，删除没有原文支撑的请求返回结论。")
     if match := _incorrect_baseline_topology(display, excerpts):
         _, _, failing_topologies = match
-        supported = "或".join(f"预填充并行 {p} 到解码并行 {d}" for p, d in sorted(failing_topologies))
+        supported = "或".join(
+            f"预填充并行 {p} 到解码并行 {d}" for p, d in sorted(failing_topologies)
+        )
         issues.append(f"原文的主线故障发生在{supported}。请核对两端角色与并行度。")
     return issues
 
@@ -517,7 +578,8 @@ def _runtime_scope_issues(display, citations):
 def _incorrect_baseline_topology(display, excerpts):
     failing_topologies = {
         (prefill, decode)
-        for line in excerpts.splitlines() if _PREFILL_TO_DECODE.search(line)
+        for line in excerpts.splitlines()
+        if _PREFILL_TO_DECODE.search(line)
         for prefill, decode in _BASELINE_TOPOLOGY_FAILURE.findall(line)
     }
     if not failing_topologies:
@@ -557,17 +619,25 @@ def correct_runtime_scope(fields, receipt):
         if mistake and len(mistake[2]) == 1:
             match, pair, ((prefill, decode),) = mistake
             if pair == (decode, prefill):
-                suffix = quote[match.end(4):]
+                suffix = quote[match.end(4) :]
                 gap = " " if re.match(r"[\u3400-\u9fff]", suffix) else ""
-                replacement = quote[:match.start()] + f"预填充并行 {prefill} 到解码并行 {decode}{gap}" + suffix
+                replacement = (
+                    quote[: match.start()]
+                    + f"预填充并行 {prefill} 到解码并行 {decode}{gap}"
+                    + suffix
+                )
         if (
-            quote.count("单元测试") == 1 and "真实传输" not in quote
-            and not _MOCK_TRANSPORT_ZH.search(quote) and _uses_scoped_trial(quote, excerpts, _MOCK_TRANSPORT)
+            quote.count("单元测试") == 1
+            and "真实传输" not in quote
+            and not _MOCK_TRANSPORT_ZH.search(quote)
+            and _uses_scoped_trial(quote, excerpts, _MOCK_TRANSPORT)
         ):
             replacement = replacement.replace("单元测试", "使用模拟传输的单元测试", 1)
         if (
-            quote in complete and not re.search(r"真实权重|生产权重|单元测试", quote)
-            and not _TEST_WEIGHTS_ZH.search(quote) and _uses_scoped_trial(quote, excerpts, _TEST_WEIGHTS)
+            quote in complete
+            and not re.search(r"真实权重|生产权重|单元测试", quote)
+            and not _TEST_WEIGHTS_ZH.search(quote)
+            and _uses_scoped_trial(quote, excerpts, _TEST_WEIGHTS)
         ):
             replacement = "使用替代权重时，" + replacement
         if quote == replacement:
@@ -588,14 +658,18 @@ def correct_runtime_scope(fields, receipt):
 
 def describes_alternate_build_experiment(text):
     """Identify an experiment explicitly run on a separate build."""
-    return bool(_ALTERNATE_BUILD_EXPERIMENT.search(text) or _EARLIER_MEASUREMENT_TIMING.search(text))
+    return bool(
+        _ALTERNATE_BUILD_EXPERIMENT.search(text) or _EARLIER_MEASUREMENT_TIMING.search(text)
+    )
 
 
 def _display_with_experiment_scope(quote, effect):
     """Allow the next sentence to name the build for the same displayed measurement."""
     sentences = re.findall(r"[^。！？]+[。！？]?", effect)
     literal = quote.rstrip("。！？")
-    matches = [index for index, text in enumerate(sentences) if text.strip().rstrip("。！？") == literal]
+    matches = [
+        index for index, text in enumerate(sentences) if text.strip().rstrip("。！？") == literal
+    ]
     if len(matches) != 1 or matches[0] + 1 == len(sentences):
         return quote
     following = sentences[matches[0] + 1].strip()
@@ -605,7 +679,9 @@ def _display_with_experiment_scope(quote, effect):
 
 
 def _omits_alternate_build_scope(fact, display, citations):
-    notes = [ref["quote"] for ref in citations if describes_alternate_build_experiment(ref["quote"])]
+    notes = [
+        ref["quote"] for ref in citations if describes_alternate_build_experiment(ref["quote"])
+    ]
     if version := _named_alternate_build(fact, notes):
         return version not in _BUILD_VERSION.findall(display.casefold())
     if _ALTERNATE_BUILD_CONTEXT.search(display):
@@ -626,8 +702,10 @@ def _named_alternate_build(fact, notes):
 
 def _omits_measured_result(kind, fact, display):
     return (
-        kind == "result" and _PERFORMANCE.search(fact)
-        and has_reader_reading(fact) and not has_reader_reading(display)
+        kind == "result"
+        and _PERFORMANCE.search(fact)
+        and has_reader_reading(fact)
+        and not has_reader_reading(display)
     )
 
 
@@ -646,8 +724,11 @@ def _reference_only_measurement(fact, facts, effect):
     if readings & _measured_values(effect):
         return False
     return any(
-        row["kind"] == "result" and row["present"] and row["display_quote"]
-        and _COMPONENT_SCOPE.search(row["display_quote"]) and _measured_values(row["display_quote"])
+        row["kind"] == "result"
+        and row["present"]
+        and row["display_quote"]
+        and _COMPONENT_SCOPE.search(row["display_quote"])
+        and _measured_values(row["display_quote"])
         and all(not describes_alternate_build_experiment(ref["quote"]) for ref in row["citations"])
         for row in facts
     )
@@ -672,8 +753,12 @@ def review_passages(sources):
                 if quote:
                     key = f"p{len(catalog) + 1}"
                     offset = a + len(raw) - len(raw.lstrip())
-                    catalog[key] = {"source_id": source_id, "quote": quote,
-                                    "start": offset, "end": offset + len(quote)}
+                    catalog[key] = {
+                        "source_id": source_id,
+                        "quote": quote,
+                        "start": offset,
+                        "end": offset + len(quote),
+                    }
                     paragraphs[key] = quote
             start = end
         if paragraphs:
@@ -694,25 +779,39 @@ def mixed_comparison_rows(catalog):
                 [cell.strip() for cell in line.strip().strip("|").split("|")]
                 for line in comparison["text"].splitlines()
             ]
-            metrics = [(column, metric) for column, metric in enumerate(header[1:], 1)
-                       if _PERFORMANCE_COLUMN.search(metric)]
+            metrics = [
+                (column, metric)
+                for column, metric in enumerate(header[1:], 1)
+                if _PERFORMANCE_COLUMN.search(metric)
+            ]
             if not metrics:
                 continue
-            conditions = [(i, label) for i, label in enumerate(header[:metrics[0][0]])
-                          if label and (i == 0 or not _RESULT_COLUMN.search(label))]
+            conditions = [
+                (i, label)
+                for i, label in enumerate(header[: metrics[0][0]])
+                if label and (i == 0 or not _RESULT_COLUMN.search(label))
+            ]
             if len({label.casefold() for _, label in conditions}) != len(conditions):
                 continue
             context = [
-                other for other in refs[max(0, index - 1):index + 2] if other != ref
+                other
+                for other in refs[max(0, index - 1) : index + 2]
+                if other != ref
                 and catalog[other]["source_id"] == locator["source_id"]
                 and not catalog[other]["quote"].lstrip().startswith("|")
             ]
             for column, metric in metrics:
                 samples = []
                 for cells in body:
-                    if len(cells) == len(header) and (match := _PAIRED_READING.fullmatch(cells[column])):
+                    if len(cells) == len(header) and (
+                        match := _PAIRED_READING.fullmatch(cells[column])
+                    ):
                         before_unit, after_unit = match["before_unit"], match["after_unit"]
-                        if before_unit and after_unit and before_unit.casefold() != after_unit.casefold():
+                        if (
+                            before_unit
+                            and after_unit
+                            and before_unit.casefold() != after_unit.casefold()
+                        ):
                             continue
                         before = Decimal(match["before"].replace(",", ""))
                         after = Decimal(match["after"].replace(",", ""))
@@ -758,8 +857,10 @@ def _benchmark_arm_series(table):
             if len(row) != len(header):
                 continue
             values = [extract_numbers(row[index]) for index in columns]
-            if all(len(item) == 1 and item[0].raw == row[index] and item[0].unit in {"", unit}
-                   for index, item in zip(columns, values, strict=True)):
+            if all(
+                len(item) == 1 and item[0].raw == row[index] and item[0].unit in {"", unit}
+                for index, item in zip(columns, values, strict=True)
+            ):
                 readings.append((row[0], tuple((item[0].value, unit) for item in values)))
         yield header[0].casefold(), readings
 
@@ -781,8 +882,11 @@ def _contradictory_benchmark_cases(sentence, values, catalog):
                     continue
                 pairs = [rows[condition] for condition in conditions]
                 anchors = rows.values() if match["also"] else pairs
-                if not any(len(pair := {(abs(value), unit) for value, unit in samples}) == 2 and pair <= values
-                           for samples in anchors):
+                if not any(
+                    len(pair := {(abs(value), unit) for value, unit in samples}) == 2
+                    and pair <= values
+                    for samples in anchors
+                ):
                     continue
                 directions = {after.compare(before) for (before, _), (after, _) in pairs}
                 if len(directions) > 1:
@@ -800,8 +904,10 @@ class ComparisonIssue(NamedTuple):
 
 def _wrong_measured_device(sentences, readings, catalog):
     """Bind unique readings to the hardware named at the start of their experiment."""
-    named = [({item.casefold() for item in _DEVICE.findall(sentence)}, values)
-             for sentence, values in zip(sentences, readings, strict=True)]
+    named = [
+        ({item.casefold() for item in _DEVICE.findall(sentence)}, values)
+        for sentence, values in zip(sentences, readings, strict=True)
+    ]
     if not any(len(devices) == 1 and values for devices, values in named):
         return None
     experiments, unscoped = {}, {}
@@ -834,13 +940,15 @@ def _wrong_measured_device(sentences, readings, catalog):
             same = [group for group in groups if group[0] & devices]
             if not same:
                 continue
-            elsewhere = values - unscoped.get(source_id, set()) - {
-                reading for _, _, results in same for reading in results
-            }
+            elsewhere = (
+                values
+                - unscoped.get(source_id, set())
+                - {reading for _, _, results in same for reading in results}
+            )
             for hardware, passages, results in groups:
                 if hardware & devices:
                     continue
-                if (distinct := elsewhere & results.keys()):
+                if distinct := elsewhere & results.keys():
                     sample = min(distinct)
                     return ComparisonIssue(
                         "这组读数在原文属于另一种硬件的实验。"
@@ -869,24 +977,40 @@ def _table_origin(row):
 
 def _table_revision_scope(sentence, following, revision):
     def version_in(text):
-        return _TABLE_REVISION_ZH.search(text) or (revision and re.search(
-            rf"(?<![a-f\d]){revision}[a-f\d]*(?![a-f\d])", text, re.I,
-        ))
+        return _TABLE_REVISION_ZH.search(text) or (
+            revision
+            and re.search(
+                rf"(?<![a-f\d]){revision}[a-f\d]*(?![a-f\d])",
+                text,
+                re.I,
+            )
+        )
 
     prefix, separator, tail = sentence.replace(";", "；").rpartition("；")
     if separator and _measured_values(prefix) and not version_in(prefix + following):
-        if _measured_values(tail) and version_in(tail) and not _GROUP_READING_REFERENCE.search(tail):
+        if (
+            _measured_values(tail)
+            and version_in(tail)
+            and not _GROUP_READING_REFERENCE.search(tail)
+        ):
             return False, True
     return bool(version_in(sentence + following)), False
 
 
 def earlier_table_scope(display, catalog):
     """Match rounded readings to an explicitly versioned comparison, apart from other tables."""
+
     def matches(displayed, reported):
         return all(
-            any(unit == raw_unit and value == raw.quantize(
-                Decimal(1).scaleb(value.as_tuple().exponent), rounding=ROUND_HALF_UP,
-            ) for raw, raw_unit in reported)
+            any(
+                unit == raw_unit
+                and value
+                == raw.quantize(
+                    Decimal(1).scaleb(value.as_tuple().exponent),
+                    rounding=ROUND_HALF_UP,
+                )
+                for raw, raw_unit in reported
+            )
             for value, unit in displayed
         )
 
@@ -896,8 +1020,11 @@ def earlier_table_scope(display, catalog):
     if not earlier:
         return None
     sentences = list(re.finditer(r"[^。！？]+[。！？]?", display))
-    tables = {key: _measured_values(row["quote"]) for key, row in catalog.items()
-              if row["quote"].startswith("|")}
+    tables = {
+        key: _measured_values(row["quote"])
+        for key, row in catalog.items()
+        if row["quote"].startswith("|")
+    }
     inherited = None
     for index, part in enumerate(sentences):
         sentence = part[0]
@@ -912,7 +1039,10 @@ def earlier_table_scope(display, catalog):
                 key = origin, row["quote"]
                 previous = origins.get(key)
                 priority = ref in earlier, row["source_id"] == origin[0]
-                if previous is None or priority > (previous in earlier, catalog[previous]["source_id"] == origin[0]):
+                if previous is None or priority > (
+                    previous in earlier,
+                    catalog[previous]["source_id"] == origin[0],
+                ):
                     origins[key] = ref
         matching = list(origins.values())
         table_ref = next((ref for ref in matching if ref in earlier), None)
@@ -929,11 +1059,17 @@ def earlier_table_scope(display, catalog):
                 inherited = inherited_table_revisions(catalog)
             copies = [ref for ref in matching if ref != table_ref]
             original_source = _table_origin(catalog[table_ref])[0]
-            if any(_table_origin(catalog[ref])[0] != original_source
-                   or catalog[ref]["quote"] != catalog[table_ref]["quote"] for ref in copies):
+            if any(
+                _table_origin(catalog[ref])[0] != original_source
+                or catalog[ref]["quote"] != catalog[table_ref]["quote"]
+                for ref in copies
+            ):
                 continue
             scopes = {ref: earlier.get(ref) or inherited.get(ref) for ref in copies}
-            if any(build and not build.startswith(explicit_revision) for _, build in filter(None, scopes.values())):
+            if any(
+                build and not build.startswith(explicit_revision)
+                for _, build in filter(None, scopes.values())
+            ):
                 continue
             for ref, bound_scope in scopes.items():
                 if bound_scope and bound_scope[1]:
@@ -953,14 +1089,20 @@ def earlier_table_scope(display, catalog):
         if not only_last_reading and not ambiguous_copies and not _CURRENT_COMPARISON.search(scope):
             if explicit_revision:
                 start = part.start()
-                qualified = display[:start] + f"较早版本（{explicit_revision}）实测中，" + display[start:]
+                qualified = (
+                    display[:start] + f"较早版本（{explicit_revision}）实测中，" + display[start:]
+                )
             elif revision and (source := _TRIAL_SOURCE.match(following)):
                 offset = display.index(following, part.end()) + source.end()
                 qualified = display[:offset] + "后续修改前的" + display[offset:]
             else:
                 before_rework = BEFORE_FINAL_REWORK.search(catalog[note_ref]["quote"])
-                label = "该项实测来自重构前的版本。" if before_rework else (
-                    "该项实测来自后续修改前的版本。" if revision else "该表未用本次提交重跑。"
+                label = (
+                    "该项实测来自重构前的版本。"
+                    if before_rework
+                    else (
+                        "该项实测来自后续修改前的版本。" if revision else "该表未用本次提交重跑。"
+                    )
                 )
                 end = part.end()
                 full_stop = "" if sentence.endswith(("。", "！", "？")) else "。"
@@ -968,14 +1110,17 @@ def earlier_table_scope(display, catalog):
         note = (
             f"原文明确有一份表测于较早提交 {explicit_revision}，相同读数的副本未独立交代被测版本。"
             "如保留这些读数，将它们归到版本明确的早期试验，并保留那次试验的条件。"
-            if ambiguous_copies else
-            "这组读数的原表明确对应较早版本。请在结果所在句或紧接的说明里直接交代被测版本，"
+            if ambiguous_copies
+            else "这组读数的原表明确对应较早版本。请在结果所在句或紧接的说明里直接交代被测版本，"
             "同时保留读数的试验对象和关键条件。后续验证按原文单独归因。"
         )
         if only_last_reading:
             note = "版本说明只限定最后一项读数。请在整组结果之前注明较早的被测版本，或只保留一项带版本的代表读数。"
-        return EarlierTableScope(note, [catalog[note_ref], catalog[table_ref], *extra_anchors, *ambiguous_copies],
-                                 qualified)
+        return EarlierTableScope(
+            note,
+            [catalog[note_ref], catalog[table_ref], *extra_anchors, *ambiguous_copies],
+            qualified,
+        )
     return None
 
 
@@ -993,11 +1138,14 @@ def unreported_comparison_context(display, catalog, *, sources=None):
         note, citation = workload
         return ComparisonIssue(note, [citation])
     if condition := unbound_table_scope("", display, catalog.values()):
-        return ComparisonIssue(f"「{condition.display_clause}」{condition.note}", [condition.citation])
+        return ComparisonIssue(
+            f"「{condition.display_clause}」{condition.note}", [condition.citation]
+        )
     sentences = re.findall(r"[^。！？]+[。！？]?", display)
     readings = [_measured_values(sentence) for sentence in sentences]
     contexts = [
-        sentence + (sentences[index + 1] if index + 1 < len(sentences) and not readings[index + 1] else "")
+        sentence
+        + (sentences[index + 1] if index + 1 < len(sentences) and not readings[index + 1] else "")
         for index, sentence in enumerate(sentences)
     ]
     if scope := earlier_table_scope(display, catalog):
@@ -1008,8 +1156,11 @@ def unreported_comparison_context(display, catalog, *, sources=None):
         return ComparisonIssue(weights.note, list(weights.citations))
     if observed := observed_comparison_issues(display, catalog):
         notes = " ".join(dict.fromkeys(issue.note for issue in observed))
-        anchors = {(ref["source_id"], ref["start"], ref["end"]): ref
-                   for issue in observed for ref in issue.citations}
+        anchors = {
+            (ref["source_id"], ref["start"], ref["end"]): ref
+            for issue in observed
+            for ref in issue.citations
+        }
         return ComparisonIssue(notes, list(anchors.values()))
     if repetitions := different_trial_repetitions(display, catalog):
         quality, performance, citations = repetitions
@@ -1020,8 +1171,11 @@ def unreported_comparison_context(display, catalog, *, sources=None):
         )
     if scope := _wrong_measured_device(sentences, readings, catalog):
         return scope
-    earlier = [(ref, _measured_values(ref["quote"])) for ref in catalog.values()
-               if OTHER_REVISION.search(ref["quote"])]
+    earlier = [
+        (ref, _measured_values(ref["quote"]))
+        for ref in catalog.values()
+        if OTHER_REVISION.search(ref["quote"])
+    ]
     for index, (values, context) in enumerate(zip(readings, contexts, strict=True)):
         if locator := _contradictory_benchmark_cases(sentences[index], values, catalog):
             return ComparisonIssue(
@@ -1043,11 +1197,14 @@ def unreported_comparison_context(display, catalog, *, sources=None):
     for index, ref in enumerate(passages):
         if not (_BASELINE_BACKEND.search(ref["quote"]) and _CANDIDATE_BACKEND.search(ref["quote"])):
             continue
-        for result in passages[index + 1:index + 8]:
+        for result in passages[index + 1 : index + 8]:
             if result["source_id"] != ref["source_id"]:
                 break
-            tables = [item["text"] for item in measurement_comparisons(result["quote"], 0)
-                      if item["kind"] == "table"]
+            tables = [
+                item["text"]
+                for item in measurement_comparisons(result["quote"], 0)
+                if item["kind"] == "table"
+            ]
             if not tables:
                 continue
             for table in tables:
@@ -1057,7 +1214,9 @@ def unreported_comparison_context(display, catalog, *, sources=None):
                         if len(pair) != 2:
                             continue
                         for position, values in enumerate(readings):
-                            if pair <= values and not _BACKEND_CHANGE_DISPLAY.search(contexts[position]):
+                            if pair <= values and not _BACKEND_CHANGE_DISPLAY.search(
+                                contexts[position]
+                            ):
                                 sentence = sentences[position].strip()
                                 return ComparisonIssue(
                                     f"「{sentence}」这组对照同时切换了后端。"
@@ -1097,9 +1256,12 @@ def remove_unattributed_experiments(fields, receipt):
             return None
         text = text.replace(quote, "").strip()
     facts = [fact for fact in receipt["key_facts"] if fact["display_quote"] not in quotes]
-    if not any(fact["kind"] == "result" and fact["present"] and fact["display_field"] == effect
-               for fact in facts) or any(
-        not fact["present"] or (fact["display_field"] == effect and fact["display_quote"] not in text)
+    if not any(
+        fact["kind"] == "result" and fact["present"] and fact["display_field"] == effect
+        for fact in facts
+    ) or any(
+        not fact["present"]
+        or (fact["display_field"] == effect and fact["display_quote"] not in text)
         for fact in facts
     ):
         return None
@@ -1109,23 +1271,34 @@ def remove_unattributed_experiments(fields, receipt):
 def remove_optional_profile_comparison(fields, receipt, catalog):
     """Omit a separate, over-scoped profiling sentence when a distinct checked result remains."""
     effect = "effects_and_limits"
-    sentences = [row["text"] for row in display_passages(fields)[0].values() if row["field"] == effect]
+    sentences = [
+        row["text"] for row in display_passages(fields)[0].values() if row["field"] == effect
+    ]
     if len(sentences) < 2 or not (issue := profiled_component_conflict(sentences[-1], catalog)):
         return None
     supplemental = sentences[-1]
     result = next((fact for fact in receipt["key_facts"] if fact["kind"] == "result"), None)
-    if not result or not result["citations"] or any(
-        cite["source_id"] == evidence["source_id"] and cite["start"] < evidence["end"]
-        and evidence["start"] < cite["end"]
-        for cite in result["citations"] for evidence in issue[1]
+    if (
+        not result
+        or not result["citations"]
+        or any(
+            cite["source_id"] == evidence["source_id"]
+            and cite["start"] < evidence["end"]
+            and evidence["start"] < cite["end"]
+            for cite in result["citations"]
+            for evidence in issue[1]
+        )
     ):
         return None
     if any(
-        fact["display_quote"] == supplemental and not profiled_component_conflict(fact["fact"], catalog)
+        fact["display_quote"] == supplemental
+        and not profiled_component_conflict(fact["fact"], catalog)
         for fact in receipt["key_facts"]
     ):
         return None
-    return remove_unattributed_experiments(fields, {**receipt, "unattributed_experiments": [supplemental]})
+    return remove_unattributed_experiments(
+        fields, {**receipt, "unattributed_experiments": [supplemental]}
+    )
 
 
 def qualify_alternate_build(fields, receipt):
@@ -1141,18 +1314,31 @@ def qualify_alternate_build(fields, receipt):
             continue
         if not _omits_alternate_build_scope(fact["fact"], quote, fact["citations"]):
             continue
-        cited_builds = [ref["quote"] for ref in fact["citations"]
-                        if describes_alternate_build_experiment(ref["quote"])]
+        cited_builds = [
+            ref["quote"]
+            for ref in fact["citations"]
+            if describes_alternate_build_experiment(ref["quote"])
+        ]
         if _named_alternate_build(fact["fact"], cited_builds):
             continue
         for citation in fact["citations"]:
             if match := _ALTERNATE_BUILD_EXPERIMENT.search(citation["quote"]):
                 note = match[0].casefold()
-                label = next((zh for word, zh in (
-                    ("backport", "回移版本"), ("exact-content port", "回移版本"),
-                    ("exact content port", "回移版本"), ("internal", "内部分支"),
-                    ("vendor", "厂商分支"), ("deployment", "部署分支"),
-                ) if word in note), "较早版本")
+                label = next(
+                    (
+                        zh
+                        for word, zh in (
+                            ("backport", "回移版本"),
+                            ("exact-content port", "回移版本"),
+                            ("exact content port", "回移版本"),
+                            ("internal", "内部分支"),
+                            ("vendor", "厂商分支"),
+                            ("deployment", "部署分支"),
+                        )
+                        if word in note
+                    ),
+                    "较早版本",
+                )
                 scopes.add((quote, label))
     if len(scopes) != 1 or not current:
         return None
@@ -1161,8 +1347,11 @@ def qualify_alternate_build(fields, receipt):
     whole_sentence = any(
         passage["field"] == effect and passage["text"] == quote for passage in passages.values()
     )
-    if (not whole_sentence or fields[effect].count(quote) != 1
-        or any(quote in result or result in quote for result in current)):
+    if (
+        not whole_sentence
+        or fields[effect].count(quote) != 1
+        or any(quote in result or result in quote for result in current)
+    ):
         return None
     return {**fields, effect: fields[effect].replace(quote, f"{label}上，{quote}", 1)}
 
@@ -1189,13 +1378,19 @@ def _source_anchor_is_valid(citation, sources):
 
 def reader_method_reference(receipt, fields, sources):
     """Return the checked method and its original-source excerpts for a rewrite."""
-    if (receipt.get("status") != "verified"
+    if (
+        receipt.get("status") != "verified"
         or receipt.get("fields_sha256") != reader_source_hash(fields)
-        or receipt.get("source_sha256") != reader_source_hash(sources)):
+        or receipt.get("source_sha256") != reader_source_hash(sources)
+    ):
         return None
     check = receipt.get("fields", {}).get("optimization", {})
     citations = check.get("citations", ())
-    if not check.get("ok") or not citations or not all(_source_anchor_is_valid(ref, sources) for ref in citations):
+    if (
+        not check.get("ok")
+        or not citations
+        or not all(_source_anchor_is_valid(ref, sources) for ref in citations)
+    ):
         return None
     return {"text": fields["optimization"], "citations": citations}
 
@@ -1204,12 +1399,15 @@ def _claim_is_retained(finding, decision, effect):
     appears = _compact_claim(finding["quote"]) in _compact_claim(effect)
     if decision["disposition"] == "removed":
         return appears
-    if decision["disposition"] == "retained" or _compact_claim(effect) == _compact_claim(finding["draft"]):
+    if decision["disposition"] == "retained" or _compact_claim(effect) == _compact_claim(
+        finding["draft"]
+    ):
         return True
     # Merely quoting the same test again cannot validate an unchanged assertion
     # about a missing baseline. A differently scoped assertion can use its own proof.
     return (
-        appears and bool(_MISSING_COMPARISON.search(finding["note"]))
+        appears
+        and bool(_MISSING_COMPARISON.search(finding["note"]))
         and all(citation in finding["citations"] for citation in decision["citations"])
     )
 
@@ -1229,14 +1427,20 @@ def _bound_prior_claim_reviews(prior_claims, decisions, fields, catalog, groups)
         citations = _bind_citations(decision.citations, catalog, groups)
         if decision.disposition == "corrected" and not citations:
             raise ReaderReviewProtocol("reader_review_prior_claim_unanchored_correction")
-        row = {"disposition": decision.disposition, "display_quote": sentence.get("text"), "citations": citations}
+        row = {
+            "disposition": decision.disposition,
+            "display_quote": sentence.get("text"),
+            "citations": citations,
+        }
         if _claim_is_retained(finding, row, effect):
             row["disposition"] = "retained"
         checked[key] = row
     return checked
 
 
-def bind_reader_review(reply, fields, sources, *, catalog, prior_claims=(), headline_clauses=None, required_facts=()):
+def bind_reader_review(
+    reply, fields, sources, *, catalog, prior_claims=(), headline_clauses=None, required_facts=()
+):
     """Validate complete review coverage and persist locators in original source IDs."""
     review = ReaderReview.model_validate(reply)
     if review.fields.keys() != set(FIELDS):
@@ -1249,9 +1453,13 @@ def bind_reader_review(reply, fields, sources, *, catalog, prior_claims=(), head
         if (check.ok and not check.citations) or (not check.ok and not check.note.strip()):
             raise ReaderReviewProtocol("reader_review_unanchored_field")
         checks[field] = {
-            "ok": check.ok, "note": check.note, "citations": _bind_citations(check.citations, catalog, groups),
+            "ok": check.ok,
+            "note": check.note,
+            "citations": _bind_citations(check.citations, catalog, groups),
         }
-    missing_method_proof, merged_evidence, retired_method = method_proof_issues(checks, sources, catalog)
+    missing_method_proof, merged_evidence, retired_method = method_proof_issues(
+        checks, sources, catalog
+    )
     for field in ("title_zh", "optimization"):
         check = checks[field]
         if not merged_evidence or (check["ok"] and field not in missing_method_proof):
@@ -1266,7 +1474,9 @@ def bind_reader_review(reply, fields, sources, *, catalog, prior_claims=(), head
         )
         check["repair_citations"] = merged_evidence
     method = checks["optimization"]
-    if axis_issue := parallel_scope_conflict(fields["optimization"], (ref["quote"] for ref in method["citations"])):
+    if axis_issue := parallel_scope_conflict(
+        fields["optimization"], (ref["quote"] for ref in method["citations"])
+    ):
         method["ok"] = False
         method["note"] = " ".join(filter(None, [method["note"], axis_issue]))
     setting = runtime_setting(fields["optimization"], sources)
@@ -1278,24 +1488,44 @@ def bind_reader_review(reply, fields, sources, *, catalog, prior_claims=(), head
     if repeated_effect(fields):
         check = checks["effects_and_limits"]
         check["ok"] = False
-        check["note"] = " ".join(filter(None, [
-            check["note"],
-            "效果栏逐句复述了方法。按原文说明可确认的开销变化、运行条件或失败边界，省去方法已写的步骤。",
-        ]))
+        check["note"] = " ".join(
+            filter(
+                None,
+                [
+                    check["note"],
+                    "效果栏逐句复述了方法。按原文说明可确认的开销变化、运行条件或失败边界，省去方法已写的步骤。",
+                ],
+            )
+        )
     if checks["title_zh"]["ok"] and (destination := missing_execution_destination(fields)):
         check = checks["optimization"]
         check["ok"] = False
-        check["note"] = " ".join(filter(None, [
-            check["note"],
-            f"标题写了迁到{destination}，方法未解释迁移。按标题引文写出迁移的处理步骤和仍用原路径的条件。",
-        ]))
-        check["citations"] = list({
-            (ref["source_id"], ref["start"]): ref
-            for ref in [*check["citations"], *checks["title_zh"]["citations"]]
-        }.values())
-    headline_reviews = _bound_headline_reviews(
-        headline_clauses, review.headline_action_reviews, fields["optimization"], catalog, groups,
-    ) if headline_clauses else {}
+        check["note"] = " ".join(
+            filter(
+                None,
+                [
+                    check["note"],
+                    f"标题写了迁到{destination}，方法未解释迁移。按标题引文写出迁移的处理步骤和仍用原路径的条件。",
+                ],
+            )
+        )
+        check["citations"] = list(
+            {
+                (ref["source_id"], ref["start"]): ref
+                for ref in [*check["citations"], *checks["title_zh"]["citations"]]
+            }.values()
+        )
+    headline_reviews = (
+        _bound_headline_reviews(
+            headline_clauses,
+            review.headline_action_reviews,
+            fields["optimization"],
+            catalog,
+            groups,
+        )
+        if headline_clauses
+        else {}
+    )
     unsupported = [row for row in headline_reviews.values() if row["disposition"] == "unsupported"]
     missing = [row for row in headline_reviews.values() if row["disposition"] == "missing"]
     headline_issue = unsupported or (missing if checks["title_zh"]["ok"] else [])
@@ -1304,65 +1534,98 @@ def bind_reader_review(reply, fields, sources, *, catalog, prior_claims=(), head
         clauses = "、".join(f"「{row['clause']}」" for row in headline_issue)
         note = (
             f"合入材料不能支持标题中的{clauses}。标题收窄到原文和方法共同支持的主要改动。"
-            if unsupported else f"标题中的{clauses}缺少做法。按所附原文用中文补齐具体操作与适用条件。"
+            if unsupported
+            else f"标题中的{clauses}缺少做法。按所附原文用中文补齐具体操作与适用条件。"
         )
         check["ok"] = False
         check["note"] = " ".join(filter(None, [check["note"], note]))
-        check["citations"] = list({(ref["source_id"], ref["start"]): ref for ref in (
-            *check["citations"], *(ref for row in headline_issue for ref in row["citations"]),
-        )}.values())
+        check["citations"] = list(
+            {
+                (ref["source_id"], ref["start"]): ref
+                for ref in (
+                    *check["citations"],
+                    *(ref for row in headline_issue for ref in row["citations"]),
+                )
+            }.values()
+        )
     if checks["optimization"]["ok"] and _drops_retained_replay_write(fields):
         check = checks["title_zh"]
         check["ok"] = False
-        check["note"] = " ".join(filter(None, [
-            check["note"], "方法已确认重放时仍写入全批缓存。按原文把标题改成实际省去的计算。",
-        ]))
-        check["citations"] = list({
-            (ref["source_id"], ref["start"]): ref
-            for ref in [*check["citations"], *checks["optimization"]["citations"]]
-        }.values())
+        check["note"] = " ".join(
+            filter(
+                None,
+                [
+                    check["note"],
+                    "方法已确认重放时仍写入全批缓存。按原文把标题改成实际省去的计算。",
+                ],
+            )
+        )
+        check["citations"] = list(
+            {
+                (ref["source_id"], ref["start"]): ref
+                for ref in [*check["citations"], *checks["optimization"]["citations"]]
+            }.values()
+        )
     _, display_catalog = display_passages(fields)
     key_facts = []
     unattributed_experiments = []
     for fact in review.key_facts:
         citations = _bind_citations(fact.citations, catalog, groups)
         fact_text = _bind_fact_metric(
-            fact.fact, citations, catalog, preserve=(fact.kind, fact.fact) in required_facts,
+            fact.fact,
+            citations,
+            catalog,
+            preserve=(fact.kind, fact.fact) in required_facts,
         )
         quote = fact.display_quote
         if fact.display_refs:
-            if (len(set(fact.display_refs)) != len(fact.display_refs)
-                or any(ref not in display_catalog for ref in fact.display_refs)):
+            if len(set(fact.display_refs)) != len(fact.display_refs) or any(
+                ref not in display_catalog for ref in fact.display_refs
+            ):
                 raise ReaderReviewProtocol("reader_review_unknown_display_span")
             selected = [display_catalog[ref] for ref in fact.display_refs]
             field = selected[0]["field"]
             if any(row["field"] != field for row in selected) or any(
-                left["end"] > right["start"] or fields[field][left["end"]:right["start"]].strip()
+                left["end"] > right["start"] or fields[field][left["end"] : right["start"]].strip()
                 for left, right in zip(selected, selected[1:])
             ):
                 raise ReaderReviewProtocol("reader_review_disjoint_display_spans")
-            quote = fields[field][selected[0]["start"]:selected[-1]["end"]]
-        display = _supported_display(
-            fact.kind, fact_text, quote, fields
-        ) if fact.present else None
+            quote = fields[field][selected[0]["start"] : selected[-1]["end"]]
+        display = _supported_display(fact.kind, fact_text, quote, fields) if fact.present else None
         if display:
             field, displayed = display
-            scoped = _display_with_experiment_scope(displayed, fields[field]) if field == "effects_and_limits" else displayed
+            scoped = (
+                _display_with_experiment_scope(displayed, fields[field])
+                if field == "effects_and_limits"
+                else displayed
+            )
             issues = []
             if _omits_experiment_version(fact_text, scoped, citations):
-                issues.append("这组读数来自较早实现。若保留，交代测量发生在哪次改动之前，也可以改写为当前版本能证实的结果。")
+                issues.append(
+                    "这组读数来自较早实现。若保留，交代测量发生在哪次改动之前，也可以改写为当前版本能证实的结果。"
+                )
                 if field == "effects_and_limits" and displayed not in unattributed_experiments:
                     unattributed_experiments.append(displayed)
             if _mixes_separate_experiments(displayed, citations):
-                issues.append("原文将准确率或接受情况与性能分别测量。分开说明各自结果和条件，不能称为同一次服务对照。")
+                issues.append(
+                    "原文将准确率或接受情况与性能分别测量。分开说明各自结果和条件，不能称为同一次服务对照。"
+                )
             if _omits_alternate_build_scope(fact_text, scoped, citations):
-                issues.append("这组数据来自原文说明的其他版本。保留结论时要写明被测版本及复用的规则。")
+                issues.append(
+                    "这组数据来自原文说明的其他版本。保留结论时要写明被测版本及复用的规则。"
+                )
             if _omits_measured_result(fact.kind, fact_text, displayed):
-                issues.append("正文只概括了实测方向。选一组能说明工程判断的读数，并写清其适用条件。")
-            condition_issue = unbound_table_scope(fact_text, scoped, citations) if fact.kind == "result" else None
+                issues.append(
+                    "正文只概括了实测方向。选一组能说明工程判断的读数，并写清其适用条件。"
+                )
+            condition_issue = (
+                unbound_table_scope(fact_text, scoped, citations) if fact.kind == "result" else None
+            )
             if condition_issue:
                 issues.append(f"「{condition_issue.display_clause}」{condition_issue.note}")
-            if field == "effects_and_limits" and (scope_issues := _runtime_scope_issues(displayed, citations)):
+            if field == "effects_and_limits" and (
+                scope_issues := _runtime_scope_issues(displayed, citations)
+            ):
                 issues.extend(scope_issues)
                 checks[field]["runtime_scope_issue"] = True
             if issues:
@@ -1370,14 +1633,25 @@ def bind_reader_review(reply, fields, sources, *, catalog, prior_claims=(), head
                 check["ok"] = False
                 check["note"] = " ".join(filter(None, [check["note"], *issues]))
                 condition_citations = [condition_issue.citation] if condition_issue else []
-                check["citations"] = list({(ref["source_id"], ref["start"]): ref
-                                           for ref in [*check["citations"], *citations, *condition_citations]}.values())
-        key_facts.append({
-            "kind": fact.kind, "present": display is not None, "fact": fact_text,
-            "citations": citations, "display_field": display[0] if display else None,
-            "display_quote": display[1] if display else None,
-        })
-    if context := unreported_comparison_context(fields["effects_and_limits"], catalog, sources=sources):
+                check["citations"] = list(
+                    {
+                        (ref["source_id"], ref["start"]): ref
+                        for ref in [*check["citations"], *citations, *condition_citations]
+                    }.values()
+                )
+        key_facts.append(
+            {
+                "kind": fact.kind,
+                "present": display is not None,
+                "fact": fact_text,
+                "citations": citations,
+                "display_field": display[0] if display else None,
+                "display_quote": display[1] if display else None,
+            }
+        )
+    if context := unreported_comparison_context(
+        fields["effects_and_limits"], catalog, sources=sources
+    ):
         issue, citations, earlier_sentence, backend_sentence, repair_citations = context
         check = checks["effects_and_limits"]
         check["ok"] = False
@@ -1388,19 +1662,32 @@ def bind_reader_review(reply, fields, sources, *, catalog, prior_claims=(), head
             check["repair_citations"] = repair_citations
         if issue not in check["note"]:
             check["note"] = " ".join(filter(None, [check["note"], issue]))
-        check["citations"] = list({(ref["source_id"], ref["start"]): ref
-                                   for ref in [*check["citations"], *citations]}.values())
+        check["citations"] = list(
+            {
+                (ref["source_id"], ref["start"]): ref for ref in [*check["citations"], *citations]
+            }.values()
+        )
         if earlier_sentence and earlier_sentence not in unattributed_experiments:
             unattributed_experiments.append(earlier_sentence)
     cache_scope = retained_cache_weight_scope(fields, sources)
     if cache_scope is not None and not cache_scope.is_stated(fields):
         check = checks["optimization"]
         check["ok"] = False
-        check["note"] = " ".join(filter(None, [
-            check["note"], f"块哈希不含权重。保留缓存时交代有效性条件。{cache_scope.condition}。",
-        ]))
-        check["citations"] = list({(ref["source_id"], ref["start"]): ref
-                                   for ref in [*check["citations"], cache_scope.citation]}.values())
+        check["note"] = " ".join(
+            filter(
+                None,
+                [
+                    check["note"],
+                    f"块哈希不含权重。保留缓存时交代有效性条件。{cache_scope.condition}。",
+                ],
+            )
+        )
+        check["citations"] = list(
+            {
+                (ref["source_id"], ref["start"]): ref
+                for ref in [*check["citations"], cache_scope.citation]
+            }.values()
+        )
     if partial := partial_cache_recompute_conflict(fields, catalog):
         check = checks[partial.field]
         check["ok"] = False
@@ -1410,62 +1697,121 @@ def bind_reader_review(reply, fields, sources, *, catalog, prior_claims=(), head
         check = checks["effects_and_limits"]
         check["ok"] = False
         check["runtime_scope_issue"] = True
-        check["note"] = " ".join(filter(None, [
-            check["note"],
-            "「仅验证该模型」的对象没有写出来。结果只覆盖一个模型时，写出原文的模型名；"
-            "原文没有披露时可说明只覆盖一个模型。",
-        ]))
+        check["note"] = " ".join(
+            filter(
+                None,
+                [
+                    check["note"],
+                    "「仅验证该模型」的对象没有写出来。结果只覆盖一个模型时，写出原文的模型名；"
+                    "原文没有披露时可说明只覆盖一个模型。",
+                ],
+            )
+        )
     effect = checks["effects_and_limits"]
-    claim_reviews = _bound_prior_claim_reviews(
-        prior_claims, review.prior_claim_reviews, fields, catalog, groups,
-    ) if prior_claims else {}
+    claim_reviews = (
+        _bound_prior_claim_reviews(
+            prior_claims,
+            review.prior_claim_reviews,
+            fields,
+            catalog,
+            groups,
+        )
+        if prior_claims
+        else {}
+    )
     for finding, decision in zip(prior_claims, claim_reviews.values(), strict=True):
         if decision["disposition"] != "retained":
             continue
         effect["ok"] = False
         effect["note"] = " ".join(filter(None, [effect["note"], finding["note"]]))
-        effect["citations"] = list({(ref["source_id"], ref["start"], ref["end"]): ref for ref in (
-            *effect["citations"], *finding["citations"],
-        )}.values())
+        effect["citations"] = list(
+            {
+                (ref["source_id"], ref["start"], ref["end"]): ref
+                for ref in (
+                    *effect["citations"],
+                    *finding["citations"],
+                )
+            }.values()
+        )
     if startup_sources := unconfirmed_startup_readiness(fields["effects_and_limits"], catalog):
         effect["ok"] = False
-        effect["note"] = " ".join(filter(None, [
-            effect["note"],
-            "原文记录了旧路径报错并给出启动命令。效果写明合入代码避免了哪项具体报错和适用条件，"
-            "删去对服务已恢复启动或可用的概括。",
-        ]))
-        effect["citations"] = list({(ref["source_id"], ref["start"]): ref for ref in (
-            *effect["citations"], *checks["optimization"]["citations"], *startup_sources,
-        )}.values())
-    effect_citations = [*effect["citations"], *(ref for fact in key_facts
-                        if fact["display_field"] == "effects_and_limits" for ref in fact["citations"])]
+        effect["note"] = " ".join(
+            filter(
+                None,
+                [
+                    effect["note"],
+                    "原文记录了旧路径报错并给出启动命令。效果写明合入代码避免了哪项具体报错和适用条件，"
+                    "删去对服务已恢复启动或可用的概括。",
+                ],
+            )
+        )
+        effect["citations"] = list(
+            {
+                (ref["source_id"], ref["start"]): ref
+                for ref in (
+                    *effect["citations"],
+                    *checks["optimization"]["citations"],
+                    *startup_sources,
+                )
+            }.values()
+        )
+    effect_citations = [
+        *effect["citations"],
+        *(
+            ref
+            for fact in key_facts
+            if fact["display_field"] == "effects_and_limits"
+            for ref in fact["citations"]
+        ),
+    ]
     if retired_method and any(ref in retired_method for ref in effect_citations):
         effect["ok"] = False
         effect["note"] = (
             "当前适用条件不能从已被合入修订撤销的实现推出。删去该限制，保留原实验的代表读数和试验条件。"
         )
-        effect["repair_citations"] = [*(ref for ref in effect_citations if ref not in retired_method), *merged_evidence]
+        effect["repair_citations"] = [
+            *(ref for ref in effect_citations if ref not in retired_method),
+            *merged_evidence,
+        ]
     reference_facts = []
     if effect["ok"]:
         reference_facts = [
-            fact for fact in key_facts if (fact["kind"], fact["fact"]) not in required_facts
+            fact
+            for fact in key_facts
+            if (fact["kind"], fact["fact"]) not in required_facts
             and _reference_only_measurement(fact, key_facts, fields["effects_and_limits"])
         ]
         key_facts = [fact for fact in key_facts if fact not in reference_facts]
-    status = "verified" if all(check["ok"] for check in checks.values()) and all(
-        fact["present"] for fact in key_facts
-    ) else "needs_revision"
+    status = (
+        "verified"
+        if all(check["ok"] for check in checks.values())
+        and all(fact["present"] for fact in key_facts)
+        else "needs_revision"
+    )
     return {
-        "status": status, "source_sha256": reader_source_hash(sources),
-        "fields_sha256": reader_source_hash(fields), "fields": checks, "key_facts": key_facts,
-        **({"rejected_claims": list(prior_claims), "prior_claim_reviews": claim_reviews} if prior_claims else {}),
+        "status": status,
+        "source_sha256": reader_source_hash(sources),
+        "fields_sha256": reader_source_hash(fields),
+        "fields": checks,
+        "key_facts": key_facts,
+        **(
+            {"rejected_claims": list(prior_claims), "prior_claim_reviews": claim_reviews}
+            if prior_claims
+            else {}
+        ),
         **({"headline_action_reviews": headline_reviews} if headline_reviews else {}),
-        **({"unattributed_experiments": unattributed_experiments} if unattributed_experiments else {}),
+        **(
+            {"unattributed_experiments": unattributed_experiments}
+            if unattributed_experiments
+            else {}
+        ),
         **({"reference_only_facts": reference_facts} if reference_facts else {}),
     }
 
 
-def replay_reader_review(receipt, fields, sources, *, current_provenance_check=False, headline_actions=False):
+def replay_reader_review(
+    receipt, fields, sources, *, current_provenance_check=False, headline_actions=False
+):
     if (
         receipt["source_sha256"] != reader_source_hash(sources)
         or receipt["fields_sha256"] != reader_source_hash(fields)
@@ -1477,10 +1823,13 @@ def replay_reader_review(receipt, fields, sources, *, current_provenance_check=F
     if receipt["status"] == "verified" and len(prior_reviews) != len(prior_claims):
         raise ValueError("Reader review replay is missing a prior claim verdict")
     for index, finding in enumerate(prior_claims, 1):
-        if (not finding["quote"] or finding["quote"] not in finding["draft"] or not finding["note"]
-                or not finding["citations"] or not all(
-                    _source_anchor_is_valid(ref, sources) for ref in finding["citations"]
-                )):
+        if (
+            not finding["quote"]
+            or finding["quote"] not in finding["draft"]
+            or not finding["note"]
+            or not finding["citations"]
+            or not all(_source_anchor_is_valid(ref, sources) for ref in finding["citations"])
+        ):
             raise ValueError("Reader review replay has an invalid prior claim")
         if receipt["status"] != "verified":
             continue
@@ -1489,11 +1838,17 @@ def replay_reader_review(receipt, fields, sources, *, current_provenance_check=F
         if (
             decision["disposition"] not in {"removed", "corrected"}
             or _claim_is_retained(finding, decision, effect)
-            or (decision["disposition"] == "corrected" and (
-                not decision["display_quote"] or decision["display_quote"] not in effect
-                or not decision["citations"] or not all(_source_anchor_is_valid(ref, sources)
-                                                       for ref in decision["citations"])
-            ))
+            or (
+                decision["disposition"] == "corrected"
+                and (
+                    not decision["display_quote"]
+                    or decision["display_quote"] not in effect
+                    or not decision["citations"]
+                    or not all(
+                        _source_anchor_is_valid(ref, sources) for ref in decision["citations"]
+                    )
+                )
+            )
         ):
             raise ValueError("Reader review replay has an unresolved prior claim")
     if receipt["status"] == "unverified":
@@ -1512,20 +1867,29 @@ def replay_reader_review(receipt, fields, sources, *, current_provenance_check=F
         for row in headline_reviews.values():
             disposition = row["disposition"]
             passages = row["method_passages"]
-            if (not row["citations"] or not all(_source_anchor_is_valid(ref, sources) for ref in row["citations"])
+            if (
+                not row["citations"]
+                or not all(_source_anchor_is_valid(ref, sources) for ref in row["citations"])
                 or (disposition == "covered") != bool(passages)
                 or any(method_passages.get(ref) != text for ref, text in passages.items())
                 or used_refs.intersection(passages)
-                or (disposition in {"missing", "unsupported"} and receipt["status"] == "verified")):
+                or (disposition in {"missing", "unsupported"} and receipt["status"] == "verified")
+            ):
                 raise ValueError("Reader review replay has an invalid headline action verdict")
             used_refs.update(passages)
     if current_provenance_check and receipt.get("test_evidence_checked") is not True:
         for fact in receipt["key_facts"]:
             citations = fact["citations"]
-            if fact["kind"] == "result" and citations and all(
-                ":files:" in ref["source_id"]
-                and re.search(r"(?:^|/)(?:tests?/|test_[^/]+$)", ref["source_id"].rsplit(":", 1)[-1])
-                for ref in citations
+            if (
+                fact["kind"] == "result"
+                and citations
+                and all(
+                    ":files:" in ref["source_id"]
+                    and re.search(
+                        r"(?:^|/)(?:tests?/|test_[^/]+$)", ref["source_id"].rsplit(":", 1)[-1]
+                    )
+                    for ref in citations
+                )
             ):
                 raise ValueError("Reader review checkpoint needs a new review of test evidence")
     for row in [*receipt["fields"].values(), *receipt["key_facts"]]:
@@ -1541,7 +1905,8 @@ def replay_reader_review(receipt, fields, sources, *, current_provenance_check=F
             if current_provenance_check:
                 scoped = (
                     _display_with_experiment_scope(display[1], fields[display[0]])
-                    if display[0] == "effects_and_limits" else display[1]
+                    if display[0] == "effects_and_limits"
+                    else display[1]
                 )
                 if _omits_experiment_version(row["fact"], scoped, row["citations"]):
                     raise ValueError("Reader review checkpoint omits the experiment version")
@@ -1551,28 +1916,41 @@ def replay_reader_review(receipt, fields, sources, *, current_provenance_check=F
                     raise ValueError("Reader review checkpoint omits the measured build")
                 if _omits_measured_result(row["kind"], row["fact"], display[1]):
                     raise ValueError("Reader review checkpoint omits the measured result")
-                if row["kind"] == "result" and unbound_table_scope(row["fact"], scoped, row["citations"]):
-                    raise ValueError("Reader review checkpoint omits a table condition at its result")
-                if display[0] == "effects_and_limits" and _runtime_scope_issues(display[1], row["citations"]):
+                if row["kind"] == "result" and unbound_table_scope(
+                    row["fact"], scoped, row["citations"]
+                ):
+                    raise ValueError(
+                        "Reader review checkpoint omits a table condition at its result"
+                    )
+                if display[0] == "effects_and_limits" and _runtime_scope_issues(
+                    display[1], row["citations"]
+                ):
                     raise ValueError("Reader review checkpoint overstates a scoped runtime result")
     for fact in receipt.get("reference_only_facts", ()):
-        if (
-            not all(_source_anchor_is_valid(ref, sources) for ref in fact["citations"])
-            or not _reference_only_measurement(fact, receipt["key_facts"], fields["effects_and_limits"])
+        if not all(
+            _source_anchor_is_valid(ref, sources) for ref in fact["citations"]
+        ) or not _reference_only_measurement(
+            fact, receipt["key_facts"], fields["effects_and_limits"]
         ):
             raise ValueError("Reader review replay has an invalid reference-only result")
     if current_provenance_check and receipt["status"] == "verified":
         if repeated_effect(fields):
             raise ValueError("Reader review checkpoint repeats the method as its entire effect")
         if missing_execution_destination(fields):
-            raise ValueError("Reader review checkpoint does not explain the headline's execution move")
+            raise ValueError(
+                "Reader review checkpoint does not explain the headline's execution move"
+            )
         if _drops_retained_replay_write(fields):
-            raise ValueError("Reader review checkpoint headline removes the retained replay cache write")
+            raise ValueError(
+                "Reader review checkpoint headline removes the retained replay cache write"
+            )
         if _unresolved_model_scope(fields):
             raise ValueError("Reader review checkpoint leaves the measured model unnamed")
         cache_scope = retained_cache_weight_scope(fields, sources)
         if cache_scope is not None and not cache_scope.is_stated(fields):
-            raise ValueError("Reader review checkpoint omits the validity condition for retaining the cache")
+            raise ValueError(
+                "Reader review checkpoint omits the validity condition for retaining the cache"
+            )
         _, catalog = review_passages(sources)
         if partial_cache_recompute_conflict(fields, catalog):
             raise ValueError("Reader review checkpoint overstates the measured cache reuse")
@@ -1580,20 +1958,35 @@ def replay_reader_review(receipt, fields, sources, *, current_provenance_check=F
             raise ValueError("Reader review checkpoint changes the measured quantity")
         startup = measured_startup_recovery(catalog)
         if unconfirmed_startup_readiness(fields["effects_and_limits"], catalog):
-            raise ValueError("Reader review checkpoint infers startup readiness from the reproduction")
+            raise ValueError(
+                "Reader review checkpoint infers startup readiness from the reproduction"
+            )
         if startup is not None and not startup.is_stated(fields["effects_and_limits"]):
             raise ValueError("Reader review checkpoint omits a measured startup recovery")
-        missing_method_proof, _, retired_method = method_proof_issues(receipt["fields"], sources, catalog)
+        missing_method_proof, _, retired_method = method_proof_issues(
+            receipt["fields"], sources, catalog
+        )
         if missing_method_proof:
             raise ValueError("Reader review checkpoint lacks merged implementation proof")
         if parallel_scope_conflict(
-            fields["optimization"], (ref["quote"] for ref in receipt["fields"]["optimization"]["citations"]),
+            fields["optimization"],
+            (ref["quote"] for ref in receipt["fields"]["optimization"]["citations"]),
         ):
             raise ValueError("Reader review checkpoint changes the cited parallel axis")
-        effect_rows = [receipt["fields"]["effects_and_limits"], *(fact for fact in receipt["key_facts"]
-                       if fact["display_field"] == "effects_and_limits")]
-        if retired_method and any(ref in retired_method for row in effect_rows for ref in row["citations"]):
-            raise ValueError("Reader review checkpoint relies on retired implementation for its effects")
+        effect_rows = [
+            receipt["fields"]["effects_and_limits"],
+            *(
+                fact
+                for fact in receipt["key_facts"]
+                if fact["display_field"] == "effects_and_limits"
+            ),
+        ]
+        if retired_method and any(
+            ref in retired_method for row in effect_rows for ref in row["citations"]
+        ):
+            raise ValueError(
+                "Reader review checkpoint relies on retired implementation for its effects"
+            )
         setting = runtime_setting(fields["optimization"], sources)
         if setting and setting.corrected_method:
             raise ValueError("Reader review checkpoint conflicts with an applied runtime setting")
@@ -1618,10 +2011,20 @@ def rejected_reader_claims(record, sources):
             effect = fields["effects_and_limits"]
             check = receipt["fields"]["effects_and_limits"]
             if not check["ok"] and check["citations"]:
-                quote = next((text for text in _QUOTED_CLAIM.findall(check["note"]) if text in effect), None)
-                if quote and not any(_compact_claim(row["quote"]) == _compact_claim(quote) for row in findings):
-                    findings.append({"quote": quote, "draft": effect, "note": check["note"],
-                                     "citations": check["citations"]})
+                quote = next(
+                    (text for text in _QUOTED_CLAIM.findall(check["note"]) if text in effect), None
+                )
+                if quote and not any(
+                    _compact_claim(row["quote"]) == _compact_claim(quote) for row in findings
+                ):
+                    findings.append(
+                        {
+                            "quote": quote,
+                            "draft": effect,
+                            "note": check["note"],
+                            "citations": check["citations"],
+                        }
+                    )
     except (KeyError, TypeError, ValueError):
         return ()
     return tuple(findings)
@@ -1638,7 +2041,8 @@ def checkpoint_reader_evidence(record, sources):
         facts = receipt["key_facts"]
         if receipt["fields"]["effects_and_limits"]["ok"] and not receipt.get("review_scope"):
             facts = [
-                fact for fact in facts
+                fact
+                for fact in facts
                 if not _reference_only_measurement(fact, facts, fields["effects_and_limits"])
             ]
         if not any(fact["present"] is False for fact in facts):
@@ -1652,7 +2056,10 @@ def checkpoint_reader_evidence(record, sources):
             if set(reader_key_facts(recheck)) != set(reader_key_facts(receipt)):
                 return None, all(
                     all(check["ok"] for check in review["fields"].values())
-                    and any(fact["kind"] == "boundary" and not fact["present"] for fact in review["key_facts"])
+                    and any(
+                        fact["kind"] == "boundary" and not fact["present"]
+                        for fact in review["key_facts"]
+                    )
                     for review in (receipt, recheck)
                 )
         for fact in facts:
@@ -1660,9 +2067,16 @@ def checkpoint_reader_evidence(record, sources):
             if not _fact_numbers_anchored(fact["fact"], excerpts):
                 return None, False
         _, catalog = review_passages(sources)
-        if any(comparison_metric_scope(fact["fact"], catalog) or profiled_component_conflict(fact["fact"], catalog)
-               for fact in facts):
+        if any(
+            comparison_metric_scope(fact["fact"], catalog)
+            or profiled_component_conflict(fact["fact"], catalog)
+            for fact in facts
+        ):
             return None, False
     except (KeyError, TypeError, ValueError):
         return None, False
-    return {"source_sha256": receipt["source_sha256"], "key_facts": facts, "scope": "prior_reader_review"}, False
+    return {
+        "source_sha256": receipt["source_sha256"],
+        "key_facts": facts,
+        "scope": "prior_reader_review",
+    }, False

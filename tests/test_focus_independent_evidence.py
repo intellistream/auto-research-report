@@ -26,8 +26,13 @@ def prepared(parts):
     excerpts = []
     for label, text in parts:
         citation = ScreenCitation(
-            segment_id=label, quote=text, start=body.index(text), end=body.index(text) + len(text),
-            sha256=hashlib.sha256(text.encode()).hexdigest(), response_id="response", source_field="/body",
+            segment_id=label,
+            quote=text,
+            start=body.index(text),
+            end=body.index(text) + len(text),
+            sha256=hashlib.sha256(text.encode()).hexdigest(),
+            response_id="response",
+            source_field="/body",
         )
         citations[label] = citation
         excerpts.append(focus._scope_excerpt({"id": label, "text": text}, citation, body))
@@ -39,36 +44,60 @@ def anchor(key, quote):
 
 
 def mechanism(key="e1"):
-    return {"path": "compute", "reason": "先投影再通信，缩小跨卡传输量。",
-            "old_work": anchor(key, OLD), "changed_path": anchor(key, NEW)}
+    return {
+        "path": "compute",
+        "reason": "先投影再通信，缩小跨卡传输量。",
+        "old_work": anchor(key, OLD),
+        "changed_path": anchor(key, NEW),
+    }
 
 
 def trial(kind, key, baseline, result):
-    return {"kind": kind, "reason": "同一模型的观察结果支持该条件下的运行变化。",
-            "baseline": anchor(key, baseline), "result": anchor(key, result),
-            "conditions": anchor(key, CONDITIONS)}
+    return {
+        "kind": kind,
+        "reason": "同一模型的观察结果支持该条件下的运行变化。",
+        "baseline": anchor(key, baseline),
+        "result": anchor(key, result),
+        "conditions": anchor(key, CONDITIONS),
+    }
 
 
 @pytest.mark.parametrize("scope", ["measured before the final cache refactor", "dummy weights"])
 def test_scoped_trial_never_erases_the_current_mechanism(scope):
-    _, candidate, sources = prepared([
-        ("e1", f"## Current code\n\n{OLD}\n{NEW}"),
-        ("e2", f"## Trial\n\n{CONDITIONS} Setup: {scope}.\n\n{MEASURED}"),
-    ])
-    record = {"id": "p1", "mechanism": mechanism(), "trial": trial(
-        "deployment_tradeoff", "e2", "from 20.0 ms", "to 10.0 ms",
-    )}
+    _, candidate, sources = prepared(
+        [
+            ("e1", f"## Current code\n\n{OLD}\n{NEW}"),
+            ("e2", f"## Trial\n\n{CONDITIONS} Setup: {scope}.\n\n{MEASURED}"),
+        ]
+    )
+    record = {
+        "id": "p1",
+        "mechanism": mechanism(),
+        "trial": trial(
+            "deployment_tradeoff",
+            "e2",
+            "from 20.0 ms",
+            "to 10.0 ms",
+        ),
+    }
     route, item, audit = compile_decision(record, candidate, sources, focus.check_reason)
     assert route == "focus" and item["evidence"] == ["e1"] and item["category"] == "resource"
     assert audit["mechanism"]["status"] == "eligible" and audit["trial"]["status"] == "limited"
     assert audit["trial"]["anchors"]["result"]["source_field"] == "/body"
-    assert compile_decision(record | {"mechanism": None}, candidate, sources, focus.check_reason)[0] == "reserve"
+    assert (
+        compile_decision(record | {"mechanism": None}, candidate, sources, focus.check_reason)[0]
+        == "reserve"
+    )
 
 
 def test_observed_workload_recovery_can_pass_without_capacity_or_speed_change():
     _, candidate, sources = prepared([("e1", f"{CONDITIONS}\n{BASE}\n{RESULT}")])
-    route, item, audit = compile_decision({"id": "p1", "mechanism": None,
-        "trial": trial("workload_recovery", "e1", BASE, RESULT)}, candidate, sources, focus.check_reason)
+    route, item, audit = compile_decision(
+        {"id": "p1", "mechanism": None, "trial": trial("workload_recovery", "e1", BASE, RESULT)},
+        candidate,
+        sources,
+        focus.check_reason,
+    )
     assert route == "focus" and item["category"] == "workload"
     assert audit["trial"]["status"] == "eligible"
 
@@ -76,22 +105,38 @@ def test_observed_workload_recovery_can_pass_without_capacity_or_speed_change():
 def test_deployment_requires_a_paired_measurement_and_retains_bound_scope():
     _, candidate, sources = prepared([("e1", f"{CONDITIONS}\n\n{MEASURED}")])
     test = trial("deployment_tradeoff", "e1", "from 20.0 ms", "to 10.0 ms")
-    route, item, _ = compile_decision({"id": "p1", "mechanism": None, "trial": test},
-                                     candidate, sources, focus.check_reason)
+    route, item, _ = compile_decision(
+        {"id": "p1", "mechanism": None, "trial": test}, candidate, sources, focus.check_reason
+    )
     assert route == "focus" and item["category"] == "deployment"
-    assert item["comparisons"] == [{"kind": "matched", "baseline": "from 20.0 ms", "conditions": CONDITIONS}]
+    assert item["comparisons"] == [
+        {"kind": "matched", "baseline": "from 20.0 ms", "conditions": CONDITIONS}
+    ]
     test["baseline"] = anchor("e1", CONDITIONS)
     with pytest.raises(ValueError, match="同一比较句"):
-        compile_decision({"id": "p1", "mechanism": None, "trial": test}, candidate, sources, focus.check_reason)
+        compile_decision(
+            {"id": "p1", "mechanism": None, "trial": test}, candidate, sources, focus.check_reason
+        )
 
 
 def test_invalid_observation_does_not_block_a_valid_mechanism():
-    _, candidate, sources = prepared([
-        ("e1", f"{OLD}\n{NEW}"), ("e2", f"{CONDITIONS}\n{BASE}\n{RESULT}"),
-    ])
+    _, candidate, sources = prepared(
+        [
+            ("e1", f"{OLD}\n{NEW}"),
+            ("e2", f"{CONDITIONS}\n{BASE}\n{RESULT}"),
+        ]
+    )
     candidate["source_excerpts"][1]["source_role"] = "code_diff"
-    route, item, audit = compile_decision({"id": "p1", "mechanism": mechanism(),
-        "trial": trial("workload_recovery", "e2", BASE, RESULT)}, candidate, sources, focus.check_reason)
+    route, item, audit = compile_decision(
+        {
+            "id": "p1",
+            "mechanism": mechanism(),
+            "trial": trial("workload_recovery", "e2", BASE, RESULT),
+        },
+        candidate,
+        sources,
+        focus.check_reason,
+    )
     assert route == "focus" and item["evidence"] == ["e1"]
     assert audit["trial"]["status"] == "invalid"
 
@@ -123,37 +168,67 @@ def test_long_fixture_row_limits_an_outcome_in_the_same_row_only():
     _, candidate, sources = prepared([("e1", comparison)])
     fixture = trial("workload_recovery", "e1", dummy_baseline, dummy_result)
     fixture["conditions"] = anchor("e1", "dummy weights")
-    route, _, audit = compile_decision({"id": "p1", "mechanism": None, "trial": fixture},
-                                     candidate, sources, focus.check_reason)
+    route, _, audit = compile_decision(
+        {"id": "p1", "mechanism": None, "trial": fixture}, candidate, sources, focus.check_reason
+    )
     assert route == "reserve" and audit["trial"]["limits"] == ["fixture_weights"]
     native = trial("workload_recovery", "e1", native_baseline, native_result)
-    assert compile_decision({"id": "p1", "mechanism": None, "trial": native},
-                            candidate, sources, focus.check_reason)[0] == "focus"
+    assert (
+        compile_decision(
+            {"id": "p1", "mechanism": None, "trial": native}, candidate, sources, focus.check_reason
+        )[0]
+        == "focus"
+    )
 
 
 def test_limited_current_trial_can_bind_an_increment_for_the_mechanism():
-    _, candidate, sources = prepared([
-        ("e1", f"{OLD}\n{NEW}"), ("e2", f"{CONDITIONS}\n\n{MEASURED}"),
-    ])
-    item = {"id": "p1", "mechanism": mechanism(), "trial": trial(
-        "limited", "e2", "from 20.0 ms", "to 10.0 ms",
-    )}
+    _, candidate, sources = prepared(
+        [
+            ("e1", f"{OLD}\n{NEW}"),
+            ("e2", f"{CONDITIONS}\n\n{MEASURED}"),
+        ]
+    )
+    item = {
+        "id": "p1",
+        "mechanism": mechanism(),
+        "trial": trial(
+            "limited",
+            "e2",
+            "from 20.0 ms",
+            "to 10.0 ms",
+        ),
+    }
     route, decision, audit = compile_decision(item, candidate, sources, focus.check_reason)
     assert route == "focus" and decision["evidence"] == ["e1"]
     result = audit["trial"]["anchors"]["result"]
-    prior = {"increment_evidence": ["e2"], "evidence": {
-        "response_id": result["response_id"], "source_field": result["source_field"],
-        "start": result["start"], "end": result["end"],
-    }}
+    prior = {
+        "increment_evidence": ["e2"],
+        "evidence": {
+            "response_id": result["response_id"],
+            "source_field": result["source_field"],
+            "start": result["start"],
+            "end": result["end"],
+        },
+    }
     assert trial_increment(prior, audit["trial"])[0] == "e2"
     assert trial_increment(prior, audit["trial"] | {"limits": ["earlier_revision"]}) is None
-    assert trial_increment(prior | {"evidence": prior["evidence"] | {"end": result["end"] + 1}}, audit["trial"]) is None
+    assert (
+        trial_increment(
+            prior | {"evidence": prior["evidence"] | {"end": result["end"] + 1}}, audit["trial"]
+        )
+        is None
+    )
 
 
 def test_final_focus_reuses_split_audit_and_keeps_selection_receipt(tmp_path, monkeypatch):
     body, _, citations = prepared([("e1", f"{OLD}\n{NEW}")])
     record = "github:pull:vllm-project/vllm:42"
-    decision = ShortlistDecision(status="selected", reason="需要细读", citations=list(citations.values()), input_sha256="0" * 64)
+    decision = ShortlistDecision(
+        status="selected",
+        reason="需要细读",
+        citations=list(citations.values()),
+        input_sha256="0" * 64,
+    )
     calls = []
 
     def ask(config, payload, correction, trace):
@@ -164,11 +239,18 @@ def test_final_focus_reuses_split_audit_and_keeps_selection_receipt(tmp_path, mo
     monkeypatch.setattr(focus, "_ask", ask)
     for _ in range(2):
         result, _ = focus.focus_shortlist(
-            [{"record_id": record, "title": "Move projection"}], {record: decision},
-            ModelConfig("https://example.com", "test"), tmp_path, read_source=lambda *_: body,
+            [{"record_id": record, "title": "Move projection"}],
+            {record: decision},
+            ModelConfig("https://example.com", "test"),
+            tmp_path,
+            read_source=lambda *_: body,
             separate_focus_evidence=True,
         )
-        assert result[record].status == "selected" and result[record].citations == list(citations.values())
+        assert result[record].status == "selected" and result[record].citations == list(
+            citations.values()
+        )
     assert len(calls) == 1
-    audit = json.loads((tmp_path / "shortlist-focus.json").read_bytes())["batches"][0]["reply"]["evidence_audit"]
+    audit = json.loads((tmp_path / "shortlist-focus.json").read_bytes())["batches"][0]["reply"][
+        "evidence_audit"
+    ]
     assert audit["p1"]["mechanism"]["status"] == "eligible"

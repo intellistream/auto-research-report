@@ -66,13 +66,20 @@ def test_native_review_names_the_metric_and_normalizes_the_bound_fact(monkeypatc
     def generate(prompt, payload, *_args, **_kwargs):
         calls.append(prompt)
         assert "KV 缓存显存容量" in payload["fields"]["effects_and_limits"]
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [
-                {"kind": "result", "present": True, "fact": "KV 缓存词元数两档分别减少约 20% 和 30%。",
-                 "display_refs": ["d4"], "citations": ["p1"]},
-            ],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "fact": "KV 缓存词元数两档分别减少约 20% 和 30%。",
+                        "display_refs": ["d4"],
+                        "citations": ["p1"],
+                    },
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, audit = generator.audit_reader_entry("video", fields, sources)

@@ -56,29 +56,52 @@ def _non_runtime_patch(path):
     if not isinstance(path, str) or not path:
         return True
     parts = PurePosixPath(path).parts
-    return any(part in {"tests", "docs", "benchmarks", "examples", ".github", ".buildkite"} for part in parts)
+    return any(
+        part in {"tests", "docs", "benchmarks", "examples", ".github", ".buildkite"}
+        for part in parts
+    )
 
 
 def _locate(anchor, excerpts, sources):
     citation = sources.get(anchor.id)
     excerpt = excerpts.get(anchor.id, {})
     role = excerpt.get("source_role")
-    if citation is None or not citation.response_id or role not in {"author_statement", "code_diff"}:
+    if (
+        citation is None
+        or not citation.response_id
+        or role not in {"author_statement", "code_diff"}
+    ):
         raise ValueError("引文需要归档作者正文或代码差异")
     begin = citation.quote.find(anchor.quote)
     if begin < 0 or citation.quote.find(anchor.quote, begin + 1) >= 0:
         raise ValueError("引文须逐字且能在本段唯一定位")
     start, end = citation.start + begin, citation.start + begin + len(anchor.quote)
-    scopes = sorted({
-        item["kind"]
-        for scope in excerpt.get("comparison_scope", ())
-        for item in scope["author_limits"]
-        if (item.get("row_start", item["start"]) < end and start < item.get("row_end", item["end"]))
-        or (not item.get("table_row") and scope["comparison_start"] < end and start < scope["comparison_end"])
-    })
-    return {"id": anchor.id, "role": role, "start": start, "end": end, "scopes": scopes,
-            "response_id": citation.response_id, "source_field": citation.source_field,
-            **({"patch_path": excerpt.get("patch_path")} if role == "code_diff" else {})}
+    scopes = sorted(
+        {
+            item["kind"]
+            for scope in excerpt.get("comparison_scope", ())
+            for item in scope["author_limits"]
+            if (
+                item.get("row_start", item["start"]) < end
+                and start < item.get("row_end", item["end"])
+            )
+            or (
+                not item.get("table_row")
+                and scope["comparison_start"] < end
+                and start < scope["comparison_end"]
+            )
+        }
+    )
+    return {
+        "id": anchor.id,
+        "role": role,
+        "start": start,
+        "end": end,
+        "scopes": scopes,
+        "response_id": citation.response_id,
+        "source_field": citation.source_field,
+        **({"patch_path": excerpt.get("patch_path")} if role == "code_diff" else {}),
+    }
 
 
 def _has_paired_measurement(anchors, sources):
@@ -98,8 +121,11 @@ def _evaluate(value, contract, fields, excerpts, sources, check_reason):
     try:
         claim = contract.model_validate(value)
         check_reason(claim.reason)
-        anchors = {field: _locate(anchor, excerpts, sources) for field in fields
-                   if (anchor := getattr(claim, field)) is not None}
+        anchors = {
+            field: _locate(anchor, excerpts, sources)
+            for field in fields
+            if (anchor := getattr(claim, field)) is not None
+        }
     except ValidationError:
         return None, {"status": "invalid", "reason": "证据判断字段格式无效"}
     except ValueError as error:
@@ -108,8 +134,15 @@ def _evaluate(value, contract, fields, excerpts, sources, check_reason):
     metadata = {"reason": claim.reason, "anchors": anchors}
     if isinstance(claim, _Mechanism):
         metadata["path"] = claim.path
-        if any(anchor["role"] == "code_diff" and _non_runtime_patch(anchor["patch_path"]) for anchor in anchors.values()):
-            return None, {**metadata, "status": "invalid", "reason": "运行机制须引用实际推理路径而非测试或文档差异"}
+        if any(
+            anchor["role"] == "code_diff" and _non_runtime_patch(anchor["patch_path"])
+            for anchor in anchors.values()
+        ):
+            return None, {
+                **metadata,
+                "status": "invalid",
+                "reason": "运行机制须引用实际推理路径而非测试或文档差异",
+            }
         if limits:
             return None, {**metadata, "status": "limited", "limits": limits}
     else:
@@ -118,12 +151,23 @@ def _evaluate(value, contract, fields, excerpts, sources, check_reason):
             return None, {**metadata, "status": "invalid", "reason": "代码差异不证明运行试验"}
         if claim.kind == "limited" or limits:
             return None, {**metadata, "status": "limited", "limits": limits}
-        if claim.baseline is None or claim.baseline.quote == claim.result.quote or len({
-            (anchor["response_id"], anchor["source_field"]) for anchor in anchors.values()
-        }) != 1:
-            return None, {**metadata, "status": "invalid", "reason": "需绑定同一原文的前后结果与条件"}
+        if (
+            claim.baseline is None
+            or claim.baseline.quote == claim.result.quote
+            or len({(anchor["response_id"], anchor["source_field"]) for anchor in anchors.values()})
+            != 1
+        ):
+            return None, {
+                **metadata,
+                "status": "invalid",
+                "reason": "需绑定同一原文的前后结果与条件",
+            }
         if claim.kind == "deployment_tradeoff" and not _has_paired_measurement(anchors, sources):
-            return None, {**metadata, "status": "invalid", "reason": "部署取舍需要同一比较句或比较表中的前后读数"}
+            return None, {
+                **metadata,
+                "status": "invalid",
+                "reason": "部署取舍需要同一比较句或比较表中的前后读数",
+            }
     return claim, {**metadata, "status": "eligible"}
 
 
@@ -132,22 +176,47 @@ def compile_decision(raw, candidate, sources, check_reason):
     item = _Decision.model_validate(raw)
     excerpts = {row["id"]: row for row in candidate["source_excerpts"]}
     mechanism, path = _evaluate(
-        item.mechanism, _Mechanism, ("old_work", "changed_path"), excerpts, sources, check_reason,
+        item.mechanism,
+        _Mechanism,
+        ("old_work", "changed_path"),
+        excerpts,
+        sources,
+        check_reason,
     )
     trial, observation = _evaluate(
-        item.trial, _Trial, ("result", "conditions", "baseline"), excerpts, sources, check_reason,
+        item.trial,
+        _Trial,
+        ("result", "conditions", "baseline"),
+        excerpts,
+        sources,
+        check_reason,
     )
     audit = {"mechanism": path, "trial": observation}
     if mechanism is not None:
-        lead = {"id": item.id, "category": "resource", "reason": mechanism.reason,
-                "evidence": list(dict.fromkeys([mechanism.changed_path.id, mechanism.old_work.id]))}
+        lead = {
+            "id": item.id,
+            "category": "resource",
+            "reason": mechanism.reason,
+            "evidence": list(dict.fromkeys([mechanism.changed_path.id, mechanism.old_work.id])),
+        }
     elif trial is not None:
         deployment = trial.kind == "deployment_tradeoff"
-        lead = {"id": item.id, "category": "deployment" if deployment else "workload", "reason": trial.reason,
-                "evidence": list(dict.fromkeys([trial.result.id, trial.baseline.id, trial.conditions.id]))}
+        lead = {
+            "id": item.id,
+            "category": "deployment" if deployment else "workload",
+            "reason": trial.reason,
+            "evidence": list(
+                dict.fromkeys([trial.result.id, trial.baseline.id, trial.conditions.id])
+            ),
+        }
         if deployment:
-            lead["comparisons"] = [{"kind": "matched", "baseline": trial.baseline.quote,
-                                    "conditions": trial.conditions.quote}]
+            lead["comparisons"] = [
+                {
+                    "kind": "matched",
+                    "baseline": trial.baseline.quote,
+                    "conditions": trial.conditions.quote,
+                }
+            ]
     else:
         lead = None
     if lead is not None:
@@ -155,7 +224,11 @@ def compile_decision(raw, candidate, sources, check_reason):
             raise ValueError("独立证据和重复归类不能同时成立")
         return "focus", lead, audit
     if any(result["status"] == "invalid" for result in audit.values()):
-        raise ValueError("；".join(result["reason"] for result in audit.values() if result["status"] == "invalid"))
+        raise ValueError(
+            "；".join(
+                result["reason"] for result in audit.values() if result["status"] == "invalid"
+            )
+        )
     reason = item.reserve_reason or "原文可追溯，尚缺独立运行机制或可归因的实际负载结果。"
     reserve = {"id": item.id, "reason": reason}
     if item.covered_by is not None:

@@ -31,8 +31,11 @@ class LayoutDecision(Contract):
     lane: Literal["main", "brief"]
     reason: NonEmptyText = Field(max_length=160)
     status: Literal["judged", "unresolved"] = "judged"
-    brief_outcome: Literal["compressed", "source_unverified", "compression_unverified"] | None = Field(
-        default=None, exclude_if=lambda value: value is None,
+    brief_outcome: Literal["compressed", "source_unverified", "compression_unverified"] | None = (
+        Field(
+            default=None,
+            exclude_if=lambda value: value is None,
+        )
     )
 
 
@@ -52,7 +55,8 @@ def layout_rows(batch):
             "effects_and_limits": card.content.effects_and_limits,
         }
         for card in adapt_cards(batch)
-        if card.source_type != "paper" and card.content.body is None
+        if card.source_type != "paper"
+        and card.content.body is None
         and (not card.needs_review or card.content.reader_checked)
     ]
 
@@ -108,15 +112,20 @@ def plan_layout(rows, ask, *, shorten=None, verified_ids=None):
     decisions = {}
     phase = "report_layout_editorial" if shorten is not None else "report_layout"
     by_request_id = {f"r{index}": row["id"] for index, row in enumerate(rows, 1)}
-    request_rows = [
-        {**row, "id": request_id}
-        for request_id, row in zip(by_request_id, rows, strict=True)
-    ] if shorten is not None else rows
+    request_rows = (
+        [{**row, "id": request_id} for request_id, row in zip(by_request_id, rows, strict=True)]
+        if shorten is not None
+        else rows
+    )
     for batch in _batches(request_rows, 8, 16_000):
-        decisions.update(_receive(
-            ask, phase, batch,
-            lambda row, answer: _decision(row, answer, allow_compression=shorten is not None),
-        ))
+        decisions.update(
+            _receive(
+                ask,
+                phase,
+                batch,
+                lambda row, answer: _decision(row, answer, allow_compression=shorten is not None),
+            )
+        )
     if shorten is not None:
         decisions = {
             by_request_id[request_id]: decision.model_copy(update={"id": by_request_id[request_id]})
@@ -128,17 +137,29 @@ def plan_layout(rows, ask, *, shorten=None, verified_ids=None):
         if decision is None or decision.lane != "brief":
             continue
         if verified_ids is not None and card_id not in verified_ids:
-            decisions[card_id] = decision.model_copy(update={"lane": "main", "brief_outcome": "source_unverified"})
+            decisions[card_id] = decision.model_copy(
+                update={"lane": "main", "brief_outcome": "source_unverified"}
+            )
         elif not fits_brief(row) and shorten is not None:
-            update = {"brief_outcome": "compressed"} if shorten(row) else {
-                "lane": "main", "brief_outcome": "compression_unverified",
-            }
+            update = (
+                {"brief_outcome": "compressed"}
+                if shorten(row)
+                else {
+                    "lane": "main",
+                    "brief_outcome": "compression_unverified",
+                }
+            )
             decisions[card_id] = decision.model_copy(update=update)
     return LayoutPlan(
         input_sha256=fingerprint(rows),
         decisions=[
-            decisions[row["id"]] if row["id"] in decisions else LayoutDecision(
-                id=row["id"], lane="main", reason="分栏回执未通过，沿用三栏展示。", status="unresolved",
+            decisions[row["id"]]
+            if row["id"] in decisions
+            else LayoutDecision(
+                id=row["id"],
+                lane="main",
+                reason="分栏回执未通过，沿用三栏展示。",
+                status="unresolved",
             )
             for row in rows
         ],
@@ -152,24 +173,32 @@ def apply_layout(batch, rows, plan, *, shortened=None):
         plan.input_sha256 != fingerprint(rows)
         or len(by_id) != len(plan.decisions)
         or by_id.keys() != {row["id"] for row in rows}
-        or shortened.keys() != {item.id for item in plan.decisions if item.brief_outcome == "compressed"}
+        or shortened.keys()
+        != {item.id for item in plan.decisions if item.brief_outcome == "compressed"}
         or any(
-            by_id[card_id].lane != "brief" or set(fields) != set(FIELDS)
+            by_id[card_id].lane != "brief"
+            or set(fields) != set(FIELDS)
             or any(not isinstance(value, str) or not value.strip() for value in fields.values())
             for card_id, fields in shortened.items()
         )
         or any(
             by_id[row["id"]].status != "judged" or not fits_brief(shortened.get(row["id"], row))
-            for row in rows if by_id[row["id"]].lane == "brief"
+            for row in rows
+            if by_id[row["id"]].lane == "brief"
         )
     ):
         raise ValueError("Report layout does not match the checked display entries")
     for raw in batch.cards:
         card_id = raw["card_id"] if "card_id" in raw else raw["event"]["event_id"]
         if card_id in by_id:
-            raw["display_content"].update(shortened.get(card_id, {}), presentation=by_id[card_id].lane)
+            raw["display_content"].update(
+                shortened.get(card_id, {}), presentation=by_id[card_id].lane
+            )
     for card in batch.pending_cards:
         if card.card_id in by_id:
-            card.content = card.content.model_copy(update={
-                **shortened.get(card.card_id, {}), "presentation": by_id[card.card_id].lane,
-            })
+            card.content = card.content.model_copy(
+                update={
+                    **shortened.get(card.card_id, {}),
+                    "presentation": by_id[card.card_id].lane,
+                }
+            )

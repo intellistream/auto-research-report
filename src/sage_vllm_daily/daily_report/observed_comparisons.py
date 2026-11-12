@@ -10,26 +10,35 @@ from sage_vllm_daily.review.rules import extract_numbers
 _SENTENCE = re.compile(r"[^。！？；\r\n]+")
 _COUNT = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 _RATIO = re.compile(rf"(?<![\d,/])({_COUNT})\s*/\s*({_COUNT})(?![\d,/])")
-_AWAKE_CONTROL = re.compile(r"\b(?:awake|non[- ]sleep(?:ing)?|never[- ]slept) control(?: run)?\b", re.I)
-_OUTPUTS = re.compile(r"\b(?:outputs?|tokens?)\b[^.\r\n]{0,65}\b(?:identical|match(?:es|ed)?)\b", re.I)
+_AWAKE_CONTROL = re.compile(
+    r"\b(?:awake|non[- ]sleep(?:ing)?|never[- ]slept) control(?: run)?\b", re.I
+)
+_OUTPUTS = re.compile(
+    r"\b(?:outputs?|tokens?)\b[^.\r\n]{0,65}\b(?:identical|match(?:es|ed)?)\b", re.I
+)
 _DISPLAY_OUTPUT_MATCH = re.compile(r"输出|结果|词元")
 _DISPLAY_AWAKE_CONTROL = re.compile(
     r"(?:持续|始终|保持)?(?:唤醒|清醒|常醒|未休眠|未睡眠|不休眠)(?:的|组|态|状态)?[^。！？；]{0,8}对照"
     r"|对照[^。！？；]{0,12}(?:保持唤醒|未休眠|不休眠|清醒)"
 )
 _DISPLAY_WITHIN_SLEEP = re.compile(r"(?:同一次|本次)?(?:睡眠|休眠|唤醒)前后")
-_QUALITY_NAME = r"(?<![A-Za-z\d])(?:GSM8K|MMLU(?:-Pro)?|GPQA|HumanEval|AIME(?:\s*\d{4})?)(?![A-Za-z\d])"
+_QUALITY_NAME = (
+    r"(?<![A-Za-z\d])(?:GSM8K|MMLU(?:-Pro)?|GPQA|HumanEval|AIME(?:\s*\d{4})?)(?![A-Za-z\d])"
+)
 _QUALITY = re.compile(_QUALITY_NAME, re.I)
 _SCORES_BY_VARIANT = re.compile(
     rf"(?P<metric>{_QUALITY_NAME})"
     r"[^()\r\n]{0,80}\(\s*(?P<baseline>\d+(?:\.\d+)?)\s*%\s+before\s*[;,]"
-    r"(?P<arms>[^()\r\n]{1,130})\s+after\s*\)", re.I,
+    r"(?P<arms>[^()\r\n]{1,130})\s+after\s*\)",
+    re.I,
 )
 _PERCENT_ARM = re.compile(r"(\d+(?:\.\d+)?)\s*%\s+([A-Za-z][A-Za-z\d-]*)")
 _UNCHANGED = re.compile(r"不变|一致|持平|没有(?:变化|下降)|未(?:变|下降)")
 _UNCERTAIN = re.compile(r"(?:不足以|无法|不能|不可)[^，。；]{0,24}(?:不变|一致|持平)")
 _COLD_REQUEST = re.compile(r"\bfirst cold\b[^.!?\r\n]{0,55}\b(?:prompt|request)\b", re.I)
-_STARTUP_ZH = re.compile(r"启动(?:耗时|时间|时延)|(?:冷启动|引擎启动|服务启动)[^，。；]{0,8}(?:由|从)")
+_STARTUP_ZH = re.compile(
+    r"启动(?:耗时|时间|时延)|(?:冷启动|引擎启动|服务启动)[^，。；]{0,8}(?:由|从)"
+)
 _DURATION_SCALE = {"s": Decimal(1000), "ms": Decimal(1), "us": Decimal("0.001")}
 _FACTOR = r"\d{1,4}(?:\.\d{1,6})?"
 _BETWEEN = r"(?:至|到|[–—~～-])"
@@ -103,15 +112,23 @@ def _source_speedups(sources):
         text = source.replace("*", "")
         for result in _FASTER_LATENCY.finditer(text):
             action = result["action"].casefold()
-            batch = _FASTER_BATCH.match(text[result.end():])
-            yield "decoder" if action == "decode" else action, _factor_range(result), (
-                (int(batch["tokens"].replace(",", "")), _factor_range(batch)) if batch else None
+            batch = _FASTER_BATCH.match(text[result.end() :])
+            yield (
+                "decoder" if action == "decode" else action,
+                _factor_range(result),
+                ((int(batch["tokens"].replace(",", "")), _factor_range(batch)) if batch else None),
             )
 
 
 def _factor_edit(display, match, source_speedups):
-    action = next(((kind, label) for kind, pattern, label in _SPEED_ACTIONS
-                   if re.fullmatch(pattern, match["action"] or "")), None)
+    action = next(
+        (
+            (kind, label)
+            for kind, pattern, label in _SPEED_ACTIONS
+            if re.fullmatch(pattern, match["action"] or "")
+        ),
+        None,
+    )
     if action is None:
         return None
     kind, label = action
@@ -158,14 +175,23 @@ def repair_speedup_direction(display, sources):
     source_speedups = tuple(_source_speedups(sources)) if factors else ()
     edits = [edit for match in factors if (edit := _factor_edit(display, match, source_speedups))]
     if drops:
-        pairs = {_paired_duration(pair) for source in sources for pair in _PAIRED_DURATION.finditer(source)}
+        pairs = {
+            _paired_duration(pair)
+            for source in sources
+            for pair in _PAIRED_DURATION.finditer(source)
+        }
         for match in drops:
             before, after = _paired_duration(match)
             reported = Decimal(match["percent"])
             if not before > after >= 0 or (before, after) not in pairs:
                 continue
             reduction = 100 * (before - after) / before
-            if reduction.quantize(Decimal(1).scaleb(reported.as_tuple().exponent), rounding=ROUND_HALF_UP) == reported:
+            if (
+                reduction.quantize(
+                    Decimal(1).scaleb(reported.as_tuple().exponent), rounding=ROUND_HALF_UP
+                )
+                == reported
+            ):
                 approximate = "约" if match["approx"] or match["post_approx"] else ""
                 edits.append((*match.span("change"), f"降幅{approximate} {match['percent']}%"))
     for start, end, text in sorted(edits, reverse=True):
@@ -174,19 +200,30 @@ def repair_speedup_direction(display, sources):
 
 
 def _ratios(text):
-    return {tuple(int(value.replace(",", "")) for value in match.groups()) for match in _RATIO.finditer(text)}
+    return {
+        tuple(int(value.replace(",", "")) for value in match.groups())
+        for match in _RATIO.finditer(text)
+    }
 
 
 def _durations(text):
-    return {number.value * _DURATION_SCALE[number.unit] for number in extract_numbers(text)
-            if number.unit in _DURATION_SCALE}
+    return {
+        number.value * _DURATION_SCALE[number.unit]
+        for number in extract_numbers(text)
+        if number.unit in _DURATION_SCALE
+    }
 
 
 def _awake_comparisons(display, catalog):
     # A count alone never identifies a run. Consider only exact output-count
     # statements and leave competing comparator explanations to the reviewer.
-    clauses = [match[0] for match in _SENTENCE.finditer(display)
-               if _DISPLAY_OUTPUT_MATCH.search(match[0]) and _UNCHANGED.search(match[0]) and _ratios(match[0])]
+    clauses = [
+        match[0]
+        for match in _SENTENCE.finditer(display)
+        if _DISPLAY_OUTPUT_MATCH.search(match[0])
+        and _UNCHANGED.search(match[0])
+        and _ratios(match[0])
+    ]
     if not clauses:
         return
     awake, other = defaultdict(list), set()
@@ -201,7 +238,9 @@ def _awake_comparisons(display, catalog):
                     other.add(count)
     for clause in clauses:
         for count in sorted(_ratios(clause) - other):
-            if not awake[count] or (_DISPLAY_AWAKE_CONTROL.search(clause) and not _DISPLAY_WITHIN_SLEEP.search(clause)):
+            if not awake[count] or (
+                _DISPLAY_AWAKE_CONTROL.search(clause) and not _DISPLAY_WITHIN_SLEEP.search(clause)
+            ):
                 continue
             numerator, denominator = count
             yield ObservationIssue(
@@ -216,7 +255,11 @@ def _paired_score_scope(display, catalog):
     for sentence in _SENTENCE.finditer(display):
         previous = ""
         for clause in re.split(r"[，,]", sentence[0]):
-            if _QUALITY.search(clause) and _UNCHANGED.search(clause) and not _UNCERTAIN.search(clause):
+            if (
+                _QUALITY.search(clause)
+                and _UNCHANGED.search(clause)
+                and not _UNCERTAIN.search(clause)
+            ):
                 setting = previous if previous.strip().endswith(("下", "时")) else ""
                 clauses.append((clause, setting, _durations(sentence[0])))
             previous = clause
@@ -225,7 +268,9 @@ def _paired_score_scope(display, catalog):
     for row in catalog.values():
         raw = row["quote"]
         for match in _SCORES_BY_VARIANT.finditer(raw):
-            arms = [(Decimal(score), variant) for score, variant in _PERCENT_ARM.findall(match["arms"])]
+            arms = [
+                (Decimal(score), variant) for score, variant in _PERCENT_ARM.findall(match["arms"])
+            ]
             if len(arms) < 2 or len({variant.casefold() for _, variant in arms}) != len(arms):
                 continue
             baseline = Decimal(match["baseline"])
@@ -235,14 +280,22 @@ def _paired_score_scope(display, catalog):
                 continue
             paired_durations = _durations(raw)
             for clause, setting, display_times in clauses:
-                if match["metric"].casefold() not in {m[0].casefold() for m in _QUALITY.finditer(clause)}:
+                if match["metric"].casefold() not in {
+                    m[0].casefold() for m in _QUALITY.finditer(clause)
+                }:
                     continue
                 # The paired readings tie the displayed claim to this same test.
                 if len(paired_durations) < 2 or not paired_durations <= display_times:
                     continue
-                names = {variant for _, variant in arms if re.search(
-                    rf"(?<![A-Za-z\d_-]){re.escape(variant)}(?![A-Za-z\d_-])", setting + clause, re.I,
-                )}
+                names = {
+                    variant
+                    for _, variant in arms
+                    if re.search(
+                        rf"(?<![A-Za-z\d_-]){re.escape(variant)}(?![A-Za-z\d_-])",
+                        setting + clause,
+                        re.I,
+                    )
+                }
                 if names and names <= unchanged:
                     continue
                 yield ObservationIssue(
@@ -253,7 +306,11 @@ def _paired_score_scope(display, catalog):
 
 
 def _request_timing_scope(display, catalog):
-    timings = [_durations(match[0]) for match in _SENTENCE.finditer(display) if _STARTUP_ZH.search(match[0])]
+    timings = [
+        _durations(match[0])
+        for match in _SENTENCE.finditer(display)
+        if _STARTUP_ZH.search(match[0])
+    ]
     if not timings:
         return
     requests, other = [], set()

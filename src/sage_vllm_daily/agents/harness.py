@@ -380,7 +380,12 @@ class LLMClient:
             return self._complete(role, messages, budget, tools=tools, require_json=require_json)
         except ModelRateLimited as error:
             delay = error.retry_after
-            if not retry_rate_limit or delay is None or delay > 45 or delay + 1 >= budget.remaining_seconds:
+            if (
+                not retry_rate_limit
+                or delay is None
+                or delay > 45
+                or delay + 1 >= budget.remaining_seconds
+            ):
                 raise
             time.sleep(delay)
         return self._complete(role, messages, budget, tools=tools, require_json=require_json)
@@ -449,7 +454,11 @@ class LLMClient:
                 if self._opencode_session:
                     opencode_usage["http_status"] = response.status_code
                 if response.status_code == 429:
-                    retry_after = response.headers.get("Retry-After", "").strip() if self._opencode_session else ""
+                    retry_after = (
+                        response.headers.get("Retry-After", "").strip()
+                        if self._opencode_session
+                        else ""
+                    )
                     delay = None
                     if re.fullmatch(r"[0-9]{1,8}", retry_after):
                         delay = int(retry_after)
@@ -535,7 +544,9 @@ class LLMClient:
             else:
                 if choice.get("finish_reason") == "length":
                     status = "output_truncated"
-                    raise _OutputTruncated("Model response did not finish normally: generation limit reached")
+                    raise _OutputTruncated(
+                        "Model response did not finish normally: generation limit reached"
+                    )
                 if choice.get("finish_reason") != "stop":
                     raise HarnessError(
                         "Model response did not finish normally; draft was not produced"
@@ -601,8 +612,14 @@ class LLMClient:
 
 
 class AgentHarness:
-    def __init__(self, client: LLMClient, *, max_retries: int = 1, retry_schema: bool = True,
-                 retry_truncated: bool = False):
+    def __init__(
+        self,
+        client: LLMClient,
+        *,
+        max_retries: int = 1,
+        retry_schema: bool = True,
+        retry_truncated: bool = False,
+    ):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
         self.client = client
@@ -662,11 +679,13 @@ class AgentHarness:
             except _OutputTruncated:
                 if not self.retry_truncated or attempt >= self.max_retries:
                     raise
-                messages.append({
-                    "role": "user",
-                    "content": "上一稿到达输出上限。保持同一结构和原文依据，重新输出完整 JSON。"
-                    "问题、机制各一句，效果只保留关键对照或定性结果。限制最多两条，引用使用段 ID。",
-                })
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "上一稿到达输出上限。保持同一结构和原文依据，重新输出完整 JSON。"
+                        "问题、机制各一句，效果只保留关键对照或定性结果。限制最多两条，引用使用段 ID。",
+                    }
+                )
                 continue
             except _InvalidFinalJSON as error:
                 self._retry_invalid_json(error, messages, attempt)
@@ -755,7 +774,10 @@ class AgentHarness:
         for _ in range(max_steps):
             try:
                 response = self.client.complete(
-                    role, messages, budget, tools=definitions if native and not final_only else None,
+                    role,
+                    messages,
+                    budget,
+                    tools=definitions if native and not final_only else None,
                     retry_rate_limit=False,
                 )
             except _InvalidFinalJSON as error:

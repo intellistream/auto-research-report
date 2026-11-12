@@ -207,7 +207,9 @@ def run_daily_report(
             from sage_vllm_daily.retrieval.storage import replay_collection
 
             source_collection_path = Path(source_collection_path)
-            digest = hashlib.sha256((source_collection_path / "manifest.json").read_bytes()).hexdigest()
+            digest = hashlib.sha256(
+                (source_collection_path / "manifest.json").read_bytes()
+            ).hexdigest()
             if inventory is not None and inventory.get("collection_manifest_sha256") != digest:
                 raise ValueError("Reader source archive differs from the original collection")
             source_collection = replay_collection(source_collection_path)
@@ -217,8 +219,15 @@ def run_daily_report(
         from sage_vllm_daily.daily_report.generation import ReplayGenerator
 
         if direct_reader_writing and (inventory is None or source_collection is None):
-            raise ValueError("Direct reader writing requires the original merged inventory and source archive")
-        verify_reader = verify_reader or reader_checkpoint is not None or direct_reader_writing or compact_report
+            raise ValueError(
+                "Direct reader writing requires the original merged inventory and source archive"
+            )
+        verify_reader = (
+            verify_reader
+            or reader_checkpoint is not None
+            or direct_reader_writing
+            or compact_report
+        )
         replayed = getattr(generator, "responses", {})
         replay_body = replayed.get("body_selection")
         replay_layout = replayed.get("report_layout")
@@ -227,11 +236,15 @@ def run_daily_report(
         if replay_layout is not None and (reader_writer is None or input_path.suffix != ".jsonl"):
             raise ValueError("Compact report requires the production reader projection")
         if verify_reader and (
-            reader_writer is None or input_path.suffix != ".jsonl" or source_collection is None
+            reader_writer is None
+            or input_path.suffix != ".jsonl"
+            or source_collection is None
             or not hasattr(generator, "audit_reader_entry")
             or (isinstance(generator, ReplayGenerator) and not replay_reader)
         ):
-            raise ValueError("Reader verification requires production cards and the source archive, with receipts in replay mode")
+            raise ValueError(
+                "Reader verification requires production cards and the source archive, with receipts in replay mode"
+            )
         if (select_report_body or body_history_path is not None) and (
             input_path.suffix != ".jsonl" or allow_legacy_analysis or day is None
         ):
@@ -253,8 +266,11 @@ def run_daily_report(
             write_json(output / "writing-audit.json", writing_audit)
             manifest["writing_failures"] = sum(r.get("status") == "failed" for r in writing_audit)
             manifest["handoff_mode"] = (
-                "source_bound_reader" if direct_reader_writing
-                else "legacy_analysis" if allow_legacy_analysis else "strict_writer"
+                "source_bound_reader"
+                if direct_reader_writing
+                else "legacy_analysis"
+                if allow_legacy_analysis
+                else "strict_writer"
             )
             reader_view = (
                 bool(getattr(generator, "reader_view", False)) and not allow_legacy_analysis
@@ -329,7 +345,11 @@ def run_daily_report(
                 select_effects=select_effects if hasattr(generator, "select_effects") else None,
                 polish_entry=polish_entry if hasattr(generator, "polish_entry") else None,
                 ground_pending=ground_pending if hasattr(generator, "ground_pending") else None,
-                polish_title=(polish_title if reader_writer is None and hasattr(generator, "polish_title") else None),
+                polish_title=(
+                    polish_title
+                    if reader_writer is None and hasattr(generator, "polish_title")
+                    else None
+                ),
                 reader_view=reader_view,
                 plain_chinese=plain_chinese,
                 edit_pending=reader_writer is None,
@@ -392,21 +412,30 @@ def run_daily_report(
             if keep_limit_context:
                 responses["reader_limit_context"] = True
             archived = archived_reader_sources(
-                source_collection, day, original_cards,
+                source_collection,
+                day,
+                original_cards,
                 keep_dispatch=getattr(generator, "reader_dispatch_evidence", False),
                 keep_limit_context=keep_limit_context,
             )
             protect_benchmarks = not isinstance(generator, ReplayGenerator)
             audit_reader = getattr(generator, "audit_reader_entry", None)
-            if not (verify_reader or replay_layout is not None or replay_reader) or (
-                isinstance(generator, ReplayGenerator) and "reader_delivery" not in generator.responses
-            ) or (not isinstance(generator, ReplayGenerator) and source_collection is None):
+            if (
+                not (verify_reader or replay_layout is not None or replay_reader)
+                or (
+                    isinstance(generator, ReplayGenerator)
+                    and "reader_delivery" not in generator.responses
+                )
+                or (not isinstance(generator, ReplayGenerator) and source_collection is None)
+            ):
                 audit_reader = None
             if audit_reader is not None:
                 responses["reader_delivery"] = {}
                 if not isinstance(generator, ReplayGenerator):
                     generator.source_bound_overview = True
-            resume_writer = getattr(generator, "draft_reader_entry", None) if audit_reader is not None else None
+            resume_writer = (
+                getattr(generator, "draft_reader_entry", None) if audit_reader is not None else None
+            )
             resume_review = getattr(generator, "resume_reader_review", None)
             cached_entries, cached_reviews = {}, {}
             if reader_checkpoint is not None:
@@ -415,7 +444,10 @@ def run_daily_report(
                 checkpoint_path = Path(reader_checkpoint)
                 if not checkpoint_path.is_dir():
                     raise ValueError("Reader checkpoint directory does not exist")
-                for filename, target in (("reader-entries.json", cached_entries), ("reader-delivery.json", cached_reviews)):
+                for filename, target in (
+                    ("reader-entries.json", cached_entries),
+                    ("reader-delivery.json", cached_reviews),
+                ):
                     candidate = checkpoint_path / filename
                     if candidate.exists():
                         value = json.loads(candidate.read_text(encoding="utf-8-sig"))
@@ -439,7 +471,10 @@ def run_daily_report(
                         return None
                     fields = record["final"]
                     replay_reader_review(
-                        record["receipt"], fields, sources, current_provenance_check=True,
+                        record["receipt"],
+                        fields,
+                        sources,
+                        current_provenance_check=True,
                         headline_actions=getattr(generator, "reader_headline_actions", False),
                     )
                     if repeated_method(fields) or not all(
@@ -462,8 +497,10 @@ def run_daily_report(
                 if cached is not None:
                     fields = dict(cached["final"])
                 elif (
-                    isinstance(generator, ModelGenerator) and isinstance(previous, dict)
-                    and previous.get("status") == "needs_revision" and previous.get("local_repair_issues")
+                    isinstance(generator, ModelGenerator)
+                    and isinstance(previous, dict)
+                    and previous.get("status") == "needs_revision"
+                    and previous.get("local_repair_issues")
                     and rejected_reader_claims(checkpoint, sources)
                 ):
                     # Restart writing after an exhausted local repair, while keeping the
@@ -472,8 +509,8 @@ def run_daily_report(
                     manifest["reader_regenerated_after_rejection"] = (
                         manifest.get("reader_regenerated_after_rejection", 0) + 1
                     )
-                elif (
-                    entry.get("source_sha256") == sources_sha256 and isinstance(entry.get("fields"), dict)
+                elif entry.get("source_sha256") == sources_sha256 and isinstance(
+                    entry.get("fields"), dict
                 ):
                     seed = {}
                     for key in FIELDS:
@@ -494,7 +531,9 @@ def run_daily_report(
                                 fields = dict(reader_writer(card_id, sources, existing=fields))
                             else:
                                 fields = dict(reader_writer(card_id, sources)) | fields
-                        manifest["reader_reused_fields"] += sum(fields.get(key) == text for key, text in seed.items())
+                        manifest["reader_reused_fields"] += sum(
+                            fields.get(key) == text for key, text in seed.items()
+                        )
                     else:
                         fields = dict(reader_writer(card_id, sources))
                 else:
@@ -506,14 +545,19 @@ def run_daily_report(
                 ):
                     fields["effects_and_limits"] = benchmark.render()
                     diagnostics["reader_benchmarks"][card_id] = {
-                        "metric": benchmark.metric, "condition": benchmark.condition,
-                        "readings": benchmark.readings, "limit": benchmark.limit,
+                        "metric": benchmark.metric,
+                        "condition": benchmark.condition,
+                        "readings": benchmark.readings,
+                        "limit": benchmark.limit,
                         "sources": [ref.model_dump(mode="json") for ref in benchmark.sources],
                     }
                 responses["reader_entries"][card_id] = {
-                    "source_sha256": sources_sha256, "fields": fields,
+                    "source_sha256": sources_sha256,
+                    "fields": fields,
                 }
-                write_json(output / "reader-entries.json", cached_entries | responses["reader_entries"])
+                write_json(
+                    output / "reader-entries.json", cached_entries | responses["reader_entries"]
+                )
                 return fields
 
             def audit_entry(card_id, fields, sources):
@@ -523,11 +567,15 @@ def run_daily_report(
                     final, receipt = dict(cached["final"]), cached["receipt"]
                     manifest["reader_reused_reviews"] += 1
                 elif resume_review is not None and card_id in cached_reviews:
-                    final, receipt = resume_review(card_id, fields, sources, cached_reviews[card_id])
+                    final, receipt = resume_review(
+                        card_id, fields, sources, cached_reviews[card_id]
+                    )
                 else:
                     final, receipt = audit_reader(card_id, fields, sources)
                 responses["reader_delivery"][card_id] = {
-                    "draft_sha256": reader_source_hash(fields), "final": final, "receipt": receipt,
+                    "draft_sha256": reader_source_hash(fields),
+                    "final": final,
+                    "receipt": receipt,
                 }
                 previous = cached_reviews.get(card_id)
                 placement = previous.get("placement") if isinstance(previous, dict) else None
@@ -538,19 +586,26 @@ def run_daily_report(
                         pass
                     else:
                         responses["reader_delivery"][card_id]["placement"] = placement
-                write_json(output / "reader-delivery.json", cached_reviews | responses["reader_delivery"])
+                write_json(
+                    output / "reader-delivery.json", cached_reviews | responses["reader_delivery"]
+                )
                 manifest["reader_entries_completed"] = len(responses["reader_delivery"])
                 write_json(output / "manifest.json", manifest)
                 return final
 
             blockers = apply_reader_projection(
-                batch, original_cards, archived, write_reader, protect_benchmarks=protect_benchmarks,
+                batch,
+                original_cards,
+                archived,
+                write_reader,
+                protect_benchmarks=protect_benchmarks,
                 audit=audit_entry if audit_reader is not None else None,
             )
             diagnostics["reader_blockers"] = blockers
             if blockers:
                 diagnostics["reader_writer_findings"] = [
-                    row for row in getattr(generator, "fallbacks", [])
+                    row
+                    for row in getattr(generator, "fallbacks", [])
                     if row.get("stage", "").removeprefix("reader-entry:") in blockers
                 ]
             save_diagnostics()
@@ -564,12 +619,17 @@ def run_daily_report(
             }
             if blockers or unverified:
                 if batch.pr_outcomes is not None:
-                    write_json(output / "candidate-outcomes.json", [r.model_dump(mode="json") for r in batch.pr_outcomes])
+                    write_json(
+                        output / "candidate-outcomes.json",
+                        [r.model_dump(mode="json") for r in batch.pr_outcomes],
+                    )
             if blockers:
                 raise ValueError("Reader prose could not be sourced for all displayed entries")
             if unverified:
                 manifest["semantic_quality"] = "reader_entries_need_review"
-                raise ReportCheckFailed("direct_reader_verification_incomplete", {"entries": unverified})
+                raise ReportCheckFailed(
+                    "direct_reader_verification_incomplete", {"entries": unverified}
+                )
             if direct_reader_writing:
                 confirm_location = getattr(generator, "confirm_reader_section", None)
                 if confirm_location is not None:
@@ -581,12 +641,16 @@ def run_daily_report(
                     if item.source_type == "paper" or card_id not in reader_audit_sources:
                         continue
                     card = original_cards.get(card_id)
-                    assignment = card.report_section if card is not None else failed_sections.get(card_id)
+                    assignment = (
+                        card.report_section if card is not None else failed_sections.get(card_id)
+                    )
                     if assignment is not None and assignment.status == "confirmed":
                         continue
                     sources = reader_audit_sources[card_id]
-                    prior = replayed.get("reader_delivery", {}).get(card_id, {}) if replay_reader else (
-                        cached_reviews.get(card_id, {})
+                    prior = (
+                        replayed.get("reader_delivery", {}).get(card_id, {})
+                        if replay_reader
+                        else (cached_reviews.get(card_id, {}))
                     )
                     receipt = prior.get("placement") if isinstance(prior, dict) else None
                     chapter = None
@@ -604,9 +668,15 @@ def run_daily_report(
                             if replay_reader:
                                 raise
                     if chapter is None and confirm_location is not None:
-                        candidate = assignment.section_id if assignment and assignment.status == "proposed" else None
+                        candidate = (
+                            assignment.section_id
+                            if assignment and assignment.status == "proposed"
+                            else None
+                        )
                         receipt = confirm_location(
-                            card_id, item.content.original_title or item.content.title_zh, sources,
+                            card_id,
+                            item.content.original_title or item.content.title_zh,
+                            sources,
                             candidate=candidate if candidate != "papers" else None,
                         )
                         if receipt is not None:
@@ -614,16 +684,24 @@ def run_daily_report(
                         else:
                             unresolved_locations.add(card_id)
                             responses["reader_delivery"][card_id]["placement"] = {
-                                "status": "unconfirmed", "source_sha256": reader_source_hash(sources),
+                                "status": "unconfirmed",
+                                "source_sha256": reader_source_hash(sources),
                             }
                     if chapter is not None:
-                        item.content = item.content.model_copy(update={
-                            "chapter": chapter, "diagram_nodes": [chapter], "location_basis": "reader_verified",
-                        })
+                        item.content = item.content.model_copy(
+                            update={
+                                "chapter": chapter,
+                                "diagram_nodes": [chapter],
+                                "location_basis": "reader_verified",
+                            }
+                        )
                         placements[card_id] = receipt
                         responses["reader_delivery"][card_id]["placement"] = receipt
                     if chapter is not None or card_id in unresolved_locations:
-                        write_json(output / "reader-delivery.json", cached_reviews | responses["reader_delivery"])
+                        write_json(
+                            output / "reader-delivery.json",
+                            cached_reviews | responses["reader_delivery"],
+                        )
                 if placements or unresolved_locations or confirm_location is not None:
                     diagnostics["reader_placement_unresolved"] = sorted(unresolved_locations)
                     manifest["reader_placements_verified"] = len(placements)
@@ -647,7 +725,8 @@ def run_daily_report(
             layout = LayoutPlan.model_validate(replay_layout)
             brief_records = replayed.get("brief_delivery", {})
             if brief_records.keys() != {
-                item.id for item in layout.decisions
+                item.id
+                for item in layout.decisions
                 if item.brief_outcome in {"compressed", "compression_unverified"}
             }:
                 raise ValueError("Brief review records do not match the layout")
@@ -662,9 +741,11 @@ def run_daily_report(
                 receipt = record["receipt"]
                 replay_reader_review(receipt, final, reader_audit_sources[card_id])
                 if (
-                    receipt["status"] != "verified" or original["receipt"]["status"] != "verified"
+                    receipt["status"] != "verified"
+                    or original["receipt"]["status"] != "verified"
                     or final["title_zh"] != original["final"]["title_zh"]
-                    or not set(reader_key_facts(original["receipt"])) <= set(reader_key_facts(receipt))
+                    or not set(reader_key_facts(original["receipt"]))
+                    <= set(reader_key_facts(receipt))
                 ):
                     raise ValueError("Brief lacks original fact coverage")
                 shortened[card_id] = {key: final[key] for key in BRIEF_FIELDS}
@@ -678,7 +759,8 @@ def run_daily_report(
             manifest["brief_entries"] = sum(item.lane == "brief" for item in layout.decisions)
             manifest["brief_compressed"] = len(shortened)
             manifest["brief_retained_main"] = sum(
-                item.brief_outcome in {"source_unverified", "compression_unverified"} for item in layout.decisions
+                item.brief_outcome in {"source_unverified", "compression_unverified"}
+                for item in layout.decisions
             )
             manifest["layout_unresolved"] = sum(
                 item.status == "unresolved" for item in layout.decisions
@@ -691,20 +773,28 @@ def run_daily_report(
             if direct_reader_writing:
                 # The input records upstream handoff. The output ledger follows the
                 # verified prose that will actually be displayed.
-                manifest["upstream_pending_cards"] = sum(row.status == "pending" for row in outcomes)
+                manifest["upstream_pending_cards"] = sum(
+                    row.status == "pending" for row in outcomes
+                )
                 verified = {
-                    card_id for card_id, record in responses["reader_delivery"].items()
+                    card_id
+                    for card_id, record in responses["reader_delivery"].items()
                     if record["receipt"]["status"] == "verified"
                 }
                 outcomes = [
-                    row.model_copy(update={
-                        "status": "included",
-                        "reason": "已按归档原文完成读者稿核对并入稿",
-                    })
-                    if row.status == "pending" and (
+                    row.model_copy(
+                        update={
+                            "status": "included",
+                            "reason": "已按归档原文完成读者稿核对并入稿",
+                        }
+                    )
+                    if row.status == "pending"
+                    and (
                         row.candidate.event_id
                         or f"github:{row.candidate.repository}#{row.candidate.pr_number}"
-                    ) in verified else row
+                    )
+                    in verified
+                    else row
                     for row in outcomes
                 ]
             write_json(
@@ -736,15 +826,15 @@ def run_daily_report(
                 status = decision["receipt"]["status"] if decision else "unverified"
                 if decision and (
                     card.content.body is not None
-                    or decision["receipt"]["fields_sha256"] != reader_source_hash({
-                        key: getattr(card.content, key) for key in FIELDS
-                    })
+                    or decision["receipt"]["fields_sha256"]
+                    != reader_source_hash({key: getattr(card.content, key) for key in FIELDS})
                 ):
                     raise ValueError("Display prose changed after reader review")
                 counts[status] += 1
             manifest["reader_delivery"] = counts
             manifest["semantic_quality"] = (
-                "reader_entries_verified" if cards and counts["verified"] == len(cards)
+                "reader_entries_verified"
+                if cards and counts["verified"] == len(cards)
                 else "reader_entries_need_review"
             )
         write_json(output / "normalized-cards.json", [c.model_dump(mode="json") for c in cards])
@@ -759,7 +849,8 @@ def run_daily_report(
             if c.source_type != "paper"
         ]
         manifest["provisional_locations"] = sum(
-            c.card_id in unresolved_locations or c.content.location_basis in {"title_hint", "default_scheduling"}
+            c.card_id in unresolved_locations
+            or c.content.location_basis in {"title_hint", "default_scheduling"}
             for c in cards
         )
         if unresolved_locations:
@@ -793,36 +884,63 @@ def run_daily_report(
             from sage_vllm_daily.daily_report.reader_delivery import reader_method_reference
 
             for card_id, record in responses.get("reader_delivery", {}).items():
-                reference = reader_method_reference(record["receipt"], record["final"], reader_audit_sources[card_id])
+                reference = reader_method_reference(
+                    record["receipt"], record["final"], reader_audit_sources[card_id]
+                )
                 if reference is None:
                     continue
-                excerpts = list(dict.fromkeys(
-                    ref["quote"] for ref in reference["citations"] if len(ref["quote"]) <= 1600
-                ))[:2]
-                summary_methods[card_id] = {"optimization": reference["text"], "method_excerpts": excerpts}
-        report = assemble(batch, generator, checkpoint=checkpoint,
-                          reader_mode=reader_writer is not None and input_path.suffix == ".jsonl",
-                          summary_methods=summary_methods)
+                excerpts = list(
+                    dict.fromkeys(
+                        ref["quote"] for ref in reference["citations"] if len(ref["quote"]) <= 1600
+                    )
+                )[:2]
+                summary_methods[card_id] = {
+                    "optimization": reference["text"],
+                    "method_excerpts": excerpts,
+                }
+        report = assemble(
+            batch,
+            generator,
+            checkpoint=checkpoint,
+            reader_mode=reader_writer is not None and input_path.suffix == ".jsonl",
+            summary_methods=summary_methods,
+        )
         generation_fallbacks = getattr(generator, "fallbacks", [])
         if "reader_delivery" in responses:
             overview_review = getattr(generator, "reader_summary_review", None)
             if overview_review is not None:
-                ordered = [entry.card.card_id for chapter in report.chapters
-                           for group in chapter.groups for entry in group.entries]
-                write_json(output / "reader-overview-review.json", {
-                    "paragraphs": overview_review,
-                    "sources": {f"s{i}": card_id for i, card_id in enumerate(ordered, 1)},
-                })
-            manifest["checks"]["reader_overview_sources"] = "passed" if overview_review else "not_assessed"
+                ordered = [
+                    entry.card.card_id
+                    for chapter in report.chapters
+                    for group in chapter.groups
+                    for entry in group.entries
+                ]
+                write_json(
+                    output / "reader-overview-review.json",
+                    {
+                        "paragraphs": overview_review,
+                        "sources": {f"s{i}": card_id for i, card_id in enumerate(ordered, 1)},
+                    },
+                )
+            manifest["checks"]["reader_overview_sources"] = (
+                "passed" if overview_review else "not_assessed"
+            )
             if overview_review:
                 manifest["checks"]["reader_overview_theme_sentences"] = (
-                    "incomplete" if any(row.get("lead_verified") is False for row in overview_review) else "passed"
+                    "incomplete"
+                    if any(row.get("lead_verified") is False for row in overview_review)
+                    else "passed"
                 )
-            if cards and getattr(generator, "source_bound_overview", False) and (
-                manifest["checks"].get("reader_overview_theme_sentences") != "passed"
-                or any(
-                    row.get("stage") == "daily-summary:bound" and row.get("reason") == "summary_verified_subset"
-                    for row in generation_fallbacks
+            if (
+                cards
+                and getattr(generator, "source_bound_overview", False)
+                and (
+                    manifest["checks"].get("reader_overview_theme_sentences") != "passed"
+                    or any(
+                        row.get("stage") == "daily-summary:bound"
+                        and row.get("reason") == "summary_verified_subset"
+                        for row in generation_fallbacks
+                    )
                 )
             ):
                 manifest["semantic_quality"] = "reader_overview_needs_review"
@@ -874,7 +992,8 @@ def run_daily_report(
                 else "completed_program_checks"
             )
         if manifest["title_failures"] or manifest["semantic_quality"] in {
-            "reader_overview_needs_review", "reader_locations_need_review",
+            "reader_overview_needs_review",
+            "reader_locations_need_review",
         }:
             manifest["status"] = "partial_draft"
     except Exception as error:

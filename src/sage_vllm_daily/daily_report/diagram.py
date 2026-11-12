@@ -37,8 +37,10 @@ def compact_labels(labels):
             ranges[-1][2] = number
         else:
             ranges.append([prefix, number, number])
-    return [f"{prefix}{first}" if first == last else f"{prefix}{first}–{prefix}{last}"
-            for prefix, first, last in ranges]
+    return [
+        f"{prefix}{first}" if first == last else f"{prefix}{first}–{prefix}{last}"
+        for prefix, first, last in ranges
+    ]
 
 
 def expand_display_labels(tokens, limit):
@@ -84,7 +86,9 @@ def rows_for(value, slot):
         if weighted_width("  ".join([*wrapped[-1], label]), size) > width:
             wrapped.append([])
         wrapped[-1].append(label)
-    if len(wrapped) > len(ys) or any(weighted_width("  ".join(row), size) > width for row in wrapped):
+    if len(wrapped) > len(ys) or any(
+        weighted_width("  ".join(row), size) > width for row in wrapped
+    ):
         raise ValueError(slot + ": labels do not fit the fixed area; master was not modified")
     return wrapped
 

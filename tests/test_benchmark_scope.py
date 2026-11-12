@@ -14,16 +14,20 @@ from sage_vllm_daily.daily_report.reader_delivery import (
     unreported_comparison_context,
 )
 
-_SERVING_SETUP = "| Parameter | Value |\n| --- | --- |\n| Max Concurrency | 16 |\n| Output Length | 1 token |"
+_SERVING_SETUP = (
+    "| Parameter | Value |\n| --- | --- |\n| Max Concurrency | 16 |\n| Output Length | 1 token |"
+)
 _SERVING_RESULT = "| Metric | Baseline | Candidate |\n| --- | --- | --- |\n| Request Throughput (req/s) | 1.51 | 1.57 |"
 _FIXED_DISPLAY = "请求吞吐由每秒一点五一升至一点五七。该结果来自固定并发十六的短输出场景。"
 
 _PROFILE_SETUP = "vllm bench forward with dummy weights, rank 0 kernel profile, GPU us per forward:"
-_PROFILE_TABLE = "\n".join((
-    "| kernel | Large batch, main | This PR | Cached batch, main | This PR |",
-    "| --- | --- | --- | --- | --- |",
-    "| `prepare_inputs` (x40) | 1517 | 948 | 761 | 492 |",
-))
+_PROFILE_TABLE = "\n".join(
+    (
+        "| kernel | Large batch, main | This PR | Cached batch, main | This PR |",
+        "| --- | --- | --- | --- | --- |",
+        "| `prepare_inputs` (x40) | 1517 | 948 | 761 | 492 |",
+    )
+)
 _PROFILE_DISPLAY = "使用替代权重时，服务端每次前向少 0.27–0.57 毫秒。"
 
 
@@ -34,7 +38,9 @@ def test_profiled_kernel_delta_cannot_be_reported_as_whole_forward():
     assert issue is not None
     assert "prepare_inputs" in issue.note
     for citation in issue.citations:
-        assert sources[citation["source_id"]][citation["start"]:citation["end"]] == citation["quote"]
+        assert (
+            sources[citation["source_id"]][citation["start"] : citation["end"]] == citation["quote"]
+        )
     scoped = "使用替代权重时，每次前向的输入准备内核耗时少 0.27–0.57 毫秒。"
     assert unreported_comparison_context(scoped, catalog) is None
     scoped = "使用替代权重时，输入准备内核在每次前向中的耗时少 0.27–0.57 毫秒。"
@@ -58,19 +64,43 @@ def test_profile_comparison_can_be_omitted_only_with_a_separate_checked_result()
     body = f"Kernel microbenchmark: 1.4x faster.\n\n{_PROFILE_SETUP}\n\n{_PROFILE_TABLE}"
     _, catalog = review_passages({"body": body})
     main = "单卡微基准中输入准备内核快 1.4 倍。"
-    fields = {"title_zh": "加快输入准备", "problem": "准备耗时长。", "optimization": "改变分块。",
-              "effects_and_limits": main + _PROFILE_DISPLAY}
-    primary = {"kind": "result", "present": True, "display_field": "effects_and_limits",
-               "display_quote": main, "citations": [catalog["p1"]]}
-    boundary = {"kind": "boundary", "present": True, "display_field": "effects_and_limits",
-                "display_quote": _PROFILE_DISPLAY, "fact": _PROFILE_DISPLAY, "citations": [catalog["p2"]]}
-    receipt = {"fields": {key: {"ok": key != "effects_and_limits"} for key in fields},
-               "key_facts": [primary, boundary]}
-    assert remove_optional_profile_comparison(fields, receipt, catalog)["effects_and_limits"] == main
+    fields = {
+        "title_zh": "加快输入准备",
+        "problem": "准备耗时长。",
+        "optimization": "改变分块。",
+        "effects_and_limits": main + _PROFILE_DISPLAY,
+    }
+    primary = {
+        "kind": "result",
+        "present": True,
+        "display_field": "effects_and_limits",
+        "display_quote": main,
+        "citations": [catalog["p1"]],
+    }
+    boundary = {
+        "kind": "boundary",
+        "present": True,
+        "display_field": "effects_and_limits",
+        "display_quote": _PROFILE_DISPLAY,
+        "fact": _PROFILE_DISPLAY,
+        "citations": [catalog["p2"]],
+    }
+    receipt = {
+        "fields": {key: {"ok": key != "effects_and_limits"} for key in fields},
+        "key_facts": [primary, boundary],
+    }
+    assert (
+        remove_optional_profile_comparison(fields, receipt, catalog)["effects_and_limits"] == main
+    )
     same_trial = {**receipt, "key_facts": [{**primary, "citations": [catalog["p3"]]}, boundary]}
     assert remove_optional_profile_comparison(fields, same_trial, catalog) is None
     needed_boundary = {**boundary, "fact": "替代权重的输入准备内核在每次前向中计时。"}
-    assert remove_optional_profile_comparison(fields, {**receipt, "key_facts": [primary, needed_boundary]}, catalog) is None
+    assert (
+        remove_optional_profile_comparison(
+            fields, {**receipt, "key_facts": [primary, needed_boundary]}, catalog
+        )
+        is None
+    )
 
 
 def test_serving_setup_qualifies_only_its_own_reported_comparison():
@@ -81,8 +111,14 @@ def test_serving_setup_qualifies_only_its_own_reported_comparison():
     issue = configured_concurrency_conflict(_FIXED_DISPLAY, catalog)
     assert issue.qualified_display == _FIXED_DISPLAY.replace("固定并发十六", "并发上限为十六")
     assert [ref["quote"] for ref in issue.citations] == [_SERVING_SETUP, _SERVING_RESULT]
-    assert configured_concurrency_conflict(_FIXED_DISPLAY.replace("固定并发十六", "并发16"), catalog) is None
-    assert configured_concurrency_conflict(_FIXED_DISPLAY.replace("一点五七", "一点六七"), catalog) is None
+    assert (
+        configured_concurrency_conflict(_FIXED_DISPLAY.replace("固定并发十六", "并发16"), catalog)
+        is None
+    )
+    assert (
+        configured_concurrency_conflict(_FIXED_DISPLAY.replace("一点五七", "一点六七"), catalog)
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -120,8 +156,15 @@ def test_reader_replaces_fixed_concurrency_before_independent_review():
     }
     reply = {
         "fields": {key: {"ok": True, "citations": ["p2"]} for key in fields},
-        "key_facts": [{"kind": "result", "present": True, "citations": ["p2"], "display_refs": ["d4"],
-                       "fact": "请求吞吐由每秒1.51升至1.57。"}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p2"],
+                "display_refs": ["d4"],
+                "fact": "请求吞吐由每秒1.51升至1.57。",
+            }
+        ],
     }
     initial = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert initial["status"] == "needs_revision"
@@ -129,7 +172,10 @@ def test_reader_replaces_fixed_concurrency_before_independent_review():
     initial["fields"]["effects_and_limits"]["ok"] = True
     with pytest.raises(ValueError, match="comparison condition"):
         replay_reader_review(initial, fields, sources, current_provenance_check=True)
-    fixed = {**fields, "effects_and_limits": _FIXED_DISPLAY.replace("固定并发十六", "并发上限为十六")}
+    fixed = {
+        **fields,
+        "effects_and_limits": _FIXED_DISPLAY.replace("固定并发十六", "并发上限为十六"),
+    }
 
     class Reviewer(ModelGenerator):
         def _generate(self, prompt, payload, identity, **kwargs):
@@ -139,7 +185,9 @@ def test_reader_replaces_fixed_concurrency_before_independent_review():
 
     final, audit = Reviewer(None).audit_reader_entry("case", fields, sources)
     assert final == fixed and audit["status"] == "verified"
-    assert any(row["quote"] == _SERVING_SETUP for row in audit["fields"]["effects_and_limits"]["citations"])
+    assert any(
+        row["quote"] == _SERVING_SETUP for row in audit["fields"]["effects_and_limits"]["citations"]
+    )
 
 
 def citation(axis, *, repeated=False, second_axis=False):
@@ -147,17 +195,23 @@ def citation(axis, *, repeated=False, second_axis=False):
     extra_divider = " --- |" if second_axis else ""
     extra_cell = " 2 |" if second_axis else ""
     first, second = ("+2.1%", "+3.4%") if repeated else ("+0.6%", "+1.9%")
-    table = "\n".join((
-        f"| Method | {axis} |{extra_header} main | this PR | Delta |",
-        f"| --- | --- |{extra_divider} --- | --- | --- |",
-        f"| A | 16 |{extra_cell} 100 | 102.1 | **+2.1%** |",
-        f"| B | 16 |{extra_cell} 100 | 103.4 | **+3.4%** |",
-        f"| A | 32 |{extra_cell} 100 | 100.6 | {first} |",
-        f"| B | 32 |{extra_cell} 100 | 101.9 | {second} |",
-    ))
+    table = "\n".join(
+        (
+            f"| Method | {axis} |{extra_header} main | this PR | Delta |",
+            f"| --- | --- |{extra_divider} --- | --- | --- |",
+            f"| A | 16 |{extra_cell} 100 | 102.1 | **+2.1%** |",
+            f"| B | 16 |{extra_cell} 100 | 103.4 | **+3.4%** |",
+            f"| A | 32 |{extra_cell} 100 | 100.6 | {first} |",
+            f"| B | 32 |{extra_cell} 100 | 101.9 | {second} |",
+        )
+    )
     prefix = "Setup\r\n\r\n"
     quote = prefix + table + "\r\n\r\nSeparate validation."
-    return {"source_id": "versioned-body", "start": 40, "end": 40 + len(quote), "quote": quote}, table, prefix
+    return (
+        {"source_id": "versioned-body", "start": 40, "end": 40 + len(quote), "quote": quote},
+        table,
+        prefix,
+    )
 
 
 @pytest.mark.parametrize(
@@ -178,8 +232,10 @@ def test_result_pair_keeps_the_shared_setting_from_its_table(header, display_nam
     assert issue.value == "16"
     assert issue.display_clause == "分离部署中分别快2.1%和3.4%"
     assert issue.citation == {
-        "source_id": source["source_id"], "start": source["start"] + len(prefix),
-        "end": source["start"] + len(prefix) + len(table), "quote": table,
+        "source_id": source["source_id"],
+        "start": source["start"] + len(prefix),
+        "end": source["start"] + len(prefix) + len(table),
+        "quote": table,
     }
 
 
@@ -204,7 +260,9 @@ def test_bare_scope_must_attach_to_the_same_pair_in_the_fact():
     fact = "批处理上限32时单卡提高0.6%和1.9%；一预填一解码实例上16时分别为2.1%和3.4%。"
     issue = unbound_table_scope(fact, display, [source])
     assert issue.display_clause == "一预填一解码实例上分别为2.1%和3.4%"
-    assert unbound_table_scope(fact.replace("实例上16时", "实例上并发16时"), display, [source]) is None
+    assert (
+        unbound_table_scope(fact.replace("实例上16时", "实例上并发16时"), display, [source]) is None
+    )
     assert unbound_table_scope(fact.replace("实例上16时", "实例上"), display, [source]) is None
 
 
@@ -235,18 +293,33 @@ def test_named_groups_bind_a_table_pair_even_if_the_model_review_ignores_it():
     }
     reply = {
         "fields": {key: {"ok": True, "citations": ["p2"]} for key in fields},
-        "key_facts": [{"kind": "result", "present": True, "citations": ["p2"], "display_refs": ["d4"],
-                       "fact": "并发32时，A和B分别快0.6%和1.9%。"}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p2"],
+                "display_refs": ["d4"],
+                "fact": "并发32时，A和B分别快0.6%和1.9%。",
+            }
+        ],
     }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "needs_revision"
-    assert {key for key, row in receipt["fields"].items() if not row["ok"]} == {"effects_and_limits"}
+    assert {key for key, row in receipt["fields"].items() if not row["ok"]} == {
+        "effects_and_limits"
+    }
     assert "并发数为 16" in receipt["fields"]["effects_and_limits"]["note"]
-    fixed = {**fields, "effects_and_limits": fields["effects_and_limits"].replace("另一组中", "并发16时")}
+    fixed = {
+        **fields,
+        "effects_and_limits": fields["effects_and_limits"].replace("另一组中", "并发16时"),
+    }
     accepted = bind_reader_review(reply, fixed, sources, catalog=catalog)
     assert accepted["status"] == "verified"
     replay_reader_review(accepted, fixed, sources, current_provenance_check=True)
-    assert unbound_table_scope("", fields["effects_and_limits"].replace("A和B", "其他实现"), [source]) is None
+    assert (
+        unbound_table_scope("", fields["effects_and_limits"].replace("A和B", "其他实现"), [source])
+        is None
+    )
     expected = fields["effects_and_limits"].replace("另一组中", "并发数为 16 时，另一组中")
 
     class Reviewer(ModelGenerator):
@@ -275,8 +348,10 @@ def test_ambiguous_tables_do_not_assign_a_setting(options):
 
 
 def test_explicit_older_table_owns_rounded_readings_until_the_display_names_its_version():
-    note = ("Follow-up checks passed on CPU. The GPU results below cover `abcdef1`; "
-            "serving and performance validation for these follow-ups remain **TODO**.")
+    note = (
+        "Follow-up checks passed on CPU. The GPU results below cover `abcdef1`; "
+        "serving and performance validation for these follow-ups remain **TODO**."
+    )
     setup = "- Candidate: this PR at `abcdef12345`."
     table = (
         "| Batch | Input throughput delta | TTFT change |\n"
@@ -299,11 +374,16 @@ def test_explicit_older_table_owns_rounded_readings_until_the_display_names_its_
     assert not unreported_comparison_context("后续修改前的对照中，" + claim, catalog)
     assert not unreported_comparison_context("在提交 abcdef1 的对照中，" + claim, catalog)
     assert unreported_comparison_context("和旧版本相比，" + claim, catalog)
-    assert not unreported_comparison_context(claim, review_passages({"body": body + "\n\n" + table})[1])
     assert not unreported_comparison_context(
-        claim, review_passages({"body": body.replace("abcdef12345", "fffdeea987")})[1],
+        claim, review_passages({"body": body + "\n\n" + table})[1]
     )
-    assert not unreported_comparison_context(claim, review_passages({"note": note, "other": setup + "\n\n" + table})[1])
+    assert not unreported_comparison_context(
+        claim,
+        review_passages({"body": body.replace("abcdef12345", "fffdeea987")})[1],
+    )
+    assert not unreported_comparison_context(
+        claim, review_passages({"note": note, "other": setup + "\n\n" + table})[1]
+    )
 
 
 def test_not_rerun_notice_does_not_qualify_a_separate_comparison():
@@ -311,7 +391,9 @@ def test_not_rerun_notice_does_not_qualify_a_separate_comparison():
     header = "| Case | Throughput delta | TTFT change |\n|---|---:|---:|\n"
     old_table = header + "| 4 | +26.7% | -11.8% |"
     new_table = header + "| 4 | +12.6% | -4.5% |"
-    catalog = review_passages({"body": "\n\n".join((note, old_table, "## Follow-up", new_table))})[1]
+    catalog = review_passages({"body": "\n\n".join((note, old_table, "## Follow-up", new_table))})[
+        1
+    ]
 
     assert unreported_comparison_context("吞吐提高 26.7%，首词等待缩短 11.8%。", catalog)
     assert not unreported_comparison_context("吞吐提高 12.6%，首词等待缩短 4.5%。", catalog)
@@ -332,17 +414,15 @@ def test_pre_refactor_benchmark_binds_rounded_latencies_across_its_setup():
     assert "来自重构前的版本" in issue.qualified_display
     assert not earlier_table_scope(issue.qualified_display, catalog)
     assert not earlier_table_scope(
-        claim, review_passages({"body": "\n\n".join((note, setup, "### Current rerun", table))})[1],
+        claim,
+        review_passages({"body": "\n\n".join((note, setup, "### Current rerun", table))})[1],
     )
     assert not earlier_table_scope(claim.replace("秒", "毫秒"), catalog)
 
 
 def test_exact_earlier_revision_with_an_unversioned_copy_requires_review():
     note = "These rows were measured at `abcdef1`; re-measure these results at the current head."
-    table = (
-        "| Batch | Throughput delta | TTFT change |\n|---|---:|---:|\n"
-        "| 8 | +31.6% | -17.8% |"
-    )
+    table = "| Batch | Throughput delta | TTFT change |\n|---|---:|---:|\n| 8 | +31.6% | -17.8% |"
     body = "\n\n".join((note, table, "## Another section", table))
     offset = body.rindex(table)
     sources = {"archive:body": body, f"archive:body:chars:{offset}-{len(body)}": table}
@@ -360,14 +440,27 @@ def test_exact_earlier_revision_with_an_unversioned_copy_requires_review():
     limited = earlier_table_scope(partial, catalog)
     assert "最后一项读数" in limited.note
     assert limited.qualified_display is None
-    assert earlier_table_scope("吞吐提升 31.6%；首词等待下降的 17.8% 读数来自较早版本 abcdef1。", catalog) == limited
-    assert earlier_table_scope("吞吐提升 31.6%；首词等待下降 17.8% 来自较早版本 abcdef1。", catalog) == limited
-    assert earlier_table_scope("吞吐提升 31.6%；较早版本 abcdef1 中首词等待下降 17.8%。", catalog) == limited
+    assert (
+        earlier_table_scope(
+            "吞吐提升 31.6%；首词等待下降的 17.8% 读数来自较早版本 abcdef1。", catalog
+        )
+        == limited
+    )
+    assert (
+        earlier_table_scope("吞吐提升 31.6%；首词等待下降 17.8% 来自较早版本 abcdef1。", catalog)
+        == limited
+    )
+    assert (
+        earlier_table_scope("吞吐提升 31.6%；较早版本 abcdef1 中首词等待下降 17.8%。", catalog)
+        == limited
+    )
     assert not earlier_table_scope(partial.replace("该读数", "这组读数"), catalog)
     assert not earlier_table_scope("在较早版本 abcdef1 的实测中，" + partial, catalog)
     assert not earlier_table_scope(partial.replace("31.6%", "70.5%"), catalog)
     assert earlier_table_scope(display + "另外测了并发 16。这些读数来自早期提交 abcdef1。", catalog)
-    assert earlier_table_scope("当前提交实测，" + display + "这些读数来自早期提交 abcdef1。", catalog)
+    assert earlier_table_scope(
+        "当前提交实测，" + display + "这些读数来自早期提交 abcdef1。", catalog
+    )
     assert earlier_table_scope("本次提交实测，" + display, catalog).qualified_display is None
     first_end = len(note) + 2 + len(table)
     alias = {f"archive:body:chars:0-{first_end}": body[:first_end]}
@@ -383,14 +476,27 @@ def test_only_same_explicit_build_can_share_a_duplicated_tables_version():
     display = "吞吐提升 31.6%，首词等待下降 17.8%。"
 
     def catalog_for(version):
-        body = "\n\n".join((first, "## Validation", "All benchmark runs used this build with:",
-                           f"- Feature commit: `{version}`", "### Serving", table))
+        body = "\n\n".join(
+            (
+                first,
+                "## Validation",
+                "All benchmark runs used this build with:",
+                f"- Feature commit: `{version}`",
+                "### Serving",
+                table,
+            )
+        )
         return review_passages({"body": body})[1]
 
     consistent = earlier_table_scope(display, catalog_for("abcdef1234"))
     assert "较早版本（abcdef1）" in consistent.qualified_display
     assert not earlier_table_scope(consistent.qualified_display, catalog_for("abcdef1234"))
     assert not earlier_table_scope(display, catalog_for("1234567abc"))
-    assert not earlier_table_scope(display, review_passages({
-        "body": note + "\n\n## Separate current trial\n\n" + table,
-    })[1])
+    assert not earlier_table_scope(
+        display,
+        review_passages(
+            {
+                "body": note + "\n\n## Separate current trial\n\n" + table,
+            }
+        )[1],
+    )

@@ -76,8 +76,12 @@ def test_assembly_uses_the_checked_method_for_summary_without_replacing_display_
     inputs = []
     generator.summarize_reader = lambda entries: (inputs.extend(entries), replies["summary"])[1]
     result = assemble(
-        batch, generator, reader_mode=True,
-        summary_methods={first.card_id: {"optimization": method, "method_excerpts": ["Exact source excerpt."]}},
+        batch,
+        generator,
+        reader_mode=True,
+        summary_methods={
+            first.card_id: {"optimization": method, "method_excerpts": ["Exact source excerpt."]}
+        },
     )
     assert result == original
     assert len(inputs) == len(adapt_cards(batch))
@@ -91,19 +95,29 @@ def test_compact_layout_decides_before_shortening_and_retains_unverified_long_pr
 
     batch, _ = fixture()
     for raw in batch.cards:
-        raw["display_content"] = {**raw["report_content"], "effects_and_limits": "效果与适用边界。" * 40}
+        raw["display_content"] = {
+            **raw["report_content"],
+            "effects_and_limits": "效果与适用边界。" * 40,
+        }
     rows = layout_rows(batch)
     first, second, third, *_ = (row["id"] for row in rows)
     eligible = {first, second, third}
     rows = [row for row in rows if row["id"] in eligible]
     attempts = []
-    brief = {"problem": "会重复搬运已有的缓存块。", "optimization": "改成只传缺失的缓存块。",
-             "effects_and_limits": "已有块可直接使用，验证范围为单机。"}
+    brief = {
+        "problem": "会重复搬运已有的缓存块。",
+        "optimization": "改成只传缺失的缓存块。",
+        "effects_and_limits": "已有块可直接使用，验证范围为单机。",
+    }
 
     def ask(phase, pending):
         assert phase == "report_layout_editorial"
         assert [row["id"] for row in pending] == ["r1", "r2", "r3"]
-        return {"decisions": [{"id": row["id"], "lane": "brief", "reason": "仅影响局部路径。"} for row in pending]}
+        return {
+            "decisions": [
+                {"id": row["id"], "lane": "brief", "reason": "仅影响局部路径。"} for row in pending
+            ]
+        }
 
     def shorten(row):
         attempts.append(row["id"])
@@ -111,7 +125,11 @@ def test_compact_layout_decides_before_shortening_and_retains_unverified_long_pr
 
     plan = plan_layout(rows, ask, shorten=shorten, verified_ids={first, second})
     assert attempts == [first, second]
-    assert [d.brief_outcome for d in plan.decisions] == ["compressed", "compression_unverified", "source_unverified"]
+    assert [d.brief_outcome for d in plan.decisions] == [
+        "compressed",
+        "compression_unverified",
+        "source_unverified",
+    ]
     with pytest.raises(ValueError, match="does not match"):
         apply_layout(batch, rows, plan)
     apply_layout(batch, rows, plan, shortened={first: brief})
@@ -132,9 +150,11 @@ def test_reader_brief_uses_display_width_before_its_fact_review(monkeypatch, wid
         "problem": "旧路径每轮计算缓存索引。" * 6,
         "optimization": "将可复用索引写入缓存。" * 6,
         "effects_and_limits": (
-            "部署采用单机八卡和半精度计算。" * 8 if wide
+            "部署采用单机八卡和半精度计算。" * 8
+            if wide
             else "测量组为 Qwen3.5-122B-A10B 和 H100 NVL，" * 3
-        ) + result,
+        )
+        + result,
     }
     assert sum(map(len, candidate.values())) > BRIEF_HAN_TARGET
     facts = [{"kind": "boundary", "fact": result}]
@@ -152,7 +172,9 @@ def test_reader_brief_uses_display_width_before_its_fact_review(monkeypatch, wid
 
     monkeypatch.setattr(generator, "_generate", generate)
     monkeypatch.setattr(generator, "audit_reader_entry", audit)
-    final, receipt = generator.compress_reader_entry("width", fields, {"status": "verified", "key_facts": facts}, {})
+    final, receipt = generator.compress_reader_entry(
+        "width", fields, {"status": "verified", "key_facts": facts}, {}
+    )
     if wide:
         assert final is None and receipt["reason"] == "reader_brief_length"
         assert calls == ["reader_brief"]
@@ -165,8 +187,12 @@ def test_reader_brief_uses_display_width_before_its_fact_review(monkeypatch, wid
 def test_reader_brief_requires_the_same_key_facts_in_the_shorter_text(monkeypatch, omits_boundary):
     generator = ModelGenerator(None)
     source = {"body": "Only missing blocks are copied. The test did not cover multiple hosts."}
-    fields = {"title_zh": "只传输缺失的缓存块", "problem": "旧路径会复制整份缓存。",
-              "optimization": "发送端只传接收端缺失的缓存块。", "effects_and_limits": "接收端可复用已有块，只验证了单机。"}
+    fields = {
+        "title_zh": "只传输缺失的缓存块",
+        "problem": "旧路径会复制整份缓存。",
+        "optimization": "发送端只传接收端缺失的缓存块。",
+        "effects_and_limits": "接收端可复用已有块，只验证了单机。",
+    }
     facts = [
         {"kind": "result", "fact": "接收端可复用已有缓存块"},
         {"kind": "boundary", "fact": "只验证了单机"},
@@ -177,18 +203,33 @@ def test_reader_brief_requires_the_same_key_facts_in_the_shorter_text(monkeypatc
         calls.append(prompt)
         assert payload["required_key_facts"] == facts
         if prompt == "reader_brief":
-            return json.dumps({"problem": "旧路径每次都复制整份缓存。", "optimization": "发送端只传缺失的块。",
-                               "effects_and_limits": "接收端复用已有缓存块，只验证了单机。"})
+            return json.dumps(
+                {
+                    "problem": "旧路径每次都复制整份缓存。",
+                    "optimization": "发送端只传缺失的块。",
+                    "effects_and_limits": "接收端复用已有缓存块，只验证了单机。",
+                }
+            )
         assert kwargs["role"] == "review"
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [{**fact, "present": True, "citations": ["p1"],
-                           "display_quote": payload["fields"]["effects_and_limits"]}
-                          for fact in (facts[:1] if omits_boundary else facts)],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [
+                    {
+                        **fact,
+                        "present": True,
+                        "citations": ["p1"],
+                        "display_quote": payload["fields"]["effects_and_limits"],
+                    }
+                    for fact in (facts[:1] if omits_boundary else facts)
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
-    final, receipt = generator.compress_reader_entry("pr1", fields, {"status": "verified", "key_facts": facts}, source)
+    final, receipt = generator.compress_reader_entry(
+        "pr1", fields, {"status": "verified", "key_facts": facts}, source
+    )
     if omits_boundary:
         assert final is None and receipt["reason"] == "reader_brief_required_facts_missing"
         assert len(calls) == 3
@@ -198,7 +239,9 @@ def test_reader_brief_requires_the_same_key_facts_in_the_shorter_text(monkeypatc
 
 
 @pytest.mark.parametrize("drops_boundary", [False, True])
-def test_reader_brief_keeps_verified_effect_and_rechecks_rewritten_fields(monkeypatch, drops_boundary):
+def test_reader_brief_keeps_verified_effect_and_rechecks_rewritten_fields(
+    monkeypatch, drops_boundary
+):
     generator = ModelGenerator(None)
     source = {"body": "Only missing blocks are copied. The test covered a single host."}
     effect = "接收端复用已有缓存块，只验证了单机。"
@@ -210,26 +253,39 @@ def test_reader_brief_keeps_verified_effect_and_rechecks_rewritten_fields(monkey
         "effects_and_limits": effect,
     }
     original_fact = {"kind": "boundary", "fact": boundary, "display_quote": "只验证了单机"}
-    result_fact = {"kind": "result", "fact": "接收端复用已有缓存块", "display_quote": "接收端复用已有缓存块"}
+    result_fact = {
+        "kind": "result",
+        "fact": "接收端复用已有缓存块",
+        "display_quote": "接收端复用已有缓存块",
+    }
     calls = []
 
     def generate(prompt, payload, identity, **kwargs):
         calls.append(prompt)
         if prompt == "reader_brief_compact":
             assert payload["required_in_rewrite"] == []
-            return json.dumps({"problem": "旧路径重复传输已有缓存。", "optimization": "发送端只传缺失的块。"})
+            return json.dumps(
+                {"problem": "旧路径重复传输已有缓存。", "optimization": "发送端只传缺失的块。"}
+            )
         assert prompt == "reader_delivery_review"
         assert kwargs["role"] == "review"
         assert payload["retained_fact_quotes"] == [original_fact]
         assert payload["fields"]["effects_and_limits"] == effect
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [{**fact, "present": True, "citations": ["p1"]}
-                          for fact in ([result_fact] if drops_boundary else [result_fact, original_fact])],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [
+                    {**fact, "present": True, "citations": ["p1"]}
+                    for fact in ([result_fact] if drops_boundary else [result_fact, original_fact])
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
-    original = {"status": "verified", "key_facts": [{**original_fact, "display_field": "effects_and_limits"}]}
+    original = {
+        "status": "verified",
+        "key_facts": [{**original_fact, "display_field": "effects_and_limits"}],
+    }
     final, receipt = generator.compress_reader_entry("missing-blocks", fields, original, source)
     if drops_boundary:
         assert final is None
@@ -240,9 +296,13 @@ def test_reader_brief_keeps_verified_effect_and_rechecks_rewritten_fields(monkey
 
 
 @pytest.mark.parametrize("restores_condition", [False, True])
-def test_reader_brief_retries_or_keeps_full_method_when_a_scope_clause_is_lost(monkeypatch, restores_condition):
+def test_reader_brief_retries_or_keeps_full_method_when_a_scope_clause_is_lost(
+    monkeypatch, restores_condition
+):
     generator = ModelGenerator(None)
-    source = {"body": "Use the prepared index when supplied. Without one, use the existing search path."}
+    source = {
+        "body": "Use the prepared index when supplied. Without one, use the existing search path."
+    }
     condition = "未提供索引时仍走原有查找"
     context = "采用行优先布局"
     effect = "已提供的索引可以直接使用。"
@@ -252,11 +312,19 @@ def test_reader_brief_retries_or_keeps_full_method_when_a_scope_clause_is_lost(m
         "optimization": f"收到索引时直接使用准备好的数据，省去逐项比对。{condition}。",
         "effects_and_limits": effect,
     }
-    fact = {"kind": "result", "fact": effect, "display_field": "effects_and_limits", "display_quote": effect}
+    fact = {
+        "kind": "result",
+        "fact": effect,
+        "display_field": "effects_and_limits",
+        "display_quote": effect,
+    }
     original = {
-        "status": "verified", "key_facts": [fact],
-        "fields": {key: {"ok": True, "citations": [{"source_id": "body"}]}
-                   for key in ("problem", "optimization")},
+        "status": "verified",
+        "key_facts": [fact],
+        "fields": {
+            key: {"ok": True, "citations": [{"source_id": "body"}]}
+            for key in ("problem", "optimization")
+        },
     }
     calls = []
 
@@ -265,8 +333,13 @@ def test_reader_brief_retries_or_keeps_full_method_when_a_scope_clause_is_lost(m
         assert prompt == "reader_brief_compact"
         assert payload["keep_scope_clauses"] == {"problem": [context], "optimization": [condition]}
         if identity.endswith(":0"):
-            return json.dumps({"problem": "旧路径总是重新查找。", "optimization": "直接使用已准备的索引。"})
-        assert payload["missing_scope_clauses"] == {"problem": [context], "optimization": [condition]}
+            return json.dumps(
+                {"problem": "旧路径总是重新查找。", "optimization": "直接使用已准备的索引。"}
+            )
+        assert payload["missing_scope_clauses"] == {
+            "problem": [context],
+            "optimization": [condition],
+        }
         method = f"直接使用索引；{condition}。" if restores_condition else "直接使用已准备的索引。"
         return json.dumps({"problem": f"{context}的旧路径总是重新查找。", "optimization": method})
 
@@ -289,9 +362,12 @@ def test_reader_brief_retries_or_keeps_full_method_when_a_scope_clause_is_lost(m
 
 def test_reader_draft_repairs_only_missing_fields_before_separate_audit(monkeypatch):
     generator = ModelGenerator(None)
-    fields = {"title_zh": "只传输缺失的缓存块", "problem": "工作进程会重复传输已有缓存块。",
-              "optimization": "发送端只传输接收端缺失的缓存块。",
-              "effects_and_limits": "接收端已有的缓存块可以直接复用。"}
+    fields = {
+        "title_zh": "只传输缺失的缓存块",
+        "problem": "工作进程会重复传输已有缓存块。",
+        "optimization": "发送端只传输接收端缺失的缓存块。",
+        "effects_and_limits": "接收端已有的缓存块可以直接复用。",
+    }
     calls = []
 
     def generate(prompt, payload, identity, **kwargs):
@@ -301,7 +377,9 @@ def test_reader_draft_repairs_only_missing_fields_before_separate_audit(monkeypa
             return json.dumps({key: value for key, value in fields.items() if key != "problem"})
         assert prompt == "reader_edit"
         assert payload["requested"] == ["problem"]
-        assert payload["approved"] == {key: value for key, value in fields.items() if key != "problem"}
+        assert payload["approved"] == {
+            key: value for key, value in fields.items() if key != "problem"
+        }
         return json.dumps({"problem": ["问题说明。" * 40, fields["problem"]]})
 
     monkeypatch.setattr(generator, "_generate", generate)
@@ -324,26 +402,38 @@ def test_reader_rewrites_invalid_method_from_source(monkeypatch, bad_method):
     def generate(prompt, payload, identity, **kwargs):
         if prompt == "reader_evidence":
             assert payload["requested"] == ["optimization"]
-            return json.dumps({"optimization": [
-                {"source_id": "s1", "quote": "only copies missing blocks"},
-                {"source_id": "s1", "quote": "fabricated claim about throughput"},
-                {"source_id": "s9", "quote": "only copies missing blocks"},
-            ]})
+            return json.dumps(
+                {
+                    "optimization": [
+                        {"source_id": "s1", "quote": "only copies missing blocks"},
+                        {"source_id": "s1", "quote": "fabricated claim about throughput"},
+                        {"source_id": "s9", "quote": "only copies missing blocks"},
+                    ]
+                }
+            )
         if prompt in {"reader_entry", "reader_edit"}:
             draft = {key: valid[key] for key in payload["requested"]}
             if not checked:
-                draft["optimization"] = valid.get(bad_method, "改动描述未通过自动核对，具体做法见来源。")
+                draft["optimization"] = valid.get(
+                    bad_method, "改动描述未通过自动核对，具体做法见来源。"
+                )
             else:
                 assert "sources" not in payload
                 assert payload["material"]["optimization"]["excerpts"] == [
                     {"source_id": "s1", "quote": "only copies missing blocks"},
                 ]
-                assert payload["approved"] == {k: v for k, v in valid.items() if k != "optimization"}
+                assert payload["approved"] == {
+                    k: v for k, v in valid.items() if k != "optimization"
+                }
             return json.dumps(draft)
         assert prompt in {"reader_review", "reader_effect_review"}
         checked.append(set(payload["claims"]))
-        return json.dumps({key: {"source_fact": text, "claim_fact": text, "ok": True,
-                                 "source_ids": ["s1"]} for key, text in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {"source_fact": text, "claim_fact": text, "ok": True, "source_ids": ["s1"]}
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.write_reader_entry("cache", {"body": source}) == valid
@@ -353,8 +443,11 @@ def test_reader_rewrites_invalid_method_from_source(monkeypatch, bad_method):
 def test_reader_repairs_measurement_scope_with_original_evidence(monkeypatch):
     generator = ModelGenerator(None)
     source = "The baseline is 20 ms.\n```python\nprint('repro')\n```\nThe new cache helper takes 15 ms. The end-to-end latency was unchanged."
-    accepted = {"title_zh": "缩短缓存准备的等待时间", "problem": "旧缓存准备每次等待共享队列。",
-                "optimization": "缓存准备改为复用已有的槽位。"}
+    accepted = {
+        "title_zh": "缩短缓存准备的等待时间",
+        "problem": "旧缓存准备每次等待共享队列。",
+        "optimization": "缓存准备改为复用已有的槽位。",
+    }
     bad = "端到端延迟由 20 毫秒降至 15 毫秒。"
     good = "缓存准备耗时从 20 毫秒降至 15 毫秒，端到端延迟没有变化。"
 
@@ -364,24 +457,43 @@ def test_reader_repairs_measurement_scope_with_original_evidence(monkeypatch):
             return json.dumps({"effects_and_limits": bad})
         if prompt == "reader_evidence":
             assert "print" in payload["sources"]["s1"]
-            return json.dumps({"effects_and_limits": [
-                {"source_id": "s1", "quote": "The new cache helper takes 15 ms."},
-            ]})
+            return json.dumps(
+                {
+                    "effects_and_limits": [
+                        {"source_id": "s1", "quote": "The new cache helper takes 15 ms."},
+                    ]
+                }
+            )
         if prompt == "reader_edit":
-            assert payload["material"]["effects_and_limits"]["issue"] == "将端到端改为缓存准备，端到端没有变化。"
+            assert (
+                payload["material"]["effects_and_limits"]["issue"]
+                == "将端到端改为缓存准备，端到端没有变化。"
+            )
             return json.dumps({"effects_and_limits": [bad, good]})
         assert prompt == "reader_effect_review" and payload["sources"]["s1"] == source
-        assert payload["source_notes"] == [{
-            "problem": accepted["problem"], "optimization": accepted["optimization"],
-        }]
-        return json.dumps({key: {"source_fact": "缓存准备耗时下降", "claim_fact": claim,
-                                "ok": claim == good, "source_ids": ["s1"],
-                                "correction": "将端到端改为缓存准备，端到端没有变化。"}
-                           for key, claim in payload["claims"].items()})
+        assert payload["source_notes"] == [
+            {
+                "problem": accepted["problem"],
+                "optimization": accepted["optimization"],
+            }
+        ]
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": "缓存准备耗时下降",
+                    "claim_fact": claim,
+                    "ok": claim == good,
+                    "source_ids": ["s1"],
+                    "correction": "将端到端改为缓存准备，端到端没有变化。",
+                }
+                for key, claim in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.write_reader_entry("cache", {"body": source}, existing=accepted) == {
-        **accepted, "effects_and_limits": good,
+        **accepted,
+        "effects_and_limits": good,
     }
 
 
@@ -392,17 +504,27 @@ def test_reader_prefers_the_changed_runtime_path_over_support_files_and_imports(
     new_kernel = {"filename": "csrc/fused/kernel.cu", "patch": "+new()"}
     dispatch = {
         "filename": "vllm/worker/attention.py",
-        "patch": "@@ imports\n+from .kernel import new\n" + " context\n" * 270 + "@@ dispatch\n-old()\n+new()",
+        "patch": "@@ imports\n+from .kernel import new\n"
+        + " context\n" * 270
+        + "@@ dispatch\n-old()\n+new()",
     }
-    assert sorted([setup, new_kernel, dispatch], key=_reader_patch_rank) == [dispatch, new_kernel, setup]
+    assert sorted([setup, new_kernel, dispatch], key=_reader_patch_rank) == [
+        dispatch,
+        new_kernel,
+        setup,
+    ]
     assert _reader_patch_excerpt(dispatch["patch"]) == "@@ dispatch\n-old()\n+new()"
 
 
 def test_reader_keeps_all_hunks_when_the_complete_patch_fits():
     from sage_vllm_daily.daily_report.reader import _reader_patch_excerpt
 
-    old_and_new = "@@ -1 +1 @@\n-from pydantic import Field\n+from pydantic import Field, WrapValidator\n"
-    runtime = "@@ -21,0 +22,2 @@\n+    validate = WrapValidator(check_input)\n+    return validate\n"
+    old_and_new = (
+        "@@ -1 +1 @@\n-from pydantic import Field\n+from pydantic import Field, WrapValidator\n"
+    )
+    runtime = (
+        "@@ -21,0 +22,2 @@\n+    validate = WrapValidator(check_input)\n+    return validate\n"
+    )
     patch = old_and_new + runtime
     assert _reader_patch_excerpt(patch) == patch
 
@@ -413,7 +535,9 @@ def test_reader_keeps_a_small_runtime_helper_with_the_setting_that_calls_it():
     definition = "@@ -2,1 +2,4 @@\n+def tile_width(group):\n+    return math.gcd(group, 4)\n \n"
     use = "@@ -20,1 +23,2 @@ def launch():\n+    width=tile_width(group),\n \n"
     unrelated = "@@ -25,1 +29,3 @@\n+def description():\n+    return 'new path'\n \n"
-    primary = "@@ -35,45 +41,45 @@ def compute():\n" + ("-    old_load(index)\n+    new_load(index)\n" * 70)
+    primary = "@@ -35,45 +41,45 @@ def compute():\n" + (
+        "-    old_load(index)\n+    new_load(index)\n" * 70
+    )
     patch = definition + use + unrelated + primary
 
     original = _reader_patch_excerpt(patch)
@@ -430,9 +554,15 @@ def test_reader_rejects_review_comments_as_problem_prose():
 
     evidence = ("For FP16 the cache allocates 1024 bytes per slot at head size 256.",)
     assert reader_field_issue("problem", "旧稿把单卡的测量写成了普遍容量上限。", evidence)
-    assert reader_field_issue("effects_and_limits", "原稿所称的服务改善只有单卡测量支持。", evidence)
-    assert reader_field_issue("effects_and_limits", "两组各有一次失败，不能写成“均无失败”。", evidence)
-    assert reader_field_issue("problem", "采用半精度缓存时，每个位置需要较多显存。", evidence) is None
+    assert reader_field_issue(
+        "effects_and_limits", "原稿所称的服务改善只有单卡测量支持。", evidence
+    )
+    assert reader_field_issue(
+        "effects_and_limits", "两组各有一次失败，不能写成“均无失败”。", evidence
+    )
+    assert (
+        reader_field_issue("problem", "采用半精度缓存时，每个位置需要较多显存。", evidence) is None
+    )
 
 
 def test_reader_distinguishes_candidate_scores_from_log_probabilities():
@@ -453,45 +583,70 @@ def test_reader_distinguishes_candidate_scores_from_log_probabilities():
     assert reader_field_issue("effects_and_limits", "草稿的对数概率另行核对。", mixed) is None
     assert paragraph("为本卡保留草稿对数缓存。", mixed) == "为本卡保留草稿候选分数缓存。"
     assert paragraph("草稿的对数概率另行核对。", mixed) == "草稿的对数概率另行核对。"
-    assert paragraph("每步复制一份单精度对数张量。", typed_source) == "每步复制一份单精度候选分数张量。"
+    assert (
+        paragraph("每步复制一份单精度对数张量。", typed_source)
+        == "每步复制一份单精度候选分数张量。"
+    )
     assert paragraph("保存对数几率。", ("Compute log odds from logits.",)) == "保存对数几率。"
     assert reader_field_issue("title_zh", "直接用 BF16 分数筛选候选", typed_source) is None
-    assert reader_field_issue(
-        "optimization", "只计算候选词的对数概率。", ("Compute log probabilities.",)
-    ) is None
+    assert (
+        reader_field_issue(
+            "optimization", "只计算候选词的对数概率。", ("Compute log probabilities.",)
+        )
+        is None
+    )
     assert paragraph("投机解码沿用已有配置。") == "推测解码沿用已有配置。"
 
 
 def test_reader_retries_incomplete_review_without_rewriting(monkeypatch):
     generator = ModelGenerator(None)
-    draft = {"title_zh": "预热时保留已分配缓存", "problem": "旧路径在预热后重新申请缓存。",
-             "optimization": "将预热申请的缓存交给实际请求使用。",
-             "effects_and_limits": "即时执行仍沿用原路径，CUDA 图复用预热缓存。"}
+    draft = {
+        "title_zh": "预热时保留已分配缓存",
+        "problem": "旧路径在预热后重新申请缓存。",
+        "optimization": "将预热申请的缓存交给实际请求使用。",
+        "effects_and_limits": "即时执行仍沿用原路径，CUDA 图复用预热缓存。",
+    }
     calls = []
 
     def generate(prompt, payload, identity, **_kwargs):
         calls.append(prompt)
         if prompt == "reader_entry":
-            return json.dumps({**draft, "effects_and_limits": "eager仍沿用原路径，CUDA Graph复用预热缓存。"})
+            return json.dumps(
+                {**draft, "effects_and_limits": "eager仍沿用原路径，CUDA Graph复用预热缓存。"}
+            )
         assert prompt in {"reader_review", "reader_effect_review"}
         claims = payload["claims"]
         if identity.endswith(":retry"):
             assert claims == {"effects_and_limits": draft["effects_and_limits"]}
         else:
             claims = {key: value for key, value in claims.items() if key != "effects_and_limits"}
-        return json.dumps({key: {"source_fact": text, "claim_fact": text, "ok": True,
-                                 "source_ids": ["s1"]} for key, text in claims.items()})
+        return json.dumps(
+            {
+                key: {"source_fact": text, "claim_fact": text, "ok": True, "source_ids": ["s1"]}
+                for key, text in claims.items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
-    assert generator.write_reader_entry("cache", {"body": "The graph uses the warmup cache."}) == draft
-    assert calls == ["reader_entry", "reader_review", "reader_effect_review", "reader_effect_review"]
+    assert (
+        generator.write_reader_entry("cache", {"body": "The graph uses the warmup cache."}) == draft
+    )
+    assert calls == [
+        "reader_entry",
+        "reader_review",
+        "reader_effect_review",
+        "reader_effect_review",
+    ]
 
 
 def test_reader_recovers_a_missing_comparison_after_behavior_retry(monkeypatch):
     generator = ModelGenerator(None)
     source = "The old release took 120 ms; the immediately preceding release took 90 ms; this PR takes 65 ms."
-    accepted = {"title_zh": "预热后复用已有缓存", "problem": "旧路径每次重新申请缓存。",
-                "optimization": "将预热申请的缓存交给后续请求。"}
+    accepted = {
+        "title_zh": "预热后复用已有缓存",
+        "problem": "旧路径每次重新申请缓存。",
+        "optimization": "将预热申请的缓存交给后续请求。",
+    }
     partial = "测试中加载耗时从 120 毫秒缩短到 65 毫秒。"
     complete = "同一加载测试中，更早版本耗时 120 毫秒，上一版 90 毫秒，本次为 65 毫秒。"
 
@@ -504,22 +659,37 @@ def test_reader_recovers_a_missing_comparison_after_behavior_retry(monkeypatch):
             assert "90 毫秒" in payload["correction"]
             return json.dumps({"effects_and_limits": [complete, partial]})
         if prompt == "reader_effect_review":
-            return json.dumps({key: {"source_fact": source, "claim_fact": text, "ok": text == complete,
-                                    "source_ids": ["s1"], "correction": "补上直接上一版的 90 毫秒。"}
-                               for key, text in payload["claims"].items()})
+            return json.dumps(
+                {
+                    key: {
+                        "source_fact": source,
+                        "claim_fact": text,
+                        "ok": text == complete,
+                        "source_ids": ["s1"],
+                        "correction": "补上直接上一版的 90 毫秒。",
+                    }
+                    for key, text in payload["claims"].items()
+                }
+            )
         return json.dumps({"effects_and_limits": partial})
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.write_reader_entry("cache", {"body": source}, existing=accepted) == {
-        **accepted, "effects_and_limits": complete,
+        **accepted,
+        "effects_and_limits": complete,
     }
 
 
 def test_reader_prefers_a_reviewed_measurement_over_a_behavior_only_draft(monkeypatch):
     generator = ModelGenerator(None)
-    source = "On an A100, benchmark latency was 120 ms before the change and 85 ms after the change."
-    accepted = {"title_zh": "预热后复用已有缓存", "problem": "旧路径每次重新申请缓存。",
-                "optimization": "将预热申请的缓存交给后续请求。"}
+    source = (
+        "On an A100, benchmark latency was 120 ms before the change and 85 ms after the change."
+    )
+    accepted = {
+        "title_zh": "预热后复用已有缓存",
+        "problem": "旧路径每次重新申请缓存。",
+        "optimization": "将预热申请的缓存交给后续请求。",
+    }
     behavior = "后续请求可以复用预热时分配的缓存。"
     measured = "在 A100 的测试中，延迟由 120 毫秒降到 85 毫秒。"
     reviewed = []
@@ -531,13 +701,23 @@ def test_reader_prefers_a_reviewed_measurement_over_a_behavior_only_draft(monkey
             return json.dumps({"effects_and_limits": ["延迟降到原来的 1.42 倍。", measured]})
         assert prompt == "reader_effect_review"
         reviewed.extend(payload["claims"].values())
-        return json.dumps({key: {"source_fact": source, "claim_fact": text, "ok": True,
-                                "source_ids": ["s1"], "correction": ""}
-                           for key, text in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": source,
+                    "claim_fact": text,
+                    "ok": True,
+                    "source_ids": ["s1"],
+                    "correction": "",
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.write_reader_entry("cache", {"body": source}, existing=accepted) == {
-        **accepted, "effects_and_limits": measured,
+        **accepted,
+        "effects_and_limits": measured,
     }
     assert reviewed == [behavior, measured]
 
@@ -569,17 +749,24 @@ def test_reader_keeps_the_profile_cases_when_reporting_their_counts():
 def test_reader_keeps_comparison_columns_and_boundaries_together():
     from sage_vllm_daily.daily_report.reader import measurement_passages
 
-    table = ("Requests | Latency (baseline to this PR) | Workload\n"
-             "--- | --- | ---\n"
-             "8 | 2.33 ms → 2.13 ms | Fixed prompt\n"
-             "16 | 2.14 ms → 2.22 ms | Fixed prompt")
-    source = ("## Component test\n\nDo not apply the next result to the component.\n\n"
-              "## Serving\n\nMeasured on one A100 with a fixed prompt.\n\n"
-              + table + "\n\nHigher concurrency was not tested.\n\n"
-              "## Deployment\n\nDefault settings are unchanged.")
+    table = (
+        "Requests | Latency (baseline to this PR) | Workload\n"
+        "--- | --- | ---\n"
+        "8 | 2.33 ms → 2.13 ms | Fixed prompt\n"
+        "16 | 2.14 ms → 2.22 ms | Fixed prompt"
+    )
+    source = (
+        "## Component test\n\nDo not apply the next result to the component.\n\n"
+        "## Serving\n\nMeasured on one A100 with a fixed prompt.\n\n"
+        + table
+        + "\n\nHigher concurrency was not tested.\n\n"
+        "## Deployment\n\nDefault settings are unchanged."
+    )
     hints = measurement_passages({"body": source})
     assert hints[0] == {
-        "source_id": "body", "heading": "## Serving", "text": table,
+        "source_id": "body",
+        "heading": "## Serving",
+        "text": table,
         "setup": ["Measured on one A100 with a fixed prompt."],
         "scope": ["Higher concurrency was not tested."],
     }
@@ -589,10 +776,14 @@ def test_reader_keeps_comparison_columns_and_boundaries_together():
 def test_reader_ranks_current_comparison_before_earlier_branch_numbers():
     from sage_vllm_daily.daily_report.reader import measurement_passages
 
-    previous = ("| Baseline latency | This PR latency |\n| --- | --- |\n| 80 ms | 40 ms |")
+    previous = "| Baseline latency | This PR latency |\n| --- | --- |\n| 80 ms | 40 ms |"
     current = previous.replace("80 ms | 40 ms", "70 ms | 50 ms")
-    source = ("## Old experiment\n\nResults were collected before porting to main.\n\n"
-              + previous + "\n\n## Current patch\n\n" + current)
+    source = (
+        "## Old experiment\n\nResults were collected before porting to main.\n\n"
+        + previous
+        + "\n\n## Current patch\n\n"
+        + current
+    )
     hints = measurement_passages({"body": source})
     assert [hint["text"] for hint in hints] == [current, previous]
     assert "version_note" not in hints[0]
@@ -605,11 +796,19 @@ def test_reader_does_not_attach_a_collapsed_older_experiment_to_the_current_tabl
     current = "| Baseline latency | This PR latency |\r\n| --- | --- |\r\n| 70 ms | 50 ms |"
     older = current.replace("70 ms | 50 ms", "80 ms | 40 ms")
     title = "<summary>Earlier measurements on the parent before #12345</summary>"
-    source = ("**Current deployment**\r\n\r\n" + current + "\r\n\r\n<details>\r\n" + title
-              + "\r\n\r\n" + older + "\r\n\r\n</details>\r\n\r\nThis is a separate note.")
+    source = (
+        "**Current deployment**\r\n\r\n"
+        + current
+        + "\r\n\r\n<details>\r\n"
+        + title
+        + "\r\n\r\n"
+        + older
+        + "\r\n\r\n</details>\r\n\r\nThis is a separate note."
+    )
     hints = measurement_passages({"body": source})
     assert [(hint["heading"], hint["text"]) for hint in hints] == [
-        ("**Current deployment**", current), (title, older),
+        ("**Current deployment**", current),
+        (title, older),
     ]
     assert "scope" not in hints[0] and "scope" not in hints[1]
     assert hints[1]["version_note"] == "earlier_measurement"
@@ -618,11 +817,16 @@ def test_reader_does_not_attach_a_collapsed_older_experiment_to_the_current_tabl
 def test_reader_keeps_the_full_uncapped_comparison_instead_of_an_existing_shortcut():
     from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
 
-    source = ("The capped run took 43 ms. A single uncapped burst of 800 loads takes "
-              "4.5 s on main, 110 ms with #12345 and 90 ms with this PR.")
-    approved = {"title_zh": "减少缓存准入的重复计数", "problem": "旧调度器反复计算等待加载的缓存需求。",
-                "optimization": "让调度器保留等待加载所需的缓存计数。",
-                "effects_and_limits": "缓存计数开销下降。"}
+    source = (
+        "The capped run took 43 ms. A single uncapped burst of 800 loads takes "
+        "4.5 s on main, 110 ms with #12345 and 90 ms with this PR."
+    )
+    approved = {
+        "title_zh": "减少缓存准入的重复计数",
+        "problem": "旧调度器反复计算等待加载的缓存需求。",
+        "optimization": "让调度器保留等待加载所需的缓存计数。",
+        "effects_and_limits": "缓存计数开销下降。",
+    }
     result = ModelGenerator(None).write_reader_entry("cache", {"body": source}, existing=approved)
     assert result["effects_and_limits"] == (
         "在 800 个加载的单次不限额突发中，单次调度耗时为主线 4.5 秒、上一版 #12345 110 毫秒、本次 90 毫秒。"
@@ -634,10 +838,12 @@ def test_reader_keeps_the_full_uncapped_comparison_instead_of_an_existing_shortc
 def test_reader_keeps_profiler_and_service_cases_separate():
     from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
 
-    source = ("Exact launch-count reduction (profile window, N=6 and N=18 identical): "
-              "`_kernel` (the MXFP8 activation quant) **250 -> 120 per decode step**.\n"
-              "Only N=3 (-3.1%) and N=18 (-2.3%) are outside the noise band; the rest is within it. "
-              "I therefore do not claim a specific end-to-end gain for this PR;")
+    source = (
+        "Exact launch-count reduction (profile window, N=6 and N=18 identical): "
+        "`_kernel` (the MXFP8 activation quant) **250 -> 120 per decode step**.\n"
+        "Only N=3 (-3.1%) and N=18 (-2.3%) are outside the noise band; the rest is within it. "
+        "I therefore do not claim a specific end-to-end gain for this PR;"
+    )
     benchmark = protected_benchmark({"body": source})
     assert "请求数为 6 和 18 的两个实测批次" in benchmark.render()
     assert "改动前 250 次、改动后 120 次" in benchmark.render()
@@ -648,13 +854,15 @@ def test_reader_keeps_profiler_and_service_cases_separate():
 def test_reader_binds_mean_ttft_to_its_hardware_workload_and_parallel_settings():
     from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
 
-    source = ("## Performance\r\n- **Model:** `example/gemma-4-test`\r\n"
-              "- **Hardware:** TPU v7x-8 (8 cores)\r\n"
-              "- **Workload:** 512×512 images, 512 input tokens, 64 output tokens\r\n"
-              "| Tensor Parallelism | Mean TTFT (ms) | Median TTFT (ms) |\r\n"
-              "| :---: | :---: | :---: |\r\n"
-              "| **TP=2** | **39,029.73 ms** | 40,205.52 ms |\r\n"
-              "| **TP=8** | **17,705.13 ms** | 18,191.11 ms |\r\n")
+    source = (
+        "## Performance\r\n- **Model:** `example/gemma-4-test`\r\n"
+        "- **Hardware:** TPU v7x-8 (8 cores)\r\n"
+        "- **Workload:** 512×512 images, 512 input tokens, 64 output tokens\r\n"
+        "| Tensor Parallelism | Mean TTFT (ms) | Median TTFT (ms) |\r\n"
+        "| :---: | :---: | :---: |\r\n"
+        "| **TP=2** | **39,029.73 ms** | 40,205.52 ms |\r\n"
+        "| **TP=8** | **17,705.13 ms** | 18,191.11 ms |\r\n"
+    )
     benchmark = protected_benchmark({"body": source})
     assert "TPU v7x-8 上用 Gemma-4 测试 512×512 图像" in benchmark.render()
     assert "在 2 路张量并行时约 39 秒，在 8 路张量并行时约 18 秒" in benchmark.render()
@@ -710,11 +918,21 @@ def test_reader_overview_uses_approved_titles_without_rewriting_their_objects():
 
 def test_reader_summary_writes_from_all_displayed_entries_and_checks_attribution(monkeypatch):
     entries = [
-        {"title": "减少缓存复制", "problem": "已有缓存反复传输。实测耗时为 30 毫秒。",
-         "optimization": "只传缺失块。"},
-        {"title": "减少启动等待", "problem": "启动时执行重复剖析。", "optimization": "跳过多余剖析。"},
-        {"title": "减少解码同步", "problem": "每步从设备读回长度。",
-         "optimization": "在设备上直接使用长度。仅在超过 24K 时用 GBSA。长度为 1024 个词元时切换路径。"},
+        {
+            "title": "减少缓存复制",
+            "problem": "已有缓存反复传输。实测耗时为 30 毫秒。",
+            "optimization": "只传缺失块。",
+        },
+        {
+            "title": "减少启动等待",
+            "problem": "启动时执行重复剖析。",
+            "optimization": "跳过多余剖析。",
+        },
+        {
+            "title": "减少解码同步",
+            "problem": "每步从设备读回长度。",
+            "optimization": "在设备上直接使用长度。仅在超过 24K 时用 GBSA。长度为 1024 个词元时切换路径。",
+        },
     ]
     text = "缓存传输只发缺失的块，解码直接使用设备上已有的长度。\n\n启动也跳过了一次重复剖析。"
     generator = ModelGenerator(object())
@@ -724,21 +942,32 @@ def test_reader_summary_writes_from_all_displayed_entries_and_checks_attribution
     def generate(prompt, payload, *_args, **kwargs):
         if prompt == "summary":
             assert payload["entries"] == [
-                {**entries[0], "problem": "已有缓存反复传输。"}, entries[1],
+                {**entries[0], "problem": "已有缓存反复传输。"},
+                entries[1],
                 {**entries[2], "optimization": "在设备上直接使用长度。"},
             ]
             drafts.append(kwargs["correction"])
             if len(drafts) == 1:
-                return json.dumps({"paragraphs": ["长度为 1024 个词元时切换路径，启动时省去一次剖析。"]})
+                return json.dumps(
+                    {"paragraphs": ["长度为 1024 个词元时切换路径，启动时省去一次剖析。"]}
+                )
             assert "精确门槛" in drafts[-1]
             return json.dumps({"paragraphs": [text.replace("\n", "\\n")]})
         assert prompt == "summary_review"
         assert len(payload["sources"]) == len(entries)
         assert list(payload["claims"].values()) == text.split("\n\n")
-        return json.dumps({key: {
-            "source_fact": "分别减少复制、剖析和读回", "claim_fact": paragraph,
-            "ok": True, "source_ids": ["s1", "s2", "s3"], "correction": "",
-        } for key, paragraph in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": "分别减少复制、剖析和读回",
+                    "claim_fact": paragraph,
+                    "ok": True,
+                    "source_ids": ["s1", "s2", "s3"],
+                    "correction": "",
+                }
+                for key, paragraph in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.summarize_reader(entries) == text
@@ -748,20 +977,35 @@ def test_reader_summary_writes_from_all_displayed_entries_and_checks_attribution
 def test_reader_overview_replaces_an_overlapping_theme_with_a_distinct_one():
     from sage_vllm_daily.daily_report.overview import select_themes
 
-    entries = [{"title": title} for title in (
-        "修正编码器图回放查询长度", "减少计算图回放次数", "隔离图回放缓冲区",
-        "移除结构化输出模块的启动依赖", "暂停时选择保留外部缓存", "恢复请求前重建卸载键",
-    )]
+    entries = [
+        {"title": title}
+        for title in (
+            "修正编码器图回放查询长度",
+            "减少计算图回放次数",
+            "隔离图回放缓冲区",
+            "移除结构化输出模块的启动依赖",
+            "暂停时选择保留外部缓存",
+            "恢复请求前重建卸载键",
+        )
+    ]
     assert select_themes(entries, [entries[:2], entries[2:4]]) == [entries[:2], entries[4:]]
 
 
 @pytest.mark.parametrize("wrap_claims", (False, True))
-def test_reader_overview_drafts_from_the_full_day_in_one_source_bound_step(monkeypatch, wrap_claims):
+def test_reader_overview_drafts_from_the_full_day_in_one_source_bound_step(
+    monkeypatch, wrap_claims
+):
     generator = ModelGenerator(object())
     generator.source_bound_overview = True
-    entries = [{"title": f"第 {index} 类请求复用准备结果", "problem": "每轮重复准备相同的数据。",
-                "optimization": "缓存不变部分并在后续请求直接复用。",
-                "method_excerpts": [f"Exact source {index}."]} for index in range(9)]
+    entries = [
+        {
+            "title": f"第 {index} 类请求复用准备结果",
+            "problem": "每轮重复准备相同的数据。",
+            "optimization": "缓存不变部分并在后续请求直接复用。",
+            "method_excerpts": [f"Exact source {index}."],
+        }
+        for index in range(9)
+    ]
     calls = []
 
     def generate(prompt, payload, identity, **kwargs):
@@ -769,16 +1013,29 @@ def test_reader_overview_drafts_from_the_full_day_in_one_source_bound_step(monke
         if prompt == "summary_day":
             assert len(payload["entries"]) == len(entries)
             assert all("method_excerpts" not in entry for entry in payload["entries"].values())
-            return json.dumps({"first": {
-                "lead": "多项工作都在减少每轮请求中的重复准备",
-                "source_ids": ["s1", "s9"],
-                "examples": [{"source_id": "s9", "text": "后续请求直接复用先前准备好的不变数据"}],
-            }, "second": None})
+            return json.dumps(
+                {
+                    "first": {
+                        "lead": "多项工作都在减少每轮请求中的重复准备",
+                        "source_ids": ["s1", "s9"],
+                        "examples": [
+                            {"source_id": "s9", "text": "后续请求直接复用先前准备好的不变数据"}
+                        ],
+                    },
+                    "second": None,
+                }
+            )
         assert prompt == "summary_bound_review" and list(payload["sources"]) == ["s1", "s9"]
         assert "method_excerpts" not in payload
-        verdict = {key: {"source_fact": text, "claim_fact": text, "ok": True,
-                         "source_ids": payload["source_notes"][key]}
-                   for key, text in payload["claims"].items()}
+        verdict = {
+            key: {
+                "source_fact": text,
+                "claim_fact": text,
+                "ok": True,
+                "source_ids": payload["source_notes"][key],
+            }
+            for key, text in payload["claims"].items()
+        }
         return json.dumps({"claims": verdict} if wrap_claims else verdict)
 
     monkeypatch.setattr(generator, "_generate", generate)
@@ -803,16 +1060,31 @@ def test_reader_overview_checks_and_displays_the_same_terminology_as_the_body(mo
 
     def generate(prompt, payload, *_args, **_kwargs):
         if prompt == "summary_day":
-            return json.dumps({"first": {
-                "lead": "当天的改动减少了投机解码中的重复计算",
-                "source_ids": ["s1"],
-                "examples": [{"source_id": "s1", "text": "投机解码时直接复用已经算好的候选结果"}],
-            }, "second": None})
+            return json.dumps(
+                {
+                    "first": {
+                        "lead": "当天的改动减少了投机解码中的重复计算",
+                        "source_ids": ["s1"],
+                        "examples": [
+                            {"source_id": "s1", "text": "投机解码时直接复用已经算好的候选结果"}
+                        ],
+                    },
+                    "second": None,
+                }
+            )
         assert "推测解码" in payload["claims"]["theme_1"]
         assert "推测解码" in payload["claims"]["example_1_1"]
-        return json.dumps({key: {"source_fact": text, "claim_fact": text, "ok": True,
-                                 "source_ids": payload["source_notes"][key]}
-                           for key, text in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "ok": True,
+                    "source_ids": payload["source_notes"][key],
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     summary = generator.summarize_reader(entries)
@@ -832,17 +1104,35 @@ def test_reader_overview_cannot_use_other_pr_evidence_for_an_example(monkeypatch
     def generate(prompt, payload, identity, **kwargs):
         if prompt == "summary_day":
             assert list(payload["entries"]) == ["s1", "s2"]
-            return json.dumps({"first": {"lead": "两项改动都让已有缓存继续发挥作用", "source_ids": ["s1", "s2"], "examples": [
-                {"source_id": "s1", "text": "发送端只传输接收端缺失的缓存块"},
-                {"source_id": "s2", "text": "请求恢复时可以回读原先保存的缓存"},
-            ]}, "second": None})
+            return json.dumps(
+                {
+                    "first": {
+                        "lead": "两项改动都让已有缓存继续发挥作用",
+                        "source_ids": ["s1", "s2"],
+                        "examples": [
+                            {"source_id": "s1", "text": "发送端只传输接收端缺失的缓存块"},
+                            {"source_id": "s2", "text": "请求恢复时可以回读原先保存的缓存"},
+                        ],
+                    },
+                    "second": None,
+                }
+            )
         assert prompt == "summary_bound_review" and kwargs["role"] == "review"
         assert payload["source_notes"]["example_1_1"] == ["s1"]
         reviews.append(payload)
-        return json.dumps({key: {"source_fact": text, "claim_fact": text, "ok": True,
-                                 "source_ids": ["s2"] if len(reviews) == 1 and key == "example_1_1"
-                                 else payload["source_notes"][key]}
-                           for key, text in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "ok": True,
+                    "source_ids": ["s2"]
+                    if len(reviews) == 1 and key == "example_1_1"
+                    else payload["source_notes"][key],
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     summary = generator.summarize_reader(entries)
@@ -887,15 +1177,24 @@ def test_reader_method_drops_only_repeated_measured_sentences(method_suffix, eff
     from sage_vllm_daily.daily_report.reader import method_without_repeated_readings
 
     method = "按输入形状选更小的分块，减少无效计算。"
-    fields = {"title_zh": "减少无效计算", "problem": "原分块在小输入时会多做工作。",
-              "optimization": method + method_suffix, "effects_and_limits": effect}
-    assert method_without_repeated_readings(fields, ()) == (method if shortened else fields["optimization"])
+    fields = {
+        "title_zh": "减少无效计算",
+        "problem": "原分块在小输入时会多做工作。",
+        "optimization": method + method_suffix,
+        "effects_and_limits": effect,
+    }
+    assert method_without_repeated_readings(fields, ()) == (
+        method if shortened else fields["optimization"]
+    )
 
 
 def test_overview_review_receives_scope_cues_only_from_each_claims_allowed_sources(monkeypatch):
     generator = ModelGenerator(None)
-    claims = {"example_1": "选用新路径时可减少搬运", "example_2": "核算开销以降低启动风险",
-              "example_3": "修复后未能复现旧问题"}
+    claims = {
+        "example_1": "选用新路径时可减少搬运",
+        "example_2": "核算开销以降低启动风险",
+        "example_3": "修复后未能复现旧问题",
+    }
     sources = {
         "s1": "新增可选开关，开启后跳过重复搬运。旧路径仍保留。",
         "s2": "此前的启动失败未能在主线复现，改动降低启动风险。",
@@ -907,20 +1206,40 @@ def test_overview_review_receives_scope_cues_only_from_each_claims_allowed_sourc
         assert prompt == "summary_bound_review"
         assert "boundary_cues" in kwargs["correction"]
         assert payload["boundary_cues"] == {
-            "example_1": [{"kind": "opt_in", "source_id": "s1", "quote": sources["s1"].split("。")[0] + "。"}],
+            "example_1": [
+                {"kind": "opt_in", "source_id": "s1", "quote": sources["s1"].split("。")[0] + "。"}
+            ],
             "example_2": [{"kind": "unreproduced", "source_id": "s2", "quote": sources["s2"]}],
         }
-        return json.dumps({key: {"source_fact": claim, "claim_fact": claim, "ok": True,
-                                 "source_ids": notes[key]} for key, claim in claims.items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": claim,
+                    "claim_fact": claim,
+                    "ok": True,
+                    "source_ids": notes[key],
+                }
+                for key, claim in claims.items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", review)
-    assert generator._fact_check(
-        "test", claims, sources, source_notes=notes, prompt="summary_bound_review",
-    ) == claims.keys()
+    assert (
+        generator._fact_check(
+            "test",
+            claims,
+            sources,
+            source_notes=notes,
+            prompt="summary_bound_review",
+        )
+        == claims.keys()
+    )
 
 
 @pytest.mark.parametrize("drops_rejected_example", [False, True])
-def test_reader_overview_retains_supported_actions_when_a_retry_still_fails(monkeypatch, drops_rejected_example):
+def test_reader_overview_retains_supported_actions_when_a_retry_still_fails(
+    monkeypatch, drops_rejected_example
+):
     generator = ModelGenerator(object())
     generator.source_bound_overview = True
     entries = [
@@ -940,22 +1259,41 @@ def test_reader_overview_retains_supported_actions_when_a_retry_still_fails(monk
                     "first": [{"source_id": "s1", "text": retained}],
                 }
                 if drops_rejected_example:
-                    return json.dumps({"first": {
+                    return json.dumps(
+                        {
+                            "first": {
+                                "lead": "当天的改动减少了请求准备中的重复工作",
+                                "source_ids": ["s1"],
+                                "examples": [{"source_id": "s1", "text": retained}],
+                            },
+                            "second": None,
+                        }
+                    )
+            return json.dumps(
+                {
+                    "first": {
                         "lead": "当天的改动减少了请求准备中的重复工作",
-                        "source_ids": ["s1"],
-                        "examples": [{"source_id": "s1", "text": retained}],
-                    }, "second": None})
-            return json.dumps({"first": {
-                "lead": "当天的改动减少了请求准备中的重复工作",
-                "source_ids": ["s1", "s2"],
-                "examples": [{"source_id": "s1", "text": retained},
-                             {"source_id": "s2", "text": unsupported}],
-            }, "second": None})
+                        "source_ids": ["s1", "s2"],
+                        "examples": [
+                            {"source_id": "s1", "text": retained},
+                            {"source_id": "s2", "text": unsupported},
+                        ],
+                    },
+                    "second": None,
+                }
+            )
         reviews.append(set(payload["claims"]))
-        return json.dumps({key: {
-            "source_fact": text, "claim_fact": text, "ok": key != "example_1_2",
-            "source_ids": payload["source_notes"][key],
-        } for key, text in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "ok": key != "example_1_2",
+                    "source_ids": payload["source_notes"][key],
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     summary = generator.summarize_reader(entries)
@@ -974,21 +1312,42 @@ def test_reader_overview_retains_supported_actions_when_a_retry_still_fails(monk
 def test_reader_overview_can_open_with_a_retained_second_theme(monkeypatch):
     generator = ModelGenerator(object())
     generator.source_bound_overview = True
-    entries = [{"title": "缩短启动时间", "optimization": "推迟加载无需预热的组件。"},
-               {"title": "复用请求缓存", "optimization": "将不变部分保存在缓存中。"}]
+    entries = [
+        {"title": "缩短启动时间", "optimization": "推迟加载无需预热的组件。"},
+        {"title": "复用请求缓存", "optimization": "将不变部分保存在缓存中。"},
+    ]
 
     def generate(prompt, payload, *_args, **_kwargs):
         if prompt == "summary_day":
-            return json.dumps({
-                "first": {"lead": "多处改动都缩短了服务的启动时间", "source_ids": ["s1"],
-                          "examples": [{"source_id": "s1", "text": "把不参与预热的组件留到需要时再加载"}]},
-                "second": {"lead": "另一条主线是减少重复准备", "source_ids": ["s2"],
-                           "examples": [{"source_id": "s2", "text": "后续请求可复用已准备好的不变数据"}]},
-            })
-        return json.dumps({key: {"source_fact": text, "claim_fact": text,
-                                 "ok": key in {"theme_2", "example_2_1"},
-                                 "source_ids": payload["source_notes"][key]}
-                           for key, text in payload["claims"].items()})
+            return json.dumps(
+                {
+                    "first": {
+                        "lead": "多处改动都缩短了服务的启动时间",
+                        "source_ids": ["s1"],
+                        "examples": [
+                            {"source_id": "s1", "text": "把不参与预热的组件留到需要时再加载"}
+                        ],
+                    },
+                    "second": {
+                        "lead": "另一条主线是减少重复准备",
+                        "source_ids": ["s2"],
+                        "examples": [
+                            {"source_id": "s2", "text": "后续请求可复用已准备好的不变数据"}
+                        ],
+                    },
+                }
+            )
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "ok": key in {"theme_2", "example_2_1"},
+                    "source_ids": payload["source_notes"][key],
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.summarize_reader(entries).startswith("本日重点之一是减少重复准备。")
@@ -996,7 +1355,9 @@ def test_reader_overview_can_open_with_a_retained_second_theme(monkeypatch):
 
 
 @pytest.mark.parametrize("approved_first_lead", (True, False))
-def test_reader_overview_keeps_verified_actions_when_group_claims_are_rejected(monkeypatch, approved_first_lead):
+def test_reader_overview_keeps_verified_actions_when_group_claims_are_rejected(
+    monkeypatch, approved_first_lead
+):
     generator = ModelGenerator(object())
     generator.source_bound_overview = True
     entries = [
@@ -1011,19 +1372,35 @@ def test_reader_overview_keeps_verified_actions_when_group_claims_are_rejected(m
 
     def generate(prompt, payload, *_args, **_kwargs):
         if prompt == "summary_day":
-            return json.dumps({
-                "first": {"lead": first_lead, "source_ids": ["s1"],
-                          "examples": [{"source_id": "s1", "text": kept["s1"]}]},
-                "second": {"lead": second_lead, "source_ids": ["s2", "s3"],
-                           "examples": [{"source_id": "s2", "text": kept["s2"]},
-                                        {"source_id": "s3", "text": invalid}]},
-            })
-        return json.dumps({
-            key: {"source_fact": text, "claim_fact": text,
-                  "ok": key in {"example_1_1", "example_2_1"} or (approved_first_lead and key == "theme_1"),
-                  "source_ids": payload["source_notes"][key]}
-            for key, text in payload["claims"].items()
-        })
+            return json.dumps(
+                {
+                    "first": {
+                        "lead": first_lead,
+                        "source_ids": ["s1"],
+                        "examples": [{"source_id": "s1", "text": kept["s1"]}],
+                    },
+                    "second": {
+                        "lead": second_lead,
+                        "source_ids": ["s2", "s3"],
+                        "examples": [
+                            {"source_id": "s2", "text": kept["s2"]},
+                            {"source_id": "s3", "text": invalid},
+                        ],
+                    },
+                }
+            )
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "ok": key in {"example_1_1", "example_2_1"}
+                    or (approved_first_lead and key == "theme_1"),
+                    "source_ids": payload["source_notes"][key],
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     summary = generator.summarize_reader(entries)
@@ -1036,17 +1413,25 @@ def test_reader_overview_keeps_verified_actions_when_group_claims_are_rejected(m
     assert generator.fallbacks[-1]["reason"] == "summary_verified_actions"
 
 
-def test_reader_overview_retry_keeps_the_checked_theme_and_reviews_only_the_replacement(monkeypatch):
+def test_reader_overview_retry_keeps_the_checked_theme_and_reviews_only_the_replacement(
+    monkeypatch,
+):
     generator = ModelGenerator(object())
     generator.source_bound_overview = True
     entries = [
         {"title": "复用未变的数据", "optimization": "先缓存不变数据，后续请求直接复用。"},
         {"title": "按需释放缓存", "optimization": "到达存储上限时优先清理已替换的旧缓存。"},
     ]
-    first = {"lead": "第一项变化减少了请求准备中的重复工作", "source_ids": ["s1"],
-             "examples": [{"source_id": "s1", "text": "后续请求直接复用已缓存的不变数据"}]}
-    second = {"lead": "另一条主线是按实际压力管理缓存", "source_ids": ["s2"],
-              "examples": [{"source_id": "s2", "text": "到达存储上限时优先清理已替换的旧缓存"}]}
+    first = {
+        "lead": "第一项变化减少了请求准备中的重复工作",
+        "source_ids": ["s1"],
+        "examples": [{"source_id": "s1", "text": "后续请求直接复用已缓存的不变数据"}],
+    }
+    second = {
+        "lead": "另一条主线是按实际压力管理缓存",
+        "source_ids": ["s2"],
+        "examples": [{"source_id": "s2", "text": "到达存储上限时优先清理已替换的旧缓存"}],
+    }
     drafts, reviewed = [], []
 
     def generate(prompt, payload, *_args, **_kwargs):
@@ -1055,32 +1440,51 @@ def test_reader_overview_retry_keeps_the_checked_theme_and_reviews_only_the_repl
                 drafts.append(True)
                 return json.dumps({"first": first, "second": second})
             assert payload["approved_paragraphs"]["first"]["examples"] == first["examples"]
-            assert payload["review_feedback"]["example_2_1"]["draft"] == second["examples"][0]["text"]
+            assert (
+                payload["review_feedback"]["example_2_1"]["draft"] == second["examples"][0]["text"]
+            )
             return json.dumps({"first": {"lead": "被模型重写的前一段"}, "second": second})
         reviewed.append(set(payload["claims"]))
-        return json.dumps({key: {"source_fact": text, "claim_fact": text,
-                                 "ok": len(reviewed) > 1 or key != "example_2_1",
-                                 "source_ids": payload["source_notes"][key]}
-                           for key, text in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "ok": len(reviewed) > 1 or key != "example_2_1",
+                    "source_ids": payload["source_notes"][key],
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     summary = generator.summarize_reader(entries)
     assert first["lead"] in summary and second["lead"] in summary
     assert reviewed == [
-        {"theme_1", "example_1_1", "theme_2", "example_2_1"}, {"theme_2", "example_2_1"},
+        {"theme_1", "example_1_1", "theme_2", "example_2_1"},
+        {"theme_2", "example_2_1"},
     ]
 
 
 @pytest.mark.parametrize("replacement_only", [False, True])
-def test_reader_overview_preserves_verified_lead_when_only_an_example_needs_scope_repair(monkeypatch, replacement_only):
+def test_reader_overview_preserves_verified_lead_when_only_an_example_needs_scope_repair(
+    monkeypatch, replacement_only
+):
     generator = ModelGenerator(object())
     generator.source_bound_overview = True
     entries = [
-        {"title": "按输入形状选调优配置", "optimization": "设备和输入形状匹配时自动选用内核调优配置。"},
-        {"title": "将调优路径扩展到八路并行",
-         "problem": "八路张量并行原来使用通用内核。",
-         "optimization": "调优内核从四路扩展到八路并行。gfx942 仍限四路。",
-         "method_excerpts": ["Use the tuned kernel at TP8.\n- gfx950 only;\n- gfx942 still builds TP4 only;"]},
+        {
+            "title": "按输入形状选调优配置",
+            "optimization": "设备和输入形状匹配时自动选用内核调优配置。",
+        },
+        {
+            "title": "将调优路径扩展到八路并行",
+            "problem": "八路张量并行原来使用通用内核。",
+            "optimization": "调优内核从四路扩展到八路并行。gfx942 仍限四路。",
+            "method_excerpts": [
+                "Use the tuned kernel at TP8.\n- gfx950 only;\n- gfx942 still builds TP4 only;"
+            ],
+        },
     ]
     lead = "给符合条件的部署扩大内核调优覆盖"
     drift = "扩大了预热覆盖，减少服务期间临时编译"
@@ -1106,9 +1510,17 @@ def test_reader_overview_preserves_verified_lead_when_only_an_example_needs_scop
         assert prompt == "summary_bound_review"
         reviews.append(payload["claims"])
         assert payload["source_notes"]["theme_1"] == ["s1", "s2"]
-        return json.dumps({key: {"source_fact": text, "claim_fact": text, "ok": text != drift,
-                                 "source_ids": payload["source_notes"][key]}
-                           for key, text in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "ok": text != drift,
+                    "source_ids": payload["source_notes"][key],
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     summary = generator.summarize_reader(entries)
@@ -1129,10 +1541,16 @@ def test_overview_repairs_only_the_lead_when_all_examples_are_verified(monkeypat
         {"title": "推迟申请临时内存", "optimization": "只为当前活跃请求申请内存。"},
         {"title": "回收已退出请求", "optimization": "请求退出后释放临时记录。"},
     ]
-    first = {"lead": "减少相同请求的重复准备工作", "source_ids": ["s1"],
-             "examples": [{"source_id": "s1", "text": "后续请求复用不变的准备结果"}]}
-    second = {"lead": "所有改动都减少了计算次数", "source_ids": ["s2", "s3"],
-              "examples": [{"source_id": "s2", "text": "只为当前活跃请求申请临时内存"}]}
+    first = {
+        "lead": "减少相同请求的重复准备工作",
+        "source_ids": ["s1"],
+        "examples": [{"source_id": "s1", "text": "后续请求复用不变的准备结果"}],
+    }
+    second = {
+        "lead": "所有改动都减少了计算次数",
+        "source_ids": ["s2", "s3"],
+        "examples": [{"source_id": "s2", "text": "只为当前活跃请求申请临时内存"}],
+    }
     replacement = "临时内存按活跃请求分配"
     reviews = []
 
@@ -1143,17 +1561,31 @@ def test_overview_repairs_only_the_lead_when_all_examples_are_verified(monkeypat
             assert payload["lead_only"] == ["second"]
             assert list(payload["entries"]) == ["s2"]
             assert payload["verified_examples"] == {"second": second["examples"]}
-            return json.dumps({"first": None, "second": {"lead": replacement,
-                                                        "source_ids": ["s3"], "examples": first["examples"]}})
+            return json.dumps(
+                {
+                    "first": None,
+                    "second": {
+                        "lead": replacement,
+                        "source_ids": ["s3"],
+                        "examples": first["examples"],
+                    },
+                }
+            )
         reviews.append(set(payload["claims"]))
         if len(reviews) > 1:
             assert payload["source_notes"] == {"theme_2": ["s2"]}
             assert set(payload["sources"]) == {"s2"}
-        return json.dumps({
-            key: {"source_fact": text, "claim_fact": text,
-                  "ok": len(reviews) > 1 or key != "theme_2", "source_ids": payload["source_notes"][key]}
-            for key, text in payload["claims"].items()
-        })
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "ok": len(reviews) > 1 or key != "theme_2",
+                    "source_ids": payload["source_notes"][key],
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     summary = generator.summarize_reader(entries)
@@ -1163,7 +1595,9 @@ def test_overview_repairs_only_the_lead_when_all_examples_are_verified(monkeypat
 
 
 @pytest.mark.parametrize("supports_new_theme", [True, False])
-def test_overview_can_choose_new_examples_after_a_lead_repair_fails(monkeypatch, supports_new_theme):
+def test_overview_can_choose_new_examples_after_a_lead_repair_fails(
+    monkeypatch, supports_new_theme
+):
     generator = ModelGenerator(object())
     generator.source_bound_overview = True
     entries = [
@@ -1172,14 +1606,27 @@ def test_overview_can_choose_new_examples_after_a_lead_repair_fails(monkeypatch,
         {"title": "只传输缺失的缓存块", "optimization": "发送端只传接收端缺失的缓存块。"},
         {"title": "避免重复搬运索引", "optimization": "直接在使用设备上整理索引，省去一次拷贝。"},
     ]
-    first = {"lead": "减少相同请求的重复准备工作", "source_ids": ["s1"],
-             "examples": [{"source_id": "s1", "text": "后续请求复用不变的准备结果"}]}
-    wrong = {"lead": "这些改动都缩短了模型启动时间", "source_ids": ["s2", "s3"],
-             "examples": [{"source_id": "s2", "text": "启动时只加载会用于预热的组件"},
-                          {"source_id": "s3", "text": "发送端只传接收端缺失的缓存块"}]}
-    replacement = {"lead": "多项改动让数据少搬运一次", "source_ids": ["s3", "s4"],
-                   "examples": [wrong["examples"][1],
-                                {"source_id": "s4", "text": "在使用索引的设备上直接完成整理"}]}
+    first = {
+        "lead": "减少相同请求的重复准备工作",
+        "source_ids": ["s1"],
+        "examples": [{"source_id": "s1", "text": "后续请求复用不变的准备结果"}],
+    }
+    wrong = {
+        "lead": "这些改动都缩短了模型启动时间",
+        "source_ids": ["s2", "s3"],
+        "examples": [
+            {"source_id": "s2", "text": "启动时只加载会用于预热的组件"},
+            {"source_id": "s3", "text": "发送端只传接收端缺失的缓存块"},
+        ],
+    }
+    replacement = {
+        "lead": "多项改动让数据少搬运一次",
+        "source_ids": ["s3", "s4"],
+        "examples": [
+            wrong["examples"][1],
+            {"source_id": "s4", "text": "在使用索引的设备上直接完成整理"},
+        ],
+    }
     reviewed = []
     drafts = []
 
@@ -1198,10 +1645,17 @@ def test_overview_can_choose_new_examples_after_a_lead_repair_fails(monkeypatch,
             assert list(payload["entries"]) == ["s1", "s2", "s3", "s4"]
             return json.dumps({"first": {}, "second": replacement})
         reviewed.append(set(payload["claims"]))
-        return json.dumps({key: {
-            "source_fact": text, "claim_fact": text, "source_ids": payload["source_notes"][key],
-            "ok": key != "theme_2" or (len(reviewed) == 3 and supports_new_theme),
-        } for key, text in payload["claims"].items()})
+        return json.dumps(
+            {
+                key: {
+                    "source_fact": text,
+                    "claim_fact": text,
+                    "source_ids": payload["source_notes"][key],
+                    "ok": key != "theme_2" or (len(reviewed) == 3 and supports_new_theme),
+                }
+                for key, text in payload["claims"].items()
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     summary = generator.summarize_reader(entries)
@@ -1216,10 +1670,14 @@ def test_overview_can_choose_new_examples_after_a_lead_repair_fails(monkeypatch,
 def test_reader_overview_does_not_confuse_checkpoint_name_prefixes_with_cache_reuse():
     from sage_vllm_daily.daily_report.overview import select_themes
 
-    entries = [{"title": title} for title in (
-        "为 FP8 跳过检查增加后缀回退以修复嵌套前缀",
-        "在跨编码器缓存命中时跳过重复视觉编码", "按缓存组传输键值状态",
-    )]
+    entries = [
+        {"title": title}
+        for title in (
+            "为 FP8 跳过检查增加后缀回退以修复嵌套前缀",
+            "在跨编码器缓存命中时跳过重复视觉编码",
+            "按缓存组传输键值状态",
+        )
+    ]
     assert select_themes(entries, [entries[:2]], limit=1) == [entries[1:]]
 
 
@@ -1249,11 +1707,19 @@ def test_failed_analysis_can_use_its_own_archive_without_promoting_card():
     candidate = PRCandidate(repository="vllm-project/vllm", pr_number=100, title="Cache transfer")
     pending = pending_display_card(candidate=candidate)
     batch.pending_cards = [pending]
-    valid = {"title_zh": "只传输缺失的缓存块", "problem": "工作进程会复制整份缓存。",
-             "optimization": "只复制接收端缺失的缓存块。", "effects_and_limits": "接收端已有的缓存块可直接复用。"}
-    assert apply_reader_projection(batch, {}, {}, lambda *_: valid)[pending.card_id]["sources"] == []
+    valid = {
+        "title_zh": "只传输缺失的缓存块",
+        "problem": "工作进程会复制整份缓存。",
+        "optimization": "只复制接收端缺失的缓存块。",
+        "effects_and_limits": "接收端已有的缓存块可直接复用。",
+    }
+    assert (
+        apply_reader_projection(batch, {}, {}, lambda *_: valid)[pending.card_id]["sources"] == []
+    )
     assert not apply_reader_projection(
-        batch, {}, {"github:pull:vllm-project/vllm:100": {"body": "Copy only missing blocks."}},
+        batch,
+        {},
+        {"github:pull:vllm-project/vllm:100": {"body": "Copy only missing blocks."}},
         lambda *_: valid,
     )
     assert pending.needs_review and pending.content.reader_checked
@@ -1261,14 +1727,19 @@ def test_failed_analysis_can_use_its_own_archive_without_promoting_card():
 
 
 @pytest.mark.parametrize("malformed_first", [None, "fields", "display_spans", "after_repair"])
-def test_reader_delivery_repairs_missing_boundary_and_binds_the_final_fields(monkeypatch, malformed_first):
+def test_reader_delivery_repairs_missing_boundary_and_binds_the_final_fields(
+    monkeypatch, malformed_first
+):
     from sage_vllm_daily.daily_report.reader_delivery import replay_reader_review
 
     quote = "Copy only missing blocks. The test did not cover multiple hosts."
     sources = {"archive:body": quote}
-    draft = {"title_zh": "只传输缺失的缓存块", "problem": "接收端会反复收到已有缓存块。",
-             "optimization": "发送端只传输接收端缺失的缓存块。",
-             "effects_and_limits": "接收端可复用已经保存的缓存块。"}
+    draft = {
+        "title_zh": "只传输缺失的缓存块",
+        "problem": "接收端会反复收到已有缓存块。",
+        "optimization": "发送端只传输接收端缺失的缓存块。",
+        "effects_and_limits": "接收端可复用已经保存的缓存块。",
+    }
     revised = "接收端可复用已保存的缓存块，本次验证只覆盖单机。"
     gen = ModelGenerator(None)
     calls = []
@@ -1279,7 +1750,9 @@ def test_reader_delivery_repairs_missing_boundary_and_binds_the_final_fields(mon
             return "{}"
         if prompt == "reader_edit":
             assert payload["requested"] == ["effects_and_limits"]
-            assert payload["approved"] == {k: v for k, v in draft.items() if k != "effects_and_limits"}
+            assert payload["approved"] == {
+                k: v for k, v in draft.items() if k != "effects_and_limits"
+            }
             return json.dumps({"effects_and_limits": [revised]})
         assert kwargs["role"] == "review"
         assert payload["sources"]["s1"] == {"p1": quote}
@@ -1287,10 +1760,20 @@ def test_reader_delivery_repairs_missing_boundary_and_binds_the_final_fields(mon
         reply = {
             "fields": {k: {"ok": True, "note": "", "citations": cited} for k in draft},
             "key_facts": [
-                {"kind": "result", "present": True, "fact": "已有块可复用", "citations": cited,
-                 "display_quote": payload["fields"]["effects_and_limits"]},
-                {"kind": "boundary", "present": payload["fields"]["effects_and_limits"] == revised,
-                 "fact": "验证只覆盖单机", "citations": cited, "display_quote": "本次验证只覆盖单机"},
+                {
+                    "kind": "result",
+                    "present": True,
+                    "fact": "已有块可复用",
+                    "citations": cited,
+                    "display_quote": payload["fields"]["effects_and_limits"],
+                },
+                {
+                    "kind": "boundary",
+                    "present": payload["fields"]["effects_and_limits"] == revised,
+                    "fact": "验证只覆盖单机",
+                    "citations": cited,
+                    "display_quote": "本次验证只覆盖单机",
+                },
             ],
         }
         if malformed_first == "display_spans":
@@ -1331,20 +1814,35 @@ def test_reader_delivery_binds_numbered_draft_sentences_without_retyping_them():
         review_passages,
     )
 
-    fields = {"title_zh": "恢复流水线并行启动", "problem": "部分模型在启动阶段失败。",
-              "optimization": "统一传递各级提取的中间状态。",
-              "effects_and_limits": "流水线并行度为二时，接受长度与单级运行基本一致。仅在本地两张卡验证。"}
+    fields = {
+        "title_zh": "恢复流水线并行启动",
+        "problem": "部分模型在启动阶段失败。",
+        "optimization": "统一传递各级提取的中间状态。",
+        "effects_and_limits": "流水线并行度为二时，接受长度与单级运行基本一致。仅在本地两张卡验证。",
+    }
     sources = {"body": "Two local GPUs. PP2 starts and has matching acceptance length."}
     _, catalog = review_passages(sources)
     display, _ = display_passages(fields)
-    result_id, boundary_id = [key for key, row in display.items() if row["field"] == "effects_and_limits"]
+    result_id, boundary_id = [
+        key for key, row in display.items() if row["field"] == "effects_and_limits"
+    ]
     reply = {
         "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
         "key_facts": [
-            {"kind": "result", "present": True, "fact": "PP2 接受长度与 PP1 基本一致。",
-             "display_refs": [result_id], "citations": ["p1"]},
-            {"kind": "boundary", "present": True, "fact": "只做了本地两卡验证。",
-             "display_refs": [boundary_id], "citations": ["p1"]},
+            {
+                "kind": "result",
+                "present": True,
+                "fact": "PP2 接受长度与 PP1 基本一致。",
+                "display_refs": [result_id],
+                "citations": ["p1"],
+            },
+            {
+                "kind": "boundary",
+                "present": True,
+                "fact": "只做了本地两卡验证。",
+                "display_refs": [boundary_id],
+                "citations": ["p1"],
+            },
         ],
     }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
@@ -1362,13 +1860,27 @@ def test_reader_delivery_binds_numbered_draft_sentences_without_retyping_them():
 def test_reader_accepts_a_source_group_only_when_it_identifies_one_passage():
     from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
 
-    sources = {"body": "The old run failed.\n\nThe new run passed.", "diff": "Return the cached tensor directly."}
-    fields = {"title_zh": "复用已有张量", "problem": "旧路径读取张量时失败。",
-              "optimization": "直接返回已有张量。", "effects_and_limits": "新路径验证通过。"}
+    sources = {
+        "body": "The old run failed.\n\nThe new run passed.",
+        "diff": "Return the cached tensor directly.",
+    }
+    fields = {
+        "title_zh": "复用已有张量",
+        "problem": "旧路径读取张量时失败。",
+        "optimization": "直接返回已有张量。",
+        "effects_and_limits": "新路径验证通过。",
+    }
     reply = {
         "fields": {key: {"ok": True, "citations": ["s2", "p3"]} for key in fields},
-        "key_facts": [{"kind": "result", "present": True, "fact": fields["effects_and_limits"],
-                       "display_refs": ["d4"], "citations": ["p2"]}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "fact": fields["effects_and_limits"],
+                "display_refs": ["d4"],
+                "citations": ["p2"],
+            }
+        ],
     }
     _, catalog = review_passages(sources)
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
@@ -1387,7 +1899,9 @@ def test_reader_rewrites_an_effect_that_only_repeats_the_method(monkeypatch):
     )
 
     generator = ModelGenerator(None)
-    source = {"body": "Direct updates reuse the existing memory. Partial writes cannot be used until a full update ends."}
+    source = {
+        "body": "Direct updates reuse the existing memory. Partial writes cannot be used until a full update ends."
+    }
     effect = "直接更新复用现有内存。默认仍走原有路径。"
     distinct = "只有写完整份数据并收尾后，更新后的权重才可使用。"
     fields = {
@@ -1400,8 +1914,15 @@ def test_reader_rewrites_an_effect_that_only_repeats_the_method(monkeypatch):
     def review(text):
         return {
             "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [{"kind": "result", "present": True, "fact": text,
-                           "display_quote": text, "citations": ["p1"]}],
+            "key_facts": [
+                {
+                    "kind": "result",
+                    "present": True,
+                    "fact": text,
+                    "display_quote": text,
+                    "citations": ["p1"],
+                }
+            ],
         }
 
     _, catalog = review_passages(source)
@@ -1412,8 +1933,13 @@ def test_reader_rewrites_an_effect_that_only_repeats_the_method(monkeypatch):
     with pytest.raises(ValueError, match="entire effect"):
         replay_reader_review(old, fields, source, current_provenance_check=True)
     assert not repeated_effect({**fields, "effects_and_limits": effect + distinct})
-    assert not repeated_effect({**fields, "optimization": "改用新路径。设备测试通过。",
-                                "effects_and_limits": "设备测试通过。"})
+    assert not repeated_effect(
+        {
+            **fields,
+            "optimization": "改用新路径。设备测试通过。",
+            "effects_and_limits": "设备测试通过。",
+        }
+    )
 
     def generate(prompt, payload, identity, **kwargs):
         if prompt == "reader_edit":
@@ -1453,8 +1979,15 @@ def test_reader_requires_the_method_to_explain_an_explicit_execution_move(monkey
             key: {"ok": True, "citations": ["p2" if key == "optimization" else "p1"]}
             for key in fields
         },
-        "key_facts": [{"kind": "result", "present": True, "citations": ["p1"],
-                       "display_quote": fields["effects_and_limits"], "fact": fields["effects_and_limits"]}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1"],
+                "display_quote": fields["effects_and_limits"],
+                "fact": fields["effects_and_limits"],
+            }
+        ],
     }
     assert missing_execution_destination(fields) == "GPU"
     assert missing_execution_destination({**fields, "title_zh": "恢复GPU间读取"}) is None
@@ -1483,17 +2016,31 @@ def test_reader_requires_the_method_to_explain_an_explicit_execution_move(monkey
     assert final == {**fields, "optimization": fixed} and audit["status"] == "verified"
 
 
-@pytest.mark.parametrize("reported, expected", (("26/300", "verified"), ("26/400", "needs_revision")))
+@pytest.mark.parametrize(
+    "reported, expected", (("26/300", "verified"), ("26/400", "needs_revision"))
+)
 def test_reader_binds_exact_case_counts_after_normalizing_the_denominator(reported, expected):
     from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
 
     sources = {"body": "The kernel reproducer failed in 26/300 rows before and in zero rows after."}
-    fields = {"title_zh": "清理索引尾部残留", "problem": "旧索引会被后续请求读到。",
-              "optimization": "先清理整行再写有效索引。",
-              "effects_and_limits": f"复现中出现 {reported} 个异常输出，改动后为零。"}
-    reply = {"fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-             "key_facts": [{"kind": "result", "present": True, "fact": "复现中出现 26/300 个异常输出，改动后为零。",
-                            "display_refs": ["d4"], "citations": ["p1"]}]}
+    fields = {
+        "title_zh": "清理索引尾部残留",
+        "problem": "旧索引会被后续请求读到。",
+        "optimization": "先清理整行再写有效索引。",
+        "effects_and_limits": f"复现中出现 {reported} 个异常输出，改动后为零。",
+    }
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "fact": "复现中出现 26/300 个异常输出，改动后为零。",
+                "display_refs": ["d4"],
+                "citations": ["p1"],
+            }
+        ],
+    }
     _, catalog = review_passages(sources)
     assert bind_reader_review(reply, fields, sources, catalog=catalog)["status"] == expected
 
@@ -1510,12 +2057,27 @@ def test_reader_delivery_does_not_credit_an_unwritten_result_or_shared_scope():
     reply = {
         "fields": {key: {"ok": True, "note": "", "citations": cite} for key in fields},
         "key_facts": [
-            {"kind": "result", "present": True, "fact": "26/26 个用例完全一致。",
-             "display_quote": effects, "citations": cite},
-            {"kind": "boundary", "present": True, "fact": "另一套关闭投机解码的 serve 中测量延迟。",
-             "display_quote": effects, "citations": cite},
-            {"kind": "boundary", "present": True, "fact": "测试基于 nightly 构建的二进制。",
-             "display_quote": effects, "citations": cite},
+            {
+                "kind": "result",
+                "present": True,
+                "fact": "26/26 个用例完全一致。",
+                "display_quote": effects,
+                "citations": cite,
+            },
+            {
+                "kind": "boundary",
+                "present": True,
+                "fact": "另一套关闭投机解码的 serve 中测量延迟。",
+                "display_quote": effects,
+                "citations": cite,
+            },
+            {
+                "kind": "boundary",
+                "present": True,
+                "fact": "测试基于 nightly 构建的二进制。",
+                "display_quote": effects,
+                "citations": cite,
+            },
         ],
     }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
@@ -1526,31 +2088,43 @@ def test_reader_delivery_does_not_credit_an_unwritten_result_or_shared_scope():
 def test_reader_comparison_cues_preserve_a_counterexample_in_its_own_column():
     from sage_vllm_daily.daily_report.reader_delivery import mixed_comparison_rows, review_passages
 
-    _, catalog = review_passages({"body": (
-        "Measured service results.\r\n\r\n"
-        "| Concurrency | TPOT P50, ms | ITL P50, ms | Throughput |\r\n"
-        "| --- | --- | --- | --- |\r\n"
-        "| 1 | 1.516 → 1.499 | 9.105 → 8.996 | 12 → 13 |\r\n"
-        "| 16 | 2.142 → 2.216 | 11.927 → 11.768 | 18 → 20 |\r\n"
-        "| 128 | 8.141 → 7.878 | 19.383 → 19.105 | 31 → 36 |\r\n"
-    )})
-    assert mixed_comparison_rows(catalog) == [{
-        "source_ref": "p2", "context_refs": ["p1"], "metric": "TPOT P50, ms",
-        "lower": {"conditions": {"Concurrency": "128"}, "reading": "8.141 → 7.878"},
-        "higher": {"conditions": {"Concurrency": "16"}, "reading": "2.142 → 2.216"},
-    }]
+    _, catalog = review_passages(
+        {
+            "body": (
+                "Measured service results.\r\n\r\n"
+                "| Concurrency | TPOT P50, ms | ITL P50, ms | Throughput |\r\n"
+                "| --- | --- | --- | --- |\r\n"
+                "| 1 | 1.516 → 1.499 | 9.105 → 8.996 | 12 → 13 |\r\n"
+                "| 16 | 2.142 → 2.216 | 11.927 → 11.768 | 18 → 20 |\r\n"
+                "| 128 | 8.141 → 7.878 | 19.383 → 19.105 | 31 → 36 |\r\n"
+            )
+        }
+    )
+    assert mixed_comparison_rows(catalog) == [
+        {
+            "source_ref": "p2",
+            "context_refs": ["p1"],
+            "metric": "TPOT P50, ms",
+            "lower": {"conditions": {"Concurrency": "128"}, "reading": "8.141 → 7.878"},
+            "higher": {"conditions": {"Concurrency": "16"}, "reading": "2.142 → 2.216"},
+        }
+    ]
 
 
 def test_reader_finds_mixed_results_in_rate_columns_and_timing_cells_with_units():
     from sage_vllm_daily.daily_report.reader_delivery import mixed_comparison_rows, review_passages
 
-    _, catalog = review_passages({"body": (
-        "| Concurrency | Median TTFT | Output tok/s | Other latency |\n"
-        "|---|---|---|---|\n"
-        "| 1 | 1834 -> 1833 ms | 233.9 -> 242.3 | 2 s -> 3000 ms |\n"
-        "| 8 | 1917 -> 1886 ms | 524.2 -> 512.5 | 900 -> 950 ms |\n"
-        "| 32 | 2746 -> 3073 ms (+12%) | 782.1 -> 801.9 | 900 -> 901 ms |"
-    )})
+    _, catalog = review_passages(
+        {
+            "body": (
+                "| Concurrency | Median TTFT | Output tok/s | Other latency |\n"
+                "|---|---|---|---|\n"
+                "| 1 | 1834 -> 1833 ms | 233.9 -> 242.3 | 2 s -> 3000 ms |\n"
+                "| 8 | 1917 -> 1886 ms | 524.2 -> 512.5 | 900 -> 950 ms |\n"
+                "| 32 | 2746 -> 3073 ms (+12%) | 782.1 -> 801.9 | 900 -> 901 ms |"
+            )
+        }
+    )
     cues = {cue["metric"]: cue for cue in mixed_comparison_rows(catalog)}
     assert set(cues) == {"Median TTFT", "Output tok/s"}
     assert cues["Median TTFT"]["higher"]["conditions"] == {"Concurrency": "32"}
@@ -1560,30 +2134,46 @@ def test_reader_finds_mixed_results_in_rate_columns_and_timing_cells_with_units(
 def test_reader_comparison_preserves_workload_and_only_same_source_context():
     from sage_vllm_daily.daily_report.reader_delivery import mixed_comparison_rows, review_passages
 
-    _, catalog = review_passages({
-        "body": "Three runs per mode, millisecond results.\n\n"
-                "| Mode | Accuracy base → PR | Input / output tokens | Baseline | TTFT OFF → ON (ms) |\n"
-                "| --- | --- | --- | --- | --- |\n"
-                "| eager | 0.90 → 0.91 | 4096/128 | 1917.71 | 1917.71 → 1998.60 |\n"
-                "| graph | 0.90 → 0.90 | 4096/128 | 2060.05 | 2060.05 → 2011.21 |\n",
-        "comment": "Separate quality results use a larger batch.",
-    })
-    assert mixed_comparison_rows(catalog) == [{
-        "source_ref": "p2", "context_refs": ["p1"], "metric": "TTFT OFF → ON (ms)",
-        "lower": {"conditions": {"Mode": "graph", "Input / output tokens": "4096/128"},
-                  "reading": "2060.05 → 2011.21"},
-        "higher": {"conditions": {"Mode": "eager", "Input / output tokens": "4096/128"},
-                   "reading": "1917.71 → 1998.60"},
-    }]
+    _, catalog = review_passages(
+        {
+            "body": "Three runs per mode, millisecond results.\n\n"
+            "| Mode | Accuracy base → PR | Input / output tokens | Baseline | TTFT OFF → ON (ms) |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| eager | 0.90 → 0.91 | 4096/128 | 1917.71 | 1917.71 → 1998.60 |\n"
+            "| graph | 0.90 → 0.90 | 4096/128 | 2060.05 | 2060.05 → 2011.21 |\n",
+            "comment": "Separate quality results use a larger batch.",
+        }
+    )
+    assert mixed_comparison_rows(catalog) == [
+        {
+            "source_ref": "p2",
+            "context_refs": ["p1"],
+            "metric": "TTFT OFF → ON (ms)",
+            "lower": {
+                "conditions": {"Mode": "graph", "Input / output tokens": "4096/128"},
+                "reading": "2060.05 → 2011.21",
+            },
+            "higher": {
+                "conditions": {"Mode": "eager", "Input / output tokens": "4096/128"},
+                "reading": "1917.71 → 1998.60",
+            },
+        }
+    ]
 
 
 def test_reader_evidence_plan_binds_each_number_to_its_own_excerpts():
     from sage_vllm_daily.daily_report.reader_delivery import bind_reader_evidence, review_passages
 
-    sources = {"body": "Kernel latency dropped from 30.4 to 24.0 µs.\r\n\r\nServing latency was 40 ms."}
+    sources = {
+        "body": "Kernel latency dropped from 30.4 to 24.0 µs.\r\n\r\nServing latency was 40 ms."
+    }
     _, catalog = review_passages(sources)
     reply = {
-        "result": {"scope": "component", "fact": "算子耗时从 30.4 降至 24.0 微秒。", "citations": ["p1"]},
+        "result": {
+            "scope": "component",
+            "fact": "算子耗时从 30.4 降至 24.0 微秒。",
+            "citations": ["p1"],
+        },
         "boundary": None,
     }
     evidence = bind_reader_evidence(reply, sources, catalog=catalog)
@@ -1600,7 +2190,10 @@ def test_reader_evidence_plan_matches_worded_decline_to_a_signed_percentage():
     _, catalog = review_passages(sources)
     result = {"scope": "serving", "fact": "服务耗时约降 21%。", "citations": ["p1"]}
     reply = {"result": result, "boundary": None}
-    assert bind_reader_evidence(reply, sources, catalog=catalog)["key_facts"][0]["fact"] == result["fact"]
+    assert (
+        bind_reader_evidence(reply, sources, catalog=catalog)["key_facts"][0]["fact"]
+        == result["fact"]
+    )
     for unsupported in ("服务耗时增加 21%。", "服务耗时下降 14%。", "服务耗时下降至 21%。"):
         result["fact"] = unsupported
         with pytest.raises(ValueError, match="reader_evidence_unanchored_number"):
@@ -1613,20 +2206,31 @@ def test_reader_localizes_time_units_and_keeps_architecture_limits_bound_to_sour
     source = "Measured on MI355X: from 40 µs to 25 μs; gfx942 and gfx1151 were not measured."
     text = paragraph("在 MI355X 上，耗时从 40 µs 降至 25 μs。gfx942 和 gfx1151 未覆盖。")
     assert text == "在 MI355X 上，耗时从 40微秒降至 25微秒。gfx942 和 gfx1151 未覆盖。"
-    assert paragraph("0.5 ms，4 ns，1 s，test_3ms，v1.2.3s") == "0.5毫秒，4纳秒，1秒，test_3ms，v1.2.3s"
+    assert (
+        paragraph("0.5 ms，4 ns，1 s，test_3ms，v1.2.3s")
+        == "0.5毫秒，4纳秒，1秒，test_3ms，v1.2.3s"
+    )
     assert reader_field_issue("effects_and_limits", text, [source]) is None
     assert reader_field_issue("effects_and_limits", text.replace("gfx1151", "gfx11"), [source])
 
 
 @pytest.mark.parametrize("case", ("agreed", "stale", "contradicted", "changing_boundaries"))
-def test_reader_resume_carries_missing_result_and_limit_only_from_a_bound_receipt(monkeypatch, case):
+def test_reader_resume_carries_missing_result_and_limit_only_from_a_bound_receipt(
+    monkeypatch, case
+):
     from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
 
     generator = ModelGenerator(None)
-    sources = {"body": "The combined kernel took 12 ms instead of 20 ms.\n\n"
-                       "Service throughput was unchanged under the same load."}
-    draft = {"title_zh": "合并相邻计算", "problem": "旧路径分两次提交计算。",
-             "optimization": "把相邻计算放在一次内核调用中。", "effects_and_limits": "两次提交合并为一次。"}
+    sources = {
+        "body": "The combined kernel took 12 ms instead of 20 ms.\n\n"
+        "Service throughput was unchanged under the same load."
+    }
+    draft = {
+        "title_zh": "合并相邻计算",
+        "problem": "旧路径分两次提交计算。",
+        "optimization": "把相邻计算放在一次内核调用中。",
+        "effects_and_limits": "两次提交合并为一次。",
+    }
     effect = "算子耗时由 20 毫秒降至 12 毫秒。整机吞吐在相同负载下没有变化。"
     facts = [
         {"kind": "result", "fact": "算子耗时由 20 毫秒降至 12 毫秒。"},
@@ -1634,74 +2238,134 @@ def test_reader_resume_carries_missing_result_and_limit_only_from_a_bound_receip
     ]
     checks = {key: {"ok": True, "citations": ["p1"]} for key in draft}
     _, catalog = review_passages(sources)
-    prior = bind_reader_review({
-        "fields": checks,
-        "key_facts": [{**fact, "present": False, "citations": [f"p{i}"]} for i, fact in enumerate(facts, 1)],
-    }, draft, sources, catalog=catalog)
+    prior = bind_reader_review(
+        {
+            "fields": checks,
+            "key_facts": [
+                {**fact, "present": False, "citations": [f"p{i}"]}
+                for i, fact in enumerate(facts, 1)
+            ],
+        },
+        draft,
+        sources,
+        catalog=catalog,
+    )
     assert prior["status"] == "needs_revision"
     if case == "stale":
         prior["key_facts"][0]["citations"][0] = {**catalog["p1"], "end": catalog["p1"]["end"] - 1}
     elif case == "contradicted":
-        prior["recheck"] = bind_reader_review({
-            "fields": checks,
-            "key_facts": [{"kind": "result", "fact": "算子耗时由 12 毫秒升至 20 毫秒。",
-                           "present": False, "citations": ["p1"]}],
-        }, draft, sources, catalog=catalog)
+        prior["recheck"] = bind_reader_review(
+            {
+                "fields": checks,
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "fact": "算子耗时由 12 毫秒升至 20 毫秒。",
+                        "present": False,
+                        "citations": ["p1"],
+                    }
+                ],
+            },
+            draft,
+            sources,
+            catalog=catalog,
+        )
     elif case == "changing_boundaries":
-        prior["recheck"] = bind_reader_review({
-            "fields": checks,
-            "key_facts": [
-                {**facts[0], "present": False, "citations": ["p1"]},
-                {"kind": "boundary", "fact": "服务结果只覆盖同一负载。",
-                 "present": False, "citations": ["p2"]},
-            ],
-        }, draft, sources, catalog=catalog)
+        prior["recheck"] = bind_reader_review(
+            {
+                "fields": checks,
+                "key_facts": [
+                    {**facts[0], "present": False, "citations": ["p1"]},
+                    {
+                        "kind": "boundary",
+                        "fact": "服务结果只覆盖同一负载。",
+                        "present": False,
+                        "citations": ["p2"],
+                    },
+                ],
+            },
+            draft,
+            sources,
+            catalog=catalog,
+        )
     scopes = {"agreed": "prior_reader_review", "changing_boundaries": "source_plan"}
 
     def generate(prompt, payload, *_args, **_kwargs):
         if prompt == "reader_evidence_plan":
             assert case == "changing_boundaries" and list(payload) == ["sources"]
-            return json.dumps({
-                "result": {"fact": facts[0]["fact"], "scope": "component", "citations": ["p1"]},
-                "boundary": {"fact": facts[1]["fact"], "scope": "serving", "citations": ["p2"]},
-            })
+            return json.dumps(
+                {
+                    "result": {"fact": facts[0]["fact"], "scope": "component", "citations": ["p1"]},
+                    "boundary": {"fact": facts[1]["fact"], "scope": "serving", "citations": ["p2"]},
+                }
+            )
         if prompt == "reader_edit":
-            assert [item["kind"] for item in payload["material"]["effects_and_limits"]["missing_facts"]] == [
-                "result", "boundary",
+            assert [
+                item["kind"] for item in payload["material"]["effects_and_limits"]["missing_facts"]
+            ] == [
+                "result",
+                "boundary",
             ]
             return json.dumps({"effects_and_limits": [effect]})
         if case not in scopes:
             assert "required_key_facts" not in payload
-            return json.dumps({
-                "fields": checks,
-                "key_facts": [{"kind": "result", "fact": draft["effects_and_limits"],
-                               "present": True, "citations": ["p1"], "display_refs": ["d4"]}],
-            })
+            return json.dumps(
+                {
+                    "fields": checks,
+                    "key_facts": [
+                        {
+                            "kind": "result",
+                            "fact": draft["effects_and_limits"],
+                            "present": True,
+                            "citations": ["p1"],
+                            "display_refs": ["d4"],
+                        }
+                    ],
+                }
+            )
         assert payload["required_key_facts"] == facts
         assert payload["review_scope"] == scopes[case]
         repaired = payload["fields"]["effects_and_limits"] == effect
-        return json.dumps({
-            "fields": checks,
-            "key_facts": [{**fact, "present": repaired, "citations": [f"p{i}"],
-                           "display_refs": [f"d{i + 3}"] if repaired else []}
-                          for i, fact in enumerate(facts, 1)],
-        })
+        return json.dumps(
+            {
+                "fields": checks,
+                "key_facts": [
+                    {
+                        **fact,
+                        "present": repaired,
+                        "citations": [f"p{i}"],
+                        "display_refs": [f"d{i + 3}"] if repaired else [],
+                    }
+                    for i, fact in enumerate(facts, 1)
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
-    final, receipt = generator.resume_reader_review("sample", draft, sources, {"receipt": prior, "final": draft})
-    assert final["effects_and_limits"] == (effect if case in scopes else draft["effects_and_limits"])
+    final, receipt = generator.resume_reader_review(
+        "sample", draft, sources, {"receipt": prior, "final": draft}
+    )
+    assert final["effects_and_limits"] == (
+        effect if case in scopes else draft["effects_and_limits"]
+    )
     assert receipt["status"] == "verified"
     assert receipt.get("review_scope") == scopes.get(case)
 
 
 def test_whole_entry_review_replans_boundary_drift_once_before_blocking(monkeypatch):
     generator = ModelGenerator(None)
-    sources = {"body": "Two cache lookups become one. Startup was unchanged in one service instance.\n\n"
-                       "The functional run did not measure serving throughput."}
+    sources = {
+        "body": "Two cache lookups become one. Startup was unchanged in one service instance.\n\n"
+        "The functional run did not measure serving throughput."
+    }
     result = "同一请求只查一次缓存。"
     boundary = "单实例测试中启动耗时不变。"
-    fields = {"title_zh": "合并同一请求的缓存查询", "problem": "旧路径重复查询同一请求的缓存。",
-              "optimization": "合并两次查表，将结果传给后续步骤。", "effects_and_limits": result}
+    fields = {
+        "title_zh": "合并同一请求的缓存查询",
+        "problem": "旧路径重复查询同一请求的缓存。",
+        "optimization": "合并两次查表，将结果传给后续步骤。",
+        "effects_and_limits": result,
+    }
     calls = []
 
     def generate(prompt, payload, *_args, **_kwargs):
@@ -1710,22 +2374,37 @@ def test_whole_entry_review_replans_boundary_drift_once_before_blocking(monkeypa
             return json.dumps({"effects_and_limits": [result + boundary]})
         if prompt == "reader_evidence_plan":
             assert list(payload) == ["sources"]
-            return json.dumps({
-                "result": {"fact": result, "scope": "behavior", "citations": ["p1"]},
-                "boundary": {"fact": boundary, "scope": "serving", "citations": ["p1"]},
-            })
+            return json.dumps(
+                {
+                    "result": {"fact": result, "scope": "behavior", "citations": ["p1"]},
+                    "boundary": {"fact": boundary, "scope": "serving", "citations": ["p1"]},
+                }
+            )
         revised = payload["fields"]["effects_and_limits"] == result + boundary
         planned = payload.get("review_scope") == "source_plan"
         followup = boundary if not revised or planned else "这次功能测试没有测服务吞吐。"
         present = revised and planned
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [
-                {"kind": "result", "fact": result, "present": True, "citations": ["p1"], "display_refs": ["d4"]},
-                {"kind": "boundary", "fact": followup, "present": present,
-                 "citations": ["p1" if followup == boundary else "p2"], "display_refs": ["d5"] if present else []},
-            ],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "fact": result,
+                        "present": True,
+                        "citations": ["p1"],
+                        "display_refs": ["d4"],
+                    },
+                    {
+                        "kind": "boundary",
+                        "fact": followup,
+                        "present": present,
+                        "citations": ["p1" if followup == boundary else "p2"],
+                        "display_refs": ["d5"] if present else [],
+                    },
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("cache", fields, sources)
@@ -1733,33 +2412,62 @@ def test_whole_entry_review_replans_boundary_drift_once_before_blocking(monkeypa
     assert receipt["status"] == "verified" and receipt["review_scope"] == "source_plan"
     assert receipt["prior_boundary_reviews"]["status"] == "needs_revision"
     assert calls == [
-        "reader_delivery_review", "reader_edit", "reader_delivery_review", "reader_evidence_plan",
-        "reader_delivery_review", "reader_edit", "reader_delivery_review",
+        "reader_delivery_review",
+        "reader_edit",
+        "reader_delivery_review",
+        "reader_evidence_plan",
+        "reader_delivery_review",
+        "reader_edit",
+        "reader_delivery_review",
     ]
 
 
-@pytest.mark.parametrize("heading, expected", (
-    ("裁剪解码重放末层KV写入以缩短等待", "needs_revision"),
-    ("让解码重放起始层只写全批缓存", "verified"),
-))
-def test_verified_replay_method_rejects_a_title_that_removes_its_retained_cache_write(heading, expected):
+@pytest.mark.parametrize(
+    "heading, expected",
+    (
+        ("裁剪解码重放末层KV写入以缩短等待", "needs_revision"),
+        ("让解码重放起始层只写全批缓存", "verified"),
+    ),
+)
+def test_verified_replay_method_rejects_a_title_that_removes_its_retained_cache_write(
+    heading, expected
+):
     from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
 
-    sources = {"body": "Replay advances the starting layer, preserving the KV write for the full batch."}
-    fields = {"title_zh": heading, "problem": "旧重放起始层还要继续执行后续计算。",
-              "optimization": "将重放起点前移到该层，只写入全批KV缓存，跳过后续计算。",
-              "effects_and_limits": "全批缓存仍写入，后续计算可以跳过。"}
-    receipt = bind_reader_review({
-        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-        "key_facts": [{"kind": "result", "fact": fields["effects_and_limits"], "present": True,
-                       "citations": ["p1"], "display_refs": ["d4"]}],
-    }, fields, sources, catalog=review_passages(sources)[1])
+    sources = {
+        "body": "Replay advances the starting layer, preserving the KV write for the full batch."
+    }
+    fields = {
+        "title_zh": heading,
+        "problem": "旧重放起始层还要继续执行后续计算。",
+        "optimization": "将重放起点前移到该层，只写入全批KV缓存，跳过后续计算。",
+        "effects_and_limits": "全批缓存仍写入，后续计算可以跳过。",
+    }
+    receipt = bind_reader_review(
+        {
+            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+            "key_facts": [
+                {
+                    "kind": "result",
+                    "fact": fields["effects_and_limits"],
+                    "present": True,
+                    "citations": ["p1"],
+                    "display_refs": ["d4"],
+                }
+            ],
+        },
+        fields,
+        sources,
+        catalog=review_passages(sources)[1],
+    )
     assert receipt["status"] == expected
     assert receipt["fields"]["optimization"]["ok"]
 
 
 @pytest.mark.parametrize("earlier_branch", [False, True])
-def test_reader_review_points_to_the_experiment_version_in_the_existing_call(monkeypatch, earlier_branch):
+def test_reader_review_points_to_the_experiment_version_in_the_existing_call(
+    monkeypatch, earlier_branch
+):
     generator = ModelGenerator(None)
     fields = {
         "title_zh": "只为本地分片分配内存",
@@ -1769,7 +2477,8 @@ def test_reader_review_points_to_the_experiment_version_in_the_existing_call(mon
     }
     note = (
         "The measurements were collected on the deployment branch before porting to main."
-        if earlier_branch else "The baseline used the unmodified current branch."
+        if earlier_branch
+        else "The baseline used the unmodified current branch."
     )
     sources = {"body": "Only the local shard is allocated.\n\n" + note}
     calls = []
@@ -1782,13 +2491,20 @@ def test_reader_review_points_to_the_experiment_version_in_the_existing_call(mon
             assert "只可作为标明来源的参考" in correction
         else:
             assert "earlier_measurement_notes" not in payload
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [{
-                "kind": "result", "present": True, "fact": "只分配本地分片。",
-                "citations": ["p1"], "display_refs": ["d4"],
-            }],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "fact": "只分配本地分片。",
+                        "citations": ["p1"],
+                        "display_refs": ["d4"],
+                    }
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("local-shard", fields, sources)
@@ -1798,13 +2514,18 @@ def test_reader_review_points_to_the_experiment_version_in_the_existing_call(mon
 
 def test_reader_repairs_a_measurement_from_before_review_changes(monkeypatch):
     generator = ModelGenerator(None)
-    older = ("- The joint service test improved throughput by 12% at concurrency 4.\r\n"
-             "  (Measured before the kernel changes from review.)")
+    older = (
+        "- The joint service test improved throughput by 12% at concurrency 4.\r\n"
+        "  (Measured before the kernel changes from review.)"
+    )
     current = "- The final kernel took 16 ms instead of 24 ms."
     sources = {"body": older + "\r\n" + current}
-    fields = {"title_zh": "合并相邻计算以减少等待", "problem": "旧路径分两次启动计算。",
-              "optimization": "把相邻计算放到同一次启动中。",
-              "effects_and_limits": "并发为四时，服务吞吐提升了 12%。"}
+    fields = {
+        "title_zh": "合并相邻计算以减少等待",
+        "problem": "旧路径分两次启动计算。",
+        "optimization": "把相邻计算放到同一次启动中。",
+        "effects_and_limits": "并发为四时，服务吞吐提升了 12%。",
+    }
     repaired = "最终内核的实测耗时从 24 降到 16 毫秒。"
     calls = []
 
@@ -1818,13 +2539,20 @@ def test_reader_repairs_a_measurement_from_before_review_changes(monkeypatch):
         assert payload["earlier_measurement_notes"] == ["p1"]
         old_draft = payload["fields"]["effects_and_limits"] != repaired
         citation = "p1" if old_draft else "p2"
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": [citation]} for key in fields},
-            "key_facts": [{
-                "kind": "result", "present": True, "display_refs": ["d4"], "citations": [citation],
-                "fact": "并发为四时，服务吞吐提升了 12%。" if old_draft else repaired,
-            }],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": [citation]} for key in fields},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "display_refs": ["d4"],
+                        "citations": [citation],
+                        "fact": "并发为四时，服务吞吐提升了 12%。" if old_draft else repaired,
+                    }
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("combined", fields, sources)
@@ -1841,16 +2569,29 @@ def test_reader_detects_earlier_readings_with_additional_citations(explicit):
         review_passages,
     )
 
-    sources = {"body": "The joint test improved by 3.5% and 2.1%. (Measured before the kernel changes from review.)\n\n"
-               "The final kernel matches reference output. The current test found a 0.4% change."}
-    fields = {"title_zh": "合并相邻计算", "problem": "旧路径重复提交计算。",
-              "optimization": "将两段计算放到同一次提交。",
-              "effects_and_limits": "合测中，两种负载分别提速 3.5% 和 2.1%。"}
+    sources = {
+        "body": "The joint test improved by 3.5% and 2.1%. (Measured before the kernel changes from review.)\n\n"
+        "The final kernel matches reference output. The current test found a 0.4% change."
+    }
+    fields = {
+        "title_zh": "合并相邻计算",
+        "problem": "旧路径重复提交计算。",
+        "optimization": "将两段计算放到同一次提交。",
+        "effects_and_limits": "合测中，两种负载分别提速 3.5% 和 2.1%。",
+    }
     _, catalog = review_passages(sources)
     reply = {
         "fields": {key: {"ok": True, "citations": ["p2"]} for key in fields},
-        "key_facts": [{"kind": "result", "present": True, "citations": ["p1", "p2"], "display_refs": ["d4"],
-                       "fact": fields["effects_and_limits"] + ("测试早于评审后的内核改动。" if explicit else "")}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1", "p2"],
+                "display_refs": ["d4"],
+                "fact": fields["effects_and_limits"]
+                + ("测试早于评审后的内核改动。" if explicit else ""),
+            }
+        ],
     }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "needs_revision"
@@ -1870,12 +2611,18 @@ def test_reader_detects_earlier_readings_with_additional_citations(explicit):
 
 def test_reader_can_keep_the_current_result_and_recheck_it_without_an_older_comparison(monkeypatch):
     generator = ModelGenerator(None)
-    sources = {"body": "The final kernel took 16 ms instead of 24 ms.\n\n"
-               "The joint service test improved by 12%. (Measured before the kernel changes from review.)"}
+    sources = {
+        "body": "The final kernel took 16 ms instead of 24 ms.\n\n"
+        "The joint service test improved by 12%. (Measured before the kernel changes from review.)"
+    }
     current = "当前内核的测试耗时从 24 降到 16 毫秒。"
     earlier = "联合服务测试中，吞吐提升了 12%。"
-    fields = {"title_zh": "合并相邻计算", "problem": "旧路径重复提交计算。",
-              "optimization": "将两段计算放到同一次提交。", "effects_and_limits": current + earlier}
+    fields = {
+        "title_zh": "合并相邻计算",
+        "problem": "旧路径重复提交计算。",
+        "optimization": "将两段计算放到同一次提交。",
+        "effects_and_limits": current + earlier,
+    }
     calls = []
 
     def generate(prompt, payload, *_args, **_kwargs):
@@ -1883,14 +2630,26 @@ def test_reader_can_keep_the_current_result_and_recheck_it_without_an_older_comp
         assert prompt == "reader_delivery_review"
         reply = {
             "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [{"kind": "result", "present": True, "citations": ["p1"], "display_refs": ["d4"],
-                           "fact": current}],
+            "key_facts": [
+                {
+                    "kind": "result",
+                    "present": True,
+                    "citations": ["p1"],
+                    "display_refs": ["d4"],
+                    "fact": current,
+                }
+            ],
         }
         if payload["fields"]["effects_and_limits"] == fields["effects_and_limits"]:
-            reply["key_facts"].append({
-                "kind": "boundary", "present": True, "citations": ["p2"], "display_refs": ["d5"],
-                "fact": earlier + "实验早于评审后的内核改动。",
-            })
+            reply["key_facts"].append(
+                {
+                    "kind": "boundary",
+                    "present": True,
+                    "citations": ["p2"],
+                    "display_refs": ["d5"],
+                    "fact": earlier + "实验早于评审后的内核改动。",
+                }
+            )
         else:
             assert payload["fields"]["effects_and_limits"] == current
         return json.dumps(reply)
@@ -1898,7 +2657,9 @@ def test_reader_can_keep_the_current_result_and_recheck_it_without_an_older_comp
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("earlier", fields, sources)
     assert final["effects_and_limits"] == current
-    assert receipt["status"] == "verified" and receipt["initial"]["unattributed_experiments"] == [earlier]
+    assert receipt["status"] == "verified" and receipt["initial"]["unattributed_experiments"] == [
+        earlier
+    ]
     assert calls == ["reader_delivery_review"] * 2
 
 
@@ -1909,15 +2670,29 @@ def test_reader_checks_separate_performance_and_accuracy_runs_against_the_cited_
         review_passages,
     )
 
-    sources = {"body": "Serving latency fell from 12 ms to 11 ms; accuracy was 95.2% and 95.1%.\n\n"
-               "Accuracy and acceptance were measured separately on the full test set."}
-    fields = {"title_zh": "按配置选择新路径", "problem": "旧路径增加了同步等待。",
-              "optimization": "在适用配置下采用新路径。",
-              "effects_and_limits": "同一次服务对照中，耗时从 12 降至 11 毫秒，准确率从 95.2% 降至 95.1%。"}
+    sources = {
+        "body": "Serving latency fell from 12 ms to 11 ms; accuracy was 95.2% and 95.1%.\n\n"
+        "Accuracy and acceptance were measured separately on the full test set."
+    }
+    fields = {
+        "title_zh": "按配置选择新路径",
+        "problem": "旧路径增加了同步等待。",
+        "optimization": "在适用配置下采用新路径。",
+        "effects_and_limits": "同一次服务对照中，耗时从 12 降至 11 毫秒，准确率从 95.2% 降至 95.1%。",
+    }
     _, catalog = review_passages(sources)
-    reply = {"fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-             "key_facts": [{"kind": "result", "present": True, "citations": ["p1", "p2"], "display_refs": ["d4"],
-                            "fact": fields["effects_and_limits"]}]}
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1", "p2"],
+                "display_refs": ["d4"],
+                "fact": fields["effects_and_limits"],
+            }
+        ],
+    }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "needs_revision"
     assert "分别测量" in receipt["fields"]["effects_and_limits"]["note"]
@@ -1926,17 +2701,27 @@ def test_reader_checks_separate_performance_and_accuracy_runs_against_the_cited_
     with pytest.raises(ValueError, match="combines separate experiments"):
         replay_reader_review(receipt, fields, sources, current_provenance_check=True)
 
-    fields["effects_and_limits"] = "服务实测耗时从 12 降至 11 毫秒。准确率在完整测试集上另行测量，从 95.2% 降至 95.1%。"
+    fields["effects_and_limits"] = (
+        "服务实测耗时从 12 降至 11 毫秒。准确率在完整测试集上另行测量，从 95.2% 降至 95.1%。"
+    )
     reply["key_facts"][0].update(fact=fields["effects_and_limits"], display_refs=["d4", "d5"])
     assert bind_reader_review(reply, fields, sources, catalog=catalog)["status"] == "verified"
 
 
-@pytest.mark.parametrize("scope_note, qualification", (
-    ("The patched arm ran a backport on a previous build, with the same store policy.", "同一规则的回移版本"),
-    ("Measured on our internal branch with the same store policy.", "采用同一规则的内部分支"),
-    ("This campaign used an exact-content port to a pinned stack.", "固定版本上的回移实现"),
-))
-def test_reader_keeps_a_separate_build_qualification_on_the_relevant_result(scope_note, qualification):
+@pytest.mark.parametrize(
+    "scope_note, qualification",
+    (
+        (
+            "The patched arm ran a backport on a previous build, with the same store policy.",
+            "同一规则的回移版本",
+        ),
+        ("Measured on our internal branch with the same store policy.", "采用同一规则的内部分支"),
+        ("This campaign used an exact-content port to a pinned stack.", "固定版本上的回移实现"),
+    ),
+)
+def test_reader_keeps_a_separate_build_qualification_on_the_relevant_result(
+    scope_note, qualification
+):
     from sage_vllm_daily.daily_report.reader_delivery import (
         bind_reader_review,
         qualify_alternate_build,
@@ -1944,28 +2729,49 @@ def test_reader_keeps_a_separate_build_qualification_on_the_relevant_result(scop
         review_passages,
     )
 
-    sources = {"body": "Current component test: repeated stores fell from 40 to 20.\n\n"
-               "Serving success stayed within run-to-run variation. " + scope_note}
-    fields = {"title_zh": "减少重复回写", "problem": "旧规则反复写入相同的缓存块。",
-              "optimization": "只回写曾从外层加载的缓存块。",
-              "effects_and_limits": "组件测试的回写任务从 40 个降到 20 个。多轮服务测试的通过率基本持平。"}
-    reply = {"fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-             "key_facts": [
-                 {"kind": "result", "present": True, "citations": ["p1"], "display_refs": ["d4"],
-                  "fact": "组件测试的回写任务从 40 个降到 20 个。"},
-                 {"kind": "boundary", "present": True, "citations": ["p1", "p2"], "display_refs": ["d5"],
-                  "fact": "多轮服务测试的通过率在波动内。"},
-             ]}
+    sources = {
+        "body": "Current component test: repeated stores fell from 40 to 20.\n\n"
+        "Serving success stayed within run-to-run variation. " + scope_note
+    }
+    fields = {
+        "title_zh": "减少重复回写",
+        "problem": "旧规则反复写入相同的缓存块。",
+        "optimization": "只回写曾从外层加载的缓存块。",
+        "effects_and_limits": "组件测试的回写任务从 40 个降到 20 个。多轮服务测试的通过率基本持平。",
+    }
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1"],
+                "display_refs": ["d4"],
+                "fact": "组件测试的回写任务从 40 个降到 20 个。",
+            },
+            {
+                "kind": "boundary",
+                "present": True,
+                "citations": ["p1", "p2"],
+                "display_refs": ["d5"],
+                "fact": "多轮服务测试的通过率在波动内。",
+            },
+        ],
+    }
     _, catalog = review_passages(sources)
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "needs_revision"
     with pytest.raises(ValueError, match="omits the measured build"):
         replay_reader_review(receipt, fields, sources, current_provenance_check=True)
     repaired = qualify_alternate_build(fields, receipt)
-    assert repaired and repaired["effects_and_limits"].startswith("组件测试的回写任务从 40 个降到 20 个。")
+    assert repaired and repaired["effects_and_limits"].startswith(
+        "组件测试的回写任务从 40 个降到 20 个。"
+    )
     assert bind_reader_review(reply, repaired, sources, catalog=catalog)["status"] == "verified"
     fields["effects_and_limits"] = (
-        "组件测试的回写任务从 40 个降到 20 个。" + qualification + "在多轮服务测试中通过率基本持平。"
+        "组件测试的回写任务从 40 个降到 20 个。"
+        + qualification
+        + "在多轮服务测试中通过率基本持平。"
     )
     assert bind_reader_review(reply, fields, sources, catalog=catalog)["status"] == "verified"
 
@@ -1983,34 +2789,72 @@ def test_comparison_condition_check_binds_readings_beyond_reviewer_citations():
     effect = "并发为二时，首词等待从 70.2 毫秒升到 76.4 毫秒。"
     sources = {"body": f"{setup}\n\n## Validation\n\n{table}"}
     _, catalog = review_passages(sources)
-    fields = {"title_zh": "融合注意力投影", "problem": "投影分段启动，增加调度开销。",
-              "optimization": "把两次投影合到一次启动。", "effects_and_limits": effect}
-    reply = {"fields": {key: {"ok": True, "citations": ["p3"]} for key in fields},
-             "key_facts": [{"kind": "result", "present": True, "citations": ["p3"],
-                            "display_refs": ["d4"], "fact": effect}]}
+    fields = {
+        "title_zh": "融合注意力投影",
+        "problem": "投影分段启动，增加调度开销。",
+        "optimization": "把两次投影合到一次启动。",
+        "effects_and_limits": effect,
+    }
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p3"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p3"],
+                "display_refs": ["d4"],
+                "fact": effect,
+            }
+        ],
+    }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "needs_revision"
     assert receipt["fields"]["effects_and_limits"]["runtime_scope_issue"]
-    assert [ref["quote"] for ref in receipt["fields"]["effects_and_limits"]["citations"]] == [table, setup]
+    assert [ref["quote"] for ref in receipt["fields"]["effects_and_limits"]["citations"]] == [
+        table,
+        setup,
+    ]
     with pytest.raises(ValueError, match="omits a comparison condition"):
-        replay_reader_review({**receipt, "status": "verified"}, fields, sources, current_provenance_check=True)
-    assert unreported_comparison_context(
-        effect + "对照同时更换了注意力后端。", catalog,
-    ) is None
-    assert unreported_comparison_context(
-        "局部对照同时更换了注意力后端。" + effect, catalog,
-    ) is not None
-    assert unreported_comparison_context(
-        effect + "局部对照同时更换了注意力后端，耗时从 12 微秒降到 7 微秒。", catalog,
-    ) is not None
+        replay_reader_review(
+            {**receipt, "status": "verified"}, fields, sources, current_provenance_check=True
+        )
+    assert (
+        unreported_comparison_context(
+            effect + "对照同时更换了注意力后端。",
+            catalog,
+        )
+        is None
+    )
+    assert (
+        unreported_comparison_context(
+            "局部对照同时更换了注意力后端。" + effect,
+            catalog,
+        )
+        is not None
+    )
+    assert (
+        unreported_comparison_context(
+            effect + "局部对照同时更换了注意力后端，耗时从 12 微秒降到 7 微秒。",
+            catalog,
+        )
+        is not None
+    )
     assert unreported_comparison_context("局部耗时从 12 微秒降到 7 微秒。", catalog) is None
-    assert unreported_comparison_context(
-        effect, review_passages({"body": setup, "other": table})[1],
-    ) is None
+    assert (
+        unreported_comparison_context(
+            effect,
+            review_passages({"body": setup, "other": table})[1],
+        )
+        is None
+    )
     same_backend = setup.replace("Flash B backend", "the same backend")
-    assert unreported_comparison_context(
-        effect, review_passages({"body": f"{same_backend}\n\n{table}"})[1],
-    ) is None
+    assert (
+        unreported_comparison_context(
+            effect,
+            review_passages({"body": f"{same_backend}\n\n{table}"})[1],
+        )
+        is None
+    )
 
 
 def test_reader_repairs_comparison_scope_after_restoring_a_missing_regression(monkeypatch):
@@ -2021,8 +2865,12 @@ def test_reader_repairs_comparison_scope_after_restoring_a_missing_regression(mo
     before = "服务对照的首词等待下降。"
     regression = "并发为二时，首词等待从 70.2 毫秒升到 76.4 毫秒。"
     qualified = regression + "这组对照同时更换了注意力后端。"
-    fields = {"title_zh": "融合注意力投影", "problem": "投影分段启动，增加调度开销。",
-              "optimization": "把两次投影合到一次启动。", "effects_and_limits": before}
+    fields = {
+        "title_zh": "融合注意力投影",
+        "problem": "投影分段启动，增加调度开销。",
+        "optimization": "把两次投影合到一次启动。",
+        "effects_and_limits": before,
+    }
     edits = []
 
     def generate(prompt, payload, identity, **_kwargs):
@@ -2036,39 +2884,58 @@ def test_reader_repairs_comparison_scope_after_restoring_a_missing_regression(mo
         checks = {key: {"ok": True, "citations": ["p3"]} for key in fields}
         if not has_regression:
             checks["effects_and_limits"].update(ok=False, note="补上所测并发下首词等待变长的对照。")
-        return json.dumps({
-            "fields": checks,
-            "key_facts": [{"kind": "result", "present": has_regression, "citations": ["p3"],
-                           "display_refs": ["d4"] if has_regression else [],
-                           "fact": "并发为二时首词等待变长。"}],
-        })
+        return json.dumps(
+            {
+                "fields": checks,
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": has_regression,
+                        "citations": ["p3"],
+                        "display_refs": ["d4"] if has_regression else [],
+                        "fact": "并发为二时首词等待变长。",
+                    }
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("joint", fields, sources)
     assert len(edits) == 1
-    assert receipt["recheck"]["fields"]["effects_and_limits"]["joint_backend_sentence"] == regression
+    assert (
+        receipt["recheck"]["fields"]["effects_and_limits"]["joint_backend_sentence"] == regression
+    )
     assert receipt["status"] == "verified"
     assert final == {**fields, "effects_and_limits": qualified}
 
 
-@pytest.mark.parametrize(("label", "condition", "metric", "metric_zh", "unit", "unit_zh"), (
-    ("Concurrency", "并发", "TTFT", "首词等待", "ms", "毫秒"),
-    ("Batch size", "批量", "Throughput", "输出吞吐", "tok/s", "词元/秒"),
-))
-def test_reader_checks_direction_across_reported_table_conditions(label, condition, metric, metric_zh, unit, unit_zh):
+@pytest.mark.parametrize(
+    ("label", "condition", "metric", "metric_zh", "unit", "unit_zh"),
+    (
+        ("Concurrency", "并发", "TTFT", "首词等待", "ms", "毫秒"),
+        ("Batch size", "批量", "Throughput", "输出吞吐", "tok/s", "词元/秒"),
+    ),
+)
+def test_reader_checks_direction_across_reported_table_conditions(
+    label, condition, metric, metric_zh, unit, unit_zh
+):
     from sage_vllm_daily.daily_report.reader_delivery import (
         review_passages,
         unreported_comparison_context,
     )
 
-    source = (f"| {label} | A {metric} {unit} | B {metric} {unit} |\n|---|---|---|\n"
-              "| 2 | 70.2 | 76.4 |\n| 8 | 85 | 92 |\n| 16 | 99 | 94 |")
+    source = (
+        f"| {label} | A {metric} {unit} | B {metric} {unit} |\n|---|---|---|\n"
+        "| 2 | 70.2 | 76.4 |\n| 8 | 85 | 92 |\n| 16 | 99 | 94 |"
+    )
     _, catalog = review_passages({"body": source})
     result = f"{metric_zh}在{condition}2、8、16时都上升（如{condition}2由70.2{unit_zh}升至76.4{unit_zh}）。"
     assert unreported_comparison_context(result, catalog)[1][0]["quote"] == source
     assert unreported_comparison_context(result.replace("2、8、16", "2、8"), catalog) is None
     assert unreported_comparison_context(result.replace("76.4", "80.1"), catalog) is None
-    following = f"{metric_zh}在{condition}2由70.2{unit_zh}升至76.4{unit_zh}，{condition}8、16也上升。"
+    following = (
+        f"{metric_zh}在{condition}2由70.2{unit_zh}升至76.4{unit_zh}，{condition}8、16也上升。"
+    )
     assert unreported_comparison_context(following, catalog)[1][0]["quote"] == source
 
 
@@ -2087,18 +2954,24 @@ def test_reader_keeps_distinct_device_experiments_with_their_own_readings(monkey
     issue = unreported_comparison_context(misplaced, catalog)
     assert "另一种硬件" in issue.note
     assert [ref["quote"] for ref in issue.citations] == [
-        "A100 validation, same load:", "The new path ran 3.6x faster.",
+        "A100 validation, same load:",
+        "The new path ran 3.6x faster.",
     ]
     assert [ref["quote"] for ref in issue.repair_citations] == [
-        "E2E, H100, batch size 4:", "The new path ran 1.4x faster.",
+        "E2E, H100, batch size 4:",
+        "The new path ran 1.4x faster.",
     ]
     assert unreported_comparison_context(misplaced.replace("H100", "A100"), catalog) is None
     assert unreported_comparison_context(misplaced.replace("3.6", "1.4"), catalog) is None
     shared = review_passages({"body": source.replace("1.4x", "3.6x")})[1]
     assert unreported_comparison_context(misplaced, shared) is None
 
-    fields = {"title_zh": "合并相邻计算", "problem": "旧路径分两次提交计算。",
-              "optimization": "把相邻计算放在同一次提交。", "effects_and_limits": misplaced}
+    fields = {
+        "title_zh": "合并相邻计算",
+        "problem": "旧路径分两次提交计算。",
+        "optimization": "把相邻计算放在同一次提交。",
+        "effects_and_limits": misplaced,
+    }
     expected = misplaced.replace("3.6", "1.4")
     generator = ModelGenerator(None)
 
@@ -2106,15 +2979,27 @@ def test_reader_keeps_distinct_device_experiments_with_their_own_readings(monkey
         if prompt == "reader_edit":
             material = payload["material"]["effects_and_limits"]
             assert not material["draft"]
-            assert material["excerpts"] == ["E2E, H100, batch size 4:", "The new path ran 1.4x faster."]
+            assert material["excerpts"] == [
+                "E2E, H100, batch size 4:",
+                "The new path ran 1.4x faster.",
+            ]
             return json.dumps({"effects_and_limits": [expected]})
         draft = payload["fields"]["effects_and_limits"]
         citation = "p4" if draft == misplaced else "p2"
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": [citation]} for key in fields},
-            "key_facts": [{"kind": "result", "present": True, "citations": [citation],
-                           "display_refs": ["d4"], "fact": draft}],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": [citation]} for key in fields},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "citations": [citation],
+                        "display_refs": ["d4"],
+                        "fact": draft,
+                    }
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("two-devices", fields, {"body": source})
@@ -2138,14 +3023,30 @@ def test_old_measurement_condition_follows_matching_readings_across_passages():
     assert unreported_comparison_context(effect + "这是评审修改前的实测。", catalog) is None
     current = "局部耗时下降 22% 到 57%。"
     assert unreported_comparison_context(current, catalog) is None
-    fields = {"title_zh": "合并相邻计算", "problem": "旧路径重复提交计算。",
-              "optimization": "将两段计算放到同一次提交。", "effects_and_limits": current + effect}
-    reply = {"fields": {key: {"ok": True, "citations": ["p2"]} for key in fields},
-             "key_facts": [{"kind": "result", "present": True, "citations": ["p2"],
-                            "display_refs": ["d4"], "fact": current}]}
+    fields = {
+        "title_zh": "合并相邻计算",
+        "problem": "旧路径重复提交计算。",
+        "optimization": "将两段计算放到同一次提交。",
+        "effects_and_limits": current + effect,
+    }
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p2"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p2"],
+                "display_refs": ["d4"],
+                "fact": current,
+            }
+        ],
+    }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "needs_revision"
-    assert remove_unattributed_experiments(fields, receipt) == {**fields, "effects_and_limits": current}
+    assert remove_unattributed_experiments(fields, receipt) == {
+        **fields,
+        "effects_and_limits": current,
+    }
 
 
 def test_reader_review_rejects_an_unidentified_measured_model_on_bind_and_replay():
@@ -2157,12 +3058,24 @@ def test_reader_review_rejects_an_unidentified_measured_model_on_bind_and_replay
 
     sources = {"body": "Benchmarked Qwen3-8B only. The end-to-end run took 48 ms instead of 52 ms."}
     _, catalog = review_passages(sources)
-    fields = {"title_zh": "合并相邻计算", "problem": "旧路径分两次提交计算。",
-              "optimization": "将两段计算放到同一次提交。",
-              "effects_and_limits": "端到端耗时从 52 毫秒降到 48 毫秒，本次仅验证该模型。"}
-    reply = {"fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-             "key_facts": [{"kind": "result", "present": True, "citations": ["p1"],
-                            "display_refs": ["d4"], "fact": "端到端耗时从 52 毫秒降到 48 毫秒"}]}
+    fields = {
+        "title_zh": "合并相邻计算",
+        "problem": "旧路径分两次提交计算。",
+        "optimization": "将两段计算放到同一次提交。",
+        "effects_and_limits": "端到端耗时从 52 毫秒降到 48 毫秒，本次仅验证该模型。",
+    }
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1"],
+                "display_refs": ["d4"],
+                "fact": "端到端耗时从 52 毫秒降到 48 毫秒",
+            }
+        ],
+    }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "needs_revision"
     assert receipt["fields"]["effects_and_limits"]["runtime_scope_issue"]
@@ -2174,7 +3087,10 @@ def test_reader_review_rejects_an_unidentified_measured_model_on_bind_and_replay
     with pytest.raises(ValueError, match="measured model unnamed"):
         replay_reader_review(receipt, fields, sources, current_provenance_check=True)
 
-    named = {**fields, "effects_and_limits": fields["effects_and_limits"].replace("该模型", "Qwen3-8B")}
+    named = {
+        **fields,
+        "effects_and_limits": fields["effects_and_limits"].replace("该模型", "Qwen3-8B"),
+    }
     assert bind_reader_review(reply, named, sources, catalog=catalog)["status"] == "verified"
 
 
@@ -2221,8 +3137,12 @@ def test_reader_can_prefer_logged_memory_results_to_a_behavior_only_draft():
     )
     effect = "每张卡只保留自己负责的请求，释放的显存用于键值缓存。"
     assert prefer_measured_effect({"body": source}, effect)
-    assert not prefer_measured_effect({"body": source}, effect + "所测每卡显存占用由 1.66 降至 0.41 GiB。")
-    assert not prefer_measured_effect({"body": source.replace("server startup logs", "tensor size estimates")}, effect)
+    assert not prefer_measured_effect(
+        {"body": source}, effect + "所测每卡显存占用由 1.66 降至 0.41 GiB。"
+    )
+    assert not prefer_measured_effect(
+        {"body": source.replace("server startup logs", "tensor size estimates")}, effect
+    )
 
 
 def test_reader_rechecks_old_results_cited_only_to_test_diffs():
@@ -2232,15 +3152,28 @@ def test_reader_rechecks_old_results_cited_only_to_test_diffs():
         review_passages,
     )
 
-    fields = {"title_zh": "覆盖分组缓存的回退路径", "problem": "不满整组时缺少回退覆盖。",
-              "optimization": "新增分组尺寸的参数化用例。",
-              "effects_and_limits": "用例检查回退路径能否返回参考结果。"}
-    reply = {"fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-             "key_facts": [{"kind": "result", "present": True, "citations": ["p1"],
-                            "display_refs": ["d4"], "fact": fields["effects_and_limits"]}]}
+    fields = {
+        "title_zh": "覆盖分组缓存的回退路径",
+        "problem": "不满整组时缺少回退覆盖。",
+        "optimization": "新增分组尺寸的参数化用例。",
+        "effects_and_limits": "用例检查回退路径能否返回参考结果。",
+    }
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1"],
+                "display_refs": ["d4"],
+                "fact": fields["effects_and_limits"],
+            }
+        ],
+    }
     for path in ("tests/unit/test_cache.py", "src/cache.py"):
-        sources = {f"github:pull:org/repo:42:files:head:hash:{path}":
-                   "+    assert process_cache(input) == expected"}
+        sources = {
+            f"github:pull:org/repo:42:files:head:hash:{path}": "+    assert process_cache(input) == expected"
+        }
         _, catalog = review_passages(sources)
         receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
         replay_reader_review(receipt, fields, sources)
@@ -2259,16 +3192,29 @@ def test_reader_accepts_an_explicit_earlier_build_in_a_bound_followup_sentence(d
         review_passages,
     )
 
-    sources = {"body": "Service validation reduced latency from 20 to 18 ms. "
-               "The service run used the earlier checkout. The current branch passed component tests."}
-    fields = {"title_zh": "缩短统计归约等待", "problem": "旧实现扩大了统计载荷。",
-              "optimization": "归约时显式保持输入类型。",
-              "effects_and_limits": "服务测试中延迟从 20 毫秒降至 18 毫秒。"
-                                    "该服务数据来自较早的代码版本，当前分支只做了组件测试。"}
-    reply = {"fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-             "key_facts": [{"kind": "result", "present": True, "citations": ["p1"],
-                            "display_refs": display_refs,
-                            "fact": "早期代码版本的服务测试中延迟从 20 毫秒降至 18 毫秒。"}]}
+    sources = {
+        "body": "Service validation reduced latency from 20 to 18 ms. "
+        "The service run used the earlier checkout. The current branch passed component tests."
+    }
+    fields = {
+        "title_zh": "缩短统计归约等待",
+        "problem": "旧实现扩大了统计载荷。",
+        "optimization": "归约时显式保持输入类型。",
+        "effects_and_limits": "服务测试中延迟从 20 毫秒降至 18 毫秒。"
+        "该服务数据来自较早的代码版本，当前分支只做了组件测试。",
+    }
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1"],
+                "display_refs": display_refs,
+                "fact": "早期代码版本的服务测试中延迟从 20 毫秒降至 18 毫秒。",
+            }
+        ],
+    }
     _, catalog = review_passages(sources)
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "verified"
@@ -2279,12 +3225,15 @@ def test_reader_accepts_an_explicit_earlier_build_in_a_bound_followup_sentence(d
     assert bind_reader_review(reply, fields, sources, catalog=catalog)["status"] == "needs_revision"
 
 
-@pytest.mark.parametrize(("scope", "expected"), (
-    ("固定版本组合下", "needs_revision"),
-    ("回移版本上", "needs_revision"),
-    ("基于 v1.2.4 的回移版本中", "needs_revision"),
-    ("在 1.2.3 的回移版本上", "verified"),
-))
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    (
+        ("固定版本组合下", "needs_revision"),
+        ("回移版本上", "needs_revision"),
+        ("基于 v1.2.4 的回移版本中", "needs_revision"),
+        ("在 1.2.3 的回移版本上", "verified"),
+    ),
+)
 def test_reader_preserves_a_specific_measured_build_named_in_the_cited_boundary(scope, expected):
     from sage_vllm_daily.daily_report.reader_delivery import (
         bind_reader_review,
@@ -2293,18 +3242,33 @@ def test_reader_preserves_a_specific_measured_build_named_in_the_cited_boundary(
         review_passages,
     )
 
-    sources = {"body": "Component test: repeated stores fell from 40 to 20.\n\n"
-                       "This campaign used an exact-content port to a pinned v1.2.3 stack. Both arms passed."}
-    fields = {"title_zh": "减少重复回写", "problem": "旧规则反复写入相同的缓存块。",
-              "optimization": "只回写曾从外层加载的缓存块。",
-              "effects_and_limits": f"组件测试的回写任务从 40 个降到 20 个。{scope}两组服务均跑通。"}
+    sources = {
+        "body": "Component test: repeated stores fell from 40 to 20.\n\n"
+        "This campaign used an exact-content port to a pinned v1.2.3 stack. Both arms passed."
+    }
+    fields = {
+        "title_zh": "减少重复回写",
+        "problem": "旧规则反复写入相同的缓存块。",
+        "optimization": "只回写曾从外层加载的缓存块。",
+        "effects_and_limits": f"组件测试的回写任务从 40 个降到 20 个。{scope}两组服务均跑通。",
+    }
     reply = {
         "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
         "key_facts": [
-            {"kind": "result", "present": True, "citations": ["p1"], "display_refs": ["d4"],
-             "fact": "组件测试的回写任务从 40 个降到 20 个。"},
-            {"kind": "boundary", "present": True, "citations": ["p2"], "display_refs": ["d5"],
-             "fact": "基于 v1.2.3 的回移版本中，两组服务均跑通。"},
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1"],
+                "display_refs": ["d4"],
+                "fact": "组件测试的回写任务从 40 个降到 20 个。",
+            },
+            {
+                "kind": "boundary",
+                "present": True,
+                "citations": ["p2"],
+                "display_refs": ["d5"],
+                "fact": "基于 v1.2.3 的回移版本中，两组服务均跑通。",
+            },
         ],
     }
     _, catalog = review_passages(sources)
@@ -2318,17 +3282,28 @@ def test_reader_preserves_a_specific_measured_build_named_in_the_cited_boundary(
             replay_reader_review(receipt, fields, sources, current_provenance_check=True)
 
 
-@pytest.mark.parametrize("scope_note, qualification", (
-    ("The earlier component results above predate this update.", "更新主线前的实测"),
-    ("Measured before the width was aligned.", "宽度对齐前的实测"),
-))
-def test_reader_repairs_effect_with_the_uncited_measurement_version(monkeypatch, scope_note, qualification):
+@pytest.mark.parametrize(
+    "scope_note, qualification",
+    (
+        ("The earlier component results above predate this update.", "更新主线前的实测"),
+        ("Measured before the width was aligned.", "宽度对齐前的实测"),
+    ),
+)
+def test_reader_repairs_effect_with_the_uncited_measurement_version(
+    monkeypatch, scope_note, qualification
+):
     generator = ModelGenerator(None)
-    sources = {"body": "The old allocator double-counted temporary buffers. "
-               "The patch reuses the existing buffer. Throughput rose from 40 to 45 req/s.\n\n" + scope_note}
-    fields = {"title_zh": "复用已有的临时缓冲区", "problem": "旧实现对临时缓冲区重复计费。",
-              "optimization": "改为直接复用已分配的缓冲区。",
-              "effects_and_limits": "服务吞吐从每秒 40 个请求升到 45 个。"}
+    sources = {
+        "body": "The old allocator double-counted temporary buffers. "
+        "The patch reuses the existing buffer. Throughput rose from 40 to 45 req/s.\n\n"
+        + scope_note
+    }
+    fields = {
+        "title_zh": "复用已有的临时缓冲区",
+        "problem": "旧实现对临时缓冲区重复计费。",
+        "optimization": "改为直接复用已分配的缓冲区。",
+        "effects_and_limits": "服务吞吐从每秒 40 个请求升到 45 个。",
+    }
     repaired = qualification + "中，服务吞吐从每秒 40 个请求升到 45 个。"
 
     def generate(prompt, payload, _identity, **kwargs):
@@ -2340,13 +3315,27 @@ def test_reader_repairs_effect_with_the_uncited_measurement_version(monkeypatch,
         assert payload["earlier_measurement_notes"] == ["p2"]
         assert "关联哪组读数" in kwargs["correction"]
         fixed = payload["fields"]["effects_and_limits"] == repaired
-        return json.dumps({
-            "fields": {key: {"ok": key != "effects_and_limits" or fixed, "citations": ["p1"],
-                             "note": "" if key != "effects_and_limits" or fixed else "需交代测试版本。"}
-                       for key in fields},
-            "key_facts": [{"kind": "result", "present": True, "citations": ["p1", "p2"] if fixed else ["p1"],
-                           "display_refs": ["d4"], "fact": repaired if fixed else fields["effects_and_limits"]}],
-        })
+        return json.dumps(
+            {
+                "fields": {
+                    key: {
+                        "ok": key != "effects_and_limits" or fixed,
+                        "citations": ["p1"],
+                        "note": "" if key != "effects_and_limits" or fixed else "需交代测试版本。",
+                    }
+                    for key in fields
+                },
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "citations": ["p1", "p2"] if fixed else ["p1"],
+                        "display_refs": ["d4"],
+                        "fact": repaired if fixed else fields["effects_and_limits"],
+                    }
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     revised, receipt = generator.audit_reader_entry("buffer", fields, sources)
@@ -2355,16 +3344,26 @@ def test_reader_repairs_effect_with_the_uncited_measurement_version(monkeypatch,
 
 
 @pytest.mark.parametrize("incomplete_reply", ("{}", "not JSON"))
-def test_reader_retries_an_omitted_effect_with_a_bounded_edit_request(monkeypatch, incomplete_reply):
+def test_reader_retries_an_omitted_effect_with_a_bounded_edit_request(
+    monkeypatch, incomplete_reply
+):
     generator = ModelGenerator(None)
-    sources = {"body": "The patch reuses a prepared buffer. In four serving batches latency fell from 40 to "
-               "35 ms, 42 to 38 ms, and 50 to 45 ms; in the largest batch latency was unchanged."}
-    fields = {"title_zh": "复用已有的临时缓冲区", "problem": "旧实现反复分配临时缓冲区。",
-              "optimization": "改为直接复用已分配的缓冲区。",
-              "effects_and_limits": "服务测试中等待时间有所改善。"}
+    sources = {
+        "body": "The patch reuses a prepared buffer. In four serving batches latency fell from 40 to "
+        "35 ms, 42 to 38 ms, and 50 to 45 ms; in the largest batch latency was unchanged."
+    }
+    fields = {
+        "title_zh": "复用已有的临时缓冲区",
+        "problem": "旧实现反复分配临时缓冲区。",
+        "optimization": "改为直接复用已分配的缓冲区。",
+        "effects_and_limits": "服务测试中等待时间有所改善。",
+    }
     revised = "服务对照中，一组请求的等待从 40 毫秒降至 35 毫秒，最大批次的等待基本持平。"
     facts = [
-        {"kind": "result", "fact": "三组耗时分别从 40 降至 35、从 42 降至 38、从 50 降至 45 毫秒。"},
+        {
+            "kind": "result",
+            "fact": "三组耗时分别从 40 降至 35、从 42 降至 38、从 50 降至 45 毫秒。",
+        },
         {"kind": "boundary", "fact": "最大批次的等待没有变化。"},
     ]
     edits = []
@@ -2374,15 +3373,33 @@ def test_reader_retries_an_omitted_effect_with_a_bounded_edit_request(monkeypatc
             edits.append(payload["requested"])
             assert payload["material"]["effects_and_limits"]["missing_facts"] == facts
             assert "只选一组代表值" in kwargs["correction"]
-            return incomplete_reply if len(edits) == 1 else json.dumps({"effects_and_limits": revised})
+            return (
+                incomplete_reply if len(edits) == 1 else json.dumps({"effects_and_limits": revised})
+            )
         fixed = payload["fields"]["effects_and_limits"] == revised
-        return json.dumps({
-            "fields": {key: {"ok": key != "effects_and_limits" or fixed, "citations": ["p1"],
-                             "note": "" if key != "effects_and_limits" or fixed else "写出具体读数和批次边界。"}
-                       for key in fields},
-            "key_facts": [{**f, "present": fixed, "citations": ["p1"],
-                           "display_refs": ["d4"] if fixed else []} for f in facts],
-        })
+        return json.dumps(
+            {
+                "fields": {
+                    key: {
+                        "ok": key != "effects_and_limits" or fixed,
+                        "citations": ["p1"],
+                        "note": ""
+                        if key != "effects_and_limits" or fixed
+                        else "写出具体读数和批次边界。",
+                    }
+                    for key in fields
+                },
+                "key_facts": [
+                    {
+                        **f,
+                        "present": fixed,
+                        "citations": ["p1"],
+                        "display_refs": ["d4"] if fixed else [],
+                    }
+                    for f in facts
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     result, receipt = generator.audit_reader_entry("buffer", fields, sources)
@@ -2391,20 +3408,38 @@ def test_reader_retries_an_omitted_effect_with_a_bounded_edit_request(monkeypatc
     assert edits == [["effects_and_limits"], ["effects_and_limits"]]
 
 
-@pytest.mark.parametrize("effect, expected", (
-    ("测试中语音模型吞吐恢复到此前水平。", "needs_revision"),
-    ("所测语音模型吞吐恢复到每秒 6.31 个请求。", "verified"),
-    ("测试中语音模型吞吐提升约一成八。", "verified"),
-))
-def test_reader_requires_a_representative_reading_when_the_review_selects_a_measured_result(effect, expected):
+@pytest.mark.parametrize(
+    "effect, expected",
+    (
+        ("测试中语音模型吞吐恢复到此前水平。", "needs_revision"),
+        ("所测语音模型吞吐恢复到每秒 6.31 个请求。", "verified"),
+        ("测试中语音模型吞吐提升约一成八。", "verified"),
+    ),
+)
+def test_reader_requires_a_representative_reading_when_the_review_selects_a_measured_result(
+    effect, expected
+):
     from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
 
     sources = {"body": "Speech model throughput on W7900: 5.34 to 6.31 req/s, up 18%."}
-    fields = {"title_zh": "恢复缓存快速寻址", "problem": "缓存地址扩大后，注意力计算变慢。",
-              "optimization": "将地址范围限定在单层视图内。", "effects_and_limits": effect}
-    reply = {"fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-             "key_facts": [{"kind": "result", "present": True, "citations": ["p1"], "display_refs": ["d4"],
-                            "fact": "语音模型吞吐从 5.34 增到 6.31 req/s，约提升 18%。"}]}
+    fields = {
+        "title_zh": "恢复缓存快速寻址",
+        "problem": "缓存地址扩大后，注意力计算变慢。",
+        "optimization": "将地址范围限定在单层视图内。",
+        "effects_and_limits": effect,
+    }
+    reply = {
+        "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1"],
+                "display_refs": ["d4"],
+                "fact": "语音模型吞吐从 5.34 增到 6.31 req/s，约提升 18%。",
+            }
+        ],
+    }
     receipt = bind_reader_review(reply, fields, sources, catalog=review_passages(sources)[1])
     assert receipt["status"] == expected
     if expected == "needs_revision":
@@ -2414,9 +3449,16 @@ def test_reader_requires_a_representative_reading_when_the_review_selects_a_meas
 def test_reader_repairs_a_shared_result_table_with_the_uncited_evaluation_setup(monkeypatch):
     generator = ModelGenerator(None)
     setup = "Accuracy was evaluated separately on all test samples, with normal stopping."
-    sources = {"body": "The streaming run improved latency. The results table also shows lower accuracy.\n\n" + setup}
-    fields = {"title_zh": "启用流式处理", "problem": "旧路径的流式处理等待过长。",
-              "optimization": "在流式处理时合并两次提交。", "effects_and_limits": "流式处理等待缩短。"}
+    sources = {
+        "body": "The streaming run improved latency. The results table also shows lower accuracy.\n\n"
+        + setup
+    }
+    fields = {
+        "title_zh": "启用流式处理",
+        "problem": "旧路径的流式处理等待过长。",
+        "optimization": "在流式处理时合并两次提交。",
+        "effects_and_limits": "流式处理等待缩短。",
+    }
     fixed = fields["effects_and_limits"] + "准确率在完整测试集上另行测量，略有下降。"
 
     def generate(prompt, payload, _identity, **kwargs):
@@ -2428,15 +3470,27 @@ def test_reader_repairs_a_shared_result_table_with_the_uncited_evaluation_setup(
         assert payload["separate_evaluation_notes"] == ["p2"]
         assert "同一张表" in kwargs["correction"]
         changed = payload["fields"]["effects_and_limits"] == fixed
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [
-                {"kind": "result", "present": True, "citations": ["p1"], "display_refs": ["d4"],
-                 "fact": fields["effects_and_limits"]},
-                {"kind": "boundary", "present": changed, "citations": ["p1", "p2"] if changed else ["p1"],
-                 "display_refs": ["d5"] if changed else [], "fact": "完整测试集的准确率另测，略有下降。"},
-            ],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "citations": ["p1"],
+                        "display_refs": ["d4"],
+                        "fact": fields["effects_and_limits"],
+                    },
+                    {
+                        "kind": "boundary",
+                        "present": changed,
+                        "citations": ["p1", "p2"] if changed else ["p1"],
+                        "display_refs": ["d5"] if changed else [],
+                        "fact": "完整测试集的准确率另测，略有下降。",
+                    },
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("separate-setup", fields, sources)
@@ -2444,23 +3498,43 @@ def test_reader_repairs_a_shared_result_table_with_the_uncited_evaluation_setup(
 
 
 @pytest.mark.parametrize("citation, expected", (("p1", "verified"), ("unknown", "unverified")))
-def test_reader_ignores_extra_review_metadata_but_still_checks_citations(monkeypatch, citation, expected):
+def test_reader_ignores_extra_review_metadata_but_still_checks_citations(
+    monkeypatch, citation, expected
+):
     generator = ModelGenerator(None)
-    fields = {"title_zh": "按需复用缓存块", "problem": "旧路径重复搬运已有的缓存块。",
-              "optimization": "先核对缓存块，只发送接收端缺少的部分。",
-              "effects_and_limits": "接收端已有的缓存块可直接复用。"}
-    sources = {"body": "Transmit missing cache blocks only and reuse those already on the receiving side."}
+    fields = {
+        "title_zh": "按需复用缓存块",
+        "problem": "旧路径重复搬运已有的缓存块。",
+        "optimization": "先核对缓存块，只发送接收端缺少的部分。",
+        "effects_and_limits": "接收端已有的缓存块可直接复用。",
+    }
+    sources = {
+        "body": "Transmit missing cache blocks only and reuse those already on the receiving side."
+    }
     calls = []
 
     def generate(prompt, _payload, identity, **_kwargs):
         assert prompt == "reader_delivery_review"
         calls.append(identity)
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": [citation], "analysis": "Checked"} for key in fields},
-            "key_facts": [{"kind": "result", "present": True, "citations": [citation], "display_refs": ["d4"],
-                           "fact": fields["effects_and_limits"], "confidence": "high"}],
-            "overall": "passed",
-        })
+        return json.dumps(
+            {
+                "fields": {
+                    key: {"ok": True, "citations": [citation], "analysis": "Checked"}
+                    for key in fields
+                },
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "citations": [citation],
+                        "display_refs": ["d4"],
+                        "fact": fields["effects_and_limits"],
+                        "confidence": "high",
+                    }
+                ],
+                "overall": "passed",
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("metadata", fields, sources)
@@ -2474,8 +3548,12 @@ def test_reader_ignores_extra_review_metadata_but_still_checks_citations(monkeyp
 def test_reader_rejects_a_boundary_that_only_refers_to_unspecified_source_conditions():
     from sage_vllm_daily.daily_report.reader import reader_field_issue
 
-    assert reader_field_issue("effects_and_limits", "加载不再失败。该结果在原文所述测试条件下成立。", [])
-    assert not reader_field_issue("effects_and_limits", "启用外部缓存的八卡测试中，加载不再失败。", [])
+    assert reader_field_issue(
+        "effects_and_limits", "加载不再失败。该结果在原文所述测试条件下成立。", []
+    )
+    assert not reader_field_issue(
+        "effects_and_limits", "启用外部缓存的八卡测试中，加载不再失败。", []
+    )
 
 
 def test_reader_keeps_question_counts_separate_from_performance_units():
@@ -2510,9 +3588,13 @@ def test_reader_distinguishes_examples_in_the_prompt_from_evaluation_size():
     assert "每题提示中附带" in reader_field_issue("effects_and_limits", wrong, [source])
     assert reader_field_issue("effects_and_limits", "五样本、1,319 题，得分为 0.9575。", [source])
     assert not reader_field_issue(
-        "effects_and_limits", "模型启动成功，评测 1,319 题，每题附 5 个示例，得分为 0.9575。", [source],
+        "effects_and_limits",
+        "模型启动成功，评测 1,319 题，每题附 5 个示例，得分为 0.9575。",
+        [source],
     )
-    assert not reader_field_issue("effects_and_limits", wrong, [source, "We also evaluated five test samples."])
+    assert not reader_field_issue(
+        "effects_and_limits", wrong, [source, "We also evaluated five test samples."]
+    )
 
 
 def test_reader_keeps_standard_byte_units_with_their_readings():
@@ -2522,23 +3604,26 @@ def test_reader_keeps_standard_byte_units_with_their_readings():
     assert unexplained_english("用 GiB 参数决定 foo.TB 内存路径。") == ["GiB", "foo.TB"]
 
 
-@pytest.mark.parametrize(("source", "overstated", "scoped"), [
-    (
-        "GPU smoke test used dummy weights. The remote cache blocks matched.",
-        "在实际设备上，远端缓存块逐项一致。",
-        "用替代权重在实际设备上运行时，远端缓存块逐项一致。",
-    ),
-    (
-        "The test uses real cache tensors and a fake transport. The resulting cache matches.",
-        "测试中，缓存传输结果一致。",
-        "使用真实缓存张量和模拟传输时，测试结果一致。",
-    ),
-    (
-        "Send a vision request with the old setting.\n\nNo crash",
-        "发送图像请求后未崩溃，请求可正常返回。",
-        "使用所测设置发送图像请求后未再次崩溃。",
-    ),
-])
+@pytest.mark.parametrize(
+    ("source", "overstated", "scoped"),
+    [
+        (
+            "GPU smoke test used dummy weights. The remote cache blocks matched.",
+            "在实际设备上，远端缓存块逐项一致。",
+            "用替代权重在实际设备上运行时，远端缓存块逐项一致。",
+        ),
+        (
+            "The test uses real cache tensors and a fake transport. The resulting cache matches.",
+            "测试中，缓存传输结果一致。",
+            "使用真实缓存张量和模拟传输时，测试结果一致。",
+        ),
+        (
+            "Send a vision request with the old setting.\n\nNo crash",
+            "发送图像请求后未崩溃，请求可正常返回。",
+            "使用所测设置发送图像请求后未再次崩溃。",
+        ),
+    ],
+)
 def test_reader_verification_preserves_the_observed_runtime_scope(source, overstated, scoped):
     from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
 
@@ -2552,8 +3637,15 @@ def test_reader_verification_preserves_the_observed_runtime_scope(source, overst
     }
     reply = {
         "fields": {key: {"ok": True, "citations": list(catalog)} for key in fields},
-        "key_facts": [{"kind": "result", "present": True, "fact": scoped,
-                       "display_quote": overstated, "citations": list(catalog)}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "fact": scoped,
+                "display_quote": overstated,
+                "citations": list(catalog),
+            }
+        ],
     }
     receipt = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert receipt["status"] == "needs_revision"
@@ -2566,10 +3658,14 @@ def test_reader_verification_preserves_the_observed_runtime_scope(source, overst
 def test_reader_binds_test_weights_to_the_corresponding_result():
     from sage_vllm_daily.daily_report.reader_delivery import _runtime_scope_issues
 
-    citations = [{"quote": (
-        "- The kernel using recorded routing indices was 19% faster.\n"
-        "- The device test using dummy weights completed the step 16.7% faster."
-    )}]
+    citations = [
+        {
+            "quote": (
+                "- The kernel using recorded routing indices was 19% faster.\n"
+                "- The device test using dummy weights completed the step 16.7% faster."
+            )
+        }
+    ]
     assert not _runtime_scope_issues("回放真实路由编号时，内核提速 19%。", citations)
     assert _runtime_scope_issues("设备测试的单步耗时降低 16.7%。", citations)
     assert not _runtime_scope_issues("使用替代权重时，设备测试的单步耗时降低 16.7%。", citations)
@@ -2581,17 +3677,32 @@ def test_reader_keeps_separate_activation_and_untested_platform_outside_a_smoke_
         correct_runtime_scope,
     )
 
-    citations = [{"quote": (
-        "The encoder graph is opt-in. The dummy weights smoke test passed. "
-        "No test on the other backend."
-    )}]
+    citations = [
+        {
+            "quote": (
+                "The encoder graph is opt-in. The dummy weights smoke test passed. "
+                "No test on the other backend."
+            )
+        }
+    ]
     condition = "编码器图需显式开启，另一后端未测试。"
     assert _runtime_scope_issues(condition, citations) == []
     assert _runtime_scope_issues("设备测试完成了请求。", citations)
-    fields = {"title_zh": "减少填充行计算", "problem": "图回放仍计算填充行。",
-              "optimization": "按有效行确定序列长度。", "effects_and_limits": condition}
-    receipt = {"key_facts": [{"display_field": "effects_and_limits", "display_quote": condition,
-                              "citations": citations}]}
+    fields = {
+        "title_zh": "减少填充行计算",
+        "problem": "图回放仍计算填充行。",
+        "optimization": "按有效行确定序列长度。",
+        "effects_and_limits": condition,
+    }
+    receipt = {
+        "key_facts": [
+            {
+                "display_field": "effects_and_limits",
+                "display_quote": condition,
+                "citations": citations,
+            }
+        ]
+    }
     assert correct_runtime_scope(fields, receipt) is None
 
 
@@ -2601,9 +3712,13 @@ def test_reader_checks_which_side_of_the_baseline_topology_failed():
         correct_runtime_scope,
     )
 
-    citations = [{"quote": (
-        "| Remote cache: prefill TP1 → decode TP4 and TP4 → TP1 | pass. TP4 → TP1 crashed on main. |"
-    )}]
+    citations = [
+        {
+            "quote": (
+                "| Remote cache: prefill TP1 → decode TP4 and TP4 → TP1 | pass. TP4 → TP1 crashed on main. |"
+            )
+        }
+    ]
     wrong = "解码并行四到预填充并行一在主线版本上崩溃。"
     assert _runtime_scope_issues(wrong, citations)
     assert not _runtime_scope_issues("预填充并行四到解码并行一在主线版本上崩溃。", citations)
@@ -2613,9 +3728,16 @@ def test_reader_checks_which_side_of_the_baseline_topology_failed():
         "optimization": "分别核对两端的缓存布局。",
         "effects_and_limits": wrong + "两个方向在修复后均能继续运行。",
     }
-    receipt = {"key_facts": [{
-        "kind": "boundary", "display_field": "effects_and_limits", "display_quote": wrong, "citations": citations,
-    }]}
+    receipt = {
+        "key_facts": [
+            {
+                "kind": "boundary",
+                "display_field": "effects_and_limits",
+                "display_quote": wrong,
+                "citations": citations,
+            }
+        ]
+    }
     assert correct_runtime_scope(fields, receipt) == {
         **fields,
         "effects_and_limits": "预填充并行 4 到解码并行 1 在主线版本上崩溃。两个方向在修复后均能继续运行。",
@@ -2632,23 +3754,41 @@ def test_reader_restores_distinct_test_conditions_to_their_own_sentences():
         "optimization": "按两端布局拆分。",
         field: "设备测试完成了请求。单元测试确认结果逐字节一致。",
     }
-    receipt = {"key_facts": [
-        {"display_field": field, "display_quote": "设备测试完成了请求。",
-         "citations": [{"quote": "Device test with dummy weights: the request completed."}]},
-        {"display_field": field, "display_quote": "单元测试确认结果逐字节一致。",
-         "citations": [{"quote": "Unit test used a fake transport. The bytes matched."}]},
-    ]}
+    receipt = {
+        "key_facts": [
+            {
+                "display_field": field,
+                "display_quote": "设备测试完成了请求。",
+                "citations": [{"quote": "Device test with dummy weights: the request completed."}],
+            },
+            {
+                "display_field": field,
+                "display_quote": "单元测试确认结果逐字节一致。",
+                "citations": [{"quote": "Unit test used a fake transport. The bytes matched."}],
+            },
+        ]
+    }
     assert correct_runtime_scope(fields, receipt) == {
         **fields,
         field: "使用替代权重时，设备测试完成了请求。使用模拟传输的单元测试确认结果逐字节一致。",
     }
-    assert correct_runtime_scope(
-        {**fields, field: "单元测试确认结果逐字节一致，传输为模拟。"},
-        {"key_facts": [{
-            "display_field": field, "display_quote": "单元测试确认结果逐字节一致，传输为模拟。",
-            "citations": [{"quote": "Unit test used a fake transport. The bytes matched."}],
-        }]},
-    ) is None
+    assert (
+        correct_runtime_scope(
+            {**fields, field: "单元测试确认结果逐字节一致，传输为模拟。"},
+            {
+                "key_facts": [
+                    {
+                        "display_field": field,
+                        "display_quote": "单元测试确认结果逐字节一致，传输为模拟。",
+                        "citations": [
+                            {"quote": "Unit test used a fake transport. The bytes matched."}
+                        ],
+                    }
+                ]
+            },
+        )
+        is None
+    )
 
 
 def test_reader_retries_a_scoped_effect_without_reopening_other_fields(monkeypatch):
@@ -2672,19 +3812,35 @@ def test_reader_retries_a_scoped_effect_without_reopening_other_fields(monkeypat
         calls.append(identity.split(":")[-1])
         if prompt == "reader_edit":
             assert payload["requested"] == [field]
-            assert payload["approved"] == {key: value for key, value in fields.items() if key != field}
+            assert payload["approved"] == {
+                key: value for key, value in fields.items() if key != field
+            }
             if identity.endswith(":repair-scope"):
                 assert payload["material"][field]["draft"] == first
                 return json.dumps({field: [second]})
             return json.dumps({field: [first]})
         device, unit = payload["fields"][field].rstrip("。").split("。")
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [
-                {"kind": "result", "present": True, "fact": device, "display_quote": device, "citations": ["p1"]},
-                {"kind": "boundary", "present": True, "fact": unit, "display_quote": unit, "citations": ["p2"]},
-            ],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "fact": device,
+                        "display_quote": device,
+                        "citations": ["p1"],
+                    },
+                    {
+                        "kind": "boundary",
+                        "present": True,
+                        "fact": unit,
+                        "display_quote": unit,
+                        "citations": ["p2"],
+                    },
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("scoped", fields, sources)
@@ -2699,20 +3855,25 @@ def test_reader_uses_the_same_plain_terms_for_draft_generation_and_verification(
     assert paragraph("让投机器跳过本轮不用的投机草稿，保留下一轮的投机验证。") == (
         "让草稿生成器跳过本轮不用的草稿，保留下一轮的草稿验证。"
     )
-    assert paragraph("使用 dummy 权重和 fake transport 测试，logprobs 一致，/dev/shm 空间不足时走分片。") == (
-        "使用替代权重和模拟传输测试，对数概率一致，系统共享内存区空间不足时走分片。"
-    )
+    assert paragraph(
+        "使用 dummy 权重和 fake transport 测试，logprobs 一致，/dev/shm 空间不足时走分片。"
+    ) == ("使用替代权重和模拟传输测试，对数概率一致，系统共享内存区空间不足时走分片。")
 
 
 def test_reader_retries_repair_with_the_concrete_local_rejection(monkeypatch):
     generator = ModelGenerator(None)
-    fields = {"title_zh": "按配置选择注意力路径", "problem": "旧路径每轮重复读取序列长度。",
-              "optimization": "在适用配置下改走新路径并复用序列长度。",
-              "effects_and_limits": "所测配置的单步耗时降低。"}
+    fields = {
+        "title_zh": "按配置选择注意力路径",
+        "problem": "旧路径每轮重复读取序列长度。",
+        "optimization": "在适用配置下改走新路径并复用序列长度。",
+        "effects_and_limits": "所测配置的单步耗时降低。",
+    }
     boundary = "小并行规模仍沿用旧路径。"
     fixed = fields["effects_and_limits"] + boundary
-    sources = {"body": "Streaming Chat tests used a new path. FIA remains at small parallel sizes. "
-               "The new path reads latent Q and reduced per-step time."}
+    sources = {
+        "body": "Streaming Chat tests used a new path. FIA remains at small parallel sizes. "
+        "The new path reads latent Q and reduced per-step time."
+    }
     calls = []
 
     def generate(prompt, payload, identity, **_kwargs):
@@ -2722,22 +3883,41 @@ def test_reader_retries_repair_with_the_concrete_local_rejection(monkeypatch):
             if identity.endswith(":repair-local"):
                 assert "用中文描述对象和动作" in payload["material"]["effects_and_limits"]["issue"]
                 return json.dumps({"effects_and_limits": fixed})
-            return json.dumps({"effects_and_limits": "Streaming Chat 中的 latent Q 更快，FIA 用于较小规模。"})
+            return json.dumps(
+                {"effects_and_limits": "Streaming Chat 中的 latent Q 更快，FIA 用于较小规模。"}
+            )
         changed = payload["fields"]["effects_and_limits"] == fixed
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-            "key_facts": [
-                {"kind": "result", "present": True, "citations": ["p1"], "display_refs": ["d4"],
-                 "fact": fields["effects_and_limits"]},
-                {"kind": "boundary", "present": changed, "citations": ["p1"],
-                 "display_refs": ["d5"] if changed else [], "fact": boundary},
-            ],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "citations": ["p1"],
+                        "display_refs": ["d4"],
+                        "fact": fields["effects_and_limits"],
+                    },
+                    {
+                        "kind": "boundary",
+                        "present": changed,
+                        "citations": ["p1"],
+                        "display_refs": ["d5"] if changed else [],
+                        "fact": boundary,
+                    },
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     final, receipt = generator.audit_reader_entry("local-repair", fields, sources)
     assert final["effects_and_limits"] == fixed and receipt["status"] == "verified"
-    assert calls == ["reader_delivery_review", "reader_edit", "reader_edit", "reader_delivery_review"]
+    assert calls == [
+        "reader_delivery_review",
+        "reader_edit",
+        "reader_edit",
+        "reader_delivery_review",
+    ]
 
 
 def test_reader_review_requires_the_earlier_branch_to_be_visible_in_the_cited_prose():
@@ -2749,18 +3929,24 @@ def test_reader_review_requires_the_earlier_branch_to_be_visible_in_the_cited_pr
         "optimization": "先切分张量，再填充本地分片。",
         "effects_and_limits": "固定服务负载下，每词耗时从 52.12 降至 49.94 毫秒。",
     }
-    sources = {"body": (
-        "Allocate only the local shard. "
-        "The deployment branch measured 52.12 to 49.94 ms before porting to main."
-    )}
+    sources = {
+        "body": (
+            "Allocate only the local shard. "
+            "The deployment branch measured 52.12 to 49.94 ms before porting to main."
+        )
+    }
     _, catalog = review_passages(sources)
     reply = {
         "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-        "key_facts": [{
-            "kind": "result", "present": True,
-            "fact": "移植前在部署分支上测得每词耗时从 52.12 降至 49.94 毫秒。",
-            "citations": ["p1"], "display_refs": ["d4"],
-        }],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "fact": "移植前在部署分支上测得每词耗时从 52.12 降至 49.94 毫秒。",
+                "citations": ["p1"],
+                "display_refs": ["d4"],
+            }
+        ],
     }
     assert bind_reader_review(reply, fields, sources, catalog=catalog)["status"] == "needs_revision"
     fields["effects_and_limits"] = "原部署分支在固定服务负载下，每词耗时从 52.12 降至 49.94 毫秒。"
@@ -3060,7 +4246,8 @@ def test_live_group_retries_partition_and_keeps_every_card_on_failure():
     original_groups = replies["groups"]["scheduling"]["groups"]
     card_ids = [card_id for group in original_groups for card_id in group["card_ids"]]
     replies["groups"]["scheduling"] = {
-        "intro": reply.intro, "groups": [{"title": reply.groups[0].title, "card_ids": card_ids}],
+        "intro": reply.intro,
+        "groups": [{"title": reply.groups[0].title, "card_ids": card_ids}],
     }
     report = assemble(batch, ReplayGenerator(replies))
     visible = markdown(report)
@@ -3069,7 +4256,10 @@ def test_live_group_retries_partition_and_keeps_every_card_on_failure():
     chapter = next(chapter for chapter in report.chapters if chapter.key == "scheduling")
     assert [entry.card.card_id for entry in chapter.groups[0].entries] == card_ids
     headings = {block.text for block in blocks(report) if block.kind == "h2"}
-    assert all(f"{entry.number} {entry.card.content.title_zh}" in headings for entry in chapter.groups[0].entries)
+    assert all(
+        f"{entry.number} {entry.card.content.title_zh}" in headings
+        for entry in chapter.groups[0].entries
+    )
 
 
 def test_pending_prose_rechecks_order_and_repairs_only_the_rejected_field(monkeypatch):
@@ -3232,8 +4422,16 @@ def test_daily_overview_rewrites_only_the_unconfirmed_theme(monkeypatch):
             return second if "事实无法由正文直接支持" in kwargs["correction"] else rejected
         assert len(payload["sources"]) == 2
         ok = payload["claims"]["summary"] != rejected
-        return json.dumps({"summary": {"ok": ok, "source_fact": "减少开销",
-                                       "claim_fact": "准备工作", "source_ids": ["s1"]}})
+        return json.dumps(
+            {
+                "summary": {
+                    "ok": ok,
+                    "source_fact": "减少开销",
+                    "claim_fact": "准备工作",
+                    "source_ids": ["s1"],
+                }
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     assert generator.summarize(entries) == f"{first}\n\n{second}"
@@ -3243,8 +4441,10 @@ def test_daily_overview_rewrites_only_the_unconfirmed_theme(monkeypatch):
 
 def test_daily_overview_uses_short_actions_when_theme_prose_is_too_long(monkeypatch):
     generator = ModelGenerator(None)
-    entries = [{"title": f"改动 {i}", "problem": "重复搬运。", "optimization": "复用缓冲区。"}
-               for i in range(9)]
+    entries = [
+        {"title": f"改动 {i}", "problem": "重复搬运。", "optimization": "复用缓冲区。"}
+        for i in range(9)
+    ]
     lead = "几项工作都在减少重复搬运"
     actions = ["工作进程复用已经准备好的缓冲区", "传输时跳过对端已有的缓存块"]
 
@@ -3993,7 +5193,11 @@ def test_word_pagination_styles_keep_chapters_compact(tmp_path):
     doc = docx.Document(output / "report.docx")
     assert doc.styles["Normal"].paragraph_format.line_spacing == pytest.approx(1.12, abs=1 / 240)
     assert doc.styles["Heading 1"].paragraph_format.keep_with_next is True
-    headings = {paragraph.text: paragraph for paragraph in doc.paragraphs if paragraph.style.name == "Heading 1"}
+    headings = {
+        paragraph.text: paragraph
+        for paragraph in doc.paragraphs
+        if paragraph.style.name == "Heading 1"
+    }
     paragraphs = {paragraph.text: paragraph for paragraph in doc.paragraphs}
     assert len(headings) == 11
     assert any(chapter.groups for chapter in report.chapters)
@@ -4017,14 +5221,21 @@ def test_legacy_brief_word_and_markdown_use_three_separate_fields(tmp_path):
     output = tmp_path / "brief-format"
     run_daily_report(INPUT, output, ReplayGenerator(replies))
     report = assemble(batch, ReplayGenerator(replies))
-    card = next(entry.card for chapter in report.chapters for group in chapter.groups for entry in group.entries
-                if entry.card.content.body is None and entry.card.content.source_links)
+    card = next(
+        entry.card
+        for chapter in report.chapters
+        for group in chapter.groups
+        for entry in group.entries
+        if entry.card.content.body is None and entry.card.content.source_links
+    )
     content = card.content
     content.presentation = "brief"
     content.problem += "此处保留正文中的“优化方法：”字样。"
-    content.source_links.append(content.source_links[0].model_copy(
-        update={"label": "复核来源", "url": "https://example.com/brief-reference"},
-    ))
+    content.source_links.append(
+        content.source_links[0].model_copy(
+            update={"label": "复核来源", "url": "https://example.com/brief-reference"},
+        )
+    )
     text = markdown(report)
     labels = ["问题：", "优化方法：", "效果与边界："]
     fields = [content.problem, content.optimization, content.effects_and_limits]
@@ -4033,8 +5244,10 @@ def test_legacy_brief_word_and_markdown_use_three_separate_fields(tmp_path):
     (output / "report.md").write_text(text, encoding="utf-8")
     word(report, output / "report.docx", output / "flow.png")
     paragraphs = docx.Document(output / "report.docx").paragraphs
-    start = next(i for i, p in enumerate(paragraphs) if p.text.startswith(labels[0] + content.problem))
-    for paragraph, label, field in zip(paragraphs[start:start + 3], labels, fields, strict=True):
+    start = next(
+        i for i, p in enumerate(paragraphs) if p.text.startswith(labels[0] + content.problem)
+    )
+    for paragraph, label, field in zip(paragraphs[start : start + 3], labels, fields, strict=True):
         assert paragraph.text.startswith(label + field)
         assert [run.text for run in paragraph.runs if run.bold] == [label]
     verify_exports(report, output)

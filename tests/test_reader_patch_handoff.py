@@ -34,7 +34,9 @@ def test_large_patch_preserves_new_guard_and_its_changed_dispatch():
         kept = _reader_patch_excerpt(patch, keep_linked=True, keep_dispatch=True)
         assert guard in kept and binding in kept and dispatch in kept
         assert unrelated[:180] in kept
-    unlinked = guard + setting + indirect.replace("elif self.use_fast:", "elif self.use_slow:") + unrelated
+    unlinked = (
+        guard + setting + indirect.replace("elif self.use_fast:", "elif self.use_slow:") + unrelated
+    )
     assert guard not in _reader_patch_excerpt(unlinked, keep_linked=True, keep_dispatch=True)
 
 
@@ -67,9 +69,11 @@ def test_integer_limit_context_ignores_support_and_ambiguous_or_removed_definiti
         ("tests/test_runtime.py", "@@ -1 +1 @@\n MAX_ROWS = 16\n" + body),
         ("vllm/worker.py", "@@ -1 +1 @@\n-MAX_ROWS = 8\n" + body),
         ("vllm/worker.py", "@@ -1 +1 @@\n MAX_ROWS = 16\n MAX_ROWS: int = 8\n" + body),
-        ("vllm/worker.py", "@@ -1 +1 @@\n MAX_ROWS = 16\n" + body.replace(
-            "if rows > MAX_ROWS:", "if rows > other_limit:  # MAX_ROWS"
-        )),
+        (
+            "vllm/worker.py",
+            "@@ -1 +1 @@\n MAX_ROWS = 16\n"
+            + body.replace("if rows > MAX_ROWS:", "if rows > other_limit:  # MAX_ROWS"),
+        ),
     )
     for path, diff in cases:
         patch = {"files": [{"filename": path, "patch": diff}]}
@@ -88,8 +92,12 @@ def test_selected_patch_citation_rebinds_exact_range_before_file_and_hunk_limits
     ]
     patch = {"files": [*wrappers, runtime]}
     citation = ScreenCitation(
-        segment_id="patch-7", source_field="/7/patch", response_id="github:response:000042",
-        quote=source, start=len(prefix), end=len(prefix) + len(source),
+        segment_id="patch-7",
+        source_field="/7/patch",
+        response_id="github:response:000042",
+        quote=source,
+        start=len(prefix),
+        end=len(prefix) + len(source),
         sha256=hashlib.sha256(source.encode()).hexdigest(),
     )
     baseline, bound = _reader_patch_sections(patch, "collected-diff")
@@ -109,38 +117,59 @@ def test_selected_patch_citation_rebinds_exact_range_before_file_and_hunk_limits
 
 
 def test_support_only_excerpt_window_cannot_hide_the_runtime_change():
-    patch = {"files": [
-        {"filename": f"frontend/{name}", "patch": "@@ -1 +1 @@\n-old\n+new"}
-        for name in ("Cargo.lock", "Cargo.toml", "proto/README.md", "client/examples/utility.rs",
-                     "client/src/transport.rs", "routes/tests.rs")
-    ]}
+    patch = {
+        "files": [
+            {"filename": f"frontend/{name}", "patch": "@@ -1 +1 @@\n-old\n+new"}
+            for name in (
+                "Cargo.lock",
+                "Cargo.toml",
+                "proto/README.md",
+                "client/examples/utility.rs",
+                "client/src/transport.rs",
+                "routes/tests.rs",
+            )
+        ]
+    }
     sections, bound = _reader_patch_sections(patch, "collected-diff")
     assert not bound
     assert sections[0][0] == "collected-diff:frontend/client/src/transport.rs"
     assert sections[1][0] == "collected-diff:frontend/Cargo.lock"
-    without_runtime = {"files": [file for file in patch["files"] if not file["filename"].endswith("transport.rs")]}
+    without_runtime = {
+        "files": [file for file in patch["files"] if not file["filename"].endswith("transport.rs")]
+    }
     sections, _ = _reader_patch_sections(without_runtime, "collected-diff")
     assert sections[0][0] == "collected-diff:frontend/Cargo.lock"
 
 
 def test_code_only_receipt_keeps_unversioned_card_comments_out_of_the_source_packet():
     sections = [("diff:worker.py", "+new()")]
-    card = SimpleNamespace(evidence_items=[
-        SimpleNamespace(item_id="review-comment", source_type="comment", text="Older head review"),
-    ])
+    card = SimpleNamespace(
+        evidence_items=[
+            SimpleNamespace(
+                item_id="review-comment", source_type="comment", text="Older head review"
+            ),
+        ]
+    )
     assert reader_sources(card, _CodeOnlySources(sections)) == dict(sections)
-    assert reader_sources(card, dict(sections)) == dict([*sections, ("review-comment", "Older head review")])
+    assert reader_sources(card, dict(sections)) == dict(
+        [*sections, ("review-comment", "Older head review")]
+    )
 
 
 def test_workflow_only_comment_cannot_reenter_from_the_analysis_card():
-    notice = ("This pull request has merge conflicts that must be resolved before it can be\n"
-              "merged. Please rebase the PR, @maintainer.\n\n"
-              "https://docs.github.com/en/pull-requests/syncing-a-fork")
+    notice = (
+        "This pull request has merge conflicts that must be resolved before it can be\n"
+        "merged. Please rebase the PR, @maintainer.\n\n"
+        "https://docs.github.com/en/pull-requests/syncing-a-fork"
+    )
     observation = notice + "\n\nA 16-request regression passed after the fix."
-    card = SimpleNamespace(evidence_items=[
-        SimpleNamespace(item_id="notice", source_type="comment", text=notice),
-        SimpleNamespace(item_id="observed", source_type="comment", text=observation),
-    ])
+    card = SimpleNamespace(
+        evidence_items=[
+            SimpleNamespace(item_id="notice", source_type="comment", text=notice),
+            SimpleNamespace(item_id="observed", source_type="comment", text=observation),
+        ]
+    )
     assert reader_sources(card, {"body": "Changed the retry path."}) == {
-        "body": "Changed the retry path.", "observed": observation,
+        "body": "Changed the retry path.",
+        "observed": observation,
     }

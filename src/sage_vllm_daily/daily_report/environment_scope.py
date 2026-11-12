@@ -39,19 +39,34 @@ def _literal_default(node, flag):
     literals = {"0", "1"}
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "bool":
         call = node.args[0] if len(node.args) == 1 and not node.keywords else None
-        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                and call.func.id == "int" and len(call.args) == 1 and not call.keywords):
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "int"
+            and len(call.args) == 1
+            and not call.keywords
+        ):
             return None
         getenv, accepted = call.args[0], {"1"}
     elif isinstance(node, ast.Compare) and len(node.ops) == 1:
         right = node.comparators[0]
-        if isinstance(node.ops[0], ast.Eq) and isinstance(right, ast.Constant) and right.value == "1":
+        if (
+            isinstance(node.ops[0], ast.Eq)
+            and isinstance(right, ast.Constant)
+            and right.value == "1"
+        ):
             getenv, accepted = node.left, {"1"}
         elif (
-            isinstance(node.ops[0], ast.In) and isinstance(right, (ast.Tuple, ast.List))
-            and all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in right.elts)
-            and isinstance(node.left, ast.Call) and not (node.left.args or node.left.keywords)
-            and isinstance(node.left.func, ast.Attribute) and node.left.func.attr == "lower"
+            isinstance(node.ops[0], ast.In)
+            and isinstance(right, (ast.Tuple, ast.List))
+            and all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str)
+                for item in right.elts
+            )
+            and isinstance(node.left, ast.Call)
+            and not (node.left.args or node.left.keywords)
+            and isinstance(node.left.func, ast.Attribute)
+            and node.left.func.attr == "lower"
         ):
             getenv, accepted = node.left.func.value, {item.value for item in right.elts}
             literals |= {"false", "true"}
@@ -60,9 +75,13 @@ def _literal_default(node, flag):
     else:
         return None
     if not (
-        isinstance(getenv, ast.Call) and isinstance(getenv.func, ast.Attribute)
-        and getenv.func.attr == "getenv" and isinstance(getenv.func.value, ast.Name)
-        and getenv.func.value.id == "os" and len(getenv.args) == 2 and not getenv.keywords
+        isinstance(getenv, ast.Call)
+        and isinstance(getenv.func, ast.Attribute)
+        and getenv.func.attr == "getenv"
+        and isinstance(getenv.func.value, ast.Name)
+        and getenv.func.value.id == "os"
+        and len(getenv.args) == 2
+        and not getenv.keywords
         and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in getenv.args)
     ):
         return None
@@ -84,8 +103,8 @@ def _definitions(text, path):
         flag = match[1]
         lines = []
         last = line
-        for row in added[index:index + 6]:
-            if lines and text[last.end():row.start()] not in {"\n", "\r\n"}:
+        for row in added[index : index + 6]:
+            if lines and text[last.end() : row.start()] not in {"\n", "\r\n"}:
                 break
             last = row
             lines.append(row[1].lstrip())
@@ -93,12 +112,15 @@ def _definitions(text, path):
                 entry = ast.parse("{" + "\n".join(lines) + "}", mode="eval").body
             except SyntaxError:
                 continue
-            if not (isinstance(entry, ast.Dict) and len(entry.values) == 1
-                    and isinstance(entry.values[0], ast.Lambda)):
+            if not (
+                isinstance(entry, ast.Dict)
+                and len(entry.values) == 1
+                and isinstance(entry.values[0], ast.Lambda)
+            ):
                 break
             enabled = _literal_default(entry.values[0].body, flag)
             if enabled is not None and all(value == enabled for value in annotations[flag]):
-                yield flag, enabled, _Span(path, line.start(), text[line.start():row.end()])
+                yield flag, enabled, _Span(path, line.start(), text[line.start() : row.end()])
             break
 
 
@@ -109,10 +131,14 @@ def _reads(line):
     except (tokenize.TokenError, IndentationError):
         pass
     return {
-        flag.string for index, (name, dot, flag) in enumerate(zip(tokens, tokens[1:], tokens[2:]))
-        if name.type == tokenize.NAME and name.string == "envs" and dot.string == "."
+        flag.string
+        for index, (name, dot, flag) in enumerate(zip(tokens, tokens[1:], tokens[2:]))
+        if name.type == tokenize.NAME
+        and name.string == "envs"
+        and dot.string == "."
         and (not index or tokens[index - 1].string != ".")
-        and flag.type == tokenize.NAME and re.fullmatch(_FLAG, flag.string)
+        and flag.type == tokenize.NAME
+        and re.fullmatch(_FLAG, flag.string)
     }
 
 
@@ -137,13 +163,18 @@ def _hunk_context(text, offset):
 
 
 def _helper_proof(alias, use_start, path, text, files, flags):
-    assignments = [(line, call[2]) for line in _ADDED.finditer(text)
-                   if (call := _ASSIGNMENT.match(line[1])) and call[1] == alias]
+    assignments = [
+        (line, call[2])
+        for line in _ADDED.finditer(text)
+        if (call := _ASSIGNMENT.match(line[1])) and call[1] == alias
+    ]
     if len(assignments) != 1:
         return None
     assignment, helper = assignments[0]
-    if not (assignment.start() < use_start and
-            _hunk_context(text, assignment.start()) == _hunk_context(text, use_start)):
+    if not (
+        assignment.start() < use_start
+        and _hunk_context(text, assignment.start()) == _hunk_context(text, use_start)
+    ):
         return None
     if len(re.findall(rf"(?m)^[+ ][ \t]*{re.escape(alias)}[ \t]*=(?!=)", text)) != 1:
         return None
@@ -157,8 +188,11 @@ def _helper_proof(alias, use_start, path, text, files, flags):
     definition = definitions[0]
     stop = _STOP.search(source, definition.end())
     end = stop.start() if stop else len(source)
-    reads = [(name, line) for line in _ADDED.finditer(source, definition.end(), end)
-             for name in _reads(line[1]) & flags]
+    reads = [
+        (name, line)
+        for line in _ADDED.finditer(source, definition.end(), end)
+        for name in _reads(line[1]) & flags
+    ]
     if len(reads) != 1:
         return None
     flag, use = reads[0]
@@ -171,7 +205,7 @@ def _helper_proof(alias, use_start, path, text, files, flags):
     return flag, (
         _Span(path, import_span.start(), import_span[0]),
         _Span(path, assignment.start(), assignment[0]),
-        _Span(module, definition.start(), source[definition.start():signature_end]),
+        _Span(module, definition.start(), source[definition.start() : signature_end]),
         _Span(module, start, source[start:finish]),
     )
 
@@ -199,9 +233,16 @@ def retained_environment_default(material_id, files, selected):
             use = _Span(path, start, line[0])
             for name in _reads(line[1]) & flags:
                 proofs[name] = (use,)
-            if (branch := _BRANCH.match(line[1])) and (linked := _helper_proof(
-                branch[1], start, path, text, files, flags,
-            )):
+            if (branch := _BRANCH.match(line[1])) and (
+                linked := _helper_proof(
+                    branch[1],
+                    start,
+                    path,
+                    text,
+                    files,
+                    flags,
+                )
+            ):
                 name, chain = linked
                 proofs.setdefault(name, (use, *chain))
     if len(proofs) != 1:

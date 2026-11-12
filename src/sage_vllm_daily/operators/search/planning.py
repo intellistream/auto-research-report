@@ -645,7 +645,8 @@ def prepare_daily_collection(
         read_source = archived_source_reader(directory, recorder.responses)
         read_patch = (
             partial(read_archived_patch, cached, recorder, request.window)
-            if recheck_mechanisms_enabled and cached is not None else None
+            if recheck_mechanisms_enabled and cached is not None
+            else None
         )
         receipts, shortlist_audit = apply_shortlist(
             receipts,

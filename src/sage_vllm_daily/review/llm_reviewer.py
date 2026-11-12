@@ -415,7 +415,9 @@ class LLMReviewer:
         issues = []
         reasons = []
         groups = _groups(payload["units"], self.max_units_per_group)
-        compact_legacy = self.compact_legacy_groups and isinstance(card, EvidenceCard) and card.analysis.relevant
+        compact_legacy = (
+            self.compact_legacy_groups and isinstance(card, EvidenceCard) and card.analysis.relevant
+        )
         if compact_legacy:
             # The three legacy prose fields share the same evidence payload. Keep
             # each unit independently checked while avoiding a source resend per field.

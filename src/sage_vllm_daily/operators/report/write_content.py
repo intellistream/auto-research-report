@@ -650,7 +650,9 @@ def _compact_source(protocol):
     """Use literal Markdown grids without sending their parsed cells again."""
     source = protocol.material
     compilation = source["tables"]
-    markdown = {table["table_id"] for table in compilation["tables"] if table["format"] == "markdown"}
+    markdown = {
+        table["table_id"] for table in compilation["tables"] if table["format"] == "markdown"
+    }
     tables = []
     for table in compilation["tables"]:
         if table["table_id"] not in markdown:
@@ -660,18 +662,36 @@ def _compact_source(protocol):
         for ref in table["evidence"]:
             span_id = ref["span_id"]
             lines.append({**ref, "text": protocol.spans[protocol.wire_to_span[span_id]]["quote"]})
-        tables.append({
-            **{key: table[key] for key in (
-                "table_id", "item_id", "format", "line_start", "line_end", "heading_path",
-                "column_paths", "caption", "notes", "supported",
-            )},
-            "grid": lines,
-        })
-    return {**source, "tables": {
-        "tables": tables,
-        "observations": [o for o in compilation["observations"] if o["table_id"] not in markdown],
-        "literal_table_ids": compilation.get("literal_table_ids", []),
-    }}
+        tables.append(
+            {
+                **{
+                    key: table[key]
+                    for key in (
+                        "table_id",
+                        "item_id",
+                        "format",
+                        "line_start",
+                        "line_end",
+                        "heading_path",
+                        "column_paths",
+                        "caption",
+                        "notes",
+                        "supported",
+                    )
+                },
+                "grid": lines,
+            }
+        )
+    return {
+        **source,
+        "tables": {
+            "tables": tables,
+            "observations": [
+                o for o in compilation["observations"] if o["table_id"] not in markdown
+            ],
+            "literal_table_ids": compilation.get("literal_table_ids", []),
+        },
+    }
 
 
 def _span_ids(value):
@@ -704,22 +724,30 @@ def _review_source(source, wire_groups):
                 heading[origin] = index
             if row["span_id"] in related:
                 kept.update(
-                    nearby for nearby in range(max(0, index - 1), min(len(paragraphs), index + 2))
+                    nearby
+                    for nearby in range(max(0, index - 1), min(len(paragraphs), index + 2))
                     if paragraphs[nearby]["source_id"] == origin
                 )
                 if origin in heading:
                     kept.add(heading[origin])
             if origin in secondary or re.search(
                 r"\b(?:only|except|limitation|regression|unchanged|not tested|out of scope)\b|仅|未覆盖|限制|退化",
-                row["text"], re.I,
+                row["text"],
+                re.I,
             ):
                 kept.add(index)
         paragraphs = [row for index, row in enumerate(paragraphs) if index in kept]
-    scoped = {**source, "prose": paragraphs, "tables": {
-        "tables": tables,
-        "observations": [o for o in compilation["observations"] if o["table_id"] in ids],
-        "literal_table_ids": [key for key in compilation.get("literal_table_ids", []) if key in ids],
-    }}
+    scoped = {
+        **source,
+        "prose": paragraphs,
+        "tables": {
+            "tables": tables,
+            "observations": [o for o in compilation["observations"] if o["table_id"] in ids],
+            "literal_table_ids": [
+                key for key in compilation.get("literal_table_ids", []) if key in ids
+            ],
+        },
+    }
     return scoped if cited and cited <= _span_ids(scoped) else source
 
 
@@ -859,7 +887,16 @@ class WriteReportCards(MapFunction):
             self.client.close()
 
     def call(
-        self, role, schema, instruction, material, budget, receipt, *, protocol=None, scoped=False,
+        self,
+        role,
+        schema,
+        instruction,
+        material,
+        budget,
+        receipt,
+        *,
+        protocol=None,
+        scoped=False,
         visible_spans=None,
     ):
         budget.before_llm()
@@ -896,7 +933,10 @@ class WriteReportCards(MapFunction):
                         "role": "system",
                         "content": system,
                     },
-                    {"role": "user", "content": json.dumps(material, ensure_ascii=False, separators=(",", ":"))},
+                    {
+                        "role": "user",
+                        "content": json.dumps(material, ensure_ascii=False, separators=(",", ":")),
+                    },
                 ],
                 budget,
             )
@@ -1115,8 +1155,14 @@ class WriteReportCards(MapFunction):
                 for attempt in range(2):
                     try:
                         extracted = self.call(
-                            "research", extraction_type, extraction_instruction,
-                            extraction_material, budget, receipt, protocol=protocol, scoped=True,
+                            "research",
+                            extraction_type,
+                            extraction_instruction,
+                            extraction_material,
+                            budget,
+                            receipt,
+                            protocol=protocol,
+                            scoped=True,
                         )
                         break
                     except ValidationError as error:
@@ -1125,14 +1171,19 @@ class WriteReportCards(MapFunction):
                         oversized = [
                             f"{issue['loc'][0]} 至多 {issue['ctx']['max_length']} 项"
                             for issue in error.errors(include_input=False, include_url=False)
-                            if issue["type"] == "too_long" and len(issue["loc"]) == 1
+                            if issue["type"] == "too_long"
+                            and len(issue["loc"]) == 1
                             and issue["loc"][0] in extraction_type.model_fields
                         ]
                         extraction_instruction += (
                             "\n上一稿未通过字段校验。从同一份原文重新提取。数值 value 只填单个十进制数，"
                             "单位单列；成功、失败、异常名和输出形状归定性事实，斜线读数不能填入单值。"
                             "各数组严格遵守 schema 的条数限制，用精简条件表达，保留不同对象和实质边界。"
-                            + ("超限项为 " + "、".join(oversized) + "。先合并重复事实和命令细节。" if oversized else "")
+                            + (
+                                "超限项为 " + "、".join(oversized) + "。先合并重复事实和命令细节。"
+                                if oversized
+                                else ""
+                            )
                         )
                 extracted = extracted.normalized()
                 translated_literals, receipt.literal_translations = translate_literals(
@@ -1271,7 +1322,9 @@ class WriteReportCards(MapFunction):
                     unchecked = [g for g in narrative_groups if g["target"] not in reused_ids]
                     for chunk in review_chunks(unchecked, size=10 if len(unchecked) > 8 else 4):
                         wire_chunk = alias_refs(chunk)
-                        review_material = _review_source(extraction_material, protocol.project(wire_chunk))
+                        review_material = _review_source(
+                            extraction_material, protocol.project(wire_chunk)
+                        )
                         if repeated_units:
                             if all(g["target"].startswith("unit:") for g in chunk):
                                 cited = {
@@ -1406,29 +1459,49 @@ class WriteReportCards(MapFunction):
                 narrative_targets = [
                     target for target in coverage_targets if target["target"] not in covered_targets
                 ]
-                versions = {c.context_id: c.version_boundary for c in packet.contexts if c.version_boundary}
+                versions = {
+                    c.context_id: c.version_boundary for c in packet.contexts if c.version_boundary
+                }
                 coverage = self.call(
                     "review",
                     coverage_schema(narrative_targets),
                     COVERAGE_PROMPT + SOURCE_ROLE_RULES,
                     {
                         "source": extraction_material,
-                        "source_targets": alias_refs([
-                            {k: v for k, v in target.items() if k not in {"text", "source_quotes"}}
-                            if target.get("table") else target
-                            for target in narrative_targets
-                        ]),
-                        "packet": alias_refs({"units": [
+                        "source_targets": alias_refs(
+                            [
+                                {
+                                    k: v
+                                    for k, v in target.items()
+                                    if k not in {"text", "source_quotes"}
+                                }
+                                if target.get("table")
+                                else target
+                                for target in narrative_targets
+                            ]
+                        ),
+                        "packet": alias_refs(
                             {
-                                "unit_id": span.unit_id,
-                                "source_refs": [ref.model_dump(mode="json") for ref in span.source_refs],
-                                "text": candidate.report_content.text[span.start:span.end],
-                                **({"version_boundary": versions[span.context_id]}
-                                   if span.context_id in versions else {}),
+                                "units": [
+                                    {
+                                        "unit_id": span.unit_id,
+                                        "source_refs": [
+                                            ref.model_dump(mode="json") for ref in span.source_refs
+                                        ],
+                                        "text": candidate.report_content.text[
+                                            span.start : span.end
+                                        ],
+                                        **(
+                                            {"version_boundary": versions[span.context_id]}
+                                            if span.context_id in versions
+                                            else {}
+                                        ),
+                                    }
+                                    for span in candidate.report_content.spans
+                                    if span.unit_id not in protected_unit_ids
+                                ]
                             }
-                            for span in candidate.report_content.spans
-                            if span.unit_id not in protected_unit_ids
-                        ]}),
+                        ),
                     },
                     budget,
                     receipt,

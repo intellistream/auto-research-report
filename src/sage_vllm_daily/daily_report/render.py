@@ -125,7 +125,8 @@ def blocks(report):
         for chapter in report.chapters
         for group in chapter.groups
         for entry in group.entries
-        if entry.card.content.location_basis in {"title_hint", "default_scheduling"} and not entry.card.content.reader_checked
+        if entry.card.content.location_basis in {"title_hint", "default_scheduling"}
+        and not entry.card.content.reader_checked
     ]
     if provisional:
         result.append(
@@ -138,7 +139,11 @@ def blocks(report):
         )
     for chapter in report.chapters:
         result.append(Block("h1", chapter.title, empty_chapter=not chapter.groups))
-        if chapter.intro not in {"", GROUP_FALLBACK_INTRO, "本章条目按下列主题展开，具体事实见各条正文。"}:
+        if chapter.intro not in {
+            "",
+            GROUP_FALLBACK_INTRO,
+            "本章条目按下列主题展开，具体事实见各条正文。",
+        }:
             result.append(Block("chapter_intro" if chapter.groups else "text", chapter.intro))
         if not chapter.groups:
             text = (
@@ -210,8 +215,9 @@ def markdown(report):
         if b.kind == "image":
             line = "![单个请求的推理主线与优化位置](flow.png)"
         else:
-            line = prefix + "".join(f"**{escape(text)}**" if bold else escape(text)
-                                    for text, bold in b.content_runs())
+            line = prefix + "".join(
+                f"**{escape(text)}**" if bold else escape(text) for text, bold in b.content_runs()
+            )
             if b.links:
                 line += (
                     "（"

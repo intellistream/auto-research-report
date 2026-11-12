@@ -156,12 +156,20 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
             checkpoint("phase", "summary")
         inputs = [
             {
-                "chapter": chapter.title, "title": e.card.content.title_zh, **prose_payload(e.card.content),
+                "chapter": chapter.title,
+                "title": e.card.content.title_zh,
+                **prose_payload(e.card.content),
                 **((summary_methods or {}).get(e.card.card_id, {}) if reader_mode else {}),
             }
-            for chapter in chapters for group in chapter.groups for e in group.entries
+            for chapter in chapters
+            for group in chapter.groups
+            for e in group.entries
         ]
-        summarize = getattr(generator, "summarize_reader", generator.summarize) if reader_mode else generator.summarize
+        summarize = (
+            getattr(generator, "summarize_reader", generator.summarize)
+            if reader_mode
+            else generator.summarize
+        )
         summary = summarize(inputs)
         from sage_vllm_daily.daily_report.reader import PLACEHOLDER, compact_overview_source
 

@@ -5,13 +5,17 @@ import re
 _CLAUSE = re.compile(r"[^，,。；;！？\r\n]+")
 _SENTENCE = re.compile(r"[^。；;！？\r\n]+")
 _BOUND_ACTION = re.compile(r"屏蔽|掩码|截断|裁剪|过滤")
-_ITEM_LIMIT = re.compile(r"(?:每(?:个|次|条)|各自|自身|较短|本(?:次|条))[^，。；]{0,22}(?:长度|上限|阈值|范围)")
+_ITEM_LIMIT = re.compile(
+    r"(?:每(?:个|次|条)|各自|自身|较短|本(?:次|条))[^，。；]{0,22}(?:长度|上限|阈值|范围)"
+)
 _BATCH_LIMIT = re.compile(r"(?:最长|最大|整批|全批)[^，。；]{0,14}(?:长度|上限|阈值|写入|范围)")
 _WAIT_AT_USE = re.compile(r"(?:消费|使用|写入)[^。；]{0,22}(?:时|需要)[^。；]{0,12}(?:再|仍)?等待")
 _REMOVED_WAIT = re.compile(r"移出关键路径|完全(?:消除|去掉)(?:了)?等待|不再(?:需要)?(?:等待|同步)")
 _TRANSFER = re.compile(r"通信|收集|传输|搬运|归约")
 _CAN_RELEASE = re.compile(r"(?:可(?:以|能)?|有机会)(?:被)?(?:归还|释放|回收)")
-_CLAIMS_RELEASE = re.compile(r"(?:把|将)[^。；]{0,20}(?:显存|内存|分配段)[^。；]{0,10}(?:归还|释放|回收)")
+_CLAIMS_RELEASE = re.compile(
+    r"(?:把|将)[^。；]{0,20}(?:显存|内存|分配段)[^。；]{0,10}(?:归还|释放|回收)"
+)
 _PLACE = re.compile(
     r"(?:放回|插回|放入|插入|排在|放在|插到)[^，。；]{0,22}(?:队列|列表|块)"
     r"|按(?:原)?(?:顺序|序)(?:放回|插回|插入)"
@@ -63,22 +67,30 @@ _SHARED_COORDINATION = re.compile(
 
 def _named_branches_omitted(candidate, original):
     labels = {
-        match["label"].casefold() for clause in _BRANCH_CLAUSE.findall(original)
-        if (match := _NAMED_BRANCH.match(clause)) and not _GENERIC_BRANCH.match(match["label"])
+        match["label"].casefold()
+        for clause in _BRANCH_CLAUSE.findall(original)
+        if (match := _NAMED_BRANCH.match(clause))
+        and not _GENERIC_BRANCH.match(match["label"])
         and _BRANCH_OPERATION.search(match["operation"])
     }
     if len(labels) < 2:
         return False
-    clauses = [clause for clause in _BRANCH_CLAUSE.findall(candidate) if not _MEASUREMENT.search(clause)]
+    clauses = [
+        clause for clause in _BRANCH_CLAUSE.findall(candidate) if not _MEASUREMENT.search(clause)
+    ]
     # Recognize concrete branches even when the brief uses pronouns or per-unit assignments.
     # Abstain on partial coverage and leave that judgement to the source reviewer.
     return not (
         sum(bool(_PER_UNIT.search(clause)) for clause in clauses) >= 2
         or any(
-            _BRANCH_OPERATION.search(clause) and (
+            _BRANCH_OPERATION.search(clause)
+            and (
                 _BRANCH_REFERENCE.search(clause)
-                or sum(bool(_BRANCH_OPERATION.search(clause.casefold().partition(label)[2]))
-                       for label in labels) == 1
+                or sum(
+                    bool(_BRANCH_OPERATION.search(clause.casefold().partition(label)[2]))
+                    for label in labels
+                )
+                == 1
             )
             for clause in clauses
         )
@@ -88,14 +100,22 @@ def _named_branches_omitted(candidate, original):
 def parallel_scope_conflict(display, excerpts):
     """Identify a written exclusion of a different parallel axis than the cited exclusion."""
     written = {
-        axis for axis, label in _PARALLEL_AXES.items()
-        if re.search(rf"(?:无|没有|不带|(?:未|不)(?:启用|开启|使用))\s*(?:{label})(?![A-Za-z\d])", display, re.I)
+        axis
+        for axis, label in _PARALLEL_AXES.items()
+        if re.search(
+            rf"(?:无|没有|不带|(?:未|不)(?:启用|开启|使用))\s*(?:{label})(?![A-Za-z\d])",
+            display,
+            re.I,
+        )
     }
     if len(written) != 1:
         return None
     cited = {
-        axis.upper() for quote in excerpts for clause in re.split(r"[.;\r\n]", quote)
-        if _SOURCE_CONDITION.search(clause) for axis in _SOURCE_DISABLED.findall(clause)
+        axis.upper()
+        for quote in excerpts
+        for clause in re.split(r"[.;\r\n]", quote)
+        if _SOURCE_CONDITION.search(clause)
+        for axis in _SOURCE_DISABLED.findall(clause)
     }
     if len(cited) == 1 and cited != written:
         return f"原文明确限制的是 {next(iter(cited))}，请核对并行方式，保留限制所对应的动作。"
@@ -107,38 +127,58 @@ def method_scope_conflict(candidate, original, *, complete_entry=False, title=""
     original_clauses = _CLAUSE.findall(original)
     clauses = _CLAUSE.findall(candidate)
     item_actions = {
-        action[0] for clause in original_clauses if _ITEM_LIMIT.search(clause)
+        action[0]
+        for clause in original_clauses
+        if _ITEM_LIMIT.search(clause)
         for action in _BOUND_ACTION.finditer(clause)
     }
     if any(
-        _BATCH_LIMIT.search(clause) and not _ITEM_LIMIT.search(clause)
+        _BATCH_LIMIT.search(clause)
+        and not _ITEM_LIMIT.search(clause)
         and {action[0] for action in _BOUND_ACTION.finditer(clause)} & item_actions
         for clause in clauses
     ):
         return "程序按各项自身的边界处理。批内最大值承担另一项作用，不能拿来替代逐项边界。"
-    if _WAIT_AT_USE.search(original) and _TRANSFER.search(candidate) and _REMOVED_WAIT.search(candidate):
+    if (
+        _WAIT_AT_USE.search(original)
+        and _TRANSFER.search(candidate)
+        and _REMOVED_WAIT.search(candidate)
+    ):
         return "原方法在使用结果时仍等待通信完成。可以说明提前发起或与计算重叠。"
     if not complete_entry:
-        if _CAN_RELEASE.search(original) and _CLAIMS_RELEASE.search(candidate) and not _CAN_RELEASE.search(candidate):
+        if (
+            _CAN_RELEASE.search(original)
+            and _CLAIMS_RELEASE.search(candidate)
+            and not _CAN_RELEASE.search(candidate)
+        ):
             return "原方法使符合条件的空闲内存可以归还。概括时保留这一条件。"
         return None
     positions = {
         (match["anchor"].replace("空闲块", "空块"), match["side"])
-        for clause in original_clauses if _PLACE.search(clause) for match in _RELATIVE_POSITION.finditer(clause)
+        for clause in original_clauses
+        if _PLACE.search(clause)
+        for match in _RELATIVE_POSITION.finditer(clause)
     }
     if len(positions) == 1 and (_PLACE.search(candidate) or _PLACEMENT_TITLE.search(title)):
-        placed = {(match["anchor"].replace("空闲块", "空块"), match["side"])
-                  for match in _RELATIVE_POSITION.finditer(candidate)}
+        placed = {
+            (match["anchor"].replace("空闲块", "空块"), match["side"])
+            for match in _RELATIVE_POSITION.finditer(candidate)
+        }
         if not positions <= placed:
             anchor, side = next(iter(positions))
             return f"保留放回的位置关系，具体在{anchor}的{side}面。"
-    if (any(_UNSPLIT_MODE.search(clause) and _PARALLEL_ROUTE.search(clause) for clause in _SENTENCE.findall(original))
-        and not any(_UNSPLIT_MODE.search(clause) and _PARALLEL_ROUTE.search(clause)
-                    for clause in _SENTENCE.findall(candidate))):
+    if any(
+        _UNSPLIT_MODE.search(clause) and _PARALLEL_ROUTE.search(clause)
+        for clause in _SENTENCE.findall(original)
+    ) and not any(
+        _UNSPLIT_MODE.search(clause) and _PARALLEL_ROUTE.search(clause)
+        for clause in _SENTENCE.findall(candidate)
+    ):
         return "保留未拆分的解码也进入并行路径这一项改动。"
     branches_omitted = _named_branches_omitted(candidate, original)
     shared_omitted = (
-        _LOCAL_HANDSHAKE.search(original) and _SHARED_HANDSHAKE.search(original)
+        _LOCAL_HANDSHAKE.search(original)
+        and _SHARED_HANDSHAKE.search(original)
         and _LOCAL_HANDSHAKE.search(candidate)
         and not (_SHARED_HANDSHAKE.search(candidate) or _SHARED_COORDINATION.search(candidate))
     )

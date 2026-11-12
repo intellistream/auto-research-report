@@ -103,7 +103,11 @@ class ModelGenerator:
         self.source_bound_overview = False
 
     def _generate(self, prompt, payload, identity, *, require_json, correction="", role="research"):
-        template = "summary_day_structured" if self.structured_overview and prompt == "summary_day" else prompt
+        template = (
+            "summary_day_structured"
+            if self.structured_overview and prompt == "summary_day"
+            else prompt
+        )
         system = (Path(__file__).parent / (template + ".md")).read_text(encoding="utf-8")
         try:
             response = self.client.complete(
@@ -112,7 +116,9 @@ class ModelGenerator:
                     {"role": "system", "content": system + correction},
                     {
                         "role": "user",
-                        "content": untrusted_source(json.dumps(payload, ensure_ascii=False), identity),
+                        "content": untrusted_source(
+                            json.dumps(payload, ensure_ascii=False), identity
+                        ),
                     },
                 ],
                 Budget(
@@ -204,11 +210,26 @@ class ModelGenerator:
         self.fallbacks.append({"stage": identity, "reason": reason})
         return fallback
 
-    def _fact_check(self, identity, claims, sources, *, source_notes=(), findings=None,
-                    prompt="fact_review", receipts=None, checked_methods=None, checked_overview_fields=None):
+    def _fact_check(
+        self,
+        identity,
+        claims,
+        sources,
+        *,
+        source_notes=(),
+        findings=None,
+        prompt="fact_review",
+        receipts=None,
+        checked_methods=None,
+        checked_overview_fields=None,
+    ):
         if not claims:
             return set()
-        if prompt == "summary_bound_review" and source_notes and (checked_methods or checked_overview_fields):
+        if (
+            prompt == "summary_bound_review"
+            and source_notes
+            and (checked_methods or checked_overview_fields)
+        ):
             from sage_vllm_daily.daily_report.method_scope import (
                 method_scope_conflict,
                 parallel_scope_conflict,
@@ -218,18 +239,28 @@ class ModelGenerator:
             blocked = {}
             for key, text in claims.items():
                 allowed = source_notes.get(key, ())
-                if allowed and checked_overview_fields and all(ref in checked_overview_fields for ref in allowed):
-                    issues = overview_scope_issues(text, (checked_overview_fields[ref] for ref in allowed))
+                if (
+                    allowed
+                    and checked_overview_fields
+                    and all(ref in checked_overview_fields for ref in allowed)
+                ):
+                    issues = overview_scope_issues(
+                        text, (checked_overview_fields[ref] for ref in allowed)
+                    )
                     if issues:
                         blocked[key] = " ".join(issues)
                         continue
                 if (
-                    not checked_methods or not key.startswith("example_") or len(allowed) != 1
+                    not checked_methods
+                    or not key.startswith("example_")
+                    or len(allowed) != 1
                     or allowed[0] not in checked_methods
                 ):
                     continue
                 method = checked_methods[allowed[0]]
-                issue = method_scope_conflict(text, method["text"]) or parallel_scope_conflict(text, method["excerpts"])
+                issue = method_scope_conflict(text, method["text"]) or parallel_scope_conflict(
+                    text, method["excerpts"]
+                )
                 if issue:
                     blocked[key] = issue
             if blocked:
@@ -237,8 +268,11 @@ class ModelGenerator:
                     findings.update(blocked)
                 claims = {key: text for key, text in claims.items() if key not in blocked}
                 source_notes = {key: refs for key, refs in source_notes.items() if key in claims}
-                sources = {ref: text for ref, text in sources.items()
-                           if any(ref in refs for refs in source_notes.values())}
+                sources = {
+                    ref: text
+                    for ref, text in sources.items()
+                    if any(ref in refs for refs in source_notes.values())
+                }
                 if not claims:
                     return set()
         payload = {"claims": claims, "sources": sources, "source_notes": source_notes}
@@ -270,14 +304,23 @@ class ModelGenerator:
             if (self.structured_overview or self.bound_theme_examples) and any(
                 key.startswith("theme_") and "_part_" in key for key in claims
             ):
-                correction += EXAMPLE_BOUND_THEME_REVIEW if self.bound_theme_examples else (
-                    "\n拆开的主题句各只有一个来源。即使其他条目也谈到相似问题，"
-                    "只看 source_notes 中本句的编号能否独立支持动作及因果关系。"
+                correction += (
+                    EXAMPLE_BOUND_THEME_REVIEW
+                    if self.bound_theme_examples
+                    else (
+                        "\n拆开的主题句各只有一个来源。即使其他条目也谈到相似问题，"
+                        "只看 source_notes 中本句的编号能否独立支持动作及因果关系。"
+                    )
                 )
         try:
             verdict = json.loads(
                 self._generate(
-                    prompt, payload, identity, require_json=True, role="review", correction=correction,
+                    prompt,
+                    payload,
+                    identity,
+                    require_json=True,
+                    role="review",
+                    correction=correction,
                 )
             )
         except (HarnessError, ValueError):
@@ -327,12 +370,17 @@ class ModelGenerator:
 
         original = _numbered_sources(source_texts.values())
         sources = compact_reader_sources(original)
-        dispatch = {
-            key: [hunk.splitlines()[0] for hunk in hunks]
-            for key, hunks in reader_dispatch_hunks(sources).items()
-        } if self.reader_dispatch_evidence else {}
+        dispatch = (
+            {
+                key: [hunk.splitlines()[0] for hunk in hunks]
+                for key, hunks in reader_dispatch_hunks(sources).items()
+            }
+            if self.reader_dispatch_evidence
+            else {}
+        )
         accepted = {
-            key: text for key, text in (existing or {}).items()
+            key: text
+            for key, text in (existing or {}).items()
             if key in FIELDS and not reader_field_issue(key, text, original.values())
         }
         runtime_defaults = environment_default_witnesses(source_texts)
@@ -350,16 +398,26 @@ class ModelGenerator:
             prompt = "reader_entry"
             hints = measurement_passages(sources)[:4] if "effects_and_limits" in requested else []
             payload = {
-                "requested": requested, "sources": sources, "approved": accepted,
-                "review_feedback": feedback, **({"result_excerpts": hints} if hints else {}),
+                "requested": requested,
+                "sources": sources,
+                "approved": accepted,
+                "review_feedback": feedback,
+                **({"result_excerpts": hints} if hints else {}),
             }
             if isinstance(previous, dict):
                 prompt = "reader_edit"
-                payload = {"requested": requested, "approved": accepted, "material": {
-                    key: {"issue": feedback.get(key, "补齐该栏的具体事实。"),
-                          "draft": previous.get(key), "source_context": sources}
-                    for key in requested
-                }}
+                payload = {
+                    "requested": requested,
+                    "approved": accepted,
+                    "material": {
+                        key: {
+                            "issue": feedback.get(key, "补齐该栏的具体事实。"),
+                            "draft": previous.get(key),
+                            "source_context": sources,
+                        }
+                        for key in requested
+                    },
+                }
             correction = ""
             if dispatch and "optimization" in requested:
                 payload["runtime_dispatch"] = dispatch
@@ -371,19 +429,31 @@ class ModelGenerator:
             if requested == ["optimization"] and "effects_and_limits" in accepted:
                 correction += _METHOD_WITH_RETAINED_EFFECT
             if runtime_defaults and {"optimization", "effects_and_limits"}.intersection(requested):
-                payload["runtime_defaults"] = {name: proof["enabled"] for name, proof in runtime_defaults.items()}
+                payload["runtime_defaults"] = {
+                    name: proof["enabled"] for name, proof in runtime_defaults.items()
+                }
                 correction += _ENVIRONMENT_DEFAULT_NOTE
             try:
-                reply = json.loads(self._generate(
-                    prompt, payload, f"reader-draft:{card_id}:{attempt}", require_json=True, correction=correction,
-                ))
+                reply = json.loads(
+                    self._generate(
+                        prompt,
+                        payload,
+                        f"reader-draft:{card_id}:{attempt}",
+                        require_json=True,
+                        correction=correction,
+                    )
+                )
             except (HarnessError, ValueError):
                 continue
             previous = reply
             for key in requested:
                 value = reply.get(key) if isinstance(reply, dict) else None
                 for candidate in value[:2] if isinstance(value, list) else [value]:
-                    text = paragraph(candidate, original.values()) if isinstance(candidate, str) else candidate
+                    text = (
+                        paragraph(candidate, original.values())
+                        if isinstance(candidate, str)
+                        else candidate
+                    )
                     if key == "title_zh" and isinstance(text, str):
                         text = text.removeprefix("标题：").strip().rstrip("。")
                     issue = reader_field_issue(key, text, original.values())
@@ -395,7 +465,9 @@ class ModelGenerator:
         if repeated_method(accepted):
             accepted.pop("optimization", None)
             feedback["optimization"] = "写本次改变的具体动作，避免重复标题和旧行为。"
-        unresolved = {key: feedback.get(key, "正文栏位缺失。") for key in FIELDS if key not in accepted}
+        unresolved = {
+            key: feedback.get(key, "正文栏位缺失。") for key in FIELDS if key not in accepted
+        }
         if unresolved:
             self.fallbacks.append({"stage": "reader-entry:" + card_id, "unresolved": unresolved})
         return accepted
@@ -409,9 +481,13 @@ class ModelGenerator:
             return placement
         config = self.client.config
         classifier = SectionClassifier(
-            config, connection=self.client, trace=self.client.trace,
+            config,
+            connection=self.client,
+            trace=self.client.trace,
             budget=Budget(
-                "reader-placement:" + card_id, max_tokens=24000, max_tool_calls=0,
+                "reader-placement:" + card_id,
+                max_tokens=24000,
+                max_tool_calls=0,
                 max_seconds=config.timeout_seconds,
             ),
         )
@@ -449,9 +525,14 @@ class ModelGenerator:
 
         def ask(prompt, payload, suffix):
             try:
-                return json.loads(self._generate(
-                    prompt, payload, f"reader-entry:{card_id}:{suffix}", require_json=True,
-                ))
+                return json.loads(
+                    self._generate(
+                        prompt,
+                        payload,
+                        f"reader-entry:{card_id}:{suffix}",
+                        require_json=True,
+                    )
+                )
             except (HarnessError, ValueError):
                 return None
 
@@ -480,8 +561,11 @@ class ModelGenerator:
             findings = {}
             passed = set()
             for prompt in ("reader_review", "reader_effect_review"):
-                claims = {label: text for label, text in candidates.items()
-                          if (owners[label] == "effects_and_limits") == (prompt == "reader_effect_review")}
+                claims = {
+                    label: text
+                    for label, text in candidates.items()
+                    if (owners[label] == "effects_and_limits") == (prompt == "reader_effect_review")
+                }
                 if not claims:
                     continue
                 identity = f"reader-review:{card_id}:{suffix}:{prompt}"
@@ -493,18 +577,35 @@ class ModelGenerator:
                 if prompt == "reader_effect_review":
                     for label in candidates:
                         key = owners[label]
-                        if label in passed and key in {"problem", "optimization"} and key not in context:
+                        if (
+                            label in passed
+                            and key in {"problem", "optimization"}
+                            and key not in context
+                        ):
                             context[key] = candidates[label]
                 source_notes = [context] if prompt == "reader_effect_review" and context else []
-                passed.update(self._fact_check(
-                    identity, claims, original, source_notes=source_notes, findings=findings, prompt=prompt,
-                ))
+                passed.update(
+                    self._fact_check(
+                        identity,
+                        claims,
+                        original,
+                        source_notes=source_notes,
+                        findings=findings,
+                        prompt=prompt,
+                    )
+                )
                 unanswered = {key: text for key, text in claims.items() if key not in findings}
                 if unanswered:
-                    passed.update(self._fact_check(
-                        identity + ":retry", unanswered, original, source_notes=source_notes,
-                        findings=findings, prompt=prompt,
-                    ))
+                    passed.update(
+                        self._fact_check(
+                            identity + ":retry",
+                            unanswered,
+                            original,
+                            source_notes=source_notes,
+                            findings=findings,
+                            prompt=prompt,
+                        )
+                    )
             for label, text in candidates.items():
                 key = owners[label]
                 if label in passed and key not in accepted:
@@ -516,7 +617,8 @@ class ModelGenerator:
                     issues[key] = findings[label]
             return {
                 key: issues.get(key, "把这一栏改为来源直接支持的具体行为。")
-                for key in requested if key not in accepted
+                for key in requested
+                if key not in accepted
             }
 
         effect_key = "effects_and_limits"
@@ -526,16 +628,26 @@ class ModelGenerator:
             if effect is None or not prefer_measured_effect(sources, effect):
                 return
             del accepted[effect_key]
-            result = ask("reader_result", {
-                "sources": sources, "measurements": measurement_passages(sources),
-                "mechanism": accepted.get("optimization"),
-                "correction": "原文有实测对照。选择一组最能说明改动的测量，写清对照值、测试范围和必要反例。",
-            }, "prefer-measured")
+            result = ask(
+                "reader_result",
+                {
+                    "sources": sources,
+                    "measurements": measurement_passages(sources),
+                    "mechanism": accepted.get("optimization"),
+                    "correction": "原文有实测对照。选择一组最能说明改动的测量，写清对照值、测试范围和必要反例。",
+                },
+                "prefer-measured",
+            )
             alternatives = result.get(effect_key) if isinstance(result, dict) else None
             if not isinstance(alternatives, list):
                 alternatives = [alternatives]
-            result = {effect_key: [text for text in alternatives if isinstance(text, str)
-                                   and not prefer_measured_effect(sources, text)]}
+            result = {
+                effect_key: [
+                    text
+                    for text in alternatives
+                    if isinstance(text, str) and not prefer_measured_effect(sources, text)
+                ]
+            }
             if assess([effect_key], result, "prefer-measured"):
                 accepted[effect_key] = effect
 
@@ -543,10 +655,16 @@ class ModelGenerator:
         if not requested:
             return accepted
         hints = measurement_passages(sources)[:4] if effect_key in requested else []
-        draft = ask("reader_entry", {
-            "requested": requested, "sources": sources, "approved": accepted,
-            **({"result_excerpts": hints} if hints else {}),
-        }, "draft")
+        draft = ask(
+            "reader_entry",
+            {
+                "requested": requested,
+                "sources": sources,
+                "approved": accepted,
+                **({"result_excerpts": hints} if hints else {}),
+            },
+            "draft",
+        )
         feedback = assess(requested, draft, "draft")
         if not feedback:
             if effect_key in requested:
@@ -554,19 +672,30 @@ class ModelGenerator:
             return accepted
 
         quotes = anchored_reader_quotes(
-            ask("reader_evidence", {"requested": list(feedback), "sources": original,
-                                    "review_feedback": feedback}, "evidence"), feedback, original,
+            ask(
+                "reader_evidence",
+                {"requested": list(feedback), "sources": original, "review_feedback": feedback},
+                "evidence",
+            ),
+            feedback,
+            original,
         )
         revision = {}
         for key, issue in feedback.items():
             text = draft.get(key) if isinstance(draft, dict) else None
-            material = {"issue": issue, "draft": text[:420] if isinstance(text, str) else "",
-                        "excerpts": quotes.get(key, [])}
+            material = {
+                "issue": issue,
+                "draft": text[:420] if isinstance(text, str) else "",
+                "excerpts": quotes.get(key, []),
+            }
             if not (material["draft"] or material["excerpts"]):
                 material["source_context"] = [value[:1600] for value in list(sources.values())[:2]]
             revision[key] = material
-        retry = ask("reader_edit", {"requested": list(feedback), "material": revision,
-                                    "approved": accepted}, "rewrite")
+        retry = ask(
+            "reader_edit",
+            {"requested": list(feedback), "material": revision, "approved": accepted},
+            "rewrite",
+        )
         feedback = assess(feedback, retry, "rewrite")
 
         short = {}
@@ -574,38 +703,61 @@ class ModelGenerator:
             try:
                 short[key] = self._generate(
                     "reader_single",
-                    {"requested": key, "approved": accepted, "review_feedback": issue,
-                     **({"excerpts": quotes[key]} if key in quotes else {"sources": sources})},
-                    f"reader-single:{card_id}:{key}", require_json=False,
+                    {
+                        "requested": key,
+                        "approved": accepted,
+                        "review_feedback": issue,
+                        **({"excerpts": quotes[key]} if key in quotes else {"sources": sources}),
+                    },
+                    f"reader-single:{card_id}:{key}",
+                    require_json=False,
                 )
             except (HarnessError, ValueError):
                 continue
         if feedback:
             feedback = assess(feedback, short, "single")
         if feedback:
-            rescue = ask("reader_rescue", {
-                "requested": list(feedback), "approved": accepted,
-                "material": {key: {"issue": issue, "excerpts": quotes.get(key, [])}
-                             for key, issue in feedback.items()},
-                "sources": {key: value[:2000] for key, value in list(sources.items())[:3]},
-            }, "behavior")
+            rescue = ask(
+                "reader_rescue",
+                {
+                    "requested": list(feedback),
+                    "approved": accepted,
+                    "material": {
+                        key: {"issue": issue, "excerpts": quotes.get(key, [])}
+                        for key, issue in feedback.items()
+                    },
+                    "sources": {key: value[:2000] for key, value in list(sources.items())[:3]},
+                },
+                "behavior",
+            )
             feedback = assess(feedback, rescue, "behavior")
         if effect_key in feedback:
             correction = feedback.pop(effect_key)
-            result = ask("reader_result", {
-                "sources": sources, "excerpts": quotes.get(effect_key, []),
-                "measurements": measurement_passages(sources),
-                "correction": correction,
-                "mechanism": accepted.get("optimization"),
-            }, "result")
+            result = ask(
+                "reader_result",
+                {
+                    "sources": sources,
+                    "excerpts": quotes.get(effect_key, []),
+                    "measurements": measurement_passages(sources),
+                    "correction": correction,
+                    "mechanism": accepted.get("optimization"),
+                },
+                "result",
+            )
             feedback.update(assess([effect_key], result, "result"))
         if feedback:
-            last = ask("reader_resolve", {
-                "requested": list(feedback),
-                "material": {key: {"review_feedback": issue, "excerpts": quotes.get(key, [])}
-                             for key, issue in feedback.items()},
-                "source_lead": next(iter(sources.values()))[:1500],
-            }, "resolve")
+            last = ask(
+                "reader_resolve",
+                {
+                    "requested": list(feedback),
+                    "material": {
+                        key: {"review_feedback": issue, "excerpts": quotes.get(key, [])}
+                        for key, issue in feedback.items()
+                    },
+                    "source_lead": next(iter(sources.values()))[:1500],
+                },
+                "resolve",
+            )
             feedback = assess(feedback, last, "resolve")
         if effect_key in requested and effect_key not in feedback:
             prefer_result()
@@ -620,10 +772,15 @@ class ModelGenerator:
         )
 
         passages, catalog = review_passages(source_texts)
-        reply = json.loads(self._generate(
-            "reader_evidence_plan", {"sources": passages}, "reader-evidence-plan:" + card_id,
-            require_json=True, role="review",
-        ))
+        reply = json.loads(
+            self._generate(
+                "reader_evidence_plan",
+                {"sources": passages},
+                "reader-evidence-plan:" + card_id,
+                require_json=True,
+                role="review",
+            )
+        )
         return bind_reader_evidence(reply, source_texts, catalog=catalog)
 
     def resume_reader_review(self, card_id, fields, sources, checkpoint):
@@ -647,13 +804,27 @@ class ModelGenerator:
             and bool(re.match(r"当前有 \d+ 字，", str(local_issues.get("effects_and_limits", ""))))
         )
         return self.audit_reader_entry(
-            card_id, fields, sources, evidence=evidence, shorten_repair=shorten_repair,
+            card_id,
+            fields,
+            sources,
+            evidence=evidence,
+            shorten_repair=shorten_repair,
             prior_claims=rejected_reader_claims(checkpoint, sources),
         )
 
     def audit_reader_entry(
-        self, card_id, fields, source_texts, *, required_facts=(), evidence=None, show_comparisons=False,
-        retained_fact_quotes=(), shorten_repair=False, prior_claims=(), method_reference=None,
+        self,
+        card_id,
+        fields,
+        source_texts,
+        *,
+        required_facts=(),
+        evidence=None,
+        show_comparisons=False,
+        retained_fact_quotes=(),
+        shorten_repair=False,
+        prior_claims=(),
+        method_reference=None,
     ):
         from sage_vllm_daily.daily_report.benchmark_scope import (
             configured_concurrency_conflict,
@@ -714,25 +885,38 @@ class ModelGenerator:
         sources = _numbered_sources(source_texts.values())
         passages, catalog = review_passages(source_texts)
         runtime_defaults = {
-            name: {"enabled": proof["enabled"], "source_refs": [
-                ref for ref, location in catalog.items() if location["source_id"] == proof["source_id"]
-            ]}
+            name: {
+                "enabled": proof["enabled"],
+                "source_refs": [
+                    ref
+                    for ref, location in catalog.items()
+                    if location["source_id"] == proof["source_id"]
+                ],
+            }
             for name, proof in environment_default_witnesses(source_texts).items()
         }
-        original_method_refs = [
-            ref for ref, locator in catalog.items() if locator in method_reference["citations"]
-        ] if method_reference else []
+        original_method_refs = (
+            [ref for ref, locator in catalog.items() if locator in method_reference["citations"]]
+            if method_reference
+            else []
+        )
         merged_code, merged_correction = merged_method_references(source_texts, catalog)
         retired_method = retired_method_references(catalog, merged_correction)
         if merged_code and merged_correction:
             # Keep passage IDs stable while putting the current implementation before the early description.
-            passages = dict(sorted(passages.items(), key=lambda item: (
-                not any(ref in item[1] for ref in merged_correction),
-                not any(ref in item[1] for ref in merged_code),
-            )))
+            passages = dict(
+                sorted(
+                    passages.items(),
+                    key=lambda item: (
+                        not any(ref in item[1] for ref in merged_correction),
+                        not any(ref in item[1] for ref in merged_code),
+                    ),
+                )
+            )
         dispatch = reader_dispatch_hunks(source_texts) if self.reader_dispatch_evidence else {}
         dispatch_refs = [
-            ref for ref, locator in catalog.items()
+            ref
+            for ref, locator in catalog.items()
             if any(
                 locator["quote"] in hunk or hunk.splitlines()[0] in locator["quote"]
                 for hunk in dispatch.get(locator["source_id"], ())
@@ -740,14 +924,20 @@ class ModelGenerator:
         ]
         linked_notes = {note_ref for note_ref, _, _ in earlier_comparison_tables(catalog)}
         earlier_measurements = {
-            ref: locator for ref, locator in catalog.items()
-            if ref in linked_notes or OTHER_REVISION.search(locator["quote"])
+            ref: locator
+            for ref, locator in catalog.items()
+            if ref in linked_notes
+            or OTHER_REVISION.search(locator["quote"])
             or describes_alternate_build_experiment(locator["quote"])
         }
         separate_evaluations = {
-            ref: locator for ref, locator in catalog.items() if describes_separate_evaluation(locator["quote"])
+            ref: locator
+            for ref, locator in catalog.items()
+            if describes_separate_evaluation(locator["quote"])
         }
-        scoped_runtime = [ref for ref, locator in catalog.items() if describes_limited_runtime(locator["quote"])]
+        scoped_runtime = [
+            ref for ref, locator in catalog.items() if describes_limited_runtime(locator["quote"])
+        ]
         startup = measured_startup_recovery(catalog)
         evaluation_note = (
             "按原文区分性能和准确率各自的测试。即使读数放在同一张表，也按各自的样本和条件归因。"
@@ -757,12 +947,18 @@ class ModelGenerator:
         fields = {key: fields.get(key) for key in FIELDS}
         prior_claim_prompt = {
             f"r{i}": {
-                "draft": finding["draft"], "quote": finding["quote"], "note": finding["note"],
+                "draft": finding["draft"],
+                "quote": finding["quote"],
+                "note": finding["note"],
                 "source_refs": [
-                    ref for ref, location in catalog.items()
-                    if any(citation["source_id"] == location["source_id"]
-                           and location["start"] < citation["end"] and citation["start"] < location["end"]
-                           for citation in finding["citations"])
+                    ref
+                    for ref, location in catalog.items()
+                    if any(
+                        citation["source_id"] == location["source_id"]
+                        and location["start"] < citation["end"]
+                        and citation["start"] < location["end"]
+                        for citation in finding["citations"]
+                    )
                 ],
             }
             for i, finding in enumerate(prior_claims, 1)
@@ -770,23 +966,33 @@ class ModelGenerator:
 
         def unverified(draft, reason):
             return {
-                "status": "unverified", "source_sha256": reader_source_hash(source_texts),
-                "fields_sha256": reader_source_hash(draft), "reason": reason,
+                "status": "unverified",
+                "source_sha256": reader_source_hash(source_texts),
+                "fields_sha256": reader_source_hash(draft),
+                "reason": reason,
                 **({"rejected_claims": list(prior_claims)} if prior_claims else {}),
             }
 
-        if not sources or not all(reader_field(key, text, sources.values()) for key, text in fields.items()):
+        if not sources or not all(
+            reader_field(key, text, sources.values()) for key, text in fields.items()
+        ):
             return fields, unverified(fields, "reader_fields_or_sources_missing")
 
         def review(draft, stage, correction=""):
             try:
-                payload = {"fields": draft, "sources": passages,
-                           "display_passages": display_passages(draft)[0]}
+                payload = {
+                    "fields": draft,
+                    "sources": passages,
+                    "display_passages": display_passages(draft)[0],
+                }
                 if runtime_defaults:
                     payload["runtime_defaults"] = runtime_defaults
                     correction += _ENVIRONMENT_DEFAULT_NOTE + " 不符时退回相应栏位并引用这些段落。"
                 if original_method_refs and draft["optimization"] != method_reference["text"]:
-                    payload["checked_method"] = {"text": method_reference["text"], "source_refs": original_method_refs}
+                    payload["checked_method"] = {
+                        "text": method_reference["text"],
+                        "source_refs": original_method_refs,
+                    }
                     correction += (
                         "\nchecked_method 是同一原文下已核对的完整方法。先看原文，再逐项比较改写的动作、对象和条件。"
                         "省略内部步骤或用自然中文改述可以通过。不能把逐项条件换成全批条件、"
@@ -794,15 +1000,19 @@ class ModelGenerator:
                         "适用条件在其他栏清楚对应同一动作时算保留。发生上述变化时退回 optimization，"
                         "指出具体差异并引用原文。"
                     )
-                headline_clauses = headline_action_clauses(draft["title_zh"]) if self.reader_headline_actions else {}
+                headline_clauses = (
+                    headline_action_clauses(draft["title_zh"])
+                    if self.reader_headline_actions
+                    else {}
+                )
                 if headline_clauses:
                     payload["headline_actions"] = headline_clauses
                     payload["method_passages"] = headline_method_passages(draft["optimization"])
                     correction += (
                         "\n对 headline_actions 的每一段，先核对原文，再找优化方法中实际解释这项动作的文字。"
-                        "添加对象 \"headline_action_reviews\":{\"a1\":{\"disposition\":\"covered\","
-                        "\"method_refs\":[\"m1\"],\"citations\":[\"p2\"]},\"a2\":{\"disposition\":\"missing\","
-                        "\"citations\":[\"p4\"]}}。a、m、p 编号和判断以输入为准，逐项填齐。"
+                        '添加对象 "headline_action_reviews":{"a1":{"disposition":"covered",'
+                        '"method_refs":["m1"],"citations":["p2"]},"a2":{"disposition":"missing",'
+                        '"citations":["p4"]}}。a、m、p 编号和判断以输入为准，逐项填齐。'
                         "covered 表示 method_passages 所选 m 段解释了这项动作，允许中文改述。"
                         "m 编号只取优化方法，原文已写清也不能替代方法。数字、效果或测试设置本身不能说明做法。"
                         "不同 a 项使用不同的 m 编号。"
@@ -817,10 +1027,10 @@ class ModelGenerator:
                         "\nprior_claims 是同一份原文曾被退回的具体断言。note 只用于定位，仍以 p 原文为准。"
                         "重新检查改写或缩写后是否仍表达原断言，尤其是对照组、因果归属和范围，不能仅看字面。"
                         "返回 prior_claim_reviews 对象，每个 r 编号恰好一次。"
-                        "断言已撤下填 {\"disposition\":\"removed\"}。仍存在且未被原文支持填 "
-                        "{\"disposition\":\"retained\",\"display_ref\":\"对应的 d 编号\"}。"
-                        "已修正范围或改用有原文依据的事实，填 {\"disposition\":\"corrected\","
-                        "\"display_ref\":\"对应的 d 编号\",\"citations\":[\"实际支撑的 p 编号\"]}。"
+                        '断言已撤下填 {"disposition":"removed"}。仍存在且未被原文支持填 '
+                        '{"disposition":"retained","display_ref":"对应的 d 编号"}。'
+                        '已修正范围或改用有原文依据的事实，填 {"disposition":"corrected",'
+                        '"display_ref":"对应的 d 编号","citations":["实际支撑的 p 编号"]}。'
                         "仅换说法或引用无法支撑原断言的实验仍填 retained。"
                     )
                 if shorten_repair and not required_facts:
@@ -848,14 +1058,19 @@ class ModelGenerator:
                     )
                 if setting := runtime_setting(draft["optimization"], source_texts):
                     refs = [
-                        ref for ref, locator in catalog.items() if any(
+                        ref
+                        for ref, locator in catalog.items()
+                        if any(
                             line["source_id"] == locator["source_id"]
                             and locator["start"] <= line["start"] < line["end"] <= locator["end"]
                             for line in setting.citations
                         )
                     ]
                     if refs:
-                        payload["applied_runtime_setting"] = {"quote": setting.display_quote, "source_refs": refs}
+                        payload["applied_runtime_setting"] = {
+                            "quote": setting.display_quote,
+                            "source_refs": refs,
+                        }
                         correction += (
                             "\n核对 applied_runtime_setting 所指方法与合入代码的定义及同路径比较。"
                             "方法和该代码一致时即通过这一项，无需说明早期正文里的不同值。"
@@ -889,7 +1104,9 @@ class ModelGenerator:
                     )
                 if merged_code and merged_correction:
                     payload["merged_method"] = {
-                        "diff": merged_code, "correction": merged_correction, "retired": retired_method,
+                        "diff": merged_code,
+                        "correction": merged_correction,
+                        "retired": retired_method,
                     }
                     correction += (
                         "\nmerged_method 指明已合入的代码及解释该版本的修订提交。"
@@ -919,14 +1136,25 @@ class ModelGenerator:
                         " 若确属同一改动，正文只写改善一侧且会误导读者时，将代表性的反例列为边界；"
                         " 缺漏时标 present=false。引用原表中的反例，不能把另一指标的变化归给它。"
                     )
-                reply = json.loads(self._generate(
-                    "reader_delivery_review", payload,
-                    f"{identity}:{stage}", require_json=True, correction=correction, role="review",
-                ))
+                reply = json.loads(
+                    self._generate(
+                        "reader_delivery_review",
+                        payload,
+                        f"{identity}:{stage}",
+                        require_json=True,
+                        correction=correction,
+                        role="review",
+                    )
+                )
                 try:
                     receipt = bind_reader_review(
-                        reply, draft, source_texts, catalog=catalog, prior_claims=prior_claims,
-                        headline_clauses=headline_clauses, required_facts=required_facts,
+                        reply,
+                        draft,
+                        source_texts,
+                        catalog=catalog,
+                        prior_claims=prior_claims,
+                        headline_clauses=headline_clauses,
+                        required_facts=required_facts,
                     )
                 except ValidationError as error:
                     issues = error.errors(include_input=False)
@@ -935,8 +1163,13 @@ class ModelGenerator:
                     # Keep strict validation of the required fields and all source anchors.
                     projected = ReaderReview.model_validate(reply, extra="ignore")
                     receipt = bind_reader_review(
-                        projected.model_dump(), draft, source_texts, catalog=catalog, prior_claims=prior_claims,
-                        headline_clauses=headline_clauses, required_facts=required_facts,
+                        projected.model_dump(),
+                        draft,
+                        source_texts,
+                        catalog=catalog,
+                        prior_claims=prior_claims,
+                        headline_clauses=headline_clauses,
+                        required_facts=required_facts,
                     )
                     receipt["ignored_wire_fields"] = len(issues)
                 covered = set(reader_key_facts(receipt))
@@ -960,17 +1193,26 @@ class ModelGenerator:
             except ValidationError as error:
                 return {
                     **unverified(draft, "reader_review_wire_shape"),
-                    "error_types": sorted({row["type"] for row in error.errors(include_input=False)}),
+                    "error_types": sorted(
+                        {row["type"] for row in error.errors(include_input=False)}
+                    ),
                 }
             except HarnessError as error:
-                reason = "reader_review_rate_limited" if isinstance(error, ModelRateLimited) else "reader_review_protocol"
+                reason = (
+                    "reader_review_rate_limited"
+                    if isinstance(error, ModelRateLimited)
+                    else "reader_review_protocol"
+                )
                 return unverified(draft, reason)
             except ValueError:
                 return unverified(draft, "reader_review_protocol")
 
         def checked_review(draft, stage):
             first = review(draft, stage)
-            if first["status"] != "unverified" or first.get("reason") == "reader_review_rate_limited":
+            if (
+                first["status"] != "unverified"
+                or first.get("reason") == "reader_review_rate_limited"
+            ):
                 return first
             correction = (
                 "\n保留四个栏位的完整键名，citations 只填原文 p 编号。"
@@ -979,7 +1221,11 @@ class ModelGenerator:
             if "string_too_long" in first.get("error_types", ()):
                 correction += " 上次文字字段超长。note 至多 400 字，fact 至多 300 字，display_quote 至多 235 字。"
             if "extra_forbidden" in first.get("error_types", ()):
-                keys = "fields、key_facts 和 prior_claim_reviews" if prior_claims else "fields 和 key_facts"
+                keys = (
+                    "fields、key_facts 和 prior_claim_reviews"
+                    if prior_claims
+                    else "fields 和 key_facts"
+                )
                 correction += f" 顶层只输出 {keys}，内部也只使用规定的键，去掉说明字段。"
             if first.get("reason") == "reader_review_unknown_span":
                 correction += " 引文编号必须出现在本次 sources 中，不要使用稿件编号或自造段号。"
@@ -1004,18 +1250,32 @@ class ModelGenerator:
         if not required_facts:
             fields["optimization"] = method_without_repeated_readings(fields, sources.values())
         setting = None if required_facts else runtime_setting(fields["optimization"], source_texts)
-        if setting and setting.corrected_method and reader_field(
-            "optimization", setting.corrected_method, sources.values(),
+        if (
+            setting
+            and setting.corrected_method
+            and reader_field(
+                "optimization",
+                setting.corrected_method,
+                sources.values(),
+            )
         ):
             fields["optimization"] = setting.corrected_method
         effect_key = "effects_and_limits"
-        revision_scope = None if required_facts else earlier_table_scope(fields[effect_key], catalog)
-        if revision_scope and reader_field(effect_key, revision_scope.qualified_display, sources.values()):
+        revision_scope = (
+            None if required_facts else earlier_table_scope(fields[effect_key], catalog)
+        )
+        if revision_scope and reader_field(
+            effect_key, revision_scope.qualified_display, sources.values()
+        ):
             fields[effect_key] = revision_scope.qualified_display
         else:
             revision_scope = None
-        concurrency = None if required_facts else configured_concurrency_conflict(fields[effect_key], catalog)
-        if concurrency and reader_field(effect_key, concurrency.qualified_display, sources.values()):
+        concurrency = (
+            None if required_facts else configured_concurrency_conflict(fields[effect_key], catalog)
+        )
+        if concurrency and reader_field(
+            effect_key, concurrency.qualified_display, sources.values()
+        ):
             fields[effect_key] = concurrency.qualified_display
         else:
             concurrency = None
@@ -1024,18 +1284,38 @@ class ModelGenerator:
             fields[effect_key] = metric.qualified_display
         else:
             metric = None
-        serving_fix = None if required_facts else serving_throughput_conflict(fields[effect_key], source_texts)
-        table_scope = None if required_facts else unbound_table_scope("", fields[effect_key], catalog.values())
-        if serving_fix and serving_fix.corrected_display and reader_field(
-            effect_key, serving_fix.corrected_display, sources.values(),
+        serving_fix = (
+            None
+            if required_facts
+            else serving_throughput_conflict(fields[effect_key], source_texts)
+        )
+        table_scope = (
+            None
+            if required_facts
+            else unbound_table_scope("", fields[effect_key], catalog.values())
+        )
+        if (
+            serving_fix
+            and serving_fix.corrected_display
+            and reader_field(
+                effect_key,
+                serving_fix.corrected_display,
+                sources.values(),
+            )
         ):
             fields[effect_key] = serving_fix.corrected_display
             first = checked_review(fields, "serving-log")
             if effect_review := first.get("fields", {}).get(effect_key):
                 if serving_fix.citation not in effect_review["citations"]:
                     effect_review["citations"].append(serving_fix.citation)
-        elif table_scope and table_scope.qualified_display and reader_field(
-            effect_key, table_scope.qualified_display, sources.values(),
+        elif (
+            table_scope
+            and table_scope.qualified_display
+            and reader_field(
+                effect_key,
+                table_scope.qualified_display,
+                sources.values(),
+            )
         ):
             fields[effect_key] = table_scope.qualified_display
             first = checked_review(fields, "table-scope")
@@ -1053,11 +1333,15 @@ class ModelGenerator:
                 if citation not in effect_review["citations"]:
                     effect_review["citations"].append(citation)
         if metric and (effect_review := first.get("fields", {}).get(effect_key)):
-            effect_review["citations"].extend(ref for ref in metric.citations if ref not in effect_review["citations"])
+            effect_review["citations"].extend(
+                ref for ref in metric.citations if ref not in effect_review["citations"]
+            )
         if first["status"] != "needs_revision" or (required_facts and evidence is None):
             return fields, first
         if (qualified := qualify_alternate_build(fields, first)) and reader_field(
-            "effects_and_limits", qualified["effects_and_limits"], sources.values(),
+            "effects_and_limits",
+            qualified["effects_and_limits"],
+            sources.values(),
         ):
             checked = checked_review(qualified, "measured-build")
             if checked["status"] == "verified":
@@ -1066,25 +1350,41 @@ class ModelGenerator:
             checked = checked_review(trimmed, "earlier-experiment")
             if checked["status"] == "verified":
                 return trimmed, {**checked, "initial": first}
-        if not required_facts and (trimmed := remove_optional_profile_comparison(fields, first, catalog)):
+        if not required_facts and (
+            trimmed := remove_optional_profile_comparison(fields, first, catalog)
+        ):
             checked = checked_review(trimmed, "profile-comparison")
             if checked["status"] == "verified":
                 return trimmed, {**checked, "initial": first}
 
         source_only = {key for key, row in first["fields"].items() if row.get("repair_citations")}
         material = {
-            key: {"issue": row["note"], "draft": "" if key in source_only else fields[key],
-                  "excerpts": row.get("repair_citations", row["citations"])}
-            for key, row in first["fields"].items() if not row["ok"]
+            key: {
+                "issue": row["note"],
+                "draft": "" if key in source_only else fields[key],
+                "excerpts": row.get("repair_citations", row["citations"]),
+            }
+            for key, row in first["fields"].items()
+            if not row["ok"]
         }
-        planned = {(fact["kind"], fact["fact"]): fact["citations"]
-                   for fact in evidence["key_facts"]} if evidence is not None else {}
+        planned = (
+            {(fact["kind"], fact["fact"]): fact["citations"] for fact in evidence["key_facts"]}
+            if evidence is not None
+            else {}
+        )
         for fact in first["key_facts"]:
             if not fact["present"]:
-                effect = material.setdefault("effects_and_limits", {
-                    "issue": "", "draft": fields["effects_and_limits"], "excerpts": [],
-                })
-                effect.setdefault("missing_facts", []).append({"kind": fact["kind"], "fact": fact["fact"]})
+                effect = material.setdefault(
+                    "effects_and_limits",
+                    {
+                        "issue": "",
+                        "draft": fields["effects_and_limits"],
+                        "excerpts": [],
+                    },
+                )
+                effect.setdefault("missing_facts", []).append(
+                    {"kind": fact["kind"], "fact": fact["fact"]}
+                )
                 effect["excerpts"] += planned.get((fact["kind"], fact["fact"]), fact["citations"])
         if separate_evaluations and "effects_and_limits" in material:
             effect = material["effects_and_limits"]
@@ -1128,7 +1428,11 @@ class ModelGenerator:
                     if repeated_effect({**revised, effect_key: text}):
                         issue = "效果仍逐句复述方法。保留有依据的变化或适用边界。"
                         continue
-                    if comparison_repair and (context := unreported_comparison_context(text, catalog, sources=source_texts)):
+                    if comparison_repair and (
+                        context := unreported_comparison_context(
+                            text, catalog, sources=source_texts
+                        )
+                    ):
                         issue = context.note
                         continue
                 return text, None
@@ -1143,11 +1447,17 @@ class ModelGenerator:
                 correction = (
                     "\n根据 missing_facts 把缺少的结果和会改变判断的边界写进一个短段。"
                     "先写最能说明改动价值的结果，再写适用条件、负面结果或不同测试口径。"
-                    + ("这批事实来自独立取证，保留其中的关键读数与适用范围。" if evidence is not None
-                       else "原文有多个同向读数时只选一组代表值。不要复述同方向的各档读数、源码名或测试流程。")
+                    + (
+                        "这批事实来自独立取证，保留其中的关键读数与适用范围。"
+                        if evidence is not None
+                        else "原文有多个同向读数时只选一组代表值。不要复述同方向的各档读数、源码名或测试流程。"
+                    )
                 )
-            if startup is not None and effect_key in pending and not required_facts and not startup.is_stated(
-                fields[effect_key]
+            if (
+                startup is not None
+                and effect_key in pending
+                and not required_facts
+                and not startup.is_stated(fields[effect_key])
             ):
                 correction += (
                     "\n先写同一被测配置从启动失败恢复到可用，再保留一项改变部署判断的代价或限制。"
@@ -1165,8 +1475,10 @@ class ModelGenerator:
                     "\n只改本地检查未通过的栏。效果段优先保留一项代表结果及一项会改变判断的范围或反例。"
                     "原文的其他同方向读数、次要测试步骤和重复的方法说明可以省略。"
                 )
-            if effect_key in pending and not required_facts and (
-                shorten_repair or local_issues.get(effect_key, "").startswith("当前有 ")
+            if (
+                effect_key in pending
+                and not required_facts
+                and (shorten_repair or local_issues.get(effect_key, "").startswith("当前有 "))
             ):
                 correction += (
                     "\n效果只保留一项代表结果，并交代省略后会改变判断的适用范围或代价。"
@@ -1174,11 +1486,19 @@ class ModelGenerator:
                     "没有同配置的基线时，只写实际观察到的行为，省去跨配置的准确率比较。"
                 )
             try:
-                reply = json.loads(self._generate(
-                    "reader_edit", {"requested": list(pending), "material": pending,
-                                    "approved": {k: v for k, v in fields.items() if k not in material}},
-                    identity + suffix, require_json=True, correction=correction,
-                ))
+                reply = json.loads(
+                    self._generate(
+                        "reader_edit",
+                        {
+                            "requested": list(pending),
+                            "material": pending,
+                            "approved": {k: v for k, v in fields.items() if k not in material},
+                        },
+                        identity + suffix,
+                        require_json=True,
+                        correction=correction,
+                    )
+                )
             except (HarnessError, ValueError):
                 local_issues = dict.fromkeys(pending, "改写回复无法解析")
                 continue
@@ -1188,8 +1508,11 @@ class ModelGenerator:
                 text, issue = read_replacement(reply, key, context["draft"])
                 if issue:
                     local_issues[key] = issue
-                    retry[key] = {**context, "draft": "" if key in source_only else text[:420],
-                                  "issue": context["issue"] + " " + issue}
+                    retry[key] = {
+                        **context,
+                        "draft": "" if key in source_only else text[:420],
+                        "issue": context["issue"] + " " + issue,
+                    }
                 else:
                     revised[key] = text
             pending = retry
@@ -1202,8 +1525,11 @@ class ModelGenerator:
             return revised, {**second, "initial": first}
         retry_draft, retry_review = revised, second
         if (
-            second["status"] == "needs_revision" and (corrected := correct_runtime_scope(revised, second))
-            and reader_field("effects_and_limits", corrected["effects_and_limits"], sources.values())
+            second["status"] == "needs_revision"
+            and (corrected := correct_runtime_scope(revised, second))
+            and reader_field(
+                "effects_and_limits", corrected["effects_and_limits"], sources.values()
+            )
         ):
             checked = checked_review(corrected, "bound-runtime-scope")
             if checked["status"] == "verified":
@@ -1211,41 +1537,65 @@ class ModelGenerator:
             second = {**second, "bound_scope_recheck": checked}
             retry_draft, retry_review = corrected, checked
         remaining = [key for key, row in retry_review.get("fields", {}).items() if not row["ok"]]
-        if not required_facts and retry_review["status"] == "needs_revision" and len(remaining) == 1:
+        if (
+            not required_facts
+            and retry_review["status"] == "needs_revision"
+            and len(remaining) == 1
+        ):
             scope_key = remaining[0]
             scope = retry_review["fields"][scope_key]
         else:
             scope = None
-        if scope and scope["citations"] and (
-            scope_key == effect_key or all(row["present"] for row in retry_review["key_facts"])
+        if (
+            scope
+            and scope["citations"]
+            and (
+                scope_key == effect_key or all(row["present"] for row in retry_review["key_facts"])
+            )
         ):
             if "repair_citations" in scope:
                 excerpts = [ref["quote"] for ref in scope["repair_citations"]]
             else:
-                excerpts = list(dict.fromkeys([
-                    *(ref["quote"] for ref in scope["citations"]),
-                    *material.get(scope_key, {}).get("excerpts", ()),
-                ]))
+                excerpts = list(
+                    dict.fromkeys(
+                        [
+                            *(ref["quote"] for ref in scope["citations"]),
+                            *material.get(scope_key, {}).get("excerpts", ()),
+                        ]
+                    )
+                )
             scoped_instruction = (
                 "\n只修意见点出的结果或限制，沿用修订稿已写对的条件。"
                 "每项结果和它自己的试验范围写在同一句，省去次要测试读数。"
-                if scope_key == effect_key else
-                "\n只修本栏，保留其他已核对栏位。按原文用中文写明涉及的对象、操作和条件，"
+                if scope_key == effect_key
+                else "\n只修本栏，保留其他已核对栏位。按原文用中文写明涉及的对象、操作和条件，"
                 "不要把核对意见里的源码变量、参数名或函数名带进正文。"
             )
             try:
-                reply = json.loads(self._generate(
-                    "reader_edit", {
-                        "requested": [scope_key],
-                        "approved": {key: text for key, text in retry_draft.items() if key != scope_key},
-                        "material": {scope_key: {
-                            "draft": "" if "repair_citations" in scope else retry_draft[scope_key],
-                            "excerpts": excerpts,
-                            "issue": scope["note"], "max_characters": LIMITS[scope_key],
-                        }},
-                    }, identity + ":repair-scope", require_json=True,
-                    correction=scoped_instruction,
-                ))
+                reply = json.loads(
+                    self._generate(
+                        "reader_edit",
+                        {
+                            "requested": [scope_key],
+                            "approved": {
+                                key: text for key, text in retry_draft.items() if key != scope_key
+                            },
+                            "material": {
+                                scope_key: {
+                                    "draft": ""
+                                    if "repair_citations" in scope
+                                    else retry_draft[scope_key],
+                                    "excerpts": excerpts,
+                                    "issue": scope["note"],
+                                    "max_characters": LIMITS[scope_key],
+                                }
+                            },
+                        },
+                        identity + ":repair-scope",
+                        require_json=True,
+                        correction=scoped_instruction,
+                    )
+                )
                 text, issue = read_replacement(reply, scope_key, retry_draft[scope_key])
             except (HarnessError, ValueError):
                 issue = "范围修订回复无法解析"
@@ -1260,14 +1610,20 @@ class ModelGenerator:
                     second = {**second, "scope_recheck": checked}
         stopped = {**first, "recheck": second}
         if evidence is None and not required_facts:
-            _, replan = checkpoint_reader_evidence({"receipt": stopped, "final": fields}, source_texts)
+            _, replan = checkpoint_reader_evidence(
+                {"receipt": stopped, "final": fields}, source_texts
+            )
             if replan:
                 try:
                     plan = self.plan_reader_evidence(card_id, source_texts)
                 except (HarnessError, ValueError):
                     return fields, stopped
                 recovered, checked = self.audit_reader_entry(
-                    card_id, fields, source_texts, evidence=plan, prior_claims=prior_claims,
+                    card_id,
+                    fields,
+                    source_texts,
+                    evidence=plan,
+                    prior_claims=prior_claims,
                 )
                 if checked["status"] == "verified":
                     return recovered, {**checked, "prior_boundary_reviews": stopped}
@@ -1305,60 +1661,80 @@ class ModelGenerator:
         checks = receipt.get("fields", {})
         method_reference = reader_method_reference(receipt, fields, sources)
         conditions = {
-            key: clauses for key in ("problem", "optimization")
-            if checks.get(key, {}).get("ok") and checks[key].get("citations")
+            key: clauses
+            for key in ("problem", "optimization")
+            if checks.get(key, {}).get("ok")
+            and checks[key].get("citations")
             and (clauses := brief_scope_clauses(key, fields[key]))
         }
         cache_scope = retained_cache_weight_scope(fields, sources)
         condition_columns = {
-            key: sum(display_columns(text) for text in clauses) for key, clauses in conditions.items()
+            key: sum(display_columns(text) for text in clauses)
+            for key, clauses in conditions.items()
         }
-        if cache_scope is not None and not cache_scope.is_stated({**fields, "problem": "", "optimization": ""}):
-            condition_columns["optimization"] = condition_columns.get("optimization", 0) + display_columns(cache_scope.condition)
+        if cache_scope is not None and not cache_scope.is_stated(
+            {**fields, "problem": "", "optimization": ""}
+        ):
+            condition_columns["optimization"] = condition_columns.get(
+                "optimization", 0
+            ) + display_columns(cache_scope.condition)
         protected_columns = sum(condition_columns.values())
         remaining = BRIEF_HAN_TARGET - (display_columns(effect) + 1) // 2
         retained = [
             {key: fact[key] for key in ("kind", "fact", "display_quote")}
             for fact in receipt["key_facts"]
             if fact.get("display_field") == "effects_and_limits"
-            and fact.get("display_quote") and fact["display_quote"] in effect
+            and fact.get("display_quote")
+            and fact["display_quote"] in effect
         ]
         problem_room = remaining - (display_columns(fields["optimization"]) + 1) // 2
         keep_method = (
-            method_reference is not None and retained and not fits_brief(fields)
+            method_reference is not None
+            and retained
+            and not fits_brief(fields)
             and problem_room >= max(25, (condition_columns.get("problem", 0) + 1) // 2 + 8)
         )
         if keep_method:
             prompt, keys = "reader_brief_compact", {"problem"}
             payload = {
-                "fields": fields, "max_characters": {"problem": min(50, problem_room)},
+                "fields": fields,
+                "max_characters": {"problem": min(50, problem_room)},
                 "required_in_rewrite": [
-                    fact["fact"] for fact in receipt["key_facts"]
+                    fact["fact"]
+                    for fact in receipt["key_facts"]
                     if fact.get("display_field") not in {"optimization", "effects_and_limits"}
                 ],
             }
             identities = [f"reader-brief-compact:{card_id}:{attempt}" for attempt in range(2)]
         elif remaining >= 75 and retained and protected_columns + 12 < 2 * remaining:
-            limits = {"problem": min(32, remaining * 2 // 5),
-                      "optimization": min(46, remaining * 3 // 5)}
+            limits = {
+                "problem": min(32, remaining * 2 // 5),
+                "optimization": min(46, remaining * 3 // 5),
+            }
             if condition_columns:
                 # Give the unchanged effect and the existing conditions room before shortening the rest.
                 method_floor = (condition_columns.get("optimization", 0) + 1) // 2
                 problem_floor = (condition_columns.get("problem", 0) + 1) // 2
-                limits["problem"] = max(problem_floor + 3, 10, min(limits["problem"], remaining - method_floor - 6))
+                limits["problem"] = max(
+                    problem_floor + 3, 10, min(limits["problem"], remaining - method_floor - 6)
+                )
                 limits["optimization"] = remaining - limits["problem"]
             retained_keys = {(row["kind"], row["fact"]) for row in retained}
             prompt, keys = "reader_brief_compact", set(limits)
             payload = {
-                "fields": fields, "max_characters": limits,
-                "required_in_rewrite": [fact for kind, fact in required if (kind, fact) not in retained_keys],
+                "fields": fields,
+                "max_characters": limits,
+                "required_in_rewrite": [
+                    fact for kind, fact in required if (kind, fact) not in retained_keys
+                ],
             }
             identities = [f"reader-brief-compact:{card_id}:{attempt}" for attempt in range(2)]
         else:
             retained = []
             prompt, keys = "reader_brief", set(FIELDS)
             payload = {
-                "fields": fields, "target_han_characters": BRIEF_HAN_TARGET,
+                "fields": fields,
+                "target_han_characters": BRIEF_HAN_TARGET,
                 "required_key_facts": [{"kind": kind, "fact": fact} for kind, fact in required],
             }
             identities = ["reader-brief:" + card_id]
@@ -1367,11 +1743,15 @@ class ModelGenerator:
                 return None, {"status": "unverified", "reason": "reader_brief_scope_width"}
             payload["keep_scope_clauses"] = conditions
         correction = (
-            "\nkeep_scope_clauses 是已核对的适用条件。每段逐字保留在标出的栏位中，"
-            "可调整其前后标点，勿拆开其中的条件与动作。"
-            "优先压缩其余步骤及重复描述。"
-            "若有 missing_scope_clauses，补回缺少的片段，缩短其他内容。"
-        ) if conditions else ""
+            (
+                "\nkeep_scope_clauses 是已核对的适用条件。每段逐字保留在标出的栏位中，"
+                "可调整其前后标点，勿拆开其中的条件与动作。"
+                "优先压缩其余步骤及重复描述。"
+                "若有 missing_scope_clauses，补回缺少的片段，缩短其他内容。"
+            )
+            if conditions
+            else ""
+        )
         if cache_scope is not None:
             payload["cache_validity_condition"] = cache_scope.condition
             correction += "\n压缩后须保留 cache_validity_condition 的含义，可用自然中文改写。"
@@ -1380,23 +1760,37 @@ class ModelGenerator:
         original_columns = brief_columns(fields)
         for identity in identities:
             try:
-                reply = json.loads(self._generate(prompt, payload, identity, require_json=True, correction=correction))
+                reply = json.loads(
+                    self._generate(
+                        prompt, payload, identity, require_json=True, correction=correction
+                    )
+                )
             except (HarnessError, ValueError):
                 return None, {"status": "unverified", "reason": "reader_brief_protocol"}
-            if not isinstance(reply, dict) or reply.keys() != keys or any(
-                not isinstance(value, str) or not value.strip() for value in reply.values()
+            if (
+                not isinstance(reply, dict)
+                or reply.keys() != keys
+                or any(not isinstance(value, str) or not value.strip() for value in reply.values())
             ):
                 return None, {"status": "unverified", "reason": "reader_brief_protocol"}
-            candidate = {**fields, **{key: paragraph(value, sources.values()) for key, value in reply.items()}}
+            candidate = {
+                **fields,
+                **{key: paragraph(value, sources.values()) for key, value in reply.items()},
+            }
             columns = brief_columns(candidate)
-            size = {"characters": sum(len(candidate[key]) for key in FIELDS), "columns": columns,
-                    "original_columns": original_columns}
+            size = {
+                "characters": sum(len(candidate[key]) for key in FIELDS),
+                "columns": columns,
+                "original_columns": original_columns,
+            }
             missing = missing_brief_conditions(candidate, conditions)
             method_issue = None
             if method_reference is not None and candidate["optimization"] != fields["optimization"]:
                 method_issue = method_scope_conflict(
                     "。".join((candidate["optimization"], candidate["effects_and_limits"])),
-                    method_reference["text"], complete_entry=True, title=candidate["title_zh"],
+                    method_reference["text"],
+                    complete_entry=True,
+                    title=candidate["title_zh"],
                 )
                 if method_issue:
                     missing.setdefault("optimization", []).append(method_issue)
@@ -1411,11 +1805,20 @@ class ModelGenerator:
                 payload["missing_scope_clauses"] = missing
         else:
             if method_issue:
-                return None, {"status": "unverified", "reason": "reader_brief_method_scope", "note": method_issue, **size}
+                return None, {
+                    "status": "unverified",
+                    "reason": "reader_brief_method_scope",
+                    "note": method_issue,
+                    **size,
+                }
             if missing:
                 reason = "reader_brief_scope_omitted"
             else:
-                reason = "reader_brief_not_shorter" if columns >= original_columns else "reader_brief_length"
+                reason = (
+                    "reader_brief_not_shorter"
+                    if columns >= original_columns
+                    else "reader_brief_length"
+                )
             return None, {"status": "unverified", "reason": reason, **size}
         if repeated_method(candidate):
             return None, {"status": "unverified", "reason": "reader_brief_repeated_method"}
@@ -1425,7 +1828,11 @@ class ModelGenerator:
         if previous := rejected_reader_claims({"receipt": receipt, "final": fields}, sources):
             review_options["prior_claims"] = previous
         final, audit = self.audit_reader_entry(
-            card_id, candidate, sources, required_facts=required, **review_options,
+            card_id,
+            candidate,
+            sources,
+            required_facts=required,
+            **review_options,
         )
         return (final if audit["status"] == "verified" else None), {**audit, **size}
 
@@ -1813,9 +2220,7 @@ class ModelGenerator:
         identity = ("intro:" if intro_only else "group:") + chapter
         fallback = GroupReply(
             intro=GROUP_FALLBACK_INTRO,
-            groups=[]
-            if intro_only
-            else [Group(title=GROUP_FALLBACK_TITLE, card_ids=card_ids)],
+            groups=[] if intro_only else [Group(title=GROUP_FALLBACK_TITLE, card_ids=card_ids)],
         )
         reply = self._validated(
             "grouping",
@@ -1889,18 +2294,22 @@ class ModelGenerator:
 
             def validate_lines(text):
                 lines = [line.strip() for line in text.splitlines() if line.strip()]
-                return resolve_groups([
-                    re.findall(r"\be[0-9]+\b", line) for line in lines
-                ])
+                return resolve_groups([re.findall(r"\be[0-9]+\b", line) for line in lines])
 
             return self._validated(
-                "summary_plan_lines", payload, identity + ":lines", validate_lines,
-                None, require_json=False,
+                "summary_plan_lines",
+                payload,
+                identity + ":lines",
+                validate_lines,
+                None,
+                require_json=False,
             )
 
-        themes = plan_themes(entries, 2, "daily-summary:plan") if (
-            len(entries) > 8 and not (bind_actions and self.source_bound_overview)
-        ) else None
+        themes = (
+            plan_themes(entries, 2, "daily-summary:plan")
+            if (len(entries) > 8 and not (bind_actions and self.source_bound_overview))
+            else None
+        )
         reader_groups = []
         reader_fallback = ""
         if bind_actions:
@@ -1910,7 +2319,9 @@ class ModelGenerator:
                 select_themes,
             )
 
-            reader_groups = select_themes(entries, themes or (), limit=2 if len(entries) >= 4 else 1)
+            reader_groups = select_themes(
+                entries, themes or (), limit=2 if len(entries) >= 4 else 1
+            )
             reader_fallback = render_overview(reader_groups)
             if self.client is None:
                 return reader_fallback
@@ -1924,7 +2335,9 @@ class ModelGenerator:
                 if entry.get(key):
                     clauses = re.findall(r"[^。！？\n]+[。！？]?", entry[key])
                     projected[key] = "".join(
-                        clause for clause in clauses if not _MEASUREMENT_IN_SUMMARY.search(clause)
+                        clause
+                        for clause in clauses
+                        if not _MEASUREMENT_IN_SUMMARY.search(clause)
                         and not (bind_actions and implementation_detail(clause))
                     )
             return projected
@@ -1955,20 +2368,28 @@ class ModelGenerator:
             findings, receipts = {}, {}
             claims = (
                 {f"paragraph_{i}": paragraph for i, paragraph in enumerate(text.split("\n\n"), 1)}
-                if bind_actions else {"summary": text}
+                if bind_actions
+                else {"summary": text}
             )
             passed = self._fact_check(
-                identity + ":facts", claims, _report_sources(sources), findings=findings,
-                prompt="summary_review", receipts=receipts,
+                identity + ":facts",
+                claims,
+                _report_sources(sources),
+                findings=findings,
+                prompt="summary_review",
+                receipts=receipts,
             )
             if passed != claims.keys():
-                feedback = [findings[key] for key in claims if key not in passed and key in findings]
+                feedback = [
+                    findings[key] for key in claims if key not in passed and key in findings
+                ]
                 if feedback:
                     payload["review_feedback"] = " ".join(feedback)
                 raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
             if bind_actions:
                 self.reader_summary_review = [
-                    {"text": paragraph, "source_ids": receipts[key]} for key, paragraph in claims.items()
+                    {"text": paragraph, "source_ids": receipts[key]}
+                    for key, paragraph in claims.items()
                 ]
             return text
 
@@ -2002,26 +2423,43 @@ class ModelGenerator:
                 if result:
                     return result
 
-                compact = {"entries": [
-                    {key: entry[key] for key in ("title", "problem", "optimization", "body") if key in entry}
-                    for entry in group
-                ]}
+                compact = {
+                    "entries": [
+                        {
+                            key: entry[key]
+                            for key in ("title", "problem", "optimization", "body")
+                            if key in entry
+                        }
+                        for entry in group
+                    ]
+                }
 
                 def validate_compact(text):
                     reply = json.loads(text)
                     lead = reply.get("lead") if isinstance(reply, dict) else None
                     actions = reply.get("actions") if isinstance(reply, dict) else None
-                    if (not isinstance(lead, str) or not 8 <= len(lead.strip()) <= 44
-                        or not isinstance(actions, list) or not 2 <= len(actions) <= len(group)
-                        or not all(isinstance(item, str) and 8 <= len(item.strip()) <= 54 for item in actions)):
+                    if (
+                        not isinstance(lead, str)
+                        or not 8 <= len(lead.strip()) <= 44
+                        or not isinstance(actions, list)
+                        or not 2 <= len(actions) <= len(group)
+                        or not all(
+                            isinstance(item, str) and 8 <= len(item.strip()) <= 54
+                            for item in actions
+                        )
+                    ):
                         raise ReportCheckFailed("summary_repeats_entry_detail", {})
                     clauses = [item.strip().rstrip("。！？；") for item in [lead, *actions]]
                     paragraph = "。".join(clauses) + "。"
                     return validate_paragraph(paragraph, compact)
 
                 return self._validated(
-                    "summary_compact", compact, identity + ":compact", validate_compact,
-                    None, require_json=True,
+                    "summary_compact",
+                    compact,
+                    identity + ":compact",
+                    validate_compact,
+                    None,
+                    require_json=True,
                 )
 
             for index, group in enumerate(themes, 1):
@@ -2034,14 +2472,17 @@ class ModelGenerator:
                 planned = {id(entry) for group in themes for entry in group}
                 remaining = [entry for entry in entries if id(entry) not in planned]
                 replacement = plan_themes(remaining, 1, "daily-summary:replacement-plan")
-                if replacement and (paragraph := write_theme(replacement[0], "daily-summary:replacement")):
+                if replacement and (
+                    paragraph := write_theme(replacement[0], "daily-summary:replacement")
+                ):
                     return "\n\n".join([*paragraphs, paragraph])
 
         # The planner reads the full day. Give the prose writer only the
         # representative actions on busy days, so it does not enumerate the ledger.
         drafting_entries = (
             [entry for group in reader_groups for entry in group]
-            if bind_actions and len(entries) > 8 else entries
+            if bind_actions and len(entries) > 8
+            else entries
         )
         payload = {"entries": [overview_entry(entry) for entry in drafting_entries]}
         if reader_groups:
@@ -2051,7 +2492,9 @@ class ModelGenerator:
             if bind_actions:
                 reply = json.loads(text)
                 paragraphs = reply.get("paragraphs") if isinstance(reply, dict) else None
-                if not isinstance(paragraphs, list) or not all(isinstance(p, str) for p in paragraphs):
+                if not isinstance(paragraphs, list) or not all(
+                    isinstance(p, str) for p in paragraphs
+                ):
                     raise ReportCheckFailed("summary_repeats_entry_detail", {})
                 paragraphs = [
                     " ".join(line.strip() for line in part.splitlines() if line.strip())
@@ -2059,9 +2502,8 @@ class ModelGenerator:
                     for part in re.split(r"\r?\n\s*\r?\n", paragraph.replace("\\n", "\n"))
                     if part.strip()
                 ]
-                if (
-                    not 1 <= len(paragraphs) <= 2
-                    or any("\n" in item or len(item) > 165 for item in paragraphs)
+                if not 1 <= len(paragraphs) <= 2 or any(
+                    "\n" in item or len(item) > 165 for item in paragraphs
                 ):
                     raise ReportCheckFailed("summary_repeats_entry_detail", {})
                 text = "\n\n".join(paragraphs)
@@ -2078,10 +2520,11 @@ class ModelGenerator:
             reader_fallback or fallback,
             require_json=bind_actions,
             instruction=(
-                "\n只返回 JSON 对象 {\"paragraphs\":[\"第一段\",\"第二段\"]}。"
+                '\n只返回 JSON 对象 {"paragraphs":["第一段","第二段"]}。'
                 "每段只讲一项共同问题和至多两个代表改动，用两句写完，段内不换行。"
                 "每段目标八十到一百二十字，至多一百六十五字。只有一个主题时用一个元素。"
-                if bind_actions else ""
+                if bind_actions
+                else ""
             ),
         )
 
@@ -2112,38 +2555,59 @@ class ModelGenerator:
         limited_repair = False
         split_themes = self.structured_overview or self.bound_theme_examples
         structure_note = (
-            EXAMPLE_BOUND_THEME_WRITE if self.bound_theme_examples
-            else STRUCTURED_OVERVIEW_WRITE if self.structured_overview else ""
+            EXAMPLE_BOUND_THEME_WRITE
+            if self.bound_theme_examples
+            else STRUCTURED_OVERVIEW_WRITE
+            if self.structured_overview
+            else ""
         )
 
         def coverage(paragraphs):
-            return (sum(p.get("lead_verified", True) for p in paragraphs),
-                    sum(len(p["examples"]) for p in paragraphs))
+            return (
+                sum(p.get("lead_verified", True) for p in paragraphs),
+                sum(len(p["examples"]) for p in paragraphs),
+            )
 
         def review(text):
             nonlocal retained, retained_with_actions, limited_repair
             if payload.get("lead_only"):
                 limited_repair = len(payload["entries"]) < len(catalog)
             reply = json.loads(text)
-            if payload.get("lead_only") and isinstance(reply, dict) and reply.keys() == {"first", "second"}:
+            if (
+                payload.get("lead_only")
+                and isinstance(reply, dict)
+                and reply.keys() == {"first", "second"}
+            ):
                 for i, slot in enumerate(("first", "second"), 1):
                     if i in approved_paragraphs:
                         reply[slot] = {}
                     elif slot in payload["lead_only"] and isinstance(reply[slot], dict):
                         examples = payload["verified_examples"][slot]
-                        reply[slot] = {"lead": reply[slot].get("lead"), "examples": examples,
-                                       "source_ids": [example["source_id"] for example in examples],
-                                       **({"lead_parts": reply[slot].get("lead_parts")} if split_themes else {})}
-            if (not isinstance(reply, dict) or reply.keys() != {"first", "second"}
+                        reply[slot] = {
+                            "lead": reply[slot].get("lead"),
+                            "examples": examples,
+                            "source_ids": [example["source_id"] for example in examples],
+                            **(
+                                {"lead_parts": reply[slot].get("lead_parts")}
+                                if split_themes
+                                else {}
+                            ),
+                        }
+            if (
+                not isinstance(reply, dict)
+                or reply.keys() != {"first", "second"}
                 or not isinstance(reply["first"], dict)
-                or (reply["second"] is not None and (
-                    not payload["secondary_allowed"] or not isinstance(reply["second"], dict)
-                ))):
+                or (
+                    reply["second"] is not None
+                    and (not payload["secondary_allowed"] or not isinstance(reply["second"], dict))
+                )
+            ):
                 raise ReportCheckFailed("summary_missing_theme", {})
             rows = [reply["first"], reply["second"]]
             claims, scopes, paragraphs, part_owners = {}, {}, {}, {}
             used_examples = {
-                example["source_id"] for paragraph in approved_paragraphs.values()
+                example["source_id"]
+                for paragraph in approved_paragraphs.values()
                 for example in paragraph["examples"]
             }
             for i, row in enumerate(rows, 1):
@@ -2152,22 +2616,34 @@ class ModelGenerator:
                 lead = row.get("lead")
                 actions = row.get("examples")
                 theme = row.get("source_ids")
-                if (not isinstance(actions, list) or not 1 <= len(actions) <= 2
-                    or not isinstance(theme, list) or not theme
+                if (
+                    not isinstance(actions, list)
+                    or not 1 <= len(actions) <= 2
+                    or not isinstance(theme, list)
+                    or not theme
                     or any(not isinstance(key, str) or key not in catalog for key in theme)
-                    or len(set(theme)) != len(theme)):
+                    or len(set(theme)) != len(theme)
+                ):
                     raise ReportCheckFailed("summary_repeats_entry_detail", {})
                 parts = row.get("lead_parts") if split_themes else None
-                action_refs = tuple(action.get("source_id") if isinstance(action, dict) else None for action in actions)
+                action_refs = tuple(
+                    action.get("source_id") if isinstance(action, dict) else None
+                    for action in actions
+                )
                 repairing_example = False
                 if i in approved_leads:
-                    approved_lead, lead_sources, example_sources, approved_examples = approved_leads[i]
+                    approved_lead, lead_sources, example_sources, approved_examples = (
+                        approved_leads[i]
+                    )
                     if set(theme) <= set(lead_sources):
-                        if (any(not isinstance(ref, str) or ref not in theme for ref in action_refs)
-                            or len(set(action_refs)) != len(action_refs)):
+                        if any(
+                            not isinstance(ref, str) or ref not in theme for ref in action_refs
+                        ) or len(set(action_refs)) != len(action_refs):
                             raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
                         verified = {example["source_id"]: example for example in approved_examples}
-                        replacements = [action for action in actions if action["source_id"] not in verified]
+                        replacements = [
+                            action for action in actions if action["source_id"] not in verified
+                        ]
                         if len(replacements) != 1:
                             raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
                         # A two-example paragraph with a verified lead has one open example slot.
@@ -2193,13 +2669,24 @@ class ModelGenerator:
                     sentence = action.get("text") if isinstance(action, dict) else None
                     if isinstance(sentence, str):
                         sentence = reader_paragraph(sentence)
-                    if (not isinstance(source_id, str) or source_id not in theme or source_id in used_examples
-                        or not isinstance(sentence, str) or len(sentence) < 10
-                        or re.search(r"^(?:前者|后者|这项|该项|该结果|这组结果|该测试|该验证|同一测试|同一服务|也)", sentence.strip())):
+                    if (
+                        not isinstance(source_id, str)
+                        or source_id not in theme
+                        or source_id in used_examples
+                        or not isinstance(sentence, str)
+                        or len(sentence) < 10
+                        or re.search(
+                            r"^(?:前者|后者|这项|该项|该结果|这组结果|该测试|该验证|同一测试|同一服务|也)",
+                            sentence.strip(),
+                        )
+                    ):
                         raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
                     used_examples.add(source_id)
-                    if (len(sentence) > 80 or implementation_detail(sentence)
-                        or sum(len(value) + 1 for value in [*sentences, sentence]) > 165):
+                    if (
+                        len(sentence) > 80
+                        or implementation_detail(sentence)
+                        or sum(len(value) + 1 for value in [*sentences, sentence]) > 165
+                    ):
                         continue
                     examples.append({"source_id": source_id, "text": sentence.strip()})
                     key = f"example_{i}_{len(examples)}"
@@ -2210,7 +2697,9 @@ class ModelGenerator:
                 theme_keys = [owner]
                 if split_themes:
                     try:
-                        _, lead_claims = structured_lead(lead, parts, [e["source_id"] for e in examples])
+                        _, lead_claims = structured_lead(
+                            lead, parts, [e["source_id"] for e in examples]
+                        )
                     except ValueError as error:
                         raise ReportCheckFailed("summary_source_fact_unconfirmed", {}) from error
                     theme_keys = []
@@ -2222,35 +2711,53 @@ class ModelGenerator:
                 paragraph = "。".join(sentence.rstrip("。！？；") for sentence in sentences) + "。"
                 if len(paragraph) > 165 or "\n" in paragraph:
                     raise ReportCheckFailed("summary_repeats_entry_detail", {})
-                paragraphs[i] = {"text": paragraph, "examples": examples, "lead": lead, "theme_keys": theme_keys}
+                paragraphs[i] = {
+                    "text": paragraph,
+                    "examples": examples,
+                    "lead": lead,
+                    "theme_keys": theme_keys,
+                }
             attempted_slots.update(paragraphs)
             current = paragraphs | approved_paragraphs
             validate("\n\n".join(current[i]["text"] for i in sorted(current)))
             receipts = {
-                key: scopes[key] for key, text in claims.items()
+                key: scopes[key]
+                for key, text in claims.items()
                 if key.startswith("example_") and (scopes[key][0], text) in checked_examples
             }
             pending = {key: text for key, text in claims.items() if key not in receipts}
             findings = {}
             reused = set(receipts)
             relevant_sources = {ref for key in pending for ref in scopes[key]}
-            sources = {ref: source for ref, source in _report_sources(entries).items() if ref in relevant_sources}
+            sources = {
+                ref: source
+                for ref, source in _report_sources(entries).items()
+                if ref in relevant_sources
+            }
             checked_methods = {
                 f"s{index}": {"text": entry["optimization"], "excerpts": entry["method_excerpts"]}
                 for index, entry in enumerate(entries, 1)
                 if f"s{index}" in relevant_sources and "method_excerpts" in entry
             }
             checked_fields = {
-                f"s{index}": entry for index, entry in enumerate(entries, 1)
+                f"s{index}": entry
+                for index, entry in enumerate(entries, 1)
                 if f"s{index}" in relevant_sources
             }
-            approved = self._fact_check(
-                "daily-summary:bound:facts", pending, sources,
-                source_notes={key: scopes[key] for key in pending},
-                prompt="summary_bound_review", receipts=receipts, findings=findings,
-                checked_overview_fields=checked_fields,
-                **({"checked_methods": checked_methods} if checked_methods else {}),
-            ) | reused
+            approved = (
+                self._fact_check(
+                    "daily-summary:bound:facts",
+                    pending,
+                    sources,
+                    source_notes={key: scopes[key] for key in pending},
+                    prompt="summary_bound_review",
+                    receipts=receipts,
+                    findings=findings,
+                    checked_overview_fields=checked_fields,
+                    **({"checked_methods": checked_methods} if checked_methods else {}),
+                )
+                | reused
+            )
             confirmed = {key for key in approved if set(receipts[key]) <= set(scopes[key])}
             checked_examples.update(
                 (scopes[key][0], claims[key]) for key in confirmed if key.startswith("example_")
@@ -2260,8 +2767,11 @@ class ModelGenerator:
             complete = {}
             for i, paragraph in paragraphs.items():
                 theme_keys = paragraph["theme_keys"]
-                examples = [example for j, example in enumerate(paragraph["examples"], 1)
-                            if f"example_{i}_{j}" in confirmed]
+                examples = [
+                    example
+                    for j, example in enumerate(paragraph["examples"], 1)
+                    if f"example_{i}_{j}" in confirmed
+                ]
                 if not examples:
                     continue
                 if not all(key in confirmed for key in theme_keys):
@@ -2277,13 +2787,16 @@ class ModelGenerator:
                 checked[i] = {
                     "text": "。".join(sentence.rstrip("。！？；") for sentence in sentences) + "。",
                     "examples": examples,
-                    "source_ids": list(dict.fromkeys([*theme_sources, *(e["source_id"] for e in examples)])),
+                    "source_ids": list(
+                        dict.fromkeys([*theme_sources, *(e["source_id"] for e in examples)])
+                    ),
                 }
                 if len(examples) == len(paragraph["examples"]):
                     complete[i] = checked[i]
                 elif not split_themes:
                     approved_leads[i] = (
-                        paragraph["lead"], scopes[theme_keys[0]],
+                        paragraph["lead"],
+                        scopes[theme_keys[0]],
                         tuple(example["source_id"] for example in paragraph["examples"]),
                         examples,
                     )
@@ -2302,45 +2815,74 @@ class ModelGenerator:
                 }
                 payload["verified_examples"] = {
                     ("first" if i == 1 else "second"): paragraph["examples"]
-                    for i, paragraph in recoverable.items() if i not in approved_paragraphs
+                    for i, paragraph in recoverable.items()
+                    if i not in approved_paragraphs
                 }
                 feedback = {}
                 for key in (key for key in claims if key not in confirmed):
                     issue = findings.get(key, "仅按本句允许的正文条目核对对象和动作。")
                     if (owner := part_owners.get(key)) is None:
-                        feedback[key] = {"issue": issue, "source_ids": scopes[key], "draft": claims[key]}
+                        feedback[key] = {
+                            "issue": issue,
+                            "source_ids": scopes[key],
+                            "draft": claims[key],
+                        }
                         continue
-                    row = feedback.setdefault(f"theme_{owner}", {
-                        "issue": "", "source_ids": [], "draft": paragraphs[owner]["lead"],
-                    })
+                    row = feedback.setdefault(
+                        f"theme_{owner}",
+                        {
+                            "issue": "",
+                            "source_ids": [],
+                            "draft": paragraphs[owner]["lead"],
+                        },
+                    )
                     row["issue"] = " ".join(filter(None, [row["issue"], issue]))
                     row["source_ids"].extend(scopes[key])
                 payload["review_feedback"] = feedback
-                if action_only and set(payload["review_feedback"]) == {f"theme_{i}" for i in action_only}:
+                if action_only and set(payload["review_feedback"]) == {
+                    f"theme_{i}" for i in action_only
+                }:
                     payload["lead_only"] = list(payload["verified_examples"])
-                    refs = {e["source_id"] for examples in payload["verified_examples"].values() for e in examples}
+                    refs = {
+                        e["source_id"]
+                        for examples in payload["verified_examples"].values()
+                        for e in examples
+                    }
                     payload["entries"] = {ref: row for ref, row in catalog.items() if ref in refs}
                     payload["review_feedback"] = {
-                        key: {"issue": row["issue"]} for key, row in payload["review_feedback"].items()
+                        key: {"issue": row["issue"]}
+                        for key, row in payload["review_feedback"].items()
                     }
                 raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
-            if not ordered or not attempted_slots <= checked.keys() or coverage(ordered) < coverage(retained):
+            if (
+                not ordered
+                or not attempted_slots <= checked.keys()
+                or coverage(ordered) < coverage(retained)
+            ):
                 raise ReportCheckFailed("summary_source_fact_unconfirmed", {})
             if 1 not in checked:
                 ordered[0]["text"] = re.sub(
-                    r"^(?:另一条主线|另一个方向|另一个重点|第二条主线)是", "本日重点之一是", ordered[0]["text"],
+                    r"^(?:另一条主线|另一个方向|另一个重点|第二条主线)是",
+                    "本日重点之一是",
+                    ordered[0]["text"],
                 )
             result = validate("\n\n".join(paragraph["text"] for paragraph in ordered))
             self.reader_summary_review = ordered
             return result
 
         result = self._validated(
-            "summary_day", payload, "daily-summary:bound", review, None, require_json=True,
+            "summary_day",
+            payload,
+            "daily-summary:bound",
+            review,
+            None,
+            require_json=True,
             instruction=(
                 "\n优先归纳当天相近的具体工程问题，再选需要单独交代的重要改动。"
                 "几个重要变化分属不同问题时，主题句可并列两项具体任务，各例子写各自做法。"
                 "只有实际相同的开销、结果或适用范围才用“都”或“共同”概括。"
-            ) + structure_note,
+            )
+            + structure_note,
         )
         if result is not None:
             return result
@@ -2351,15 +2893,21 @@ class ModelGenerator:
             payload.pop("lead_only", None)
             payload.pop("verified_examples", None)
             try:
-                result = review(self._generate(
-                    "summary_day", payload, "daily-summary:bound:reselect", require_json=True,
-                    correction=(
-                        "\n保留 approved_paragraphs 中已经核对的段落，只重新组织缺少主题的段落。"
-                        "从全日条目另选能说明同一个具体开销或工程问题的做法。"
-                        "用一句中文说清改动方向，各举例只写动作和省去的工作，内部名称留给正文。"
-                        "已保留的段落用空对象占位，其他段落按原格式返回。"
-                    ) + structure_note,
-                ))
+                result = review(
+                    self._generate(
+                        "summary_day",
+                        payload,
+                        "daily-summary:bound:reselect",
+                        require_json=True,
+                        correction=(
+                            "\n保留 approved_paragraphs 中已经核对的段落，只重新组织缺少主题的段落。"
+                            "从全日条目另选能说明同一个具体开销或工程问题的做法。"
+                            "用一句中文说清改动方向，各举例只写动作和省去的工作，内部名称留给正文。"
+                            "已保留的段落用空对象占位，其他段落按原格式返回。"
+                        )
+                        + structure_note,
+                    )
+                )
             except (ValueError, HarnessError):
                 pass
             else:
@@ -2369,12 +2917,15 @@ class ModelGenerator:
             retained = retained_with_actions
         if retained:
             retained[0]["text"] = re.sub(
-                r"^(?:另一条主线|另一个方向|另一个重点|第二条主线)是", "本日重点之一是", retained[0]["text"],
+                r"^(?:另一条主线|另一个方向|另一个重点|第二条主线)是",
+                "本日重点之一是",
+                retained[0]["text"],
             )
             result = validate("\n\n".join(paragraph["text"] for paragraph in retained))
             self.reader_summary_review = retained
             self.fallbacks[-1]["reason"] = (
-                "summary_verified_actions" if any(not p.get("lead_verified", True) for p in retained)
+                "summary_verified_actions"
+                if any(not p.get("lead_verified", True) for p in retained)
                 else "summary_verified_subset"
             )
             return result

@@ -55,21 +55,31 @@ def test_serving_log_overrides_inconsistent_author_headline_in_review_and_checkp
     }
     reply = {
         "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-        "key_facts": [{"kind": "result", "present": True, "fact": _CLAIM,
-                       "citations": ["p1"], "display_quote": _CLAIM}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "fact": _CLAIM,
+                "citations": ["p1"],
+                "display_quote": _CLAIM,
+            }
+        ],
     }
     new = bind_reader_review(reply, fields, sources, catalog=catalog)
     assert new["status"] == "needs_revision"
     effect = new["fields"]["effects_and_limits"]
     assert "85.55 到 91.51" in effect["note"] and "7.0%" in effect["note"]
     citation = effect["citations"][-1]
-    assert citation["quote"] == source[citation["start"]:citation["end"]]
+    assert citation["quote"] == source[citation["start"] : citation["end"]]
     conflict = serving_throughput_conflict(_CLAIM, sources)
     assert conflict.corrected_display == _CLAIM.replace(
-        "较主分支提升约 5.7%", "由 85.55 升至 91.51 词元/秒",
+        "较主分支提升约 5.7%",
+        "由 85.55 升至 91.51 词元/秒",
     )
     old = {
-        **new, "status": "verified", "fields_sha256": reader_source_hash(fields),
+        **new,
+        "status": "verified",
+        "fields_sha256": reader_source_hash(fields),
         "fields": {key: {"ok": True, "citations": [catalog["p1"]]} for key in fields},
     }
     replay_reader_review(old, fields, sources)
@@ -98,7 +108,7 @@ def test_serving_log_checks_only_matching_rate_and_workload(body, claim):
 
 def test_serving_log_needs_full_source_for_headline_only_claim():
     excerpt = _serving_report()
-    source_id, = _archive(excerpt + "\nMore tests follow.")
+    (source_id,) = _archive(excerpt + "\nMore tests follow.")
     assert serving_throughput_conflict(_CLAIM, {source_id: excerpt}) is None
 
 
@@ -119,11 +129,20 @@ def test_serving_log_repair_keeps_other_fields_and_still_requires_reader_review(
         assert display["effects_and_limits"].startswith("内核用时由 8 微秒降至 5 微秒。")
         assert "85.55 升至 91.51 词元/秒" in display["effects_and_limits"]
         assert all(display[key] == fields[key] for key in fields if key != "effects_and_limits")
-        return json.dumps({
-            "fields": {key: {"ok": True, "citations": ["p1"]} for key in display},
-            "key_facts": [{"kind": "result", "present": True, "citations": ["p1"],
-                           "fact": "输出吞吐上升", "display_quote": "输出吞吐由 85.55 升至 91.51 词元/秒"}],
-        })
+        return json.dumps(
+            {
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in display},
+                "key_facts": [
+                    {
+                        "kind": "result",
+                        "present": True,
+                        "citations": ["p1"],
+                        "fact": "输出吞吐上升",
+                        "display_quote": "输出吞吐由 85.55 升至 91.51 词元/秒",
+                    }
+                ],
+            }
+        )
 
     monkeypatch.setattr(generator, "_generate", review)
     corrected, receipt = generator.audit_reader_entry("p1", fields, source)
@@ -135,7 +154,9 @@ def test_serving_log_repair_keeps_other_fields_and_still_requires_reader_review(
 
 
 def test_serving_log_requires_raw_rate_anchors_when_multiple_pairs_exist():
-    sources = _archive(_serving_report() + "\n" + _serving_report("280.85", "287.00", concurrency=8))
+    sources = _archive(
+        _serving_report() + "\n" + _serving_report("280.85", "287.00", concurrency=8)
+    )
     assert serving_throughput_conflict(_CLAIM, sources) is None
     first = "Example-8B 并发 1 时输出吞吐从85.55词元/秒到91.51词元/秒，增幅5.7%。"
     second = "Example-8B 并发 8 时输出吞吐从280.85词元/秒到287.00词元/秒，增幅2.2%。"

@@ -201,17 +201,26 @@ def main() -> int:
             "--compact-report", action="store_true", help="Compatibility alias for --verify-reader"
         )
         command.add_argument(
-            "--verify-reader", action="store_true", help="Independently check the displayed prose against its archived sources"
+            "--verify-reader",
+            action="store_true",
+            help="Independently check the displayed prose against its archived sources",
         )
-        command.add_argument("--reader-checkpoint", type=Path, help="Reuse source-matched reader drafts and verified receipts from an earlier run")
         command.add_argument(
-            "--analysis-checkpoint", type=Path,
+            "--reader-checkpoint",
+            type=Path,
+            help="Reuse source-matched reader drafts and verified receipts from an earlier run",
+        )
+        command.add_argument(
+            "--analysis-checkpoint",
+            type=Path,
             help="Reuse completed initial analyses whose source and settings match",
         )
         command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
-        command.add_argument("--backend", choices=REPORT_BACKENDS if command is live else ("longcat",))
+        command.add_argument(
+            "--backend", choices=REPORT_BACKENDS if command is live else ("longcat",)
+        )
         command.add_argument("--max-events", type=int)
         command.add_argument(
             "--one-event-per-work",

@@ -43,7 +43,7 @@ _ROW_BODY = (
 def test_poll_duration_uses_the_added_constant_and_its_comparison(method, expected):
     issue = runtime_setting(method, {_DIFF: _POLL_PATCH})
     assert issue.corrected_method == expected
-    assert all(_POLL_PATCH[ref["start"]:ref["end"]] == ref["quote"] for ref in issue.citations)
+    assert all(_POLL_PATCH[ref["start"] : ref["end"]] == ref["quote"] for ref in issue.citations)
 
 
 def test_timeout_duration_requires_a_unique_same_path_guard():
@@ -56,7 +56,10 @@ def test_timeout_duration_requires_a_unique_same_path_guard():
     assert result.corrected_method == "把超时设为 1.5 秒，超时后退回原路径。"
     assert runtime_setting(method, {_DIFF: patch + "\n+RECOVERY_TIMEOUT_S = 5"}) is None
     assert runtime_setting(method, {_DIFF: patch.replace("elapsed_ms", "elapsed")}) is None
-    assert runtime_setting(method, {_DIFF: patch.replace("raise TimeoutError()", "do_more_work()")}) is None
+    assert (
+        runtime_setting(method, {_DIFF: patch.replace("raise TimeoutError()", "do_more_work()")})
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -79,16 +82,24 @@ def test_scoped_current_count_binds_definition_applied_use_and_author_confirmati
     assert issue.kind == "integer_limit"
     assert issue.corrected_method == method.replace("八行", " 16 行")
     assert [row["source_id"] for row in issue.citations] == [_DIFF, _DIFF, _DIFF, _BODY]
-    assert all(sources[row["source_id"]][row["start"]:row["end"]] == row["quote"] for row in issue.citations)
+    assert all(
+        sources[row["source_id"]][row["start"] : row["end"]] == row["quote"]
+        for row in issue.citations
+    )
     assert runtime_setting(issue.corrected_method, sources).corrected_method is None
 
 
 def test_current_count_uses_the_same_contract_for_prefill_request_limits():
-    patch = _ROW_PATCH.replace("MAX_ROWS", "MAX_PREFILL_REQUESTS").replace("    rows", "    requests")
+    patch = _ROW_PATCH.replace("MAX_ROWS", "MAX_PREFILL_REQUESTS").replace(
+        "    rows", "    requests"
+    )
     patch = patch.replace("regular decode, steps wider than", "prefill, requests are capped at")
     body = "In prefill, the scheduler admits at most 16 requests."
     method = "预填充每步最多 8 个请求。"
-    assert runtime_setting(method, {_BODY: body, _DIFF: patch}).corrected_method == "预填充每步最多 16 个请求。"
+    assert (
+        runtime_setting(method, {_BODY: body, _DIFF: patch}).corrected_method
+        == "预填充每步最多 16 个请求。"
+    )
 
 
 @pytest.mark.parametrize(
@@ -97,28 +108,54 @@ def test_current_count_uses_the_same_contract_for_prefill_request_limits():
         ("普通解码在旧版测试中最多八行。", _ROW_PATCH, _ROW_BODY),
         ("普通解码最多八行，推测验证另走旧路径。", _ROW_PATCH, _ROW_BODY),
         ("推测验证启动宽度最多八行。", _ROW_PATCH, _ROW_BODY),
-        ("普通解码启动宽度最多八行。", _ROW_PATCH.replace(" MAX_ROWS = 16", "-MAX_ROWS = 16"), _ROW_BODY),
-        ("普通解码启动宽度最多八行。", _ROW_PATCH.replace(" rows = min", " count = min"), _ROW_BODY),
+        (
+            "普通解码启动宽度最多八行。",
+            _ROW_PATCH.replace(" MAX_ROWS = 16", "-MAX_ROWS = 16"),
+            _ROW_BODY,
+        ),
+        (
+            "普通解码启动宽度最多八行。",
+            _ROW_PATCH.replace(" rows = min", " count = min"),
+            _ROW_BODY,
+        ),
         ("普通解码启动宽度最多八行。", _ROW_PATCH.replace("wider than", "bypasses"), _ROW_BODY),
         ("普通解码启动宽度最多八行。", _ROW_PATCH + "\n MAX_ROWS = 8", _ROW_BODY),
-        ("普通解码启动宽度最多八行。", _ROW_PATCH,
-         "Regular decode uses another route. Spec verification has launch width no greater than 16."),
-        ("普通解码启动宽度最多八行。", _ROW_PATCH,
-         "The earlier regular-decode benchmark used launch width no greater than 16."),
-        ("普通解码启动宽度最多八行。", _ROW_PATCH,
-         "Regular decode permits launch width no greater than 16 in the prior benchmark."),
+        (
+            "普通解码启动宽度最多八行。",
+            _ROW_PATCH,
+            "Regular decode uses another route. Spec verification has launch width no greater than 16.",
+        ),
+        (
+            "普通解码启动宽度最多八行。",
+            _ROW_PATCH,
+            "The earlier regular-decode benchmark used launch width no greater than 16.",
+        ),
+        (
+            "普通解码启动宽度最多八行。",
+            _ROW_PATCH,
+            "Regular decode permits launch width no greater than 16 in the prior benchmark.",
+        ),
     ),
 )
-def test_current_count_leaves_other_modes_historical_limits_and_ambiguous_evidence_unchanged(method, patch, body):
+def test_current_count_leaves_other_modes_historical_limits_and_ambiguous_evidence_unchanged(
+    method, patch, body
+):
     assert runtime_setting(method, {_BODY: body, _DIFF: patch}) is None
 
 
 def test_count_limit_does_not_join_two_files_or_another_pr():
     declaration, usage = _ROW_PATCH.rsplit("@@ -32", 1)
     method = "普通解码启动宽度最多八行。"
-    split = {_BODY: _ROW_BODY, _DIFF: declaration, _DIFF.replace("worker.py", "config.py"): "@@ -32" + usage}
+    split = {
+        _BODY: _ROW_BODY,
+        _DIFF: declaration,
+        _DIFF.replace("worker.py", "config.py"): "@@ -32" + usage,
+    }
     assert runtime_setting(method, split) is None
-    assert runtime_setting(method, {_BODY.replace(":17:", ":19:"): _ROW_BODY, _DIFF: _ROW_PATCH}) is None
+    assert (
+        runtime_setting(method, {_BODY.replace(":17:", ":19:"): _ROW_BODY, _DIFF: _ROW_PATCH})
+        is None
+    )
 
 
 def test_reader_rechecks_the_current_setting_without_reassigning_the_measured_duration():
@@ -135,8 +172,15 @@ def test_reader_rechecks_the_current_setting_without_reassigning_the_measured_du
     fixed = "读端在处理数据时最多每 2 秒轮询一次通知。"
     reply = {
         "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-        "key_facts": [{"kind": "result", "present": True, "citations": ["p1"], "display_refs": ["d4"],
-                       "fact": fields["effects_and_limits"]}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "citations": ["p1"],
+                "display_refs": ["d4"],
+                "fact": fields["effects_and_limits"],
+            }
+        ],
     }
     _, catalog = review_passages(sources)
     old = bind_reader_review(reply, fields, sources, catalog=catalog)

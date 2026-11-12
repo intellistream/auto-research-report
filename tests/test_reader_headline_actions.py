@@ -12,11 +12,13 @@ from sage_vllm_daily.daily_report.reader_delivery import (
     review_passages,
 )
 
-SOURCES = {"body": (
-    "The reader uses larger tiles for the lookup on large batches.\n\n"
-    "Each engine in a group now holds a table shard. The single-engine path is unchanged.\n\n"
-    "The four-engine test confirmed that each engine could read other shards in its group."
-)}
+SOURCES = {
+    "body": (
+        "The reader uses larger tiles for the lookup on large batches.\n\n"
+        "Each engine in a group now holds a table shard. The single-engine path is unchanged.\n\n"
+        "The four-engine test confirmed that each engine could read other shards in its group."
+    )
+}
 FIELDS = {
     "title_zh": "扩大查找分块并跨引擎拆分缓存表",
     "problem": "大批次查找需要重复调度小分块，各引擎还会分别保存完整的缓存表。",
@@ -26,26 +28,49 @@ FIELDS = {
 
 
 def reply_for(fields, disposition, *, second_refs=()):
-    effect = next(key for key, row in display_passages(fields)[0].items()
-                  if row["field"] == "effects_and_limits")
+    effect = next(
+        key
+        for key, row in display_passages(fields)[0].items()
+        if row["field"] == "effects_and_limits"
+    )
     return {
         "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
-        "key_facts": [{"kind": "result", "present": True, "fact": fields["effects_and_limits"],
-                       "display_refs": [effect], "citations": ["p3"]}],
+        "key_facts": [
+            {
+                "kind": "result",
+                "present": True,
+                "fact": fields["effects_and_limits"],
+                "display_refs": [effect],
+                "citations": ["p3"],
+            }
+        ],
         "headline_action_reviews": {
             "a1": {"disposition": "covered", "method_refs": ["m1"], "citations": ["p1"]},
-            "a2": {"disposition": disposition, "method_refs": list(second_refs), "citations": ["p2"]},
+            "a2": {
+                "disposition": disposition,
+                "method_refs": list(second_refs),
+                "citations": ["p2"],
+            },
         },
     }
 
 
-@pytest.mark.parametrize(("disposition", "rejected"), [
-    ("missing", "optimization"), ("unsupported", "title_zh"),
-])
+@pytest.mark.parametrize(
+    ("disposition", "rejected"),
+    [
+        ("missing", "optimization"),
+        ("unsupported", "title_zh"),
+    ],
+)
 def test_headline_review_routes_a_missing_action_or_unsupported_scope(disposition, rejected):
     clauses = headline_action_clauses(FIELDS["title_zh"])
-    receipt = bind_reader_review(reply_for(FIELDS, disposition), FIELDS, SOURCES,
-                                 catalog=review_passages(SOURCES)[1], headline_clauses=clauses)
+    receipt = bind_reader_review(
+        reply_for(FIELDS, disposition),
+        FIELDS,
+        SOURCES,
+        catalog=review_passages(SOURCES)[1],
+        headline_clauses=clauses,
+    )
     assert receipt["status"] == "needs_revision"
     assert {key for key, row in receipt["fields"].items() if not row["ok"]} == {rejected}
     assert "跨引擎拆分缓存表" in receipt["fields"][rejected]["note"]
@@ -58,7 +83,9 @@ def test_headline_review_requires_distinct_method_anchors(ref):
     clauses = headline_action_clauses(FIELDS["title_zh"])
     reply = reply_for(FIELDS, "covered", second_refs=[ref])
     with pytest.raises(ReaderReviewProtocol, match="reader_review_headline_"):
-        bind_reader_review(reply, FIELDS, SOURCES, catalog=review_passages(SOURCES)[1], headline_clauses=clauses)
+        bind_reader_review(
+            reply, FIELDS, SOURCES, catalog=review_passages(SOURCES)[1], headline_clauses=clauses
+        )
 
 
 def test_headline_review_repairs_the_method_without_rewriting_other_fields(monkeypatch):
@@ -73,7 +100,10 @@ def test_headline_review_repairs_the_method_without_rewriting_other_fields(monke
         if prompt == "reader_edit":
             assert payload["requested"] == ["optimization"]
             assert payload["approved"]["title_zh"] == FIELDS["title_zh"]
-            assert any("now holds a table shard" in quote for quote in payload["material"]["optimization"]["excerpts"])
+            assert any(
+                "now holds a table shard" in quote
+                for quote in payload["material"]["optimization"]["excerpts"]
+            )
             return json.dumps({"optimization": repaired})
         assert payload["headline_actions"] == {"a1": "扩大查找分块", "a2": "跨引擎拆分缓存表"}
         if payload["fields"]["optimization"] == repaired:

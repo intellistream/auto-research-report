@@ -64,7 +64,10 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
     for card in result:
         if (card.source_type == "paper") != (card.content.chapter == "papers"):
             raise ValueError("paper identity and delivered chapter disagree")
-        if card.content.location_basis in {"title_hint", "default_scheduling"} and not card.needs_review:
+        if (
+            card.content.location_basis in {"title_hint", "default_scheduling"}
+            and not card.needs_review
+        ):
             raise ValueError("provisional diagram locations require a review marker")
         if card.content.location_basis == "reader_verified" and not card.content.reader_checked:
             raise ValueError("reader-confirmed locations require source-checked display content")

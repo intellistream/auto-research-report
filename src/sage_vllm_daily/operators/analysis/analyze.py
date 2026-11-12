@@ -164,7 +164,8 @@ class AnalyzeEvents(MapFunction):
                 receipt.event_id: receipt for receipt in self.reuse_checkpoint.analysis_receipts
             }
             if prepared != retained and (
-                prepared is None or not prior_receipts
+                prepared is None
+                or not prior_receipts
                 or prepared.body_semantics != retained.body_semantics
                 or prepared.evidence_as_of != retained.evidence_as_of
             ):
@@ -187,10 +188,17 @@ class AnalyzeEvents(MapFunction):
             prepared_fields = prepared.model_dump()
 
             def save_progress(status):
-                _write_checkpoint(progress, AnalysisCheckpoint(
-                    **prepared_fields, status=status, cards=cards, failures=failures,
-                    analysis_fingerprint=self.analysis_fingerprint, analysis_receipts=receipts,
-                ))
+                _write_checkpoint(
+                    progress,
+                    AnalysisCheckpoint(
+                        **prepared_fields,
+                        status=status,
+                        cards=cards,
+                        failures=failures,
+                        analysis_fingerprint=self.analysis_fingerprint,
+                        analysis_receipts=receipts,
+                    ),
+                )
 
             save_progress("running")
         for event in inputs:
@@ -205,7 +213,8 @@ class AnalyzeEvents(MapFunction):
             prior = prior_receipts.get(event.event_id)
             can_reuse = False
             if previous is not None and (
-                (not initial_items and body_fallback) or previous.evidence_items == list(initial_items)
+                (not initial_items and body_fallback)
+                or previous.evidence_items == list(initial_items)
             ):
                 if previous.event == event:
                     can_reuse = prior is None or prior.input_sha256 == input_sha256
@@ -217,7 +226,9 @@ class AnalyzeEvents(MapFunction):
                     )
             try:
                 if can_reuse:
-                    card = previous.model_copy(deep=True, update={"event": event.model_copy(deep=True)})
+                    card = previous.model_copy(
+                        deep=True, update={"event": event.model_copy(deep=True)}
+                    )
                     batch["trace"].record(kind="analysis", status="reused", card_id=card.card_id)
                 elif self.annotations is not None:
                     annotation = dict(self.annotations[event.event_id])

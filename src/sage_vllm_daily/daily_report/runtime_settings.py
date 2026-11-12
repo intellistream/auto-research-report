@@ -6,7 +6,12 @@ from decimal import Decimal
 
 from sage_vllm_daily.agents.research import _canonical_chinese_quantity
 
-_UNITS = {"微秒": Decimal("0.000001"), "毫秒": Decimal("0.001"), "秒": Decimal(1), "分钟": Decimal(60)}
+_UNITS = {
+    "微秒": Decimal("0.000001"),
+    "毫秒": Decimal("0.001"),
+    "秒": Decimal(1),
+    "分钟": Decimal(60),
+}
 _CODE_UNITS = {"US": _UNITS["微秒"], "MS": _UNITS["毫秒"], "S": _UNITS["秒"]}
 _AMOUNT = r"(?P<amount>\d+(?:\.\d+)?|[一二两三四五六七八九十]+)"
 _UNIT = r"(?P<unit>微秒|毫秒|秒|分钟)"
@@ -25,7 +30,9 @@ _ADDED_COMPARISON = (
 _EXPERIMENT = re.compile(r"实测|实验|测试|基准")
 _PRODUCTION_ROOTS = ("vllm/", "vllm_ascend/", "csrc/", "rust/")
 _INTEGER_LIMIT = r"(?:MAX_[A-Z][A-Z0-9_]*|[A-Z][A-Z0-9_]*_(?:LIMIT|CAP))"
-_LIMIT_DECLARATION = re.compile(rf"(?m)^[+ ](?P<name>{_INTEGER_LIMIT})(?:[ \t]*:[ \t]*int)?[ \t]*=[^\r\n]*")
+_LIMIT_DECLARATION = re.compile(
+    rf"(?m)^[+ ](?P<name>{_INTEGER_LIMIT})(?:[ \t]*:[ \t]*int)?[ \t]*=[^\r\n]*"
+)
 _INTEGER_VALUE = re.compile(r"[ \t]*[1-9][\d_]*[ \t]*(?:#[^\r\n]*)?")
 _LIMIT_CLAMP = (
     r"{target}[ \t]*=[ \t]*min\([ \t]*(?:[^\r\n#),]+,[ \t]*)*"
@@ -34,7 +41,8 @@ _LIMIT_CLAMP = (
 _LIMIT_USE = (
     r"(?m)^[+ ][ \t]*(?:"
     r"(?:if|elif)[ \t]+[^\r\n#:'\"]+(?:>=|>)[ \t]*{name}[ \t]*(?:(?:and|or)\b[^\r\n#:]+)?:|"
-    + _LIMIT_CLAMP.replace("{target}", r"[a-zA-Z_]\w*") + ")"
+    + _LIMIT_CLAMP.replace("{target}", r"[a-zA-Z_]\w*")
+    + ")"
 )
 _COUNT_LIMIT = re.compile(
     r"(?:不超过|不大于|至多|最多|上限(?:为|是)?)[ \t]*(?P<amount>\d+|[零一二两三四五六七八九十百千]+)"
@@ -46,18 +54,23 @@ _COUNT_SUBJECTS = {
     "个请求": ("requests", r"requests?"),
 }
 _COUNT_OPERATIONS = (
-    (r"(?:普通|常规|非投机|非推测)(?:自回归)?解码", r"\b(?:regular|ordinary|non[- ]speculative)[- ]decode\b"),
-    (r"(?<!非)(?:推测|投机|草稿)(?:解码|验证|校验)",
-     r"(?<!non-)(?<!non )\b(?:speculative|spec|draft)[- ](?:decode|verif(?:y|ication))\b"),
+    (
+        r"(?:普通|常规|非投机|非推测)(?:自回归)?解码",
+        r"\b(?:regular|ordinary|non[- ]speculative)[- ]decode\b",
+    ),
+    (
+        r"(?<!非)(?:推测|投机|草稿)(?:解码|验证|校验)",
+        r"(?<!non-)(?<!non )\b(?:speculative|spec|draft)[- ](?:decode|verif(?:y|ication))\b",
+    ),
     (r"(?<![无非])预填充", r"\bprefill\b"),
 )
 _SOURCE_PARAGRAPH = re.compile(r"(?s)\S.*?(?=(?:\r*\n[ \t]*){2,}|\Z)")
 _HISTORICAL_LIMIT = re.compile(r"实测|实验|测试|基准|早期|较早|旧版|此前|原先|改动前")
-_SOURCE_HISTORICAL_LIMIT = re.compile(r"\b(?:older|earlier|previous|prior|measured|benchmark)\b", re.I)
-_LIMIT_RELATION = r"\b(?:wider than|up to|capped at|limited to|no greater than|no more than)\b"
-_CACHE_KEYS_OMIT_WEIGHTS = (
-    r"\b(?:block\s+hashes|cache\s+keys)\s+(?:do\s+not|don't)\s+(?:cover|include)\s+(?:(?:the|model)\s+)?weights\b"
+_SOURCE_HISTORICAL_LIMIT = re.compile(
+    r"\b(?:older|earlier|previous|prior|measured|benchmark)\b", re.I
 )
+_LIMIT_RELATION = r"\b(?:wider than|up to|capped at|limited to|no greater than|no more than)\b"
+_CACHE_KEYS_OMIT_WEIGHTS = r"\b(?:block\s+hashes|cache\s+keys)\s+(?:do\s+not|don't)\s+(?:cover|include)\s+(?:(?:the|model)\s+)?weights\b"
 _CACHE_WEIGHT_SOURCE = re.compile(
     _CACHE_KEYS_OMIT_WEIGHTS
     + r"[\s\S]{0,300}\b(?:same|unchanged)\s+weights\s+(?:on|after)\s+(?:wake[- ]?up|resume|resumption)\b",
@@ -79,7 +92,8 @@ _WEIGHT_INVARIANCE = re.compile(
 )
 _CACHE_VERSIONED_WEIGHT = re.compile(
     r"(?:按|根据|以|基于)权重版本[^。；\n]{0,12}(?:隔离缓存|区分缓存|缓存盐|cache_salt)"
-    r"|(?:各|每(?:个|一))权重版本[^。；\n]{0,12}(?:缓存盐|cache_salt)", re.I,
+    r"|(?:各|每(?:个|一))权重版本[^。；\n]{0,12}(?:缓存盐|cache_salt)",
+    re.I,
 )
 
 
@@ -106,7 +120,10 @@ class CacheWeightScope:
 
     def is_stated(self, fields):
         text = "\n".join(fields[key] for key in ("problem", "optimization", "effects_and_limits"))
-        return bool(_WEIGHT_INVARIANCE.search(text) or (self.versioned_keys and _CACHE_VERSIONED_WEIGHT.search(text)))
+        return bool(
+            _WEIGHT_INVARIANCE.search(text)
+            or (self.versioned_keys and _CACHE_VERSIONED_WEIGHT.search(text))
+        )
 
 
 def _exact_line(source_id, patch, match):
@@ -114,7 +131,7 @@ def _exact_line(source_id, patch, match):
         "source_id": source_id,
         "start": match.start(),
         "end": match.end(),
-        "quote": patch[match.start():match.end()],
+        "quote": patch[match.start() : match.end()],
     }
 
 
@@ -126,13 +143,19 @@ def retained_integer_limit_hunk(patch, excerpt):
             continue
         for declaration in _LIMIT_DECLARATION.finditer(hunk):
             declarations.setdefault(declaration["name"], []).append((declaration[0], hunk))
-    used = [rows for name, rows in declarations.items()
-            if re.search(_LIMIT_USE.format(name=re.escape(name)), excerpt)]
+    used = [
+        rows
+        for name, rows in declarations.items()
+        if re.search(_LIMIT_USE.format(name=re.escape(name)), excerpt)
+    ]
     if len(used) != 1 or len(used[0]) != 1:
         return ""
     declaration, hunk = used[0][0]
-    if (declaration not in excerpt.splitlines() and len(hunk) <= 640
-            and _INTEGER_VALUE.fullmatch(declaration.split("=", 1)[1])):
+    if (
+        declaration not in excerpt.splitlines()
+        and len(hunk) <= 640
+        and _INTEGER_VALUE.fullmatch(declaration.split("=", 1)[1])
+    ):
         return hunk
     return ""
 
@@ -148,11 +171,20 @@ def _author_limit(sources, record_id, operation, subject, value):
             continue
         for paragraph in _SOURCE_PARAGRAPH.finditer(body):
             for cap in limit.finditer(paragraph[0]):
-                lead = paragraph[0][max(0, cap.start() - 200):cap.start()]
-                tail = re.split(r"[.\r\n]", paragraph[0][cap.end():cap.end() + 100], maxsplit=1)[0]
-                scopes = [(match.start(), pattern) for _, pattern in _COUNT_OPERATIONS
-                          for match in re.finditer(pattern, lead, re.I)]
-                if scopes and max(scopes)[1] == operation and not _SOURCE_HISTORICAL_LIMIT.search(lead + tail):
+                lead = paragraph[0][max(0, cap.start() - 200) : cap.start()]
+                tail = re.split(r"[.\r\n]", paragraph[0][cap.end() : cap.end() + 100], maxsplit=1)[
+                    0
+                ]
+                scopes = [
+                    (match.start(), pattern)
+                    for _, pattern in _COUNT_OPERATIONS
+                    for match in re.finditer(pattern, lead, re.I)
+                ]
+                if (
+                    scopes
+                    and max(scopes)[1] == operation
+                    and not _SOURCE_HISTORICAL_LIMIT.search(lead + tail)
+                ):
                     return _exact_line(source_id, body, paragraph)
     return None
 
@@ -161,8 +193,12 @@ def _applied_count_limits(sources, operation, code_subject, source_subject):
     for source_id, patch in sources.items():
         path = source_id.rsplit(":", 1)[-1]
         if (
-            ":files:" not in source_id or not path.startswith(_PRODUCTION_ROOTS) or not path.endswith(".py")
-            or set(path.split("/")[:-1]).intersection({"docs", "examples", "test", "tests", "benchmarks"})
+            ":files:" not in source_id
+            or not path.startswith(_PRODUCTION_ROOTS)
+            or not path.endswith(".py")
+            or set(path.split("/")[:-1]).intersection(
+                {"docs", "examples", "test", "tests", "benchmarks"}
+            )
             or path.rsplit("/", 1)[-1].startswith(("test_", "bench_"))
         ):
             continue
@@ -179,8 +215,10 @@ def _applied_count_limits(sources, operation, code_subject, source_subject):
             name = re.escape(name)
             target = rf"(?:[a-zA-Z_]\w*_)?{code_subject}"
             clamp = re.compile(r"(?m)^[+ ][ \t]*" + _LIMIT_CLAMP.format(target=target, name=name))
-            scope = re.compile(rf"(?im)^[+ ][^\r\n]*{operation}[^.\r\n]*{_LIMIT_RELATION}[^.\r\n]*"
-                               rf"(?:\r*\n[+ ][^\r\n]*){{0,2}}?\b{name}\b")
+            scope = re.compile(
+                rf"(?im)^[+ ][^\r\n]*{operation}[^.\r\n]*{_LIMIT_RELATION}[^.\r\n]*"
+                rf"(?:\r*\n[+ ][^\r\n]*){{0,2}}?\b{name}\b"
+            )
             for use in clamp.finditer(patch):
                 start = max(patch.rfind("\n@@ ", 0, use.start()) + 1, use.start() - 360, 0)
                 if not (documentation := scope.search(patch, start, use.start())):
@@ -188,8 +226,16 @@ def _applied_count_limits(sources, operation, code_subject, source_subject):
                 value = int(number.split("#", 1)[0].strip().replace("_", ""))
                 record_id = source_id.split(":files:", 1)[0]
                 if author := _author_limit(sources, record_id, operation, source_subject, value):
-                    yield value, (*(_exact_line(source_id, patch, loc) for loc in (declaration, documentation, use)),
-                                  author)
+                    yield (
+                        value,
+                        (
+                            *(
+                                _exact_line(source_id, patch, loc)
+                                for loc in (declaration, documentation, use)
+                            ),
+                            author,
+                        ),
+                    )
 
 
 def runtime_integer_limit(method, sources):
@@ -198,7 +244,10 @@ def runtime_integer_limit(method, sources):
     if len(phrases) != 1:
         return None
     phrase = phrases[0]
-    sentence = re.split(r"[。！？]", method[:phrase.start()])[-1] + re.split(r"[。！？]", method[phrase.start():])[0]
+    sentence = (
+        re.split(r"[。！？]", method[: phrase.start()])[-1]
+        + re.split(r"[。！？]", method[phrase.start() :])[0]
+    )
     scopes = [source for display, source in _COUNT_OPERATIONS if re.search(display, sentence)]
     if len(scopes) != 1 or _HISTORICAL_LIMIT.search(sentence):
         return None
@@ -213,7 +262,7 @@ def runtime_integer_limit(method, sources):
     actual, citations = proofs[0]
     corrected = None
     if int(value) != actual:
-        before, after = method[:phrase.start("amount")], method[phrase.end("amount"):]
+        before, after = method[: phrase.start("amount")], method[phrase.end("amount") :]
         corrected = before.rstrip(" \t") + f" {actual} " + after.lstrip(" \t")
     return RuntimeSetting("integer_limit", phrase[0], corrected, citations)
 
@@ -228,7 +277,9 @@ def retained_cache_weight_scope(fields, sources):
     ):
         for source_id, text in sources.items():
             if match := pattern.search(text):
-                return CacheWeightScope(condition, _exact_line(source_id, text, match), versioned_keys)
+                return CacheWeightScope(
+                    condition, _exact_line(source_id, text, match), versioned_keys
+                )
     return None
 
 
@@ -236,11 +287,17 @@ def _runtime_constant(sources, kind):
     declarations = []
     for source_id, patch in sources.items():
         path = source_id.rsplit(":", 1)[-1]
-        if ":files:" not in source_id or not path.startswith(_PRODUCTION_ROOTS) or not path.endswith(".py"):
+        if (
+            ":files:" not in source_id
+            or not path.startswith(_PRODUCTION_ROOTS)
+            or not path.endswith(".py")
+        ):
             continue
         for declaration in _DECLARATION.finditer(patch):
             name = declaration["name"]
-            if not name.endswith((f"_POLL_INTERVAL_{declaration['unit']}", f"_TIMEOUT_{declaration['unit']}")):
+            if not name.endswith(
+                (f"_POLL_INTERVAL_{declaration['unit']}", f"_TIMEOUT_{declaration['unit']}")
+            ):
                 continue
             if ("_POLL_INTERVAL_" in name) != (kind == "poll"):
                 continue
@@ -255,16 +312,24 @@ def _runtime_constant(sources, kind):
     if unit != "S" and not re.search(rf"\b\w+_{unit.lower()}\b", compare["elapsed"]):
         return None
     indent = re.escape(compare["indent"])
-    block = patch[compare.end():].split("\n@@", 1)[0]
-    action = r"[^\r\n#]*\.poll\(" if kind == "poll" else r"(?:raise\b|return\b|[^\r\n#]*\.(?:abort|cancel)\()"
+    block = patch[compare.end() :].split("\n@@", 1)[0]
+    action = (
+        r"[^\r\n#]*\.poll\("
+        if kind == "poll"
+        else r"(?:raise\b|return\b|[^\r\n#]*\.(?:abort|cancel)\()"
+    )
     block_end = compare.end() + sum(map(len, block.splitlines(keepends=True)[:12]))
-    action_line = re.compile(rf"(?m)^\+{indent}[ \t]+{action}[^\r\n]*").search(patch, compare.end(), block_end)
+    action_line = re.compile(rf"(?m)^\+{indent}[ \t]+{action}[^\r\n]*").search(
+        patch, compare.end(), block_end
+    )
     if action_line is None:
         return None
     value = Decimal(declaration["amount"].replace("_", "")) * _CODE_UNITS[declaration["unit"]]
     if value <= 0:
         return None
-    return value, tuple(_exact_line(source_id, patch, match) for match in (declaration, compare, action_line))
+    return value, tuple(
+        _exact_line(source_id, patch, match) for match in (declaration, compare, action_line)
+    )
 
 
 def runtime_setting(method, sources):
@@ -274,7 +339,7 @@ def runtime_setting(method, sources):
         if len(phrases) != 1:
             continue
         phrase = phrases[0]
-        lead = re.split(r"[。！？；;]", method[:phrase.start()])[-1]
+        lead = re.split(r"[。！？；;]", method[: phrase.start()])[-1]
         if _EXPERIMENT.search(lead) or not (constant := _runtime_constant(sources, kind)):
             continue
         seconds, citations = constant
@@ -291,7 +356,7 @@ def runtime_setting(method, sources):
             if kind == "poll":
                 display = f"最多每 {number} {unit}{'轮询' if '轮询' in phrase[0] else '检查'}一次"
             else:
-                display = method[phrase.start():phrase.start("amount")] + f"{number} {unit}"
-            corrected = method[:phrase.start()] + display + method[phrase.end():]
+                display = method[phrase.start() : phrase.start("amount")] + f"{number} {unit}"
+            corrected = method[: phrase.start()] + display + method[phrase.end() :]
         return RuntimeSetting(kind, phrase[0], corrected, citations)
     return runtime_integer_limit(method, sources)

@@ -32,7 +32,9 @@ _SUBSTITUTE_HARDWARE = re.compile(
     re.I,
 )
 _MARKERS = (
-    ("earlier_revision", _OLDER), ("fixture_weights", _FIXTURE), ("substitute_hardware", _SUBSTITUTE_HARDWARE),
+    ("earlier_revision", _OLDER),
+    ("fixture_weights", _FIXTURE),
+    ("substitute_hardware", _SUBSTITUTE_HARDWARE),
 )
 _BACK_REFERENCE = re.compile(r"\b(?:these are historical|(?:numbers|results|rows) above)\b", re.I)
 _FIXTURE_FORECAST = re.compile(r"\b(?:would|could)\b", re.I)
@@ -45,7 +47,7 @@ def _author_markers(body):
         for match in pattern.finditer(body):
             start = body.rfind("\n", 0, match.start()) + 1
             end = body.find("\n", match.end())
-            line = body[start:end if end != -1 else len(body)].rstrip("\r")
+            line = body[start : end if end != -1 else len(body)].rstrip("\r")
             for left, right in _sentences(line):
                 if not left <= match.start() - start < right:
                     continue
@@ -60,16 +62,22 @@ def _author_markers(body):
                 if key not in seen:
                     seen.add(key)
                     yield {
-                        "kind": kind, "start": a, "end": b, "quote": quote,
-                        **({"table_row": True, "row_start": start, "row_end": start + len(line)}
-                           if line.lstrip().startswith("|") else {}),
+                        "kind": kind,
+                        "start": a,
+                        "end": b,
+                        "quote": quote,
+                        **(
+                            {"table_row": True, "row_start": start, "row_end": start + len(line)}
+                            if line.lstrip().startswith("|")
+                            else {}
+                        ),
                     }
                 break
 
 
 def comparison_scope_hints(body, quote, offset):
     """Bind only explicit limits in the same source field and document section."""
-    if not isinstance(body, str) or body[offset:offset + len(quote)] != quote:
+    if not isinstance(body, str) or body[offset : offset + len(quote)] != quote:
         return []
     comparisons = measurement_comparisons(quote, offset, include_relative=True)
     if not comparisons:
@@ -91,8 +99,13 @@ def comparison_scope_hints(body, quote, offset):
             if start - marker["end"] <= 1000 and marker["start"] - end <= 300:
                 local.append(marker)
         if local:
-            hints.append({
-                "comparison_start": start, "comparison_end": end,
-                "author_limits": sorted(local, key=lambda m: (abs(start - m["end"]), m["start"]))[:_MAX_MARKERS],
-            })
+            hints.append(
+                {
+                    "comparison_start": start,
+                    "comparison_end": end,
+                    "author_limits": sorted(
+                        local, key=lambda m: (abs(start - m["end"]), m["start"])
+                    )[:_MAX_MARKERS],
+                }
+            )
     return hints[:_MAX_MARKERS]

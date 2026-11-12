@@ -17,11 +17,13 @@ MAX_EXCERPT_CHARS = 1_750
 _SERVING_LOG_ARMS = {"comparison-before", "comparison-after"}
 _SERVICE = re.compile(
     r"\b(?:end.to.end|e2e|startup|engine init|service pause|under load|serving|deployment|"
-    r"bench serve|mixed traffic)\b", re.I
+    r"bench serve|mixed traffic)\b",
+    re.I,
 )
 _OBSERVED_WORKLOAD = re.compile(
     r"\b(?:bench serve|load test|serving benchmark|benchmark serving|"
-    r"concurrency\s*[:=]?\s*\d+|[1-9][\d,.]*\s+requests?)\b", re.I,
+    r"concurrency\s*[:=]?\s*\d+|[1-9][\d,.]*\s+requests?)\b",
+    re.I,
 )
 _MEASURE = re.compile(
     r"\b(?:latency|throughput|TTFT|TPOT|ITL|QPS|capacity|memory|speedup|duration|"
@@ -34,8 +36,13 @@ _RUNTIME_CASE = re.compile(
     r"model loading|cache hits?|generation)\b|请求|会话|部署|启动|缓存命中",
     re.I,
 )
-_BEFORE = re.compile(r"\b(?:main|baseline|unpatched|before(?: the (?:fix|patch))?)\b|修复前|改动前", re.I)
-_AFTER = re.compile(r"\b(?:this PR|with (?:the|this) (?:fix|patch)|patched|after(?: the (?:fix|patch))?)\b|修复后|改动后", re.I)
+_BEFORE = re.compile(
+    r"\b(?:main|baseline|unpatched|before(?: the (?:fix|patch))?)\b|修复前|改动前", re.I
+)
+_AFTER = re.compile(
+    r"\b(?:this PR|with (?:the|this) (?:fix|patch)|patched|after(?: the (?:fix|patch))?)\b|修复后|改动后",
+    re.I,
+)
 _FAILURE = re.compile(
     r"\b(?:fail\w*|crash\w*|hang\w*|OOM|out of memory|corrupt\w*|mismatch\w*|"
     r"outputs? differ\w*|recomput\w*|no cache hits?)\b|失败|崩溃|挂起|显存不足|输出不一致|重算",
@@ -48,13 +55,15 @@ _RECOVERY = re.compile(
 )
 _BEFORE_FIX = re.compile(r"\bbefore\s+(?:the|this)\s+(?:fix|patch|change)\b", re.I)
 _REVERTED_FIX = re.compile(
-    r"\brevert(?:ing|ed)? (?:only )?(?:the|this) (?:production )?(?:fix|patch|change)\b", re.I,
+    r"\brevert(?:ing|ed)? (?:only )?(?:the|this) (?:production )?(?:fix|patch|change)\b",
+    re.I,
 )
 _TIMED_OUT = re.compile(r"\b(?:time[- ]?out|timed out)\b", re.I)
 _REQUEST_FINISHED = re.compile(r"\b(?:requests?|generation) (?:finished|completed)\b", re.I)
 _SIMULATED_HARDWARE = re.compile(r"\b(?:mock\w*|stub\w*|simulat\w*|stand[- ]in\w*)\b", re.I)
 _DIFFERENT_SETUP = re.compile(
-    r"\b(?:different|another|separate) (?:GPUs?|accelerators?|hardware|hosts?|nodes?|environment|workload)\b", re.I,
+    r"\b(?:different|another|separate) (?:GPUs?|accelerators?|hardware|hosts?|nodes?|environment|workload)\b",
+    re.I,
 )
 _WITH_FIX_OUTCOME = re.compile(
     r"[ \t]*,?[ \t]+(?:and|but|while)[ \t]+"
@@ -75,7 +84,9 @@ _INHERITED_MEASUREMENT = re.compile(
     r"|\b(?:benchmarks?|measurements?|results?|numbers|data)\s*\(\s*from\s+(?:PR\s+)?#\d+\b",
     re.I,
 )
-_EARLIER_RESULT_HEADING = re.compile(r"^#{1,6}[ \t]+earlier\b[^\r\n]*\b(?:runs?|validation|benchmarks?)\b", re.I)
+_EARLIER_RESULT_HEADING = re.compile(
+    r"^#{1,6}[ \t]+earlier\b[^\r\n]*\b(?:runs?|validation|benchmarks?)\b", re.I
+)
 _BOLD_LIST_HEADING = re.compile(r"(?m)^[ \t]*[-*][ \t]+\*\*[^*\r\n]+\*\*[^\r\n]*")
 _SUPERSEDED_RUN = re.compile(
     r"\b(?:before (?:the )?rebase|earlier (?:revision|head)|"
@@ -125,7 +136,8 @@ _TIMER_SETTING = re.compile(
     re.I,
 )
 _TIMER_FORECAST = re.compile(
-    r"\b(?:would|is expected to)\s+(?:restart|kill|disconnect|expire|time out)\b", re.I,
+    r"\b(?:would|is expected to)\s+(?:restart|kill|disconnect|expire|time out)\b",
+    re.I,
 )
 _OBSERVED_TIMING = re.compile(
     r"\b(?:measured|observed|recorded|logged)\b"
@@ -161,24 +173,37 @@ def _runtime_comparisons(text, offset):
     start = 0
     for end in [*(m.start() for m in _PARAGRAPH_BREAK.finditer(text)), len(text)]:
         passage = text[start:end].strip()
-        if _SERVICE.search(passage) and _RUNTIME_CASE.search(passage) and _has_runtime_recovery(passage):
+        if (
+            _SERVICE.search(passage)
+            and _RUNTIME_CASE.search(passage)
+            and _has_runtime_recovery(passage)
+        ):
             begin = text.index(passage, start, end)
-            yield {"kind": "runtime", "start": offset + begin,
-                   "end": offset + begin + len(passage), "text": passage}
+            yield {
+                "kind": "runtime",
+                "start": offset + begin,
+                "end": offset + begin + len(passage),
+                "text": passage,
+            }
         start = end
 
 
 def _has_runtime_recovery(passage):
     for before in _BEFORE.finditer(passage):
         after = _AFTER.search(passage, before.end())
-        if (after and _FAILURE.search(passage, before.end(), after.start())
-                and _RECOVERY.search(passage, after.end())):
+        if (
+            after
+            and _FAILURE.search(passage, before.end(), after.start())
+            and _RECOVERY.search(passage, after.end())
+        ):
             return True
     for before in _BEFORE_FIX.finditer(passage):
         after = _WITH_FIX_OUTCOME.match(passage, before.end())
         if not after:
             continue
-        previous = re.split(r"[.!?;\r\n]", passage[max(0, before.start() - 160):before.start()])[-1]
+        previous = re.split(r"[.!?;\r\n]", passage[max(0, before.start() - 160) : before.start()])[
+            -1
+        ]
         if _FAILURE.search(previous) and _RECOVERY.search(after["outcome"]):
             return True
     return False
@@ -187,17 +212,26 @@ def _has_runtime_recovery(passage):
 def reverted_hardware_recovery(quote):
     """Require an observed device request on either side of an explicit patch toggle."""
     for passage in _PARAGRAPH_BREAK.split(quote):
-        if not _ON_DEVICE.search(passage) or any(pattern.search(passage) for pattern in (
-            _SIMULATED_HARDWARE, _DIFFERENT_SETUP, OTHER_REVISION, _INHERITED_MEASUREMENT,
-        )):
+        if not _ON_DEVICE.search(passage) or any(
+            pattern.search(passage)
+            for pattern in (
+                _SIMULATED_HARDWARE,
+                _DIFFERENT_SETUP,
+                OTHER_REVISION,
+                _INHERITED_MEASUREMENT,
+            )
+        ):
             continue
         before = _REVERTED_FIX.search(passage)
         after = before and _AFTER.search(passage, before.end())
         if not after:
             continue
-        old, new = passage[before.end():after.start()], passage[after.end():]
-        if ((_EXPLICIT_FAILURE.search(old) or _TIMED_OUT.search(old)) and _REQUEST_FINISHED.search(new)
-                and not _UNRUN_OR_FAILING.search(new)):
+        old, new = passage[before.end() : after.start()], passage[after.end() :]
+        if (
+            (_EXPLICIT_FAILURE.search(old) or _TIMED_OUT.search(old))
+            and _REQUEST_FINISHED.search(new)
+            and not _UNRUN_OR_FAILING.search(new)
+        ):
             return True
     return False
 
@@ -206,38 +240,47 @@ def _scoped_runtime_comparisons(body, segments, response_id, field):
     """Join explicit versions inside one validation section without altering source text."""
     code = [(s["start"], s["end"]) for s in segments if s["kind"] == "code"]
     headings = [
-        heading for heading in _MARKDOWN_HEADING.finditer(body)
+        heading
+        for heading in _MARKDOWN_HEADING.finditer(body)
         if not any(start <= heading.start() < end for start, end in code)
     ]
     for index, heading in enumerate(headings):
         if not _VALIDATION_HEADING.search(heading[0]) or _INHERITED_MEASUREMENT.search(heading[0]):
             continue
         end = headings[index + 1].start() if index + 1 < len(headings) else len(body)
-        section = body[heading.end():end]
+        section = body[heading.end() : end]
         candidates = []
         for baseline in _BASELINE_BLOCK.finditer(section):
-            patched = _PATCHED_BLOCK.search(section, baseline.end(), min(len(section), baseline.end() + 1_100))
+            patched = _PATCHED_BLOCK.search(
+                section, baseline.end(), min(len(section), baseline.end() + 1_100)
+            )
             if patched is None or _BASELINE_BLOCK.search(section, baseline.end(), patched.start()):
                 continue
-            previous = section[baseline.end():patched.start()]
-            result_block = section[patched.end():patched.end() + 420]
+            previous = section[baseline.end() : patched.start()]
+            result_block = section[patched.end() : patched.end() + 420]
             result = result_block.lstrip()
             following = _PARAGRAPH_BREAK.search(result)
-            current = result[:following.start()] if following else result
+            current = result[: following.start()] if following else result
             if not _EXPLICIT_FAILURE.search(previous) or not _CONFIRMED_OUTCOME.search(current):
                 continue
             if _UNRUN_OR_FAILING.search(current):
                 continue
-            setup = section[max(0, baseline.start() - 650):baseline.start()]
-            if _RUNTIME_CASE.search(setup) and (_SERVICE.search(setup) or re.search(r"\b(?:server|engine)\b", setup, re.I)):
+            setup = section[max(0, baseline.start() - 650) : baseline.start()]
+            if _RUNTIME_CASE.search(setup) and (
+                _SERVICE.search(setup) or re.search(r"\b(?:server|engine)\b", setup, re.I)
+            ):
                 leading = len(result_block) - len(result)
-                candidates.append((max(0, baseline.start() - 650), patched.end() + leading + len(current)))
+                candidates.append(
+                    (max(0, baseline.start() - 650), patched.end() + leading + len(current))
+                )
 
         for row in re.finditer(r"(?m)^[ \t]*\|[^\r\n]+", section):
             if not (_FAILURE_ON_BASELINE.search(row[0]) and _CONFIRMED_OUTCOME.search(row[0])):
                 continue
-            setup = section[max(0, row.start() - 650):row.start()]
-            if _ON_DEVICE.search(setup) and (_SERVICE.search(setup) or re.search(r"\bP/D\b", setup)):
+            setup = section[max(0, row.start() - 650) : row.start()]
+            if _ON_DEVICE.search(setup) and (
+                _SERVICE.search(setup) or re.search(r"\bP/D\b", setup)
+            ):
                 if not _UNRUN_OR_FAILING.search(row[0]):
                     candidates.append((max(0, row.start() - 650), row.end()))
 
@@ -253,9 +296,13 @@ def _scoped_runtime_comparisons(body, segments, response_id, field):
                 continue
             start = heading.end() + section.index(excerpt, start, finish)
             scope = {
-                "kind": "runtime-scoped", "start": start, "end": start + len(excerpt),
-                "text": excerpt, "sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
-                "response_id": response_id, "source_field": field,
+                "kind": "runtime-scoped",
+                "start": start,
+                "end": start + len(excerpt),
+                "text": excerpt,
+                "sha256": hashlib.sha256(excerpt.encode()).hexdigest(),
+                "response_id": response_id,
+                "source_field": field,
             }
             yield True, scope, scope
 
@@ -268,15 +315,24 @@ def _comparison_segments(body, segments):
         earlier = _EARLIER_RESULT_HEADING.search(heading[0])
         if not (copied or earlier):
             continue
-        end = next((later.start() for later in markdown_headings[index + 1:]
-                    if len(later[1]) <= len(heading[1])), len(body))
+        end = next(
+            (
+                later.start()
+                for later in markdown_headings[index + 1 :]
+                if len(later[1]) <= len(heading[1])
+            ),
+            len(body),
+        )
         if copied:
             inherited.append((heading.start(), end))
-        elif _SUPERSEDED_RUN.search(body[heading.end():end]):
+        elif _SUPERSEDED_RUN.search(body[heading.end() : end]):
             superseded.append((heading.start(), end))
     for heading in _BOLD_LIST_HEADING.finditer(body):
         if _SUPERSEDED_RUN.search(heading[0]):
-            boundaries = (_BOLD_LIST_HEADING.search(body, heading.end()), _MARKDOWN_HEADING.search(body, heading.end()))
+            boundaries = (
+                _BOLD_LIST_HEADING.search(body, heading.end()),
+                _MARKDOWN_HEADING.search(body, heading.end()),
+            )
             end = min((later.start() for later in boundaries if later), default=len(body))
             superseded.append((heading.start(), end))
     matches = []
@@ -284,7 +340,10 @@ def _comparison_segments(body, segments):
         if segment["kind"] in {"code", "patch", "template_residual"}:
             continue
         comparisons = [
-            item for item in measurement_comparisons(segment["text"], segment["start"], include_relative=True)
+            item
+            for item in measurement_comparisons(
+                segment["text"], segment["start"], include_relative=True
+            )
             if _MEASURE.search(item["text"]) and not _configured_timing(item)
         ]
         comparisons.extend(_runtime_comparisons(segment["text"], segment["start"]))
@@ -299,17 +358,30 @@ def _comparison_segments(body, segments):
             offset = segment["start"]
             start, end = item["start"] - offset, item["end"] - offset
             headings = list(_MEASUREMENT_SECTION.finditer(text))
-            lead = max([0, *(h.start() for h in headings if h.start() <= start),
-                        *(right - offset for _, right in superseded if right <= item["start"])])
-            tail = min([len(text), *(h.start() for h in headings if h.start() >= end),
-                        *(left - offset for left, _ in superseded if left >= item["end"])])
-            before, after = text[max(lead, start - 900):start], text[end:min(tail, end + 450)]
+            lead = max(
+                [
+                    0,
+                    *(h.start() for h in headings if h.start() <= start),
+                    *(right - offset for _, right in superseded if right <= item["start"]),
+                ]
+            )
+            tail = min(
+                [
+                    len(text),
+                    *(h.start() for h in headings if h.start() >= end),
+                    *(left - offset for left, _ in superseded if left >= item["end"]),
+                ]
+            )
+            before, after = text[max(lead, start - 900) : start], text[end : min(tail, end + 450)]
             if (
-                OTHER_REVISION.search(before) or OTHER_REVISION.search(after)
+                OTHER_REVISION.search(before)
+                or OTHER_REVISION.search(after)
                 or (item["kind"] == "runtime" and OTHER_REVISION.search(item["text"]))
-                or _SUPERSEDED_RUN.search(text[max(lead, start - 900):end])
+                or _SUPERSEDED_RUN.search(text[max(lead, start - 900) : end])
                 or any(marker["backref"] for marker in _SUPERSEDED_RUN.finditer(after))
-                or _INHERITED_MEASUREMENT.search(text[max(lead, start - 900):min(tail, end + 450)])
+                or _INHERITED_MEASUREMENT.search(
+                    text[max(lead, start - 900) : min(tail, end + 450)]
+                )
             ):
                 continue
             scope = bool(_SERVICE.search(text[lead:tail]))
@@ -317,12 +389,20 @@ def _comparison_segments(body, segments):
                 bounds = list(_PARAGRAPH_BREAK.finditer(text, lead, tail))
                 preceding = [bound.end() for bound in bounds if start - 900 <= bound.end() <= start]
                 following = [bound.start() for bound in bounds if end <= bound.start() <= end + 450]
-                lead = next((offset for offset in preceding if end - offset <= MAX_EXCERPT_CHARS), start)
-                tail = max((offset for offset in following if offset - lead <= MAX_EXCERPT_CHARS), default=end)
+                lead = next(
+                    (offset for offset in preceding if end - offset <= MAX_EXCERPT_CHARS), start
+                )
+                tail = max(
+                    (offset for offset in following if offset - lead <= MAX_EXCERPT_CHARS),
+                    default=end,
+                )
             local = text[lead:tail]
             segment_scope = {
-                **segment, "start": segment["start"] + lead, "end": segment["start"] + tail,
-                "text": local, "sha256": hashlib.sha256(local.encode()).hexdigest(),
+                **segment,
+                "start": segment["start"] + lead,
+                "end": segment["start"] + tail,
+                "text": local,
+                "sha256": hashlib.sha256(local.encode()).hexdigest(),
             }
             matches.append((scope, item, segment_scope))
     return sorted(matches, key=lambda result: (-result[0], result[1]["start"]))
@@ -334,7 +414,8 @@ def _configured_timing(comparison):
         return False
     text = comparison["text"]
     return not _OBSERVED_TIMING.search(text) and (
-        bool(_TIMER_SETTING.search(text)) or bool(_TIMER_REFERENCE.search(text) and _TIMER_FORECAST.search(text))
+        bool(_TIMER_SETTING.search(text))
+        or bool(_TIMER_REFERENCE.search(text) and _TIMER_FORECAST.search(text))
     )
 
 
@@ -347,7 +428,12 @@ def _body_location(row):
 
 def body_updated_after_cutoff(read_source, response_id, field, cutoff):
     """Compare the timestamp carried by the cited body, not a different PR snapshot."""
-    if cutoff is None or not response_id or not isinstance(field, str) or not field.endswith("/body"):
+    if (
+        cutoff is None
+        or not response_id
+        or not isinstance(field, str)
+        or not field.endswith("/body")
+    ):
         return None
     try:
         value = read_source(response_id, field.rsplit("/", 1)[0] + "/updated_at")
@@ -358,18 +444,30 @@ def body_updated_after_cutoff(read_source, response_id, field, cutoff):
 
 def _serving_log_segments(body, response_id, field):
     pair = single_serving_log_pair(response_id, body)
-    if not pair or _INHERITED_MEASUREMENT.search(body) or _SUPERSEDED_RUN.search(body) or any(_author_markers(body)):
+    if (
+        not pair
+        or _INHERITED_MEASUREMENT.search(body)
+        or _SUPERSEDED_RUN.search(body)
+        or any(_author_markers(body))
+    ):
         return []
     if any(end - start > MAX_EXCERPT_CHARS for start, end in pair.result_spans):
         return []
     evidence = []
     for name, (start, end) in zip(("setup", "before", "after"), pair.result_spans, strict=True):
         text = body[start:end]
-        evidence.append({
-            "id": f"comparison-{name}", "kind": "verification", "start": start, "end": end,
-            "text": text, "sha256": hashlib.sha256(text.encode()).hexdigest(),
-            "response_id": response_id, "source_field": field,
-        })
+        evidence.append(
+            {
+                "id": f"comparison-{name}",
+                "kind": "verification",
+                "start": start,
+                "end": end,
+                "text": text,
+                "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "response_id": response_id,
+                "source_field": field,
+            }
+        )
     return evidence
 
 
@@ -390,8 +488,12 @@ def _packet(row, read_source, *, cutoff=None):
     ):
         return None
     expanded = make_segments(
-        body, row["record_id"].split(":")[2], len(body), source_complete=None,
-        response_id=response_id, source_field=field,
+        body,
+        row["record_id"].split(":")[2],
+        len(body),
+        source_complete=None,
+        response_id=response_id,
+        source_field=field,
     )["segments"]
     matches = _comparison_segments(body, expanded) or list(
         _scoped_runtime_comparisons(body, expanded, response_id, field)
@@ -413,14 +515,23 @@ def _packet(row, read_source, *, cutoff=None):
             continue
         evidence.append({**excerpt, "id": f"comparison-{index}"})
     mechanism = next(
-        (s for s in segments if s["kind"] in {"mechanism", "change", "motivation"}
-         and len(s["text"]) <= MAX_EXCERPT_CHARS),
+        (
+            s
+            for s in segments
+            if s["kind"] in {"mechanism", "change", "motivation"}
+            and len(s["text"]) <= MAX_EXCERPT_CHARS
+        ),
         None,
     )
     if mechanism is not None:
         evidence.append({**mechanism, "id": "mechanism-1"})
-    rank = (bool(log_evidence), not (workload_comparison or not measured), not service_scope,
-            -len(evidence), row["record_id"])
+    rank = (
+        bool(log_evidence),
+        not (workload_comparison or not measured),
+        not service_scope,
+        -len(evidence),
+        row["record_id"],
+    )
     evidence_kind = "measured" if measured or log_evidence else matched[0][1]["kind"]
     return rank, {**row, "segments": evidence}, evidence_kind
 
@@ -434,7 +545,8 @@ def recheck_reportability(model, rows, decisions, read_source, validate, *, cuto
         decision = decisions[rid]
         prior = row.get("shortlist_context", {}).get("prior")
         if (
-            decision.status == "selected" or decision.outcome == "failed"
+            decision.status == "selected"
+            or decision.outcome == "failed"
             or decision.reason.startswith("同一贡献已由")
             or (prior and prior["status"] != "new")
             or RELEASE_BRANCH.search(row["title"])
@@ -443,7 +555,10 @@ def recheck_reportability(model, rows, decisions, read_source, validate, *, cuto
         if candidate := _packet(row, read_source, cutoff=cutoff):
             location = _body_location(row)
             later = body_updated_after_cutoff(
-                read_source, location.get("response_id"), location.get("source_field", ""), cutoff,
+                read_source,
+                location.get("response_id"),
+                location.get("source_field", ""),
+                cutoff,
             )
             if later:
                 later_bodies.add(rid)
@@ -451,7 +566,8 @@ def recheck_reportability(model, rows, decisions, read_source, validate, *, cuto
     candidates.sort(key=lambda candidate: candidate[0])
     chosen = candidates[:MAX_RECHECK]
     serving_log_reviewed = {
-        row["record_id"] for _, row, _ in chosen
+        row["record_id"]
+        for _, row, _ in chosen
         if _SERVING_LOG_ARMS.issubset(s["id"] for s in row["segments"])
     }
 
@@ -476,11 +592,15 @@ def recheck_reportability(model, rows, decisions, read_source, validate, *, cuto
             if kind == "measured" and serving_log_reviewed:
                 prompt += SERVING_LOG_RULES
             reviewed.update(model.run(batch, phase, rules=(prompt, check)))
-    accepted = {rid: decision for rid, decision in reviewed.items() if decision.status == "selected"}
+    accepted = {
+        rid: decision for rid, decision in reviewed.items() if decision.status == "selected"
+    }
     return accepted, {
         "reviewed": [row["record_id"] for _, row, _ in chosen],
         "runtime_reviewed": [row["record_id"] for _, row, kind in chosen if kind == "runtime"],
-        "scoped_runtime_reviewed": [row["record_id"] for _, row, kind in chosen if kind == "runtime-scoped"],
+        "scoped_runtime_reviewed": [
+            row["record_id"] for _, row, kind in chosen if kind == "runtime-scoped"
+        ],
         "budget_stopped": [row["record_id"] for _, row, _ in candidates[MAX_RECHECK:]],
         "updated_after_cutoff": sorted(later_bodies),
         "unresolved": sorted({row["record_id"] for _, row, _ in chosen} - reviewed.keys()),

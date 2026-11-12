@@ -50,14 +50,23 @@ def test_overview_path_review_only_supplies_allowed_source_cues(monkeypatch):
         }
         assert "必须保留决定新路径能否生效的架构" in kwargs["correction"]
         assert "旧故障未复现" not in kwargs["correction"]
-        return json.dumps({
-            "example_1_1": {
-                "source_fact": sources["s1"], "claim_fact": claims["example_1_1"],
-                "ok": True, "source_ids": ["s1"], "correction": "",
-            },
-        })
+        return json.dumps(
+            {
+                "example_1_1": {
+                    "source_fact": sources["s1"],
+                    "claim_fact": claims["example_1_1"],
+                    "ok": True,
+                    "source_ids": ["s1"],
+                    "correction": "",
+                },
+            }
+        )
 
     monkeypatch.setattr(writer, "_generate", generate)
     assert writer._fact_check(
-        "scope", claims, sources, source_notes={"example_1_1": ["s1"]}, prompt="summary_bound_review",
+        "scope",
+        claims,
+        sources,
+        source_notes={"example_1_1": ["s1"]},
+        prompt="summary_bound_review",
     ) == {"example_1_1"}

@@ -2,11 +2,17 @@
 
 import re
 
-_PIPELINE = re.compile(r"\b(?:pipeline[- ](?:parallel(?:ism)?|boundar(?:y|ies)|stages?)|PP (?:stages?|ranks?))\b", re.I)
+_PIPELINE = re.compile(
+    r"\b(?:pipeline[- ](?:parallel(?:ism)?|boundar(?:y|ies)|stages?)|PP (?:stages?|ranks?))\b", re.I
+)
 _INTERMEDIATE = re.compile(r"\bintermediate (?:tensors?|(?:receive )?buffers?)\b", re.I)
 _TRANSPORT = re.compile(r"\b(?:send\w*|receiv\w*|pass\w*|carr\w*|cop(?:y|ies|ied))\b", re.I)
-_SEPARATE_PD = re.compile(r"\b(?:P/D|disaggregated prefill|prefill[- ]decode disaggregation)\b", re.I)
-_DRAFT_ONLY = re.compile(r"\b(?:draft(?:er)?|speculative)[- ](?:only|path|model|decoder|verification)\b", re.I)
+_SEPARATE_PD = re.compile(
+    r"\b(?:P/D|disaggregated prefill|prefill[- ]decode disaggregation)\b", re.I
+)
+_DRAFT_ONLY = re.compile(
+    r"\b(?:draft(?:er)?|speculative)[- ](?:only|path|model|decoder|verification)\b", re.I
+)
 _MODEL = re.compile(r"^(?:vllm(?:/model_executor)?|vllm_ascend)/models/.+\.py$")
 _RUNNER = re.compile(r"^(?:vllm(?:/v1)?|vllm_ascend)/worker/(?:[^/]+/)*model_runner\.py$")
 _CONNECTOR = re.compile(r"(?:^|/)(?:kv_transfer|kv_connector)(?:/|\.py$)")
@@ -29,7 +35,9 @@ def _body_support(sources, record_id):
             continue
         for part in re.split(r"\r?\n[ \t]*\r?\n", text):
             if (
-                _PIPELINE.search(part) and _INTERMEDIATE.search(part) and _TRANSPORT.search(part)
+                _PIPELINE.search(part)
+                and _INTERMEDIATE.search(part)
+                and _TRANSPORT.search(part)
                 and not (_SEPARATE_PD.search(part) or _DRAFT_ONLY.search(part))
             ):
                 return True
@@ -59,14 +67,17 @@ def _forward_witness(text):
         limit = min(len(text), send.end() + 400)
         following = _HUNK.search(text, send.end(), limit)
         close = re.compile(rf"(?m)^\+{re.escape(send[1])}\)[ \t]*(?=\r?$)").search(
-            text, send.end(), following.start() if following else limit,
+            text,
+            send.end(),
+            following.start() if following else limit,
         )
         if not close:
             continue
-        payload = text[send.end():close.start()]
+        payload = text[send.end() : close.start()]
         for receive in _RECEIVE.finditer(text):
             field = re.search(
-                rf"(?m)^\+[ \t]*\*\*\{{[^\r\n]*\bself\.{re.escape(receive[1])}\.items\(\)", payload,
+                rf"(?m)^\+[ \t]*\*\*\{{[^\r\n]*\bself\.{re.escape(receive[1])}\.items\(\)",
+                payload,
             )
             if field and _forward_hunk(text, receive.start()):
                 begin = min(send.start(), receive.start())
@@ -85,7 +96,7 @@ def _allocation_witness(text, runner_texts):
         if boundary:
             end = boundary.start()
         if _RETURN.search(text, allocator.end(), end):
-            return text[allocator.start():end]
+            return text[allocator.start() : end]
     return None
 
 
@@ -95,12 +106,20 @@ def pipeline_intermediate_placement(sources):
 
     files = _files(sources)
     for source_id, (material, path, text) in files.items():
-        if not _MODEL.fullmatch(path) or not _body_support(sources, material.split(":files:", 1)[0]):
+        if not _MODEL.fullmatch(path) or not _body_support(
+            sources, material.split(":files:", 1)[0]
+        ):
             continue
-        siblings = [(other_path, other_text) for owner, other_path, other_text in files.values() if owner == material]
+        siblings = [
+            (other_path, other_text)
+            for owner, other_path, other_text in files.values()
+            if owner == material
+        ]
         if any(_CONNECTOR.search(other_path) for other_path, _ in siblings):
             continue
-        runners = [other_text for other_path, other_text in siblings if _RUNNER.fullmatch(other_path)]
+        runners = [
+            other_text for other_path, other_text in siblings if _RUNNER.fullmatch(other_path)
+        ]
         quote = _forward_witness(text) or _allocation_witness(text, runners)
         if quote:
             return {

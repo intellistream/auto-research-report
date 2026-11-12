@@ -24,27 +24,42 @@ def test_scope_correction_requires_matching_merged_head_and_added_runtime_names(
     metadata = SimpleNamespace(status_observed="merged", head_sha="head", merged_at=merged_at)
     record = SimpleNamespace(metadata=metadata, record_id=_RECORD, material_ids=[_COMMIT_ID])
     note = SimpleNamespace(
-        record_id=_RECORD, kind="commit", temporality="versioned_record",
-        created_at=merged_at - timedelta(minutes=1), content=_NOTE, material_id=_COMMIT_ID,
+        record_id=_RECORD,
+        kind="commit",
+        temporality="versioned_record",
+        created_at=merged_at - timedelta(minutes=1),
+        content=_NOTE,
+        material_id=_COMMIT_ID,
     )
     materials = {_COMMIT_ID: note}
     cutoff = merged_at + timedelta(hours=1)
     section = [(_CODE_ID, _CODE)]
-    assert archived_scope_correction(record, materials, "head", _BODY, section, cutoff) == (_COMMIT_ID, _NOTE)
+    assert archived_scope_correction(record, materials, "head", _BODY, section, cutoff) == (
+        _COMMIT_ID,
+        _NOTE,
+    )
     assert archived_scope_correction(record, materials, "other", _BODY, section, cutoff) is None
-    assert archived_scope_correction(record, materials, "head", "Ordinary PR body", section, cutoff) is None
+    assert (
+        archived_scope_correction(record, materials, "head", "Ordinary PR body", section, cutoff)
+        is None
+    )
     comments = [(_CODE_ID, "+# release_buffers calls reset_cache")]
     assert archived_scope_correction(record, materials, "head", _BODY, comments, cutoff) is None
     note.created_at = merged_at + timedelta(seconds=1)
     assert archived_scope_correction(record, materials, "head", _BODY, section, cutoff) is None
 
 
-@pytest.mark.parametrize("citations, expected", (
-    (["p1"], "needs_revision"),
-    (["p4"], "needs_revision"),
-    (["p3", "p4"], "verified"),
-))
-def test_method_review_requires_current_code_while_earlier_test_keeps_its_own_source(citations, expected):
+@pytest.mark.parametrize(
+    "citations, expected",
+    (
+        (["p1"], "needs_revision"),
+        (["p4"], "needs_revision"),
+        (["p3", "p4"], "verified"),
+    ),
+)
+def test_method_review_requires_current_code_while_earlier_test_keeps_its_own_source(
+    citations, expected
+):
     sources = {_BODY_ID: _BODY, _CODE_ID: _CODE, _COMMIT_ID: _NOTE}
     fields = {
         "title_zh": "释放缓冲区时可选择保留缓存",
@@ -54,13 +69,27 @@ def test_method_review_requires_current_code_while_earlier_test_keeps_its_own_so
     }
     _, catalog = review_passages(sources)
     verdict = {
-        "fields": {field: {"ok": True, "citations": citations if field in {"title_zh", "optimization"} else ["p2"]}
-                   for field in fields},
-        "key_facts": [{"kind": "result", "fact": fields["effects_and_limits"], "present": True,
-                       "citations": ["p2"], "display_refs": ["d4"]}],
+        "fields": {
+            field: {
+                "ok": True,
+                "citations": citations if field in {"title_zh", "optimization"} else ["p2"],
+            }
+            for field in fields
+        },
+        "key_facts": [
+            {
+                "kind": "result",
+                "fact": fields["effects_and_limits"],
+                "present": True,
+                "citations": ["p2"],
+                "display_refs": ["d4"],
+            }
+        ],
     }
     if expected != "verified":
-        verdict["fields"]["optimization"].update(ok=False, note="Bring back the obsolete connector check.")
+        verdict["fields"]["optimization"].update(
+            ok=False, note="Bring back the obsolete connector check."
+        )
     result = bind_reader_review(verdict, fields, sources, catalog=catalog)
     assert result["status"] == expected
     assert result["fields"]["effects_and_limits"]["citations"] == [catalog["p2"]]

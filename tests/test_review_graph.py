@@ -272,41 +272,87 @@ def test_reader_handoff_defers_only_archive_backed_rework(card_graph_runner, gua
     url = "https://github.com/vllm-project/vllm/pull/42"
     time = datetime(2026, 11, 4, 6, tzinfo=timezone.utc)
     source = "Reuse the loaded buffer to avoid another read from host memory."
-    items = [EvidenceItem(
-        item_id=f"{card_id}:{kind}", source_type=kind, locator=f"{url}#{kind}",
-        text=text, retrieved_at=time, retrieved_round=0, truncated=truncated,
-    ) for kind, text, truncated in (
-        ("pr_body", source, False), ("diff", "+reuse_loaded_buffer()", route == "truncated"),
-    )]
+    items = [
+        EvidenceItem(
+            item_id=f"{card_id}:{kind}",
+            source_type=kind,
+            locator=f"{url}#{kind}",
+            text=text,
+            retrieved_at=time,
+            retrieved_round=0,
+            truncated=truncated,
+        )
+        for kind, text, truncated in (
+            ("pr_body", source, False),
+            ("diff", "+reuse_loaded_buffer()", route == "truncated"),
+        )
+    ]
     subject = PullRequestSubject(
-        subject_id=card_id, repository="vllm-project/vllm", pr_number=42, title="Reuse the buffer",
-        url=url, status="merged", observed_at=time, body=source, provenance="github",
-        version={"base_sha": "base", "head_sha": "head", "selection": "latest_admissible_archived_diff",
-                 "patch": {"material_id": items[1].item_id, "total_files": 1, "files_with_patch": 1}},
-        activity_events=[{"event_id": f"{card_id}:merged", "event_type": "merged", "occurred_at": time,
-                          "response_id": "archive:1", "locator": "/merged_at", "time_basis": "merged_at"}],
+        subject_id=card_id,
+        repository="vllm-project/vllm",
+        pr_number=42,
+        title="Reuse the buffer",
+        url=url,
+        status="merged",
+        observed_at=time,
+        body=source,
+        provenance="github",
+        version={
+            "base_sha": "base",
+            "head_sha": "head",
+            "selection": "latest_admissible_archived_diff",
+            "patch": {"material_id": items[1].item_id, "total_files": 1, "files_with_patch": 1},
+        },
+        activity_events=[
+            {
+                "event_id": f"{card_id}:merged",
+                "event_type": "merged",
+                "occurred_at": time,
+                "response_id": "archive:1",
+                "locator": "/merged_at",
+                "time_basis": "merged_at",
+            }
+        ],
     )
     card = EvidenceCard(
-        event=subject, analysis_source="llm", evidence_items=items,
+        event=subject,
+        analysis_source="llm",
+        evidence_items=items,
         analysis=Analysis(
-            relevant=True, category="memory", problem="The original path reads the buffer twice.",
-            mechanism="Reuse the loaded buffer.", performance_summary="Avoid another read from host memory.",
-            evidence_level="correctness_only", evidence_quotes=[source], limitations=["Only the shared path."],
+            relevant=True,
+            category="memory",
+            problem="The original path reads the buffer twice.",
+            mechanism="Reuse the loaded buffer.",
+            performance_summary="Avoid another read from host memory.",
+            evidence_level="correctness_only",
+            evidence_quotes=[source],
+            limitations=["Only the shared path."],
         ),
         report_section=ReportSectionAssignment(
-            section_id="startup_model_prep", reason="Shared buffer at startup.",
-            evidence_item_ids=[items[0].item_id], status="proposed" if route == "unconfirmed" else "confirmed",
+            section_id="startup_model_prep",
+            reason="Shared buffer at startup.",
+            evidence_item_ids=[items[0].item_id],
+            status="proposed" if route == "unconfirmed" else "confirmed",
         ),
     )
     if route != "unconfirmed":
         card.report_section.verification = SectionVerification(
-            policy_revision=SECTION_POLICY_REVISION, model="fixture",
+            policy_revision=SECTION_POLICY_REVISION,
+            model="fixture",
             input_digest=section_input_digest(card, card.report_section),
         )
-    attachments = [EvidenceAttachment(
-        event_id=card_id, record_id=card_id, material_id=item.item_id, response_id=f"archive:{index}",
-        sha256=hashlib.sha256(item.text.encode()).hexdigest(), item=item, truncated=item.truncated,
-    ) for index, item in enumerate(items, 2)]
+    attachments = [
+        EvidenceAttachment(
+            event_id=card_id,
+            record_id=card_id,
+            material_id=item.item_id,
+            response_id=f"archive:{index}",
+            sha256=hashlib.sha256(item.text.encode()).hexdigest(),
+            item=item,
+            truncated=item.truncated,
+        )
+        for index, item in enumerate(items, 2)
+    ]
 
     class AnchoredReviewer:
         calls = 0
@@ -315,19 +361,27 @@ def test_reader_handoff_defers_only_archive_backed_rework(card_graph_runner, gua
             self.calls += 1
             verdict = CompositeReviewer().review(current, round)
             issue = ReviewIssue(
-                issue_id="repair", card_id=card_id,
+                issue_id="repair",
+                card_id=card_id,
                 field="conditions" if route == "search" else "performance",
-                claim=current.analysis.performance_summary, issue_type="condition_missing",
+                claim=current.analysis.performance_summary,
+                issue_type="condition_missing",
                 target="search" if route == "search" else "research",
                 search_hint="paired run conditions" if route == "search" else None,
-                severity="major", source="llm",
+                severity="major",
+                source="llm",
             )
             return verdict.model_copy(update={"decision": "revise", "issues": [issue]})
 
     reviewer, searcher, researcher = AnchoredReviewer(), FixtureSearcher(), ScriptedResearcher()
     batch = card_graph_runner(
-        {"cards": [card], "evidence": attachments}, guard, reviewer=reviewer, searcher=searcher,
-        researcher=researcher, targeted_rework=True, defer_reader_rework=route != "default",
+        {"cards": [card], "evidence": attachments},
+        guard,
+        reviewer=reviewer,
+        searcher=searcher,
+        researcher=researcher,
+        targeted_rework=True,
+        defer_reader_rework=route != "default",
     )
     assert reviewer.calls == 1
     assert batch["cards"][0].final_status == "escalated"
@@ -342,8 +396,13 @@ def test_reader_handoff_defers_only_archive_backed_rework(card_graph_runner, gua
 def test_reader_rework_requires_direct_audited_pipeline(tmp_path, options):
     with pytest.raises(ValueError, match="Reader rework deferral requires"):
         run_pipeline(
-            None, date(2026, 11, 4), tmp_path, daily_report=True,
-            direct_reader_writing=bool(options), defer_reader_rework=True, **options,
+            None,
+            date(2026, 11, 4),
+            tmp_path,
+            daily_report=True,
+            direct_reader_writing=bool(options),
+            defer_reader_rework=True,
+            **options,
         )
 
 

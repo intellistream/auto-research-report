@@ -126,7 +126,9 @@ class ReportContent(Contract):
     )
     source_links: Annotated[list[SourceLink], Field(min_length=1)]
     diagram_nodes: list[DiagramNode]
-    location_basis: Literal["delivered_chapter", "title_hint", "default_scheduling", "reader_verified"] = Field(
+    location_basis: Literal[
+        "delivered_chapter", "title_hint", "default_scheduling", "reader_verified"
+    ] = Field(
         default="delivered_chapter",
         exclude_if=lambda basis: basis == "delivered_chapter",
         description="Display placement only; title/default fallback is provisional, never a review receipt.",

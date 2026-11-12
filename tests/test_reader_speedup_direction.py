@@ -1,4 +1,3 @@
-
 from sage_vllm_daily.daily_report.observed_comparisons import repair_speedup_direction
 from sage_vllm_daily.daily_report.reader import paragraph, reader_field_issue
 
@@ -57,7 +56,12 @@ def test_exact_elapsed_drop_changes_only_its_direction_not_adjacent_throughput()
 
     wrong_percent = effect.replace("53.8%", "50.0%")
     assert repair_speedup_direction(wrong_percent, sources) == wrong_percent
-    cross_measure = (sources[0].replace("After the optimization, build_attn_metadata()", "After the optimization, another_step()"),)
+    cross_measure = (
+        sources[0].replace(
+            "After the optimization, build_attn_metadata()",
+            "After the optimization, another_step()",
+        ),
+    )
     assert repair_speedup_direction(effect, cross_measure) == effect
 
 

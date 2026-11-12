@@ -69,9 +69,7 @@ INITIAL_NUMERIC_REPAIR_PROMPT = (
     "没有可核对的性能测量时将 performance_summary 设为 null。"
 )
 _NUMBER = re.compile(r"[+-]?(?:(?<![A-Za-z0-9_])\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
-_PLUS_MINUS = re.compile(
-    r"(?<![\w+])\+[ \t]*(?:/[ \t]*)?-[ \t]*(?=\d+(?:\.\d+)?[ \t]*%)", re.ASCII
-)
+_PLUS_MINUS = re.compile(r"(?<![\w+])\+[ \t]*(?:/[ \t]*)?-[ \t]*(?=\d+(?:\.\d+)?[ \t]*%)", re.ASCII)
 _SUBTRACTION = re.compile(
     r"(?P<operand>[*/][ \t]*\([ \t]*[A-Za-z_]\w*)[ \t]*-[ \t]*"
     r"(?=\d+(?:\.\d+)?[ \t]*(?:[-+*/][ \t]*[A-Za-z_(]|\)))",
@@ -324,7 +322,8 @@ def _candidates(card, issues):
 def _shared_numeric_rewrites(issues, candidates):
     """One replacement for number diagnostics that target the same legacy prose unit."""
     numeric = [
-        issue for issue in issues
+        issue
+        for issue in issues
         if (issue.field, issue.issue_type, issue.target, issue.source)
         == ("performance", "number_mismatch", "research", "rule")
         and [unit["unit_id"] for unit in candidates[issue.issue_id]] == ["performance_summary"]
@@ -557,8 +556,11 @@ class ResearchAgent:
         budget.round = round
         from dataclasses import replace
 
-        config = (replace(self.config, max_tokens=max(self.config.max_tokens, 2560))
-                  if system == SYSTEM_PROMPT else self.config)
+        config = (
+            replace(self.config, max_tokens=max(self.config.max_tokens, 2560))
+            if system == SYSTEM_PROMPT
+            else self.config
+        )
         with LLMClient(
             config,
             client=self.client,
@@ -569,7 +571,9 @@ class ResearchAgent:
         ) as connection:
             retries = self.max_retries if max_retries is None else max_retries
             return AgentHarness(
-                connection, max_retries=retries, retry_truncated=system == SYSTEM_PROMPT,
+                connection,
+                max_retries=retries,
+                retry_truncated=system == SYSTEM_PROMPT,
             ).run_structured(
                 "research", system, json.dumps(payload, ensure_ascii=False), schema, budget
             )
@@ -631,14 +635,20 @@ class ResearchAgent:
             # Search can see the current PR body before the dated evidence handoff
             # excludes a later edit. Only decision states may cross this boundary.
             payload["screening"] = {
-                key: screening[key] for key, allowed in (
+                key: screening[key]
+                for key, allowed in (
                     ("verdict", ("relevant", "irrelevant", "uncertain")),
                     ("outcome", ("judged", "failed", "budget_stopped", "legacy_unknown")),
                 )
                 if screening.get(key) in allowed
             }
             comparison = screening.get("report_selection")
-            if isinstance(comparison, dict) and comparison.get("status") in ("new", "increment", "duplicate", "review"):
+            if isinstance(comparison, dict) and comparison.get("status") in (
+                "new",
+                "increment",
+                "duplicate",
+                "review",
+            ):
                 payload["screening"]["report_selection"] = {"status": comparison["status"]}
         budget = self.budget or Budget(event.event_id, max_seconds=self.config.timeout_seconds)
         analysis = self._run(
@@ -692,7 +702,9 @@ class ResearchAgent:
     ):
         fields = sorted(unsupported)
         for attempt in range(2):
-            requested = sorted(unsupported if not attempt else unsupported - {"performance_summary"})
+            requested = sorted(
+                unsupported if not attempt else unsupported - {"performance_summary"}
+            )
             if not requested:
                 break
             schema = create_model(
@@ -712,18 +724,21 @@ class ResearchAgent:
                 repair = self._run(
                     card_id,
                     round,
-                    INITIAL_NUMERIC_REPAIR_PROMPT + (
+                    INITIAL_NUMERIC_REPAIR_PROMPT
+                    + (
                         "上一稿仍有无依据数字。按证据重新写一句定性表述，保留具体触发条件或边界。"
                         "不重用推算数字、编号、版本或清单数量。"
-                        if attempt else ""
+                        if attempt
+                        else ""
                     ),
                     {
                         **payload,
                         "fields": {field: data[field] for field in requested},
                         "unsupported_numbers": {
-                            field: sorted(_numbers(data[field]) - (
-                                measurements if field == "performance_summary" else supported
-                            ))
+                            field: sorted(
+                                _numbers(data[field])
+                                - (measurements if field == "performance_summary" else supported)
+                            )
                             for field in requested
                         },
                     },
@@ -736,7 +751,9 @@ class ResearchAgent:
             except HarnessError:
                 continue
             for field, value in repair.model_dump(mode="json").items():
-                if _numbers(value) <= (measurements if field == "performance_summary" else supported):
+                if _numbers(value) <= (
+                    measurements if field == "performance_summary" else supported
+                ):
                     data[field] = value
                     unsupported.remove(field)
         discarded_limitations = 0
@@ -866,12 +883,17 @@ class ResearchAgent:
             return {
                 **payload,
                 "issues": [
-                    issue.model_dump(mode="json") | ({
-                        "same_unit_diagnostics": [
-                            {"claim": other.claim, "reason": other.reason}
-                            for other in shared[issue.issue_id]
-                        ]
-                    } if issue.issue_id in shared else {})
+                    issue.model_dump(mode="json")
+                    | (
+                        {
+                            "same_unit_diagnostics": [
+                                {"claim": other.claim, "reason": other.reason}
+                                for other in shared[issue.issue_id]
+                            ]
+                        }
+                        if issue.issue_id in shared
+                        else {}
+                    )
                     for issue in group
                 ],
                 "candidate_units": {i.issue_id: candidates[i.issue_id] for i in group},
@@ -880,23 +902,34 @@ class ResearchAgent:
         def apply_group(group, proposal, failures):
             by_lead = {issue.issue_id for issue in group}
             entries = [
-                entry for entry in proposal.rewrites
-                if not isinstance(entry, dict) or not isinstance(entry.get("issue_id"), str)
+                entry
+                for entry in proposal.rewrites
+                if not isinstance(entry, dict)
+                or not isinstance(entry.get("issue_id"), str)
                 or entry["issue_id"] not in followers
             ]
             for entry in proposal.rewrites:
                 key = entry.get("issue_id") if isinstance(entry, dict) else None
                 if isinstance(key, str) and key in by_lead:
-                    entries.extend({**entry, "issue_id": other.issue_id} for other in shared.get(key, []))
+                    entries.extend(
+                        {**entry, "issue_id": other.issue_id} for other in shared.get(key, [])
+                    )
             expanded = [issue for lead in group for issue in (lead, *shared.get(lead.issue_id, []))]
-            return self._apply(card, expanded, items, _Proposal(rewrites=entries), candidates, state, failures)
+            return self._apply(
+                card, expanded, items, _Proposal(rewrites=entries), candidates, state, failures
+            )
 
         # Bound output size, while keeping original anchors and a shared conflict
         # ledger across batches. A later issue cannot silently overwrite an edit.
         for offset in range(0, len(work), 2):
             group = work[offset : offset + 2]
             proposal = self._run(
-                card.card_id, card.round, REVISE_PROMPT, request_for(group), _Proposal, budget=budget
+                card.card_id,
+                card.round,
+                REVISE_PROMPT,
+                request_for(group),
+                _Proposal,
+                budget=budget,
             )
             failures = {}
             result = apply_group(group, proposal, failures)

@@ -38,17 +38,23 @@ PLACEHOLDER = re.compile(
     r"|(?:不能|不应|不要)(?:直接)?(?:写成|表述为)[“「\"](?:均|都|全部|没有|已|未|仅)"
 )
 _INCREASE_AS_DECREASE = re.compile(r"降(?:到|至)原来(?:的)?\s*([1-9]\d*(?:\.\d+)?)\s*倍")
-_PERFORMANCE_EVIDENCE = re.compile(r"\b(?:TTFT|ITL|TPOT|throughput|latency|speedup|decode.step time)\b", re.I)
+_PERFORMANCE_EVIDENCE = re.compile(
+    r"\b(?:TTFT|ITL|TPOT|throughput|latency|speedup|decode.step time)\b", re.I
+)
 _PERFORMANCE_READING = re.compile(r"\d[\d,.]*\s*(?:ms\b|[µμu]s\b|s\b|tok(?:ens)?/s\b|x\b|%)", re.I)
-_READER_PERFORMANCE = re.compile(r"(?:吞吐|时延|延迟|耗时|首词元|首次响应|启动次数|内核启动|TTFT|TPOT|ITL)", re.I)
+_READER_PERFORMANCE = re.compile(
+    r"(?:吞吐|时延|延迟|耗时|首词元|首次响应|启动次数|内核启动|TTFT|TPOT|ITL)", re.I
+)
 _READER_MEMORY = re.compile(r"显存|内存|缓存(?:容量|占用|空间)")
 _MEMORY_UNIT = r"(?:[KMGT](?:i)?B|[千兆吉太]字节)(?![A-Za-z0-9_.])"
 _MEMORY_READING = re.compile(rf"(?<![A-Za-z0-9_.])\d[\d,.]*\s*{_MEMORY_UNIT}", re.I)
 _MEMORY_PAIR = re.compile(
-    rf"\d[\d,.]*\s*(?:{_MEMORY_UNIT})?\s*(?:→|->)\s*\d[\d,.]*\s*{_MEMORY_UNIT}", re.I,
+    rf"\d[\d,.]*\s*(?:{_MEMORY_UNIT})?\s*(?:→|->)\s*\d[\d,.]*\s*{_MEMORY_UNIT}",
+    re.I,
 )
 _MEASURED_MEMORY = re.compile(
-    r"\b(?:startup logs?|(?:measured|observed|recorded) (?:peak )?(?:GPU |device )?memory)\b", re.I,
+    r"\b(?:startup logs?|(?:measured|observed|recorded) (?:peak )?(?:GPU |device )?memory)\b",
+    re.I,
 )
 _READER_READING = re.compile(
     r"\d[\d,.]*\s*(?:[毫微纳]?秒|(?:词元|请求)\s*/\s*秒|倍|次|[%％]|"
@@ -83,42 +89,76 @@ _SOURCE_EVAL_SIZE = re.compile(
 )
 _PR_BASELINE = re.compile(
     r"\bon main\b[^;\r\n]*?(?P<prior>\d+(?:\.\d+)?\s*(?:ms|s))\s+with\s+#(?P<pr>\d+)"
-    r"[^;\r\n]*?(?P<current>\d+(?:\.\d+)?\s*(?:ms|s))\s+with\s+this PR\b", re.I,
+    r"[^;\r\n]*?(?P<current>\d+(?:\.\d+)?\s*(?:ms|s))\s+with\s+this PR\b",
+    re.I,
 )
 _PROFILE_COMPARISON = re.compile(
     r"\bprofile window,\s*N\s*=\s*(?P<a>\d+)\s+and\s+N\s*=\s*(?P<b>\d+)\s+identical\)"
-    r"[^\r\n]*?(?P<before>\d+)\s*(?:->|→)\s*(?P<after>\d+)", re.I,
+    r"[^\r\n]*?(?P<before>\d+)\s*(?:->|→)\s*(?P<after>\d+)",
+    re.I,
 )
 _COMPARISON_LINE = re.compile(r"(?:->|→|\bvs\.?\b|\bfrom\b.*\bto\b|\bon main\b|\bbaseline\b)", re.I)
-_RESULT_LIMIT_LINE = re.compile(r"\b(?:noise band|run.to.run|does not claim|did not improve|unchanged|not re.run)\b", re.I)
+_RESULT_LIMIT_LINE = re.compile(
+    r"\b(?:noise band|run.to.run|does not claim|did not improve|unchanged|not re.run)\b", re.I
+)
 _TTFT_ESTIMATE = re.compile(
     r"\b(?:works out to|estimated|projected|extrapolated)\b[^\r\n%]{0,120}?"
-    r"(?P<percent>\d+(?:\.\d+)?)\s*%\s*(?:in\s+)?TTFT\b", re.I,
+    r"(?P<percent>\d+(?:\.\d+)?)\s*%\s*(?:in\s+)?TTFT\b",
+    re.I,
 )
 _FIRST_TOKEN_LATENCY = re.compile(r"首字(?:等待|时延|延迟)|首词元(?:等待|时延|延迟)|TTFT", re.I)
 _ESTIMATE_WORD = re.compile(r"估算|推算|推估|预计|推导")
 _CHINESE_DECIMAL_DIGITS = str.maketrans("0123456789.", "零一二三四五六七八九点")
-_FENCED_SAMPLE = re.compile(r"(?ms)^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^ {0,3}(?P=fence)[ \t]*(?=\n|$)")
+_FENCED_SAMPLE = re.compile(
+    r"(?ms)^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^ {0,3}(?P=fence)[ \t]*(?=\n|$)"
+)
 _READER_TERMS = {
-    "cuda graph": "CUDA 图", "cuda-graph": "CUDA 图", "kv cache": "KV 缓存", "prefix cache": "前缀缓存",
-    "warmup": "预热", "tokens": "词元", "token": "词元", "eager": "即时执行",
-    "tok/s": "词元/秒", "token/s": "词元/秒", "tokens/s": "词元/秒",
+    "cuda graph": "CUDA 图",
+    "cuda-graph": "CUDA 图",
+    "kv cache": "KV 缓存",
+    "prefix cache": "前缀缓存",
+    "warmup": "预热",
+    "tokens": "词元",
+    "token": "词元",
+    "eager": "即时执行",
+    "tok/s": "词元/秒",
+    "token/s": "词元/秒",
+    "tokens/s": "词元/秒",
     "tps/gpu": "单卡词元吞吐",
-    "prefill": "预填充", "decode": "解码", "bf16": "BF16", "fp8": "FP8", "int4": "INT4",
-    "latency": "延迟", "throughput": "吞吐", "softmax": "指数归一化",
-    "ttft": "首词元等待时间", "tpot": "每个输出词元耗时",
+    "prefill": "预填充",
+    "decode": "解码",
+    "bf16": "BF16",
+    "fp8": "FP8",
+    "int4": "INT4",
+    "latency": "延迟",
+    "throughput": "吞吐",
+    "softmax": "指数归一化",
+    "ttft": "首词元等待时间",
+    "tpot": "每个输出词元耗时",
     "gemm": "矩阵乘法",
     "triton_unfused": "未融合的 Triton 路径",
-    "logits": "未归一化分数", "logit": "未归一化分数",
-    "logprobs": "对数概率", "logprob": "对数概率",
-    "dummy weights": "替代权重", "dummy-weight": "替代权重", "dummy 权重": "替代权重",
-    "fake transport": "模拟传输", "mock transport": "模拟传输", "/dev/shm": "系统共享内存区",
-    "speculative decoding": "推测解码", "投机解码": "推测解码",
-    "投机草稿": "草稿", "投机器": "草稿生成器", "投机步": "推测解码步骤",
-    "投机验证": "草稿验证", "投机配置": "推测解码配置", "投机接受": "草稿接受",
+    "logits": "未归一化分数",
+    "logit": "未归一化分数",
+    "logprobs": "对数概率",
+    "logprob": "对数概率",
+    "dummy weights": "替代权重",
+    "dummy-weight": "替代权重",
+    "dummy 权重": "替代权重",
+    "fake transport": "模拟传输",
+    "mock transport": "模拟传输",
+    "/dev/shm": "系统共享内存区",
+    "speculative decoding": "推测解码",
+    "投机解码": "推测解码",
+    "投机草稿": "草稿",
+    "投机器": "草稿生成器",
+    "投机步": "推测解码步骤",
+    "投机验证": "草稿验证",
+    "投机配置": "推测解码配置",
+    "投机接受": "草稿接受",
 }
 _READER_TERM = re.compile(
-    r"(?<![\w./-])(?:" + "|".join(_READER_TERMS) + r")(?![a-zA-Z0-9_./-])", re.I | re.ASCII,
+    r"(?<![\w./-])(?:" + "|".join(_READER_TERMS) + r")(?![a-zA-Z0-9_./-])",
+    re.I | re.ASCII,
 )
 _PER_RANK = re.compile(r"(?:每|各|单)(?:个)?[ \t]*rank(?![a-zA-Z0-9_./-])[ \t]*", re.I)
 _PD_REPLICAS = re.compile(r"(?<![A-Za-z0-9_.-])(?P<p>\d+)P(?P<d>\d+)D(?![A-Za-z0-9_.-])", re.I)
@@ -150,14 +190,16 @@ _TIME_READING = re.compile(
 )
 _EXPERT_PADDING = re.compile(
     r"expert[^\r\n]{0,48}padd(?:ing|ed)|padd(?:ing|ed)[^\r\n]{0,48}expert|"
-    r"专家(?:权重|参数)?的?零?填充(?:区|部分|区域|块)", re.I,
+    r"专家(?:权重|参数)?的?零?填充(?:区|部分|区域|块)",
+    re.I,
 )
 _LOGIT_SOURCE = re.compile(r"(?<![a-z])logits?(?![a-z])", re.I)
 _DRAFT_LOGIT_SOURCE = re.compile(r"\bdraft(?:[ _-]model)?[ _-]logits?\b", re.I)
 _LOGARITHM_SOURCE = re.compile(r"logarithm|log[ _-]*(?:probs?|probabilit|odds|sum[ _-]*exp)", re.I)
 _LITERAL_LOGIT = re.compile(
     r"(?:稠密|密集|候选|输出|分页|(?:BF|FP)\d+)[ \t]*(?:的)?对数(?!概率|似然|几率)"
-    r"|对数(?:计算|矩阵|分数|元素|几率|张量|缓冲)", re.I,
+    r"|对数(?:计算|矩阵|分数|元素|几率|张量|缓冲)",
+    re.I,
 )
 _LITERAL_DRAFT_LOGIT = re.compile(r"草稿(?:模型)?的?对数(?!概率|似然|几率)")
 _LOGIT_SCORE_TERM = re.compile(r"(?:候选的?)?对数(?P<object>几率|张量|缓冲)")
@@ -189,22 +231,28 @@ _LOGIT_RESERVE_LABEL = re.compile(
 )
 _LOGIT_STORAGE_SOURCE = re.compile(
     r"\b(?P<stage>decode|prefill|draft)(?:[ _-]model)?[ _-]+logits?[ _-]+"
-    r"(?P<object>buffers?|workspace|cache|cap|limit|tensors?)\b", re.I,
+    r"(?P<object>buffers?|workspace|cache|cap|limit|tensors?)\b",
+    re.I,
 )
 _FLOAT_LOGIT_SOURCE = re.compile(
     r"\b(?:float32|fp32|floating[- ]point)[ _-]+logits?\b|"
-    r"(?<![A-Za-z])logits?\b[^.\r\n]{0,120}\b(?:float32|fp32|floating[- ]point)\b", re.I,
+    r"(?<![A-Za-z])logits?\b[^.\r\n]{0,120}\b(?:float32|fp32|floating[- ]point)\b",
+    re.I,
 )
 _LOG_STORAGE_SOURCE = re.compile(
     r"\b(?P<stage>decode|prefill|draft|float32|fp32|floating[- ]point)"
-    r"(?:[ _-]+(?:phase|model|debug|trace)){0,2}[ _-]+(?:logs?|logging|logger)\b", re.I,
+    r"(?:[ _-]+(?:phase|model|debug|trace)){0,2}[ _-]+(?:logs?|logging|logger)\b",
+    re.I,
 )
 _LOG_STORAGE_FOR_STAGE = re.compile(
     r"\b(?:log(?:ging)?[ _-]+(?:buffers?|workspace|cache)|logs?|logging)\s+(?:for|during|in)\s+"
-    r"(?:the\s+)?(?P<stage>decode|prefill|draft)\b", re.I,
+    r"(?:the\s+)?(?P<stage>decode|prefill|draft)\b",
+    re.I,
 )
 _LOGIT_STORAGE_STAGE = {"解码": "decode", "预填充": "prefill", "草稿": "draft", "浮点": "float"}
-_STARTUP_OOM_LABEL = re.compile(r"(?:启动|初始化)(?:时|阶段|期间)?(?:的)?(?:显存不足|显存溢出|\s*OOM)", re.I)
+_STARTUP_OOM_LABEL = re.compile(
+    r"(?:启动|初始化)(?:时|阶段|期间)?(?:的)?(?:显存不足|显存溢出|\s*OOM)", re.I
+)
 _OOM = r"(?:OOM|out of memory)"
 _RUNTIME_OOM_SOURCE = re.compile(
     rf"\b{_OOM}\b[^.\r\n]{{0,35}}\b(?:at runtime|on (?:its|the) first (?:long )?(?:prefill|request|decode))\b"
@@ -225,7 +273,8 @@ def _misplaced_startup_oom(text, sources):
     sources = tuple(sources)
     return not any(_STARTUP_OOM_SOURCE.search(source) for source in sources) and any(
         _PROFILING_SOURCE.search(paragraph) and _RUNTIME_OOM_SOURCE.search(paragraph)
-        for source in sources for paragraph in re.split(r"\r?\n[ \t]*\r?\n", source)
+        for source in sources
+        for paragraph in re.split(r"\r?\n[ \t]*\r?\n", source)
     )
 
 
@@ -267,7 +316,8 @@ def _repair_logit_object_labels(text, sources):
     # A list of probability IDs can be mentioned beside independent sampler inputs.
     math_source = _LOGPROB_ID_LIST.sub("", source)
     if (
-        _LOGARITHM_SOURCE.search(math_source) or _LOGARITHM_EXPRESSION.search(math_source)
+        _LOGARITHM_SOURCE.search(math_source)
+        or _LOGARITHM_EXPRESSION.search(math_source)
         or _LOG_PROCESSOR_SOURCE.search(source)
     ):
         return text
@@ -285,25 +335,38 @@ def paragraph(text, sources=()):
     sources = tuple(sources)
     text = re.sub(r"预\s*emption|\bpreemption\b", "抢占", text, flags=re.I)
     text = _READER_TERM.sub(lambda match: _READER_TERMS[match[0].casefold()], text.replace("`", ""))
-    text = _PER_RANK.sub(lambda match: {"每": "每个", "各": "各", "单": "单个"}[match[0][0]] + "并行进程", text)
-    text = _PD_REPLICAS.sub(lambda match: f"{match['p']} 个预填充实例配 {match['d']} 个解码实例", text)
+    text = _PER_RANK.sub(
+        lambda match: {"每": "每个", "各": "各", "单": "单个"}[match[0][0]] + "并行进程", text
+    )
+    text = _PD_REPLICAS.sub(
+        lambda match: f"{match['p']} 个预填充实例配 {match['d']} 个解码实例", text
+    )
     text = _PERCENTILE.sub(lambda match: f"第{match['rank']}百分位", text)
     text = _TIME_READING.sub(
-        lambda match: match["number"].rstrip() + _TIME_UNITS_ZH[match["unit"].lower()], text,
+        lambda match: match["number"].rstrip() + _TIME_UNITS_ZH[match["unit"].lower()],
+        text,
     )
     text = _EVAL_SHOT.sub(
-        lambda match: f"每题附 {match['count']} 个示例" if match["count"].strip("0") else "每题不附示例", text,
+        lambda match: f"每题附 {match['count']} 个示例"
+        if match["count"].strip("0")
+        else "每题不附示例",
+        text,
     )
     text = _REPEATED_EVAL_EXAMPLES.sub(r"\g<examples>", text)
     text = re.sub(r"(?<=[\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])", "", text)
     if _LITERAL_DRAFT_LOGIT.search(text) or _LOGIT_SCORE_TERM.search(text):
-        if _LITERAL_DRAFT_LOGIT.search(text) and any(_DRAFT_LOGIT_SOURCE.search(source) for source in sources):
+        if _LITERAL_DRAFT_LOGIT.search(text) and any(
+            _DRAFT_LOGIT_SOURCE.search(source) for source in sources
+        ):
             text = _LITERAL_DRAFT_LOGIT.sub("草稿候选分数", text)
-        if _LOGIT_SCORE_TERM.search(text) and any(_LOGIT_SOURCE.search(source) for source in sources) and not any(
-            _LOGARITHM_SOURCE.search(source) for source in sources
+        if (
+            _LOGIT_SCORE_TERM.search(text)
+            and any(_LOGIT_SOURCE.search(source) for source in sources)
+            and not any(_LOGARITHM_SOURCE.search(source) for source in sources)
         ):
             text = _LOGIT_SCORE_TERM.sub(
-                lambda match: "候选分数" + ("" if match["object"] == "几率" else match["object"]), text,
+                lambda match: "候选分数" + ("" if match["object"] == "几率" else match["object"]),
+                text,
             )
     text = _repair_logit_storage_labels(text, sources)
     text = _repair_logit_object_labels(text, sources)
@@ -358,16 +421,20 @@ def reader_field_issue(key, text, sources):
             return "题数表示准确性评测的样本或差额。请把它与吞吐、等待时间分别表述，各用原文对应的单位。"
         if _shot_mistaken_for_test_size(text, sources):
             return "原文的 N-shot 是每题提示中附带 N 个示例。请分别写示例数和实际评测题数。"
-        if ambiguous_speedup_direction(text) or re.search(r"(?:时延|延迟)[^，,。；]{0,14}提升\s*\d[^。；]{0,20}倍", text):
-            return "用来源里的实测耗时降幅或加速比表述，分清耗时变化和速度变化。"
-        if re.fullmatch(r"该表仅在[^。]+(?:。[^。]+仍用原有选择逻辑)?。?", text) and prefer_measured_effect(
-            dict(enumerate(sources)), text
+        if ambiguous_speedup_direction(text) or re.search(
+            r"(?:时延|延迟)[^，,。；]{0,14}提升\s*\d[^。；]{0,20}倍", text
         ):
+            return "用来源里的实测耗时降幅或加速比表述，分清耗时变化和速度变化。"
+        if re.fullmatch(
+            r"该表仅在[^。]+(?:。[^。]+仍用原有选择逻辑)?。?", text
+        ) and prefer_measured_effect(dict(enumerate(sources)), text):
             return "先写原文中的一项验证结果，再交代配置表的生效范围。"
         if baseline := omitted_comparison_baseline(text, sources):
             return f"同一对照包含直接上一版 #{baseline['pr']} 的 {baseline['prior']}，请与主线和本次读数并列。"
         if profile := omitted_profile_cases(text, sources):
-            return f"这组读数只来自请求数为 {profile['a']} 和 {profile['b']} 的采样，请写明实测批次。"
+            return (
+                f"这组读数只来自请求数为 {profile['a']} 和 {profile['b']} 的采样，请写明实测批次。"
+            )
     if len(text) > LIMITS[key]:
         return f"当前有 {len(text)} 字，缩到 {LIMITS[key]} 字以内。优先删重复读数和测试步骤，保留影响结论的条件。"
     if any(char in text for char in "\n\r`") or (
@@ -376,8 +443,11 @@ def reader_field_issue(key, text, sources):
         return "写一个自然段。标题只用一个短语，去掉引号、标点和代码格式。"
     chinese = len(re.findall(r"[\u3400-\u9fff]", text))
     latin = len(re.findall(r"[A-Za-z]", text))
-    if (chinese < (5 if key == "title_zh" else 8) or latin > max(12, chinese)
-        or not source_terms_readable(text, sources)):
+    if (
+        chinese < (5 if key == "title_zh" else 8)
+        or latin > max(12, chinese)
+        or not source_terms_readable(text, sources)
+    ):
         terms = "、".join(unexplained_english(text)[:5])
         return "用中文描述对象和动作，只保留必要专名和型号。" + (
             f"优先把这些实现词换成中文或省去：{terms}。" if terms else ""
@@ -396,7 +466,12 @@ def _shot_mistaken_for_test_size(text, sources):
     from sage_vllm_daily.agents.research import _canonical_chinese_quantity, _numbers
 
     shots = {count.lstrip("0") or "0" for source in sources for count in _EVAL_SHOT.findall(source)}
-    real_sizes = {number for source in sources for count in _SOURCE_EVAL_SIZE.findall(source) for number in _numbers(count)}
+    real_sizes = {
+        number
+        for source in sources
+        for count in _SOURCE_EVAL_SIZE.findall(source)
+        for number in _numbers(count)
+    }
     only_shots = shots - real_sizes
     for size in sizes:
         count = size.replace(",", "")
@@ -409,7 +484,8 @@ def _shot_mistaken_for_test_size(text, sources):
 
 def _unqualified_ttft_estimate(text, sources):
     claims = [
-        sentence for sentence in re.split(r"[。！？；\n]", text)
+        sentence
+        for sentence in re.split(r"[。！？；\n]", text)
         if _FIRST_TOKEN_LATENCY.search(sentence) and not _ESTIMATE_WORD.search(sentence)
     ]
     for source in sources:
@@ -429,15 +505,29 @@ def omitted_comparison_baseline(text, sources):
         unit = "(?:毫秒|ms)" if unit.casefold() == "ms" else "(?:秒|s)"
         return re.search(r"(?<![\d.])" + re.escape(value) + r"\s*" + unit + r"(?![A-Za-z])", text)
 
-    return next((match for source in sources for match in _PR_BASELINE.finditer(source)
-                 if contains(match["current"]) and not contains(match["prior"])), None)
+    return next(
+        (
+            match
+            for source in sources
+            for match in _PR_BASELINE.finditer(source)
+            if contains(match["current"]) and not contains(match["prior"])
+        ),
+        None,
+    )
 
 
 def omitted_profile_cases(text, sources):
     numbers = set(re.findall(r"\d+", text))
-    return next((match for source in sources for match in _PROFILE_COMPARISON.finditer(source)
-                 if {match["before"], match["after"]} <= numbers
-                 and not {match["a"], match["b"]} <= numbers), None)
+    return next(
+        (
+            match
+            for source in sources
+            for match in _PROFILE_COMPARISON.finditer(source)
+            if {match["before"], match["after"]} <= numbers
+            and not {match["a"], match["b"]} <= numbers
+        ),
+        None,
+    )
 
 
 def compact_reader_sources(sources):
@@ -503,7 +593,9 @@ def measurement_passages(sources):
             if _COMPARISON_LINE.search(line) and len(re.findall(r"\d+", line)) >= 2:
                 score += 2 + bool(_PERFORMANCE_READING.search(line))
             if score:
-                ranked.append((score, {"source_id": source_id, "heading": heading[:180], "text": line}))
+                ranked.append(
+                    (score, {"source_id": source_id, "heading": heading[:180], "text": line})
+                )
     ranked.extend(sorted(ranked_tables, key=lambda row: -row[0])[:2])
     return [item for _, item in sorted(ranked, key=lambda row: -row[0])[:8]]
 
@@ -521,13 +613,19 @@ def anchored_reader_quotes(reply, fields, sources):
             if not isinstance(row, dict):
                 continue
             source_id, quote = row.get("source_id"), row.get("quote")
-            if not (isinstance(source_id, str) and source_id in sources and isinstance(quote, str)
-                    and 15 <= len(quote.strip()) <= 850):
+            if not (
+                isinstance(source_id, str)
+                and source_id in sources
+                and isinstance(quote, str)
+                and 15 <= len(quote.strip()) <= 850
+            ):
                 continue
             source = " ".join(sources[source_id].split())
             for excerpt in (quote, html.unescape(quote)):
                 if " ".join(excerpt.split()) in source:
-                    excerpts.setdefault(key, []).append({"source_id": source_id, "quote": excerpt.strip()})
+                    excerpts.setdefault(key, []).append(
+                        {"source_id": source_id, "quote": excerpt.strip()}
+                    )
                     break
     return excerpts
 
@@ -550,10 +648,14 @@ def repeated_effect(fields):
         return False
     method = re.sub(r"\W", "", fields.get("optimization") or "").casefold()
     sentences = [re.sub(r"\W", "", part).casefold() for part in re.findall(r"[^。！？]+", effect)]
-    return bool(sentences) and all(len(sentence) >= 6 and sentence in method for sentence in sentences)
+    return bool(sentences) and all(
+        len(sentence) >= 6 and sentence in method for sentence in sentences
+    )
 
 
-_DEVICE_MOVE = re.compile(r"(?:迁移|迁|移植|移动|移|转移|转|挪)(?:到|至)\s*(GPU|CPU|显卡|设备端|设备侧|主机)", re.I)
+_DEVICE_MOVE = re.compile(
+    r"(?:迁移|迁|移植|移动|移|转移|转|挪)(?:到|至)\s*(GPU|CPU|显卡|设备端|设备侧|主机)", re.I
+)
 _DEVICE_ACTION = re.compile(r"GPU|显卡|计算卡|显存|设备(?:端|侧|上)|CUDA", re.I)
 _HOST_ACTION = re.compile(r"CPU|主机|宿主|处理器", re.I)
 
@@ -614,8 +716,12 @@ def method_without_repeated_readings(fields, sources):
 
 def _reader_patch_rank(file):
     path = str(file.get("filename", ""))
-    support = path.startswith((".", "docs/", "tests/", "benchmarks/")) or path.rsplit("/", 1)[-1] in {
-        "CMakeLists.txt", "pyproject.toml", "setup.py",
+    support = path.startswith((".", "docs/", "tests/", "benchmarks/")) or path.rsplit("/", 1)[
+        -1
+    ] in {
+        "CMakeLists.txt",
+        "pyproject.toml",
+        "setup.py",
     }
     patch = file["patch"]
     return (support, not bool(re.search(r"(?m)^-[^-]", patch)))
@@ -627,7 +733,9 @@ def _reader_runtime_file(file):
     name = parts[-1]
     return (
         not _reader_patch_rank(file)[0]
-        and not {"docs", "examples", "test", "tests", "benchmarks", "benches"}.intersection(parts[:-1])
+        and not {"docs", "examples", "test", "tests", "benchmarks", "benches"}.intersection(
+            parts[:-1]
+        )
         and not (name.startswith(("test_", "bench_")) or name in {"tests.rs", "test.rs"})
         and name.rsplit(".", 1)[-1] in {"py", "rs", "c", "cc", "cpp", "cu", "cuh", "h", "hpp"}
     )
@@ -666,7 +774,9 @@ def _linked_dispatch_hunks(hunks, primary_index):
     for index, hunk in enumerate(hunks):
         helpers = list(_ADDED_HELPER.finditer(hunk))
         for helper_index, helper in enumerate(helpers):
-            end = helpers[helper_index + 1].start() if helper_index + 1 < len(helpers) else len(hunk)
+            end = (
+                helpers[helper_index + 1].start() if helper_index + 1 < len(helpers) else len(hunk)
+            )
             if not _ADDED_CONJUNCTION.search(hunk, helper.end(), end):
                 continue
             linked = dispatches.get(helper[1], aliases.get(helper[1], set())) - {index}
@@ -695,9 +805,7 @@ def _reader_patch_excerpt(patch, *, keep_linked=False, keep_dispatch=False):
         return patch
     # Prefer a bounded hunk with both sides of a changed runtime path.
     hunks = [hunk for hunk in re.split(r"(?m)(?=^@@ )", patch) if hunk]
-    excerpts = [
-        hunk if len(hunk) <= limit else hunk[:limit].rsplit("\n", 1)[0] for hunk in hunks
-    ]
+    excerpts = [hunk if len(hunk) <= limit else hunk[:limit].rsplit("\n", 1)[0] for hunk in hunks]
     primary = max(
         range(len(excerpts)),
         key=lambda index: min(
@@ -707,36 +815,51 @@ def _reader_patch_excerpt(patch, *, keep_linked=False, keep_dispatch=False):
     )
     linked = set()
     if keep_linked:
-        eligible = [excerpts[index] if index == primary else hunk for index, hunk in enumerate(hunks)]
+        eligible = [
+            excerpts[index] if index == primary else hunk for index, hunk in enumerate(hunks)
+        ]
         if keep_dispatch:
             linked = _linked_dispatch_hunks(eligible, primary)
         if not linked:
             linked = _linked_patch_hunks(eligible, primary)
-    return "\n".join(excerpts[primary] if index == primary else hunks[index]
-                     for index in sorted({primary, *linked}))
+    return "\n".join(
+        excerpts[primary] if index == primary else hunks[index]
+        for index in sorted({primary, *linked})
+    )
 
 
 class _CodeOnlySources(dict):
     """A source-path receipt whose current evidence is the collected versioned patch."""
 
 
-def _reader_patch_sections(patch, material_id, citations=(), *, keep_dispatch=False, keep_limit_context=False):
+def _reader_patch_sections(
+    patch, material_id, citations=(), *, keep_dispatch=False, keep_limit_context=False
+):
     files = sorted(
-        (file for file in patch["files"]
-         if isinstance(file, dict) and isinstance(file.get("patch"), str) and file["patch"]),
+        (
+            file
+            for file in patch["files"]
+            if isinstance(file, dict) and isinstance(file.get("patch"), str) and file["patch"]
+        ),
         key=_reader_patch_rank,
     )
     anchors = {}
     for citation in citations:
         index = re.fullmatch(r"/(\d+)/patch", citation.source_field or "")
-        if index is None or citation.segment_id != f"patch-{index[1]}" or len(citation.quote) > 2400:
+        if (
+            index is None
+            or citation.segment_id != f"patch-{index[1]}"
+            or len(citation.quote) > 2400
+        ):
             continue
         # The planning JSON index and response IDs do not survive collection replay.
         # Rebind the exact quote against this report's already admissible diff.
         matches = [
-            file["filename"] for file in files
-            if file.get("filename") and not _reader_patch_rank(file)[0]
-            and file["patch"][citation.start:citation.end] == citation.quote
+            file["filename"]
+            for file in files
+            if file.get("filename")
+            and not _reader_patch_rank(file)[0]
+            and file["patch"][citation.start : citation.end] == citation.quote
         ]
         if len(matches) == 1:
             anchors.setdefault(matches[0], citation.quote)
@@ -745,12 +868,16 @@ def _reader_patch_sections(patch, material_id, citations=(), *, keep_dispatch=Fa
     # In a mixed-language patch, metadata and examples can otherwise consume
     # the entire excerpt budget. Preserve any already bound shortlist quote.
     if len(files) > 4 and not any(_reader_runtime_file(file) for file in files[:4]):
-        files.sort(key=lambda file: (file.get("filename") not in anchors, not _reader_runtime_file(file)))
+        files.sort(
+            key=lambda file: (file.get("filename") not in anchors, not _reader_runtime_file(file))
+        )
     sections = []
     for index, file in enumerate(files[:4]):
         filename = file.get("filename", index)
         excerpt = _reader_patch_excerpt(
-            file["patch"], keep_linked=not _reader_patch_rank(file)[0], keep_dispatch=keep_dispatch,
+            file["patch"],
+            keep_linked=not _reader_patch_rank(file)[0],
+            keep_dispatch=keep_dispatch,
         )
         if (quote := anchors.get(filename)) and quote not in excerpt:
             excerpt = quote
@@ -762,7 +889,13 @@ def _reader_patch_sections(patch, material_id, citations=(), *, keep_dispatch=Fa
 
 
 def archived_reader_sources(
-    collection, day, originals, *, keep_dispatch=False, keep_limit_context=False, keep_env_defaults=True,
+    collection,
+    day,
+    originals,
+    *,
+    keep_dispatch=False,
+    keep_limit_context=False,
+    keep_env_defaults=True,
 ):
     """Use the same cutoff and matching version as SearchEvents, even without a Card."""
     from sage_vllm_daily.collectors.snapshot import daily_window
@@ -783,7 +916,8 @@ def archived_reader_sources(
     materials = {m.material_id: m for m in collection.materials}
     shortlist = {
         receipt.record_id: receipt.shortlist.citations
-        for source in collection.request.sources if source.source_type == "github"
+        for source in collection.request.sources
+        if source.source_type == "github"
         for receipt in source.screening_receipts
         if receipt.shortlist is not None and receipt.shortlist.status == "selected"
     }
@@ -802,34 +936,54 @@ def archived_reader_sources(
         else:
             diff = materials.get(version.patch.material_id) if version.patch else None
         sections = [
-            (m.material_id, m.content[:18000 if m.kind == "pr_body" else 2500])
+            (m.material_id, m.content[: 18000 if m.kind == "pr_body" else 2500])
             for m in eligible
             if m.kind != "code_diff"
-            and not (m.kind == "issue_comment" and _REBASE_NOTICE.fullmatch(" ".join(m.content.split())))
+            and not (
+                m.kind == "issue_comment" and _REBASE_NOTICE.fullmatch(" ".join(m.content.split()))
+            )
         ]
         witness = None
         if diff is not None and diff in eligible and (patch := diff_payload(diff)):
             patch_sections, selected_from_patch = _reader_patch_sections(
-                patch, diff.material_id, shortlist.get(record.record_id, ()), **patch_options,
+                patch,
+                diff.material_id,
+                shortlist.get(record.record_id, ()),
+                **patch_options,
             )
             if keep_env_defaults and patch_sections:
                 runtime_files = {
-                    file["filename"]: file["patch"] for file in patch["files"]
-                    if isinstance(file, dict) and isinstance(file.get("patch"), str) and file["patch"]
+                    file["filename"]: file["patch"]
+                    for file in patch["files"]
+                    if isinstance(file, dict)
+                    and isinstance(file.get("patch"), str)
+                    and file["patch"]
                     and str(file.get("filename", "")).startswith(("vllm/", "vllm_ascend/"))
-                    and str(file["filename"]).endswith(".py") and _reader_runtime_file(file)
+                    and str(file["filename"]).endswith(".py")
+                    and _reader_runtime_file(file)
                 }
-                witness = retained_environment_default(diff.material_id, runtime_files, patch_sections)
+                witness = retained_environment_default(
+                    diff.material_id, runtime_files, patch_sections
+                )
             if selected_from_patch and not any(m.kind == "pr_body" for m in eligible):
                 # An issue or review comment in the date window can describe an
                 # earlier revision. Keep the independent source-path proof here.
-                output[record.record_id] = _CodeOnlySources([*patch_sections, *([witness] if witness else [])])
+                output[record.record_id] = _CodeOnlySources(
+                    [*patch_sections, *([witness] if witness else [])]
+                )
                 continue
             sections[1:1] = patch_sections
             body = next((m.content for m in eligible if m.kind == "pr_body"), "")
-            if body and (correction := archived_scope_correction(
-                record, materials, patch["head_sha"], body, patch_sections, cutoff,
-            )):
+            if body and (
+                correction := archived_scope_correction(
+                    record,
+                    materials,
+                    patch["head_sha"],
+                    body,
+                    patch_sections,
+                    cutoff,
+                )
+            ):
                 sections.insert(1 + len(patch_sections), correction)
         output[record.record_id] = dict(sections[:6])
         if witness:
@@ -839,11 +993,15 @@ def archived_reader_sources(
 
 
 def reader_sources(card, archived):
-    sources = {key: text for key, text in archived.items() if not is_environment_default_source(key)}
+    sources = {
+        key: text for key, text in archived.items() if not is_environment_default_source(key)
+    }
     extra = {key: text for key, text in archived.items() if is_environment_default_source(key)}
     if card is not None and not isinstance(archived, _CodeOnlySources):
         for item in card.evidence_items:
-            if item.source_type in {"comment", "issue_comment"} and _REBASE_NOTICE.fullmatch(" ".join(item.text.split())):
+            if item.source_type in {"comment", "issue_comment"} and _REBASE_NOTICE.fullmatch(
+                " ".join(item.text.split())
+            ):
                 continue
             if item.source_type != "diff" or not sources:
                 sources.setdefault(item.item_id, item.text[:8000])
@@ -860,7 +1018,8 @@ def reader_placement_chapter(receipt, sources):
     quote = receipt.get("quote")
     if (
         receipt.get("source_sha256") != reader_source_hash(sources)
-        or not isinstance(quote, str) or not quote.strip()
+        or not isinstance(quote, str)
+        or not quote.strip()
         or quote not in sources.get(receipt.get("source_id"), "")
         or chapter in {None, "papers"}
     ):
@@ -868,7 +1027,9 @@ def reader_placement_chapter(receipt, sources):
     return chapter
 
 
-def apply_reader_projection(batch, originals, archived, writer, *, protect_benchmarks=True, audit=None):
+def apply_reader_projection(
+    batch, originals, archived, writer, *, protect_benchmarks=True, audit=None
+):
     """Keep the upstream status and placement while replacing display prose only."""
     blockers = {}
 
@@ -877,9 +1038,13 @@ def apply_reader_projection(batch, originals, archived, writer, *, protect_bench
         sources = reader_sources(card, archived.get(record_id, {}))
         fields = {key: getattr(content, key) for key in FIELDS}
         benchmark = protected_benchmark(sources) if protect_benchmarks else None
-        if benchmark and (fields["effects_and_limits"] != benchmark.render() or content.body is not None):
+        if benchmark and (
+            fields["effects_and_limits"] != benchmark.render() or content.body is not None
+        ):
             return recover(content, card_id, sources)
-        if all(reader_field(key, text, sources.values()) for key, text in fields.items()) and not repeated_method(fields):
+        if all(
+            reader_field(key, text, sources.values()) for key, text in fields.items()
+        ) and not repeated_method(fields):
             return projected(content, card_id, fields, sources) if audit is not None else None
         return recover(content, card_id, sources)
 
@@ -887,7 +1052,9 @@ def apply_reader_projection(batch, originals, archived, writer, *, protect_bench
         fields = dict(writer(card_id, sources)) if sources else {}
         if protect_benchmarks and (benchmark := protected_benchmark(sources)):
             fields["effects_and_limits"] = benchmark.render()
-        missing = [key for key in FIELDS if not reader_field(key, fields.get(key), sources.values())]
+        missing = [
+            key for key in FIELDS if not reader_field(key, fields.get(key), sources.values())
+        ]
         if not missing and repeated_method(fields):
             missing = ["optimization"]
         if missing:
@@ -898,14 +1065,16 @@ def apply_reader_projection(batch, originals, archived, writer, *, protect_bench
     def projected(content, card_id, fields, sources):
         if audit is not None:
             fields = audit(card_id, {key: fields[key] for key in FIELDS}, sources)
-        return content.model_copy(update={
-            **{key: fields[key] for key in FIELDS},
-            "body": None,
-            "reader_checked": True,
-            "original_title": content.original_title or content.title_zh,
-            "title_status": "generated",
-            "title_error": None,
-        })
+        return content.model_copy(
+            update={
+                **{key: fields[key] for key in FIELDS},
+                "body": None,
+                "reader_checked": True,
+                "original_title": content.original_title or content.title_zh,
+                "title_status": "generated",
+                "title_error": None,
+            }
+        )
 
     from sage_vllm_daily.contracts.daily_report import ReportContent
 
@@ -928,7 +1097,9 @@ def compact_overview_source(entries):
     counts = Counter(e["chapter"] for e in entries)
     paragraphs = []
     for chapter, _ in counts.most_common(2):
-        titles = list(dict.fromkeys(e["title"].rstrip("。") for e in entries if e["chapter"] == chapter))
+        titles = list(
+            dict.fromkeys(e["title"].rstrip("。") for e in entries if e["chapter"] == chapter)
+        )
         label = chapter.split(" ", 1)[-1].replace("Prefill ", "").replace("Decode ", "")
         if titles:
             paragraphs.append(f"{label}方面，" + "、".join(titles[:3]) + "。")

@@ -26,8 +26,14 @@ def add_command(commands):
         "--synthetic", action="store_true", help="Explicitly label synthetic production cards"
     )
     parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--source-collection", type=Path, help="Verified source collection for reader prose")
-    parser.add_argument("--reader-checkpoint", type=Path, help="Reuse source-matched reader drafts and verified receipts from an earlier run")
+    parser.add_argument(
+        "--source-collection", type=Path, help="Verified source collection for reader prose"
+    )
+    parser.add_argument(
+        "--reader-checkpoint",
+        type=Path,
+        help="Reuse source-matched reader drafts and verified receipts from an earlier run",
+    )
     parser.add_argument(
         "--select-report-body",
         action="store_true",
@@ -40,7 +46,9 @@ def add_command(commands):
         "--compact-report", action="store_true", help="Compatibility alias for --verify-reader"
     )
     parser.add_argument(
-        "--verify-reader", action="store_true", help="Independently check the displayed prose against its archived sources"
+        "--verify-reader",
+        action="store_true",
+        help="Independently check the displayed prose against its archived sources",
     )
     parser.add_argument(
         "--direct-reader-writing",
@@ -137,7 +145,9 @@ def run_command(args):
                 proxy=args.model_proxy or config.proxy,
             ) as transport:
                 with LLMClient(
-                    config, client=transport, api_key=api_key,
+                    config,
+                    client=transport,
+                    api_key=api_key,
                     roles={"research": RoleConfig(temperature=0)},
                 ) as client:
                     result = run_daily_report(
@@ -183,8 +193,10 @@ def run_command(args):
         print(f"Program checks completed: {result / 'report.md'}")
     if "reader_delivery" in manifest:
         counts = manifest["reader_delivery"]
-        print(f"Reader verification: {counts['verified']} verified, "
-              f"{counts['needs_revision']} need revision, {counts['unverified']} unverified.")
+        print(
+            f"Reader verification: {counts['verified']} verified, "
+            f"{counts['needs_revision']} need revision, {counts['unverified']} unverified."
+        )
     else:
         print("Semantic quality was not assessed.")
     return 0

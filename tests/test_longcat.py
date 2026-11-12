@@ -114,12 +114,22 @@ def test_report_go_trial_uses_paid_model_and_stable_session(monkeypatch):
 
 @pytest.mark.parametrize(
     "retry_after,max_seconds,retry_enabled,second_status,waited",
-    [("29", 90, True, 200, [29]), ("29", 20, True, 200, []),
-     ("90", 120, True, 200, []), (None, 90, True, 200, []),
-     ("29", 90, False, 200, []), ("29", 90, True, 429, [29])],
+    [
+        ("29", 90, True, 200, [29]),
+        ("29", 20, True, 200, []),
+        ("90", 120, True, 200, []),
+        (None, 90, True, 200, []),
+        ("29", 90, False, 200, []),
+        ("29", 90, True, 429, [29]),
+    ],
 )
 def test_go_rate_limit_obeys_service_delay_budget_and_one_retry(
-    monkeypatch, retry_after, max_seconds, retry_enabled, second_status, waited,
+    monkeypatch,
+    retry_after,
+    max_seconds,
+    retry_enabled,
+    second_status,
+    waited,
 ):
     from sage_vllm_daily.agents import harness
 
@@ -136,7 +146,9 @@ def test_go_rate_limit_obeys_service_delay_budget_and_one_retry(
         data["usage"]["opencode"] = {"billing_source": "go"}
         return httpx.Response(200, json=data)
 
-    with LLMClient(config, transport=httpx.MockTransport(handler), api_key="go-offline-key") as client:
+    with LLMClient(
+        config, transport=httpx.MockTransport(handler), api_key="go-offline-key"
+    ) as client:
         budget = Budget("one", max_seconds=max_seconds)
         if waited and second_status == 200:
             assert client.complete("review", [], budget).message["content"] == '{"answer": 7}'
@@ -145,7 +157,9 @@ def test_go_rate_limit_obeys_service_delay_budget_and_one_retry(
                 client.complete("review", [], budget, retry_rate_limit=retry_enabled)
             assert raised.value.retry_after == (int(retry_after) if retry_after else None)
         assert client.trace.records[0]["http_status"] == 429
-        assert client.trace.records[0].get("retry_after_seconds") == (int(retry_after) if retry_after else None)
+        assert client.trace.records[0].get("retry_after_seconds") == (
+            int(retry_after) if retry_after else None
+        )
         assert len(client.trace.records) == len(calls) == 1 + bool(waited)
         assert sleeps == waited
         assert all(call == calls[0] for call in calls)

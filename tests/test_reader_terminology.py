@@ -3,15 +3,28 @@ import pytest
 from sage_vllm_daily.daily_report.reader import paragraph, reader_field_issue
 
 
-@pytest.mark.parametrize(("field", "draft", "expected"), [
-    ("title_zh", "为稀疏索引器预留解码日志工作区", "为稀疏索引器预留解码分数工作区"),
-    ("problem", "解码阶段所需日志缓冲超过预留空间。", "解码阶段所需分数缓冲超过预留空间。"),
-    ("problem", "解码阶段所需的日志缓冲区会超过预留容量。", "解码阶段所需的分数缓冲区会超过预留容量。"),
-    ("optimization", "预留浮点日志缓冲，预填充日志仍沿用原有上限预留路径。",
-     "预留浮点分数缓冲，预填充分数仍沿用原有上限预留路径。"),
-    ("optimization", "按最坏情况解码行数向工作区管理器预留日志缓冲区。预填充日志上限仍沿用原有的临时分配方式。",
-     "按最坏情况解码行数向工作区管理器预留分数缓冲区。预填充分数上限仍沿用原有的临时分配方式。"),
-])
+@pytest.mark.parametrize(
+    ("field", "draft", "expected"),
+    [
+        ("title_zh", "为稀疏索引器预留解码日志工作区", "为稀疏索引器预留解码分数工作区"),
+        ("problem", "解码阶段所需日志缓冲超过预留空间。", "解码阶段所需分数缓冲超过预留空间。"),
+        (
+            "problem",
+            "解码阶段所需的日志缓冲区会超过预留容量。",
+            "解码阶段所需的分数缓冲区会超过预留容量。",
+        ),
+        (
+            "optimization",
+            "预留浮点日志缓冲，预填充日志仍沿用原有上限预留路径。",
+            "预留浮点分数缓冲，预填充分数仍沿用原有上限预留路径。",
+        ),
+        (
+            "optimization",
+            "按最坏情况解码行数向工作区管理器预留日志缓冲区。预填充日志上限仍沿用原有的临时分配方式。",
+            "按最坏情况解码行数向工作区管理器预留分数缓冲区。预填充分数上限仍沿用原有的临时分配方式。",
+        ),
+    ],
+)
 def test_numeric_score_storage_cannot_be_rendered_as_logging(field, draft, expected):
     sources = (
         "Reserve the worst-case decode logits buffer and keep the prefill logits cap. "
@@ -55,19 +68,20 @@ def test_logits_count_and_processor_repair_keeps_nearby_probability_and_logging_
         "Startup logs report allocation failures.",
     )
     draft = "复用输入索引、累积对数与查询起点的暂存区，自定义对数处理器改读上下文。启动日志保留对数概率的编号。"
-    expected = (
-        "复用输入索引、累计分数数量与查询起点的暂存区，自定义词元分数处理器改读上下文。启动日志保留对数概率的编号。"
-    )
+    expected = "复用输入索引、累计分数数量与查询起点的暂存区，自定义词元分数处理器改读上下文。启动日志保留对数概率的编号。"
     assert reader_field_issue("optimization", draft, sources)
     assert paragraph(draft, sources) == expected
     assert reader_field_issue("optimization", expected, sources) is None
 
 
-@pytest.mark.parametrize("other_source", [
-    "The model also uses a log probability processor.",
-    "The values use torch.log(x) and natural logarithms.",
-    "Keep the logging processor for startup logs.",
-])
+@pytest.mark.parametrize(
+    "other_source",
+    [
+        "The model also uses a log probability processor.",
+        "The values use torch.log(x) and natural logarithms.",
+        "Keep the logging processor for startup logs.",
+    ],
+)
 def test_score_term_repair_abstains_with_math_or_logging_processor_evidence(other_source):
     sources = ("A logits processor takes cu_num_logits.", other_source)
     draft = "保留自定义对数处理器与累计对数。"

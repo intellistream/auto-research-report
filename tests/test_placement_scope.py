@@ -41,10 +41,15 @@ RECEIVER = (
 
 
 def test_model_forward_handoff_receipt_has_exact_applied_source():
-    sources = dict([
-        (BODY, "During pipeline parallelism, this fix sends an additional buffer with the intermediate tensors."),
-        source(MODEL, FORWARD),
-    ])
+    sources = dict(
+        [
+            (
+                BODY,
+                "During pipeline parallelism, this fix sends an additional buffer with the intermediate tensors.",
+            ),
+            source(MODEL, FORWARD),
+        ]
+    )
     receipt = pipeline_intermediate_placement(sources)
     assert reader_placement_chapter(receipt, sources) == "decode"
     assert "copy_buffers(intermediate_tensors, self.shared_buffers)" in receipt["quote"]
@@ -61,8 +66,12 @@ def test_active_runner_receive_check_confirms_same_diff_model_buffer_change():
     sources = dict([(BODY, text), source(MODEL, ALLOCATOR), source(RUNNER, RECEIVER)])
     assert reader_placement_chapter(pipeline_intermediate_placement(sources), sources) == "decode"
     stale_id = RECORD + ":files:older:patch:" + RUNNER
-    assert pipeline_intermediate_placement(dict([(BODY, text), source(MODEL, ALLOCATOR),
-                                                 (stale_id, RUNNER + "\n" + RECEIVER)])) is None
+    assert (
+        pipeline_intermediate_placement(
+            dict([(BODY, text), source(MODEL, ALLOCATOR), (stale_id, RUNNER + "\n" + RECEIVER)])
+        )
+        is None
+    )
 
 
 def test_pipeline_keyword_and_removed_payload_do_not_change_placement():
@@ -71,19 +80,30 @@ def test_pipeline_keyword_and_removed_payload_do_not_change_placement():
         FORWARD.replace("def forward(", "def initialize("),
         FORWARD.replace("+             **{k: v[:n]", "-             **{k: v[:n]"),
         FORWARD.replace("+             **{k: v[:n]", "+             # **{k: v[:n]"),
-        FORWARD.replace("copy_buffers(intermediate_tensors, self.shared_buffers)",
-                        "copy_buffers(intermediate_tensors, self.other_buffers)"),
+        FORWARD.replace(
+            "copy_buffers(intermediate_tensors, self.shared_buffers)",
+            "copy_buffers(intermediate_tensors, self.other_buffers)",
+        ),
     ):
         assert pipeline_intermediate_placement(dict([(BODY, text), source(MODEL, patch)])) is None
-    assert pipeline_intermediate_placement(dict([
-        (BODY, "The draft model's pipeline stages now receive intermediate tensors."),
-        source(MODEL, FORWARD),
-    ])) is None
+    assert (
+        pipeline_intermediate_placement(
+            dict(
+                [
+                    (BODY, "The draft model's pipeline stages now receive intermediate tensors."),
+                    source(MODEL, FORWARD),
+                ]
+            )
+        )
+        is None
+    )
 
 
 def test_versioned_kv_connector_remains_outside_model_pipeline_placement():
     text = "A pipeline stage sends intermediate tensors; the connector also pulls KV for P/D."
-    sources = dict([(BODY, text), source(MODEL, FORWARD), source(CONNECTOR, "@@ -3 +3 @@\n+pull_kv()")])
+    sources = dict(
+        [(BODY, text), source(MODEL, FORWARD), source(CONNECTOR, "@@ -3 +3 @@\n+pull_kv()")]
+    )
     assert pipeline_intermediate_placement(sources) is None
     sources[BODY] = "A pipeline stage sends intermediate tensors."
     assert pipeline_intermediate_placement(sources) is None

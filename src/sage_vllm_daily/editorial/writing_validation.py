@@ -17,7 +17,9 @@ _COMMAND_LABEL = re.compile(
     r"(?:ruff (?:check|format)|pre-commit run|(?:pytest |python3? )?tests/[A-Za-z0-9_./-]+)"
     r"(?: -k (?:[\w.-]+|\"[\w .()-]+\"|'[\w .()-]+'))?(?: --[a-z-]+)*"
 )
-_OPTION_LABEL = re.compile(r"(?:--[a-z][a-z0-9-]*(?:[ =][\d.]+)?)(?: --[a-z][a-z0-9-]*(?:[ =][\d.]+)?)*")
+_OPTION_LABEL = re.compile(
+    r"(?:--[a-z][a-z0-9-]*(?:[ =][\d.]+)?)(?: --[a-z][a-z0-9-]*(?:[ =][\d.]+)?)*"
+)
 
 
 def _source_bound_command(command, sources):
@@ -29,7 +31,8 @@ def _source_bound_command(command, sources):
         for raw in source.splitlines():
             line = raw.strip()
             if line == command or (
-                command.startswith("--") and line.startswith("vllm serve ")
+                command.startswith("--")
+                and line.startswith("vllm serve ")
                 and line.endswith(" " + command)
             ):
                 return True
@@ -174,6 +177,9 @@ def validate_chinese_narrative(content, mechanisms=()):
                 re.sub(r"\s*[（(](?:main|this PR)[）)]$", "", value).strip(" `")
                 for value in text.split("、")
             ]
-            if all(_source_bound_command(command, content.packet.sources.values()) for command in commands):
+            if all(
+                _source_bound_command(command, content.packet.sources.values())
+                for command in commands
+            ):
                 continue
             raise WritingValidationError("untranslated_narrative")

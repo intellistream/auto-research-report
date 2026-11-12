@@ -28,41 +28,65 @@ def record(number):
     return f"github:pull:{REPO}:{number}"
 
 
-@pytest.mark.parametrize(("device", "result", "dated", "selected"), [
-    ("target GPUs", "With the fix, the request finished.", True, True),
-    ("target GPUs", "With the fix, the request finished.", False, False),
-    ("simulated GPUs", "With the fix, the request finished.", True, False),
-    ("target GPUs", "With the fix on a different host, the request finished.", True, False),
-    ("target GPUs", "With the fix, the unit test finished.", True, False),
-    ("target GPUs", "With the fix, the request still failed.", True, False),
-    ("target GPUs", "With the fix, the request should complete.", True, False),
-])
-def test_focus_keeps_same_request_hardware_recovery_without_benchmark(tmp_path, monkeypatch, device, result, dated, selected):
+@pytest.mark.parametrize(
+    ("device", "result", "dated", "selected"),
+    [
+        ("target GPUs", "With the fix, the request finished.", True, True),
+        ("target GPUs", "With the fix, the request finished.", False, False),
+        ("simulated GPUs", "With the fix, the request finished.", True, False),
+        ("target GPUs", "With the fix on a different host, the request finished.", True, False),
+        ("target GPUs", "With the fix, the unit test finished.", True, False),
+        ("target GPUs", "With the fix, the request still failed.", True, False),
+        ("target GPUs", "With the fix, the request should complete.", True, False),
+    ],
+)
+def test_focus_keeps_same_request_hardware_recovery_without_benchmark(
+    tmp_path, monkeypatch, device, result, dated, selected
+):
     from sage_vllm_daily.operators.search.reportability import reverted_hardware_recovery
 
     body = f"On {device}, reverting only the production change caused a timeout. {result}"
     rid = record(1)
     row = {
-        "record_id": rid, "title": "Fix a deadlock in the request path",
-        **editorial.make_segments(body, REPO, 2_000, source_complete=True,
-                                 response_id="github:response:000001", source_field="/items/0/body"),
+        "record_id": rid,
+        "title": "Fix a deadlock in the request path",
+        **editorial.make_segments(
+            body,
+            REPO,
+            2_000,
+            source_complete=True,
+            response_id="github:response:000001",
+            source_field="/items/0/body",
+        ),
     }
     original = ShortlistDecision(
-        status="selected", reason="原来请求超时，修复后请求完成。", input_sha256="0" * 64,
+        status="selected",
+        reason="原来请求超时，修复后请求完成。",
+        input_sha256="0" * 64,
         citations=[editorial._citation(row, segment["id"]) for segment in row["segments"]],
     )
     calls = []
 
     def ask(*args):
         calls.append(args)
-        return focus.FocusReply(focus=[], reserve=[focus.Reserve(
-            id="p1", reason="基线挂起，修复后请求完成，但缺少量化吞吐。",
-        )])
+        return focus.FocusReply(
+            focus=[],
+            reserve=[
+                focus.Reserve(
+                    id="p1",
+                    reason="基线挂起，修复后请求完成，但缺少量化吞吐。",
+                )
+            ],
+        )
 
     monkeypatch.setattr(focus, "_ask", ask)
     result, _ = focus.focus_shortlist(
-        [row], {rid: original}, ModelConfig("https://example.com", "test"), tmp_path,
-        read_source=lambda *_: body, recovery_proof=lambda cite: dated and reverted_hardware_recovery(cite.quote),
+        [row],
+        {rid: original},
+        ModelConfig("https://example.com", "test"),
+        tmp_path,
+        read_source=lambda *_: body,
+        recovery_proof=lambda cite: dated and reverted_hardware_recovery(cite.quote),
     )
     assert len(calls) == 1
     assert result[rid].status == ("selected" if selected else "reserve")
@@ -70,39 +94,91 @@ def test_focus_keeps_same_request_hardware_recovery_without_benchmark(tmp_path, 
     assert (rid in audit.get("confirmed_hardware_recoveries", {})) == selected
 
 
-@pytest.mark.parametrize(("source", "current", "selected"), [
-    ("The loader skips redundant copies when its iterator owns the returned buffer.", True, True),
-    ("Eligible model runners skip the repeated host synchronization and keep the counter on the device.", True, True),
-    ("The mock loader skips redundant copies when its iterator owns the returned buffer.", True, False),
-    ("The loader will skip redundant copies when its iterator owns the returned buffer.", True, False),
-    ("The loader skips redundant copies in the weight path.", True, False),
-    ("The loader skips redundant copies when its iterator owns the returned buffer.", False, False),
-    ("The loader adds an optional device kernel when the checkpoint declares a new quantization format.", True, False),
-    ("Backport of #2. The loader skips redundant copies when its iterator owns the returned buffer.", True, False),
-])
-def test_focus_keeps_dated_runtime_work_without_requiring_measurements(tmp_path, monkeypatch, source, current, selected):
+@pytest.mark.parametrize(
+    ("source", "current", "selected"),
+    [
+        (
+            "The loader skips redundant copies when its iterator owns the returned buffer.",
+            True,
+            True,
+        ),
+        (
+            "Eligible model runners skip the repeated host synchronization and keep the counter on the device.",
+            True,
+            True,
+        ),
+        (
+            "The mock loader skips redundant copies when its iterator owns the returned buffer.",
+            True,
+            False,
+        ),
+        (
+            "The loader will skip redundant copies when its iterator owns the returned buffer.",
+            True,
+            False,
+        ),
+        ("The loader skips redundant copies in the weight path.", True, False),
+        (
+            "The loader skips redundant copies when its iterator owns the returned buffer.",
+            False,
+            False,
+        ),
+        (
+            "The loader adds an optional device kernel when the checkpoint declares a new quantization format.",
+            True,
+            False,
+        ),
+        (
+            "Backport of #2. The loader skips redundant copies when its iterator owns the returned buffer.",
+            True,
+            False,
+        ),
+    ],
+)
+def test_focus_keeps_dated_runtime_work_without_requiring_measurements(
+    tmp_path, monkeypatch, source, current, selected
+):
     rid = record(1)
     row = {
-        "record_id": rid, "title": "Change runtime path",
-        **editorial.make_segments(source, REPO, 1000, source_complete=True,
-                                 response_id="github:response:000001", source_field="/items/0/body"),
+        "record_id": rid,
+        "title": "Change runtime path",
+        **editorial.make_segments(
+            source,
+            REPO,
+            1000,
+            source_complete=True,
+            response_id="github:response:000001",
+            source_field="/items/0/body",
+        ),
     }
     decision = ShortlistDecision(
-        status="selected", reason="符合条件的运行路径跳过重复拷贝，原生设备验证尚未完成。",
-        citations=[editorial._citation(row, row["segments"][0]["id"])], input_sha256="0" * 64,
+        status="selected",
+        reason="符合条件的运行路径跳过重复拷贝，原生设备验证尚未完成。",
+        citations=[editorial._citation(row, row["segments"][0]["id"])],
+        input_sha256="0" * 64,
     )
     calls = []
 
     def ask(*args):
         calls.append(args)
-        return focus.FocusReply(focus=[], reserve=[focus.Reserve(
-            id="p1", reason="运行路径省去重复拷贝，但未测量端到端性能。",
-        )])
+        return focus.FocusReply(
+            focus=[],
+            reserve=[
+                focus.Reserve(
+                    id="p1",
+                    reason="运行路径省去重复拷贝，但未测量端到端性能。",
+                )
+            ],
+        )
 
     monkeypatch.setattr(focus, "_ask", ask)
     result, _ = focus.focus_shortlist(
-        [row], {rid: decision}, ModelConfig("https://example.com", "test"), tmp_path,
-        read_source=lambda *_: source, current_body=lambda cite: current and cite.source_field == "/items/0/body",
+        [row],
+        {rid: decision},
+        ModelConfig("https://example.com", "test"),
+        tmp_path,
+        read_source=lambda *_: source,
+        current_body=lambda cite: current and cite.source_field == "/items/0/body",
     )
     assert len(calls) == 1
     assert result[rid].status == ("selected" if selected else "reserve")
@@ -113,11 +189,16 @@ def test_focus_keeps_dated_runtime_work_without_requiring_measurements(tmp_path,
         assert result[rid].citations[0].quote == source
 
 
-@pytest.mark.parametrize("additional_observation", [
-    "",
-    "We served the same model on an A3 with this fix. All requests completed.",
-])
-def test_focus_unrun_target_recovery_holds_without_retry(tmp_path, monkeypatch, additional_observation):
+@pytest.mark.parametrize(
+    "additional_observation",
+    [
+        "",
+        "We served the same model on an A3 with this fix. All requests completed.",
+    ],
+)
+def test_focus_unrun_target_recovery_holds_without_retry(
+    tmp_path, monkeypatch, additional_observation
+):
     pending_validation = (
         "The unit tests themselves were **not** executed on the authoring machine.\n"
         "Manual end-to-end reproduction of the original report still needs NPU hardware "
@@ -128,14 +209,22 @@ def test_focus_unrun_target_recovery_holds_without_retry(tmp_path, monkeypatch, 
         excerpts["e2"] = (len(pending_validation) + 2, additional_observation)
     sources = {
         key: ScreenCitation(
-            segment_id=key, quote=quote, start=offset, end=offset + len(quote),
-            sha256=hashlib.sha256(quote.encode()).hexdigest(), response_id="github:response:000001",
+            segment_id=key,
+            quote=quote,
+            start=offset,
+            end=offset + len(quote),
+            sha256=hashlib.sha256(quote.encode()).hexdigest(),
+            response_id="github:response:000001",
             source_field="/items/0/body",
         )
         for key, (offset, quote) in excerpts.items()
     }
-    lead = focus.Lead(id="p1", category="workload", evidence=["e1"],
-                      reason="同步缓存加载修复了读到空页的问题，但端到端 NPU 复现仍待夜间验证。")
+    lead = focus.Lead(
+        id="p1",
+        category="workload",
+        evidence=["e1"],
+        reason="同步缓存加载修复了读到空页的问题，但端到端 NPU 复现仍待夜间验证。",
+    )
     raw = focus.FocusReply(focus=[lead], reserve=[])
     attempts = []
 
@@ -154,7 +243,9 @@ def test_focus_unrun_target_recovery_holds_without_retry(tmp_path, monkeypatch, 
         assert actual == raw
     else:
         assert not actual.focus
-        assert [(item.id, item.reason, item.evidence) for item in actual.reserve] == [(lead.id, lead.reason, lead.evidence)]
+        assert [(item.id, item.reason, item.evidence) for item in actual.reserve] == [
+            (lead.id, lead.reason, lead.evidence)
+        ]
         assert actual.evidence_audit["unverified_workloads"] == ["p1"]
 
     # Receipts saved before this check must be normalized using the same sources.
@@ -178,20 +269,27 @@ def test_reportability_excludes_inherited_metrics_but_keeps_current_measurements
         "| New workload | 130 ms | 105 ms |\n"
     )
     split = body.index("| Service latency") if inherited_heading else 0
-    comparisons = _comparison_segments(body, [{"kind": "verification", "text": body[split:], "start": split}])
+    comparisons = _comparison_segments(
+        body, [{"kind": "verification", "text": body[split:], "start": split}]
+    )
     assert len(comparisons) == 1
     assert "105 ms" in comparisons[0][2]["text"]
     assert "90 ms" not in comparisons[0][2]["text"]
 
 
-@pytest.mark.parametrize("prior_scope", ["earlier_heading", "older_bullet", "backreference", "equivalent"])
+@pytest.mark.parametrize(
+    "prior_scope", ["earlier_heading", "older_bullet", "backreference", "equivalent"]
+)
 def test_archive_excludes_explicitly_superseded_run_without_losing_current_scope(prior_scope):
     from sage_vllm_daily.operators.search.reportability import _comparison_segments
 
     old = "| Latency | Baseline | PR |\n| --- | --- | --- |\n| Service | 600 ms | 500 ms |\n"
     current = "| Latency | Baseline | PR |\n| --- | --- | --- |\n| Service | 400 ms | 300 ms |\n"
     if prior_scope == "earlier_heading":
-        historical = "### Earlier device runs\n\nRuns used a prior build before the rebase and without the second commit.\n\n" + old
+        historical = (
+            "### Earlier device runs\n\nRuns used a prior build before the rebase and without the second commit.\n\n"
+            + old
+        )
     elif prior_scope == "older_bullet":
         historical = (
             "- **End to end on an earlier revision; current c10d path still needs an e2e run.**\n\n"
@@ -199,11 +297,14 @@ def test_archive_excludes_explicitly_superseded_run_without_losing_current_scope
         )
     elif prior_scope == "backreference":
         historical = (
-            "### Device validation\n\n" + old +
-            "\nThe serving comparison predates the rebase. Post-rebase service has not been benchmarked.\n"
+            "### Device validation\n\n"
+            + old
+            + "\nThe serving comparison predates the rebase. Post-rebase service has not been benchmarked.\n"
         )
     else:
-        historical = "### Earlier device runs\n\nMeasured before the rebase, same kernel code.\n\n" + old
+        historical = (
+            "### Earlier device runs\n\nMeasured before the rebase, same kernel code.\n\n" + old
+        )
     body = f"## Validation\n\n{historical}\n### Current local comparison\n\n{current}"
     matches = _comparison_segments(body, [{"kind": "verification", "text": body, "start": 0}])
     quotes = [comparison["text"] for _, _, comparison in matches]
@@ -211,7 +312,9 @@ def test_archive_excludes_explicitly_superseded_run_without_losing_current_scope
     assert any("500 ms" in text for text in quotes) == (prior_scope == "equivalent")
 
 
-@pytest.mark.parametrize("variant", ["matched", "different_load", "repeated", "late", "earlier_revision"])
+@pytest.mark.parametrize(
+    "variant", ["matched", "different_load", "repeated", "late", "earlier_revision"]
+)
 def test_archive_serving_log_requires_exact_current_pair(variant):
     from sage_vllm_daily.operators.search import reportability
     from sage_vllm_daily.retrieval.contracts import ShortlistDecision
@@ -235,9 +338,16 @@ def test_archive_serving_log_requires_exact_current_pair(variant):
         body += "\nThese measurements were not from this PR.\n"
     rid = record(1)
     row = {
-        "record_id": rid, "title": "Reuse the decoded buffer",
-        **editorial.make_segments(body, REPO, 3000, source_complete=True,
-                                  response_id="github:response:000001", source_field="/body"),
+        "record_id": rid,
+        "title": "Reuse the decoded buffer",
+        **editorial.make_segments(
+            body,
+            REPO,
+            3000,
+            source_complete=True,
+            response_id="github:response:000001",
+            source_field="/body",
+        ),
     }
 
     def read_source(response, field):
@@ -253,18 +363,33 @@ def test_archive_serving_log_requires_exact_current_pair(variant):
             prompt, check = rules
             assert reportability.SERVING_LOG_RULES in prompt
             segments = {segment["id"]: segment for segment in packet["segments"]}
-            for name, label in (("setup", "vllm bench serve"), ("before", "85.55"), ("after", "91.51")):
+            for name, label in (
+                ("setup", "vllm bench serve"),
+                ("before", "85.55"),
+                ("after", "91.51"),
+            ):
                 excerpt = segments[f"comparison-{name}"]
-                assert label in excerpt["text"] == body[excerpt["start"]:excerpt["end"]]
+                assert label in excerpt["text"] == body[excerpt["start"] : excerpt["end"]]
                 assert len(excerpt["text"]) <= reportability.MAX_EXCERPT_CHARS
             answer = {"id": "p1", "status": "selected", "reason": "同负载下输出吞吐上升。"}
             with pytest.raises(ValueError, match="Both sides"):
                 check(packet, {**answer, "evidence": ["comparison-after"]})
-            return {rid: check(packet, {**answer, "evidence": ["comparison-before", "comparison-after"]})}
+            return {
+                rid: check(
+                    packet, {**answer, "evidence": ["comparison-before", "comparison-after"]}
+                )
+            }
 
-    prior = ShortlistDecision(status="reserve", reason="暂无实测对照。", input_sha256=editorial.digest(row))
+    prior = ShortlistDecision(
+        status="reserve", reason="暂无实测对照。", input_sha256=editorial.digest(row)
+    )
     added, audit = reportability.recheck_reportability(
-        SavedAnswer(), [row], {rid: prior}, read_source, shortlist._validate, cutoff=NOW,
+        SavedAnswer(),
+        [row],
+        {rid: prior},
+        read_source,
+        shortlist._validate,
+        cutoff=NOW,
     )
     assert list(added) == ([rid] if variant == "matched" else [])
     assert audit.get("serving_log_reviewed", []) == list(added)
@@ -281,9 +406,12 @@ def test_archive_budget_prefers_observed_workload_and_audits_body_date(monkeypat
         "b": "## Validation\n\nServing throughput rose from 20 tok/s to 25 tok/s at concurrency 16.",
     }
     rows = [
-        {"record_id": record(index), "title": "Change the request path",
-         "body_sha256": hashlib.sha256(body.encode()).hexdigest(),
-         "body_source": {"response_id": name, "source_field": "/body"}}
+        {
+            "record_id": record(index),
+            "title": "Change the request path",
+            "body_sha256": hashlib.sha256(body.encode()).hexdigest(),
+            "body_source": {"response_id": name, "source_field": "/body"},
+        }
         for index, (name, body) in enumerate(bodies.items(), 1)
     ]
     decisions = {
@@ -293,7 +421,11 @@ def test_archive_budget_prefers_observed_workload_and_audits_body_date(monkeypat
 
     def read_source(response, field):
         if field == "/updated_at":
-            return "2026-11-05T01:00:00Z" if late_service and response == "b" else "2026-11-04T23:00:00Z"
+            return (
+                "2026-11-05T01:00:00Z"
+                if late_service and response == "b"
+                else "2026-11-04T23:00:00Z"
+            )
         return bodies[response]
 
     def run(items, phase, *, rules):
@@ -304,7 +436,12 @@ def test_archive_budget_prefers_observed_workload_and_audits_body_date(monkeypat
 
     monkeypatch.setattr(reportability, "MAX_RECHECK", 1)
     accepted, audit = reportability.recheck_reportability(
-        SimpleNamespace(run=run), rows, decisions, read_source, None, cutoff=NOW,
+        SimpleNamespace(run=run),
+        rows,
+        decisions,
+        read_source,
+        None,
+        cutoff=NOW,
     )
     assert accepted == {}
     assert audit["reviewed"] == [record(2)]
@@ -363,10 +500,16 @@ def test_screen_resume_keeps_unique_archive_ids_and_rebinds_cached_receipt(tmp_p
 
     def call(self, batch, phase, _prompt):
         attempts.append(phase)
-        return {record(1): {
-            "id": "p1", "verdict": "relevant", "reason": "去掉同步",
-            "evidence": batch[0]["segments"][0]["id"], "object": "内核", "action": "融合",
-        }}
+        return {
+            record(1): {
+                "id": "p1",
+                "verdict": "relevant",
+                "reason": "去掉同步",
+                "evidence": batch[0]["segments"][0]["id"],
+                "object": "内核",
+                "action": "融合",
+            }
+        }
 
     monkeypatch.setattr(editorial.CompactScreen, "_call", call)
     request = RetrievalRequest(
@@ -377,8 +520,12 @@ def test_screen_resume_keeps_unique_archive_ids_and_rebinds_cached_receipt(tmp_p
     with httpx.Client(transport=httpx.MockTransport(github)) as client:
         plans = [
             planning.prepare_daily_collection(
-                request, tmp_path, input_policy=editorial.POLICY_V2,
-                config=config, client=client, now=lambda: NOW,
+                request,
+                tmp_path,
+                input_policy=editorial.POLICY_V2,
+                config=config,
+                client=client,
+                now=lambda: NOW,
             )[1]
             for _ in range(2)
         ]
@@ -431,16 +578,26 @@ def test_shortlist_retry_moves_measurement_readings_to_the_citation(tmp_path, mo
     row = {
         "record_id": record(1),
         "title": "Skip redundant requests",
-        **editorial.make_segments("In the high-concurrency benchmark, latency fell by 5%.",
-                                  REPO, 1000, source_complete=True),
+        **editorial.make_segments(
+            "In the high-concurrency benchmark, latency fell by 5%.",
+            REPO,
+            1000,
+            source_complete=True,
+        ),
     }
     calls = []
 
     def call(self, batch, phase, prompt):
         calls.append(prompt)
         reason = "高并发下请求延迟下降 5%" if len(calls) == 1 else "高并发下请求延迟下降"
-        return {record(1): {"id": "p1", "status": "selected", "reason": reason,
-                            "evidence": [row["segments"][0]["id"]]}}
+        return {
+            record(1): {
+                "id": "p1",
+                "status": "selected",
+                "reason": reason,
+                "evidence": [row["segments"][0]["id"]],
+            }
+        }
 
     monkeypatch.setattr(editorial.CompactScreen, "_call", call)
     model = editorial.CompactScreen(ModelConfig("https://example.com", "test"), tmp_path)
@@ -479,36 +636,49 @@ def test_shortlist_passes_verified_increment_to_focus_when_mechanism_was_reporte
     assert shortlist._validate_assessment(row, local).status == "deferred"
     row["shortlist_context"]["prior"]["evidence"] = original.citations[0].model_dump()
     assert shortlist._validate_assessment(row, local).status == "selected"
-    assert shortlist._validate_assessment(row, {**local, "novelty": "repeated"}).status == "selected"
+    assert (
+        shortlist._validate_assessment(row, {**local, "novelty": "repeated"}).status == "selected"
+    )
     row["shortlist_context"]["prior"]["status"] = "review"
     assert shortlist._validate_assessment(row, local).status == "deferred"
 
 
 def test_shortlist_sends_cited_material_change_with_partial_support_to_final_review():
-    row = {"record_id": record(1), **editorial.make_segments(RUNTIME, REPO, 1000, source_complete=True)}
+    row = {
+        "record_id": record(1),
+        **editorial.make_segments(RUNTIME, REPO, 1000, source_complete=True),
+    }
     evidence = row["segments"][0]["id"]
-    draft = {"id": "p1", "impact": "material", "support": "partial", "novelty": "independent",
-             "reason": "跑分使用了联合版本，无法归因", "evidence": [evidence]}
+    draft = {
+        "id": "p1",
+        "impact": "material",
+        "support": "partial",
+        "novelty": "independent",
+        "reason": "跑分使用了联合版本，无法归因",
+        "evidence": [evidence],
+    }
     decision = shortlist._validate_assessment(row, draft)
     assert decision.status == "selected"
     assert decision.reason == draft["reason"]
     assert decision.citations[0].quote == row["segments"][0]["text"]
-    assert shortlist._validate_assessment(
-        row, {**draft, "novelty": "repeated"}
-    ).status == "deferred"
-    assert shortlist._validate_assessment(
-        row, {**draft, "impact": "local"}
-    ).status == "reserve"
+    assert (
+        shortlist._validate_assessment(row, {**draft, "novelty": "repeated"}).status == "deferred"
+    )
+    assert shortlist._validate_assessment(row, {**draft, "impact": "local"}).status == "reserve"
     assert shortlist._validate_assessment(row, {**draft, "evidence": []}).status == "reserve"
     with pytest.raises(ValueError, match="Unknown or repeated"):
-        shortlist._validate_assessment(
-            row, {**draft, "evidence": ["unknown"]}
-        )
+        shortlist._validate_assessment(row, {**draft, "evidence": ["unknown"]})
 
 
 @pytest.mark.parametrize(
     "invalid_focus",
-    ["missing_pr", "unselected_duplicate_target", "both_qualify", "confirmed_reserve", "archived_recheck"],
+    [
+        "missing_pr",
+        "unselected_duplicate_target",
+        "both_qualify",
+        "confirmed_reserve",
+        "archived_recheck",
+    ],
 )
 def test_high_value_shortlist_controls_full_fetch_and_survives_replay(
     tmp_path, monkeypatch, invalid_focus
@@ -517,7 +687,9 @@ def test_high_value_shortlist_controls_full_fetch_and_survives_replay(
     shortlist_phases = []
     items = [item(i, RUNTIME) for i in (1, 2, 3, 4, 5)]
     recheck = invalid_focus == "archived_recheck"
-    measured = RUNTIME + "\n\n## Validation\n\nOn the fallback path, startup fell from 260.8 s to 171.0 s."
+    measured = (
+        RUNTIME + "\n\n## Validation\n\nOn the fallback path, startup fell from 260.8 s to 171.0 s."
+    )
     if recheck:
         items[1] = item(2, measured)
     blocker = "The server exited at startup with token-ID-only serving enabled. Fix startup."
@@ -532,7 +704,9 @@ def test_high_value_shortlist_controls_full_fetch_and_survives_replay(
             )
         if path in {f"/repos/{REPO}/pulls/{number}" for number in (1, 2, 6)}:
             number = int(path.rsplit("/", 1)[-1])
-            return httpx.Response(200, json=detail(number, {2: measured, 6: blocker}.get(number, RUNTIME)))
+            return httpx.Response(
+                200, json=detail(number, {2: measured, 6: blocker}.get(number, RUNTIME))
+            )
         return httpx.Response(200, json=[])
 
     def call(self, batch, phase, prompt, *, context=None):
@@ -564,8 +738,10 @@ def test_high_value_shortlist_controls_full_fetch_and_survives_replay(
             elif phase == "shortlist-reportability":
                 assert rid == record(2)
                 answers[rid] = {
-                    "id": f"p{index}", "reason": "回退配置的实际启动时间减少。",
-                    "evidence": ["comparison-1"], "status": "selected",
+                    "id": f"p{index}",
+                    "reason": "回退配置的实际启动时间减少。",
+                    "evidence": ["comparison-1"],
+                    "status": "selected",
                 }
             else:
                 answers[rid] = {
@@ -949,9 +1125,16 @@ def test_history_retry_reuses_valid_peer_and_explains_the_quote_error(tmp_path, 
     rows = []
     for number in (1, 2):
         rid = record(number)
-        row = {"record_id": rid, "title": "Add a second device", **editorial.make_segments(
-            "The new run uses a second device.", REPO, 1000, source_complete=True,
-        )}
+        row = {
+            "record_id": rid,
+            "title": "Add a second device",
+            **editorial.make_segments(
+                "The new run uses a second device.",
+                REPO,
+                1000,
+                source_complete=True,
+            ),
+        }
         prior = editorial.PriorWork(
             record_id=rid, day="2026-10-30", summary="Earlier run used one device."
         )
@@ -965,19 +1148,30 @@ def test_history_retry_reuses_valid_peer_and_explains_the_quote_error(tmp_path, 
             assert "verbatim current and prior excerpts" in prompt
         return {
             row["record_id"]: {
-                "id": f"p{i}", "status": "increment", "reason": "补充双设备验证",
-                "claims": [{
-                    "evidence": row["segments"][0]["id"], "quote": "a second device",
-                    "prior": "h1", "prior_quote": "one device" if retry or i == 1 else "single device",
-                    "relation": "new", "delta": "补充双设备验证",
-                }],
-            } for i, row in enumerate(batch, 1)
+                "id": f"p{i}",
+                "status": "increment",
+                "reason": "补充双设备验证",
+                "claims": [
+                    {
+                        "evidence": row["segments"][0]["id"],
+                        "quote": "a second device",
+                        "prior": "h1",
+                        "prior_quote": "one device" if retry or i == 1 else "single device",
+                        "relation": "new",
+                        "delta": "补充双设备验证",
+                    }
+                ],
+            }
+            for i, row in enumerate(batch, 1)
         }
 
     monkeypatch.setattr(editorial.CompactScreen, "_call", call)
-    model = editorial.CompactScreen(ModelConfig("https://example.com", "test"), tmp_path, editorial.POLICY_V2)
+    model = editorial.CompactScreen(
+        ModelConfig("https://example.com", "test"), tmp_path, editorial.POLICY_V2
+    )
     assert {rid: r["status"] for rid, r in model.run(rows, "history").items()} == {
-        record(1): "increment", record(2): "increment"
+        record(1): "increment",
+        record(2): "increment",
     }
     assert calls == [[record(1), record(2)], [record(2)]]
 

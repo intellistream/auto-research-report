@@ -27,9 +27,7 @@ _MODEL_OR_HARDWARE = re.compile(
     re.I,
 )
 _ARCHITECTURE_NAME = re.compile(r"MI\d{3}[A-Za-z]{0,2}|gfx\d{2,4}[a-z]?|SM\d{2,3}[a-z]?", re.I)
-_BYTE_READING = re.compile(
-    r"(?<![A-Za-z0-9_.])\d[\d,.]*[ \t]*(?:[KMGT](?:i)?B)(?![A-Za-z0-9_./-])"
-)
+_BYTE_READING = re.compile(r"(?<![A-Za-z0-9_.])\d[\d,.]*[ \t]*(?:[KMGT](?:i)?B)(?![A-Za-z0-9_./-])")
 _FILE_PATH = re.compile(r"(?:[A-Za-z_][\w.-]*[/\\])+([A-Za-z_][\w.-]*\.[A-Za-z]+)\b")
 _QUALIFIED_NAME = re.compile(r"\b(?:[A-Za-z_]\w*\.){2,}([A-Za-z_]\w*)\b")
 _EXCEPTION_DETAIL = re.compile(
@@ -73,7 +71,10 @@ def source_terms_readable(text, sources):
         and _FILE_PATH.search(text) is None
         and all(any(term in source for source in sources) for term in other)
         and all(
-            any(re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", source, re.I | re.ASCII) for source in sources)
+            any(
+                re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", source, re.I | re.ASCII)
+                for source in sources
+            )
             for term in architectures
         )
     )

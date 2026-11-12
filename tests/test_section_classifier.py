@@ -141,33 +141,49 @@ def test_archived_placement_uses_an_independent_approval_and_binds_the_original_
 
 def test_archived_reclassification_checks_alternative_without_hinting_at_first(pr_card):
     agent, requests = classifier(pr_card, [role_response("decode"), response(section_id="decode")])
-    receipt = agent.confirm_archived("Improve projection", {"body": "Projection changes."}, candidate="prefill")
+    receipt = agent.confirm_archived(
+        "Improve projection", {"body": "Projection changes."}, candidate="prefill"
+    )
     assert receipt["section_id"] == "decode"
-    first, second = (json.loads(req["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
-                     for req in requests)
+    first, second = (
+        json.loads(req["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
+        for req in requests
+    )
     assert "candidate" not in first
     assert second["candidate"] == {"section_id": "decode"}
 
 
 @pytest.mark.parametrize("supports_original", [True, False])
 def test_archived_reclassification_checks_the_original_only_after_the_alternative_is_rejected(
-    pr_card, supports_original,
+    pr_card,
+    supports_original,
 ):
     source = "Input preparation builds and reuses indices for queued prompts."
-    agent, requests = classifier(pr_card, [
-        role_response("decode"), response("reclassify", "decode"),
-        response("supported" if supports_original else "reclassify", "request_scheduling"),
-    ])
-    receipt = agent.confirm_archived("Reuse input preparation", {"body": source}, candidate="request_scheduling")
+    agent, requests = classifier(
+        pr_card,
+        [
+            role_response("decode"),
+            response("reclassify", "decode"),
+            response("supported" if supports_original else "reclassify", "request_scheduling"),
+        ],
+    )
+    receipt = agent.confirm_archived(
+        "Reuse input preparation", {"body": source}, candidate="request_scheduling"
+    )
     if supports_original:
         assert receipt["section_id"] == "request_scheduling"
         assert receipt["source_id"] == "body" and receipt["quote"] == source
     else:
         assert receipt is None
-    payloads = [json.loads(req["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
-                for req in requests]
+    payloads = [
+        json.loads(req["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
+        for req in requests
+    ]
     assert "candidate" not in payloads[0]
-    assert [item["candidate"]["section_id"] for item in payloads[1:]] == ["decode", "request_scheduling"]
+    assert [item["candidate"]["section_id"] for item in payloads[1:]] == [
+        "decode",
+        "request_scheduling",
+    ]
 
 
 def test_review_cannot_anchor_on_old_rationale(pr_card):

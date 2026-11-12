@@ -11,9 +11,7 @@ BRANCH = "vllm/layer.py"
 HELPER = "vllm/fast_selection.py"
 ENV = "vllm/envs.py"
 SELECTED = (
-    "@@ -30,1 +32,2 @@ def run(\n"
-    "+    elif use_fast and shape_supported:\n"
-    "+        fast_kernel()\n"
+    "@@ -30,1 +32,2 @@ def run(\n+    elif use_fast and shape_supported:\n+        fast_kernel()\n"
 )
 LINKED = (
     "@@ -1,1 +1,2 @@\n"
@@ -21,8 +19,7 @@ LINKED = (
     "+    may_use_fast,\n"
     "+)\n"
     "@@ -10,1 +12,2 @@ def run(\n"
-    "+    use_fast = may_use_fast(config)\n"
-    + SELECTED
+    "+    use_fast = may_use_fast(config)\n" + SELECTED
 )
 HELPER_PATCH = (
     "@@ -0,0 +1,6 @@\n"
@@ -53,7 +50,7 @@ def test_selected_branch_retains_its_exact_imported_helper_and_default():
     for block in proof.split("\n\n"):
         header, quote = block.split("\n", 1)
         match = re.fullmatch(r"(.+) \[patch (\d+):(\d+)\]", header)
-        assert match and files[match[1]][int(match[2]):int(match[3])] == quote
+        assert match and files[match[1]][int(match[2]) : int(match[3])] == quote
 
 
 def test_reading_an_off_by_default_flag_does_not_bind_unrelated_flags():
@@ -64,24 +61,45 @@ def test_reading_an_off_by_default_flag_does_not_bind_unrelated_flags():
     assert environment_default_witnesses({key: proof}) == {
         "VLLM_OTHER": {"enabled": False, "source_id": key},
     }
-    assert retained_environment_default(MATERIAL, files, [*selected, (f"{MATERIAL}:{ENV}", ENV_PATCH)]) is None
-    for inert in ("+    # if envs.VLLM_OTHER:", '+    log("envs.VLLM_OTHER")', "-    if envs.VLLM_OTHER:"):
-        assert retained_environment_default(MATERIAL, {BRANCH: inert, ENV: ENV_PATCH},
-                                            [(f"{MATERIAL}:{BRANCH}", inert)]) is None
+    assert (
+        retained_environment_default(MATERIAL, files, [*selected, (f"{MATERIAL}:{ENV}", ENV_PATCH)])
+        is None
+    )
+    for inert in (
+        "+    # if envs.VLLM_OTHER:",
+        '+    log("envs.VLLM_OTHER")',
+        "-    if envs.VLLM_OTHER:",
+    ):
+        assert (
+            retained_environment_default(
+                MATERIAL, {BRANCH: inert, ENV: ENV_PATCH}, [(f"{MATERIAL}:{BRANCH}", inert)]
+            )
+            is None
+        )
 
 
 def test_helper_link_requires_one_assignment_in_the_same_function():
     selected = [(f"{MATERIAL}:{BRANCH}", SELECTED)]
     for patch in (
         LINKED.replace("def run(\n+    use_fast", "def unrelated(\n+    use_fast"),
-        LINKED.replace("+    use_fast = may_use_fast(config)", "+    use_fast = may_use_fast(config)\n+    use_fast = False"),
+        LINKED.replace(
+            "+    use_fast = may_use_fast(config)",
+            "+    use_fast = may_use_fast(config)\n+    use_fast = False",
+        ),
         LINKED.replace("from vllm.fast_selection", "from vllm.unrelated"),
     ):
-        assert retained_environment_default(MATERIAL, {BRANCH: patch, HELPER: HELPER_PATCH, ENV: ENV_PATCH},
-                                            selected) is None
+        assert (
+            retained_environment_default(
+                MATERIAL, {BRANCH: patch, HELPER: HELPER_PATCH, ENV: ENV_PATCH}, selected
+            )
+            is None
+        )
 
 
 def test_runtime_witness_does_not_displace_standard_sources():
     standard = {f"existing-{index}": str(index) for index in range(8)}
     key = MATERIAL + ":runtime-env:VLLM_USE_FAST"
-    assert reader_sources(None, {**standard, key: "exact witness"}) == {**standard, key: "exact witness"}
+    assert reader_sources(None, {**standard, key: "exact witness"}) == {
+        **standard,
+        key: "exact witness",
+    }

@@ -22,12 +22,14 @@ MAX_PATCH_RECHECK = 2
 PHASE = "shortlist-mechanism"
 _NON_RUNTIME_TAG = re.compile(r"\[\s*(?:ci|build|docs?|tests?|release)\s*\]", re.I)
 _NON_RUNTIME_PREFIX = re.compile(
-    r"^\s*(?:\[[^\]\n]+\]\s*)*(?:ci|build|docs?|tests?|release)(?:\([^()\r\n]+\))?!?\s*:", re.I,
+    r"^\s*(?:\[[^\]\n]+\]\s*)*(?:ci|build|docs?|tests?|release)(?:\([^()\r\n]+\))?!?\s*:",
+    re.I,
 )
 _BACKPORT_TITLE = re.compile(r"\b(?:backport|cherry[- ]pick)\b", re.I)
 _NON_RUNTIME_WORK = re.compile(
     r"\b(?:CI|test)\s+(?:jobs?|images?|builds?|pipelines?|shards?)\b"
-    r"|\b(?:buildkite|doctest|git history|dependency downloads?)\b", re.I,
+    r"|\b(?:buildkite|doctest|git history|dependency downloads?)\b",
+    re.I,
 )
 _REMOVAL = re.compile(
     r"\b(?:avoid\w*|skip\w*|eliminat\w*|remov\w*|replace\w*|drop\w*|without|no longer|instead of)\b",
@@ -41,9 +43,12 @@ _WORK = re.compile(
 )
 _RECURRING = re.compile(
     r"\b(?:redundant|repeat\w*|each|every|per[- ](?:step|request|layer|token|rank)|"
-    r"once|again|across engine restarts|entire|full[- ]buffer|whole)\b", re.I,
+    r"once|again|across engine restarts|entire|full[- ]buffer|whole)\b",
+    re.I,
 )
-_VALIDATION = re.compile(r"\b(?:exact.head|passed|fails? against|regression|smoke|stand.in|mock)\b", re.I)
+_VALIDATION = re.compile(
+    r"\b(?:exact.head|passed|fails? against|regression|smoke|stand.in|mock)\b", re.I
+)
 _MOCK = re.compile(r"\b(?:mock\w*|stand[- ]in\w*|stub\w*|simulat\w*)\b", re.I)
 _TEST_COLUMN = re.compile(r"^(?:test(?: case)?|check|case|scenario)$", re.I)
 _RESULT_COLUMN = re.compile(r"\b(?:result|outcome|status)\b", re.I)
@@ -62,7 +67,8 @@ _PASSED_ARGUMENT = re.compile(
     re.I,
 )
 _PENDING_CHECK = re.compile(
-    r"\b(?:not run|not yet|did not|not passed|expected to|should|will|still pending)\b", re.I,
+    r"\b(?:not run|not yet|did not|not passed|expected to|should|will|still pending)\b",
+    re.I,
 )
 _FENCE = re.compile(r"(?ms)^ {0,3}(?:```|~~~).*?(?:^ {0,3}(?:```|~~~)[^\n]*|\Z)")
 _COMMAND = re.compile(r"^\s*(?:[-*]\s+)?(?:`+|\$\s*)?(?:pytest|python|uv run|bash|sh)\b", re.I)
@@ -108,7 +114,14 @@ class MechanismReply(Contract):
     id: NonEmptyText
     status: Literal["selected", "reserve"]
     path: Literal[
-        "startup", "scheduling", "compute", "cache_transfer", "response", "model_update", "non_runtime", "unknown"
+        "startup",
+        "scheduling",
+        "compute",
+        "cache_transfer",
+        "response",
+        "model_update",
+        "non_runtime",
+        "unknown",
     ]
     scope: Literal["source_path", "mock", "native_functional", "isolated_measurement", "unknown"]
     reason: NonEmptyText = Field(max_length=280)
@@ -125,20 +138,28 @@ def _observed_functional_result(text):
         for index, header in enumerate(headers[1:], 1):
             outcomes = [
                 _PASSED_ARGUMENT.sub("", row[index]).strip()
-                for row in rows if len(row) == len(headers) and row[0]
+                for row in rows
+                if len(row) == len(headers) and row[0]
             ]
-            if len(outcomes) != len(rows) or not any(_PASS_CELL.search(result) for result in outcomes):
+            if len(outcomes) != len(rows) or not any(
+                _PASS_CELL.search(result) for result in outcomes
+            ):
                 continue
             if _RESULT_COLUMN.search(header) or (
                 _TEST_COLUMN.fullmatch(headers[0])
-                and all(_PASS_CELL.search(result) or _OTHER_TEST_CELL.fullmatch(result) for result in outcomes)
+                and all(
+                    _PASS_CELL.search(result) or _OTHER_TEST_CELL.fullmatch(result)
+                    for result in outcomes
+                )
             ):
                 return True
     prose = _FENCE.sub("", text)
     return any(
-        _NAMED_CHECK.search(line) and _FUNCTIONAL_OUTCOME.search(_PASSED_ARGUMENT.sub("", line))
+        _NAMED_CHECK.search(line)
+        and _FUNCTIONAL_OUTCOME.search(_PASSED_ARGUMENT.sub("", line))
         and not _PENDING_CHECK.search(line)
-        for line in prose.splitlines() if not line.strip().startswith("|") and not _COMMAND.search(line)
+        for line in prose.splitlines()
+        if not line.strip().startswith("|") and not _COMMAND.search(line)
     )
 
 
@@ -157,8 +178,12 @@ def _scope_options(row):
 
 def _work_signal(text):
     return sum(
-        bool(_REMOVAL.search(line) and _WORK.search(line) and _RECURRING.search(line)
-             and not _NON_RUNTIME_WORK.search(line))
+        bool(
+            _REMOVAL.search(line)
+            and _WORK.search(line)
+            and _RECURRING.search(line)
+            and not _NON_RUNTIME_WORK.search(line)
+        )
         for line in re.split(r"\n|[.!?](?=\s)", text)
     )
 
@@ -170,9 +195,10 @@ def _bound_body(row, decision, read_source, cutoff):
             continue
         body = read_source(response, field)
         if (
-            isinstance(body, str) and len(body) <= MAX_SCAN_CHARS
+            isinstance(body, str)
+            and len(body) <= MAX_SCAN_CHARS
             and hashlib.sha256(body.encode()).hexdigest() == row["body_sha256"]
-            and body[citation.start:citation.end] == citation.quote
+            and body[citation.start : citation.end] == citation.quote
         ):
             return response, field, body
     return None
@@ -181,32 +207,46 @@ def _bound_body(row, decision, read_source, cutoff):
 def _packet(row, decision, source):
     response, field, body = source
     prepared = make_segments(
-        body, row["record_id"].split(":")[2], 5600, source_complete=None,
-        response_id=response, source_field=field,
+        body,
+        row["record_id"].split(":")[2],
+        5600,
+        source_complete=None,
+        response_id=response,
+        source_field=field,
     )
     excerpts = [
-        s for s in prepared["segments"]
+        s
+        for s in prepared["segments"]
         if s["kind"] in _MECHANISM_KINDS | {"verification"}
         and not s["text"].lstrip().startswith("<")
         and "Serving Benchmark Result" not in s["text"]
     ]
     mechanism = {
-        s["id"]: score for s in excerpts if s["kind"] in _MECHANISM_KINDS
+        s["id"]: score
+        for s in excerpts
+        if s["kind"] in _MECHANISM_KINDS
         and (score := _work_signal(s["text"]))
         and any(
-            c.response_id == response and c.source_field == field
-            and c.start < s["end"] and s["start"] < c.end
-            and body[c.start:c.end] == c.quote
+            c.response_id == response
+            and c.source_field == field
+            and c.start < s["end"]
+            and s["start"] < c.end
+            and body[c.start : c.end] == c.quote
             for c in decision.citations
         )
     }
     if not mechanism:
         return None
-    verification = any(s["kind"] == "verification" and _VALIDATION.search(s["text"]) for s in excerpts)
+    verification = any(
+        s["kind"] == "verification" and _VALIDATION.search(s["text"]) for s in excerpts
+    )
     excerpts.extend(local_comparison(body, response, field))
     return (not verification, -sum(mechanism.values()), row["record_id"]), {
-        "record_id": row["record_id"], "title": row["title"], "material_state": prepared["material_state"],
-        "segments": excerpts, "mechanism_spans": sorted(mechanism),
+        "record_id": row["record_id"],
+        "title": row["title"],
+        "material_state": prepared["material_state"],
+        "segments": excerpts,
+        "mechanism_spans": sorted(mechanism),
     }
 
 
@@ -225,7 +265,8 @@ def _excluded(row, receipt, decision, unresolved):
     if _NON_RUNTIME_TAG.search(row["title"]) or _NON_RUNTIME_PREFIX.search(row["title"]):
         return "non_runtime"
     if (
-        RELEASE_BRANCH.search(row["title"]) or _BACKPORT_TITLE.search(row["title"])
+        RELEASE_BRANCH.search(row["title"])
+        or _BACKPORT_TITLE.search(row["title"])
         or decision.reason.startswith("同一贡献已由")
     ):
         return "duplicate_or_release"
@@ -233,7 +274,16 @@ def _excluded(row, receipt, decision, unresolved):
 
 
 def recheck_mechanisms(
-    model, rows, decisions, receipts, read_source, validate, *, cutoff, unresolved=(), read_patch=None,
+    model,
+    rows,
+    decisions,
+    receipts,
+    read_source,
+    validate,
+    *,
+    cutoff,
+    unresolved=(),
+    read_patch=None,
 ):
     """Return only additional takeaways with bound, current inference-path evidence."""
     qualified, exclusions, patch_sources = [], {}, {}
@@ -247,7 +297,9 @@ def recheck_mechanisms(
             if source is None:
                 reason = "no_current_bound_body"
                 patch_rows[rid] = row
-            elif any(pattern.search(source[2]) for pattern in (BACKPORT_OF, _RELEASE_BACKPORT, REVERT_OF)):
+            elif any(
+                pattern.search(source[2]) for pattern in (BACKPORT_OF, _RELEASE_BACKPORT, REVERT_OF)
+            ):
                 reason = "duplicate_or_release"
             elif candidate := _packet(row, decision, source):
                 qualified.append(candidate)
@@ -268,11 +320,16 @@ def recheck_mechanisms(
                     exclusions[rid] = reason
                 continue
             patch_sources[rid] = patch.version
-            ordered.append({
-                "record_id": rid, "title": row["title"], "material_state": "archived_patch",
-                "archived_head": patch.version["head_sha"],
-                "segments": patch.segments, "mechanism_spans": [s["id"] for s in patch.segments],
-            })
+            ordered.append(
+                {
+                    "record_id": rid,
+                    "title": row["title"],
+                    "material_state": "archived_patch",
+                    "archived_head": patch.version["head_sha"],
+                    "segments": patch.segments,
+                    "mechanism_spans": [s["id"] for s in patch.segments],
+                }
+            )
             del exclusions[rid]
             room -= 1
     for row in ordered:
@@ -284,14 +341,20 @@ def recheck_mechanisms(
         reply = MechanismReply.model_validate(raw)
         if reply.status == "selected":
             patch_only = row["record_id"] in patch_sources
-            runtime_path = reply.path in _RUNTIME_PATHS or (patch_only and reply.path == "model_update")
+            runtime_path = reply.path in _RUNTIME_PATHS or (
+                patch_only and reply.path == "model_update"
+            )
             if not runtime_path or reply.scope == "unknown":
-                raise ValueError("Mechanism selection requires a supported inference runtime path and scope")
+                raise ValueError(
+                    "Mechanism selection requires a supported inference runtime path and scope"
+                )
             if not set(row["mechanism_spans"]).intersection(reply.evidence):
                 raise ValueError("Mechanism selection requires the quoted removal of work")
             if patch_only and reply.scope != "source_path":
                 raise ValueError("Archived code only supports the source path")
-            if reply.scope != "source_path" and not set(row["scope_options"].get(reply.scope, ())).intersection(
+            if reply.scope != "source_path" and not set(
+                row["scope_options"].get(reply.scope, ())
+            ).intersection(
                 reply.evidence,
             ):
                 if reply.scope == "isolated_measurement":
@@ -299,19 +362,24 @@ def recheck_mechanisms(
                 raise ValueError("The cited verification does not support the declared scope")
         decision = validate(row, reply.model_dump(exclude={"path", "scope"}))
         details[row["record_id"]] = {
-            "path": reply.path, "scope": reply.scope if reply.status == "selected" else "unknown",
+            "path": reply.path,
+            "scope": reply.scope if reply.status == "selected" else "unknown",
         }
         if reply.status == "selected" and reply.scope == "isolated_measurement":
             details[row["record_id"]]["scope_citation"] = _citation(row, "local-scope")
         return decision
 
-    prompt = PROMPT + PATCH_RULES if any(row["record_id"] in patch_sources for row in chosen) else PROMPT
+    prompt = (
+        PROMPT + PATCH_RULES if any(row["record_id"] in patch_sources for row in chosen) else PROMPT
+    )
     reviewed = model.run(chosen, PHASE, rules=(prompt, check), retry=False) if chosen else {}
     return {rid: item for rid, item in reviewed.items() if item.status == "selected"}, {
         "reviewed": [row["record_id"] for row in chosen],
-        "budget_stopped": [row["record_id"] for row in ordered[len(chosen):]],
+        "budget_stopped": [row["record_id"] for row in ordered[len(chosen) :]],
         "excluded": exclusions,
         "unresolved": sorted({row["record_id"] for row in chosen} - reviewed.keys()),
-        "decisions": {rid: {**item.model_dump(mode="json"), **details[rid]} for rid, item in reviewed.items()},
+        "decisions": {
+            rid: {**item.model_dump(mode="json"), **details[rid]} for rid, item in reviewed.items()
+        },
         **({"patch_sources": patch_sources} if patch_sources else {}),
     }

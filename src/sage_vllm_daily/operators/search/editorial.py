@@ -427,16 +427,27 @@ def _wire(row):
             {k: item[k] for k in ("id", "record_id", "day", "summary")} for item in row["prior"]
         ]
     for key in (
-        "file_scope", "body_already_reported", "history_incomplete", "shortlist_context", "mechanism_spans",
-        "archived_head", "scope_options",
+        "file_scope",
+        "body_already_reported",
+        "history_incomplete",
+        "shortlist_context",
+        "mechanism_spans",
+        "archived_head",
+        "scope_options",
     ):
         if key in row:
             result[key] = row[key]
     if context := result.get("shortlist_context"):
         if (prior := context.get("prior")) and (evidence := prior.get("evidence")):
-            result["shortlist_context"] = {**context, "prior": {**prior, "evidence": {
-                key: value for key, value in evidence.items() if key != "response_id"
-            }}}
+            result["shortlist_context"] = {
+                **context,
+                "prior": {
+                    **prior,
+                    "evidence": {
+                        key: value for key, value in evidence.items() if key != "response_id"
+                    },
+                },
+            }
     return result
 
 
@@ -582,7 +593,10 @@ class CompactScreen:
                             "有多段证据也只写一个判断，引用一个最直接的原文段。"
                         )
                     correction += "\n上一轮问题：" + json.dumps(
-                        {f"p{i}": retry_details[row["record_id"]] for i, row in enumerate(batch, 1)},
+                        {
+                            f"p{i}": retry_details[row["record_id"]]
+                            for i, row in enumerate(batch, 1)
+                        },
                         ensure_ascii=False,
                     )
                 raw = (
@@ -818,7 +832,9 @@ def recheck_runtime_exclusions(model, rows, decisions, history, *, bodies=None):
             proposals.append((not (prior_changed or omitted_cue), row))
     proposals.sort(key=lambda pair: pair[0])
     checked = proposals[:MAX_REVIEW_ITEMS]
-    answers = model.run([row for _, row in checked], "runtime-recheck", rules=(RUNTIME_RECHECK_PROMPT, _relevance))
+    answers = model.run(
+        [row for _, row in checked], "runtime-recheck", rules=(RUNTIME_RECHECK_PROMPT, _relevance)
+    )
     recovered = []
     for rid, answer in answers.items():
         if answer["verdict"] == "relevant" and answer["outcome"] == "judged":

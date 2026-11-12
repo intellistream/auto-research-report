@@ -35,9 +35,15 @@ _CHINESE_DECIMAL = re.compile(rf"{_CHINESE_INTEGER}点[零一二三四五六七�
 _TRIAL_REFERENCE = re.compile(r"^(?:这组|该组|该|上述|前述)(?:结果|数据|读数|对照|实测|实验|测试)")
 _DISPLAY_METRIC = re.compile(r"吞吐|时延|延迟|等待|耗时|\b(?:TTFT|TPOT|ITL)\b", re.I)
 _METRIC_HEADER = re.compile(r"\b(?:throughput|latency|TTFT|TPOT|ITL|QPS)\b", re.I)
-_COMPARISON_ARM = re.compile(r"\b(?:baseline|candidate|enabled|disabled|before|after|control|patched|main)\b", re.I)
-_SETUP_SPLIT = re.compile(r"(?im)^#{1,6}\s*(?:another|separate|accuracy|gsm8k|evaluation|offline)\b")
-_ELAPSED_COLUMN = re.compile(r"(?:e2e |end to end |request |total )?(?:latency|elapsed time|total time)(?: \((s|ms|us)\))?")
+_COMPARISON_ARM = re.compile(
+    r"\b(?:baseline|candidate|enabled|disabled|before|after|control|patched|main)\b", re.I
+)
+_SETUP_SPLIT = re.compile(
+    r"(?im)^#{1,6}\s*(?:another|separate|accuracy|gsm8k|evaluation|offline)\b"
+)
+_ELAPSED_COLUMN = re.compile(
+    r"(?:e2e |end to end |request |total )?(?:latency|elapsed time|total time)(?: \((s|ms|us)\))?"
+)
 _GENERATED_COLUMN = re.compile(r"output (?:len|length|tokens)|generated (?:len|length|tokens)")
 _ARM_COLUMN = re.compile(r"code|implementation|variant")
 _ELAPSED_SETUP_COLUMN = re.compile(
@@ -52,17 +58,24 @@ _OUTPUT_CHANGE = re.compile(
     re.I,
 )
 _DURATION_SCALE = {"s": Decimal(1000), "ms": Decimal(1), "us": Decimal("0.001")}
-_KERNEL_PROFILE = re.compile(r"\b(?:kernel profile|per[- ]kernel (?:profile|timing)|profile of individual kernels)\b", re.I)
+_KERNEL_PROFILE = re.compile(
+    r"\b(?:kernel profile|per[- ]kernel (?:profile|timing)|profile of individual kernels)\b", re.I
+)
 _PROFILE_PER_FORWARD = re.compile(r"\bGPU\s+([uµμ]s|ms|s)\s+per (?:forward|step)\b", re.I)
 _PROFILE_TOTAL = re.compile(r"(?:total|overall|all kernels|full forward)(?:[ \t].*)?", re.I)
 _PROFILE_BEFORE = re.compile(r"(?:^|,\s*)(?:main|baseline|before)$", re.I)
 _PROFILE_AFTER = re.compile(r"(?:this PR|after|candidate)", re.I)
 _PROFILE_VALUE = re.compile(r"\d{1,9}(?:\.\d{1,6})?")
 _DISPLAY_WHOLE_TRIAL = re.compile(
-    r"服务端|整机|端到端|单次请求|(?:每(?:次)?|单次|整个|完整)(?:模型)?\s*(?:前向|forward)", re.I,
+    r"服务端|整机|端到端|单次请求|(?:每(?:次)?|单次|整个|完整)(?:模型)?\s*(?:前向|forward)",
+    re.I,
 )
-_DISPLAY_LOCAL_TRIAL = re.compile(r"内核|算子|分项|局部(?:时间|耗时|计时|测量)|输入准备(?:耗时|时间)")
-_LOCAL_PER_FORWARD = re.compile(r"(?:内核|算子)(?:的)?(?:在|按)?(?:每(?:次)?|单次)前向(?:中|内)?[^，。]{0,12}$")
+_DISPLAY_LOCAL_TRIAL = re.compile(
+    r"内核|算子|分项|局部(?:时间|耗时|计时|测量)|输入准备(?:耗时|时间)"
+)
+_LOCAL_PER_FORWARD = re.compile(
+    r"(?:内核|算子)(?:的)?(?:在|按)?(?:每(?:次)?|单次)前向(?:中|内)?[^，。]{0,12}$"
+)
 _DISPLAY_TIME_DELTA = re.compile(
     r"(?:省(?:下|去)?|节省|减少|缩短|降低|少)\s*(?:了\s*)?(?:约\s*)?"
     r"(?P<first>\d{1,5}(?:\.\d{1,6})?)\s*"
@@ -82,13 +95,23 @@ class _Axis:
 
 
 _AXES = (
-    _Axis(r"(?:p\s+)?max num batched tokens|batch token (?:cap|limit)",
-          "批处理词元上限", r"批处理(?:词元)?上限|每批词元上限|max_num_batched_tokens", "上限"),
+    _Axis(
+        r"(?:p\s+)?max num batched tokens|batch token (?:cap|limit)",
+        "批处理词元上限",
+        r"批处理(?:词元)?上限|每批词元上限|max_num_batched_tokens",
+        "上限",
+    ),
     _Axis(r"batch(?: size)?", "批大小", r"批大小|批次大小|批量|batch size"),
-    _Axis(r"concurrency|concurrent requests|requests in flight", "并发数",
-          r"并发(?:请求数|数|度)?|在途请求数|concurrency"),
-    _Axis(r"context(?: length| len)?|sequence length|seq len", "上下文长度",
-          r"上下文(?:长度|词元数)?|序列长度|context length"),
+    _Axis(
+        r"concurrency|concurrent requests|requests in flight",
+        "并发数",
+        r"并发(?:请求数|数|度)?|在途请求数|concurrency",
+    ),
+    _Axis(
+        r"context(?: length| len)?|sequence length|seq len",
+        "上下文长度",
+        r"上下文(?:长度|词元数)?|序列长度|context length",
+    ),
     _Axis(r"input(?: length| len| tokens)?", "输入长度", r"输入(?:长度|词元数)|input length"),
     _Axis(r"output(?: length| len| tokens)?", "输出长度", r"输出(?:长度|词元数)|output length"),
     _Axis(r"tp|tensor parallel(?: size)?", "张量并行度", r"张量并行度?|\bTP\b"),
@@ -125,12 +148,21 @@ def _tables(citation, *, min_rows=4):
         if comparison["kind"] != "table":
             continue
         quote = comparison["text"].rstrip("\r\n")
-        rows = [[_cell(cell) for cell in line.strip().strip("|").split("|")] for line in quote.splitlines()]
+        rows = [
+            [_cell(cell) for cell in line.strip().strip("|").split("|")]
+            for line in quote.splitlines()
+        ]
         if len(rows) >= min_rows + 2 and all(len(row) == len(rows[0]) for row in rows):
-            yield rows[0], rows[2:], {
-                "source_id": citation["source_id"], "start": comparison["start"],
-                "end": comparison["start"] + len(quote), "quote": quote,
-            }
+            yield (
+                rows[0],
+                rows[2:],
+                {
+                    "source_id": citation["source_id"],
+                    "start": comparison["start"],
+                    "end": comparison["start"] + len(quote),
+                    "quote": quote,
+                },
+            )
 
 
 def _profile_deltas(catalog):
@@ -145,12 +177,17 @@ def _profile_deltas(catalog):
         for columns, rows, table in _tables(result, min_rows=1):
             if columns[0].casefold() not in {"kernel", "operator"}:
                 continue
-            pairs = [i for i in range(1, len(columns) - 1)
-                     if _PROFILE_BEFORE.search(columns[i]) and _PROFILE_AFTER.fullmatch(columns[i + 1])]
+            pairs = [
+                i
+                for i in range(1, len(columns) - 1)
+                if _PROFILE_BEFORE.search(columns[i]) and _PROFILE_AFTER.fullmatch(columns[i + 1])
+            ]
             for row in rows:
                 deltas = [
-                    (Decimal(row[i]) - Decimal(row[i + 1])) * scale for i in pairs
-                    if _PROFILE_VALUE.fullmatch(row[i]) and _PROFILE_VALUE.fullmatch(row[i + 1])
+                    (Decimal(row[i]) - Decimal(row[i + 1])) * scale
+                    for i in pairs
+                    if _PROFILE_VALUE.fullmatch(row[i])
+                    and _PROFILE_VALUE.fullmatch(row[i + 1])
                     and Decimal(row[i]) > Decimal(row[i + 1])
                 ]
                 if deltas and 0 < len(row[0]) <= 140:
@@ -165,17 +202,24 @@ def profiled_component_conflict(display, catalog):
     for match in _CLAUSE.finditer(display):
         clause = match[0]
         for delta in _DISPLAY_TIME_DELTA.finditer(clause):
-            context = clause[:delta.start()]
+            context = clause[: delta.start()]
             broad = list(_DISPLAY_WHOLE_TRIAL.finditer(context))
-            if not broad or _DISPLAY_LOCAL_TRIAL.search(context[broad[-1].end():]) or _LOCAL_PER_FORWARD.search(context):
+            if (
+                not broad
+                or _DISPLAY_LOCAL_TRIAL.search(context[broad[-1].end() :])
+                or _LOCAL_PER_FORWARD.search(context)
+            ):
                 continue
             unit = delta["unit"].lower()
             scale = _DURATION_SCALE[_TIME_UNITS.get(unit, unit)]
-            amounts = [extract_numbers(value)[0] for value in (delta["first"], delta["last"]) if value]
+            amounts = [
+                extract_numbers(value)[0] for value in (delta["first"], delta["last"]) if value
+            ]
             if len(amounts) == 2 and amounts[0].value >= amounts[1].value:
                 continue
             rows = [
-                (name, setup, table) for name, times, setup, table in profiles
+                (name, setup, table)
+                for name, times, setup, table in profiles
                 if all(any(_rounded(time / scale, amount) for time in times) for amount in amounts)
             ]
             if len(rows) != 1 or _PROFILE_TOTAL.fullmatch(rows[0][0]):
@@ -193,7 +237,8 @@ def profiled_component_conflict(display, catalog):
 def _metric_pairs(locator):
     for header, rows, citation in _tables(locator, min_rows=1):
         if (
-            len(header) < 3 or header[0].casefold() != "metric"
+            len(header) < 3
+            or header[0].casefold() != "metric"
             or not all(_COMPARISON_ARM.search(arm) for arm in header[1:3])
         ):
             continue
@@ -211,10 +256,14 @@ def _metric_pairs(locator):
 
 def _configured_trial_pairs(catalog):
     setup = None
-    steady_sources = {row["source_id"] for row in catalog.values() if _STEADY_CONCURRENCY.search(row["quote"])}
+    steady_sources = {
+        row["source_id"] for row in catalog.values() if _STEADY_CONCURRENCY.search(row["quote"])
+    }
     for index, locator in enumerate(catalog.values()):
         quote = locator["quote"]
-        if setup and (setup[0] != locator["source_id"] or index - setup[1] > 5 or _SETUP_SPLIT.search(quote)):
+        if setup and (
+            setup[0] != locator["source_id"] or index - setup[1] > 5 or _SETUP_SPLIT.search(quote)
+        ):
             setup = None
         if locator["source_id"] in steady_sources:
             continue
@@ -232,30 +281,46 @@ def configured_concurrency_conflict(display, catalog):
     if not (claim := _FIXED_CONCURRENCY.search(display)):
         return None
     spans = list(re.finditer(r"[^。！？\n]+[。！？]?", display))
-    index = next(i for i, sentence in enumerate(spans) if sentence.start() <= claim.start() < sentence.end())
+    index = next(
+        i for i, sentence in enumerate(spans) if sentence.start() <= claim.start() < sentence.end()
+    )
     measurement = spans[index][0].strip()
     if index and _TRIAL_REFERENCE.search(measurement):
         measurement = spans[index - 1][0]
     if not _DISPLAY_METRIC.search(measurement) or not re.search(r"由|从|→", measurement):
         return None
     quantities = _numbers(measurement) | {
-        _canonical_chinese_quantity("", match[0]) for match in _CHINESE_DECIMAL.finditer(measurement)
+        _canonical_chinese_quantity("", match[0])
+        for match in _CHINESE_DECIMAL.finditer(measurement)
     }
     values = {Decimal(number) for number in quantities if re.fullmatch(r"\d+(?:\.\d+)?", number)}
-    cap = int(claim["value"] if claim["value"].isdecimal() else _canonical_chinese_quantity("", claim["value"]))
-    matched = [(setup, result) for value, pairs, setup, result in _configured_trial_pairs(catalog)
-               if cap == value and any(pair <= values for pair in pairs)]
+    cap = int(
+        claim["value"]
+        if claim["value"].isdecimal()
+        else _canonical_chinese_quantity("", claim["value"])
+    )
+    matched = [
+        (setup, result)
+        for value, pairs, setup, result in _configured_trial_pairs(catalog)
+        if cap == value and any(pair <= values for pair in pairs)
+    ]
     if len(matched) != 1 or len(list(_FIXED_CONCURRENCY.finditer(display))) != 1:
         return None
     return ConcurrencyCapIssue(
-        claim[0], display[:claim.start()] + f"并发上限为{claim['value']}" + display[claim.end():], matched[0],
+        claim[0],
+        display[: claim.start()] + f"并发上限为{claim['value']}" + display[claim.end() :],
+        matched[0],
     )
 
 
 def _columns(header):
     normalized = [re.sub(r"[\s_-]+", " ", value.casefold()) for value in header]
-    axes = [(index, axis) for index, value in enumerate(normalized)
-            for axis in _AXES if re.fullmatch(axis.header, value)]
+    axes = [
+        (index, axis)
+        for index, value in enumerate(normalized)
+        for axis in _AXES
+        if re.fullmatch(axis.header, value)
+    ]
     groups = [index for index, value in enumerate(normalized) if _GROUP.fullmatch(value)]
     deltas = [index for index, value in enumerate(normalized) if _DELTA.fullmatch(value)]
     if (
@@ -273,8 +338,14 @@ def _elapsed_output_pairs(citations):
             columns = [re.sub(r"[\s_-]+", " ", cell.casefold()) for cell in header]
             arms = [i for i, column in enumerate(columns) if _ARM_COLUMN.fullmatch(column)]
             lengths = [i for i, column in enumerate(columns) if _GENERATED_COLUMN.fullmatch(column)]
-            elapsed = [(i, match[1]) for i, column in enumerate(columns) if (match := _ELAPSED_COLUMN.fullmatch(column))]
-            setup = [i for i, column in enumerate(columns) if _ELAPSED_SETUP_COLUMN.fullmatch(column)]
+            elapsed = [
+                (i, match[1])
+                for i, column in enumerate(columns)
+                if (match := _ELAPSED_COLUMN.fullmatch(column))
+            ]
+            setup = [
+                i for i, column in enumerate(columns) if _ELAPSED_SETUP_COLUMN.fullmatch(column)
+            ]
             if len(arms) != 1 or len(lengths) != 1 or len(elapsed) != 1 or not setup:
                 continue
             before_after = defaultdict(list)
@@ -289,9 +360,13 @@ def _elapsed_output_pairs(citations):
                     continue
                 measurement = readings[0]
                 if scale := _DURATION_SCALE.get(measurement.unit or unit):
-                    before_after[tuple(row[i] for i in setup)].append((
-                        bool(_BEFORE.fullmatch(arm)), measurement.value * scale, int(length),
-                    ))
+                    before_after[tuple(row[i] for i in setup)].append(
+                        (
+                            bool(_BEFORE.fullmatch(arm)),
+                            measurement.value * scale,
+                            int(length),
+                        )
+                    )
             for matched in before_after.values():
                 if len(matched) != 2 or matched[0][0] == matched[1][0]:
                     continue
@@ -311,18 +386,26 @@ def missing_elapsed_output_scope(display, citations):
     for index, clause in enumerate(clauses):
         if not _ELAPSED_RESULT.search(clause):
             continue
-        times = tuple(value.value * _DURATION_SCALE[value.unit] for value in extract_numbers(clause)
-                      if value.unit in _DURATION_SCALE)
-        matches = {(lengths, cite["source_id"], cite["start"]): cite for times_pair, lengths, cite in pairs
-                   if times == times_pair}
+        times = tuple(
+            value.value * _DURATION_SCALE[value.unit]
+            for value in extract_numbers(clause)
+            if value.unit in _DURATION_SCALE
+        )
+        matches = {
+            (lengths, cite["source_id"], cite["start"]): cite
+            for times_pair, lengths, cite in pairs
+            if times == times_pair
+        }
         if len(matches) != 1:
             continue
         (lengths, _, _), citation = next(iter(matches.items()))
         context = clause
         if index + 1 < len(clauses) and _TRIAL_REFERENCE.match(clauses[index + 1]):
             context += "。" + clauses[index + 1]
-        if any(tuple(int(value.replace(",", "")) for value in match.groups()) == lengths
-               for match in _OUTPUT_CHANGE.finditer(context)):
+        if any(
+            tuple(int(value.replace(",", "")) for value in match.groups()) == lengths
+            for match in _OUTPUT_CHANGE.finditer(context)
+        ):
             continue
         return (
             f"这组前后时延的输出长度从 {lengths[0]:,} 变为 {lengths[1]:,}。"
@@ -359,15 +442,20 @@ def _table_pairs(citations):
                     readings = frozenset((group_values[left], group_values[right]))
                     if len(readings) != 2 or not all(readings):
                         continue
-                    if any(other != scope and {left, right} <= values.keys()
-                           for other, values in by_setting.items()):
+                    if any(
+                        other != scope and {left, right} <= values.keys()
+                        for other, values in by_setting.items()
+                    ):
                         yield readings, axis, scope, table_citation, (left, right)
 
 
 def _scope_values(clause, names):
     return {
-        str(int(value)) for value in re.findall(
-            rf"(?:{names})\s*(?:为|是|等于|[：:=])?\s*(\d{{1,9}})(?![\d.kmb]|\s*[%％])", clause, re.I,
+        str(int(value))
+        for value in re.findall(
+            rf"(?:{names})\s*(?:为|是|等于|[：:=])?\s*(\d{{1,9}})(?![\d.kmb]|\s*[%％])",
+            clause,
+            re.I,
         )
     }
 
@@ -401,8 +489,10 @@ def _display_names_scope(clauses, index, axis, value):
             or (
                 re.fullmatch(
                     rf"(?:在)?(?:{axis.names})\s*(?:为|是|等于|[：:=])?\s*\d+\s*(?:时|下|的条件下)",
-                    previous, re.I,
-                ) and not _OTHER_TRIAL.search(clause)
+                    previous,
+                    re.I,
+                )
+                and not _OTHER_TRIAL.search(clause)
             )
         ):
             return True
@@ -415,12 +505,13 @@ def _display_names_scope(clauses, index, axis, value):
 
 def _names_same_groups(clauses, index, names):
     def names_both(clause):
-        return all(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", clause, re.I | re.ASCII) for name in names)
+        return all(
+            re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", clause, re.I | re.ASCII)
+            for name in names
+        )
 
     clause = clauses[index]
-    return names_both(clause) or (
-        index > 0 and "分别" in clause and names_both(clauses[index - 1])
-    )
+    return names_both(clause) or (index > 0 and "分别" in clause and names_both(clauses[index - 1]))
 
 
 def _qualify_clause(display, clause, axis, value):
@@ -435,8 +526,11 @@ def unbound_table_scope(fact, display, citations):
     """Return a uniquely identified setting lost from the displayed result clause."""
     fact_clauses = [part.group().strip() for part in _CLAUSE.finditer(fact)]
     displayed_clauses = [part.group().strip() for part in _CLAUSE.finditer(display)]
-    displayed_pairs = {index: values for index, clause in enumerate(displayed_clauses)
-                       if len(values := _readings(clause)) == 2}
+    displayed_pairs = {
+        index: values
+        for index, clause in enumerate(displayed_clauses)
+        if len(values := _readings(clause)) == 2
+    }
     if not displayed_pairs:
         return None
     fact_readings = [(clause, _readings(clause)) for clause in fact_clauses]
@@ -447,18 +541,30 @@ def unbound_table_scope(fact, display, citations):
         if len(scopes) != 1:
             continue
         (axis, value), candidates = next(iter(scopes.items()))
-        stated_in_fact = any(readings == values and _fact_names_scope(clause, axis, value)
-                             for clause, values in fact_readings)
+        stated_in_fact = any(
+            readings == values and _fact_names_scope(clause, axis, value)
+            for clause, values in fact_readings
+        )
         for index, values in displayed_pairs.items():
             if readings != values or _display_names_scope(displayed_clauses, index, axis, value):
                 continue
-            citation = next((ref for ref, names in candidates if stated_in_fact or (
-                not fact and _names_same_groups(displayed_clauses, index, names)
-            )), None)
+            citation = next(
+                (
+                    ref
+                    for ref, names in candidates
+                    if stated_in_fact
+                    or (not fact and _names_same_groups(displayed_clauses, index, names))
+                ),
+                None,
+            )
             if citation:
                 clause = displayed_clauses[index]
                 return TableScopeIssue(
                     f"这两项百分比来自{axis.label}为 {value} 的同一组表格对照。请将该条件明确归给这组读数。",
-                    citation, clause, axis.label, value, _qualify_clause(display, clause, axis, value),
+                    citation,
+                    clause,
+                    axis.label,
+                    value,
+                    _qualify_clause(display, clause, axis, value),
                 )
     return None

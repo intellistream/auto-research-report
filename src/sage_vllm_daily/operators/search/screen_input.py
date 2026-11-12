@@ -518,7 +518,8 @@ def measurement_comparisons(text: str, start: int, *, include_relative: bool = F
                 values = list(MEASURED_VALUE.finditer(sentence))
                 paired = len(values) >= 2 and _COMPARISON.search(sentence)
                 relative = (
-                    include_relative and not _PROJECTED_RESULT.search(sentence)
+                    include_relative
+                    and not _PROJECTED_RESULT.search(sentence)
                     and any(_NAMED_COMPARATIVE.match(sentence, value.end()) for value in values)
                 )
                 if not (paired or relative):

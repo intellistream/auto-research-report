@@ -238,8 +238,8 @@ def test_archive_recheck_can_bind_a_measured_delta_against_an_explicit_baseline(
     assert not measurement_comparisons(body, 4)
     (found,) = measurement_comparisons(body, 4, include_relative=True)
     assert found["kind"] == "relative_delta"
-    assert found["text"] == body[:body.index(" We expect")]
-    assert body[found["start"] - 4:found["end"] - 4] == found["text"]
+    assert found["text"] == body[: body.index(" We expect")]
+    assert body[found["start"] - 4 : found["end"] - 4] == found["text"]
 
 
 def test_keeps_crlf_list_and_table_units_with_source_coordinates():

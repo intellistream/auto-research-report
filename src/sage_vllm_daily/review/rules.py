@@ -161,7 +161,9 @@ def _assertions(text: str, profile: ReportProfile) -> list[str]:
             # A later latency label cannot qualify a cache counter or a size
             # in another clause. Keep same-unit comparisons together.
             dimensions = {
-                frozenset(_canonical(n)[0] for n in extract_numbers(part) if n.unit not in {"", "%", "x"})
+                frozenset(
+                    _canonical(n)[0] for n in extract_numbers(part) if n.unit not in {"", "%", "x"}
+                )
                 for part in clauses
             } - {frozenset()}
             if len(dimensions) > 1:
@@ -229,8 +231,11 @@ _CELL_DELTA = re.compile(r"\s+\([+-]?\d+(?:\.\d+)?\s*[%％]\)\s*$")
 
 def _row_measurement(header, cells, profile):
     label = next(
-        (cells[i] for i, heading in enumerate(header)
-         if i < len(cells) and _TABLE_METRIC.fullmatch(heading.strip("`* "))),
+        (
+            cells[i]
+            for i, heading in enumerate(header)
+            if i < len(cells) and _TABLE_METRIC.fullmatch(heading.strip("`* "))
+        ),
         "",
     )
     units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(label)}
@@ -401,10 +406,18 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
                 _Pair(before, after, _metric(prefix, profile) or _metric(sentence, profile))
             )
     for row in _table_cells(text, profile):
-        before = [(n, m) for h, n, m in row if _TABLE_BASELINE.fullmatch(h.strip("`* "))
-                  or re.search(r"\bbefore\b|\bbaseline\b", h, re.I)]
-        after = [(n, m) for h, n, m in row if _TABLE_PATCH.fullmatch(h.strip("`* "))
-                 or re.search(r"\bafter\b|\bpatched\b", h, re.I)]
+        before = [
+            (n, m)
+            for h, n, m in row
+            if _TABLE_BASELINE.fullmatch(h.strip("`* "))
+            or re.search(r"\bbefore\b|\bbaseline\b", h, re.I)
+        ]
+        after = [
+            (n, m)
+            for h, n, m in row
+            if _TABLE_PATCH.fullmatch(h.strip("`* "))
+            or re.search(r"\bafter\b|\bpatched\b", h, re.I)
+        ]
         if len(before) == len(after) == 1:
             b, bm = before[0]
             a, am = after[0]
@@ -505,7 +518,9 @@ _SERVICE_BENCHMARK = re.compile(
 _MICRO_HEADING = re.compile(
     r"(?im)^\s*(?:#{1,6}\s+|\*\*)[^\r\n]*(?:micro.?benchmark|kernel.benchmark|算子|微基准)"
 )
-_COMPONENT_BENCHMARK = re.compile(r"\bmicro[- ]?benchmark\b|operator.level|微基准|算子级(?:测试|对照|测量)", re.I)
+_COMPONENT_BENCHMARK = re.compile(
+    r"\bmicro[- ]?benchmark\b|operator.level|微基准|算子级(?:测试|对照|测量)", re.I
+)
 _COMPONENT_INPUT = re.compile(
     r"\b(?:hidden(?:[ _-]size)?|(?:input|tensor|matrix) shape|matrix dimensions|"
     r"elements|vector length|head dim)\s*(?:[:=]|\d)|张量形状|隐藏维度",
@@ -679,9 +694,9 @@ def _has_data(text: str, profile: ReportProfile, metric: str | None = None) -> b
 
 def _service_table_has_data(text, profile, metric):
     for match in _MARKDOWN_TABLE.finditer(text):
-        context = text[max(0, match.start() - 1600):match.start()]
+        context = text[max(0, match.start() - 1600) : match.start()]
         bench = next(reversed(list(_SERVICE_BENCHMARK.finditer(context))), None)
-        if not bench or _MICRO_HEADING.search(context[bench.end():]):
+        if not bench or _MICRO_HEADING.search(context[bench.end() :]):
             continue
         if any(
             label is not None and _compatible(metric, label)
@@ -708,9 +723,9 @@ def _low_level_evidence(text: str, profile: ReportProfile) -> bool:
 
 def _standalone_component_benchmark(claim, texts, profile):
     """A source with operator inputs can define a test without naming a model."""
-    if (
-        not _COMPONENT_BENCHMARK.search(claim)
-        or any(_HIGH_LEVEL.search(sentence) and not _negated(sentence) for sentence in _assertions(claim, profile))
+    if not _COMPONENT_BENCHMARK.search(claim) or any(
+        _HIGH_LEVEL.search(sentence) and not _negated(sentence)
+        for sentence in _assertions(claim, profile)
     ):
         return False
     return any(
@@ -1139,7 +1154,9 @@ def rule_review(
                     (legacy and _standalone_component_benchmark(label, texts, profile))
                     or any(
                         re.search(
-                            r"\bno model evaluation\b|\bmodel.free\b|不涉及模型|无需模型", text, re.I
+                            r"\bno model evaluation\b|\bmodel.free\b|不涉及模型|无需模型",
+                            text,
+                            re.I,
                         )
                         for text in texts
                     )
@@ -1271,12 +1288,20 @@ def rule_review(
             if (low_level or denied_scope) and _HIGH_LEVEL.search(sentence):
                 metric = _metric(sentence, profile)
                 high_evidence = any(
-                    _HIGH_LEVEL.search(s) and not _negated(s)
-                    and _compatible(metric, _metric(s, profile)) and _has_data(s, profile)
-                    for t in texts for s in _assertions(t, profile)
+                    _HIGH_LEVEL.search(s)
+                    and not _negated(s)
+                    and _compatible(metric, _metric(s, profile))
+                    and _has_data(s, profile)
+                    for t in texts
+                    for s in _assertions(t, profile)
                 ) or any(_service_table_has_data(t, profile, metric) for t in texts)
                 if not high_evidence:
-                    add(field, f"算子/微基准证据不能支持服务级结论：{sentence}", "overclaim", "major")
+                    add(
+                        field,
+                        f"算子/微基准证据不能支持服务级结论：{sentence}",
+                        "overclaim",
+                        "major",
+                    )
             if _gain(sentence, profile):
                 if _ASCEND.search(sentence) and not any(
                     _ascend_experiment(t, profile) for t in texts
