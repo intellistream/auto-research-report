@@ -1,8 +1,6 @@
 # Auto Research Report
 
-基于 SAGE 的 vLLM / vLLM-Ascend 推理性能优化日报工具。采集包入口先用当日事件筛出 PR，再把同一批次的同一 PR 聚合为一张版本明确的卡片；旧快照入口仍按事件生成卡片。系统整理优化方法、性能结果及适用条件，经过审查后生成日报草稿。
-
-有问题的分析会被打回补查和重写，再次接受审查；通过后用于组稿，仍无法确认的内容保留在“待核实”栏。循环受轮数和预算限制，最终草稿仍需人工审核。`run --collect` 一条命令完成采集与首次分析（`SearchEvents`），`run --collection` 可复用已有采集包，默认 `run --input` 仍走快照链；旧 `collect` 命令与迁移边界见[Collect 兼容说明](docs/compatibility/collect.md)。
+基于 SAGE 的 vLLM / vLLM Ascend 推理性能优化日报工具。v2.0 按北京时间自然日筛选两仓当天合入的 PR，按合入版本取材、逐卡审查，生成十一章 Word。每条 PR 写「问题、优化方法、效果与边界」，第一章归纳当天主要工作。日报发前复核关键选题和事实。
 
 ## 接口文档与示例同步（强制）
 
@@ -12,8 +10,8 @@
 
 ## 当前能力
 
-- **SAGE 数据流**：用 `LocalEnvironment` 执行从快照输入到草稿保存的流程；审查、补查、重写是三个独立算子，通过反馈边进入下一轮审查。
-- **自动审查与放行**：规则审查（零 token）+ LLM 审查；两层都没有 blocker / major 才放行。五种守卫防止死循环：连续相同问题、内容振荡、补查无新证据、单卡预算、轮数上限。未放行的卡进入日报“待核实”栏，不进入结论。
+- **SAGE 数据流**：编排采集、卡片分析与审查。审查、补查、重写是独立算子，返工卡沿反馈边回到下一轮审查。
+- **自动审查与放行**：规则审查（零 token）+ LLM 审查；两层都没有 blocker / major 才放行。五种守卫防止死循环：连续相同问题、内容振荡、补查无新证据、单卡预算、轮数上限。直接写作路径对实际入稿文字另做原文核对，待处理原因记录在运行台账。
 - **定向补查**：按审查问题读取 GitHub PR 的 diff、评论、关联 issue，以及 arXiv 论文的章节和表格。
 - **兼容采集入口**：`collect` 可采集 GitHub PR 与 arXiv 论文（GitHub 只发现**报告窗口内合并**的 PR，半开区间，默认 `Asia/Shanghai`），共享预算、归档和离线回放；`run --collect` 已可采集并分析 GitHub 事件，arXiv 论文尚未进入日报主链。使用方式见[兼容说明](docs/compatibility/collect.md)。
 - **可追溯**：每次运行保存证据卡、结构化报告、逐轮审查日志和模型调用 trace。
@@ -21,13 +19,54 @@
 
 所有输出都是**待人工审核的草稿**。精确引用校验不能替代事实审核。
 
+## v2.0 生产日报算子架构
+
+核对基线为 [`v2.0`](https://github.com/intellistream/auto-research-report/releases/tag/v2.0)（2026-11-12）。下图对应[启动指南](docs/daily-report-v2.0.md)中的完整运行命令，包含取材筛选、卡片审查及 `--direct-reader-writing` 的原生组稿。
+
+```mermaid
+%%{init: {"flowchart": {"rankSpacing": 28, "nodeSpacing": 28, "padding": 10}}}%%
+flowchart TB
+    Start["生产入口<br/>sage-daily run"]
+    Plan["当日合入检索与取材筛选<br/>SearchEvents.prepare_collection"]
+    Archive["完整取材与归档<br/>SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt"]
+    Prepare["按 PR 回放并绑定版本<br/>SearchEvents"]
+    Analyze["首次分析与拆卡<br/>AnalyzeEvents → ExplodeCards"]
+    Review["逐卡审查<br/>ReviewAgentNode"]
+    Rework["定向补查与修订<br/>SearchAgentNode → ResearchAgentNode"]
+    Save["汇总终态并保存卡片和回执<br/>CollectCards · RenderDraft<br/>ReportReviewLoopOperator · SaveRun"]
+    Write["三栏写作及独立原文核对<br/>run_daily_report · ModelGenerator"]
+    Export["分章、首章归纳与导出<br/>十一章 Word · Markdown · 运行台账"]
+
+    Start --> Plan --> Archive --> Prepare --> Analyze --> Review
+    Review -->|需要返工| Rework
+    Rework -. card_rework .-> Review
+    Review -->|本卡结束| Save
+    Save --> Write --> Export
+
+    classDef arrSource fill:#eff6ff,stroke:#60a5fa,color:#1e3a8a
+    classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e
+    classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46
+    class Start,Archive arrSource
+    class Analyze,Review,Rework,Write arrAgent
+    class Export arrSink
+```
+
+| 阶段 | 职责与产物 |
+| --- | --- |
+| [检索与筛选](docs/operators/input/search-events.md) | 按北京时间自然日确认两仓合入 PR。相关性、往期对照、取材初选、全日终筛与归档补证形成 `selection-plan.json`。 |
+| [取材与分析](docs/operators/analysis/analyze-events.md) | 按选中名单归档证据及版本差异，回放为 PR 分析输入，每个 PR 生成一张卡片。 |
+| [卡片审查与保存](docs/architecture.md#兼容快照链的算子接线) | 规则和模型逐卡审查。需返工的卡片定向补查并重审。达到轮数或预算限制时保留结果和失败原因，汇总后写入 `cards.jsonl` 及运行日志。 |
+| [正文与 Word](docs/daily-report-assembly.md) | 从已保存的卡片和同批归档起草、核对标题及三栏。首章使用全部实际入稿条目。导出 `daily-report/report.docx`、Markdown 和核对台账。可从同源检查点续跑。 |
+
+在线筛选计划在 SAGE 采集图之前生成。`SaveRun` 完成后由顶层编排调用 `run_daily_report()`。可用 `run --collection` 从已有采集包开始，也可用 `assemble-report` 直接续跑已有卡片的组稿。见 [`run_pipeline()`](src/sage_vllm_daily/orchestration/daily.py) 和 [`run_daily_report()`](src/sage_vllm_daily/orchestration/daily_report.py)。
+
 ## 当前算子图
 
-**从左向右阅读：读取快照 → 分析事件 → 逐卡审查 → 汇总出稿。** 下方是补查、重写后返回审查的路径，上方是关闭审查或空批次时的旁路。
+下图记录 `run --input` 的兼容快照链。**从左向右阅读：读取快照 → 分析事件 → 逐卡审查 → 汇总出稿。** 下方是补查、重写后返回审查的路径，上方是关闭审查或空批次时的旁路。
 
 这里的**算子**是数据处理节点，例如筛选、分析或审查。**卡片**是一个结构化分析记录：旧快照链中对应事件，采集包链中对应 PR，并保留该 PR 当日全部入选事件及所分析 base/head 版本；多张卡片最终汇总成一份日报。
 
-最近核对 **2026-11-06**。下图展示以快照为输入且未开启 `--daily-report` 的执行路径，共 16 个执行算子、17 条连接，当前并行度为 1。生产日报在 `CollectCards` 与 `RenderDraft` 之间插入 [`WriteReportCards`](docs/operators/report/write-report-cards.md)，并在 `SaveRun` 后组装十一章 Word 日报。实际接线见 [`run_pipeline()`](src/sage_vllm_daily/orchestration/daily.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/orchestration/review.py)。
+最近核对 **2026-11-06**。下图展示以快照为输入且未开启 `--daily-report` 的执行路径，共 16 个执行算子、17 条连接，当前并行度为 1。使用旧的卡片写作路径时，在 `CollectCards` 与 `RenderDraft` 之间插入 [`WriteReportCards`](docs/operators/report/write-report-cards.md)。v2.0 推荐的直接写作路径见上方生产图。实际接线见 [`run_pipeline()`](src/sage_vllm_daily/orchestration/daily.py) 和 [`build_card_review_graph()`](src/sage_vllm_daily/orchestration/review.py)。
 
 <!-- 算子图维护入口：改变节点、连接、数据契约、并行度或产物时，在同一个 PR 中同步更新此图、下方说明和核对日期。只画当前已实现并接入的节点。 -->
 ![当前算子图：主流程从左向右，旁路在上、返工循环在下](docs/images/current-operator-graph.svg)
@@ -35,7 +74,7 @@
 [查看高清矢量图](docs/images/current-operator-graph.svg)
 
 <details>
-<summary>展开 Mermaid 源码</summary>
+<summary>展开兼容快照链的 Mermaid 源码</summary>
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "Segoe UI, Microsoft YaHei, sans-serif", "fontSize": "14px", "lineColor": "#94a3b8", "edgeLabelBackground": "#ffffff"}, "flowchart": {"curve": "linear", "nodeSpacing": 40, "rankSpacing": 28, "padding": 12}}}%%
@@ -113,7 +152,7 @@ flowchart LR
 - `run --collect` 先跑上排采集链（GitHub 仅发现当日合并的 PR，逐个用详情 `merged_at` 复核），并默认归档 `/files` 的真实 patch 片段，再回放归档交给 `SearchEvents`；`run --collection` 直接复用已有归档，旧归档没有 patch 时会在 PR 版本字段中明确标记。
 - 归档不是 `complete` 时入口拒绝出稿，不会静默生成草稿。
 
-**维护约定**：修改算子、连接、输入输出、并行度或产物时，在同一个 PR 中更新上图、说明和核对日期，并在 Markdown 预览中确认图没有重叠或裁切。样式类统一用 `arr` 前缀。详见 [协作规则](CONTRIBUTING.md)。
+**维护约定**：修改算子、连接、输入输出、并行度或产物时，同步对应的生产图或兼容图、说明和核对日期，并在 Markdown 预览中检查布局。样式类统一用 `arr` 前缀。详见 [协作规则](CONTRIBUTING.md)。
 
 ## 快速开始
 

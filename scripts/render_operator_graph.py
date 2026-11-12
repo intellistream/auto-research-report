@@ -1,8 +1,8 @@
 """Render the README operator graph with a stable horizontal SVG layout.
 
 Run with Python's standard library: python scripts/render_operator_graph.py
-The first Mermaid block in README.md supplies node labels and topology. Update
-the layout below if operators or connections change; mismatches fail explicitly.
+The compatibility snapshot graph under README's 当前算子图 heading supplies
+node labels and topology. Update the layout when those connections change.
 """
 
 import html
@@ -31,7 +31,9 @@ BYPASS = "TerminalCards_1"
 
 
 def render():
-    source = re.search(r"```mermaid\n(.*?)\n```", SOURCE.read_text(encoding="utf-8"), re.S)[1]
+    readme = SOURCE.read_text(encoding="utf-8")
+    snapshot_graph = readme.split("## 当前算子图\n", 1)[1].split("\n## ", 1)[0]
+    source = re.search(r"```mermaid\n(.*?)\n```", snapshot_graph, re.S)[1]
     labels = dict(re.findall(r'^\s*(\w+)(?:\[|\{\{)"(.*?)"', source, re.M))
     expected_nodes = set(MAIN + REWORK + [BYPASS])
     if set(labels) != expected_nodes:
