@@ -20,9 +20,9 @@ from sage_vllm_daily.contracts.stages import (
     PreparedInput,
 )
 from sage_vllm_daily.runtime.card import GraphTrace
-from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem
+from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem, PullRequestSubject
 
-ANALYSIS_POLICY_VERSION = "initial-analysis-v3"
+ANALYSIS_POLICY_VERSION = "initial-analysis-v5"
 
 
 def _digest(value) -> str:
@@ -72,12 +72,26 @@ def analysis_input_digest(event, evidence, screening, *, body_fallback) -> str:
     )
 
 
+def _same_pr_with_rebound_responses(previous, current):
+    """Collection-local response IDs may move while the full PR input stays the same."""
+    if not isinstance(previous, PullRequestSubject) or not isinstance(current, PullRequestSubject):
+        return False
+    exclude = {"activity_events": {"__all__": {"response_id"}}}
+    return previous.model_dump(exclude=exclude) == current.model_dump(exclude=exclude)
+
+
 def _usage(budget) -> AnalysisUsage:
     return AnalysisUsage(**(budget.used if budget is not None else {}))
 
 
 def _retryable(error) -> bool:
     return isinstance(error, (BudgetExceeded, HarnessError, TimeoutError))
+
+
+def _write_checkpoint(path, checkpoint, *, indent=None):
+    temporary = path.with_suffix(path.suffix + ".pending")
+    temporary.write_text(checkpoint.model_dump_json(indent=indent) + "\n", encoding="utf-8")
+    temporary.replace(path)
 
 
 class InitialAnalysisFailed(RuntimeError):
@@ -96,6 +110,7 @@ class AnalyzeEvents(MapFunction):
         guard,
         *,
         checkpoint_path=None,
+        progress_path=None,
         agent_factory=None,
         budget_factory=None,
         continue_analysis_failures=False,
@@ -112,6 +127,7 @@ class AnalyzeEvents(MapFunction):
         )
         self.continue_analysis_failures = continue_analysis_failures
         self.checkpoint_path = checkpoint_path
+        self.progress_path = Path(progress_path) if progress_path is not None else None
         self.reuse_checkpoint = None
         if reuse_checkpoint is not None:
             self.reuse_checkpoint = AnalysisCheckpoint.model_validate_json(
@@ -139,11 +155,19 @@ class AnalyzeEvents(MapFunction):
     def execute(self, batch):
         prepared = PreparedInput.from_batch(batch) if "snapshot" in batch else None
         reused = {}
+        prior_receipts = {}
         if self.reuse_checkpoint is not None:
             retained = PreparedInput.model_validate(
                 self.reuse_checkpoint.model_dump(include=set(PreparedInput.model_fields))
             )
-            if prepared != retained:
+            prior_receipts = {
+                receipt.event_id: receipt for receipt in self.reuse_checkpoint.analysis_receipts
+            }
+            if prepared != retained and (
+                prepared is None or not prior_receipts
+                or prepared.body_semantics != retained.body_semantics
+                or prepared.evidence_as_of != retained.evidence_as_of
+            ):
                 raise ValueError(
                     "Analysis checkpoint input differs from current prepared materials"
                 )
@@ -157,6 +181,18 @@ class AnalyzeEvents(MapFunction):
         cards, failures, receipts = [], [], []
         batch["trace"], batch["budgets"] = GraphTrace(), {}
         inputs = prepared.analysis_inputs() if prepared else batch["events"]
+        progress = self.progress_path if prepared else None
+        if progress is not None:
+            progress.parent.mkdir(parents=True, exist_ok=False)
+            prepared_fields = prepared.model_dump()
+
+            def save_progress(status):
+                _write_checkpoint(progress, AnalysisCheckpoint(
+                    **prepared_fields, status=status, cards=cards, failures=failures,
+                    analysis_fingerprint=self.analysis_fingerprint, analysis_receipts=receipts,
+                ))
+
+            save_progress("running")
         for event in inputs:
             assignment = None
             budget = None
@@ -165,9 +201,23 @@ class AnalyzeEvents(MapFunction):
             input_sha256 = analysis_input_digest(
                 event, initial_items, decision, body_fallback=body_fallback
             )
+            previous = reused.get(event.event_id)
+            prior = prior_receipts.get(event.event_id)
+            can_reuse = False
+            if previous is not None and (
+                (not initial_items and body_fallback) or previous.evidence_items == list(initial_items)
+            ):
+                if previous.event == event:
+                    can_reuse = prior is None or prior.input_sha256 == input_sha256
+                elif prior is not None and _same_pr_with_rebound_responses(previous.event, event):
+                    # Recreate the old digest with the current evidence and screening.
+                    # A change beyond archive-local response IDs still requires fresh analysis.
+                    can_reuse = prior.input_sha256 == analysis_input_digest(
+                        previous.event, initial_items, decision, body_fallback=body_fallback
+                    )
             try:
-                if event.event_id in reused:
-                    card = reused[event.event_id].model_copy(deep=True)
+                if can_reuse:
+                    card = previous.model_copy(deep=True, update={"event": event.model_copy(deep=True)})
                     batch["trace"].record(kind="analysis", status="reused", card_id=card.card_id)
                 elif self.annotations is not None:
                     annotation = dict(self.annotations[event.event_id])
@@ -240,7 +290,7 @@ class AnalyzeEvents(MapFunction):
                 receipts.append(
                     AnalysisReceipt(
                         event_id=event.event_id,
-                        status="reused" if event.event_id in reused else "succeeded",
+                        status="reused" if can_reuse else "succeeded",
                         input_sha256=input_sha256,
                         analysis_fingerprint=self.analysis_fingerprint,
                         usage=_usage(budget),
@@ -272,6 +322,10 @@ class AnalyzeEvents(MapFunction):
                         retryable=_retryable(error),
                     )
                 )
+            if progress is not None and len(receipts) < len(inputs):
+                save_progress("running")
+        if progress is not None:
+            save_progress("failed" if failures else "complete")
         batch["cards"] = cards
         batch["analysis_fingerprint"] = self.analysis_fingerprint
         batch["analysis_receipts"] = receipts
@@ -290,9 +344,7 @@ class AnalyzeEvents(MapFunction):
             if self.checkpoint_path is not None and prepared:
                 path = Path(self.checkpoint_path)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = path.with_suffix(path.suffix + ".pending")
-                temporary.write_text(checkpoint.model_dump_json(indent=2) + "\n", encoding="utf-8")
-                temporary.replace(path)
+                _write_checkpoint(path, checkpoint, indent=2)
                 receipt_statuses = {
                     status: sum(receipt.status == status for receipt in receipts)
                     for status in ("succeeded", "reused", "failed")

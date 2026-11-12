@@ -922,7 +922,7 @@ def test_review_target_failures_never_publish(card, writing_client, monkeypatch,
     batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
     receipt = batch["writing_audit"][0]
     assert receipt["status"] == "failed"
-    assert receipt["error_code"] == "ValidationError"
+    assert receipt["error_code"] == "object_review_coverage"
     assert batch["cards"][0].report_content is None
 
 

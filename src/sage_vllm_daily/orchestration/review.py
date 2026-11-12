@@ -26,6 +26,7 @@ def build_card_review_graph(
     resources: CardGraphResources,
     profile=None,
     targeted_rework=False,
+    defer_reader_rework=False,
 ):
     """Return a batch stream with the same contract consumed by RenderDraft."""
     future = env.from_future("card_rework")
@@ -40,6 +41,7 @@ def build_card_review_graph(
         resources,
         profile=profile,
         targeted_rework=targeted_rework,
+        defer_reader_rework=defer_reader_rework,
     )
     terminal = reviewed.filter(TerminalCards)
     (

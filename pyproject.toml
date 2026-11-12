@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-research-report"
-version = "0.1.0"
+version = "2.0.0"
 description = "Evidence-grounded vLLM and vLLM-Ascend daily drafts orchestrated by SAGE"
 readme = "README.md"
 requires-python = ">=3.11"

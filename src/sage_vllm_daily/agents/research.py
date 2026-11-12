@@ -68,7 +68,15 @@ INITIAL_NUMERIC_REPAIR_PROMPT = (
     "无需总结文件数量。所有性能数值必须来自实际测量，不能引用版本号、时间或 PR 编号，"
     "没有可核对的性能测量时将 performance_summary 设为 null。"
 )
-_NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_NUMBER = re.compile(r"[+-]?(?:(?<![A-Za-z0-9_])\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_PLUS_MINUS = re.compile(
+    r"(?<![\w+])\+[ \t]*(?:/[ \t]*)?-[ \t]*(?=\d+(?:\.\d+)?[ \t]*%)", re.ASCII
+)
+_SUBTRACTION = re.compile(
+    r"(?P<operand>[*/][ \t]*\([ \t]*[A-Za-z_]\w*)[ \t]*-[ \t]*"
+    r"(?=\d+(?:\.\d+)?[ \t]*(?:[-+*/][ \t]*[A-Za-z_(]|\)))",
+    re.ASCII,
+)
 _CHINESE_QUANTITY = re.compile(
     r"(?P<sign>负?)(?P<number>[零〇一二两三四五六七八九十百千万亿点]+)"
     r"(?=\s*(?P<unit>倍|%|％|秒|次|个|台|卡))"
@@ -219,7 +227,13 @@ def _numbers(value: JsonValue) -> set[str]:
         return set().union(*(_numbers(item) for item in value))
     if value is None or isinstance(value, bool):
         return set()
-    text = unicodedata.normalize("NFKC", str(value)).replace("−", "-")
+    # A Chinese clause separator must not become a thousands separator during
+    # normalization, and digits inside an identifier cannot start a group.
+    text = unicodedata.normalize("NFKC", str(value).replace("，", "、")).replace("−", "-")
+    # These are presentation changes, including the compact spelling of a
+    # subtraction in a formula. Keep signs on standalone measured changes.
+    text = _PLUS_MINUS.sub("±", text)
+    text = _SUBTRACTION.sub(r"\g<operand> ", text)
     # A compact count range (1-3) does not introduce a negative count. Standalone
     # signed changes and scientific exponents retain their signs.
     text = re.sub(r"(?<=\d)[-–—](?=\d)", " ", text)
@@ -305,6 +319,17 @@ def _candidates(card, issues):
             [] if issue.target == "human" else exact if len(exact) == 1 else units
         )
     return result
+
+
+def _shared_numeric_rewrites(issues, candidates):
+    """One replacement for number diagnostics that target the same legacy prose unit."""
+    numeric = [
+        issue for issue in issues
+        if (issue.field, issue.issue_type, issue.target, issue.source)
+        == ("performance", "number_mismatch", "research", "rule")
+        and [unit["unit_id"] for unit in candidates[issue.issue_id]] == ["performance_summary"]
+    ]
+    return {numeric[0].issue_id: numeric[1:]} if len(numeric) > 1 else {}
 
 
 def _anchors(card):
@@ -603,7 +628,18 @@ class ResearchAgent:
             "evidence": evidence,
         }
         if screening is not None:
-            payload["screening"] = screening
+            # Search can see the current PR body before the dated evidence handoff
+            # excludes a later edit. Only decision states may cross this boundary.
+            payload["screening"] = {
+                key: screening[key] for key, allowed in (
+                    ("verdict", ("relevant", "irrelevant", "uncertain")),
+                    ("outcome", ("judged", "failed", "budget_stopped", "legacy_unknown")),
+                )
+                if screening.get(key) in allowed
+            }
+            comparison = screening.get("report_selection")
+            if isinstance(comparison, dict) and comparison.get("status") in ("new", "increment", "duplicate", "review"):
+                payload["screening"]["report_selection"] = {"status": comparison["status"]}
         budget = self.budget or Budget(event.event_id, max_seconds=self.config.timeout_seconds)
         analysis = self._run(
             event.event_id, round, SYSTEM_PROMPT, payload, _Extraction, budget=budget
@@ -725,6 +761,7 @@ class ResearchAgent:
             round=round,
             fields=fields,
             discarded_limitations=discarded_limitations,
+            unresolved_fields=sorted(unsupported),
         )
         if status == "rejected":
             raise InitialNumericError("Analysis still contains numbers absent from evidence")
@@ -802,6 +839,9 @@ class ResearchAgent:
         if any(issue.field == "relevance" for issue in issues):
             return self._reanalyze_relevance(card, issues, attached)
         candidates = _candidates(card, issues)
+        shared = _shared_numeric_rewrites(issues, candidates)
+        followers = {issue.issue_id for siblings in shared.values() for issue in siblings}
+        work = [issue for issue in issues if issue.issue_id not in followers]
         budget = self.budget or Budget(card.card_id, max_seconds=self.config.timeout_seconds)
         payload = {
             "card": card.model_dump(
@@ -817,33 +857,55 @@ class ResearchAgent:
                     "evidence": True,
                 },
             ),
-            "issues": [issue.model_dump(mode="json") for issue in issues],
-            "candidate_units": candidates,
             "evidence": [item.model_dump(mode="json") for item in items.values()],
         }
         state = {}
         result = card.model_copy(deep=True)
-        # Bound output size, while keeping original anchors and a shared conflict
-        # ledger across batches. A later issue cannot silently overwrite an edit.
-        for offset in range(0, len(issues), 2):
-            group = list(issues[offset : offset + 2])
-            request = {
+
+        def request_for(group):
+            return {
                 **payload,
-                "issues": [i.model_dump(mode="json") for i in group],
+                "issues": [
+                    issue.model_dump(mode="json") | ({
+                        "same_unit_diagnostics": [
+                            {"claim": other.claim, "reason": other.reason}
+                            for other in shared[issue.issue_id]
+                        ]
+                    } if issue.issue_id in shared else {})
+                    for issue in group
+                ],
                 "candidate_units": {i.issue_id: candidates[i.issue_id] for i in group},
             }
+
+        def apply_group(group, proposal, failures):
+            by_lead = {issue.issue_id for issue in group}
+            entries = [
+                entry for entry in proposal.rewrites
+                if not isinstance(entry, dict) or not isinstance(entry.get("issue_id"), str)
+                or entry["issue_id"] not in followers
+            ]
+            for entry in proposal.rewrites:
+                key = entry.get("issue_id") if isinstance(entry, dict) else None
+                if isinstance(key, str) and key in by_lead:
+                    entries.extend({**entry, "issue_id": other.issue_id} for other in shared.get(key, []))
+            expanded = [issue for lead in group for issue in (lead, *shared.get(lead.issue_id, []))]
+            return self._apply(card, expanded, items, _Proposal(rewrites=entries), candidates, state, failures)
+
+        # Bound output size, while keeping original anchors and a shared conflict
+        # ledger across batches. A later issue cannot silently overwrite an edit.
+        for offset in range(0, len(work), 2):
+            group = work[offset : offset + 2]
             proposal = self._run(
-                card.card_id, card.round, REVISE_PROMPT, request, _Proposal, budget=budget
+                card.card_id, card.round, REVISE_PROMPT, request_for(group), _Proposal, budget=budget
             )
             failures = {}
-            result = self._apply(card, group, items, proposal, candidates, state, failures)
+            result = apply_group(group, proposal, failures)
             retry = [issue for issue in group if issue.issue_id in failures]
             if not retry:
                 continue
+            request = request_for(retry)
             request.update(
-                issues=[i.model_dump(mode="json") for i in retry],
-                candidate_units={i.issue_id: candidates[i.issue_id] for i in retry},
-                retry_errors=failures,
+                retry_errors={issue.issue_id: failures[issue.issue_id] for issue in retry},
                 instruction="只修复 retry_errors 中的问题；成功修订已保留。此为本组唯一一次补问。",
             )
             try:
@@ -863,7 +925,7 @@ class ResearchAgent:
                     issue_ids=[i.issue_id for i in retry],
                 )
                 continue
-            result = self._apply(card, retry, items, proposal, candidates, state, {})
+            result = apply_group(retry, proposal, {})
         return result
 
     def _revise_section(self, card, issues, items):

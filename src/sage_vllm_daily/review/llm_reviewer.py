@@ -415,7 +415,8 @@ class LLMReviewer:
         issues = []
         reasons = []
         groups = _groups(payload["units"], self.max_units_per_group)
-        if self.compact_legacy_groups and isinstance(card, EvidenceCard) and card.analysis.relevant:
+        compact_legacy = self.compact_legacy_groups and isinstance(card, EvidenceCard) and card.analysis.relevant
+        if compact_legacy:
             # The three legacy prose fields share the same evidence payload. Keep
             # each unit independently checked while avoiding a source resend per field.
             units = payload["units"]
@@ -426,22 +427,16 @@ class LLMReviewer:
             ]
         analysis = card.analysis if isinstance(card, EvidenceCard) else card
         if self.check_positive_relevance and analysis.relevant:
-            groups.insert(
-                0,
-                (
-                    "R1",
-                    [
-                        {
-                            "unit_id": "relevance",
-                            "field": "relevance",
-                            "content": {
-                                "relevant": True,
-                                "relevance_reason": analysis.relevance_reason,
-                            },
-                        }
-                    ],
-                ),
-            )
+            relevance = {
+                "unit_id": "relevance",
+                "field": "relevance",
+                "content": {"relevant": True, "relevance_reason": analysis.relevance_reason},
+            }
+            if compact_legacy:
+                group, first = groups[0]
+                groups[0] = (group, [relevance, *first])
+            else:
+                groups.insert(0, ("R1", [relevance]))
         for group, units in groups:
             group_input = {**payload, "units": units} if group == "R1" else payload
             group_system = system + f"\nReview group {group}: cover only the supplied units."
@@ -546,7 +541,7 @@ class LLMReviewer:
                     )
                     if problem.target == "human":
                         reasons.append(problem.reason)
-            if group == "R1" and issues:
+            if any(issue.field == "relevance" for issue in issues):
                 break
         return ReviewVerdict(
             card_id=card.card_id,

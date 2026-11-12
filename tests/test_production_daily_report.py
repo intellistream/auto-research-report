@@ -57,6 +57,257 @@ def legacy_input(*args, **kwargs):
     return production_input(*args, allow_legacy_analysis=True, **kwargs)
 
 
+def test_atomic_checkpoint_retries_a_transient_windows_sharing_error(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from sage_vllm_daily.orchestration.daily_report import write_json
+
+    target = tmp_path / "checkpoint.json"
+    target.write_text("{}", encoding="utf-8")
+    replace = Path.replace
+    attempts = []
+
+    def replace_after_reader_closes(path, destination):
+        attempts.append(destination)
+        if len(attempts) == 1:
+            error = PermissionError("sharing violation")
+            error.winerror = 32
+            raise error
+        return replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", replace_after_reader_closes)
+    write_json(target, {"verified": 3})
+    assert attempts == [target, target]
+    assert json.loads(target.read_bytes()) == {"verified": 3}
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from sage_vllm_daily.agents.harness import LLMClient
+    from sage_vllm_daily.config import ModelConfig
+    from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
+    from sage_vllm_daily.daily_report.reader import reader_source_hash
+    from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
+    from sage_vllm_daily.retrieval.contracts import Window
+
+    source_text = "Only missing cache blocks are sent, and existing blocks are reused."
+    card.evidence_items[0].text = source_text
+    source = tmp_path / "cards.jsonl"
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "manifest.json").write_text("{}", encoding="utf-8")
+    collection = SimpleNamespace(request=SimpleNamespace(window=Window.for_day(DAY)), records=[], materials=[])
+    monkeypatch.setattr("sage_vllm_daily.retrieval.storage.replay_collection", lambda _: collection)
+    fields = {"title_zh": "只传输缺失的缓存块", "problem": "每轮会反复传输已经保存的缓存块。",
+              "optimization": "发送端只传输接收端缺失的缓存块。",
+              "effects_and_limits": "接收端可以直接复用已有缓存块。"}
+
+    class ReaderGenerator(Generator):
+        reader_projection = reader_view = plain_chinese = True
+
+        def __init__(self):
+            super().__init__()
+            self.written = self.reviewed = 0
+            self.resumed_fields = None
+
+        def write_reader_entry(self, card_id, sources):
+            self.written += 1
+            return fields
+
+        def draft_reader_entry(self, card_id, sources, *, existing):
+            self.resumed_fields = existing
+            return {**existing, "optimization": fields["optimization"]}
+
+        def audit_reader_entry(self, card_id, draft, sources):
+            self.reviewed += 1
+            _, catalog = review_passages(sources)
+            receipt = bind_reader_review({
+                "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                "key_facts": [{"kind": "result", "present": True, "fact": "接收端可以复用已有块。",
+                               "citations": ["p1"], "display_quote": fields["effects_and_limits"]}],
+            }, fields, sources, catalog=catalog)
+            return fields, receipt
+
+    first = ReaderGenerator()
+    previous = run_daily_report(source, tmp_path / "first", first, day=DAY,
+                                source_collection_path=archive, compact_report=True)
+    assert first.written == first.reviewed == 1
+    assert not (previous / "report-layout.json").exists()
+    second = ReaderGenerator()
+    resumed = run_daily_report(source, tmp_path / "resumed", second, day=DAY,
+                               source_collection_path=archive, reader_checkpoint=previous)
+    assert second.written == second.reviewed == 0
+    manifest = json.loads((resumed / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["reader_reused_drafts"] == manifest["reader_reused_reviews"] == 1
+    assert manifest["reader_delivery"]["verified"] == 1
+    cached = json.loads((previous / "reader-delivery.json").read_text(encoding="utf-8"))
+    record = next(iter(cached.values()))
+    record["receipt"]["fields"]["problem"]["citations"][0]["end"] -= 1
+    (previous / "reader-delivery.json").write_text(json.dumps(cached), encoding="utf-8")
+    calls = []
+
+    def overloaded(request):
+        calls.append(request.content)
+        return httpx.Response(429, headers={"Retry-After": "0"})
+
+    interrupted = tmp_path / "interrupted"
+    config = ModelConfig.for_report("opencode-go")
+    with LLMClient(config, transport=httpx.MockTransport(overloaded), api_key="offline-go-key") as client:
+        with pytest.raises(DailyReportFailed, match="reader_projection"):
+            run_daily_report(source, interrupted, ModelGenerator(client), day=DAY,
+                             source_collection_path=archive, reader_checkpoint=previous)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    interruption = json.loads((interrupted / "manifest.json").read_text(encoding="utf-8"))
+    assert interruption["error_code"] == "model_rate_limited"
+    assert interruption["retry_after_seconds"] == 0
+    assert not (interrupted / "report.docx").exists()
+    assert json.loads((interrupted / "reader-delivery.json").read_text(encoding="utf-8")) == cached
+
+    invalidated = ReaderGenerator()
+    run_daily_report(source, tmp_path / "invalidated", invalidated, day=DAY,
+                     source_collection_path=archive, reader_checkpoint=interrupted)
+    assert invalidated.written == 0 and invalidated.reviewed == 1
+    entry_file = previous / "reader-entries.json"
+    entries = json.loads(entry_file.read_text(encoding="utf-8"))
+    next(iter(entries.values()))["fields"].pop("optimization")
+    entry_file.write_text(json.dumps(entries), encoding="utf-8")
+    partial = ReaderGenerator()
+    repaired = run_daily_report(source, tmp_path / "repaired", partial, day=DAY,
+                                source_collection_path=archive, reader_checkpoint=previous)
+    assert partial.resumed_fields == {key: value for key, value in fields.items() if key != "optimization"}
+    assert partial.written == 0 and partial.reviewed == 1
+    assert json.loads((repaired / "manifest.json").read_bytes())["reader_reused_fields"] == 3
+    card.evidence_items[0].text += " Only one receiver was tested."
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    changed = ReaderGenerator()
+    run_daily_report(source, tmp_path / "changed", changed, day=DAY,
+                     source_collection_path=archive, reader_checkpoint=previous)
+    assert changed.written == changed.reviewed == 1
+
+    passed(card)
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    with pytest.raises(DailyReportFailed, match="input"):
+        run_daily_report(source, tmp_path / "unbound-direct", ReaderGenerator(), day=DAY,
+                         source_collection_path=archive, direct_reader_writing=True)
+    source.with_name("pr-inventory.json").write_text(json.dumps({
+        "day": DAY.isoformat(),
+        "cards_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "collection_manifest_sha256": hashlib.sha256((archive / "manifest.json").read_bytes()).hexdigest(),
+        "collection_complete": True,
+        "analysis_failures": [],
+        "candidates": [{
+            "repository": card.event.repository, "pr_number": card.event.pr_number,
+            "title": card.event.title, "event_id": card.card_id,
+        }],
+    }), encoding="utf-8")
+    direct = ReaderGenerator()
+    directory = run_daily_report(
+        source, tmp_path / "direct", direct, day=DAY,
+        source_collection_path=archive, direct_reader_writing=True,
+    )
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    assert manifest["handoff_mode"] == "source_bound_reader"
+    assert manifest["candidate_coverage"]["included"] == manifest["reader_delivery"]["verified"] == 1
+    assert manifest["semantic_quality"] == "reader_overview_needs_review"
+    assert manifest["status"] == "partial_draft"
+    assert direct.written == direct.reviewed == 1
+    assert (directory / "report.docx").is_file()
+
+    card.review_status, card.final_status = "needs_review", "pending"
+    card.report_section = None
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    inventory = source.with_name("pr-inventory.json")
+    saved = json.loads(inventory.read_bytes())
+    saved["cards_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    inventory.write_text(json.dumps(saved), encoding="utf-8")
+    recovered = ReaderGenerator()
+    recovered.reader_summary_review = [{
+        "text": "合成测试归纳，不是真实性能结果。", "source_ids": ["s1"],
+    }]
+    def confirmed_location(card_id, title, sources, *, candidate):
+        assert card_id == card.card_id
+        return {"source_sha256": reader_source_hash(sources), "section_id": "pd_cache_handoff",
+                "source_id": next(iter(sources)), "quote": source_text, "reason": "原文说明缓存块交接。"}
+
+    monkeypatch.setattr(recovered, "confirm_reader_section", confirmed_location, raising=False)
+    directory = run_daily_report(
+        source, tmp_path / "recovered-direct", recovered, day=DAY,
+        source_collection_path=archive, direct_reader_writing=True,
+    )
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    assert manifest["upstream_pending_cards"] == 1
+    assert manifest["candidate_coverage"] == {"total": 1, "included": 1, "pending": 0, "excluded": 0}
+    assert manifest["status"] == "completed_program_checks"
+    assert manifest["reader_placements_verified"] == 1 and manifest["provisional_locations"] == 0
+    normalized = json.loads((directory / "normalized-cards.json").read_bytes())
+    assert normalized[0]["content"]["chapter"] == "pd_transfer"
+    assert normalized[0]["content"]["diagram_nodes"] == ["pd_transfer"]
+    assert normalized[0]["content"]["location_basis"] == "reader_verified"
+    receipt = json.loads((directory / "reader-delivery.json").read_bytes())[card.card_id]["placement"]
+    assert receipt["quote"] == source_text
+    verified_checkpoint = directory
+    assert json.loads((directory / "input.json").read_bytes())["pr_outcomes"][0]["status"] == "pending"
+    assert json.loads((directory / "candidate-outcomes.json").read_bytes())[0]["status"] == "included"
+
+    subset = ReaderGenerator()
+    subset.reader_summary_review = recovered.reader_summary_review
+    subset.fallbacks = [{"stage": "daily-summary:bound", "reason": "summary_verified_subset"}]
+    monkeypatch.setattr(subset, "confirm_reader_section", confirmed_location, raising=False)
+    directory = run_daily_report(
+        source, tmp_path / "verified-overview-subset", subset, day=DAY,
+        source_collection_path=archive, direct_reader_writing=True,
+    )
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    assert manifest["candidate_coverage"]["pending"] == 0
+    assert manifest["checks"]["reader_overview_theme_sentences"] == "passed"
+    assert manifest["semantic_quality"] == "reader_overview_needs_review"
+    assert manifest["status"] == "partial_draft"
+    assert (directory / "report.docx").is_file()
+
+    unresolved = ReaderGenerator()
+    unresolved.reader_summary_review = recovered.reader_summary_review
+    monkeypatch.setattr(unresolved, "confirm_reader_section", lambda *_args, **_kwargs: None, raising=False)
+    original = run_daily_report(
+        source, tmp_path / "unresolved-location", unresolved, day=DAY,
+        source_collection_path=archive, direct_reader_writing=True,
+    )
+    response = json.loads((original / "responses.json").read_bytes())
+    replay = run_daily_report(
+        source, tmp_path / "replay-unresolved-location", ReplayGenerator(response), day=DAY,
+        source_collection_path=archive, direct_reader_writing=True,
+    )
+    for checked in (original, replay):
+        manifest = json.loads((checked / "manifest.json").read_bytes())
+        assert manifest["status"] == "partial_draft"
+        assert manifest["semantic_quality"] == "reader_locations_need_review"
+        assert manifest["provisional_locations"] == 1
+
+    def reject(card_id, draft, sources):
+        return draft, {"status": "needs_revision"}
+
+    incomplete = ReaderGenerator()
+    monkeypatch.setattr(incomplete, "audit_reader_entry", reject)
+    checkpoint_file = verified_checkpoint / "reader-delivery.json"
+    checkpoint = json.loads(checkpoint_file.read_bytes())
+    checkpoint[card.card_id]["receipt"]["status"] = "needs_revision"
+    checkpoint_file.write_text(json.dumps(checkpoint), encoding="utf-8")
+    directory = tmp_path / "incomplete-direct"
+    with pytest.raises(DailyReportFailed, match="reader_projection"):
+        run_daily_report(source, directory, incomplete, day=DAY,
+                         source_collection_path=archive, direct_reader_writing=True, reader_checkpoint=verified_checkpoint)
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    assert manifest["error_code"] == "direct_reader_verification_incomplete"
+    assert manifest["check_details"]["entries"] == {card.card_id: "needs_revision"}
+    assert json.loads((directory / "reader-delivery.json").read_bytes())[card.card_id]["placement"] == receipt
+    assert (directory / "candidate-outcomes.json").is_file()
+    assert not (directory / "report.docx").exists()
+
+
 def passed(card, section="request_scheduling"):
     card.review_status, card.final_status = "auto_passed", "passed"
     card.report_section = ReportSectionAssignment(

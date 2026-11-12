@@ -37,7 +37,6 @@ from sage_vllm_daily.editorial.object_review import (
     expand_review,
     field_target,
     object_groups,
-    object_schema,
     reusable_groups,
     review_chunks,
 )
@@ -647,6 +646,83 @@ def make_reference_protocol(sources, material, *, short_ids=True):
     )
 
 
+def _compact_source(protocol):
+    """Use literal Markdown grids without sending their parsed cells again."""
+    source = protocol.material
+    compilation = source["tables"]
+    markdown = {table["table_id"] for table in compilation["tables"] if table["format"] == "markdown"}
+    tables = []
+    for table in compilation["tables"]:
+        if table["table_id"] not in markdown:
+            tables.append(table)
+            continue
+        lines = []
+        for ref in table["evidence"]:
+            span_id = ref["span_id"]
+            lines.append({**ref, "text": protocol.spans[protocol.wire_to_span[span_id]]["quote"]})
+        tables.append({
+            **{key: table[key] for key in (
+                "table_id", "item_id", "format", "line_start", "line_end", "heading_path",
+                "column_paths", "caption", "notes", "supported",
+            )},
+            "grid": lines,
+        })
+    return {**source, "tables": {
+        "tables": tables,
+        "observations": [o for o in compilation["observations"] if o["table_id"] not in markdown],
+        "literal_table_ids": compilation.get("literal_table_ids", []),
+    }}
+
+
+def _span_ids(value):
+    if isinstance(value, list):
+        return set().union(*(_span_ids(child) for child in value))
+    if isinstance(value, dict):
+        if "span_id" in value:
+            return {value["span_id"]}
+        return set().union(*(_span_ids(child) for child in value.values()))
+    return set()
+
+
+def _review_source(source, wire_groups):
+    """Keep cited paragraphs, nearby scope and whole tables for local review."""
+    if any(not group["target"].startswith("unit:") for group in wire_groups):
+        return source
+    cited = _span_ids(wire_groups)
+    compilation = source["tables"]
+    tables = [table for table in compilation["tables"] if _span_ids(table) & cited]
+    ids = {table["table_id"] for table in tables}
+    related = cited | _span_ids(tables)
+    secondary = {row["source_id"] for row in source["source_roles"] if row["role"] == "secondary"}
+    paragraphs = source["prose"]
+    kept = set()
+    heading = {}
+    if sum(len(row["text"]) for row in paragraphs) > 2200:
+        for index, row in enumerate(paragraphs):
+            origin = row["source_id"]
+            if row["text"].startswith("#"):
+                heading[origin] = index
+            if row["span_id"] in related:
+                kept.update(
+                    nearby for nearby in range(max(0, index - 1), min(len(paragraphs), index + 2))
+                    if paragraphs[nearby]["source_id"] == origin
+                )
+                if origin in heading:
+                    kept.add(heading[origin])
+            if origin in secondary or re.search(
+                r"\b(?:only|except|limitation|regression|unchanged|not tested|out of scope)\b|仅|未覆盖|限制|退化",
+                row["text"], re.I,
+            ):
+                kept.add(index)
+        paragraphs = [row for index, row in enumerate(paragraphs) if index in kept]
+    scoped = {**source, "prose": paragraphs, "tables": {
+        "tables": tables,
+        "observations": [o for o in compilation["observations"] if o["table_id"] in ids],
+        "literal_table_ids": [key for key in compilation.get("literal_table_ids", []) if key in ids],
+    }}
+    return scoped if cited and cited <= _span_ids(scoped) else source
+
+
 def validate_semantics(review, content, mechanisms=(), *, scoped=False, relations=False):
     validate_rendered_contexts(content.packet)
     targets = {
@@ -783,7 +859,8 @@ class WriteReportCards(MapFunction):
             self.client.close()
 
     def call(
-        self, role, schema, instruction, material, budget, receipt, *, protocol=None, scoped=False
+        self, role, schema, instruction, material, budget, receipt, *, protocol=None, scoped=False,
+        visible_spans=None,
     ):
         budget.before_llm()
         if receipt.calls >= self.limits.max_calls:
@@ -819,7 +896,7 @@ class WriteReportCards(MapFunction):
                         "role": "system",
                         "content": system,
                     },
-                    {"role": "user", "content": json.dumps(material, ensure_ascii=False)},
+                    {"role": "user", "content": json.dumps(material, ensure_ascii=False, separators=(",", ":"))},
                 ],
                 budget,
             )
@@ -829,7 +906,7 @@ class WriteReportCards(MapFunction):
             attempt["response"] = self.client.trace.clean(parsed)
             budget.check()
             if protocol is not None:
-                parsed = protocol.resolve(parsed)
+                parsed = protocol.resolve(parsed, visible_spans=visible_spans)
             if scoped:
                 parsed = restore_scopes(parsed, relations=True)
             attempt["resolved_response"] = self.client.trace.clean(parsed)
@@ -949,7 +1026,7 @@ class WriteReportCards(MapFunction):
                         }
                     return value
 
-                material = protocol.material
+                material = _compact_source(protocol)
                 extraction_material = material
                 if repeated_units:
                     extraction_material = {
@@ -996,6 +1073,7 @@ class WriteReportCards(MapFunction):
                     "绝不能放进数值value。无计时不等于提案；已观察的正确性结果保持已观察。\n"
                     "3. 只有精确数值结果才可使用comparisons/numeric_measurements；若schema限制maxItems=0，"
                     "这两个数组必须为空。表格按编译结构逐行读，保留数值、单位、基线、条件，不新增计算。\n"
+                    "Markdown 表的 grid 按原始行列展示，列名和表注绑定到同一张表。"
                     "literal_table_ids 对应保留原行列的表，程序未判定单元格语义。"
                     "仅在表头、行标签和注释明确支持时写量化比较，并引用这些原始行；"
                     "描述性单元格保留原有验证对象、通过或失败及其限定，不从位置推断单位或比较方向。\n"
@@ -1008,6 +1086,10 @@ class WriteReportCards(MapFunction):
                     "所有conditions、triggers和行为说明使用中文短句；只保留代码/模型/后端标识符，"
                     "不要把完整英文句子放进中文字段。一个action只表达当前subject的一个动作或结果；"
                     "若需描述另一对象保持不变，建立该对象的独立机制，禁止用逗号拼到当前对象结果后。"
+                    "\n先列出与旧问题、本次动作、实测和限制有关的独立事实，通常用 8 至 14 个单元。"
+                    "同一对象、同一阶段、同一行为在描述、示例或测试中重复出现时只建一个单元，引用合并。"
+                    "命令和日志是引用或验证条件，只有实际验证行为和结果需要单独建单元。"
+                    "只在同一对照中两侧都有明确单值时填comparisons；Reference、N/A、斜线读数、通过或失败属于文字事实。"
                     + (
                         "\n同一行为只建一个单元。若多个来源段落或代码块共同说明该行为，"
                         "在该单元引用每个相关段落的span_id，避免反向覆盖检查失去绑定。"
@@ -1037,13 +1119,20 @@ class WriteReportCards(MapFunction):
                             extraction_material, budget, receipt, protocol=protocol, scoped=True,
                         )
                         break
-                    except ValidationError:
+                    except ValidationError as error:
                         if attempt:
                             raise
+                        oversized = [
+                            f"{issue['loc'][0]} 至多 {issue['ctx']['max_length']} 项"
+                            for issue in error.errors(include_input=False, include_url=False)
+                            if issue["type"] == "too_long" and len(issue["loc"]) == 1
+                            and issue["loc"][0] in extraction_type.model_fields
+                        ]
                         extraction_instruction += (
                             "\n上一稿未通过字段校验。从同一份原文重新提取。数值 value 只填单个十进制数，"
                             "单位单列；成功、失败、异常名和输出形状归定性事实，斜线读数不能填入单值。"
                             "各数组严格遵守 schema 的条数限制，用精简条件表达，保留不同对象和实质边界。"
+                            + ("超限项为 " + "、".join(oversized) + "。先合并重复事实和命令细节。" if oversized else "")
                         )
                 extracted = extracted.normalized()
                 translated_literals, receipt.literal_translations = translate_literals(
@@ -1099,7 +1188,6 @@ class WriteReportCards(MapFunction):
                     ),
                     (
                         {
-                            "source": extraction_material,
                             "translation_targets": [
                                 {
                                     "target": t["target"],
@@ -1118,7 +1206,7 @@ class WriteReportCards(MapFunction):
                     ),
                     budget,
                     receipt,
-                    protocol=protocol,
+                    protocol=None if slots else protocol,
                 )
                 if slots:
                     extracted = Extraction.model_validate(
@@ -1180,22 +1268,10 @@ class WriteReportCards(MapFunction):
                             }
                         )
                     reviews = []
-                    for chunk in review_chunks(
-                        [g for g in narrative_groups if g["target"] not in reused_ids],
-                        size=6 if repeated_units else 4,
-                    ):
-                        ids = {
-                            g["target"].removeprefix("unit:")
-                            for g in chunk
-                            if g["target"].startswith("unit:")
-                        }
-                        chunk_units = [u for u in wire_packet["units"] if u["unit_id"] in ids]
-                        chunk_packet = {
-                            **wire_packet,
-                            "units": chunk_units,
-                        }
+                    unchecked = [g for g in narrative_groups if g["target"] not in reused_ids]
+                    for chunk in review_chunks(unchecked, size=10 if len(unchecked) > 8 else 4):
                         wire_chunk = alias_refs(chunk)
-                        review_material = extraction_material
+                        review_material = _review_source(extraction_material, protocol.project(wire_chunk))
                         if repeated_units:
                             if all(g["target"].startswith("unit:") for g in chunk):
                                 cited = {
@@ -1204,23 +1280,23 @@ class WriteReportCards(MapFunction):
                                     for ref in group["source_refs"]
                                 }
                                 review_material = {
-                                    **extraction_material,
+                                    **review_material,
                                     "prose": [
                                         r for r in material["prose"] if r["span_id"] in cited
                                     ],
                                 }
                         result = self.call(
                             "review",
-                            ObjectReview if repeated_units else object_schema(chunk),
+                            ObjectReview,
                             OBJECT_REVIEW_PROMPT + SOURCE_ROLE_RULES,
                             {
                                 "source": review_material,
                                 "required_groups": wire_chunk,
-                                **({} if repeated_units else {"packet": chunk_packet}),
                             },
                             budget,
                             receipt,
                             protocol=protocol,
+                            visible_spans=_span_ids(review_material),
                         )
                         result = ObjectReview.model_validate(
                             restore_refs(result.model_dump(mode="json"))
@@ -1330,24 +1406,29 @@ class WriteReportCards(MapFunction):
                 narrative_targets = [
                     target for target in coverage_targets if target["target"] not in covered_targets
                 ]
+                versions = {c.context_id: c.version_boundary for c in packet.contexts if c.version_boundary}
                 coverage = self.call(
                     "review",
                     coverage_schema(narrative_targets),
                     COVERAGE_PROMPT + SOURCE_ROLE_RULES,
                     {
                         "source": extraction_material,
-                        "source_targets": alias_refs(narrative_targets),
-                        "packet": alias_refs(
+                        "source_targets": alias_refs([
+                            {k: v for k, v in target.items() if k not in {"text", "source_quotes"}}
+                            if target.get("table") else target
+                            for target in narrative_targets
+                        ]),
+                        "packet": alias_refs({"units": [
                             {
-                                "contexts": [c.model_dump(mode="json") for c in packet.contexts],
-                                "units": [
-                                    u.model_dump(mode="json")
-                                    for u in packet.units
-                                    if u.unit_id not in protected_unit_ids
-                                ],
+                                "unit_id": span.unit_id,
+                                "source_refs": [ref.model_dump(mode="json") for ref in span.source_refs],
+                                "text": candidate.report_content.text[span.start:span.end],
+                                **({"version_boundary": versions[span.context_id]}
+                                   if span.context_id in versions else {}),
                             }
-                        ),
-                        "rendered": candidate.report_content.text,
+                            for span in candidate.report_content.spans
+                            if span.unit_id not in protected_unit_ids
+                        ]}),
                     },
                     budget,
                     receipt,

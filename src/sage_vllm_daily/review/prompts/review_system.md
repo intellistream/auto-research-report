@@ -68,7 +68,7 @@ decision. Do not output claim, field, source_ids, card_id, round, decision,
 fingerprint, issue_id, rewritten text or additional commentary.
 # Relevance review
 
-When the sole unit is `relevance`, judge the supplied boolean and its reason from
+When a unit is `relevance`, judge the supplied boolean and its reason from
 original evidence. A change is in scope when it directly changes inference
 performance or fixes a failure that blocks starting inference, accepting requests
 or completing generation. An evidenced optimization can qualify without benchmark

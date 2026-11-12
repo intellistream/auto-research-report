@@ -8,6 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from sage_vllm_daily.agents import AgentHarness, Budget, LLMClient, RoleConfig, ToolRegistry
+from sage_vllm_daily.agents.harness import HarnessError
 from sage_vllm_daily.config import ModelConfig, personal_api_key
 
 
@@ -21,6 +22,7 @@ def clean_config(monkeypatch):
         "LONGCAT_API_KEY",
         "LONGCAT_THINKING",
         "LONGCAT_NATIVE_TOOLS",
+        "OPENCODE_GO_API_KEY",
         "SAGE_CODEX_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -69,6 +71,84 @@ def test_sdk_base_is_normalized_and_cross_provider_overrides_rejected(monkeypatc
     monkeypatch.setenv("SAGE_DAILY_BASE_URL", "https://a100-engine.sage.org.ai/v1")
     with pytest.raises(ValueError, match="provider differ"):
         ModelConfig.from_env("longcat")
+
+
+def test_report_go_trial_uses_paid_model_and_stable_session(monkeypatch):
+    monkeypatch.setenv("SAGE_DAILY_MODEL", "deepseek-v4.1-flash-free")
+    monkeypatch.setenv("SAGE_DAILY_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("LONGCAT_API_KEY", "longcat-only-key")
+    config = ModelConfig.for_report("opencode-go")
+    with pytest.raises(ValueError, match="OPENCODE_GO_API_KEY is missing"):
+        personal_api_key(config)
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "go-offline-key")
+    sessions = []
+
+    def handler(request):
+        assert str(request.url) == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer go-offline-key"
+        assert request.headers["User-Agent"].startswith("sage-vllm-daily/")
+        sessions.append(request.headers["x-opencode-session"])
+        payload = json.loads(request.content)
+        assert payload["model"] == "deepseek-v4.1-flash"
+        assert payload["reasoning_effort"] == "none"
+        assert "chat_template_kwargs" not in payload
+        data = reply('{"answer": 7}').json()
+        data["model"] = "deepseek-v4.1-flash"
+        data["usage"]["opencode"] = {
+            "billing_source": "go" if len(sessions) == 1 else "free",
+            "allowance": 0.001,
+            "tokens": {"reasoning": 0},
+        }
+        return httpx.Response(200, json=data)
+
+    with LLMClient(config, transport=httpx.MockTransport(handler)) as client:
+        messages = [{"role": "user", "content": "Return the answer as JSON"}]
+        client.complete("research", messages, Budget("write"))
+        with pytest.raises(HarnessError, match="not billed to a Go plan"):
+            client.complete("review", messages, Budget("review"))
+        assert client.trace.records[0]["billing_source"] == "go"
+        assert client.trace.records[0]["go_allowance_usd"] == 0.001
+        assert client.trace.records[0]["reasoning_tokens"] == 0
+    assert sessions[0] and sessions[0] == sessions[1]
+
+
+@pytest.mark.parametrize(
+    "retry_after,max_seconds,retry_enabled,second_status,waited",
+    [("29", 90, True, 200, [29]), ("29", 20, True, 200, []),
+     ("90", 120, True, 200, []), (None, 90, True, 200, []),
+     ("29", 90, False, 200, []), ("29", 90, True, 429, [29])],
+)
+def test_go_rate_limit_obeys_service_delay_budget_and_one_retry(
+    monkeypatch, retry_after, max_seconds, retry_enabled, second_status, waited,
+):
+    from sage_vllm_daily.agents import harness
+
+    calls, sleeps = [], []
+    monkeypatch.setattr(harness.time, "sleep", sleeps.append)
+    config = ModelConfig.for_report("opencode-go")
+
+    def handler(request):
+        calls.append(request.content)
+        if len(calls) == 1 or second_status == 429:
+            return httpx.Response(429, headers={"Retry-After": retry_after} if retry_after else {})
+        data = reply('{"answer": 7}').json()
+        data["model"] = config.model
+        data["usage"]["opencode"] = {"billing_source": "go"}
+        return httpx.Response(200, json=data)
+
+    with LLMClient(config, transport=httpx.MockTransport(handler), api_key="go-offline-key") as client:
+        budget = Budget("one", max_seconds=max_seconds)
+        if waited and second_status == 200:
+            assert client.complete("review", [], budget).message["content"] == '{"answer": 7}'
+        else:
+            with pytest.raises(harness.ModelRateLimited, match="HTTP 429") as raised:
+                client.complete("review", [], budget, retry_rate_limit=retry_enabled)
+            assert raised.value.retry_after == (int(retry_after) if retry_after else None)
+        assert client.trace.records[0]["http_status"] == 429
+        assert client.trace.records[0].get("retry_after_seconds") == (int(retry_after) if retry_after else None)
+        assert len(client.trace.records) == len(calls) == 1 + bool(waited)
+        assert sleeps == waited
+        assert all(call == calls[0] for call in calls)
 
 
 @pytest.mark.parametrize(

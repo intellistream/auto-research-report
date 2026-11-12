@@ -19,6 +19,12 @@ class BudgetLedger:
         self.sequence[source, kind] += 1
         return f"{source}:{kind}:{self.sequence[source, kind]:06d}"
 
+    def continue_ids(self, identifier):
+        source, _, tail = identifier.partition(":")
+        kind, _, number = tail.partition(":")
+        if source and kind and number.isascii() and number.isdigit():
+            self.sequence[source, kind] = max(self.sequence[source, kind], int(number))
+
     def remaining_seconds(self):
         return max(0.0, self.deadline - self.clock())
 

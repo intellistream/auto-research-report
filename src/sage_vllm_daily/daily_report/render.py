@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from zipfile import ZipFile
 
+from sage_vllm_daily.daily_report.assembly import GROUP_FALLBACK_INTRO, GROUP_FALLBACK_TITLE
+
 TITLE = "vLLM 与 vLLM Ascend 性能优化日报"
 INTRO = "本报告按推理流程整理 vLLM 与 vLLM Ascend 的性能优化，重点说明已有开销、改动位置，以及实验能支持的收益和适用边界。"
 REVIEW_SUFFIX = "需要人工核查。"
@@ -31,12 +33,17 @@ class Block:
     label: str = ""
     links: tuple = ()
     suffix: str = ""
+    empty_chapter: bool = False
+
+    def content_runs(self):
+        if self.label:
+            yield self.label, True
+        yield self.text, False
 
     @property
     def visible_text(self):
         return (
-            self.label
-            + self.text
+            "".join(text for text, _ in self.content_runs())
             + ("（" + "；".join(s.label for s in self.links) + "）" if self.links else "")
             + self.suffix
         )
@@ -118,7 +125,7 @@ def blocks(report):
         for chapter in report.chapters
         for group in chapter.groups
         for entry in group.entries
-        if entry.card.content.location_basis != "delivered_chapter" and not entry.card.content.reader_checked
+        if entry.card.content.location_basis in {"title_hint", "default_scheduling"} and not entry.card.content.reader_checked
     ]
     if provisional:
         result.append(
@@ -130,9 +137,9 @@ def blocks(report):
             )
         )
     for chapter in report.chapters:
-        result.append(Block("h1", chapter.title))
-        if chapter.intro and chapter.intro != "本章条目按下列主题展开，具体事实见各条正文。":
-            result.append(Block("text", chapter.intro))
+        result.append(Block("h1", chapter.title, empty_chapter=not chapter.groups))
+        if chapter.intro not in {"", GROUP_FALLBACK_INTRO, "本章条目按下列主题展开，具体事实见各条正文。"}:
+            result.append(Block("chapter_intro" if chapter.groups else "text", chapter.intro))
         if not chapter.groups:
             text = (
                 "本日未收录新的相关论文。"
@@ -143,14 +150,16 @@ def blocks(report):
                 text = "本次交付范围内未收录该章条目；来源范围见报告开头说明。"
             result.append(Block("text", text))
         for i, group in enumerate(chapter.groups, 1):
-            if chapter.key != "papers":
+            has_group_heading = chapter.key != "papers" and group.title != GROUP_FALLBACK_TITLE
+            if has_group_heading:
                 result.append(Block("h2", f"（{chinese_number(i)}）{group.title}"))
             for entry in group.entries:
                 c = entry.card.content
                 suffix = REVIEW_SUFFIX if entry.card.needs_review and not c.reader_checked else ""
                 result.append(
                     Block(
-                        "h2" if chapter.key == "papers" else "h3", entry.number + " " + c.title_zh
+                        "h3" if has_group_heading else "h2",
+                        entry.number + " " + c.title_zh,
                     )
                 )
                 if c.title_status == "failed":
@@ -201,7 +210,8 @@ def markdown(report):
         if b.kind == "image":
             line = "![单个请求的推理主线与优化位置](flow.png)"
         else:
-            line = prefix + ("**" + b.label + "**" if b.label else "") + escape(b.text)
+            line = prefix + "".join(f"**{escape(text)}**" if bold else escape(text)
+                                    for text, bold in b.content_runs())
             if b.links:
                 line += (
                     "（"
@@ -254,7 +264,7 @@ def word(report, output, image):
             style.paragraph_format.space_before = Pt(12 if name == "Heading 1" else 8)
         for border in list(style.element.findall(".//" + qn("w:pBdr"))):
             border.getparent().remove(border)
-    doc.styles["Normal"].paragraph_format.line_spacing = 1.15
+    doc.styles["Normal"].paragraph_format.line_spacing = 1.12
     doc.styles["Title"].paragraph_format.space_after = Pt(8)
     doc.styles["Title"].paragraph_format.line_spacing = 1.0
     for b in word_blocks(report):
@@ -271,15 +281,21 @@ def word(report, output, image):
             para.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if b.kind == "image":
             para.paragraph_format.keep_with_next = True
-            para.add_run().add_picture(str(image), width=Inches(6.6))
+            para.add_run().add_picture(str(image), width=Inches(5.25))
             continue
         if b.kind == "caption":
             para.paragraph_format.keep_with_next = False
-        if b.kind == "field" and b.label != "效果与边界：":
+        if b.kind == "chapter_intro":
             para.paragraph_format.keep_with_next = True
-        if b.label:
-            para.add_run(b.label).bold = True
-        para.add_run(b.text)
+        if b.empty_chapter:
+            para.paragraph_format.space_before = Pt(6)
+            para.paragraph_format.space_after = Pt(3)
+        if b.kind == "field":
+            para.paragraph_format.keep_together = True
+        for text, bold in b.content_runs():
+            run = para.add_run(text)
+            if bold:
+                run.bold = True
         if b.links:
             para.add_run("（")
             for i, link in enumerate(b.links):

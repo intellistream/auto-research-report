@@ -2,6 +2,7 @@
 
 import json
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -67,13 +68,17 @@ def compact_section_input(event_or_card, evidence=None):
     origin = getattr(card, "origin", None)
     kind = "paper" if getattr(origin, "kind", None) == "paper" else "pr"
     title = getattr(card, "title", None) or getattr(event, "title", "")
+    return _compact_section_input(title, kind, [(item.item_id, item.text) for item in items])
+
+
+def _compact_section_input(title, kind, items):
     candidates, omitted, truncated = [], False, len(items) > 12
-    for item_index, item in enumerate(items[:12]):
+    for item_index, (source_id, text) in enumerate(items[:12]):
         # Splitting around excluded code/table lines keeps every output span contiguous.
         fenced = False
         lines = []
         blocks = []
-        for line in item.text.splitlines(keepends=True):
+        for line in text.splitlines(keepends=True):
             fence = bool(re.match(r"^\s*(```|~~~)", line))
             excluded = fenced or fence or bool(re.match(r"^\s*\|", line))
             if excluded:
@@ -137,7 +142,7 @@ def compact_section_input(event_or_card, evidence=None):
                     re.I,
                 ):
                     priority = 2
-                candidates.append((-priority, item_index, len(candidates), item.item_id, para))
+                candidates.append((-priority, item_index, len(candidates), source_id, para))
     selected, size = [], 0
     for entry in sorted(candidates):
         if len(selected) >= 24 or size + len(entry[-1]) > 5000:
@@ -159,29 +164,39 @@ def compact_section_input(event_or_card, evidence=None):
 
 class SectionClassifier:
     def __init__(
-        self, config, *, budget: Budget, trace=None, client=None, transport=None, api_key=None
+        self, config, *, budget: Budget, trace=None, client=None, transport=None, api_key=None, connection=None
     ):
         if budget is None:
             raise ValueError("SectionClassifier requires the shared card Budget")
         self.config, self.budget = config, budget
         self.trace = trace if trace is not None else Trace()
         self.client, self.transport, self.api_key = client, transport, api_key
+        self.connection = connection
 
-    def _run(self, payload, *, verify=False):
+    def _run(self, payload, *, verify=False, independent=False):
         paper = payload["source_kind"] == "paper"
         schema = _Approval if verify else (_PaperProposal if paper else _Proposal)
         prompt_file = "section_verify.md" if verify else "section_classify.md"
         system = (Path(__file__).with_name("prompts") / prompt_file).read_text("utf-8")
         if verify:
             system += "\n本次必须核对的问题：" + _SECTION_CHECKS[payload["candidate"]["section_id"]]
-        with LLMClient(
+        elif independent:
+            system += (
+                "\n这是独立栏目复核。先核对直接修改的代码或功能是否专用于某个流程职责。"
+                "专用的草稿验证内核归推测解码，直接改变分离部署缓存交接的代码归P/D。"
+                "常规模型计算含运行中的通用内核与模型并行通信。"
+                "只有本次变更确实以预填充为主时才从常规模型计算归入prefill。"
+                "证据不足时返回null。"
+            )
+        context = nullcontext(self.connection) if self.connection is not None else LLMClient(
             self.config,
             client=self.client,
             transport=self.transport,
             api_key=self.api_key,
             trace=self.trace,
             roles={"research": RoleConfig(temperature=0, max_tokens=512)},
-        ) as connection:
+        )
+        with context as connection:
             return AgentHarness(
                 connection, max_retries=int(verify), retry_schema=False
             ).run_structured(
@@ -224,6 +239,41 @@ class SectionClassifier:
                 status="needs_review",
             )
         return self._assignment(raw, owners)
+
+    def confirm_archived(self, title, sources, *, candidate=None):
+        """Independently confirm a display location using the report's original sources."""
+        payload, owners = _compact_section_input(title, "pr", list(sources.items()))
+        if not owners:
+            return None
+        if candidate is None:
+            candidate = self._assignment(self._run(payload), owners).section_id
+        reviewed = self._run(payload, independent=True)
+        assignment = self._assignment(reviewed, owners)
+        if assignment.section_id is None:
+            return None
+        if assignment.section_id != candidate:
+            for section in (assignment.section_id, candidate):
+                if section is None or section == "papers":
+                    continue
+                payload["candidate"] = {"section_id": section}
+                approved = self._run(payload, verify=True)
+                if approved.supported:
+                    reviewed = _Proposal(section_id=section, **approved.model_dump(exclude={"supported"}))
+                    assignment = self._assignment(reviewed, owners)
+                    break
+                self.trace.record(
+                    kind="section_verification", card_id=self.budget.card_id, status="rejected",
+                    reason=approved.reason,
+                )
+            else:
+                return None
+        spans = {row["span_id"]: row["text"] for row in payload["source_spans"]}
+        return {
+            "section_id": assignment.section_id,
+            "reason": assignment.reason,
+            "source_id": owners[reviewed.primary_span_id],
+            "quote": spans[reviewed.primary_span_id],
+        }
 
     def verify(self, card):
         if self.budget.card_id != card.card_id:

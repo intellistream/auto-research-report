@@ -220,7 +220,7 @@ _PING = re.compile(r"^\s*(?:cc|/cc)\s+@", re.I)
 _SENTENCE_END = re.compile(r"[。！？!?]+|\.(?=\s|$)")
 _PARAGRAPH_BREAK = re.compile(r"\r?\n[ \t]*\r?\n")
 _LIST_ITEM = re.compile(r"(?m)^[ \t]*(?:[-+*]|\d+[.)])[ \t]+")
-_TABLE_SEPARATOR = re.compile(r"\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?")
+_TABLE_SEPARATOR = re.compile(r"\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?")
 MEASURED_VALUE = re.compile(
     r"(?<![A-Za-z0-9_.])(?P<number>[-+−]?\d[\d,]*(?:\.\d+)?)[ \t]*"
     r"(?P<unit>[%％]|[×x](?![ \t]*[A-Za-z0-9])|(?:ns|[uµμ]s|ms|s|sec|seconds?|"
@@ -228,6 +228,14 @@ MEASURED_VALUE = re.compile(
     re.I,
 )
 _COMPARISON = re.compile(r"\b(?:with|versus|vs\.?|against|baseline|from)\b|→|对照|基线", re.I)
+_NAMED_COMPARATIVE = re.compile(
+    r"[ \t]+(?:faster|slower|higher|lower|shorter|longer)[ \t]+than[ \t]+(?:`[^`\s]|[A-Za-z])",
+    re.I,
+)
+_PROJECTED_RESULT = re.compile(
+    r"\b(?:would|could|expected|estimated|projected|estimate|expect|assuming)\b|预计|估算|推算",
+    re.I,
+)
 _FENCE = re.compile(r"^[ \t]*(?P<marker>~~+~|```+)")
 
 
@@ -489,7 +497,7 @@ def _table_prefix(text: str, room: int) -> int | None:
     return end
 
 
-def measurement_comparisons(text: str, start: int) -> list[dict]:
+def measurement_comparisons(text: str, start: int, *, include_relative: bool = False) -> list[dict]:
     """Bind measured values to verbatim comparative sentences or headed tables."""
     comparisons = []
     for begin, end in _paragraphs(text):
@@ -508,12 +516,17 @@ def measurement_comparisons(text: str, start: int) -> list[dict]:
             for a, b in _sentences(paragraph):
                 sentence = paragraph[a:b]
                 values = list(MEASURED_VALUE.finditer(sentence))
-                if len(values) < 2 or not _COMPARISON.search(sentence):
+                paired = len(values) >= 2 and _COMPARISON.search(sentence)
+                relative = (
+                    include_relative and not _PROJECTED_RESULT.search(sentence)
+                    and any(_NAMED_COMPARATIVE.match(sentence, value.end()) for value in values)
+                )
+                if not (paired or relative):
                     continue
                 offset = start + begin + a
                 comparisons.append(
                     {
-                        "kind": "sentence",
+                        "kind": "sentence" if paired else "relative_delta",
                         "start": offset,
                         "end": start + begin + b,
                         "text": sentence,

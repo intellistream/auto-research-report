@@ -4,6 +4,7 @@ import hashlib
 import json
 from dataclasses import asdict, replace
 from datetime import timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -347,6 +348,10 @@ def prepare_daily_collection(
     input_budget=SCREEN_INPUT_DEFAULT_BUDGET,
     history_path=None,
     shortlist_high_value=False,
+    recheck_archived=False,
+    recheck_mechanisms_enabled=False,
+    source_scope_hints=False,
+    separate_focus_evidence=False,
 ):
     """Persist the complete discovered inventory before any PR detail bundle fetch.
 
@@ -374,6 +379,10 @@ def prepare_daily_collection(
         raise ValueError("Report history requires editorial screening")
     if shortlist_high_value and input_policy != POLICY_V2:
         raise ValueError("High-value shortlist requires editorial-v2")
+    if (recheck_archived or recheck_mechanisms_enabled) and not shortlist_high_value:
+        raise ValueError("Archive recheck requires the high-value shortlist")
+    if (source_scope_hints or separate_focus_evidence) and not shortlist_high_value:
+        raise ValueError("Source scope hints require the high-value shortlist")
     history = read_history(
         history_path,
         (request.window.end_exclusive - timedelta(microseconds=1)).date(),
@@ -630,8 +639,14 @@ def prepare_daily_collection(
     ]
     shortlist_audit = None
     if shortlist_high_value:
+        from sage_vllm_daily.operators.search.mechanism_patches import read_archived_patch
         from sage_vllm_daily.operators.search.shortlist import apply_shortlist
 
+        read_source = archived_source_reader(directory, recorder.responses)
+        read_patch = (
+            partial(read_archived_patch, cached, recorder, request.window)
+            if recheck_mechanisms_enabled and cached is not None else None
+        )
         receipts, shortlist_audit = apply_shortlist(
             receipts,
             eligible,
@@ -639,7 +654,13 @@ def prepare_daily_collection(
             config,
             directory,
             history=history,
-            read_source=archived_source_reader(directory, recorder.responses),
+            read_source=read_source,
+            recheck_archived=recheck_archived,
+            recheck_mechanisms_enabled=recheck_mechanisms_enabled,
+            cutoff=request.window.end_exclusive,
+            read_patch=read_patch,
+            source_scope_hints=source_scope_hints,
+            separate_focus_evidence=separate_focus_evidence,
         )
     selected = sorted(receipt.record_id for receipt in receipts if not receipt.excludes)
     source.candidate_policy, source.selected_records = "selected-v1", selected

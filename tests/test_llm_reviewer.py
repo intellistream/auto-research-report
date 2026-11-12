@@ -702,11 +702,11 @@ def test_compact_legacy_review_keeps_each_assertion_and_relevance_checked(
         evidence_items=card.evidence_items,
     )
     requests = []
-    with connection([supported, supported], requests) as client:
+    with connection([supported], requests) as client:
         verdict = LLMReviewer(
             client, check_positive_relevance=True, compact_legacy_groups=True
         ).review(legacy, budget=Budget(legacy.card_id, round=legacy.round))
-    assert [request_payload(r)["group"] for r in requests] == ["R1", "F1"]
+    assert [request_payload(r)["group"] for r in requests] == ["F1"]
     assert {row.field for row in verdict.claim_checks} == {
         "relevance",
         "problem",

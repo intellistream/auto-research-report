@@ -117,6 +117,8 @@ flowchart LR
 
 ## 快速开始
 
+生产日报见 [v2.0 启动与发布](docs/daily-report-v2.0.md)，包含安装、模型配置、完整运行和 Word 交付。
+
 需要 Python 3.11–3.13。SAGE 核心固定为 `isage==0.3.2.4`，不需要 GPU/NPU。
 
 ```bash

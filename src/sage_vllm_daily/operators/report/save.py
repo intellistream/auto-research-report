@@ -115,6 +115,10 @@ class SaveRun(SinkFunction):
                 Counter(record["guard"] for record in review_log if record["guard"])
             ),
         }
+        if "initial_analysis_reuse" in manifest:
+            manifest["initial_analysis_reuse"] = {
+                **manifest["initial_analysis_reuse"], "reused_cards": analysis_statuses["reused"],
+            }
         (staging / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

@@ -544,6 +544,7 @@ def production_input(
     collection_notes=None,
     writing_audit=None,
     allow_legacy_analysis=False,
+    direct_reader_writing=False,
     pr_candidates=None,
     analysis_failures=(),
     failed_events=(),
@@ -571,7 +572,8 @@ def production_input(
         collection_notes=collection_notes,
         profile=ReportProfile.inference(),
     )
-    if not allow_legacy_analysis or writing_audit:
+    use_writer = not direct_reader_writing and (not allow_legacy_analysis or bool(writing_audit))
+    if use_writer:
         enforce_writing_handoff(selected, cards, writing_audit)
     by_id = {c.card_id: c for c in cards}
     body_decisions, merged_links = (
@@ -584,7 +586,7 @@ def production_input(
             chapter = SECTION_CHAPTER[section.key]
             original = by_id[entry.card_id].model_dump(mode="json")
             original["card_id"] = entry.card_id
-            body = entry.body
+            body = None if direct_reader_writing else entry.body
             source = "assembled_report_content" if body is not None else "analysis_projection"
             if body is None:
                 facts = dict(entry.facts)
@@ -615,7 +617,7 @@ def production_input(
                 ],
                 "diagram_nodes": [] if chapter == "papers" else [chapter],
             }
-            if not allow_legacy_analysis or writing_audit:
+            if use_writer:
                 from sage_vllm_daily.daily_report.prose import (
                     entry_prose_material,
                     plain_chinese_fallback,

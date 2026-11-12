@@ -68,7 +68,6 @@ VERIFICATION_CUE = re.compile(
     r"(?im)^(?:[ \t]*#{1,6}[ \t]+.*\b(?:benchmarks?|validation|performance|comparison|"
     r"results?|profiling|end.to.end)\b|[ \t]*\|[^|\r\n]+\|[^\r\n]*\d)"
 )
-
 HISTORY_V2_PROMPT = """逐条把当前有报道价值的事实与 prior 对齐。先检查机制、适用范围、服务修复和测量条件及结果是否已经在任何一条 prior 报道过，即使语言不同也算已报道。新合入、回移植、原结论换一种说法、同一基准的重复数字均不算增量。若 body_already_reported 列出了同正文的往期记录，不把正文当作新增来源。
 优先找最可能的新事实。若往期明确说某项验证待补充，而当前段落给出了该验证的条件和结果，可以写这项新测量，即使实现机制已经报道过。正文其他部分有截断也不妨碍判断已有直接证据的单项事实。
 每条返回一至两个对齐事实。给当前证据段 evidence、段内逐字短引文 quote、最接近的往期记录 prior 及其逐字短引文 prior_quote。relation 用 reported、new 或 unclear。先检查所有 prior，再声称 new；delta 只写一项差异及必要条件，其他关系省略 delta。输出简短中文。返回 {"decisions":[{"id":"p1","status":"increment","reason":"简述结论","claims":[{"evidence":"s01","quote":"当前原文","prior":"h1","prior_quote":"往期原文","relation":"new","delta":"一个可验证的新增事实"}]}]}。若仅关联到另一项不同工作，status 用 new，仍需给出对齐证据。重复用 duplicate；无法对齐时用 review 并说明具体缺口。"""
@@ -427,9 +426,17 @@ def _wire(row):
         result["prior"] = [
             {k: item[k] for k in ("id", "record_id", "day", "summary")} for item in row["prior"]
         ]
-    for key in ("file_scope", "body_already_reported", "history_incomplete", "shortlist_context"):
+    for key in (
+        "file_scope", "body_already_reported", "history_incomplete", "shortlist_context", "mechanism_spans",
+        "archived_head", "scope_options",
+    ):
         if key in row:
             result[key] = row[key]
+    if context := result.get("shortlist_context"):
+        if (prior := context.get("prior")) and (evidence := prior.get("evidence")):
+            result["shortlist_context"] = {**context, "prior": {**prior, "evidence": {
+                key: value for key, value in evidence.items() if key != "response_id"
+            }}}
     return result
 
 
@@ -472,6 +479,7 @@ class CompactScreen:
         tokens_per_item = {
             "history": 650 if self.policy == POLICY_V2 else 175,
             "shortlist": 225,
+            "shortlist-mechanism": 300,
         }.get(phase, 175)
         with LLMClient(
             replace(
@@ -518,7 +526,7 @@ class CompactScreen:
             and ids[entry["id"]] == 1
         }
 
-    def run(self, rows, phase, *, rules=None, context=None):
+    def run(self, rows, phase, *, rules=None, context=None, retry=True):
         prompt, validate = rules or (relevance_prompt(self.policy), _relevance)
         if rules is None and phase == "history":
             prompt, validate = (
@@ -530,7 +538,9 @@ class CompactScreen:
         retry_details = {}
         for row in rows:
             rid = row["record_id"]
-            key_parts = [self.policy, phase, prompt, self.inference, row]
+            # A resumed archive assigns fresh response IDs to the same text.
+            # Revalidate a saved model answer against this run's actual locators.
+            key_parts = [self.policy, phase, prompt, self.inference, rid, _wire(row)]
             if context is not None:
                 key_parts.append(context)
             key = digest(key_parts)
@@ -547,22 +557,33 @@ class CompactScreen:
                     continue
             remaining.append(row)
         limits = (3, 1) if phase == "history" and self.policy == POLICY_V2 else (MAX_BATCH, 5)
-        for attempt, limit in enumerate(limits, 1):
+        for attempt, limit in enumerate(limits if retry else limits[:1], 1):
             retry = []
             for batch in _batches(remaining, limit):
                 correction = ""
-                if phase.startswith("shortlist") and attempt > 1:
-                    correction = (
-                        "\n重试校验未通过的条目。每项给出独立的判断，仅引用该项原文段 ID。"
-                        "最多三个互不重复的证据 ID，优先保留直接支撑理由的证据。"
-                        "\n上一轮问题："
-                        + json.dumps(
-                            {
-                                f"p{i}": retry_details[row["record_id"]]
-                                for i, row in enumerate(batch, 1)
-                            },
-                            ensure_ascii=False,
+                if attempt > 1:
+                    if phase.startswith("shortlist"):
+                        correction = (
+                            "\n重试校验未通过的条目。每项给出独立的判断，仅引用该项原文段 ID。"
+                            "最多三个互不重复的证据 ID，优先保留直接支撑理由的证据。"
+                            "理由只保留可观察的变化和影响判断的条件。"
+                            "把百分比、耗时和前后计数留在引文中，例如“高并发仍有开销”。"
                         )
+                    elif phase == "history" and self.policy == POLICY_V2:
+                        correction = (
+                            "\n重试上一轮未通过校验的对照。每条只提交最关键的一项事实。"
+                            "evidence 和 prior 各用一个现有 ID。"
+                            "quote 与 prior_quote 各复制对应段落中一小段连续原文，"
+                            "保留原标点和换行，不拼接、不翻译。无法对齐时提交 review 和空 claims。"
+                        )
+                    elif validate is _relevance:
+                        correction = (
+                            "\n重试校验未通过的条目。每个候选 ID 在 decisions 数组中恰好出现一次。"
+                            "有多段证据也只写一个判断，引用一个最直接的原文段。"
+                        )
+                    correction += "\n上一轮问题：" + json.dumps(
+                        {f"p{i}": retry_details[row["record_id"]] for i, row in enumerate(batch, 1)},
+                        ensure_ascii=False,
                     )
                 raw = (
                     self._call(batch, phase, prompt + correction, context=context)
@@ -787,8 +808,7 @@ def recheck_runtime_exclusions(model, rows, decisions, history, *, bodies=None):
         if current["verdict"] != "irrelevant" or current["outcome"] != "judged":
             continue
         prior = history.get(rid, ())
-        same_reported_body = any(p.body_sha256 == row["body_sha256"] for p in prior)
-        prior_changed = bool(prior) and not same_reported_body
+        prior_changed = bool(prior) and not any(p.body_sha256 == row["body_sha256"] for p in prior)
         has_runtime_cue = any(RUNTIME_CUE.search(segment["text"]) for segment in row["segments"])
         body = (bodies or {}).get(rid, "")
         omitted_cue = _has_omitted_evidence(row, body, RUNTIME_CUE)
@@ -797,8 +817,8 @@ def recheck_runtime_exclusions(model, rows, decisions, history, *, bodies=None):
         if row["segments"] and (prior_changed or has_runtime_cue or omitted_cue):
             proposals.append((not (prior_changed or omitted_cue), row))
     proposals.sort(key=lambda pair: pair[0])
-    checked = [row for _, row in proposals[:MAX_REVIEW_ITEMS]]
-    answers = model.run(checked, "runtime-recheck", rules=(RUNTIME_RECHECK_PROMPT, _relevance))
+    checked = proposals[:MAX_REVIEW_ITEMS]
+    answers = model.run([row for _, row in checked], "runtime-recheck", rules=(RUNTIME_RECHECK_PROMPT, _relevance))
     recovered = []
     for rid, answer in answers.items():
         if answer["verdict"] == "relevant" and answer["outcome"] == "judged":
@@ -808,26 +828,21 @@ def recheck_runtime_exclusions(model, rows, decisions, history, *, bodies=None):
                 "attempt": decisions[rid].get("attempt", 1) + 1,
             }
             recovered.append(rid)
-    stopped = {}
-    for _, row in proposals[MAX_REVIEW_ITEMS:]:
-        rid = row["record_id"]
-        stopped[rid] = "原文有待核对的运行变化，复核预算已用完"
-        decisions[rid] = {**decisions[rid], "outcome": "budget_stopped", "gap": stopped[rid]}
-    for row in checked:
-        rid = row["record_id"]
-        if rid not in answers:
-            decisions[rid] = {
-                **decisions[rid],
-                "outcome": "failed",
-                "gap": "运行变化复核未得到有效回执",
-            }
+    # Rechecking an evidence-backed exclusion can only reopen it with a valid
+    # positive decision. Record incomplete rechecks separately for replay.
+    stopped = {
+        row["record_id"]: "原文有待核对的运行变化，复核预算已用完"
+        for _, row in proposals[MAX_REVIEW_ITEMS:]
+    }
+    unresolved = [row["record_id"] for _, row in checked if row["record_id"] not in answers]
     return {
         "eligible": [row["record_id"] for _, row in proposals],
-        "checked": [row["record_id"] for row in checked],
+        "checked": [row["record_id"] for _, row in checked],
         "results": answers,
         "recovered": recovered,
         "stopped": stopped,
-        "inputs": checked,
+        "unresolved": unresolved,
+        "inputs": [row for _, row in checked],
     }
 
 
@@ -953,7 +968,7 @@ def run_editorial(
                 else:
                     previous = len(collector.http.responses)
                     try:
-                        detail, _ = review_row(
+                        detail, detail_body = review_row(
                             collector,
                             rebuilt,
                             12_000,
@@ -966,7 +981,7 @@ def run_editorial(
                         if detail["input_chars"] >= rebuilt["input_chars"] or detail.get(
                             "file_scope"
                         ):
-                            rebuilt = detail
+                            rebuilt, body = detail, detail_body
                             log.update(
                                 status="detail_or_diff", responses=detail["review_response_ids"]
                             )
@@ -977,7 +992,9 @@ def run_editorial(
                     requests += len(collector.http.responses) - previous
             supplement_log.append(log)
             if rebuilt["input_chars"] > row["input_chars"]:
-                supplements.append({**rebuilt, "verification_expanded": True})
+                active[rid] = {**rebuilt, "verification_expanded": True}
+                bodies[rid] = body
+                supplements.append(active[rid])
 
     comparisons = []
     for rid, decision in final.items():

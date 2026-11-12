@@ -390,7 +390,7 @@ class ReportBatch(RenderedBatch):
 
 
 class AnalysisCheckpoint(PreparedInput):
-    status: Literal["failed"] = "failed"
+    status: Literal["running", "failed", "complete"] = "failed"
     cards: list[EvidenceCard]
     failures: list[AnalysisFailure]
     analysis_fingerprint: Digest | None = None
@@ -400,17 +400,20 @@ class AnalysisCheckpoint(PreparedInput):
     def accounted_results(self):
         success = [card.card_id for card in self.cards]
         failed = [failure.event_id for failure in self.failures]
-        if not failed or len(set(success + failed)) != len(success + failed):
-            raise ValueError("Failure checkpoint requires unique disjoint results and failures")
+        accounted = set(success + failed)
         inputs = {item.event_id: item for item in self.analysis_inputs()}
-        if set(success + failed) != set(inputs):
-            raise ValueError("Failure checkpoint must account for every analysis input")
+        if len(accounted) != len(success + failed) or not accounted <= inputs.keys():
+            raise ValueError("Checkpoint requires unique results and failures for known inputs")
+        if self.status != "running" and accounted != inputs.keys():
+            raise ValueError("Terminal checkpoint must account for every analysis input")
+        if (self.status == "failed" and not failed) or (self.status == "complete" and failed):
+            raise ValueError("Checkpoint status conflicts with analysis failures")
         if any(card.event != inputs[card.card_id] for card in self.cards):
             raise ValueError("Checkpoint card does not match analysis input")
-        if self.analysis_receipts:
+        if self.analysis_receipts or self.status != "failed":
             receipts = {receipt.event_id: receipt for receipt in self.analysis_receipts}
-            if len(receipts) != len(self.analysis_receipts) or set(receipts) != set(inputs):
-                raise ValueError("Checkpoint receipts must cover every analysis input")
+            if len(receipts) != len(self.analysis_receipts) or receipts.keys() != accounted:
+                raise ValueError("Checkpoint receipts must cover every completed attempt")
             if self.analysis_fingerprint is None or any(
                 receipt.analysis_fingerprint != self.analysis_fingerprint
                 for receipt in receipts.values()

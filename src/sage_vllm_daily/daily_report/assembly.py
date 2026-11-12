@@ -20,6 +20,8 @@ CHAPTERS = {
 }
 NODE_CHAPTER = {k: k for k in CHAPTERS if k != "papers"}
 PREFIX = {"ascend": "A", "upstream": "V", "paper": "P"}
+GROUP_FALLBACK_INTRO = "本章组稿生成待核查，以下按原卡片保留本次已收录条目。"
+GROUP_FALLBACK_TITLE = "已收录更新（分组待核查）"
 
 
 class ReportCheckFailed(ValueError):
@@ -86,7 +88,7 @@ def prose_payload(content):
     return {k: getattr(content, k) for k in ("problem", "optimization", "effects_and_limits")}
 
 
-def assemble(batch, generator, *, checkpoint=None, reader_mode=False):
+def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_methods=None):
     from sage_vllm_daily.daily_report.titles import prepare_batch
 
     batch = prepare_batch(batch, getattr(generator, "polish_title", None))
@@ -153,7 +155,10 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False):
         if checkpoint:
             checkpoint("phase", "summary")
         inputs = [
-            {"chapter": chapter.title, "title": e.card.content.title_zh, **prose_payload(e.card.content)}
+            {
+                "chapter": chapter.title, "title": e.card.content.title_zh, **prose_payload(e.card.content),
+                **((summary_methods or {}).get(e.card.card_id, {}) if reader_mode else {}),
+            }
             for chapter in chapters for group in chapter.groups for e in group.entries
         ]
         summarize = getattr(generator, "summarize_reader", generator.summarize) if reader_mode else generator.summarize

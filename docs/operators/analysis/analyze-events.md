@@ -20,11 +20,11 @@
 
 ## 职责与流程位置
 
-SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。可用 patch 优先用于核对实际代码改动，性能数字必须能在非 diff 证据中定位。事件列表说明当日发生的活动，机制说明归属于选定代码版本。初筛 relevant/uncertain 回执可随输入进入模型，帮助定位未决疑点，但 Prompt 明确禁止把筛选理由当作结论证据。
+SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。可用 patch 优先用于核对实际代码改动，性能数字必须能在非 diff 证据中定位。事件列表说明当日发生的活动，机制说明归属于选定代码版本。筛选理由和引文保留在原有回执，初析模型只收到相关性判定和往期对照状态。
 
 模型路径在生成 Analysis 前单独调用栏目提议，PR 候选为十一章模板的第三至第十章。第九章使用 `output_return`，第十章使用 `resource_reclaim`，二者在首次调用的输出约束中已经拆开。第一、二章由组稿生成，论文有单独的第十一章分类入口。
 
-数字检查按字段执行。常见中文数量、带符号数值与小数按实际数值比较，如「两」「二」与 `2`、「二十四次」与 `24` 次。遇到无对应来源的数字时，用原证据和同一张卡的预算定向修正一次，其他字段和引用保持原样。性能数值只能在非补丁证据中核对，PR 编号和事件时间不能作为测量依据。性能数字仍无法核对时撤下性能结论，保留问题、改法和核查记录，卡片继续进入审查。非性能字段的数字仍无依据时记录 `InitialNumericError`。
+数字检查按字段执行。等价的中文数量、小数、误差范围写法和算式空格使用相同的数值口径，独立的正负读数保留符号。遇到无对应来源的数字时，用原证据和同一张卡的预算定向修正，最多两次，其他字段和引用保持原样。性能数值只能在非补丁证据中核对，PR 编号和事件时间不能作为测量依据。性能数字仍无法核对时撤下性能结论，保留问题、改法和核查记录，卡片继续进入审查。问题、机制等必填字段的数字仍无依据时记录 `InitialNumericError`，追踪保留未解决的字段名。
 
 ## 接口与初始化
 
@@ -78,7 +78,9 @@ def execute(self, batch):
 
 ## 状态与副作用
 
-覆盖 batch.trace、budgets、cards、analysis_fingerprint 与 analysis_receipts。fixture 模式离线；模型模式调用模型并累计活动处理预算，其他卡的等待时间不计入。checkpoint_path 用于失败审计；agent_factory 和 budget_factory 是依赖注入点。失败检查点保留成功结果；`--analysis-checkpoint` 显式请求恢复，不能恢复审查环路状态。
+覆盖 batch.trace、budgets、cards、analysis_fingerprint 与 analysis_receipts。fixture 模式离线，模型模式调用模型并累计活动处理预算，其他卡的等待时间不计入。checkpoint_path 用于失败审计。agent_factory 和 budget_factory 是依赖注入点。
+
+整日报首次分析在相邻的 `<运行名>.analysis/analysis.json` 中保存已完成的条目和对应回执。每完成一条原子更新一次，状态为 `running`，全批结束后更新为 `complete` 或 `failed`。可用 `--analysis-checkpoint` 传入该文件续跑。模型、提示、预算、证据截止点和材料语义须匹配。取材名单变化时逐条核对输入摘要、事件和附带证据，已成功且匹配的卡片直接复用，其余按本次输入重新分析。旧版无逐条回执的检查点仍要求整批输入一致。审查和组稿按本次运行继续执行，实用量见运行清单的 `analysis_accounting` 和 `analysis_usage`。
 
 ## 输入输出示例
 

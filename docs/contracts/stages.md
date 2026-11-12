@@ -55,11 +55,11 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 首次分析失败由 InitialAnalysisFailed 携带 AnalysisCheckpoint，保留输入事件/PR subject、成功卡片与 AnalysisFailure 列表。失败记录字段名仍为 `event_id` 以兼容旧检查点；PR 输入时其值是 `subject_id`。记录另含 stage=analysis、error_type、retryable，不保存任意异常正文。
 
-`analysis_fingerprint` 摘要覆盖分析策略版本、Analysis schema、Research Prompt、数字修复 Prompt、模型配置、预算配置、fixture annotation 与 agent 类型。恢复时除 PreparedInput 完全一致外还要求指纹一致；没有旧指纹或模型/Prompt/参数变化时拒绝复用，避免旧 Card 被误当成当前结果。`analysis_receipts` 为每个输入记录 succeeded/failed/reused、实际模型输入摘要、分析指纹、token/tool/active seconds 及安全失败类型；卡片与失败必须共同完整分区，receipt 也必须逐项对齐。SaveRun 将该分区汇总为 manifest 的 `analysis_accounting`；没有回执的兼容输入以 `untracked` 记录，不推断为成功。
+`analysis_fingerprint` 摘要覆盖分析策略版本、Analysis schema、Research Prompt、数字修复 Prompt、模型配置、预算配置、fixture annotation 与 agent 类型。恢复要求指纹、材料语义和证据截止点一致。有逐条回执时按输入摘要、事件与附件核对成功结果，无逐条回执的旧检查点要求 PreparedInput 完全一致。`analysis_receipts` 记录每次已完成的尝试、模型输入摘要、分析指纹、token/tool/active seconds 及安全失败类型。运行中的检查点可以保留尚未尝试的输入，终态必须逐项对账。SaveRun 将该分区汇总为 manifest 的 `analysis_accounting`，没有回执的兼容输入以 `untracked` 记录。
 
 数字校验允许针对失败字段修正一次，修正使用原材料与本卡预算。若仅性能字段仍无依据，移除该结论并保留卡片进入审查。若其他字段仍有无依据的数字，`AnalysisFailure.error_type` 记录 `InitialNumericError`。运行追踪记录受影响字段与修正状态，交接字段和 Schema 沿用现有定义。
 
-完整运行把检查点保存到本次运行对应的 `.failed/analysis.json`，另有 `analysis.trace.jsonl` 和 status=failed 的 manifest.json。失败不会生成正常 report.md 或 draft_ready manifest。单独分析阶段把失败检查点保存到输出文件名对应的 `.failed/analysis.json`，正常交接 JSON 不生成。
+整日报在相邻的 `<运行名>.analysis/analysis.json` 保存分析进度，允许显式传入 `--analysis-checkpoint` 恢复。发生分析失败时仍保存 `.failed/analysis.json`、`analysis.trace.jsonl` 和失败清单。允许部分草稿的运行在正常清单中保留分析失败，其他运行停止在分析阶段。单独分析阶段把失败检查点保存到输出文件名对应的 `.failed/analysis.json`，正常交接 JSON 不生成。
 
 缺少 fixture annotation 也属于明确分析失败，不能被看作空结果。对于配置类型错误和不完整输入应在运行前或边界验证时拒绝；不能用失败空卡替代合法 EvidenceCard。
 

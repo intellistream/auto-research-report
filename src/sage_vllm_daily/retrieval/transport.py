@@ -20,6 +20,16 @@ class RawRecorder:
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.responses: list[RawResponse] = []
         (self.root / "raw/sha256").mkdir(parents=True, exist_ok=True)
+        index = self.root / "raw/index.jsonl"
+        if index.exists():
+            with index.open(encoding="utf-8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    archived = RawResponse.model_validate_json(line)
+                    ledger.continue_ids(archived.response_id)
+                    if archived.query_id:
+                        ledger.continue_ids(archived.query_id)
 
     def record(
         self,

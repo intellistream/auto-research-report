@@ -6,7 +6,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sage_vllm_daily.analyzers.llm import AnalysisError
-from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.config import REPORT_BACKENDS, ModelConfig
 from sage_vllm_daily.daily_report.cli import add_command as add_report_command
 from sage_vllm_daily.daily_report.cli import run_command as run_report_command
 from sage_vllm_daily.devtools.debug_cli import add_debug_command, run_debug_command
@@ -164,6 +164,21 @@ def main() -> int:
     live.add_argument(
         "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
     )
+    live.add_argument(
+        "--recheck-archived-evidence",
+        action="store_true",
+        help="Recheck a bounded set of deferred PRs using archived measurements",
+    )
+    live.add_argument(
+        "--recheck-archived-mechanisms",
+        action="store_true",
+        help="Trial recheck of reserved PRs with archived inference-path evidence",
+    )
+    live.add_argument(
+        "--direct-reader-writing",
+        action="store_true",
+        help="Write from the merged source archive with independent reader checks",
+    )
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
     )
@@ -182,10 +197,21 @@ def main() -> int:
         command.add_argument(
             "--body-history", type=Path, help="Prior-report JSON index for body selection"
         )
+        command.add_argument(
+            "--compact-report", action="store_true", help="Compatibility alias for --verify-reader"
+        )
+        command.add_argument(
+            "--verify-reader", action="store_true", help="Independently check the displayed prose against its archived sources"
+        )
+        command.add_argument("--reader-checkpoint", type=Path, help="Reuse source-matched reader drafts and verified receipts from an earlier run")
+        command.add_argument(
+            "--analysis-checkpoint", type=Path,
+            help="Reuse completed initial analyses whose source and settings match",
+        )
         command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
-        command.add_argument("--backend", choices=["longcat"])
+        command.add_argument("--backend", choices=REPORT_BACKENDS if command is live else ("longcat",))
         command.add_argument("--max-events", type=int)
         command.add_argument(
             "--one-event-per-work",
@@ -246,6 +272,8 @@ def main() -> int:
     try:
         from sage_vllm_daily.reporting import ReportProfile
 
+        if args.backend == "opencode-go" and not args.daily_report:
+            raise ValueError("--backend opencode-go requires --daily-report")
         if annotations is None and not args.daily_report:
             ModelConfig.for_report(args.backend)
         destination = run_pipeline(
@@ -265,6 +293,8 @@ def main() -> int:
             screen_input_policy=getattr(args, "screen_input_policy", "segments"),
             screen_history=getattr(args, "screen_history", None),
             shortlist_high_value=getattr(args, "shortlist_high_value", False),
+            recheck_archived=getattr(args, "recheck_archived_evidence", False),
+            recheck_mechanisms_enabled=getattr(args, "recheck_archived_mechanisms", False),
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,
@@ -279,7 +309,12 @@ def main() -> int:
             max_seconds_per_card=args.max_seconds_per_card,
             no_review=args.no_review,
             daily_report=args.daily_report,
+            direct_reader_writing=getattr(args, "direct_reader_writing", False),
             select_report_body=args.select_report_body,
+            verify_reader=args.verify_reader,
+            reader_checkpoint=args.reader_checkpoint,
+            analysis_checkpoint=args.analysis_checkpoint,
+            compact_report=args.compact_report,
             body_history=args.body_history,
             daily_report_font_files=args.font_file,
             report_profile=ReportProfile.inference(taxonomy_version=args.report_layout)

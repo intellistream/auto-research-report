@@ -78,7 +78,36 @@ def test_table_cells_are_selectable_without_flattening_markdown(card):
     assert "quote" not in table["evidence"][0]
     ref = protocol.resolve({"source_refs": [table["evidence"][0]]})["source_refs"][0]
     assert ref["quote"] in card.evidence_items[0].text
-    assert table["rows"]  # Structured headers/rows remain available to the model.
+    assert table["rows"]  # Structured headers and rows remain in the reference catalog.
+
+
+def test_compact_table_review_retains_whole_matching_grid_and_rejects_unseen_span(card):
+    from sage_vllm_daily.operators.report.write_content import (
+        WritingLimits,
+        _compact_source,
+        _review_source,
+        _span_ids,
+        make_reference_protocol,
+        primary_material,
+    )
+
+    card.evidence_items[0].text = (
+        "Only tested on H100.\n\n| Config | Before | After |\n| --- | --- | --- |\n| H100 | 12 | 9 |"
+        "\n\n| Config | Before | After |\n| --- | --- | --- |\n| A100 | 31 | 29 |"
+    )
+    sources, material = primary_material(card, WritingLimits())
+    protocol = make_reference_protocol(sources, material)
+    compact = _compact_source(protocol)
+    first, second = compact["tables"]["tables"]
+    scoped = _review_source(compact, [{"target": "unit:one", "source_refs": [first["grid"][-1]]}])
+    assert scoped["prose"] == compact["prose"]
+    assert scoped["tables"]["tables"] == [first]
+    assert [row["text"] for row in first["grid"]] == [
+        "| Config | Before | After |", "| --- | --- | --- |", "| H100 | 12 | 9 |",
+    ]
+    with pytest.raises(ValueError, match="unseen_review_span"):
+        protocol.resolve({"source_refs": [second["grid"][-1]["span_id"]]},
+                         visible_spans=_span_ids(scoped))
 
 
 def test_scoped_extraction_cannot_spread_conditions():
@@ -135,11 +164,11 @@ def test_production_span_only_transport_without_fixture_adapter(card, fault):
         data = json.loads(payload["messages"][1]["content"])
         system = payload["messages"][0]["content"]
         source = data.get("source", data)
-        span = source["prose"][0]["span_id"]
-        ref = {"span_id": span}
+        ref = {"span_id": source["prose"][0]["span_id"]} if "prose" in source else None
         if "只写简短中文引言" in system or "只做定向中文转换" in system:
             result = {"text": "测试覆盖 dense 模型的初始化行为。"}
             if "translation_targets" in data:
+                assert data.keys() == {"translation_targets"}
                 result.pop("text")
                 translations = {
                     "Dense models": "dense 模型",

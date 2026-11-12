@@ -9,15 +9,17 @@ from sage_vllm_daily.runtime.card import _AgentNode, _begin_round, _BudgetReview
 from sage_vllm_daily.schemas import (
     EvidenceCard,
     EvidenceCardV2,
+    PullRequestSubject,
     ReviewVerdict,
     card_content_hash,
 )
 
 
 class ReviewAgentNode(_AgentNode):
-    def __init__(self, *args, section_agent=None, **kwargs):
+    def __init__(self, *args, section_agent=None, defer_reader_rework=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.section_agent = section_agent
+        self.defer_reader_rework = defer_reader_rework
 
     def make_agent(self, message):
         if self.demo:
@@ -95,6 +97,11 @@ class ReviewAgentNode(_AgentNode):
             reason = blocked
         if self.targeted_rework and reason is None and message.verdict.decision == "revise":
             reason = _targeted_rework_reason(message)
+            if reason is None and self.defer_reader_rework and _can_defer_reader_rework(message):
+                reason = (
+                    "source_bound_reader_rework: "
+                    "defer archived prose repair to independent reader verification"
+                )
         if reason is not None or message.verdict.decision in {"pass", "escalate"}:
             return _finish_round(message, reason)
         message.seen_content.add(content)
@@ -135,6 +142,54 @@ def _targeted_rework_reason(message):
     ):
         return "unanchored_repair: a blocking issue has no actionable source anchor"
     return None
+
+
+def _can_defer_reader_rework(message):
+    """The first review ran. Only defer rephrasing with full bound body and diff."""
+    from sage_vllm_daily.contracts.report_sections import valid_section_verification
+
+    card = message.card
+    if not isinstance(card, EvidenceCard) or not card.analysis.relevant:
+        return False
+    event = card.event
+    if (
+        not isinstance(event, PullRequestSubject)
+        or event.provenance != "github"
+        or event.status != "merged"
+    ):
+        return False
+    patch = event.version.patch
+    if patch is None or not patch.files_with_patch or patch.unavailable:
+        return False
+    if not valid_section_verification(card):
+        return False
+    before = message.record["before"].get("report_section") or {}
+    if before.get("section_id") != card.report_section.section_id:
+        return False
+    batch = message.context.batch
+    blocked, _ = completeness(batch, card)
+    if blocked is not None:
+        return False
+    attachments = {
+        (attachment.item.source_type, attachment.material_id)
+        for attachment in batch.get("evidence", ())
+        if attachment.event_id == card.card_id
+        and attachment.record_id == event.subject_id
+        and attachment.response_id
+        and not attachment.truncated
+        and attachment.source_excerpt is None
+    }
+    if ("diff", patch.material_id) not in attachments or not any(
+        source_type == "pr_body" for source_type, _ in attachments
+    ):
+        return False
+    blockers = [issue for issue in message.verdict.issues if issue.severity != "minor"]
+    return bool(blockers) and all(
+        issue.target == "research"
+        and issue.field in {"performance", "conditions", "limitations"}
+        and issue.issue_type in {"condition_missing", "number_mismatch", "overclaim"}
+        for issue in blockers
+    )
 
 
 def _legacy_rule_anchor(card, issue, anchored):

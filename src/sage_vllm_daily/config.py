@@ -11,6 +11,8 @@ BACKENDS = {
 }
 DEFAULT_BACKEND = "longcat"
 DEFAULT_MODEL = "LongCat-2.5"
+REPORT_BACKENDS = ("longcat", "opencode-go")
+OPENCODE_GO_MODEL = "deepseek-v4.1-flash"
 BACKEND_MODELS = {
     "longcat": DEFAULT_MODEL,
     "a100": "Qwen/Qwen3.5-35B-A3B",
@@ -35,10 +37,19 @@ class ModelConfig:
 
     @property
     def api_key_env(self):
+        if self.provider == "opencode-go":
+            return "OPENCODE_GO_API_KEY"
         return "LONGCAT_API_KEY" if self.provider == "longcat" else "SAGE_CODEX_API_KEY"
 
     @classmethod
     def for_report(cls, backend: str | None = None):
+        if backend == "opencode-go":
+            return cls(
+                base_url="https://opencode.ai/inference/go/openai/v1",
+                model=OPENCODE_GO_MODEL,
+                provider=backend,
+                proxy=_model_proxy(),
+            )
         selected = backend or os.getenv("SAGE_DAILY_BACKEND", DEFAULT_BACKEND)
         if selected != "longcat":
             raise ValueError("Report generation requires LongCat; set SAGE_DAILY_BACKEND=longcat")
@@ -80,33 +91,36 @@ class ModelConfig:
         )
         if native_tools not in {"enabled", "disabled"}:
             raise ValueError("LONGCAT_NATIVE_TOOLS must be enabled or disabled")
-        proxy = os.getenv("SAGE_DAILY_MODEL_PROXY", "").strip() or None
-        if proxy is not None:
-            route = urlsplit(proxy)
-            if (
-                route.scheme not in {"http", "https"}
-                or not route.hostname
-                or route.username
-                or route.password
-                or route.query
-                or route.fragment
-                or route.path not in {"", "/"}
-            ):
-                raise ValueError(
-                    "Model proxy must be HTTP(S) without credentials, path, query or fragment"
-                )
-            try:
-                route.port
-            except ValueError:
-                raise ValueError("Model proxy port is invalid") from None
         return cls(
             base_url=base,
             model=os.getenv("SAGE_DAILY_MODEL", BACKEND_MODELS[selected]),
             provider="longcat" if selected == "longcat" else "sage",
             thinking=thinking == "enabled",
             longcat_native_tools=native_tools == "enabled",
-            proxy=proxy,
+            proxy=_model_proxy(),
         )
+
+
+def _model_proxy() -> str | None:
+    proxy = os.getenv("SAGE_DAILY_MODEL_PROXY", "").strip() or None
+    if proxy is None:
+        return None
+    route = urlsplit(proxy)
+    if (
+        route.scheme not in {"http", "https"}
+        or not route.hostname
+        or route.username
+        or route.password
+        or route.query
+        or route.fragment
+        or route.path not in {"", "/"}
+    ):
+        raise ValueError("Model proxy must be HTTP(S) without credentials, path, query or fragment")
+    try:
+        route.port
+    except ValueError:
+        raise ValueError("Model proxy port is invalid") from None
+    return proxy
 
 
 def personal_api_key(config: ModelConfig | None = None) -> str:

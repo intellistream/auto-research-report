@@ -227,6 +227,21 @@ def test_keeps_version_and_decimal_inside_comparison_sentence():
     ]
 
 
+def test_archive_recheck_can_bind_a_measured_delta_against_an_explicit_baseline():
+    from sage_vllm_daily.operators.search.screen_input import measurement_comparisons
+
+    body = (
+        "The response started 9–14 ms faster than the separate parser. "
+        "We expect the batch step to be 3 ms shorter than the main branch. "
+        "The trigger threshold was lower than 2 ms."
+    )
+    assert not measurement_comparisons(body, 4)
+    (found,) = measurement_comparisons(body, 4, include_relative=True)
+    assert found["kind"] == "relative_delta"
+    assert found["text"] == body[:body.index(" We expect")]
+    assert body[found["start"] - 4:found["end"] - 4] == found["text"]
+
+
 def test_keeps_crlf_list_and_table_units_with_source_coordinates():
     body = (
         "## Validation\r\n\r\n"

@@ -169,6 +169,15 @@
       "title": "Reader Checked",
       "type": "boolean"
     },
+    "presentation": {
+      "default": "main",
+      "enum": [
+        "main",
+        "brief"
+      ],
+      "title": "Presentation",
+      "type": "string"
+    },
     "source_links": {
       "items": {
         "$ref": "#/$defs/SourceLink"
@@ -200,7 +209,8 @@
       "enum": [
         "delivered_chapter",
         "title_hint",
-        "default_scheduling"
+        "default_scheduling",
+        "reader_verified"
       ],
       "title": "Location Basis",
       "type": "string"

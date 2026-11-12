@@ -18,11 +18,17 @@ PLAIN_TERMS = frozenset(
     "vLLM vLLM-Ascend Ascend DeepSeek Qwen GLM Gemma Llama GPT OpenAI MoE KDA GDN DFlash "
     "Mooncake NIXL MiniMax Kimi".split()
 )
+_PLAIN_TERM_SPELLINGS = frozenset(term.casefold() for term in PLAIN_TERMS)
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")
 _MODEL_OR_HARDWARE = re.compile(
     r"(?:DeepSeek|Qwen|GLM|Gemma|Llama|GPT|MiniMax|Kimi)[-0-9][A-Za-z0-9.-]*|"
-    r"(?:TP|DP|PP|EP|PCP|DCP)\d+|[ABHL]\d{1,3}|GB\d{2,3}|\d{3}[ABP]|"
-    r"V\d+(?:\.\d+)*|\d+(?:\.\d+)?(?:K|B|KiB|MiB|GiB|KB|MB|GB|ms|us)|W\d+A\d+"
+    r"(?:TP|DP|PP|EP|DEP|PCP|DCP)\d+|[ABHL]\d{1,3}|GB\d{2,3}|\d{3}[ABP]|"
+    r"V\d+(?:\.\d+)*|\d+(?:\.\d+)?(?:K|B|KiB|MiB|GiB|KB|MB|GB|ms|us)|W\d+A\d+|(?:FP|BF)\d+x\d+",
+    re.I,
+)
+_ARCHITECTURE_NAME = re.compile(r"MI\d{3}[A-Za-z]{0,2}|gfx\d{2,4}[a-z]?|SM\d{2,3}[a-z]?", re.I)
+_BYTE_READING = re.compile(
+    r"(?<![A-Za-z0-9_.])\d[\d,.]*[ \t]*(?:[KMGT](?:i)?B)(?![A-Za-z0-9_./-])"
 )
 _FILE_PATH = re.compile(r"(?:[A-Za-z_][\w.-]*[/\\])+([A-Za-z_][\w.-]*\.[A-Za-z]+)\b")
 _QUALIFIED_NAME = re.compile(r"\b(?:[A-Za-z_]\w*\.){2,}([A-Za-z_]\w*)\b")
@@ -45,9 +51,9 @@ def unexplained_english(text):
     return sorted(
         {
             term
-            for term in _LATIN_TERM.findall(text)
+            for term in _LATIN_TERM.findall(_BYTE_READING.sub(" ", text))
             if re.search(r"[A-Za-z_]", term)
-            and term not in PLAIN_TERMS
+            and term.casefold() not in _PLAIN_TERM_SPELLINGS
             and not _MODEL_OR_HARDWARE.fullmatch(term)
         }
     )
@@ -56,11 +62,20 @@ def unexplained_english(text):
 def source_terms_readable(text, sources):
     """Allow a short list of literal source names in otherwise Chinese pending prose."""
     terms = unexplained_english(text)
-    return not terms or (
-        len(terms) <= 2
+    architectures = {term for term in terms if _ARCHITECTURE_NAME.fullmatch(term)}
+    other = set(terms) - architectures
+    if not terms:
+        return True
+    sources = tuple(sources)
+    return (
+        len(other) <= 2
         and re.search(r"[\u4e00-\u9fff]", text) is not None
         and _FILE_PATH.search(text) is None
-        and all(any(term in source for source in sources) for term in terms)
+        and all(any(term in source for source in sources) for term in other)
+        and all(
+            any(re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", source, re.I | re.ASCII) for source in sources)
+            for term in architectures
+        )
     )
 
 

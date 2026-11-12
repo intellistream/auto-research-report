@@ -121,9 +121,12 @@ class ReportContent(Contract):
     optimization: NonEmptyText | None = None
     effects_and_limits: NonEmptyText | None = None
     reader_checked: bool = Field(default=False, exclude_if=lambda flag: not flag)
+    presentation: Literal["main", "brief"] = Field(
+        default="main", exclude_if=lambda lane: lane == "main"
+    )
     source_links: Annotated[list[SourceLink], Field(min_length=1)]
     diagram_nodes: list[DiagramNode]
-    location_basis: Literal["delivered_chapter", "title_hint", "default_scheduling"] = Field(
+    location_basis: Literal["delivered_chapter", "title_hint", "default_scheduling", "reader_verified"] = Field(
         default="delivered_chapter",
         exclude_if=lambda basis: basis == "delivered_chapter",
         description="Display placement only; title/default fallback is provisional, never a review receipt.",
@@ -131,6 +134,8 @@ class ReportContent(Contract):
 
     @model_validator(mode="after")
     def unique_nodes(self):
+        if self.presentation == "brief" and self.body is not None:
+            raise ValueError("a brief requires separate checked prose fields")
         if self.body is None and not all(
             (self.problem, self.optimization, self.effects_and_limits)
         ):

@@ -20,6 +20,7 @@ from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue
 _VALUE = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _UNIT = (
     r"tokens?\s*/\s*s|toks?\s*/\s*s|requests?\s*/\s*s|req\s*/\s*s|"
+    r"(?:词元|令牌|请求)\s*/\s*秒|"
     r"[kmgt]i?b\s*/\s*s|[numμµ]?s|毫秒|微秒|纳秒|秒|"
     r"[kmgt]i?b|bytes?|%|％|倍|[x×]|qps|rps"
 )
@@ -47,8 +48,11 @@ _ALIASES = {
     "token/s": "tok/s",
     "tokens/s": "tok/s",
     "toks/s": "tok/s",
+    "词元/秒": "tok/s",
+    "令牌/秒": "tok/s",
     "request/s": "req/s",
     "requests/s": "req/s",
+    "请求/秒": "req/s",
     "qps": "req/s",
     "rps": "req/s",
     "byte": "b",
@@ -213,12 +217,36 @@ class _Pair:
     metric: str | None
 
 
+_TABLE_BASELINE = re.compile(r"main|base|baseline|before|old", re.I)
+_TABLE_PATCH = re.compile(r"after|patched|this PR|optimized|new", re.I)
+_TABLE_METRIC = re.compile(r"metric|measurement|指标|测量项", re.I)
+_STATISTIC_LIST = re.compile(
+    r"(?<![A-Za-z])(?:mean|avg|median|p\d{1,3})(?:\s*/\s*(?:mean|avg|median|p\d{1,3}))+(?![A-Za-z])",
+    re.I,
+)
+_CELL_DELTA = re.compile(r"\s+\([+-]?\d+(?:\.\d+)?\s*[%％]\)\s*$")
+
+
+def _row_measurement(header, cells, profile):
+    label = next(
+        (cells[i] for i, heading in enumerate(header)
+         if i < len(cells) and _TABLE_METRIC.fullmatch(heading.strip("`* "))),
+        "",
+    )
+    units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(label)}
+    metric = _metric(label, profile)
+    if metric is None and units in ({"tok/s"}, {"req/s"}):
+        metric = "throughput"
+    return metric, units, _STATISTIC_LIST.search(label)
+
+
 def _table_cells(text: str, profile: ReportProfile):
     """Literal cells with units from their own column, never a neighbouring one.
 
     Retain the complete row/header context for downstream semantic review. Blank
     lines in archived CRLF text are harmless; other text ends the table. No unit
-    is inferred from a card, and ambiguous/multivalue cells are left unresolved.
+    is inferred from a card. Explicit metric rows can bind their unit to the
+    baseline and patch cells, including a labelled list of latency statistics.
     """
     header = None
     caption = None
@@ -272,6 +300,7 @@ def _table_cells(text: str, profile: ReportProfile):
             continue
         row = []
         byte_counter = _BYTE_COUNTER.fullmatch(cells[0].strip("`* "))
+        row_metric, row_units, statistics = _row_measurement(header, cells, profile)
         # An importtime table can declare its shared unit in the row-label
         # header. Only recognize its slash-separated lists of repeat runs.
         import_table = bool(
@@ -281,6 +310,15 @@ def _table_cells(text: str, profile: ReportProfile):
             cell = cell.strip("*")
             units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(header[column])}
             cell_metric = _metric(header[column], profile)
+            role = header[column].strip("`* ")
+            comparison = bool(_TABLE_BASELINE.fullmatch(role) or _TABLE_PATCH.fullmatch(role))
+            labelled_row = comparison and row_metric is not None and len(row_units) == 1
+            if labelled_row:
+                if units and units != row_units:
+                    continue
+                units = row_units
+                cell_metric = row_metric
+                cell = _CELL_DELTA.sub("", cell)
             if byte_counter and column:
                 cell_metric = byte_counter[0].lower()
                 if not units and cell.strip() == "0":
@@ -306,9 +344,11 @@ def _table_cells(text: str, profile: ReportProfile):
                 cell_metric, units = "throughput", {throughput_unit}
             values = (
                 [part.strip() for part in cell.split("/")]
-                if import_table and column
+                if (import_table and column) or (labelled_row and statistics)
                 else [cell.strip()]
             )
+            if labelled_row and statistics and len(values) != statistics[0].count("/") + 1:
+                continue
             parsed = [extract_numbers(value) for value in values]
             if any(
                 len(numbers) != 1 or numbers[0].raw != value
@@ -361,8 +401,10 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
                 _Pair(before, after, _metric(prefix, profile) or _metric(sentence, profile))
             )
     for row in _table_cells(text, profile):
-        before = [(n, m) for h, n, m in row if re.search(r"\bbefore\b|\bbaseline\b", h, re.I)]
-        after = [(n, m) for h, n, m in row if re.search(r"\bafter\b|\bpatched\b", h, re.I)]
+        before = [(n, m) for h, n, m in row if _TABLE_BASELINE.fullmatch(h.strip("`* "))
+                  or re.search(r"\bbefore\b|\bbaseline\b", h, re.I)]
+        after = [(n, m) for h, n, m in row if _TABLE_PATCH.fullmatch(h.strip("`* "))
+                 or re.search(r"\bafter\b|\bpatched\b", h, re.I)]
         if len(before) == len(after) == 1:
             b, bm = before[0]
             a, am = after[0]
@@ -455,6 +497,21 @@ _HIGH_LEVEL = re.compile(
     r"end.to.end|端到端|服务吞吐|(?:serv(?:ing|ice)|request) throughput|(?<![a-z])(?:ttft|tpot)(?![a-z])|首字时延",
     re.I,
 )
+_SERVICE_BENCHMARK = re.compile(
+    r"\bvllm\s+bench\s+serve\b|\baiperf\s+profile\b|"
+    r"\b(?:e2e|end.to.end|serving|service)\s+benchmark\b",
+    re.I,
+)
+_MICRO_HEADING = re.compile(
+    r"(?im)^\s*(?:#{1,6}\s+|\*\*)[^\r\n]*(?:micro.?benchmark|kernel.benchmark|算子|微基准)"
+)
+_COMPONENT_BENCHMARK = re.compile(r"\bmicro[- ]?benchmark\b|operator.level|微基准|算子级(?:测试|对照|测量)", re.I)
+_COMPONENT_INPUT = re.compile(
+    r"\b(?:hidden(?:[ _-]size)?|(?:input|tensor|matrix) shape|matrix dimensions|"
+    r"elements|vector length|head dim)\s*(?:[:=]|\d)|张量形状|隐藏维度",
+    re.I,
+)
+_MARKDOWN_TABLE = re.compile(r"(?:^[^\n]*\|[^\n]*\n?)+", re.M)
 _ASCEND = re.compile(r"ascend|(?<![a-z])npu(?![a-z])|昇腾|升腾|(?<!\d)910[abc]?(?!\d)", re.I)
 _CONDITIONS = {
     "hardware": r"hardware|硬件|cpu|gpu|npu|ascend|昇腾|accelerator|a100|h100|h200|b200|910|v100|a6000",
@@ -620,6 +677,21 @@ def _has_data(text: str, profile: ReportProfile, metric: str | None = None) -> b
     )
 
 
+def _service_table_has_data(text, profile, metric):
+    for match in _MARKDOWN_TABLE.finditer(text):
+        context = text[max(0, match.start() - 1600):match.start()]
+        bench = next(reversed(list(_SERVICE_BENCHMARK.finditer(context))), None)
+        if not bench or _MICRO_HEADING.search(context[bench.end():]):
+            continue
+        if any(
+            label is not None and _compatible(metric, label)
+            for row in _table_cells(match.group(), profile)
+            for _, _, label in row
+        ):
+            return True
+    return False
+
+
 def _low_level_evidence(text: str, profile: ReportProfile) -> bool:
     """A kernel launch in a mechanism is not the scope of the experiment."""
     return any(
@@ -631,6 +703,24 @@ def _low_level_evidence(text: str, profile: ReportProfile) -> bool:
             or re.search(r"benchmark|测量", sentence, re.I)
         )
         for sentence in _assertions(text, profile)
+    )
+
+
+def _standalone_component_benchmark(claim, texts, profile):
+    """A source with operator inputs can define a test without naming a model."""
+    if (
+        not _COMPONENT_BENCHMARK.search(claim)
+        or any(_HIGH_LEVEL.search(sentence) and not _negated(sentence) for sentence in _assertions(claim, profile))
+    ):
+        return False
+    return any(
+        _COMPONENT_BENCHMARK.search(setup)
+        and _COMPONENT_INPUT.search(setup)
+        and not _SERVICE_BENCHMARK.search(setup)
+        for text in texts
+        for section in re.split(r"(?m)^#{1,6}[ \t]+", text)
+        if not _has_condition(section, "model")
+        for setup in re.split(r"\r?\n[ \t]*\r?\n", section)
     )
 
 
@@ -682,6 +772,7 @@ def _table_number_supported(number, metric, excerpts, profile) -> bool:
             if found.unit:
                 continue
             units = set()
+            incompatible_row = False
             for line in context.splitlines():
                 # Inline units and headers elsewhere for a different metric do
                 # not supply units to this cell (e.g. kernel us vs token/s).
@@ -708,10 +799,18 @@ def _table_number_supported(number, metric, excerpts, profile) -> bool:
                                 break
                             cells = header.split("|")
                             if column < len(cells):
+                                role = cells[column].strip("`* ")
                                 labels = {
                                     _unit_name(m.group())
                                     for m in _UNIT_LABEL.finditer(cells[column])
                                 }
+                                if _TABLE_BASELINE.fullmatch(role) or _TABLE_PATCH.fullmatch(role):
+                                    row_metric, row_units, _ = _row_measurement(
+                                        cells, line.split("|"), profile
+                                    )
+                                    if row_metric is not None:
+                                        incompatible_row |= not _compatible(metric, row_metric)
+                                        labels.update(row_units)
                                 if labels:
                                     units.update(labels)
                                     break
@@ -722,7 +821,7 @@ def _table_number_supported(number, metric, excerpts, profile) -> bool:
                     ):
                         units.update(_unit_name(m.group()) for m in _UNIT_LABEL.finditer(previous))
             # Conflicting/ambiguous headers must not be resolved using the card.
-            if len(units) > 1:
+            if incompatible_row or len(units) > 1:
                 continue
             unit = next(iter(units), number.unit)
             if _equal(number, replace(found, unit=unit)):
@@ -810,7 +909,7 @@ def performance_signal(text: str) -> str | None:
             if any(n.unit for n in numbers) or (numbers and _PERF_CONCLUSION.search(sentence)):
                 return sentence.strip()[:240]
     # Markdown tables put the metric/unit in the header and numbers in rows.
-    for match in re.finditer(r"(?:^[^\n]*\|[^\n]*\n?)+", text, re.M):
+    for match in _MARKDOWN_TABLE.finditer(text):
         table = match.group()
         rows = table.strip().splitlines()
         # Tables sometimes name only 'main' / 'This PR'; the immediately
@@ -1036,11 +1135,14 @@ def rule_review(
             if (
                 name == "model"
                 and (measurement_level or level) == "microbenchmark"
-                and any(
-                    re.search(
-                        r"\bno model evaluation\b|\bmodel.free\b|不涉及模型|无需模型", text, re.I
+                and (
+                    (legacy and _standalone_component_benchmark(label, texts, profile))
+                    or any(
+                        re.search(
+                            r"\bno model evaluation\b|\bmodel.free\b|不涉及模型|无需模型", text, re.I
+                        )
+                        for text in texts
                     )
-                    for text in texts
                 )
             ):
                 continue
@@ -1165,22 +1267,16 @@ def rule_review(
                             f"数字或单位无证据支持 [{number.raw}]：{sentence}",
                             "number_mismatch",
                         )
-            high_evidence = any(
-                _HIGH_LEVEL.search(s)
-                and not _negated(s)
-                and _compatible(_metric(sentence, profile), _metric(s, profile))
-                and _has_data(s, profile)
-                for t in texts
-                for s in _assertions(t, profile)
-            )
             denied_scope = any(_denies_scope(t, _metric(sentence, profile), profile) for t in texts)
-            if (
-                (low_level or denied_scope)
-                and not high_evidence
-                and _HIGH_LEVEL.search(sentence)
-                and not _negated(sentence)
-            ):
-                add(field, f"算子/微基准证据不能支持服务级结论：{sentence}", "overclaim", "major")
+            if (low_level or denied_scope) and _HIGH_LEVEL.search(sentence):
+                metric = _metric(sentence, profile)
+                high_evidence = any(
+                    _HIGH_LEVEL.search(s) and not _negated(s)
+                    and _compatible(metric, _metric(s, profile)) and _has_data(s, profile)
+                    for t in texts for s in _assertions(t, profile)
+                ) or any(_service_table_has_data(t, profile, metric) for t in texts)
+                if not high_evidence:
+                    add(field, f"算子/微基准证据不能支持服务级结论：{sentence}", "overclaim", "major")
             if _gain(sentence, profile):
                 if _ASCEND.search(sentence) and not any(
                     _ascend_experiment(t, profile) for t in texts

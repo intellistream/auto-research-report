@@ -9,6 +9,8 @@ from pathlib import Path
 
 NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", NS)
+_LABEL = re.compile(r"([AVP])([1-9][0-9]*)")
+_DISPLAY_LABEL = re.compile(r"([AVP])([1-9][0-9]*)(?:–\1([1-9][0-9]*))?")
 # Fixed positions; these never come from model output.
 SLOTS = {
     "startup": (1150, [142], 1600, 40),
@@ -26,6 +28,34 @@ def weighted_width(s, size):
     return sum(1 if ord(c) > 127 else 0.66 for c in s) * size
 
 
+def compact_labels(labels):
+    ranges = []
+    for label in labels:
+        prefix, raw_number = _LABEL.fullmatch(label).groups()
+        number = int(raw_number)
+        if ranges and ranges[-1][0] == prefix and number == ranges[-1][2] + 1:
+            ranges[-1][2] = number
+        else:
+            ranges.append([prefix, number, number])
+    return [f"{prefix}{first}" if first == last else f"{prefix}{first}–{prefix}{last}"
+            for prefix, first, last in ranges]
+
+
+def expand_display_labels(tokens, limit):
+    """Verify compact ranges against a bounded number of actual entries."""
+    labels = []
+    for token in tokens:
+        match = _DISPLAY_LABEL.fullmatch(token)
+        if not match:
+            raise ValueError("Invalid displayed diagram number")
+        prefix, first, last = match.groups()
+        start, end = int(first), int(last or first)
+        if end < start or len(labels) + end - start + 1 > limit:
+            raise ValueError("Diagram range differs from delivered positions")
+        labels.extend(f"{prefix}{number}" for number in range(start, end + 1))
+    return labels
+
+
 def rows_for(value, slot):
     if not isinstance(value, list):
         raise ValueError(slot + ": expected an array")
@@ -36,21 +66,27 @@ def rows_for(value, slot):
     else:
         raise ValueError(slot + ": use labels or an array of label rows")
     labels = [x for row in rows for x in row]
-    if any(not isinstance(x, str) or not re.fullmatch(r"[AVP][1-9][0-9]*", x) for x in labels):
+    if any(not isinstance(x, str) or not _LABEL.fullmatch(x) for x in labels):
         raise ValueError(slot + ": invalid A/V/P label")
     if len(labels) != len(set(labels)):
         raise ValueError(slot + ": duplicate label within one position")
-    x, ys, width, size = SLOTS[slot]
+    _, ys, width, size = SLOTS[slot]
     if len(rows) == 1 and len(ys) > 1 and len(labels) > 5:
         split = len(labels) // 2
         rows = [labels[:split], labels[split:]]
     if len(rows) > len(ys):
         raise ValueError(slot + ": too many text rows; master was not modified")
-    for row in rows:
-        text = "  ".join(row)
-        if weighted_width(text, size) > width:
-            raise ValueError(slot + ": labels do not fit the fixed area; master was not modified")
-    return rows
+    if all(weighted_width("  ".join(row), size) <= width for row in rows):
+        return rows
+    # Preserve the same sequence and font size, using ranges only on crowded days.
+    wrapped = [[]]
+    for label in compact_labels(labels):
+        if weighted_width("  ".join([*wrapped[-1], label]), size) > width:
+            wrapped.append([])
+        wrapped[-1].append(label)
+    if len(wrapped) > len(ys) or any(weighted_width("  ".join(row), size) > width for row in wrapped):
+        raise ValueError(slot + ": labels do not fit the fixed area; master was not modified")
+    return wrapped
 
 
 def static_tree(root):

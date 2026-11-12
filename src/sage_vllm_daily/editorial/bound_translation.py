@@ -72,8 +72,9 @@ def translation_schema(targets):
 def locked_terms(text):
     terms = set(re.findall(r"`[^`]+`", text))
     tokens = re.findall(r"#\d+|[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*(?:\(\))?", text)
+    plural_units = {"CPUs": "CPU", "GPUs": "GPU", "NPUs": "NPU", "TPUs": "TPU"}
     terms.update(
-        token
+        plural_units.get(token, token)
         for token in tokens
         if "_" in token or token.endswith("()") or re.search(r"^#?v?\d|[A-Z]{2,}", token)
     )

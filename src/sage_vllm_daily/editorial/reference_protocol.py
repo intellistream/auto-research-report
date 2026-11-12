@@ -141,15 +141,15 @@ class ReferenceProtocol:
             }
         return result
 
-    def resolve(self, value):
+    def resolve(self, value, *, visible_spans=None):
         if isinstance(value, list):
-            return [self.resolve(v) for v in value]
+            return [self.resolve(v, visible_spans=visible_spans) for v in value]
         if not isinstance(value, dict):
             return value
         result = {}
         for key, v in value.items():
             if key != "source_refs":
-                result[key] = self.resolve(v)
+                result[key] = self.resolve(v, visible_spans=visible_spans)
                 continue
             if not isinstance(v, list):
                 raise ReferenceProtocolError("span_only_reference_required")
@@ -163,6 +163,8 @@ class ReferenceProtocol:
                     raise ReferenceProtocolError("span_only_reference_required")
                 if not isinstance(span_id, str) or span_id not in self.wire_to_span:
                     raise ReferenceProtocolError("unknown_span")
+                if visible_spans is not None and span_id not in visible_spans:
+                    raise ReferenceProtocolError("unseen_review_span")
                 refs.append(copy.deepcopy(self.spans[self.wire_to_span[span_id]]))
             result[key] = refs
         return result
