@@ -8,13 +8,13 @@
 
 ## 图中位置
 
-默认链是 `SnapshotSource → SelectDailyEvents → AnalyzeEvents`，该链路保持不变。使用 `run --collection` 时，`SearchEvents` 取代前两个节点，直接产出 `PreparedInput` 批次；它尚未进入默认快照链，因此未画入[README 当前算子图](../../../README.md#当前算子图)。
+[生产日报](../../../README.md#v20-生产日报算子架构)通过 `run --collect` 或 `run --collection` 进入 `SearchEvents`，由它产出 `PreparedInput` 批次。`run --input` 走[兼容快照链](../../architecture.md#兼容快照链的算子接线)，由 `SnapshotSource → SelectDailyEvents` 准备输入。
 
 | 接入方式 | 输入 | 下游 |
 | --- | --- | --- |
 | `run --collect` | 现场采集得到的 `CollectionBundle`（先跑 `collect` 链） | `AnalyzeEvents` |
 | `run --collection <archive>` | 已验证的 1.1 `CollectionBundle` | `AnalyzeEvents` |
-| `run --input <snapshot>`（默认） | 快照 JSON | `SnapshotSource → SelectDailyEvents` |
+| `run --input <snapshot>`（兼容入口） | 快照 JSON | `SnapshotSource → SelectDailyEvents` |
 
 ## 职责与流程位置
 

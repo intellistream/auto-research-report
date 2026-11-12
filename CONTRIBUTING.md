@@ -7,10 +7,10 @@
 5. 单元测试和默认演示必须离线；真实 API 验证手动运行，记录时间与样本范围，不用短请求宣称性能排名。
 6. PR 前运行 `python -m pytest`、`ruff check .`、`ruff format --check .`。
 7. 报告默认 needs_review；引用存在并不代表结论正确。未经负责人确认，不增加自动发布行为。
-8. README 的生产日报图和兼容快照算子图随各自流水线变更维护：新增、删除或重命名算子，调整连接、输入输出、并行度或产物时，在同一个 PR 中同步修改 Mermaid 图、对应说明与核对日期；同时检查 `docs/architecture.md` 是否需要更新。图只表示已实现并接入的执行链，待开发节点通过 issue 跟踪。修改后须在 Markdown 预览中检查完整图，确认节点、文字及连线无重叠、裁切或错位；Mermaid 样式类使用 `arr` 前缀，避免与宿主页面通用样式冲突。无关变更不需要改图或刷新日期。
-9. 每次修改必须按README的[强制同步要求](README.md#接口文档与示例同步强制)完整核对接口文档和示例；具体必改文件与核对清单见[维护规范](docs/operators/maintenance.md)。
+8. 生产日报图和架构文档中的兼容快照算子图随各自流水线变更维护：新增、删除或重命名算子，调整连接、输入输出、并行度或产物时，在同一个 PR 中同步修改 Mermaid 图、对应说明与核对日期；同时检查 `docs/architecture.md` 是否需要更新。图只表示已实现并接入的执行链，待开发节点通过 issue 跟踪。修改后须在 Markdown 预览中检查完整图，确认节点、文字及连线无重叠、裁切或错位；Mermaid 样式类使用 `arr` 前缀，避免与宿主页面通用样式冲突。无关变更不需要改图或刷新日期。
+9. 每次修改须按[算子文档与示例维护规范](docs/operators/maintenance.md)核对并同步受影响的接口文档和示例。
 
-生产日报图的 Mermaid 源码在 README 与 `docs/architecture.md` 同步维护。兼容快照链的横向 SVG 从 README“当前算子图”一节生成；变更该节的 Mermaid 后，运行 `python scripts/render_operator_graph.py` 更新 `docs/images/current-operator-graph.svg`。修改节点或连接时，兼容图渲染脚本会检查布局，预览对应图确认文字和连线清晰。
+生产日报图的 Mermaid 源码在 README 与 `docs/architecture.md` 同步维护。兼容快照链的横向 SVG 以[架构文档中的兼容快照图](docs/architecture.md#兼容快照链的算子接线)为源；变更该图的 Mermaid 后，运行 `python scripts/render_operator_graph.py` 更新 `docs/images/current-operator-graph.svg`。修改节点或连接时，兼容图渲染脚本会检查布局，预览对应图确认文字和连线清晰。
 
 ## 子流程开发
 

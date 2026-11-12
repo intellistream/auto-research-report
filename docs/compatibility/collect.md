@@ -59,7 +59,7 @@ repo:<repo> is:pr merged:START..END_MINUS_ONE_SECOND
 查询语法、端点语义与失败分类的完整说明见[采集契约](../contracts/collection.md)。
 
 
-模型配置见 [README](../../README.md#使用真实模型)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
+模型配置见 [v2.0 启动指南](../daily-report-v2.0.md#安装)和 [LongCat 配置](../longcat.md#本机配置)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
 
 ## SearchEvents 接入与旧入口退出条件
 

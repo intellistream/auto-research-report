@@ -2,6 +2,8 @@
 
 ## 先看什么
 
+生成日报请从 [v2.0 安装、运行与交付指南](daily-report-v2.0.md)开始。
+
 先用[项目目录与依赖边界](contributing/project-layout.md)定位代码、规范导入路径和兼容入口。
 
 新成员先看[四段工作流协作指南](contributing/workflows.md)、[职责与负责人](contributing/ownership.md)、[阶段交接契约](contracts/stages.md)和[离线全链/子流程调试](offline-debugging.md)。具体算子接口继续沿用下面的手册。
@@ -35,7 +37,7 @@ Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/a
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |
 | 历史分工 | [student-tasks](student-tasks.md)；当前文档维护认领填负责人表 |
 
-现有专题保持原路径；按算子使用时从手册进入，共享字段引用公共结构说明。主链当前输入是快照，采集命令产出的snapshot-v1.json用于交接。
+现有专题保持原路径；按算子使用时从手册进入，共享字段引用公共结构说明。生产日报使用 `run --collect` 或 `run --collection`，已有快照可用 `run --input` 回放。
 
 ## 技术参考
 
