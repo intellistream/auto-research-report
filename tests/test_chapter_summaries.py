@@ -416,3 +416,114 @@ def test_model_transport_failure_does_not_invent_a_summary(monkeypatch):
     assert reply.chapter_summary is None
     assert reply.groups[0].card_ids == ["one"]
     assert generator.fallbacks[-1]["reason"] == "HarnessError"
+
+
+@pytest.mark.parametrize(
+    "failure,expected_calls,accepted",
+    [
+        ("invalid_json", 2, True),
+        ("protocol", 2, True),
+        ("unavailable", 1, False),
+        ("semantic_rejection", 1, False),
+    ],
+)
+def test_summary_fact_review_retries_only_invalid_json_with_unchanged_sources(
+    monkeypatch, failure, expected_calls, accepted
+):
+    from sage_vllm_daily.agents.harness import HarnessError
+
+    generator = ModelGenerator(None)
+    calls = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        calls.append((copy.deepcopy(payload), identity, kwargs))
+        if len(calls) == 1:
+            if failure == "invalid_json":
+                return "{"
+            if failure == "protocol":
+                raise HarnessError("Model output failed JSON or protocol validation")
+            if failure == "unavailable":
+                raise HarnessError("Model request failed with HTTP 503")
+        return json.dumps(
+            {
+                "chapter_summary": {
+                    "source_fact": "重复处理已有缓存。",
+                    "claim_fact": "重复缓存处理。",
+                    "ok": failure != "semantic_rejection",
+                    "source_ids": ["s1"],
+                }
+            }
+        )
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    result = generator._fact_check(
+        "group:decode:facts", {"chapter_summary": "重复缓存处理。"}, {"s1": "重复处理已有缓存。"}
+    )
+    assert result == ({"chapter_summary"} if accepted else set())
+    assert len(calls) == expected_calls
+    if expected_calls == 2:
+        assert calls[0][0] == calls[1][0]
+        assert calls[1][1] == "group:decode:facts:protocol-retry"
+        assert "不改变事实标准" in calls[1][2]["correction"]
+
+
+@pytest.mark.parametrize("claim,expected_calls", [("chapter_summary", 2), ("intro", 1)])
+def test_invalid_review_json_still_fails_after_the_summary_only_retry(
+    monkeypatch, claim, expected_calls
+):
+    generator = ModelGenerator(None)
+    calls = []
+
+    def malformed(*args, **kwargs):
+        calls.append(args)
+        return "{"
+
+    monkeypatch.setattr(generator, "_generate", malformed)
+    assert generator._fact_check("one", {claim: "问题。"}, {"s1": "原文。"}) == set()
+    assert len(calls) == expected_calls
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ["dict", "list", "duplicate", "unknown", "missing", "bad_key", "foreign_source", "negative"],
+)
+def test_summary_review_envelopes_preserve_identity_and_fact_verdicts(monkeypatch, shape):
+    generator = ModelGenerator(None)
+    verdict = {
+        key: {
+            "source_fact": "原文中的重复工作。",
+            "claim_fact": "重复工作。",
+            "ok": True,
+            "source_ids": ["s1"],
+        }
+        for key in ("intro", "chapter_summary")
+    }
+    if shape == "foreign_source":
+        verdict["chapter_summary"]["source_ids"] = ["s99"]
+    if shape == "negative":
+        verdict["chapter_summary"]["ok"] = False
+    rows = [{"key": key, **row} for key, row in verdict.items()]
+    if shape == "duplicate":
+        rows.append(dict(rows[-1]))
+    elif shape == "unknown":
+        rows[-1]["key"] = "foreign"
+    elif shape == "missing":
+        rows.pop()
+    elif shape == "bad_key":
+        rows[-1]["key"] = []
+    wrapped = verdict if shape == "dict" else rows
+    monkeypatch.setattr(
+        generator, "_generate", lambda *_args, **_kwargs: json.dumps({"claims": wrapped})
+    )
+    result = generator._fact_check(
+        "group:decode:facts",
+        {"intro": "重复工作。", "chapter_summary": "重复工作。"},
+        {"s1": "原文中的重复工作。"},
+    )
+    assert result == (
+        {"intro", "chapter_summary"}
+        if shape in {"dict", "list"}
+        else {"intro"}
+        if shape in {"foreign_source", "negative"}
+        else set()
+    )

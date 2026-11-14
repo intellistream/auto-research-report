@@ -318,21 +318,52 @@ class ModelGenerator:
                         "只看 source_notes 中本句的编号能否独立支持动作及因果关系。"
                     )
                 )
-        try:
-            verdict = json.loads(
-                self._generate(
-                    prompt,
-                    payload,
-                    identity,
-                    require_json=True,
-                    role="review",
-                    correction=correction,
+        summary_claims = bool(
+            {"chapter_summary", "overview_chapter_summary", "flow_chapter_summary"} & claims.keys()
+        )
+        for attempt in range(2 if summary_claims else 1):
+            try:
+                verdict = json.loads(
+                    self._generate(
+                        prompt,
+                        payload,
+                        identity + (":protocol-retry" if attempt else ""),
+                        require_json=True,
+                        role="review",
+                        correction=correction
+                        + (
+                            "\n上次核对回复不是合法JSON。对同一批claims与sources重新核对，"
+                            "只返回原要求的JSON对象；不加围栏或解释。每项仍须给出"
+                            "source_fact、claim_fact、ok和source_ids，不改变事实标准。"
+                            if attempt
+                            else ""
+                        ),
+                    )
                 )
-            )
-        except (HarnessError, ValueError):
-            return set()
+            except (HarnessError, ValueError) as error:
+                invalid_json = isinstance(error, ValueError) or str(error) == (
+                    "Model output failed JSON or protocol validation"
+                )
+                if not summary_claims or attempt or not invalid_json:
+                    return set()
+            else:
+                break
         if not isinstance(verdict, dict):
             return set()
+        if summary_claims and prompt == "fact_review" and verdict.keys() == {"claims"}:
+            wrapped = verdict["claims"]
+            if isinstance(wrapped, dict) and wrapped.keys() == claims.keys():
+                verdict = wrapped
+            elif isinstance(wrapped, list) and all(isinstance(row, dict) for row in wrapped):
+                keys = [row.get("key") for row in wrapped]
+                if (
+                    all(isinstance(key, str) for key in keys)
+                    and len(keys) == len(set(keys))
+                    and set(keys) == claims.keys()
+                ):
+                    verdict = {
+                        row["key"]: {k: v for k, v in row.items() if k != "key"} for row in wrapped
+                    }
         if prompt == "summary_bound_review" and verdict.keys() == {"claims"}:
             wrapped = verdict["claims"]
             if isinstance(wrapped, dict) and wrapped.keys() == claims.keys():
