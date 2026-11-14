@@ -2,7 +2,7 @@
 
 全部是合成离线材料，不代表真实采集、性能结果或完整论文 Card。`input.json` 是完整目标批次：7 个工程条目保留 v1 event/analysis，论文用现有 v2 origin 的最小身份投影；各项增加暂定 report_content。接口假设见[契约](../../docs/contracts/daily-report.md)。
 
-`responses.json` 是手工构造的离线模型替身，故意倒置组序和成员序，程序必须恢复稳定身份顺序；不作为固定类别目录或语义标准答案。8 项恰好一次；启动2项、调度2项、Prefill1项、输出/回收2项、论文1项。Prefill 只映射到自身位置，论文不填执行图；返回与回收分别一项，各占唯一位置。其他空章仍保留并显示空章说明；多图位置不再向其他正文章节追加引用列表。各非空章的 intro 是供日报与网站共用的合成导语替身，不是永久章节文案。
+`responses.json` 是手工构造的离线模型替身，故意倒置组序和成员序，程序必须恢复稳定身份顺序；不作为固定类别目录或语义标准答案。8 项恰好一次；启动2项、调度2项、Prefill1项、输出/回收2项、论文1项。Prefill 只映射到自身位置，论文不填执行图；返回与回收分别一项，各占唯一位置。其他空章仍保留并显示空章说明；多图位置不再向其他正文章节追加引用列表。各非空章的 intro 是本批合成条目的动态导语测试替身，不是永久章节文案。
 
 ```bash
 python -m pip install -e ".[dev,report]"
@@ -10,7 +10,7 @@ sage-daily assemble-report --input examples/daily-report/input.json --responses 
 python -m pytest tests/test_daily_report.py
 ```
 
-期望：退出码0，manifest.status=completed_program_checks、semantic_quality=not_assessed，生成十一章、24段正文、A1—A3/V1—V4/P1、flow.svg/png 和 report.md/docx。五个非空工程章的分组响应同时带章首导语；论文章另一次取导语，仍直接列 P 条目。默认示例完全离线，不读取密钥。
+期望：退出码0，manifest.status=completed_program_checks、semantic_quality=not_assessed，生成十一章、24段正文、A1—A3/V1—V4/P1、flow.svg/png 和 report.md/docx。五个非空工程章的分组响应同时带章首导语；论文章另一次只取导语，仍直接列 P 条目。默认示例完全离线，不读取密钥。
 
 各 *.schema.json 从同名 Pydantic 类型导出；测试核对源码与 Schema 同步。新增入口不是 SAGE 算子类，因此不冒充 examples/operators/CASES 的额外节点；20个已有节点案例另行完整运行。
 
@@ -37,11 +37,3 @@ sage-daily assemble-report --input examples/daily-report/pending-input.json --re
 ```
 
 四项分别为一项普通工程、一项按标题暂列启动章的待核查工程、一项缺少分类与标题线索而暂列调度章的待核查工程，以及一项待核查论文。三个工程编号全部恰好填图一次，论文 P1 不填图；三项待核查正文均保留末尾核查标记。图下明确说明两项临时位置，不把填图当作分类确认或审查放行。正文不再追加环节定位第四行。冻结响应只验证程序交接及排版，不验证语义质量。
-
-## 章首导语复用示例（2026-11-14）
-
-本目录冻结响应只保存现有intro、groups、完整summary及既有写作凭据。六个非空内容章各输出一次普通导语，其他空章没有关注句。网站可从报告JSON的intro或Word章首提取同一句，不要求新增标记。
-
-新模型导语目标25—45字符、最多60字符，超长修正一次后仍失败则保留既有失败说明。已知失败/空章说明不作为关注点，manifest.checks.chapter_intros=incomplete及missing_chapter_intros保留partial_draft，包括冻结重放与候选覆盖完成时。
-
-tests/test_chapter_intros.py验证导语单次呈现、来源限制、长度修正、失败重放及仅接收当前字段。全部例句为离线合成夹具，真实模型质量另行实测。Schema导出与示例同步，规则见[导语契约](../../docs/contracts/daily-report.md#章首导语与当日聚焦)。

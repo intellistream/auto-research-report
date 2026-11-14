@@ -64,5 +64,3 @@ sections: list[ReportSection]
 ## 独立十一章日报产物
 
 当前交付使用输入0.2、报告0.4及冻结响应0.3，具体见[日报展示契约](daily-report.md)和[运行清单](../daily-report-assembly.md)，不复用旧报告审查状态表示语义放行。原ReportBatch/StructuredReport契约不变。
-
-日报复用内容章已有 intro 支持网站“当日聚焦”；Word/Markdown 每章只保留一次普通导语，网站可从 Word 章首读取。仅交付现有intro，不另设问题句字段或标记，失败导语仍保留partial_draft，不改变旧StructuredReport。详见[契约](daily-report.md#章首导语与当日聚焦)。

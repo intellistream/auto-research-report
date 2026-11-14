@@ -919,12 +919,7 @@ def test_fixed_pr_keeps_supported_prose_through_word(
                     "source_fact": "来源事实",
                     "claim_fact": "草稿事实",
                     "ok": True,
-                    "source_ids": (
-                        payload["source_notes"].get(key)
-                        if isinstance(payload.get("source_notes"), dict)
-                        else None
-                    )
-                    or [next(iter(payload["sources"]))],
+                    "source_ids": [next(iter(payload["sources"]))],
                 }
                 for key in payload["claims"]
             }

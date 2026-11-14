@@ -4,12 +4,7 @@ import re
 import unicodedata
 from collections import Counter
 
-from sage_vllm_daily.contracts.daily_report import (
-    DailyChapter,
-    DailyEntry,
-    DailyGroup,
-    DailyReport,
-)
+from sage_vllm_daily.contracts.daily_report import DailyChapter, DailyEntry, DailyGroup, DailyReport
 from sage_vllm_daily.daily_report.adapter import adapt_cards
 
 CHAPTERS = {
@@ -35,19 +30,6 @@ class ReportCheckFailed(ValueError):
     def __init__(self, code, details):
         self.code, self.details = code, details
         super().__init__(code)
-
-
-def has_chapter_intro(text):
-    """Whether an existing intro can be displayed; never promote a fallback notice."""
-    return (
-        isinstance(text, str)
-        and bool(text.strip())
-        and text.strip()
-        not in {
-            GROUP_FALLBACK_INTRO,
-            "本章条目按下列主题展开，具体事实见各条正文。",
-        }
-    )
 
 
 def normalized_title(title):
@@ -124,13 +106,15 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
                 {
                     "card_id": c.card_id,
                     "work_id": c.work_id,
-                    "title": c.content.title_zh,
-                    "source_links": [link.model_dump() for link in c.content.source_links],
-                    **prose_payload(c.content),
                     **(
-                        {"needs_review": True, "reader_checked": c.content.reader_checked}
+                        {
+                            "title": c.content.title_zh,
+                            "problem": c.content.problem,
+                            "optimization": c.content.optimization,
+                            "needs_review": True,
+                        }
                         if c.needs_review
-                        else {}
+                        else prose_payload(c.content)
                     ),
                 }
                 for c in current
@@ -149,10 +133,7 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
                 groups = [Group(title="论文", card_ids=[c.card_id for c in current])]
             else:
                 groups = validate_groups(reply, [card.card_id for card in current])
-            replies[key] = {
-                **reply.model_dump(exclude_none=True),
-                "groups": [g.model_dump() for g in groups],
-            }
+            replies[key] = {"intro": intro, "groups": [g.model_dump() for g in groups]}
             if key == "papers":
                 replies[key]["groups"] = []
             if checkpoint:
@@ -167,14 +148,7 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
                 numbers[card_id] = prefix + str(counts[prefix])
                 entries.append(DailyEntry(number=numbers[card_id], card=card))
             rendered_groups.append(DailyGroup(title=group.title, entries=entries))
-        chapters.append(
-            DailyChapter(
-                key=key,
-                title=title,
-                groups=rendered_groups,
-                intro=intro,
-            )
-        )
+        chapters.append(DailyChapter(key=key, title=title, groups=rendered_groups, intro=intro))
     entries = [e for chapter in chapters for group in chapter.groups for e in group.entries]
     summary = ""
     if entries:
@@ -266,7 +240,7 @@ def validate_report(report, cards):
         if chapter.groups:
             validate_intro(chapter.intro)
         elif chapter.intro:
-            raise ValueError("empty chapter must not invent an introduction or problem summary")
+            raise ValueError("empty chapter must not invent an introduction")
     if cards:
         validate_summary(report.summary)
     elif report.summary:

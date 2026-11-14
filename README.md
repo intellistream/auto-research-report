@@ -26,8 +26,6 @@ $runRoot = "outputs/daily-$reportDate-$(Get-Date -Format 'yyyyMMdd-HHmmssfff')"
 
 从终端打印的 `Word draft` 路径打开 `daily-report/report.docx`。同目录保存 Markdown、记录出稿状态的 `manifest.json` 和逐项记录候选去向的 `candidate-outcomes.json`。
 
-本轮复用已有章首导语支持网站“当日聚焦”：新模型只生成导语与分组，导语简短概括当天本章的主要问题，Word/Markdown 每章只显示一次。网站可直接从 Word 章首提取同一句，不再新增独立问题总结段落或前两章摘要请求。交接见[章首导语契约](docs/contracts/daily-report.md#章首导语与当日聚焦)。
-
 发送前核对首章是否覆盖当天重点、是否漏选重要 PR，以及正文关键数字对应的版本、指标和测试条件。若运行状态为 `partial_draft`，先根据清单和诊断处理缺项。
 
 ## v2.0 生产日报算子架构

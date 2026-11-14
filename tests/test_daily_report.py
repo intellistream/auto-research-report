@@ -4145,8 +4145,7 @@ def test_model_transport_uses_chapter_only_sources_and_independent_fact_review()
                     "source_fact": "来源事实",
                     "claim_fact": "草稿事实",
                     "ok": True,
-                    "source_ids": (fact_input.get("source_notes") or {}).get(key)
-                    or [next(iter(fact_input["sources"]))],
+                    "source_ids": [next(iter(fact_input["sources"]))],
                 }
                 for key in fact_input["claims"]
             }
@@ -4184,18 +4183,12 @@ def test_model_transport_uses_chapter_only_sources_and_independent_fact_review()
         assert len(requests) == 14
         assert all("tools" not in p for p in requests)
         assert report.summary == replies["summary"]
-        summary_request = next(
-            p
-            for p in requests
-            if "daily-summary" in p["messages"][1]["content"].split("\n", 1)[0]
-            and ":facts" not in p["messages"][1]["content"].split("\n", 1)[0]
-        )
-        assert "Final JSON schema" not in summary_request["messages"][0]["content"]
-        assert "支持身份" not in summary_request["messages"][1]["content"]
+        assert "Final JSON schema" not in requests[-2]["messages"][0]["content"]
+        assert "支持身份" not in requests[-2]["messages"][1]["content"]
 
         supplied = json.loads(
             html.unescape(
-                summary_request["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
+                requests[-2]["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
             )
         )
         assert set(supplied) == {"entries"}
@@ -4594,12 +4587,7 @@ def test_rejected_chapter_intro_preserves_group_membership(monkeypatch):
 
     def generate(prompt, payload, identity, **kwargs):
         if prompt == "grouping":
-            return json.dumps(
-                {
-                    "intro": "已经转存的块先被淘汰。",
-                    "groups": groups,
-                }
-            )
+            return json.dumps({"intro": "已经转存的块先被淘汰。", "groups": groups})
         return json.dumps(
             {
                 "intro": {
@@ -4607,7 +4595,7 @@ def test_rejected_chapter_intro_preserves_group_membership(monkeypatch):
                     "claim_fact": "草稿事实",
                     "ok": True,
                     "source_ids": ["s99"],
-                },
+                }
             }
         )
 

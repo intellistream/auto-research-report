@@ -68,14 +68,9 @@ def _numbered_sources(sources):
     return {f"s{i}": source for i, source in enumerate(sources, 1) if source.strip()}
 
 
-def _report_sources(entries, *, include_status=False):
+def _report_sources(entries):
     return _numbered_sources(
         "\n".join(entry[key] for key in ("title", "body", *PROSE_FIELDS) if entry.get(key))
-        + (
-            "\n该条目仍需人工核查，效果不能视为已确认。"
-            if include_status and entry.get("needs_review") and not entry.get("reader_checked")
-            else ""
-        )
         for entry in entries
     )
 
@@ -325,50 +320,21 @@ class ModelGenerator:
                         "只看 source_notes 中本句的编号能否独立支持动作及因果关系。"
                     )
                 )
-        intro_review = "intro" in claims
-        for attempt in range(2 if intro_review else 1):
-            try:
-                verdict = json.loads(
-                    self._generate(
-                        prompt,
-                        payload,
-                        identity + (":protocol-retry" if attempt else ""),
-                        require_json=True,
-                        role="review",
-                        correction=correction
-                        + (
-                            "\n上次核对回复不是合法JSON。对同一批claims与sources重新核对，"
-                            "只返回原要求的JSON对象；不加围栏或解释。每项仍须给出"
-                            "source_fact、claim_fact、ok和source_ids，不改变事实标准。"
-                            if attempt
-                            else ""
-                        ),
-                    )
+        try:
+            verdict = json.loads(
+                self._generate(
+                    prompt,
+                    payload,
+                    identity,
+                    require_json=True,
+                    role="review",
+                    correction=correction,
                 )
-            except (HarnessError, ValueError) as error:
-                invalid_json = isinstance(error, ValueError) or str(error) == (
-                    "Model output failed JSON or protocol validation"
-                )
-                if not intro_review or attempt or not invalid_json:
-                    return set()
-            else:
-                break
+            )
+        except (HarnessError, ValueError):
+            return set()
         if not isinstance(verdict, dict):
             return set()
-        if intro_review and prompt == "fact_review" and verdict.keys() == {"claims"}:
-            wrapped = verdict["claims"]
-            if isinstance(wrapped, dict) and wrapped.keys() == claims.keys():
-                verdict = wrapped
-            elif isinstance(wrapped, list) and all(isinstance(row, dict) for row in wrapped):
-                keys = [row.get("key") for row in wrapped]
-                if (
-                    all(isinstance(key, str) for key in keys)
-                    and len(keys) == len(set(keys))
-                    and set(keys) == claims.keys()
-                ):
-                    verdict = {
-                        row["key"]: {k: v for k, v in row.items() if k != "key"} for row in wrapped
-                    }
         if prompt == "summary_bound_review" and verdict.keys() == {"claims"}:
             wrapped = verdict["claims"]
             if isinstance(wrapped, dict) and wrapped.keys() == claims.keys():
@@ -2274,18 +2240,15 @@ class ModelGenerator:
             fallback,
             require_json=True,
         )
-        if reply is not fallback:
-            claims = {"intro": reply.intro}
-            confirmed = self._fact_check(
-                identity + ":facts", claims, _report_sources(cards, include_status=True)
+        if reply is not fallback and "intro" not in self._fact_check(
+            identity + ":facts", {"intro": reply.intro}, _report_sources(cards)
+        ):
+            self.fallbacks.append(
+                {"stage": identity + ":facts", "reason": "source_fact_unconfirmed"}
             )
-            update = {}
-            if "intro" not in confirmed:
-                self.fallbacks.append(
-                    {"stage": identity + ":facts", "reason": "source_fact_unconfirmed"}
-                )
-                update["intro"] = "本章条目按下列主题展开，具体事实见各条正文。"
-            reply = reply.model_copy(update=update)
+            return reply.model_copy(
+                update={"intro": "本章条目按下列主题展开，具体事实见各条正文。"}
+            )
         return reply
 
     def summarize_reader(self, entries):
