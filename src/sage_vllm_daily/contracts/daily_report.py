@@ -1,33 +1,12 @@
 """Provisional upstream display handoff; does not replace evidence/claim models."""
 
-import re
 from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, Field, HttpUrl, model_validator
+from pydantic import Field, HttpUrl, model_validator
 
 from sage_vllm_daily.schemas import Contract, NonEmptyText, Repository
-
-
-def validate_chapter_summary(text):
-    if (
-        not isinstance(text, str)
-        or not 1 <= len(text) <= 180
-        or text != text.strip()
-        or "\n" in text
-        or "\r" in text
-        or not re.search(r"[\u4e00-\u9fff]", text)
-        or re.search(r"[\[\]{}#*`]|^问题总结[：:]", text)
-        or re.search(r"[。！？!?][”’」』\"']*\s*\S", text)
-    ):
-        raise ValueError("chapter summary must be one plain Chinese sentence")
-    return text
-
-
-ChapterSummaryText = Annotated[
-    NonEmptyText, Field(max_length=180), AfterValidator(validate_chapter_summary)
-]
 
 Chapter = Literal[
     "startup",
@@ -215,18 +194,6 @@ class Group(Contract):
 class GroupReply(Contract):
     intro: NonEmptyText
     groups: list[Group]
-    chapter_summary: ChapterSummaryText | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-
-
-class FrontMatterSummaries(Contract):
-    overview_chapter_summary: ChapterSummaryText | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    flow_chapter_summary: ChapterSummaryText | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
 
 
 class DailyEntry(Contract):
@@ -244,12 +211,9 @@ class DailyChapter(Contract):
     title: NonEmptyText
     groups: list[DailyGroup]
     intro: str
-    chapter_summary: ChapterSummaryText | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
 
 
-class DailyReport(FrontMatterSummaries):
+class DailyReport(Contract):
     schema_version: Literal["daily-report/0.4"] = "daily-report/0.4"
     day: date
     synthetic: bool

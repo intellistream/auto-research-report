@@ -193,21 +193,6 @@ def blocks(report):
     return result
 
 
-def front_matter_sources(report):
-    """Use the exact delivered text, including provisional position notices."""
-    flow = []
-    in_flow = False
-    for block in blocks(report):
-        if block.kind == "h1":
-            if in_flow:
-                break
-            in_flow = block.text == "二 推理流程与优化位置"
-            continue
-        if in_flow and block.kind not in {"image", "chapter_summary"}:
-            flow.append(block.visible_text)
-    return {"overview": report.summary, "flow": "\n".join(flow)}
-
-
 def escape(text):
     value = html.escape(text, quote=False)
     return (
@@ -306,7 +291,7 @@ def word(report, output, image):
             continue
         if b.kind == "caption":
             para.paragraph_format.keep_with_next = False
-        if b.kind in {"chapter_intro", "chapter_summary"}:
+        if b.kind == "chapter_intro":
             para.paragraph_format.keep_with_next = True
         if b.empty_chapter:
             para.paragraph_format.space_before = Pt(6)

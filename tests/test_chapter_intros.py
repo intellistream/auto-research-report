@@ -1,4 +1,4 @@
-"""Reuse chapter intros once; preserve legacy read contracts and strict fact checks."""
+"""Use only chapter intros with strict protocol and source checks."""
 
 import copy
 import html
@@ -18,10 +18,9 @@ from sage_vllm_daily.contracts.daily_report import (
     PROutcome,
 )
 from sage_vllm_daily.daily_report.adapter import adapt_cards
-from sage_vllm_daily.daily_report.assembly import CHAPTERS, assemble, validate_report
+from sage_vllm_daily.daily_report.assembly import CHAPTERS, assemble
 from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
 from sage_vllm_daily.daily_report.render import (
-    markdown,
     verify_exports,
 )
 from sage_vllm_daily.orchestration.daily_report import run_daily_report
@@ -39,11 +38,7 @@ PROBLEMS = {
     "resource_reclaim": "请求结束后逐项登记待回收资源",
     "papers": "分块计算占用过多临时存储",
 }
-SUMMARIES = {key: "本章关注" + problem + "的问题。" for key, problem in PROBLEMS.items()}
-FRONT = {
-    "overview_chapter_summary": "本日合成材料关注请求等待、缓存搬运与生成计算中的重复工作。",
-    "flow_chapter_summary": "本章说明工程条目在推理流程中的位置及两条生成分支的关系。",
-}
+OVERVIEW = "本日合成材料关注请求等待、缓存搬运与生成计算中的重复工作。"
 
 
 def all_chapters():
@@ -77,7 +72,7 @@ def all_chapters():
     return batch
 
 
-def model_responder(requests, *, reject=None, missing=False):
+def model_responder(requests, *, reject=None):
     def respond(request):
         envelope = json.loads(request.content)
         text = envelope["messages"][1]["content"]
@@ -117,16 +112,9 @@ def model_responder(requests, *, reject=None, missing=False):
                 if key == "papers"
                 else [{"title": "处理本章重复工作", "card_ids": [row["card_id"]]}],
             }
-            if not missing:
-                output["chapter_summary"] = SUMMARIES[key]
-        elif "overview" in data:
-            assert data["overview"] == FRONT["overview_chapter_summary"]
-            assert "常规生成与推测解码是可选分支" in data["flow"]
-            assert "问题总结：" not in data["flow"]
-            output = FRONT
         else:
             assert "entries" in data
-            output = FRONT["overview_chapter_summary"]
+            output = OVERVIEW
         return httpx.Response(
             200,
             json={
@@ -148,55 +136,7 @@ def model_responder(requests, *, reject=None, missing=False):
     return respond
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        "",
-        " ",
-        3,
-        [],
-        "只有英文 English" + "。第二句。",
-        "第一句。第二句。",
-        "第一行\n第二行",
-        "**问题**",
-        "Only English.",
-        '{"中文":"JSON"}',
-        "问题总结：已有前缀",
-        "中" * 181,
-    ],
-)
-def test_invalid_optional_summaries_are_rejected(value):
-    with pytest.raises(ValidationError):
-        GroupReply.model_validate({"intro": "导语。", "groups": [], "chapter_summary": value})
-
-
-def test_legacy_reports_and_frozen_replies_remain_readable_without_default_summaries(tmp_path):
-    batch = DailyReportInput.model_validate_json((EXAMPLES / "input.json").read_text("utf-8"))
-    replies = json.loads((EXAMPLES / "responses.json").read_text("utf-8"))
-    replies.pop("front_matter_summaries", None)
-    replies.pop("chapter_summary_policy", None)
-    for reply in replies["groups"].values():
-        reply.pop("chapter_summary", None)
-    output = run_daily_report(
-        EXAMPLES / "input.json", tmp_path / "legacy", ReplayGenerator(replies)
-    )
-    report = DailyReport.model_validate_json((output / "report.json").read_text("utf-8"))
-    validate_report(report, adapt_cards(batch))
-    assert "问题总结：" not in markdown(report)
-    assert all(ch.chapter_summary is None for ch in report.chapters)
-    assert (
-        json.loads((output / "manifest.json").read_text("utf-8"))["checks"]["chapter_summaries"]
-        == "legacy_not_provided"
-    )
-    verify_exports(report, output)
-    empty = assemble(batch.model_copy(update={"cards": []}), ModelGenerator(None))
-    assert all(ch.chapter_summary is None for ch in empty.chapters)
-    empty.chapters[0].chapter_summary = "不能为空章编造关注点。"
-    with pytest.raises(ValueError, match="empty chapter"):
-        validate_report(empty, [])
-
-
-def test_pending_summary_input_preserves_the_actual_displayed_fields_and_review_state(monkeypatch):
+def test_pending_intro_input_preserves_the_actual_displayed_fields_and_review_state(monkeypatch):
     batch = all_chapters()
     batch.cards = [batch.cards[0]]
     batch.cards[0]["display_needs_review"] = True
@@ -212,7 +152,6 @@ def test_pending_summary_input_preserves_the_actual_displayed_fields_and_review_
             return json.dumps(
                 {
                     "intro": "本章介绍待核查工作。",
-                    "chapter_summary": "本章关注权重准备中的重复工作，具体效果仍待核查。",
                     "groups": [{"title": "权重准备", "card_ids": [original.card_id]}],
                 }
             )
@@ -229,11 +168,7 @@ def test_pending_summary_input_preserves_the_actual_displayed_fields_and_review_
                     for key in payload["claims"]
                 }
             )
-        return (
-            FRONT["overview_chapter_summary"]
-            if prompt in {"summary_day", "summary_single", "summary"}
-            else json.dumps(FRONT)
-        )
+        return OVERVIEW
 
     monkeypatch.setattr(generator, "_generate", generate)
     assemble(batch, generator)
@@ -251,28 +186,8 @@ def test_report_schemas_exported_by_the_contract_tool_match_the_authoritative_ex
             (EXAMPLES / filename).read_text("utf-8")
         )
     schema = json.loads((tmp_path / index["DailyReport"]).read_text("utf-8"))
-    assert "chapter_summary" not in schema["$defs"]["DailyChapter"]["required"]
-    assert "overview_chapter_summary" not in schema["required"]
-
-
-def test_new_failed_replay_keeps_missing_summaries_distinct_from_legacy(tmp_path):
-    replies = json.loads((EXAMPLES / "responses.json").read_text("utf-8"))
-    replies["front_matter_summaries"] = {}
-    replies["chapter_summary_policy"] = "chapter-summary/0.1"
-    for reply in replies["groups"].values():
-        reply.pop("chapter_summary", None)
-    output = run_daily_report(
-        EXAMPLES / "input.json", tmp_path / "failed-summaries", ReplayGenerator(replies)
-    )
-    manifest = json.loads((output / "manifest.json").read_text("utf-8"))
-    assert manifest["status"] == "partial_draft"
-    assert manifest["checks"]["chapter_summaries"] == "incomplete"
-    assert set(manifest["missing_chapter_summaries"]) == {
-        *replies["groups"],
-        "overview_chapter_summary",
-        "flow_chapter_summary",
-    }
-    assert "问题总结：" not in (output / "report.md").read_text("utf-8")
+    assert "chapter_summary" not in schema["$defs"]["DailyChapter"]["properties"]
+    assert "overview_chapter_summary" not in schema["properties"]
 
 
 def test_model_transport_failure_does_not_invent_a_summary(monkeypatch):
@@ -285,7 +200,6 @@ def test_model_transport_failure_does_not_invent_a_summary(monkeypatch):
 
     monkeypatch.setattr(generator, "_generate", unavailable)
     reply = generator.group("decode", [{"card_id": "one", "problem": "索引重复计算。"}])
-    assert reply.chapter_summary is None
     assert reply.groups[0].card_ids == ["one"]
     assert generator.fallbacks[-1]["reason"] == "HarnessError"
 
@@ -318,7 +232,7 @@ def test_summary_fact_review_retries_only_invalid_json_with_unchanged_sources(
                 raise HarnessError("Model request failed with HTTP 503")
         return json.dumps(
             {
-                "chapter_summary": {
+                "intro": {
                     "source_fact": "重复处理已有缓存。",
                     "claim_fact": "重复缓存处理。",
                     "ok": failure != "semantic_rejection",
@@ -329,9 +243,9 @@ def test_summary_fact_review_retries_only_invalid_json_with_unchanged_sources(
 
     monkeypatch.setattr(generator, "_generate", generate)
     result = generator._fact_check(
-        "group:decode:facts", {"chapter_summary": "重复缓存处理。"}, {"s1": "重复处理已有缓存。"}
+        "group:decode:facts", {"intro": "重复缓存处理。"}, {"s1": "重复处理已有缓存。"}
     )
-    assert result == ({"chapter_summary"} if accepted else set())
+    assert result == ({"intro"} if accepted else set())
     assert len(calls) == expected_calls
     if expected_calls == 2:
         assert calls[0][0] == calls[1][0]
@@ -339,7 +253,7 @@ def test_summary_fact_review_retries_only_invalid_json_with_unchanged_sources(
         assert "不改变事实标准" in calls[1][2]["correction"]
 
 
-@pytest.mark.parametrize("claim,expected_calls", [("chapter_summary", 2), ("intro", 2)])
+@pytest.mark.parametrize("claim,expected_calls", [("intro", 2), ("problem", 1)])
 def test_invalid_review_json_still_fails_after_the_summary_only_retry(
     monkeypatch, claim, expected_calls
 ):
@@ -368,12 +282,12 @@ def test_summary_review_envelopes_preserve_identity_and_fact_verdicts(monkeypatc
             "ok": True,
             "source_ids": ["s1"],
         }
-        for key in ("intro", "chapter_summary")
+        for key in ("intro", "detail")
     }
     if shape == "foreign_source":
-        verdict["chapter_summary"]["source_ids"] = ["s99"]
+        verdict["detail"]["source_ids"] = ["s99"]
     if shape == "negative":
-        verdict["chapter_summary"]["ok"] = False
+        verdict["detail"]["ok"] = False
     rows = [{"key": key, **row} for key, row in verdict.items()]
     if shape == "duplicate":
         rows.append(dict(rows[-1]))
@@ -389,11 +303,11 @@ def test_summary_review_envelopes_preserve_identity_and_fact_verdicts(monkeypatc
     )
     result = generator._fact_check(
         "group:decode:facts",
-        {"intro": "重复工作。", "chapter_summary": "重复工作。"},
+        {"intro": "重复工作。", "detail": "重复工作。"},
         {"s1": "原文中的重复工作。"},
     )
     assert result == (
-        {"intro", "chapter_summary"}
+        {"intro", "detail"}
         if shape in {"dict", "list"}
         else {"intro"}
         if shape in {"foreign_source", "negative"}
@@ -415,8 +329,6 @@ def test_live_intro_is_the_only_opening_paragraph_and_replays_without_extra_call
         output = run_daily_report(source, tmp_path / "report", ModelGenerator(client))
     report = DailyReport.model_validate_json((output / "report.json").read_text())
     assert {c.key: c.intro for c in report.chapters} == {k: v + "。" for k, v in PROBLEMS.items()}
-    assert all(c.chapter_summary is None for c in report.chapters)
-    assert report.overview_chapter_summary is report.flow_chapter_summary is None
     assert batch.model_dump(mode="json") == before
     assert len(requests) == 21  # Nine intro/review pairs plus the existing full-day overview.
     assert not any("front-matter" in identity for identity, _ in requests)
@@ -475,7 +387,6 @@ def test_new_intro_length_guard_does_not_truncate_old_stored_intros(monkeypatch,
     monkeypatch.setattr(generator, "_generate", generate)
     reply = generator.group("startup", [{"card_id": "one", "problem": "缓存开销。"}])
     assert len(attempts) == 2 and "最多60字符" in attempts[1]
-    assert reply.chapter_summary is None
     assert reply.groups[0].card_ids == ["one"]
     assert reply.intro == short if can_shorten else reply.intro not in {short, long}
     if not can_shorten:
@@ -518,3 +429,18 @@ def test_rejected_intro_stays_missing_after_replay_and_candidate_coverage(tmp_pa
         assert manifest["missing_chapter_intros"] == ["startup"]
         assert "问题总结：" not in (path / "report.md").read_text()
         assert card.card_id in (path / "report.json").read_text()
+
+
+def test_experimental_fields_and_policy_are_not_accepted():
+    with pytest.raises(ValidationError):
+        GroupReply.model_validate(
+            {
+                "intro": "缓存准备增加启动等待。",
+                "groups": [],
+                "chapter_summary": "不再接收另一份句子。",
+            }
+        )
+    responses = json.loads((EXAMPLES / "responses.json").read_text())
+    responses["chapter_summary_policy"] = "chapter-summary/0.1"
+    with pytest.raises(ValueError):
+        ReplayGenerator(responses)

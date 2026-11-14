@@ -4150,8 +4150,6 @@ def test_model_transport_uses_chapter_only_sources_and_independent_fact_review()
                 }
                 for key in fact_input["claims"]
             }
-        elif "front-matter-summaries" in text:
-            result = replies["front_matter_summaries"]
         elif "daily-summary" in text:
             result = replies["summary"]
         else:
@@ -4599,7 +4597,6 @@ def test_rejected_chapter_intro_preserves_group_membership(monkeypatch):
             return json.dumps(
                 {
                     "intro": "已经转存的块先被淘汰。",
-                    "chapter_summary": "本章关注缓存回收顺序。",
                     "groups": groups,
                 }
             )
@@ -4610,12 +4607,6 @@ def test_rejected_chapter_intro_preserves_group_membership(monkeypatch):
                     "claim_fact": "草稿事实",
                     "ok": True,
                     "source_ids": ["s99"],
-                },
-                "chapter_summary": {
-                    "source_fact": "来源事实",
-                    "claim_fact": "草稿事实",
-                    "ok": True,
-                    "source_ids": ["s1"],
                 },
             }
         )

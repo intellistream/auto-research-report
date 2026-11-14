@@ -325,11 +325,8 @@ class ModelGenerator:
                         "只看 source_notes 中本句的编号能否独立支持动作及因果关系。"
                     )
                 )
-        summary_claims = bool(
-            {"intro", "chapter_summary", "overview_chapter_summary", "flow_chapter_summary"}
-            & claims.keys()
-        )
-        for attempt in range(2 if summary_claims else 1):
+        intro_review = "intro" in claims
+        for attempt in range(2 if intro_review else 1):
             try:
                 verdict = json.loads(
                     self._generate(
@@ -352,13 +349,13 @@ class ModelGenerator:
                 invalid_json = isinstance(error, ValueError) or str(error) == (
                     "Model output failed JSON or protocol validation"
                 )
-                if not summary_claims or attempt or not invalid_json:
+                if not intro_review or attempt or not invalid_json:
                     return set()
             else:
                 break
         if not isinstance(verdict, dict):
             return set()
-        if summary_claims and prompt == "fact_review" and verdict.keys() == {"claims"}:
+        if intro_review and prompt == "fact_review" and verdict.keys() == {"claims"}:
             wrapped = verdict["claims"]
             if isinstance(wrapped, dict) and wrapped.keys() == claims.keys():
                 verdict = wrapped
@@ -2262,8 +2259,7 @@ class ModelGenerator:
                 validate_groups(reply, card_ids)
             if len(reply.intro) > _CHAPTER_INTRO_GENERATION_LIMIT:
                 raise ReportCheckFailed("chapter_intro_too_long", {})
-            # The intro is the sole chapter-opening quotation, including for website use.
-            return reply.model_copy(update={"chapter_summary": None})
+            return reply
 
         identity = ("intro:" if intro_only else "group:") + chapter
         fallback = GroupReply(
@@ -3001,8 +2997,6 @@ class ReplayGenerator:
                 "reader_delivery",
                 "brief_delivery",
                 "report_layout",
-                "front_matter_summaries",
-                "chapter_summary_policy",
             }
             != {"schema_version", "input_sha256", "groups", "summary"}
             or responses["schema_version"] != "daily-report-responses/0.3"
@@ -3016,9 +3010,6 @@ class ReplayGenerator:
             or not isinstance(responses.get("reader_delivery", {}), dict)
             or not isinstance(responses.get("brief_delivery", {}), dict)
             or not isinstance(responses.get("report_layout", {}), dict)
-            or not isinstance(responses.get("front_matter_summaries", {}), dict)
-            or responses.get("chapter_summary_policy", "chapter-summary/0.1")
-            != "chapter-summary/0.1"
             or type(responses.get("reader_view", False)) is not bool
             or type(responses.get("reader_limit_context", False)) is not bool
             or type(responses.get("plain_chinese", False)) is not bool
@@ -3027,11 +3018,6 @@ class ReplayGenerator:
                 "replay requires daily-report-responses/0.3 with a plain summary string"
             )
         self.responses = responses
-        self.require_chapter_summaries = (
-            "chapter_summary_policy" in responses
-            or bool(responses.get("front_matter_summaries"))
-            or any("chapter_summary" in reply for reply in responses["groups"].values())
-        )
         self.reader_view = responses.get("reader_view", False)
         self.reader_limit_context = responses.get("reader_limit_context", False)
         self.plain_chinese = responses.get("plain_chinese", False)
@@ -3077,6 +3063,3 @@ class ReplayGenerator:
 
     def summarize(self, entries):
         return self.responses["summary"]
-
-    def summarize_front_matter(self, sources):
-        return self.responses.get("front_matter_summaries", {})

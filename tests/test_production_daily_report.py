@@ -930,18 +930,12 @@ def test_fixed_pr_keeps_supported_prose_through_word(
             }
         elif "fields" in payload:
             output = {"title_zh": title, **fields}
-        elif "overview" in payload:
-            output = {
-                "overview_chapter_summary": "本日关注采样模块导入时找不到函数的问题。",
-                "flow_chapter_summary": "本章说明工程条目在推理流程中的位置与生成分支。",
-            }
         elif "entries" in payload:
             output = "采样模块修正了导入路径，避免加载时找不到对应函数。"
         else:
             assert [row["card_id"] for row in payload["cards"]] == [event.event_id]
             output = {
                 "intro": "本章关注采样模块的导入错误。",
-                "chapter_summary": "本章关注采样模块导入时找不到函数的问题。",
                 "groups": [{"title": "修复采样模块导入", "card_ids": [event.event_id]}],
             }
         return httpx.Response(

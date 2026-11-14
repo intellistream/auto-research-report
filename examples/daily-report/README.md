@@ -40,8 +40,8 @@ sage-daily assemble-report --input examples/daily-report/pending-input.json --re
 
 ## 章首导语复用示例（2026-11-14）
 
-本目录冻结响应只保存现有 intro、groups 和完整 summary，不再保存独立问题总结、前两章摘要或 chapter_summary_policy。六个非空内容章各输出一次普通导语，其他空章没有关注句。网站可从报告JSON的intro或Word章首提取同一句，不要求新增标记。
+本目录冻结响应只保存现有intro、groups、完整summary及既有写作凭据。六个非空内容章各输出一次普通导语，其他空章没有关注句。网站可从报告JSON的intro或Word章首提取同一句，不要求新增标记。
 
 新模型导语目标25—45字符、最多60字符，超长修正一次后仍失败则保留既有失败说明。已知失败/空章说明不作为关注点，manifest.checks.chapter_intros=incomplete及missing_chapter_intros保留partial_draft，包括冻结重放与候选覆盖完成时。
 
-旧实验字段与策略的读取兼容由tests/test_chapter_summaries.py中的隔离案例验证；不修改历史原件，不以旧例句充当新生成结果。全部例句仍为离线合成夹具，真实模型质量另行实测。Schema导出和算子索引保持不变，规则见[导语契约](../../docs/contracts/daily-report.md#章首导语与当日聚焦)。
+tests/test_chapter_intros.py验证导语单次呈现、来源限制、长度修正、失败重放及仅接收当前字段。全部例句为离线合成夹具，真实模型质量另行实测。Schema导出与示例同步，规则见[导语契约](../../docs/contracts/daily-report.md#章首导语与当日聚焦)。
