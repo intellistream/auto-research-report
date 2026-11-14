@@ -44,4 +44,6 @@ sage-daily assemble-report --input examples/daily-report/pending-input.json --re
 
 运行产生的 `report.json` 将内容章句子保存在 `chapters[i].chapter_summary`，前两章两个字段在顶层；Word/Markdown 在各章标题后新增同文的“问题总结：”段落。`intro`、完整 `summary`、条目正文和来源不被替换。全部例句为合成确定性夹具，不代表真实模型生成质量。
 
+新模型生成句子目标25—45字符，硬上限60字符，超长修正一次后仍不合规则省略；本目录冻结响应及旧报告仍按180字符读取上限保真重放。
+
 同版本旧报告和旧冻结响应缺少这些可选字段时仍可读，不从旧导语生成默认值。新生成缺项则是 `partial_draft`，冻结重放保留这一状态。`sage-daily export-workflow-contracts --output <新目录>` 同时导出同源 Schema 与独立索引 `daily-report-schemas.json`；算子索引不增加伪造节点。详细规则见[契约](../../docs/contracts/daily-report.md#每章一句问题总结)。

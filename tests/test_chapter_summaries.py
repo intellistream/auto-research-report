@@ -527,3 +527,59 @@ def test_summary_review_envelopes_preserve_identity_and_fact_verdicts(monkeypatc
         if shape in {"foreign_source", "negative"}
         else set()
     )
+
+
+@pytest.mark.parametrize("front_matter", [False, True])
+@pytest.mark.parametrize("can_shorten", [False, True])
+def test_live_summaries_retry_overlong_sentences_without_truncating_or_weakening_legacy(
+    monkeypatch, front_matter, can_shorten
+):
+    generator = ModelGenerator(None)
+    long = "缓存" * 30 + "。"  # 61 characters: valid for stored reports, too long for new text.
+    short = "缓" * 59 + "。"  # Exact 60-character generation boundary.
+    attempts = []
+
+    def generate(prompt, payload, *args, **kwargs):
+        if prompt in {"grouping", "chapter_front_matter"}:
+            attempts.append(kwargs.get("correction", ""))
+            value = short if can_shorten and len(attempts) > 1 else long
+            output = (
+                {"overview_chapter_summary": value, "flow_chapter_summary": short}
+                if front_matter
+                else {
+                    "intro": "缓存准备带来额外开销。",
+                    "chapter_summary": value,
+                    "groups": [{"title": "缓存准备", "card_ids": ["one"]}],
+                }
+            )
+        else:
+            output = {
+                key: {
+                    "source_fact": "合成来源事实",
+                    "claim_fact": "合成稿件事实",
+                    "ok": True,
+                    "source_ids": (payload.get("source_notes") or {}).get(key) or ["s1"],
+                }
+                for key in payload["claims"]
+            }
+        return json.dumps(output, ensure_ascii=False)
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    if front_matter:
+        result = generator.summarize_front_matter({"overview": "缓存开销。", "flow": "生成路径。"})
+        assert result == (
+            {"overview_chapter_summary": short, "flow_chapter_summary": short}
+            if can_shorten
+            else {}
+        )
+    else:
+        result = generator.group("startup", [{"card_id": "one", "problem": "缓存开销。"}])
+        assert result.chapter_summary == (short if can_shorten else None)
+        assert result.groups[0].card_ids == ["one"]
+    assert len(attempts) == 2
+    assert "最多60字符" in attempts[1]
+    if not can_shorten:
+        assert generator.fallbacks[-1]["reason"] == "chapter_summary_too_long"
+    # Existing report/replay contracts keep their original, wider read limit.
+    stored = GroupReply(intro="原有导语。", chapter_summary=long, groups=[])
+    assert stored.chapter_summary == long

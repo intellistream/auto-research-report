@@ -31,6 +31,8 @@ from sage_vllm_daily.daily_report.prose import (
     validate_entry_prose,
 )
 
+_CHAPTER_SUMMARY_GENERATION_LIMIT = 60
+
 _MEASUREMENT_IN_SUMMARY = re.compile(
     r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万亿点]+|[个十百千万]位数|[数几][十百千万亿]?)\s*"
     r"(?:毫秒|微秒|纳秒|秒|[%％倍]|ms\b|[µu]s\b|ns\b|tok(?:ens)?/s\b)"
@@ -167,7 +169,13 @@ class ModelGenerator:
                 correction = "\n上一次回复未通过结构校验。只按原始输入重答，严格遵守格式。" + (
                     " 核对每个 card_id 在要求的分组中恰好出现一次。" if prompt == "grouping" else ""
                 )
-                if reason == "summary_measurement_in_overview":
+                if reason == "chapter_summary_too_long":
+                    correction = (
+                        f"\n上一稿的问题总结过长。每句最多{_CHAPTER_SUMMARY_GENERATION_LIMIT}字符，"
+                        "只写一个主要问题及必要条件，删除套话、次要方法和实现细节。"
+                        "其余字段仍按原输入和格式返回，不得截断未完成的句子。"
+                    )
+                elif reason == "summary_measurement_in_overview":
                     correction = (
                         "\n上一稿转述了测量数值或量级。只概括问题和改动方向，具体测量留给正文。"
                     )
@@ -2254,6 +2262,8 @@ class ModelGenerator:
                 validate_groups(reply, card_ids)
             if reply.chapter_summary is None:
                 raise ReportCheckFailed("chapter_summary_missing", {})
+            if len(reply.chapter_summary) > _CHAPTER_SUMMARY_GENERATION_LIMIT:
+                raise ReportCheckFailed("chapter_summary_too_long", {})
             return reply
 
         identity = ("intro:" if intro_only else "group:") + chapter
@@ -2295,6 +2305,11 @@ class ModelGenerator:
             reply = FrontMatterSummaries.model_validate_json(text, strict=True)
             if reply.overview_chapter_summary is None or reply.flow_chapter_summary is None:
                 raise ReportCheckFailed("chapter_summary_missing", {})
+            if any(
+                len(value) > _CHAPTER_SUMMARY_GENERATION_LIMIT
+                for value in (reply.overview_chapter_summary, reply.flow_chapter_summary)
+            ):
+                raise ReportCheckFailed("chapter_summary_too_long", {})
             return reply.model_dump()
 
         reply = self._validated(
