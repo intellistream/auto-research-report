@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, ModelRateLimited
 from sage_vllm_daily.agents.tools import untrusted_source
-from sage_vllm_daily.contracts.daily_report import FrontMatterSummaries, Group, GroupReply
+from sage_vllm_daily.contracts.daily_report import Group, GroupReply
 from sage_vllm_daily.daily_report.assembly import (
     GROUP_FALLBACK_INTRO,
     GROUP_FALLBACK_TITLE,
@@ -31,7 +31,7 @@ from sage_vllm_daily.daily_report.prose import (
     validate_entry_prose,
 )
 
-_CHAPTER_SUMMARY_GENERATION_LIMIT = 60
+_CHAPTER_INTRO_GENERATION_LIMIT = 60
 
 _MEASUREMENT_IN_SUMMARY = re.compile(
     r"(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万亿点]+|[个十百千万]位数|[数几][十百千万亿]?)\s*"
@@ -94,7 +94,6 @@ class ReportModelUnavailable(RuntimeError):
 
 
 class ModelGenerator:
-    require_chapter_summaries = True
     reader_view = True
     plain_chinese = True
     reader_projection = True
@@ -169,9 +168,9 @@ class ModelGenerator:
                 correction = "\n上一次回复未通过结构校验。只按原始输入重答，严格遵守格式。" + (
                     " 核对每个 card_id 在要求的分组中恰好出现一次。" if prompt == "grouping" else ""
                 )
-                if reason == "chapter_summary_too_long":
+                if reason == "chapter_intro_too_long":
                     correction = (
-                        f"\n上一稿的问题总结过长。每句最多{_CHAPTER_SUMMARY_GENERATION_LIMIT}字符，"
+                        f"\n上一稿的章首导语过长。每句最多{_CHAPTER_INTRO_GENERATION_LIMIT}字符，"
                         "只写一个主要问题及必要条件，删除套话、次要方法和实现细节。"
                         "其余字段仍按原输入和格式返回，不得截断未完成的句子。"
                     )
@@ -327,7 +326,8 @@ class ModelGenerator:
                     )
                 )
         summary_claims = bool(
-            {"chapter_summary", "overview_chapter_summary", "flow_chapter_summary"} & claims.keys()
+            {"intro", "chapter_summary", "overview_chapter_summary", "flow_chapter_summary"}
+            & claims.keys()
         )
         for attempt in range(2 if summary_claims else 1):
             try:
@@ -2260,11 +2260,10 @@ class ModelGenerator:
                     raise ValueError("Paper introduction must not include groups")
             else:
                 validate_groups(reply, card_ids)
-            if reply.chapter_summary is None:
-                raise ReportCheckFailed("chapter_summary_missing", {})
-            if len(reply.chapter_summary) > _CHAPTER_SUMMARY_GENERATION_LIMIT:
-                raise ReportCheckFailed("chapter_summary_too_long", {})
-            return reply
+            if len(reply.intro) > _CHAPTER_INTRO_GENERATION_LIMIT:
+                raise ReportCheckFailed("chapter_intro_too_long", {})
+            # The intro is the sole chapter-opening quotation, including for website use.
+            return reply.model_copy(update={"chapter_summary": None})
 
         identity = ("intro:" if intro_only else "group:") + chapter
         fallback = GroupReply(
@@ -2280,7 +2279,7 @@ class ModelGenerator:
             require_json=True,
         )
         if reply is not fallback:
-            claims = {"intro": reply.intro, "chapter_summary": reply.chapter_summary}
+            claims = {"intro": reply.intro}
             confirmed = self._fact_check(
                 identity + ":facts", claims, _report_sources(cards, include_status=True)
             )
@@ -2290,55 +2289,8 @@ class ModelGenerator:
                     {"stage": identity + ":facts", "reason": "source_fact_unconfirmed"}
                 )
                 update["intro"] = "本章条目按下列主题展开，具体事实见各条正文。"
-            if "chapter_summary" not in confirmed:
-                self.fallbacks.append(
-                    {"stage": identity + ":facts", "reason": "chapter_summary_unconfirmed"}
-                )
-                update["chapter_summary"] = None
             reply = reply.model_copy(update=update)
         return reply
-
-    def summarize_front_matter(self, sources):
-        """Summarize the two program-assembled chapters without rewriting their bodies."""
-
-        def validate(text):
-            reply = FrontMatterSummaries.model_validate_json(text, strict=True)
-            if reply.overview_chapter_summary is None or reply.flow_chapter_summary is None:
-                raise ReportCheckFailed("chapter_summary_missing", {})
-            if any(
-                len(value) > _CHAPTER_SUMMARY_GENERATION_LIMIT
-                for value in (reply.overview_chapter_summary, reply.flow_chapter_summary)
-            ):
-                raise ReportCheckFailed("chapter_summary_too_long", {})
-            return reply.model_dump()
-
-        reply = self._validated(
-            "chapter_front_matter",
-            sources,
-            "front-matter-summaries",
-            validate,
-            {},
-            require_json=True,
-        )
-        if not reply:
-            return reply
-        source_texts = {"s1": sources["overview"], "s2": sources["flow"]}
-        scopes = {"overview_chapter_summary": ["s1"], "flow_chapter_summary": ["s2"]}
-        receipts = {}
-        confirmed = self._fact_check(
-            "front-matter-summaries:facts",
-            reply,
-            source_texts,
-            source_notes=scopes,
-            receipts=receipts,
-        )
-        accepted = {}
-        for key, text in reply.items():
-            if key in confirmed and set(receipts[key]) <= set(scopes[key]):
-                accepted[key] = text
-            else:
-                self.fallbacks.append({"stage": key, "reason": "chapter_summary_unconfirmed"})
-        return accepted
 
     def summarize_reader(self, entries):
         self.reader_summary_review = None

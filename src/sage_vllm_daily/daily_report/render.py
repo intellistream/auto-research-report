@@ -85,8 +85,6 @@ def blocks(report):
     if report.coverage_notice:
         result.append(Block("text", report.coverage_notice))
     result.append(Block("h1", "一 本日归纳"))
-    if report.overview_chapter_summary:
-        result.append(Block("chapter_summary", report.overview_chapter_summary, "问题总结："))
     if report.summary:
         result.append(Block("summary", report.summary))
     if not report.summary:
@@ -94,11 +92,6 @@ def blocks(report):
     result.extend(
         [
             Block("h1", "二 推理流程与优化位置"),
-            *(
-                [Block("chapter_summary", report.flow_chapter_summary, "问题总结：")]
-                if report.flow_chapter_summary
-                else []
-            ),
             Block("image", "flow.png"),
             Block("caption", "图 1 单个请求的推理主线与优化位置"),
             Block("text", "推测解码：准备候选草稿 → 主模型批量验证 → 接受或拒绝候选并输出。"),
@@ -146,8 +139,6 @@ def blocks(report):
         )
     for chapter in report.chapters:
         result.append(Block("h1", chapter.title, empty_chapter=not chapter.groups))
-        if chapter.chapter_summary:
-            result.append(Block("chapter_summary", chapter.chapter_summary, "问题总结："))
         if chapter.intro not in {
             "",
             GROUP_FALLBACK_INTRO,

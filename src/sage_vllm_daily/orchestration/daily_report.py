@@ -948,6 +948,18 @@ def run_daily_report(
                 manifest["semantic_quality"] = "reader_overview_needs_review"
         if generation_fallbacks:
             manifest["generation_fallbacks"] = generation_fallbacks
+        from sage_vllm_daily.daily_report.assembly import has_chapter_intro
+
+        intro_missing = [
+            chapter.key
+            for chapter in report.chapters
+            if chapter.groups and not has_chapter_intro(chapter.intro)
+        ]
+        manifest["checks"]["chapter_intros"] = (
+            "not_applicable" if not cards else "incomplete" if intro_missing else "passed"
+        )
+        if intro_missing:
+            manifest["missing_chapter_intros"] = intro_missing
         summary_missing = [
             chapter.key
             for chapter in report.chapters
@@ -1019,7 +1031,8 @@ def run_daily_report(
                 else "completed_program_checks"
             )
         if (
-            manifest["checks"]["chapter_summaries"] == "incomplete"
+            manifest["checks"]["chapter_intros"] == "incomplete"
+            or manifest["checks"]["chapter_summaries"] == "incomplete"
             or manifest["title_failures"]
             or manifest["semantic_quality"]
             in {

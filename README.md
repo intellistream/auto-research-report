@@ -26,7 +26,7 @@ $runRoot = "outputs/daily-$reportDate-$(Get-Date -Format 'yyyyMMdd-HHmmssfff')"
 
 从终端打印的 `Word draft` 路径打开 `daily-report/report.docx`。同目录保存 Markdown、记录出稿状态的 `manifest.json` 和逐项记录候选去向的 `candidate-outcomes.json`。
 
-章节问题总结是 `v2.0` 标签之后的增量：新生成报告会在各非空内容章、开篇归纳与流程说明的章首增加一句“问题总结：”，与 `report.json` 的可选字段一致；空章不补造，旧日报仍可读。字段与网站交接见[章节总结契约](docs/contracts/daily-report.md#每章一句问题总结)。这项增量不改写既有 `v2.0` 标签。
+本轮复用已有章首导语支持网站“当日聚焦”：新模型只生成导语与分组，导语简短概括当天本章的主要问题，Word/Markdown 每章只显示一次。网站可直接从 Word 章首提取同一句，不再新增独立问题总结段落或前两章摘要请求；旧实验字段仅保留读取兼容。交接见[章首导语契约](docs/contracts/daily-report.md#章首导语与当日聚焦)。
 
 发送前核对首章是否覆盖当天重点、是否漏选重要 PR，以及正文关键数字对应的版本、指标和测试条件。若运行状态为 `partial_draft`，先根据清单和诊断处理缺项。
 

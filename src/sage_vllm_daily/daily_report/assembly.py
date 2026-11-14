@@ -38,6 +38,19 @@ class ReportCheckFailed(ValueError):
         super().__init__(code)
 
 
+def has_chapter_intro(text):
+    """Whether an existing intro can be displayed; never promote a fallback notice."""
+    return (
+        isinstance(text, str)
+        and bool(text.strip())
+        and text.strip()
+        not in {
+            GROUP_FALLBACK_INTRO,
+            "本章条目按下列主题展开，具体事实见各条正文。",
+        }
+    )
+
+
 def normalized_title(title):
     return " ".join(unicodedata.normalize("NFKC", title).split()).casefold()
 
@@ -139,7 +152,10 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
                 groups = [Group(title="论文", card_ids=[c.card_id for c in current])]
             else:
                 groups = validate_groups(reply, [card.card_id for card in current])
-            replies[key] = {**reply.model_dump(), "groups": [g.model_dump() for g in groups]}
+            replies[key] = {
+                **reply.model_dump(exclude_none=True),
+                "groups": [g.model_dump() for g in groups],
+            }
             if key == "papers":
                 replies[key]["groups"] = []
             if checkpoint:
@@ -208,7 +224,11 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
         diagram_numbers=diagram,
     )
     summarize_front_matter = getattr(generator, "summarize_front_matter", None)
-    if entries and summarize_front_matter is not None:
+    if (
+        entries
+        and getattr(generator, "require_chapter_summaries", False)
+        and summarize_front_matter is not None
+    ):
         from sage_vllm_daily.contracts.daily_report import FrontMatterSummaries
         from sage_vllm_daily.daily_report.render import front_matter_sources
 

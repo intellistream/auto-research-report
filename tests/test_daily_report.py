@@ -4183,7 +4183,7 @@ def test_model_transport_uses_chapter_only_sources_and_independent_fact_review()
         api_key="offline-key",
     ) as client:
         report = assemble(batch, ModelGenerator(client))
-        assert len(requests) == 16
+        assert len(requests) == 14
         assert all("tools" not in p for p in requests)
         assert report.summary == replies["summary"]
         summary_request = next(
@@ -4980,14 +4980,7 @@ def test_plain_summary_is_inserted_whole_without_support_id_processing():
     report = assemble(batch, ReplayGenerator(replies))
     assert report.summary == replies["summary"]
     body = markdown(report).split("## 一 本日归纳\n\n", 1)[1].split("\n## 二 ", 1)[0]
-    assert (
-        body
-        == "**问题总结：**"
-        + replies["front_matter_summaries"]["overview_chapter_summary"]
-        + "\n\n"
-        + replies["summary"]
-        + "\n"
-    )
+    assert body == replies["summary"] + "\n"
     assert isinstance(report.model_dump()["summary"], str)
 
 

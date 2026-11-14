@@ -12,8 +12,7 @@
             "pending-101"
           ]
         }
-      ],
-      "chapter_summary": "本章关注模型权重接收中的重复工作，部分准备条目的内容仍待核查。"
+      ]
     },
     "scheduling": {
       "intro": "合成样例保留尚缺分类的待核查工作。",
@@ -24,19 +23,12 @@
             "pending-102"
           ]
         }
-      ],
-      "chapter_summary": "本章保留请求处理的待核查条目，其具体问题和分类仍需确认。"
+      ]
     },
     "papers": {
       "intro": "合成论文条目继续独立呈现。",
-      "groups": [],
-      "chapter_summary": "本章保留待核查论文，其研究问题与结论仍需确认。"
+      "groups": []
     }
   },
-  "summary": "合成样例仅归纳已通过的模型准备条目，不代表真实性能结论。",
-  "front_matter_summaries": {
-    "overview_chapter_summary": "本日归纳关注已通过条目的模型准备工作，合成样例不代表真实性能结论。",
-    "flow_chapter_summary": "本章说明工程条目的推理位置和临时分类，图号不代表分类或审查已通过。"
-  },
-  "chapter_summary_policy": "chapter-summary/0.1"
+  "summary": "合成样例仅归纳已通过的模型准备条目，不代表真实性能结论。"
 }
