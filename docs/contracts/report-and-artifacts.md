@@ -64,3 +64,5 @@ sections: list[ReportSection]
 ## 独立十一章日报产物
 
 当前交付使用输入0.2、报告0.4及冻结响应0.3，具体见[日报展示契约](daily-report.md)和[运行清单](../daily-report-assembly.md)，不复用旧报告审查状态表示语义放行。原ReportBatch/StructuredReport契约不变。
+
+十一章交付新增可选问题总结：第三至第十一章使用 `chapters[i].chapter_summary`，前两章使用顶层 `overview_chapter_summary` / `flow_chapter_summary`。同句写入报告 JSON 与 Word/Markdown 的章首“问题总结：”段落；新生成缺项为 `partial_draft`，旧报告缺失仍可读。该字段不写入旧 `StructuredReport`，也不替换已有首章归纳或章首导语，详见[契约](daily-report.md#每章一句问题总结)。

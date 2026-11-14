@@ -85,6 +85,8 @@ def blocks(report):
     if report.coverage_notice:
         result.append(Block("text", report.coverage_notice))
     result.append(Block("h1", "一 本日归纳"))
+    if report.overview_chapter_summary:
+        result.append(Block("chapter_summary", report.overview_chapter_summary, "问题总结："))
     if report.summary:
         result.append(Block("summary", report.summary))
     if not report.summary:
@@ -92,6 +94,11 @@ def blocks(report):
     result.extend(
         [
             Block("h1", "二 推理流程与优化位置"),
+            *(
+                [Block("chapter_summary", report.flow_chapter_summary, "问题总结：")]
+                if report.flow_chapter_summary
+                else []
+            ),
             Block("image", "flow.png"),
             Block("caption", "图 1 单个请求的推理主线与优化位置"),
             Block("text", "推测解码：准备候选草稿 → 主模型批量验证 → 接受或拒绝候选并输出。"),
@@ -139,6 +146,8 @@ def blocks(report):
         )
     for chapter in report.chapters:
         result.append(Block("h1", chapter.title, empty_chapter=not chapter.groups))
+        if chapter.chapter_summary:
+            result.append(Block("chapter_summary", chapter.chapter_summary, "问题总结："))
         if chapter.intro not in {
             "",
             GROUP_FALLBACK_INTRO,
@@ -191,6 +200,21 @@ def blocks(report):
                     ]
                 )
     return result
+
+
+def front_matter_sources(report):
+    """Use the exact delivered text, including provisional position notices."""
+    flow = []
+    in_flow = False
+    for block in blocks(report):
+        if block.kind == "h1":
+            if in_flow:
+                break
+            in_flow = block.text == "二 推理流程与优化位置"
+            continue
+        if in_flow and block.kind not in {"image", "chapter_summary"}:
+            flow.append(block.visible_text)
+    return {"overview": report.summary, "flow": "\n".join(flow)}
 
 
 def escape(text):
@@ -291,7 +315,7 @@ def word(report, output, image):
             continue
         if b.kind == "caption":
             para.paragraph_format.keep_with_next = False
-        if b.kind == "chapter_intro":
+        if b.kind in {"chapter_intro", "chapter_summary"}:
             para.paragraph_format.keep_with_next = True
         if b.empty_chapter:
             para.paragraph_format.space_before = Pt(6)

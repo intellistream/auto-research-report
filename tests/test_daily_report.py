@@ -4145,10 +4145,13 @@ def test_model_transport_uses_chapter_only_sources_and_independent_fact_review()
                     "source_fact": "来源事实",
                     "claim_fact": "草稿事实",
                     "ok": True,
-                    "source_ids": [next(iter(fact_input["sources"]))],
+                    "source_ids": (fact_input.get("source_notes") or {}).get(key)
+                    or [next(iter(fact_input["sources"]))],
                 }
                 for key in fact_input["claims"]
             }
+        elif "front-matter-summaries" in text:
+            result = replies["front_matter_summaries"]
         elif "daily-summary" in text:
             result = replies["summary"]
         else:
@@ -4180,15 +4183,21 @@ def test_model_transport_uses_chapter_only_sources_and_independent_fact_review()
         api_key="offline-key",
     ) as client:
         report = assemble(batch, ModelGenerator(client))
-        assert len(requests) == 14
+        assert len(requests) == 16
         assert all("tools" not in p for p in requests)
         assert report.summary == replies["summary"]
-        assert "Final JSON schema" not in requests[-2]["messages"][0]["content"]
-        assert "支持身份" not in requests[-2]["messages"][1]["content"]
+        summary_request = next(
+            p
+            for p in requests
+            if "daily-summary" in p["messages"][1]["content"].split("\n", 1)[0]
+            and ":facts" not in p["messages"][1]["content"].split("\n", 1)[0]
+        )
+        assert "Final JSON schema" not in summary_request["messages"][0]["content"]
+        assert "支持身份" not in summary_request["messages"][1]["content"]
 
         supplied = json.loads(
             html.unescape(
-                requests[-2]["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
+                summary_request["messages"][1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
             )
         )
         assert set(supplied) == {"entries"}
@@ -4587,7 +4596,13 @@ def test_rejected_chapter_intro_preserves_group_membership(monkeypatch):
 
     def generate(prompt, payload, identity, **kwargs):
         if prompt == "grouping":
-            return json.dumps({"intro": "已经转存的块先被淘汰。", "groups": groups})
+            return json.dumps(
+                {
+                    "intro": "已经转存的块先被淘汰。",
+                    "chapter_summary": "本章关注缓存回收顺序。",
+                    "groups": groups,
+                }
+            )
         return json.dumps(
             {
                 "intro": {
@@ -4595,7 +4610,13 @@ def test_rejected_chapter_intro_preserves_group_membership(monkeypatch):
                     "claim_fact": "草稿事实",
                     "ok": True,
                     "source_ids": ["s99"],
-                }
+                },
+                "chapter_summary": {
+                    "source_fact": "来源事实",
+                    "claim_fact": "草稿事实",
+                    "ok": True,
+                    "source_ids": ["s1"],
+                },
             }
         )
 
@@ -4959,7 +4980,14 @@ def test_plain_summary_is_inserted_whole_without_support_id_processing():
     report = assemble(batch, ReplayGenerator(replies))
     assert report.summary == replies["summary"]
     body = markdown(report).split("## 一 本日归纳\n\n", 1)[1].split("\n## 二 ", 1)[0]
-    assert body == replies["summary"] + "\n"
+    assert (
+        body
+        == "**问题总结：**"
+        + replies["front_matter_summaries"]["overview_chapter_summary"]
+        + "\n\n"
+        + replies["summary"]
+        + "\n"
+    )
     assert isinstance(report.model_dump()["summary"], str)
 
 

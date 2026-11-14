@@ -42,6 +42,21 @@
       },
       "title": "Groups",
       "type": "array"
+    },
+    "chapter_summary": {
+      "anyOf": [
+        {
+          "maxLength": 180,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Chapter Summary"
     }
   },
   "required": [

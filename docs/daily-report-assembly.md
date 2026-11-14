@@ -33,7 +33,7 @@ sage-daily assemble-report --input delivered-cards.json --model --output outputs
 
 CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily/orchestration/daily_report.py)。该入口读取信封与适配器投影，按工作身份稳定排序，程序分章；分组模型仅读取当前章，生成动态关系、组名和当天的简短章首导语。验证当前章身份集合的覆盖、唯一性与引用后，程序整理组序、取回原文、编号，并把最终整报条目交给归纳生成。最后填固定母版、输出图像与两种格式，核对机械一致性并写终态。
 
-实现分别在 daily_report/adapter.py、assembly.py、generation.py、diagram.py、render.py；公共模型在 contracts/daily_report.py。分章响应包含当天导语intro、动态分组关系与标题groups；归纳请求每项的上游章节与三段原文，直接输出完整中文正文，程序整体插入第一章。生成提示词作为包资源分发，母版与 PR26 的原始 SVG 字节一致；文档编号工具委托同一个运行实现，避免两份算法漂移。
+实现分别在 daily_report/adapter.py、assembly.py、generation.py、diagram.py、render.py；公共模型在 contracts/daily_report.py。分章响应包含当天导语intro、一句问题总结chapter_summary、动态分组关系与标题groups；归纳请求每项的上游章节与三段原文，直接输出完整中文正文，程序整体插入第一章。生成提示词作为包资源分发，母版与 PR26 的原始 SVG 字节一致；文档编号工具委托同一个运行实现，避免两份算法漂移。
 
 生产路径为 `run --daily-report`。卡片审查结束后由 WriteReportCards 写入正文和凭据，SaveRun 保存交付文件后再调用十一章组稿。也可以用 `assemble-report --input cards.jsonl --date YYYY-MM-DD --model` 从已有卡片及相邻写作凭据开始。独立入口的旧分析兼容需要显式指定 `--allow-legacy-analysis`。
 
@@ -79,7 +79,7 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 | --- | --- |
 | input.json / normalized-cards.json | 原始 Card 全量与只用于组装的集中投影 |
 | responses.json | 已核对的当天导语、规范化分组、归纳、可选的待核查字段替换和输入哈希。可用 --responses 显式重放 |
-| report.json / numbers.json | 冻结报告结构与统一编号图位置映射 |
+| report.json / numbers.json | 冻结报告结构（含可选的各章问题总结）与统一编号图位置映射 |
 | report.md / report.docx | 相同顺序与正文的 Markdown、原生可编辑 Word 段落和来源超链接 |
 | flow.svg / flow.png | 固定母版填号，2200×2100；全部展示工程条目唯一位置，待审核工程条目同样有唯一图号，论文无图号，空位置清空 |
 | model.trace.jsonl | 仅真实/注入模型模式产生的安全调用元数据和用量，无凭据或模型正文 |
@@ -88,7 +88,9 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 读取、分组、归纳、填图或导出异常时终态为 failed，保留已经产生的部分文件和安全错误类型；适用时附结构错误位置或固定错误原因。部分 Markdown 成功不算整报成功。配置错误或目标目录已存在在运行前返回退出码 2，不覆盖历史目录。失败没有人工接管节点。
 
-通过的检查包括 Card 集合恰好一次、章归属、原文及来源保留、稳定排序、编号连续、章首导语非空与单段格式、归纳正文非空与基本输出格式、图位置与母版固定结构、Word 文本/链接/图片字节与 Markdown 一致性。Word 的正文、各级标题、关联字符样式和来源链接均显式指定 Microsoft YaHei（微软雅黑）的中英文字体，移除模板残留的主题字体覆盖；程序同时检查字体设置。流程图和图题段落在正文区域水平居中，导出检查同时验证这两个段落的居中设置。阅读端需要安装该字体，未内嵌或分发系统字体。程序检查不验证事实、分组优劣、近义标题、归纳句意、设备性能或 Word 所有页面的视觉排版。运行清单明确标记页面检查未执行；开发阶段另做渲染检查，不把人工逐页查看加入日常运行。
+问题总结覆盖十一章：九个内容章使用 chapter_summary，开篇归纳与流程说明分别使用 overview_chapter_summary 和 flow_chapter_summary。前两章仅读取各自实际交付文字合用一次生成及一次事实复核；不改原归纳与流程说明。Word/Markdown 章首新增“问题总结：”段落，字段、空章、失败和旧数据规则见[问题总结契约](contracts/daily-report.md#每章一句问题总结)。
+
+通过的检查包括 Card 集合恰好一次、章归属、原文及来源保留、稳定排序、编号连续、章首导语非空与单段格式、问题总结单句格式和新增缺项状态、归纳正文非空与基本输出格式、图位置与母版固定结构、Word 文本/链接/图片字节与 Markdown 一致性。Word 的正文、各级标题、关联字符样式和来源链接均显式指定 Microsoft YaHei（微软雅黑）的中英文字体，移除模板残留的主题字体覆盖；程序同时检查字体设置。流程图和图题段落在正文区域水平居中，导出检查同时验证这两个段落的居中设置。阅读端需要安装该字体，未内嵌或分发系统字体。程序检查不验证事实、分组优劣、近义标题、归纳句意、设备性能或 Word 所有页面的视觉排版。运行清单明确标记页面检查未执行；开发阶段另做渲染检查，不把人工逐页查看加入日常运行。
 
 ## PR26 独立入口的历史验证与限制（2026-11-03）
 

@@ -1,6 +1,6 @@
 # 已交付 Card 的日报组装接口
 
-核对日期：2026-11-08。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，冻结响应 `daily-report-responses/0.3`。开发阶段统一使用当前版本，不提供旧分类、旧输入或旧报告的读取和迁移。
+核对日期：2026-11-14。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，冻结响应 `daily-report-responses/0.3`。开发阶段统一使用当前版本，不提供旧分类、旧输入或旧报告的读取和迁移。
 
 ## 上游一级分类
 
@@ -48,11 +48,39 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 输入信封保留 day、synthetic、coverage_notice、cards、可选 pr_outcomes 和 pending_cards。synthetic 必须有覆盖说明。生产入口将 collection_notes 原样并入 coverage_notice 并在报告开头显示；collection_complete=true 仅表示交付范围内采集完成，不能丢掉节选、归档或指定PR范围。cards 是原始对象数组；display_needs_review 只标记未审核预览的投影，不能赋予审查通过身份。当前投影和信封 Schema 位于 [examples/daily-report](../../examples/daily-report/README.md)。
 
-程序先按工作身份排序，再每章调用一次分组模型。工程章返回 `{"intro":"当天单段导语","groups":[{"title":"动态二级标题","card_ids":["当前章标识"]}]}`；空章不调用，论文只返回 intro 与空 groups。模型不返回一级类、正文、编号或图位置。程序检查覆盖、唯一性、引用合法性与输出格式；组内按身份、组间按最早成员身份排序。分组语义规则见 [grouping.md](../../src/sage_vllm_daily/daily_report/grouping.md)，结构通过不等于语义质量已验证。
+程序先按工作身份排序，再每章调用一次分组模型。工程章返回 `{"intro":"当天单段导语","chapter_summary":"一句具体问题总结","groups":[{"title":"动态二级标题","card_ids":["当前章标识"]}]}`；空章不调用，论文返回 intro、chapter_summary 与空 groups。模型不返回一级类、正文、编号或图位置。程序检查覆盖、唯一性、引用合法性与输出格式；组内按身份、组间按最早成员身份排序。分组语义规则见 [grouping.md](../../src/sage_vllm_daily/daily_report/grouping.md)，结构通过不等于语义质量已验证。
 
-归纳单独接收最终章节、最终中文标题和展示正文，排除待处理条目。归纳只概括问题和改动方向，测量读数及量级留在条目正文。模型仍返回完整中文纯文本。实时模型组稿对章首导语和归纳增加独立事实核对，须引用程序分配的交付条目编号作为依据。核对失败时只替换对应导语或归纳，保留原分组与正文。
+归纳单独接收最终章节、最终中文标题和展示正文，排除待处理条目。归纳只概括问题和改动方向，测量读数及量级留在条目正文。模型仍返回完整中文纯文本。实时模型组稿对章首导语、问题总结和归纳增加独立事实核对，须引用程序分配的交付条目编号作为依据。核对失败时只替换对应导语或归纳，保留原分组与正文。
 
 对于待核查且已有证据的 Card，程序为原始段落分配编号。原始证据优先取 PR 正文或论文摘要，总量上限 16000 字符。单独提取的至多六项来源事实仅作阅读提示，提取失败时直接核对原文。复核逐栏对照来源关系、草稿关系及来源编号。已通过的字段继续使用，失败字段依据原文局部重写并复核。格式检查通过的候选先接受事实核对，再简化未解释的术语。简写需复核，仍未通过时可保留有依据的中文描述及至多两个来自原文的必要名称，不能保留源码路径。无法保留可读且有依据的描述时显示自动核对未通过，运行清单记录具体原因。待核查状态、原 Card 和审查凭据保留。
+
+## 每章一句问题总结
+
+`daily-report/0.4` 新增以下可选字段，不改变已有 `intro`（章首导语）、`summary`（完整本日归纳）或十一章结构。缺失字段的同版本旧报告仍可读；不回填历史原件。
+
+| 字段位置 | 覆盖章节 | 内容依据 |
+| --- | --- | --- |
+| `chapters[i].chapter_summary` | 第三至第十章的八个推理环节及第十一章论文 | 当前章最终交付正文、稳定 `card_id` / `work_id`、来源链接与待核查状态 |
+| `overview_chapter_summary` | 第一章本日归纳 | 该章实际生成并交付的完整 `summary` |
+| `flow_chapter_summary` | 第二章推理流程与优化位置 | 该章实际流程说明、生成分支关系及临时位置说明；不臆测性能或解决程度 |
+
+字段是非空中文单句，至多 180 字符，无换行、Markdown、JSON、标题或“问题总结：”前缀；无效值拒绝。当前可选类型接受 `null` 视为缺失，输出省略缺失字段。总结直接说明关注的对象、条件和具体困难，不仅列技术名词、条目数量或实现方法；不扩展为技术专题、完成程度评估或研究方向。尚未合入、尚未实测和待核查等限定保持原意。
+
+九个内容章在原有 `grouping` 请求中同时生成，沿用原有章级事实复核，复核读取同章实际正文。完整 `body` 存在时按完整正文处理；否则读取三栏全文。待核查条目的实际展示效果栏和状态一并提供，不能把未确认效果提升为章节结论。前两章合用一次生成请求和一次分章限定来源的事实复核，不重写原文。不为单条 PR 增加总结调用。
+
+Word、Markdown 在对应一级标题后、原有导语或正文前增加独立段落 `问题总结：<句子>`，Markdown 标签加粗为 `**问题总结：**`。段落与 JSON 字段完全一致，便于独立网站机械识别；普通导语和条目“问题：”均不当作该标记。第一、二章在 JSON 中使用上表两个顶层字段，不向九项 `chapters` 数组新增伪造的推理环节。
+
+空内容章省略问题总结，不调用模型、不补默认关注点；全报没有收录条目时前两章也不额外生成总结。格式生成或事实复核失败、按既有策略可继续导出时省略对应总结，保留正文、原分组、编号、来源与已有状态；新生成报告的 `manifest.checks.chapter_summaries=incomplete`，`missing_chapter_summaries` 列出缺项，最终状态为 `partial_draft`，候选清单完成不会覆盖这一状态。传输限流按既有策略中断整报时仍保存 `failed` 清单及已完成检查点，不改成成功。
+
+新冻结响应在 `groups.<key>.chapter_summary`、`front_matter_summaries.overview_chapter_summary` / `flow_chapter_summary` 保存相同句子，并以 `chapter_summary_policy=chapter-summary/0.1` 标明本轮要求。即使本轮全部生成失败，重放仍保留缺项状态。旧 `daily-report-responses/0.3` 没有这些可选字段时继续重放，清单明确记 `legacy_not_provided`；不把旧导语当成新总结。
+
+主生产入口 `run --daily-report` 和独立 `assemble-report` 共用 `run_daily_report → assemble → report.json / report.md / report.docx`。生产仓库不包含独立网站的导入器；网站接收方同步可选字段、Schema 与 Word 标记，无需调用模型。权威 Schema 位于 [DailyReport.schema.json](../../examples/daily-report/DailyReport.schema.json)，`export-workflow-contracts` 同时输出同源 Schema 及独立索引 `daily-report-schemas.json`（不改变算子索引）。网站使用相同报告日期、版本、身份与产物哈希限定总结范围。
+
+以下仅为字段节选，非完整报告或实际生产结果：
+
+```json
+{"chapters":[{"key":"decode","chapter_summary":"本章关注逐词生成时重复计算缓存索引造成的开销。"}]}
+```
 
 ## 输出
 

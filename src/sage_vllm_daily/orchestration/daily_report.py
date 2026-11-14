@@ -878,6 +878,8 @@ def run_daily_report(
             and generator.responses.get("input_sha256") != fingerprint
         ):
             raise ValueError("replay responses do not match this input version")
+        if getattr(generator, "require_chapter_summaries", False):
+            responses["chapter_summary_policy"] = "chapter-summary/0.1"
         stage("grouping_and_summary")
         summary_methods = {}
         if getattr(generator, "source_bound_overview", False):
@@ -946,6 +948,31 @@ def run_daily_report(
                 manifest["semantic_quality"] = "reader_overview_needs_review"
         if generation_fallbacks:
             manifest["generation_fallbacks"] = generation_fallbacks
+        summary_missing = [
+            chapter.key
+            for chapter in report.chapters
+            if chapter.groups and chapter.chapter_summary is None
+        ]
+        has_summary_contract = (
+            getattr(generator, "require_chapter_summaries", False)
+            or any(chapter.chapter_summary is not None for chapter in report.chapters)
+            or bool(report.overview_chapter_summary or report.flow_chapter_summary)
+        )
+        if cards and has_summary_contract and hasattr(generator, "summarize_front_matter"):
+            summary_missing.extend(
+                key
+                for key in ("overview_chapter_summary", "flow_chapter_summary")
+                if getattr(report, key) is None
+            )
+        manifest["checks"]["chapter_summaries"] = (
+            "not_applicable"
+            if not cards
+            else ("incomplete" if summary_missing else "passed")
+            if has_summary_contract
+            else "legacy_not_provided"
+        )
+        if has_summary_contract and summary_missing:
+            manifest["missing_chapter_summaries"] = summary_missing
         write_json(output / "report.json", report.model_dump(mode="json"))
         write_json(output / "responses.json", responses)
         validate_report(report, cards)
@@ -991,10 +1018,15 @@ def run_daily_report(
                 if manifest["candidate_coverage"]["pending"]
                 else "completed_program_checks"
             )
-        if manifest["title_failures"] or manifest["semantic_quality"] in {
-            "reader_overview_needs_review",
-            "reader_locations_need_review",
-        }:
+        if (
+            manifest["checks"]["chapter_summaries"] == "incomplete"
+            or manifest["title_failures"]
+            or manifest["semantic_quality"]
+            in {
+                "reader_overview_needs_review",
+                "reader_locations_need_review",
+            }
+        ):
             manifest["status"] = "partial_draft"
     except Exception as error:
         manifest["status"] = "failed"

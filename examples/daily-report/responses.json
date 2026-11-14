@@ -16,7 +16,8 @@
           ]
         }
       ],
-      "intro": "本节关注权重接收中的重复复制，以及缓存初始化时机。"
+      "intro": "本节关注权重接收中的重复复制，以及缓存初始化时机。",
+      "chapter_summary": "本章关注接收模型权重时的重复复制和缓存资源建立时机。"
     },
     "scheduling": {
       "groups": [
@@ -28,7 +29,8 @@
           ]
         }
       ],
-      "intro": "本节关注请求信息整理中的重复扫描与逐项登记。"
+      "intro": "本节关注请求信息整理中的重复扫描与逐项登记。",
+      "chapter_summary": "本章关注请求信息整理中的重复扫描与逐项登记开销。"
     },
     "prefill": {
       "groups": [
@@ -39,11 +41,13 @@
           ]
         }
       ],
-      "intro": "本节关注通过融合计算减少中间结果读写。"
+      "intro": "本节关注通过融合计算减少中间结果读写。",
+      "chapter_summary": "本章关注输入计算时中间结果的重复读写开销。"
     },
     "papers": {
       "groups": [],
-      "intro": "本节收录通过分块计算减少临时存储的研究。"
+      "intro": "本节收录通过分块计算减少临时存储的研究。",
+      "chapter_summary": "本章关注如何减少分块计算占用的临时存储。"
     },
     "output_return": {
       "intro": "本节关注返回通知中的逐项发送开销。",
@@ -54,7 +58,8 @@
             "o-1"
           ]
         }
-      ]
+      ],
+      "chapter_summary": "本章关注返回结果时逐项发送通知造成的开销。"
     },
     "resource_reclaim": {
       "intro": "本节关注资源回收中的逐项登记开销。",
@@ -65,9 +70,15 @@
             "o-2"
           ]
         }
-      ]
+      ],
+      "chapter_summary": "本章关注结束后逐项登记回收资源造成的开销。"
     }
   },
   "summary": "本批次示例从权重接收和信息整理中省去重复工作；初始化调整只改变建立资源的时机，不表示消除了初始化开销。\n\n融合和分块处理分别减少中间数据往返与临时存储。所有条目均为合成演示，没有设备或端到端测量，不作收益比较。",
-  "schema_version": "daily-report-responses/0.3"
+  "schema_version": "daily-report-responses/0.3",
+  "front_matter_summaries": {
+    "overview_chapter_summary": "本日材料关注权重接收和信息整理中的重复工作，以及中间数据读写与临时存储开销。",
+    "flow_chapter_summary": "本章说明工程条目在推理流程中的位置，以及常规生成和推测解码的分支关系。"
+  },
+  "chapter_summary_policy": "chapter-summary/0.1"
 }

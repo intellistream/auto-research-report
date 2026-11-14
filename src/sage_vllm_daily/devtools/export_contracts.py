@@ -344,6 +344,25 @@ def export_contracts(destination: Path):
                     json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                 )
             index[name][side] = {"schema": schema_file, "example": example_file}
+    # The report assembler is not an operator. Keep its schema index separate.
+    from sage_vllm_daily.contracts.daily_report import (
+        DailyReport,
+        DailyReportInput,
+        GroupReply,
+        ReportContent,
+    )
+
+    report_schemas = {}
+    for model in (DailyReportInput, ReportContent, DailyReport, GroupReply):
+        filename = f"{model.__name__}.schema.json"
+        (destination / filename).write_text(
+            json.dumps(model.model_json_schema(), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        report_schemas[model.__name__] = filename
+    (destination / "daily-report-schemas.json").write_text(
+        json.dumps(report_schemas, indent=2) + "\n", encoding="utf-8"
+    )
     window = Window.for_day(date(2026, 10, 24))
     protocol = {}
     for label, bundle in protocol_examples(window).items():

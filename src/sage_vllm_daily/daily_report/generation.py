@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, ModelRateLimited
 from sage_vllm_daily.agents.tools import untrusted_source
-from sage_vllm_daily.contracts.daily_report import Group, GroupReply
+from sage_vllm_daily.contracts.daily_report import FrontMatterSummaries, Group, GroupReply
 from sage_vllm_daily.daily_report.assembly import (
     GROUP_FALLBACK_INTRO,
     GROUP_FALLBACK_TITLE,
@@ -66,9 +66,14 @@ def _numbered_sources(sources):
     return {f"s{i}": source for i, source in enumerate(sources, 1) if source.strip()}
 
 
-def _report_sources(entries):
+def _report_sources(entries, *, include_status=False):
     return _numbered_sources(
         "\n".join(entry[key] for key in ("title", "body", *PROSE_FIELDS) if entry.get(key))
+        + (
+            "\n该条目仍需人工核查，效果不能视为已确认。"
+            if include_status and entry.get("needs_review") and not entry.get("reader_checked")
+            else ""
+        )
         for entry in entries
     )
 
@@ -87,6 +92,7 @@ class ReportModelUnavailable(RuntimeError):
 
 
 class ModelGenerator:
+    require_chapter_summaries = True
     reader_view = True
     plain_chinese = True
     reader_projection = True
@@ -2215,6 +2221,8 @@ class ModelGenerator:
                     raise ValueError("Paper introduction must not include groups")
             else:
                 validate_groups(reply, card_ids)
+            if reply.chapter_summary is None:
+                raise ReportCheckFailed("chapter_summary_missing", {})
             return reply
 
         identity = ("intro:" if intro_only else "group:") + chapter
@@ -2230,16 +2238,61 @@ class ModelGenerator:
             fallback,
             require_json=True,
         )
-        if reply is not fallback and "intro" not in self._fact_check(
-            identity + ":facts", {"intro": reply.intro}, _report_sources(cards)
-        ):
-            self.fallbacks.append(
-                {"stage": identity + ":facts", "reason": "source_fact_unconfirmed"}
+        if reply is not fallback:
+            claims = {"intro": reply.intro, "chapter_summary": reply.chapter_summary}
+            confirmed = self._fact_check(
+                identity + ":facts", claims, _report_sources(cards, include_status=True)
             )
-            return reply.model_copy(
-                update={"intro": "本章条目按下列主题展开，具体事实见各条正文。"}
-            )
+            update = {}
+            if "intro" not in confirmed:
+                self.fallbacks.append(
+                    {"stage": identity + ":facts", "reason": "source_fact_unconfirmed"}
+                )
+                update["intro"] = "本章条目按下列主题展开，具体事实见各条正文。"
+            if "chapter_summary" not in confirmed:
+                self.fallbacks.append(
+                    {"stage": identity + ":facts", "reason": "chapter_summary_unconfirmed"}
+                )
+                update["chapter_summary"] = None
+            reply = reply.model_copy(update=update)
         return reply
+
+    def summarize_front_matter(self, sources):
+        """Summarize the two program-assembled chapters without rewriting their bodies."""
+
+        def validate(text):
+            reply = FrontMatterSummaries.model_validate_json(text, strict=True)
+            if reply.overview_chapter_summary is None or reply.flow_chapter_summary is None:
+                raise ReportCheckFailed("chapter_summary_missing", {})
+            return reply.model_dump()
+
+        reply = self._validated(
+            "chapter_front_matter",
+            sources,
+            "front-matter-summaries",
+            validate,
+            {},
+            require_json=True,
+        )
+        if not reply:
+            return reply
+        source_texts = {"s1": sources["overview"], "s2": sources["flow"]}
+        scopes = {"overview_chapter_summary": ["s1"], "flow_chapter_summary": ["s2"]}
+        receipts = {}
+        confirmed = self._fact_check(
+            "front-matter-summaries:facts",
+            reply,
+            source_texts,
+            source_notes=scopes,
+            receipts=receipts,
+        )
+        accepted = {}
+        for key, text in reply.items():
+            if key in confirmed and set(receipts[key]) <= set(scopes[key]):
+                accepted[key] = text
+            else:
+                self.fallbacks.append({"stage": key, "reason": "chapter_summary_unconfirmed"})
+        return accepted
 
     def summarize_reader(self, entries):
         self.reader_summary_review = None
@@ -2950,6 +3003,8 @@ class ReplayGenerator:
                 "reader_delivery",
                 "brief_delivery",
                 "report_layout",
+                "front_matter_summaries",
+                "chapter_summary_policy",
             }
             != {"schema_version", "input_sha256", "groups", "summary"}
             or responses["schema_version"] != "daily-report-responses/0.3"
@@ -2963,6 +3018,9 @@ class ReplayGenerator:
             or not isinstance(responses.get("reader_delivery", {}), dict)
             or not isinstance(responses.get("brief_delivery", {}), dict)
             or not isinstance(responses.get("report_layout", {}), dict)
+            or not isinstance(responses.get("front_matter_summaries", {}), dict)
+            or responses.get("chapter_summary_policy", "chapter-summary/0.1")
+            != "chapter-summary/0.1"
             or type(responses.get("reader_view", False)) is not bool
             or type(responses.get("reader_limit_context", False)) is not bool
             or type(responses.get("plain_chinese", False)) is not bool
@@ -2971,6 +3029,11 @@ class ReplayGenerator:
                 "replay requires daily-report-responses/0.3 with a plain summary string"
             )
         self.responses = responses
+        self.require_chapter_summaries = (
+            "chapter_summary_policy" in responses
+            or bool(responses.get("front_matter_summaries"))
+            or any("chapter_summary" in reply for reply in responses["groups"].values())
+        )
         self.reader_view = responses.get("reader_view", False)
         self.reader_limit_context = responses.get("reader_limit_context", False)
         self.plain_chinese = responses.get("plain_chinese", False)
@@ -3016,3 +3079,6 @@ class ReplayGenerator:
 
     def summarize(self, entries):
         return self.responses["summary"]
+
+    def summarize_front_matter(self, sources):
+        return self.responses.get("front_matter_summaries", {})

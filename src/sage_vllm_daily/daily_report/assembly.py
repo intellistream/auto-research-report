@@ -4,7 +4,13 @@ import re
 import unicodedata
 from collections import Counter
 
-from sage_vllm_daily.contracts.daily_report import DailyChapter, DailyEntry, DailyGroup, DailyReport
+from sage_vllm_daily.contracts.daily_report import (
+    DailyChapter,
+    DailyEntry,
+    DailyGroup,
+    DailyReport,
+    validate_chapter_summary,
+)
 from sage_vllm_daily.daily_report.adapter import adapt_cards
 
 CHAPTERS = {
@@ -99,6 +105,7 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
     for key, title in CHAPTERS.items():
         current = [c for c in cards if c.content.chapter == key]
         intro = ""
+        chapter_summary = None
         if not current:
             groups = []
         else:
@@ -106,15 +113,13 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
                 {
                     "card_id": c.card_id,
                     "work_id": c.work_id,
+                    "title": c.content.title_zh,
+                    "source_links": [link.model_dump() for link in c.content.source_links],
+                    **prose_payload(c.content),
                     **(
-                        {
-                            "title": c.content.title_zh,
-                            "problem": c.content.problem,
-                            "optimization": c.content.optimization,
-                            "needs_review": True,
-                        }
+                        {"needs_review": True, "reader_checked": c.content.reader_checked}
                         if c.needs_review
-                        else prose_payload(c.content)
+                        else {}
                     ),
                 }
                 for c in current
@@ -124,6 +129,7 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
             reply = generator.group(key, payload)
             validate_intro(reply.intro)
             intro = reply.intro
+            chapter_summary = reply.chapter_summary
             if key == "papers":
                 # Papers need a daily introduction, but retain direct P entries.
                 from sage_vllm_daily.contracts.daily_report import Group
@@ -133,7 +139,7 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
                 groups = [Group(title="论文", card_ids=[c.card_id for c in current])]
             else:
                 groups = validate_groups(reply, [card.card_id for card in current])
-            replies[key] = {"intro": intro, "groups": [g.model_dump() for g in groups]}
+            replies[key] = {**reply.model_dump(), "groups": [g.model_dump() for g in groups]}
             if key == "papers":
                 replies[key]["groups"] = []
             if checkpoint:
@@ -148,7 +154,15 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
                 numbers[card_id] = prefix + str(counts[prefix])
                 entries.append(DailyEntry(number=numbers[card_id], card=card))
             rendered_groups.append(DailyGroup(title=group.title, entries=entries))
-        chapters.append(DailyChapter(key=key, title=title, groups=rendered_groups, intro=intro))
+        chapters.append(
+            DailyChapter(
+                key=key,
+                title=title,
+                groups=rendered_groups,
+                intro=intro,
+                chapter_summary=chapter_summary,
+            )
+        )
     entries = [e for chapter in chapters for group in chapter.groups for e in group.entries]
     summary = ""
     if entries:
@@ -193,6 +207,20 @@ def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_me
         numbers=numbers,
         diagram_numbers=diagram,
     )
+    summarize_front_matter = getattr(generator, "summarize_front_matter", None)
+    if entries and summarize_front_matter is not None:
+        from sage_vllm_daily.contracts.daily_report import FrontMatterSummaries
+        from sage_vllm_daily.daily_report.render import front_matter_sources
+
+        if checkpoint:
+            checkpoint("phase", "front_matter_summaries")
+        front = FrontMatterSummaries.model_validate(
+            summarize_front_matter(front_matter_sources(report)), strict=True
+        )
+        report.overview_chapter_summary = front.overview_chapter_summary
+        report.flow_chapter_summary = front.flow_chapter_summary
+        if checkpoint:
+            checkpoint("front_matter_summaries", front.model_dump())
     validate_report(report, cards)
     return report
 
@@ -236,12 +264,17 @@ def validate_report(report, cards):
             expected_diagram[node].append(entry.number)
     if report.numbers != expected_numbers or report.diagram_numbers != expected_diagram:
         raise ValueError("number or diagram mapping mismatch")
+    for text in (report.overview_chapter_summary, report.flow_chapter_summary):
+        if text is not None:
+            validate_chapter_summary(text)
     for chapter in report.chapters:
         if chapter.groups:
             validate_intro(chapter.intro)
-        elif chapter.intro:
-            raise ValueError("empty chapter must not invent an introduction")
+            if chapter.chapter_summary is not None:
+                validate_chapter_summary(chapter.chapter_summary)
+        elif chapter.intro or chapter.chapter_summary is not None:
+            raise ValueError("empty chapter must not invent an introduction or problem summary")
     if cards:
         validate_summary(report.summary)
-    elif report.summary:
+    elif report.summary or any((report.overview_chapter_summary, report.flow_chapter_summary)):
         raise ValueError("empty report must not invent a summary")
