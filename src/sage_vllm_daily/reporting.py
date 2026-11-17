@@ -27,8 +27,11 @@ from sage_vllm_daily.schemas import (
     Contract,
     EvidenceCard,
     EvidenceCardV2,
+    PaperEvent,
+    PaperSubject,
     PullRequestSubject,
     ReviewIssue,
+    card_paper,
     card_pull_request,
 )
 
@@ -199,6 +202,8 @@ def card_section(card: Card, profile: ReportProfile | None = None) -> SectionKey
             raise ValueError("Report classification verification is stale")
         return assignment.section_id
     if isinstance(card, EvidenceCard):
+        if card_paper(card) is not None:
+            return "publications"
         repository = card.event.repository
     elif card.origin.kind == "github_pr":
         repository = card.origin.repository
@@ -240,6 +245,30 @@ def _pending_reasons(card: Card) -> list[str]:
 
 def _legacy_source_facts(card: EvidenceCard) -> dict[str, str]:
     event = card.event
+    if isinstance(event, (PaperEvent, PaperSubject)):
+        facts = {
+            "arXiv": event.arxiv_id,
+            "版本": event.version or "未固定",
+            "抓取时间": event.observed_at.isoformat(),
+        }
+        if isinstance(event, PaperSubject):
+            facts["当日事件"] = json.dumps(
+                [
+                    {
+                        "event_id": activity.event_id,
+                        "event_type": activity.event_type,
+                        "occurred_at": activity.occurred_at.isoformat(),
+                    }
+                    for activity in event.activity_events
+                ],
+                ensure_ascii=False,
+            )
+        else:
+            facts.update(
+                事件=event.event_type,
+                发生时间=event.occurred_at.isoformat(),
+            )
+        return facts
     facts = {
         "仓库": event.repository,
         "PR": f"#{event.pr_number}",

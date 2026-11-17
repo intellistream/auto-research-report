@@ -9,7 +9,7 @@ python examples/operators/run_examples.py --case SearchAgentNode
 
 脚本为 20 个公共算子类各提供一个命名案例，输出 JSON 摘要。完整输入来自现有 events.json、annotations.json、review/correct.json、workflow/CollectionBundle.example.json。各案例、导入和公用构造函数均位于 run_examples.py。日报节点使用 `operators/` 的规范导入，运行消息使用 `runtime/`，采集节点继续使用 `retrieval/`。每份[算子文档](../../docs/operators/README.md)展示对应函数及其输入输出断言。CI 运行全部案例。
 
-例子调用真实算子方法，但模型/搜索使用固定代理和合成材料，不发HTTP请求、不读密钥。`SearchEvents` 案例构造同一PR的两条事件、明确base/head及带hunk的真实patch片段，验证只生成一个PR subject；`AnalyzeEvents` 既验证旧事件附件原样保留，也验证该subject只生成一张卡。`ExplodeCards` 案例对比 `body_semantics` 的正文回退限制，并展示同地址下的版本补齐/冲突；`ReviewAgentNode` 案例展示缺口阻止放行、截断只记录、同PR补查后解除。文件示例使用TemporaryDirectory，退出后清理；输出不记录真实临时路径。此脚本说明单节点接口，整图执行仍使用已有demo和测试。
+例子调用真实算子方法，但模型/搜索使用固定代理和合成材料，不发HTTP请求、不读密钥。`SearchEvents` 案例构造同一PR的两条事件、明确base/head及带hunk的真实patch片段，并加入一篇带 `v1` 和归档摘要的 arXiv 论文，验证分别生成一个 PR subject 与一个 PaperSubject；`AnalyzeEvents` 既验证旧事件附件原样保留，也验证 PR 只生成一张卡、论文问题为陈述句且机制采用 `Key idea + Design` 结构。`ExplodeCards` 案例对比 `body_semantics` 的正文回退限制，并展示同地址下的版本补齐/冲突；`ReviewAgentNode` 案例展示缺口阻止放行、截断只记录、同PR补查后解除。文件示例使用TemporaryDirectory，退出后清理；输出不记录真实临时路径。此脚本说明单节点接口，整图执行仍使用已有demo和测试。
 
 重点边界包括：数据源结束、北京时间筛选与事件上限、零卡和重复ID、过滤路由、异常轮数兜底、补查新增证据、修订后下一轮、收齐前None与重复终态、保存冲突、检查点哈希改变和不完整采集门控。更多异常场景参考各页链接的已有tests。
 

@@ -15,7 +15,12 @@ from sage_vllm_daily.daily_report.adapter import REPOSITORIES
 from sage_vllm_daily.daily_report.body_selection import make_row, validate_plan
 from sage_vllm_daily.reporting import ReportProfile, compose_report, is_relevant
 from sage_vllm_daily.retrieval.contracts import ReportSelection
-from sage_vllm_daily.schemas import EvidenceCard, PullRequestSubject, card_pull_request
+from sage_vllm_daily.schemas import (
+    EvidenceCard,
+    PullRequestSubject,
+    card_paper,
+    card_pull_request,
+)
 
 SECTION_CHAPTER = {
     "startup_model_prep": "startup",
@@ -71,9 +76,18 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
     else:
         source_type, chapter = "paper", "papers"
         location_basis = "delivered_chapter"
-        title = card.title
-        work_id = "paper:" + card.origin.identifier
-        source = {"label": "论文原文", "url": str(card.origin.url)}
+        paper = card_paper(card)
+        if paper is None:
+            raise ValueError("Pending non-PR card has no paper identity")
+        identifier, version = paper
+        if isinstance(card, EvidenceCard):
+            title = card.event.title
+            url = str(card.event.url)
+        else:
+            title = card.title
+            url = str(card.origin.url)
+        work_id = "paper:" + identifier + version
+        source = {"label": "论文原文", "url": url}
     card_id = card.card_id if card is not None else candidate.event_id or work_id
     problem, method, effect, limits = "", "", "", []
     if isinstance(card, EvidenceCard):

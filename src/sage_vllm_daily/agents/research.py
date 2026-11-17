@@ -23,6 +23,7 @@ from pydantic import (
     ValidationError,
     create_model,
     field_serializer,
+    field_validator,
 )
 
 from sage_vllm_daily.agents import (
@@ -52,6 +53,8 @@ from sage_vllm_daily.schemas import (
     EvidenceCardV2,
     EvidenceItem,
     NonEmptyText,
+    PaperEvent,
+    PaperSubject,
     PullRequestSubject,
     RawEvent,
     ReviewIssue,
@@ -61,12 +64,14 @@ from sage_vllm_daily.schemas import (
 Card = TypeVar("Card", EvidenceCard, EvidenceCardV2)
 _PROMPTS = Path(__file__).with_name("prompts")
 SYSTEM_PROMPT = (_PROMPTS / "research_system.md").read_text(encoding="utf-8")
+PAPER_PROMPT = (_PROMPTS / "research_paper.md").read_text(encoding="utf-8")
 REVISE_PROMPT = (_PROMPTS / "research_revise.md").read_text(encoding="utf-8")
 INITIAL_NUMERIC_REPAIR_PROMPT = (
     "你负责修正首次分析中未通过数字校验的字段。只输出 schema 指定的字段，"
     "保留来源支持的问题、动作和条件。证据逐项列出文件时，可直接指明改动对象，"
     "无需总结文件数量。所有性能数值必须来自实际测量，不能引用版本号、时间或 PR 编号，"
     "没有可核对的性能测量时将 performance_summary 设为 null。"
+    "论文问题必须保持陈述句，论文机制必须保持 Key idea：与编号 Design 列表。"
 )
 _NUMBER = re.compile(r"[+-]?(?:(?<![A-Za-z0-9_])\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _PLUS_MINUS = re.compile(r"(?<![\w+])\+[ \t]*(?:/[ \t]*)?-[ \t]*(?=\d+(?:\.\d+)?[ \t]*%)", re.ASCII)
@@ -96,6 +101,30 @@ _Extraction = create_model(
     **{name: (field.annotation, deepcopy(field)) for name, field in Analysis.model_fields.items()},
     evidence_span_ids=(list[NonEmptyText], Field(default_factory=list)),
 )
+
+
+class _PaperExtraction(_Extraction):
+    """Wire validation that makes the paper-writing rules retryable."""
+
+    @field_validator("problem")
+    @classmethod
+    def declarative_problem(cls, value):
+        if re.search(r"[?？]", value) or re.search(
+            r"(?:^|[，。；、\s])(?:如何|怎样|怎么|是否|为何|为什么|能否|何种|哪些)",
+            value,
+        ):
+            raise ValueError("paper problem must be declarative")
+        return value
+
+    @field_validator("mechanism")
+    @classmethod
+    def key_idea_and_design(cls, value):
+        value = value.strip()
+        if not re.match(r"^Key idea：\S", value) or not re.search(
+            r"\nDesign：\s*\n1[.、]\s*\S", value
+        ):
+            raise ValueError("paper mechanism requires Key idea and numbered Design")
+        return value
 
 
 def _initial_spans(items):
@@ -255,6 +284,13 @@ def _numbers(value: JsonValue) -> set[str]:
         )
     }
     return {_canonical_number(token) for token in _NUMBER.findall(text)} | quantities | words
+
+
+def _analysis_numbers(field, value, *, paper=False):
+    """Ignore only the ordinal markers required by the paper Design format."""
+    if paper and field == "mechanism" and isinstance(value, str):
+        value = re.sub(r"(?m)^\s*\d+[.、]\s+", "", value)
+    return _numbers(value)
 
 
 def _number_source(item: EvidenceItem) -> str:
@@ -558,7 +594,7 @@ class ResearchAgent:
 
         config = (
             replace(self.config, max_tokens=max(self.config.max_tokens, 2560))
-            if system == SYSTEM_PROMPT
+            if system in {SYSTEM_PROMPT, PAPER_PROMPT}
             else self.config
         )
         with LLMClient(
@@ -573,14 +609,14 @@ class ResearchAgent:
             return AgentHarness(
                 connection,
                 max_retries=retries,
-                retry_truncated=system == SYSTEM_PROMPT,
+                retry_truncated=system in {SYSTEM_PROMPT, PAPER_PROMPT},
             ).run_structured(
                 "research", system, json.dumps(payload, ensure_ascii=False), schema, budget
             )
 
     def analyze(
         self,
-        event: RawEvent | PullRequestSubject,
+        event: RawEvent | PaperEvent | PullRequestSubject | PaperSubject,
         evidence: Sequence[EvidenceItem] = (),
         *,
         body_fallback: bool = True,
@@ -596,13 +632,14 @@ class ResearchAgent:
         an event with no attached evidence is analyzed with no evidence at all.
         """
         items = [*evidence]
-        if not items and body_fallback:
+        if not items and body_fallback and isinstance(event, (RawEvent, PaperEvent)):
+            paper = isinstance(event, PaperEvent)
             items = [
                 EvidenceItem(
                     item_id=event.event_id + ":body",
-                    source_type="pr_body",
+                    source_type="arxiv_abstract" if paper else "pr_body",
                     locator=str(event.url),
-                    text=event.body,
+                    text=event.abstract if paper else event.body,
                     retrieved_at=event.observed_at,
                     retrieved_round=0,
                 )
@@ -626,9 +663,17 @@ class ResearchAgent:
     def _analyze(self, event, items, round, *, allow_numeric_repair=False, screening=None):
         """Shared complete analysis prompt, numeric checks and quote validation."""
         evidence, spans = _initial_spans(items)
+        paper = isinstance(event, (PaperEvent, PaperSubject))
+        event_payload = event.model_dump(mode="json")
+        if paper:
+            event_payload.pop("abstract", None)
+            for activity in event_payload.get("activity_events", []):
+                activity.pop("abstract", None)
+        else:
+            event_payload.pop("body", None)
         payload = {
             # A flattened body must not bypass the evidence selection boundary.
-            "event": event.model_dump(mode="json", exclude={"body"}),
+            "paper" if paper else "event": event_payload,
             "evidence": evidence,
         }
         if screening is not None:
@@ -652,7 +697,12 @@ class ResearchAgent:
                 payload["screening"]["report_selection"] = {"status": comparison["status"]}
         budget = self.budget or Budget(event.event_id, max_seconds=self.config.timeout_seconds)
         analysis = self._run(
-            event.event_id, round, SYSTEM_PROMPT, payload, _Extraction, budget=budget
+            event.event_id,
+            round,
+            PAPER_PROMPT if paper else SYSTEM_PROMPT,
+            payload,
+            _PaperExtraction if paper else _Extraction,
+            budget=budget,
         )
         selected = getattr(analysis, "evidence_span_ids", [])
         if any(key not in spans for key in selected):
@@ -663,12 +713,14 @@ class ResearchAgent:
         analysis = Analysis.model_validate(data)
         # Event metadata (title, PR number, timestamps) is also source material the
         # model may restate; performance numbers can still only come from evidence.
-        metadata = [event.title, str(event.pr_number), event.repository]
-        metadata += [event.occurred_at.isoformat(), event.observed_at.isoformat()]
-        metadata += [
-            moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-            for moment in (event.occurred_at, event.observed_at)
-        ]
+        metadata = [event.title]
+        if not paper:
+            metadata += [str(event.pr_number), event.repository]
+            metadata += [event.occurred_at.isoformat(), event.observed_at.isoformat()]
+            metadata += [
+                moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+                for moment in (event.occurred_at, event.observed_at)
+            ]
         supported = _numbers([_number_source(item) for item in items.values()] + metadata)
         measurements = _numbers(
             [item.text for item in items.values() if item.source_type != "diff"]
@@ -678,14 +730,22 @@ class ResearchAgent:
             field
             for field, value in data.items()
             if field != "evidence_quotes"
-            and not _numbers(value)
+            and not _analysis_numbers(field, value, paper=paper)
             <= (measurements if field == "performance_summary" else supported)
         }
         if unsupported:
             if not allow_numeric_repair:
                 raise InitialNumericError("Analysis introduced numbers absent from evidence")
             self._repair_initial_numbers(
-                event.event_id, round, budget, payload, data, unsupported, supported, measurements
+                event.event_id,
+                round,
+                budget,
+                payload,
+                data,
+                unsupported,
+                supported,
+                measurements,
+                paper=paper,
             )
             analysis = Analysis.model_validate(data)
         return EvidenceCard(
@@ -698,7 +758,17 @@ class ResearchAgent:
         )
 
     def _repair_initial_numbers(
-        self, card_id, round, budget, payload, data, unsupported, supported, measurements
+        self,
+        card_id,
+        round,
+        budget,
+        payload,
+        data,
+        unsupported,
+        supported,
+        measurements,
+        *,
+        paper=False,
     ):
         fields = sorted(unsupported)
         for attempt in range(2):
@@ -736,7 +806,7 @@ class ResearchAgent:
                         "fields": {field: data[field] for field in requested},
                         "unsupported_numbers": {
                             field: sorted(
-                                _numbers(data[field])
+                                _analysis_numbers(field, data[field], paper=paper)
                                 - (measurements if field == "performance_summary" else supported)
                             )
                             for field in requested
@@ -751,7 +821,7 @@ class ResearchAgent:
             except HarnessError:
                 continue
             for field, value in repair.model_dump(mode="json").items():
-                if _numbers(value) <= (
+                if _analysis_numbers(field, value, paper=paper) <= (
                     measurements if field == "performance_summary" else supported
                 ):
                     data[field] = value

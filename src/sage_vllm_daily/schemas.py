@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import unicodedata
 from typing import Literal
 
@@ -215,6 +216,36 @@ class RawEvent(Contract):
         return self
 
 
+class PaperEvent(Contract):
+    """One archived arXiv observation without fabricated pull-request fields."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    source_type: Literal["arxiv"] = "arxiv"
+    event_id: NonEmptyText
+    arxiv_id: NonEmptyText
+    version: NonEmptyText | None = None
+    title: NonEmptyText
+    url: HttpUrl
+    event_type: Literal["first_submission", "version_update"]
+    occurred_at: AwareDatetime
+    observed_at: AwareDatetime
+    abstract: NonEmptyText
+    provenance: Literal["arxiv", "synthetic"]
+
+    @model_validator(mode="after")
+    def identity(self):
+        if self.observed_at < self.occurred_at:
+            raise ValueError("observed_at must not precede occurred_at")
+        if self.version is not None and not re.fullmatch(r"v[1-9]\d*", self.version):
+            raise ValueError("arXiv version must look like v1, v2, ...")
+        suffix = self.version or ""
+        expected = f"https://arxiv.org/abs/{self.arxiv_id}{suffix}"
+        normalized = str(self.url).rstrip("/").replace("http://", "https://", 1)
+        if normalized != expected:
+            raise ValueError("Paper URL must match the arXiv identifier and version")
+        return self
+
+
 class PullRequestActivity(Contract):
     """One dated source event retained on a PR-level analysis subject."""
 
@@ -330,11 +361,59 @@ class PullRequestSubject(Contract):
         return self
 
 
+class PaperSubject(Contract):
+    """One version-pinned paper analysis unit backed by archived abstract evidence."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    subject_type: Literal["arxiv_paper"] = "arxiv_paper"
+    subject_id: NonEmptyText
+    arxiv_id: NonEmptyText
+    version: NonEmptyText
+    title: NonEmptyText
+    url: HttpUrl
+    observed_at: AwareDatetime
+    provenance: Literal["arxiv", "synthetic"]
+    activity_events: list[PaperEvent] = Field(min_length=1)
+
+    @property
+    def event_id(self) -> str:
+        return self.subject_id
+
+    @property
+    def occurred_at(self):
+        return min(event.occurred_at for event in self.activity_events)
+
+    @model_validator(mode="after")
+    def identity_and_activity(self):
+        if not re.fullmatch(r"v[1-9]\d*", self.version):
+            raise ValueError("Paper subject requires an explicit arXiv version")
+        if self.subject_id != f"arxiv:{self.arxiv_id}@{self.version}":
+            raise ValueError("Paper subject_id must match the arXiv identifier and version")
+        expected = f"https://arxiv.org/abs/{self.arxiv_id}{self.version}"
+        if str(self.url).rstrip("/").replace("http://", "https://", 1) != expected:
+            raise ValueError("Paper subject URL must name the pinned arXiv version")
+        ids = [event.event_id for event in self.activity_events]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate paper activity event ID")
+        if any(
+            event.arxiv_id != self.arxiv_id or event.version != self.version
+            for event in self.activity_events
+        ):
+            raise ValueError("Paper activity must match the subject identifier and version")
+        if any(event.occurred_at > self.observed_at for event in self.activity_events):
+            raise ValueError("Paper activity cannot follow the selected observation")
+        return self
+
+
+InputEvent = RawEvent | PaperEvent
+AnalysisSubject = PullRequestSubject | PaperSubject
+
+
 class Snapshot(Contract):
     schema_version: Literal["1.0"] = "1.0"
     collection_complete: bool
     collection_notes: list[str] = Field(default_factory=list)
-    events: list[RawEvent]
+    events: list[InputEvent]
 
 
 class Analysis(Contract):
@@ -358,7 +437,7 @@ class Analysis(Contract):
 
 
 class EvidenceCard(ReviewState):
-    event: RawEvent | PullRequestSubject
+    event: InputEvent | AnalysisSubject
     analysis: Analysis
     analysis_source: Literal["fixture", "llm"]
     model: str | None = None
@@ -377,11 +456,39 @@ class EvidenceCard(ReviewState):
         sources = [item.text for item in self.evidence_items]
         if isinstance(self.event, RawEvent):
             sources.insert(0, self.event.body)
+        elif isinstance(self.event, PaperEvent):
+            sources.insert(0, self.event.abstract)
         for quote in self.analysis.evidence_quotes:
             if not quote.strip() or not any(quote in text for text in sources):
                 raise ValueError(
                     "Every evidence quote must occur verbatim in the source body or evidence items"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def check_paper_analysis_shape(self):
+        if not isinstance(self.event, (PaperEvent, PaperSubject)):
+            return self
+        problem = self.analysis.problem.strip()
+        if re.search(r"[?？]", problem) or re.search(
+            r"(?:^|[，。；、\s])(?:如何|怎样|怎么|是否|为何|为什么|能否|何种|哪些)",
+            problem,
+        ):
+            raise ValueError("Paper problem must be a declarative statement, not a question")
+        mechanism = self.analysis.mechanism.strip()
+        if not re.match(r"^Key idea：\S", mechanism):
+            raise ValueError("Paper mechanism must start with 'Key idea：'")
+        if not re.search(r"\nDesign：\s*\n1[.、]\s*\S", mechanism):
+            raise ValueError("Paper mechanism must contain a numbered Design list")
+        if self.analysis.performance_summary is not None:
+            result_cue = re.compile(
+                r"experiment|evaluation|results?|benchmark|measur|achiev|demonstrat|report|"
+                r"speedup|reduc|decreas|increas|improv|outperform|lower|higher|save|"
+                r"实验|评估|结果|基准|测量|报告|达到|加速|降低|减少|提升|优于|缩短|节省",
+                re.I,
+            )
+            if not any(result_cue.search(quote) for quote in self.analysis.evidence_quotes):
+                raise ValueError("Paper effect statement requires experimental or result evidence")
         return self
 
     @model_validator(mode="after")
@@ -426,6 +533,27 @@ def card_pull_request(card) -> tuple[str, int] | None:
     if not repository or number is None:
         return None
     return repository, number
+
+
+def card_paper(card) -> tuple[str, str] | None:
+    """Return the explicit paper identifier and version for v1 or v2 cards."""
+    origin = getattr(card, "origin", None)
+    if getattr(origin, "kind", None) == "paper":
+        identifier = origin.identifier.removeprefix("arXiv:").strip()
+        version = origin.version
+        if not identifier or not version:
+            return None
+        # V2 also represents non-arXiv publications and synthetic fixtures, whose
+        # version labels are intentionally not constrained to arXiv's ``vN`` form.
+        return (
+            (identifier.removesuffix(version), version)
+            if re.fullmatch(r"v[1-9]\d*", version)
+            else (identifier, version)
+        )
+    event = getattr(card, "event", None)
+    if isinstance(event, (PaperEvent, PaperSubject)) and event.version is not None:
+        return event.arxiv_id, event.version
+    return None
 
 
 def card_content_hash(card: EvidenceCard | BaseEvidenceCardV2) -> str:

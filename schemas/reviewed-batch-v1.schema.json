@@ -487,7 +487,13 @@
               "$ref": "#/$defs/RawEvent"
             },
             {
+              "$ref": "#/$defs/PaperEvent"
+            },
+            {
               "$ref": "#/$defs/PullRequestSubject"
+            },
+            {
+              "$ref": "#/$defs/PaperSubject"
             }
           ],
           "title": "Event"
@@ -734,6 +740,190 @@
         "cause"
       ],
       "title": "OmittedMaterial",
+      "type": "object"
+    },
+    "PaperEvent": {
+      "additionalProperties": false,
+      "description": "One archived arXiv observation without fabricated pull-request fields.",
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "source_type": {
+          "const": "arxiv",
+          "default": "arxiv",
+          "title": "Source Type",
+          "type": "string"
+        },
+        "event_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "arxiv_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Arxiv Id",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "event_type": {
+          "enum": [
+            "first_submission",
+            "version_update"
+          ],
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "abstract": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Abstract",
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "arxiv",
+            "synthetic"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "arxiv_id",
+        "title",
+        "url",
+        "event_type",
+        "occurred_at",
+        "observed_at",
+        "abstract",
+        "provenance"
+      ],
+      "title": "PaperEvent",
+      "type": "object"
+    },
+    "PaperSubject": {
+      "additionalProperties": false,
+      "description": "One version-pinned paper analysis unit backed by archived abstract evidence.",
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "subject_type": {
+          "const": "arxiv_paper",
+          "default": "arxiv_paper",
+          "title": "Subject Type",
+          "type": "string"
+        },
+        "subject_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Subject Id",
+          "type": "string"
+        },
+        "arxiv_id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Arxiv Id",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Version",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "maxLength": 2083,
+          "minLength": 1,
+          "title": "Url",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "arxiv",
+            "synthetic"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "activity_events": {
+          "items": {
+            "$ref": "#/$defs/PaperEvent"
+          },
+          "minItems": 1,
+          "title": "Activity Events",
+          "type": "array"
+        }
+      },
+      "required": [
+        "subject_id",
+        "arxiv_id",
+        "version",
+        "title",
+        "url",
+        "observed_at",
+        "provenance",
+        "activity_events"
+      ],
+      "title": "PaperSubject",
       "type": "object"
     },
     "PatchCoverage": {
@@ -2112,7 +2302,14 @@
         },
         "events": {
           "items": {
-            "$ref": "#/$defs/RawEvent"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RawEvent"
+              },
+              {
+                "$ref": "#/$defs/PaperEvent"
+              }
+            ]
           },
           "title": "Events",
           "type": "array"
@@ -2238,14 +2435,28 @@
     },
     "events": {
       "items": {
-        "$ref": "#/$defs/RawEvent"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RawEvent"
+          },
+          {
+            "$ref": "#/$defs/PaperEvent"
+          }
+        ]
       },
       "title": "Events",
       "type": "array"
     },
     "subjects": {
       "items": {
-        "$ref": "#/$defs/PullRequestSubject"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PullRequestSubject"
+          },
+          {
+            "$ref": "#/$defs/PaperSubject"
+          }
+        ]
       },
       "title": "Subjects",
       "type": "array"

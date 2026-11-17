@@ -1,14 +1,14 @@
-# AnalyzeEvents：按准备好的事件或 PR 单元完成首次分析
+# AnalyzeEvents：按准备好的事件、PR 或论文单元完成首次分析
 
 当前实现：[operators/analysis/analyze.py](../../../src/sage_vllm_daily/operators/analysis/analyze.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：事件分析与卡片生成。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-07；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-11-16；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 2026-11-02 Prompt 校准
 
-首次分析 Prompt 现明确问题、机制、测量与边界的表达职责，保留正反结果；公共 Analysis schema 不变；Research 内部可用短 evidence_span_ids 选择程序给定的原文段落，代码回填 evidence_quotes 后再执行业务校验。 设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。本次离线回归不代表已验证真实模型质量提升。
+首次分析 Prompt 现明确问题、机制、测量与边界的表达职责，保留正反结果；公共 Analysis schema 不变；Research 内部可用短 evidence_span_ids 选择程序给定的原文段落，代码回填 evidence_quotes 后再执行业务校验。论文使用独立 `research_paper.md`：摘要是问题与核心方法的首要依据，全文只用于补足摘要未给出的设计和实验条件。设计与待接线的编辑阶段见[Agent 文案质量方案](../../agent-loop-quality.md)。本次离线回归验证接口和守卫，不代表已验证真实模型质量提升。
 
 ## 图中位置
 
@@ -20,7 +20,9 @@
 
 ## 职责与流程位置
 
-SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 PR subject 顺序分析，同一 PR 的多条事件只调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。可用 patch 优先用于核对实际代码改动，性能数字必须能在非 diff 证据中定位。事件列表说明当日发生的活动，机制说明归属于选定代码版本。筛选理由和引文保留在原有回执，初析模型只收到相关性判定和往期对照状态。
+SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInput.subjects` 非空时按 subject 顺序分析：同一 PR 的多条事件只调用一次，每个 arXiv 版本论文调用一次。旧快照保持逐事件分析。annotations 存在时按分析单元 ID 校验 Analysis 并构造 fixture 卡，模型路径则为每卡创建共享 Budget，调用 ResearchAgent.analyze。两条路径都把首轮证据原样放入卡片，并拒绝代理改写或遗漏证据。PR 可用 patch 核对代码改动；论文以 `arxiv_abstract` 形成首次结论，后续正文证据可由 SearchAgent 定向补查。性能数字必须能在非 diff 证据中定位。
+
+论文卡在模型输出和公共卡片边界同时执行负责人要求：`problem` 必须是陈述句，按“场景/已有做法 → 瓶颈 → 后果”描述，不得以“如何、是否、为什么”等疑问形式表达，也不得把本文方案倒写进问题；`mechanism` 必须以 `Key idea：` 开头，随后是 `Design：` 和从 1 开始的编号设计项；`performance_summary` 只能在摘要、实验或结论证据明确给出结果时生成，并保留工作负载、基线和适用条件。摘要未给出组件细节时只写可证实的一项设计并把缺口写入 limitations，不从常识补造架构。
 
 模型路径在生成 Analysis 前单独调用栏目提议，PR 候选为十一章模板的第三至第十章。第九章使用 `output_return`，第十章使用 `resource_reclaim`，二者在首次调用的输出约束中已经拆开。第一、二章由组稿生成，论文有单独的第十一章分类入口。
 
@@ -40,7 +42,7 @@ def execute(self, batch):
 
 | 参数 | 类型/默认 | 用途 |
 | --- | --- | --- |
-| annotations | dict \| None；必填 | 非None时按分析单元 ID 读取预制Analysis；PR入口使用subject_id，旧快照使用event_id |
+| annotations | dict \| None；必填 | 非None时按分析单元 ID 读取预制Analysis；PR/论文入口使用subject_id，旧快照使用event_id |
 | config | ModelConfig \| None；必填 | 真实模型配置；fixture示例传None |
 | guard | LoopGuardConfig；必填 | 每卡预算与轮数配置 |
 | checkpoint_path | Path \| None；None | 失败检查点路径；生产入口提供本次运行专属.failed目录 |
@@ -51,9 +53,9 @@ def execute(self, batch):
 
 | 字段/对象 | 要求与含义 |
 | --- | --- |
-| batch.events | list[RawEvent]；已由上游筛选 |
-| batch.subjects | list[PullRequestSubject]；SearchEvents 提供。非空时是唯一分析单元，每项含当日活动事件和明确 base/head/patch coverage |
-| batch.evidence / evidence_gaps | `PreparedInput` 可选字段；按当前分析单元 ID 取材，PR入口的历史字段 `EvidenceAttachment.event_id` 承载subject_id |
+| batch.events | list[RawEvent \| PaperEvent]；已由上游筛选 |
+| batch.subjects | list[PullRequestSubject \| PaperSubject]；SearchEvents 提供。非空时是唯一分析单元；PR 含活动事件和 base/head/patch coverage，论文含固定 arXiv ID、版本、URL 与摘要 |
+| batch.evidence / evidence_gaps | `PreparedInput` 可选字段；按当前分析单元 ID 取材，历史字段 `EvidenceAttachment.event_id` 承载subject_id；论文首次证据必须是 `arxiv_abstract` |
 | batch.body_semantics | `single_material` 或 `flattened_summary`；后者无附件时不合成正文证据，也不向模型传 event.body |
 | batch.screening | 可选 `ScreeningReceipt`；提供时逐分析单元完整覆盖，只允许 relevant/uncertain。理由是路由上下文，不进入 evidence span |
 
@@ -61,8 +63,8 @@ def execute(self, batch):
 
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
-| batch.cards | list[EvidenceCard]；有subjects时每个PR一张，否则每事件一张 |
-| cards[*].event | 兼容字段名；值可为RawEvent或PullRequestSubject，卡片ID分别为event_id或subject_id |
+| batch.cards | list[EvidenceCard]；有subjects时每个PR或论文版本一张，否则每事件一张 |
+| cards[*].event | 兼容字段名；值可为RawEvent、PaperEvent、PullRequestSubject或PaperSubject，卡片ID分别为event_id或subject_id |
 | cards[*].evidence_items | 该分析单元收到的首轮 EvidenceItem；fixture 和模型路径一致，保留材料 ID 与文本 |
 | batch.trace | GraphTrace，共享运行追踪器 |
 | batch.budgets | dict[card_id,Budget]；fixture模式为空 |
@@ -130,7 +132,7 @@ def analyze_events():
     }
 ```
 
-同一案例随后把 `synthetic_collection()` 交给 `SearchEvents`，以 `subject_id` 提供 fixture annotation，并断言两条 `activity_events` 只产生一张卡；完整构造（含版本绑定 patch）以脚本为准，避免在本页复制第二份可能漂移的采集包。
+同一案例随后把 `synthetic_collection()` 交给 `SearchEvents`，以 `subject_id` 提供 fixture annotation，并断言两条 `activity_events` 只产生一张卡；再把版本化 arXiv 论文与摘要送入同一路径，验证问题为陈述句、机制采用 `Key idea + Design` 结构。完整构造以脚本为准，避免在本页复制可能漂移的采集包。
 
 本次离线执行的输出摘要：
 
@@ -142,6 +144,9 @@ def analyze_events():
   "handed_off_evidence_items": 1,
   "events_grouped_into_pr_card": 2,
   "pr_cards": 1,
+  "paper_cards": 1,
+  "paper_problem_is_declarative": true,
+  "paper_mechanism_is_structured": true,
   "missing_annotation": "InitialAnalysisFailed"
 }
 ```
@@ -150,7 +155,7 @@ def analyze_events():
 
 ## 验证依据与维护
 
-相关既有测试：[tests/test_pipeline.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_pipeline.py), [tests/test_research_agent.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_research_agent.py)。这些测试的精确场景可在对应文件检索；文档示例的调用和断言见上方函数。
+相关既有测试：[tests/test_pipeline.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_pipeline.py)、[tests/test_research_agent.py](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/tests/test_research_agent.py)；论文主链、写法守卫、效果证据和模型 Prompt 见 `tests/test_arxiv_analysis_chain.py`。
 
 每次修改都必须在同一PR完整核对并同步本页、相关示例、公共结构和[总索引](../README.md)；未受影响的项目也须在PR列明具体文件与核对依据。记录实际核对日期；不因纯文字修改刷新源码版本。维护流程见[文档规范](../maintenance.md)。
 

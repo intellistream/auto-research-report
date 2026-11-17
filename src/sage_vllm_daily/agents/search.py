@@ -36,6 +36,7 @@ from sage_vllm_daily.schemas import (
     EvidenceItem,
     ReviewIssue,
     SearchOutcome,
+    card_paper,
     card_pull_request,
 )
 
@@ -80,7 +81,11 @@ def _origin(card: Card) -> tuple[str, dict]:
         repository, number = pull
         return "pr", {"repo": repository, "number": number}
     if isinstance(card, EvidenceCard):
-        return "unsupported", {}
+        paper = card_paper(card)
+        if paper is None:
+            return "unsupported", {}
+        identifier, version = paper
+        return "paper", {"arxiv_id": identifier, "version": int(version.removeprefix("v"))}
     if card.origin.kind == "paper":
         # Do not infer an identity/version from untrusted source links or hints.
         identifier = card.origin.identifier.removeprefix("arXiv:").strip()

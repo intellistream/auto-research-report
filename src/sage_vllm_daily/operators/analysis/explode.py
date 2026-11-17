@@ -56,12 +56,15 @@ class ExplodeCards(FlatMapFunction):
                     and not card.evidence_items
                     and batch.get("body_semantics", "single_material") == "single_material"
                 ):
+                    text = getattr(card.event, "body", getattr(card.event, "abstract", ""))
                     card.evidence_items.append(
                         EvidenceItem(
                             item_id=f"{card.card_id}:body",
-                            source_type="pr_body",
+                            source_type=(
+                                "arxiv_abstract" if hasattr(card.event, "arxiv_id") else "pr_body"
+                            ),
                             locator=str(card.event.url) + "#body",
-                            text=card.event.body,
+                            text=text,
                             retrieved_at=card.event.observed_at,
                             retrieved_round=0,
                         )

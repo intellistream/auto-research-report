@@ -1,6 +1,6 @@
 # 旧 Collect 入口兼容说明
 
-SearchEvents 的最小实现已接入 `run --collection`（事件筛选 + 首次取材），开发任务见 [#8](https://github.com/intellistream/auto-research-report/issues/8)。旧 `collect`、`replay-collection` 与快照输入仍可使用；本页记录过渡实现，不表示需要长期维护两条主流程。
+SearchEvents 已接入 `run --collection`（事件筛选 + 首次取材），并支持 GitHub PR 与带版本的 arXiv 论文摘要进入 AnalyzeEvents；开发任务见 [#8](https://github.com/intellistream/auto-research-report/issues/8)。旧 `collect`、`replay-collection` 与快照输入仍可使用；本页记录过渡实现，不表示需要长期维护两条主流程。
 
 ## 当前入口
 
@@ -22,6 +22,9 @@ sage-daily replay-collection --input collections/2026-10-27/collect-RUN_ID
 
 # 日报分析使用模型；先按 README 配置模型访问
 sage-daily run --input collections/2026-10-27/collect-RUN_ID/snapshot-v1.json --date 2026-10-27 --output outputs
+
+# arXiv 必须从完整采集包进入，snapshot-v1 会丢失论文
+sage-daily run --collection collections/2026-10-21/collect-RUN_ID --date 2026-10-21 --output outputs
 ```
 
 也可以用采集包直接进入首次分析（`SearchEvents`，事件与材料来自已验证归档）：
@@ -38,7 +41,7 @@ sage-daily run --collect --date 2026-10-27 \
   --collection-root collections --output outputs
 ```
 
-`--collect` 与 `--input`、`--collection` 三选一。`--repository`、`--keyword`、`--category` 只在 `--collect` 下有效。主流程先检查 LongCat 凭据 `LONGCAT_API_KEY`。GitHub `/files` 响应归档为版本绑定的 patch 片段，同一批次同一 PR 聚合成一张卡。生产日报允许在已完整发现当日合入 PR、但部分详情取材失败时继续，并逐项记录缺口。
+`--collect` 与 `--input`、`--collection` 三选一。`--repository`、`--keyword`、`--category` 只在 `--collect` 下有效。主流程先检查模型凭据。GitHub `/files` 响应归档为版本绑定的 patch 片段，同一批次同一 PR 聚合成一张卡；arXiv Atom 记录保留 `vN` 与摘要，每个版本生成一张论文卡。生产日报允许在已完整发现当日合入 PR、但部分详情取材失败时继续，并逐项记录缺口；混合来源采集要等所有请求来源 complete 才进入首次分析。
 
 ### 每日发现范围：只看当日合并（`discovery_scope="merged"`）
 
@@ -59,14 +62,14 @@ repo:<repo> is:pr merged:START..END_MINUS_ONE_SECOND
 查询语法、端点语义与失败分类的完整说明见[采集契约](../contracts/collection.md)。
 
 
-模型配置见 [v2.0 启动指南](../daily-report-v2.0.md#安装)和 [LongCat 配置](../longcat.md#本机配置)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。v1 快照只投影 GitHub 事件，丢失论文及部分材料类型与元数据，完整原始材料仍需从采集包核对。
+模型配置见 [v2.0 启动指南](../daily-report-v2.0.md#安装)和 [LongCat 配置](../longcat.md#本机配置)。采集包的 `snapshot-v1.json` 与 `run --input` 格式兼容，但该旧文件只投影 GitHub 事件；论文分析必须从完整 CollectionBundle 经 `run --collection` 或 `run --collect --keyword` 进入。`complete` 仅表示声明的采集计划未检测到缺口，不证明历史事件绝对全量；不完整采集会被日报入口拒绝，不能当作“当天无更新”。
 
 ## SearchEvents 接入与旧入口退出条件
 
 - #2、#3 的来源适配、分页、限流、原始响应归档和回放能力由 SearchEvents 按需复用，不能随旧命令一起丢失。
 - `run --collect` 已把检索与分析串成一条命令，但**只用注入的离线采集器验证过**；真实网络下的空结果、限流与部分成功路径尚未端到端跑过一次完整模型分析。
 - 明确旧快照/命令的调用方迁移方式，再在后续 PR 删除重复入口和接线，同步本页、CLI 帮助、算子手册与样例。
-- 此次文档调整不删除采集代码、不关闭来源任务，也不将 SearchEvents 描述为已经实现。
+- 本次接线不删除采集代码或旧快照入口；arXiv 当前分析范围是版本化摘要，不能据此宣称已完成全文采集与实验表解析。
 
 图文维护继续遵循 [CONTRIBUTING](../../CONTRIBUTING.md) 和[算子维护规范](../operators/maintenance.md)。
 

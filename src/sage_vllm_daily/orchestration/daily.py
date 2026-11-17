@@ -25,6 +25,7 @@ from sage_vllm_daily.orchestration.search import (
 from sage_vllm_daily.reporting import (
     ReportProfile,
 )
+from sage_vllm_daily.retrieval.projection import project_events
 from sage_vllm_daily.retrieval.storage import replay_collection, snapshot_v1
 from sage_vllm_daily.review.report_loop import (
     ReportComposer,
@@ -186,7 +187,7 @@ def run_pipeline(
                 "Collection is incomplete; no normal draft will be generated. "
                 f"Inspect the archive at {collection_path}"
             )
-        snapshot = snapshot_v1(collection)
+        snapshot = project_events(collection)
         if daily_report and any(
             source.source_type == "github" and source.discovery_scope == "merged"
             for source in collection.request.sources
@@ -201,7 +202,10 @@ def run_pipeline(
             window = collection.request.window
             if (window.start, window.end_exclusive) != (start, end):
                 raise ValueError("Merged inventory archive must match the full report day")
-            pr_candidates = merged_pr_inventory(collection, collection_path, snapshot, screening)
+            github_snapshot = snapshot_v1(collection)
+            pr_candidates = merged_pr_inventory(
+                collection, collection_path, github_snapshot, screening
+            )
             if direct_reader_writing:
                 # Merged analysis already uses one unit per PR. Reserve each unit's
                 # evidence allowance so a busy day cannot starve later selections.
@@ -222,9 +226,11 @@ def run_pipeline(
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
     if direct_reader_writing and pr_candidates is None:
         raise ValueError("Direct reader writing requires a merged inventory")
-    expected = "synthetic" if synthetic else "github"
-    if any(event.provenance != expected for event in snapshot.events):
-        raise ValueError("Snapshot provenance does not match demo/run mode")
+    if synthetic:
+        if any(event.provenance != "synthetic" for event in snapshot.events):
+            raise ValueError("Snapshot provenance does not match demo/run mode")
+    elif any(event.provenance == "synthetic" for event in snapshot.events):
+        raise ValueError("Synthetic provenance cannot be reported as a live run")
     if annotations_path and not synthetic:
         raise ValueError("Fixture annotations are permitted only for synthetic demos")
     annotations = (

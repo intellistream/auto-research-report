@@ -3,6 +3,7 @@
 from sage_vllm_daily.contracts.daily_report import DailyReportInput
 from sage_vllm_daily.daily_report.production import SECTION_CHAPTER
 from sage_vllm_daily.retrieval.contracts import Window
+from sage_vllm_daily.schemas import card_paper
 
 
 def preview_input(cards, day, *, selected_events, initial_failures):
@@ -31,7 +32,13 @@ def preview_input(cards, day, *, selected_events, initial_failures):
         }:
             effects.append("未报告量化结果。")
         effects.extend(analysis.limitations)
-        label = "Ascend" if card.event.repository.endswith("/vllm-ascend") else "vLLM"
+        paper = card_paper(card)
+        if paper is not None:
+            label = "论文原文"
+        else:
+            label = (
+                "Ascend" if card.event.repository.endswith("/vllm-ascend") else "vLLM"
+            ) + f" #{card.event.pr_number}"
         original["display_content"] = {
             "chapter": SECTION_CHAPTER[section.section_id],
             "title_zh": card.event.title,
@@ -39,15 +46,13 @@ def preview_input(cards, day, *, selected_events, initial_failures):
             "problem": analysis.problem.strip() or "当前材料未说明原有问题。",
             "optimization": analysis.mechanism.strip() or "当前材料未说明优化方法。",
             "effects_and_limits": "\n".join(dict.fromkeys(t.strip() for t in effects if t.strip())),
-            "source_links": [
-                {"label": f"{label} #{card.event.pr_number}", "url": str(card.event.url)}
-            ],
+            "source_links": [{"label": label, "url": str(card.event.url)}],
             # Placement follows the delivered chapter, without granting approval.
             "diagram_nodes": [SECTION_CHAPTER[section.section_id]],
         }
         delivered.append(original)
     notice = (
-        f"【未审核预览】报告日内可核实事件涉及 {selected_events} 个 PR。"
+        f"【未审核预览】报告日内可核实事件涉及 {selected_events} 个分析对象。"
         f"本稿展示系统已分析、初步判为相关且有栏目建议的 {len(delivered)} 项；"
         f"另有 {len(unclassified)} 项待分类、{len(irrelevant)} 项初步判为无关、"
         f"{initial_failures} 项分析失败。"

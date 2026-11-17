@@ -52,6 +52,7 @@ def analysis_policy_fingerprint(annotations, config, guard, agent_factory) -> st
         "guard": _public_config(guard),
         "agent_factory": f"{factory.__module__}.{factory.__qualname__}",
         "research_prompt_sha256": _digest(research_module.SYSTEM_PROMPT),
+        "paper_prompt_sha256": _digest(research_module.PAPER_PROMPT),
         "numeric_repair_prompt_sha256": _digest(
             getattr(research_module, "INITIAL_NUMERIC_REPAIR_PROMPT", None)
         ),
@@ -64,8 +65,12 @@ def analysis_input_digest(event, evidence, screening, *, body_fallback) -> str:
     """Hash the actual model-visible material and non-evidentiary routing context."""
     return _digest(
         {
-            "event": event.model_dump(mode="json", exclude={"body"}),
-            "body_fallback": event.body if body_fallback and not evidence else None,
+            "event": event.model_dump(mode="json", exclude={"body", "abstract"}),
+            "body_fallback": (
+                getattr(event, "body", getattr(event, "abstract", None))
+                if body_fallback and not evidence
+                else None
+            ),
             "evidence": [item.model_dump(mode="json") for item in evidence],
             "screening": screening.model_dump(mode="json") if screening is not None else None,
         }
@@ -250,13 +255,24 @@ class AnalyzeEvents(MapFunction):
                             if hasattr(agent, "section_classifier"):
                                 try:
                                     section_items = list(initial_items)
-                                    if not section_items and body_fallback and event.body.strip():
+                                    fallback_text = getattr(
+                                        event, "body", getattr(event, "abstract", "")
+                                    )
+                                    if (
+                                        not section_items
+                                        and body_fallback
+                                        and fallback_text.strip()
+                                    ):
                                         section_items = [
                                             EvidenceItem(
                                                 item_id=event.event_id + ":body",
-                                                source_type="pr_body",
+                                                source_type=(
+                                                    "arxiv_abstract"
+                                                    if hasattr(event, "arxiv_id")
+                                                    else "pr_body"
+                                                ),
                                                 locator=str(event.url),
-                                                text=event.body,
+                                                text=fallback_text,
                                                 retrieved_at=event.observed_at,
                                                 retrieved_round=0,
                                             )

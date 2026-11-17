@@ -66,7 +66,13 @@ def compact_section_input(event_or_card, evidence=None):
     event = getattr(card, "event", None) if card is not None else event_or_card
     items = list(card.evidence_items if card is not None else evidence or ())
     origin = getattr(card, "origin", None)
-    kind = "paper" if getattr(origin, "kind", None) == "paper" else "pr"
+    kind = (
+        "paper"
+        if getattr(origin, "kind", None) == "paper"
+        or getattr(event, "subject_type", None) == "arxiv_paper"
+        or getattr(event, "source_type", None) == "arxiv"
+        else "pr"
+    )
     title = getattr(card, "title", None) or getattr(event, "title", "")
     return _compact_section_input(title, kind, [(item.item_id, item.text) for item in items])
 

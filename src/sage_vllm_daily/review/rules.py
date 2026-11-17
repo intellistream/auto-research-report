@@ -635,9 +635,13 @@ def _has_complete_sources(card: EvidenceCard | EvidenceCardV2) -> bool:
     qualify by themselves; a section may itself be a selected excerpt.
     """
     if isinstance(card, EvidenceCard):
+        body = getattr(card.event, "body", None)
+        if body is None:
+            # An arXiv abstract or selected HTML section is not the complete paper.
+            return False
         return any(
             item.source_type == "pr_body"
-            and item.text == card.event.body
+            and item.text == body
             and urldefrag(item.locator)[0] == urldefrag(str(card.event.url))[0]
             for item in card.evidence_items
         )

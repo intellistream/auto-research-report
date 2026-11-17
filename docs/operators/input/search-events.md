@@ -4,7 +4,7 @@
 
 分类：输入与筛选。SAGE类型：BatchFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-02。本文说明当前实现；示例使用已提交的合成采集包，不发真实 HTTP 请求。
+最近核对：2026-11-16。本文说明当前实现；示例使用合成的 GitHub + arXiv 采集包，不发真实 HTTP 请求。
 
 ## 图中位置
 
@@ -18,7 +18,7 @@
 
 ## 职责与流程位置
 
-本节点按日筛事件，用事件决定哪些 PR 入选；随后同一批次按 `repository + pr_number` 聚合为 PR subject、选择一个明确代码版本、按共享资格判定选材料，再组装 `PreparedInput`。它不发现候选、不做相关性筛选、不取网络数据——采集仍由 `collect` 与 `SourceRetrieval` 负责。
+本节点按日筛事件，用事件决定哪些 PR 或论文入选。GitHub 事件按 `repository + pr_number` 聚合为 PR subject 并选择明确代码版本；arXiv `first_submission` 事件按 `identifier + vN` 生成一篇一个 `PaperSubject`，以归档摘要作为首轮证据。两类单元共同组装 `PreparedInput`。本节点不发现候选、不做网络采集——这些仍由 `collect` 与 `SourceRetrieval` 负责。
 
 ## 试用日报选题
 
@@ -80,7 +80,7 @@ def execute(self):
 | collection | `CollectionBundle`；必填 | 必须 `status=complete`，且已通过 `replay_collection` 校验 |
 | day | `date`；必填 | 报告日，用于事件筛选与截止时间 |
 | max_events | int，20 | 事件数量上限，超限直接失败 |
-| max_chars_per_event | int，8000 | 兼容参数名；采集包入口实际是单个 PR subject 的证据字符上限 |
+| max_chars_per_event | int，8000 | 兼容参数名；采集包入口实际是单个 PR 或论文 subject 的证据字符上限 |
 | max_total_chars | int，60000 | 整批证据字符上限 |
 
 ## 运行输入
@@ -90,7 +90,8 @@ def execute(self):
 | 无 execute 参数 | 采集包在构造时提供 |
 | 事件资格 | 属于报告日窗口；`occurred_at <= 窗口结束` |
 | 聚合与版本 | 同一 PR 的入选事件生成一个 `PullRequestSubject`；从可归因的归档 diff 中选择最新 head，不同版本不合并证据；没有 patch 时明确标记 `observed_record_without_patch` |
-| 材料资格 | `pr_body`/`issue_comment`/`review_comment` 及选定版本的 `code_diff`；文本非空，时间不晚于截止点；其他版本 diff 进入 `omitted` |
+| 论文身份 | 每个有明确 `vN` 的 arXiv 记录生成一个 `PaperSubject`；`subject_id=arxiv:<identifier>@<version>`，活动与 URL 均固定到该版本；版本缺失时失败关闭，不生成不可复现的论文卡 |
+| 材料资格 | PR 使用 `pr_body`/`issue_comment`/`review_comment` 及选定版本的 `code_diff`；论文使用同一记录的 `paper_abstract` 并映射为 `arxiv_abstract`；文本非空，时间不晚于截止点；其他版本 diff 进入 `omitted` |
 | 预算顺序 | PR 正文、行内评审、版本匹配的 patch、普通讨论。相同来源位置去重后按顺序分配预算 |
 | 缺口判定 | 与材料资格共用同一判定函数，因此不会选出随后被校验拒绝的材料 |
 | diff 资格 | `code_diff` 只在归档内存在同 head 的 `commit` 且其时间不晚于截止时才算证据；内容包括文件路径、patch_status 与实际 hunk。API patch 可能截断，缺失时不猜测 |
@@ -100,15 +101,15 @@ def execute(self):
 
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
-| `snapshot` | 由 `snapshot_v1(collection)` 导出的兼容快照 |
-| `events` | 当日事件，按发生时间排序 |
-| `subjects` | PR 分析单元；`activity_events` 完整保留当天事件，`version` 给出 base/head、选择原因及 patch 覆盖 |
+| `snapshot` | 由跨来源投影生成的兼容快照；保留 GitHub 事件及版本化 arXiv 论文事件 |
+| `events` | 当日 GitHub/论文事件，按发生时间排序 |
+| `subjects` | 分析单元；PR 的 `activity_events` 保留当天事件且 `version` 给出 base/head/patch 覆盖，论文 subject 保留 arXiv ID、`vN`、版本 URL 与摘要 |
 | `evidence` | `EvidenceAttachment` 列表：`event_id` 在此入口承载 subject_id，并携带 record/material/response 身份与 `sha256`；`truncated` 标记预算前缀 |
-| `evidence_gaps` | `EvidenceGap` 列表：**零可用首轮证据**的 PR subject 一条，说明原因与被排除材料 |
-| `omitted` | 已有证据的 PR 里，因预算、截止时间、类型或版本隔离没有交付的材料；与 `evidence_gaps` 互斥 |
+| `evidence_gaps` | `EvidenceGap` 列表：**零可用首轮证据**的 PR/论文 subject 一条，说明原因与被排除材料 |
+| `omitted` | 已有证据的分析单元里，因预算、截止时间、类型或版本隔离没有交付的材料；与 `evidence_gaps` 互斥 |
 | `screening` | Collection request 中随 `selected-v1` 归档的保留项回执；每个 subject 恰好一条 relevant/uncertain，含输入与策略摘要。旧归档可以为空 |
 | `body_semantics` | 固定为 `flattened_summary`：`event.body` 是多材料拼接摘要，不是原始 PR 正文 |
-| `search` | 运行期计数（`events`/`pull_requests`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`），不属于版本化交接；历史键名 `events_without_evidence` 的值现在是缺证据 subject ID |
+| `search` | 运行期计数（`events`/`pull_requests`/`papers`/`evidence`/`events_without_evidence`/`gap_reasons`/`truncated_materials`）；没有论文时为兼容旧调用省略 `papers`；历史键名 `events_without_evidence` 的值现在是缺证据 subject ID |
 | 后续调用 | `StopSignal("search-events-complete")` |
 
 ## 异常与限制
@@ -117,7 +118,7 @@ def execute(self):
 - 事件数超过 `max_events`：失败，不静默截断。
 - 材料缺失或超字符预算**不再失败**：先按整份材料取舍，放不下的那一份保留前缀并置 `truncated`；连 200 字符前缀都放不下时整份丢弃。丢弃后该事件若仍有证据则记入 `omitted`，只有完全没有证据才生成 `evidence_gaps`（`char_budget`）。原先一处空 PR 正文拖垮整批的问题已修正。
 - 缺口事件进入分析时不再把拼接正文当 `pr_body`：`body_semantics=flattened_summary` 使 `ResearchAgent.analyze` 收到 `body_fallback=False`，`ExplodeCards` 也不再补 `#body` 条目。
-- 同一批次同一 PR 只生成一张卡；跨批次/跨日不在本节点合并。只投影 GitHub 事件；arXiv 论文未进入首次分析。
+- 同一批次同一 PR 或同一版本论文只生成一张卡；跨批次/跨日不在本节点合并。arXiv 当前只交付摘要，不把摘要冒充全文；正文、章节和表格由后续定向补查按版本获取。
 
 ## 状态与副作用
 
@@ -136,6 +137,7 @@ python examples/operators/run_examples.py --case SearchEvents
     "evidence_in_1_1_example": 0,
     "events_with_evidence": 2,
     "pr_cards": 1,
+    "paper_cards": 1,
     "evidence_items": 3,
     "evidence_kinds": ["diff", "issue_comment", "pr_body"],
     "omitted_non_evidence_materials": 1,
@@ -145,7 +147,7 @@ python examples/operators/run_examples.py --case SearchEvents
 }
 ```
 
-已提交的 1.1 文件示例没有事件，因此前两项为 0；同一案例另造两条当日事件、一份真实 hunk，验证它们聚合为一张 PR 卡并绑定 head。最后一项演示不完整采集会被拒绝。多版本选择、patch 缺失及跨算子路径见 `tests/test_search_events.py`。
+已提交的 1.1 文件示例没有事件，因此前两项为 0；同一案例另造两条 GitHub 当日事件、一份真实 hunk 和一篇版本化 arXiv 论文，验证 PR 聚合、head 绑定、论文 subject 与摘要证据。最后一项演示不完整采集会被拒绝。多版本选择、patch 缺失及跨算子路径见 `tests/test_search_events.py` 和 `tests/test_arxiv_analysis_chain.py`。
 
 ## 验证依据与维护
 
