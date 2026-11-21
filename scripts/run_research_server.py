@@ -55,6 +55,14 @@ def main():
     os.environ.clear()
     os.environ.update(environment)
     os.umask(0o077)
+    if sys.platform == "linux":
+        import ctypes
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        # Prevent subprocesses from acquiring privileges through setuid binaries.
+        if ctypes.CDLL(None, use_errno=True).prctl(38, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "could not restrict process privileges")
     os.execv(
         sys.executable,
         [
