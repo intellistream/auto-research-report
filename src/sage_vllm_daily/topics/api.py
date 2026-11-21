@@ -1,34 +1,49 @@
-"""Serve on-demand topic reports without running the daily report pipeline."""
+"""Serve durable on-demand research reports and an optional same-origin website."""
 
+import asyncio
 import logging
 import os
+import sqlite3
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Lock
-from time import monotonic
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
 from sage_vllm_daily.topics.pdf import render_pdf
-from sage_vllm_daily.topics.query import normalize_query, run_query
-from sage_vllm_daily.topics.reports import html_report
+from sage_vllm_daily.topics.query import (
+    PLAN_PROMPT,
+    SYNTHESIS_PROMPT,
+    normalize_query,
+    run_query,
+)
+from sage_vllm_daily.topics.reports import digest
+from sage_vllm_daily.topics.storage import (
+    IdempotencyConflict,
+    JobCapacity,
+    JobConflict,
+    JobNotFound,
+    JobRateLimited,
+    ResearchStore,
+    request_fingerprint,
+)
 
 LOG = logging.getLogger(__name__)
 JOBS_PATH = "/api/research/jobs"
 JOB_HEADERS = {"Cache-Control": "no-store"}
-ACTIVE = {"queued", "running"}
-MAX_ACTIVE = 4
-MAX_RETAINED = 32
-RETENTION_SECONDS = 3600
 MAX_REQUEST_BYTES = 2048
+CACHE_VERSION = digest(
+    {"version": "research-query-durable-1", "planning": PLAN_PROMPT, "synthesis": SYNTHESIS_PROMPT}
+)
 
 
 class ResearchRequest(BaseModel):
@@ -36,129 +51,46 @@ class ResearchRequest(BaseModel):
 
     query: str = Field(min_length=2, max_length=120)
     days: int = Field(default=30, ge=7, le=365)
+    force_refresh: bool = False
 
     @field_validator("query")
     @classmethod
-    def meaningful_query(cls, value: str) -> str:
+    def meaningful_query(cls, value):
         if not any(char.isalnum() for char in value) or not value.isprintable():
-            raise ValueError("query must contain a letter or number and printable characters")
+            raise ValueError("query must contain printable letters or numbers")
         return normalize_query(value)
 
 
-@dataclass
-class ResearchJob:
-    id: UUID
-    status: str = "queued"
-    stage: str | None = None
-    finished_at: float | None = None
-    error: str | None = None
-    html: str | None = None
-    pdf: bytes | None = None
-
-    def payload(self) -> dict:
-        payload = {"id": str(self.id), "status": self.status}
-        if self.stage:
-            payload["stage"] = self.stage
-        if self.error:
-            payload["error"] = self.error
-        if self.status == "complete":
-            prefix = f"{JOBS_PATH}/{self.id}"
-            payload["report"] = {"html": f"{prefix}/report.html"}
-            if self.pdf is not None:
-                payload["report"]["pdf"] = f"{prefix}/report.pdf"
-        return payload
-
-
-class ResearchQueue:
-    def __init__(self, query: Callable[..., dict], pdf_renderer: Callable):
-        self.query = query
-        self.pdf_renderer = pdf_renderer
-        # A single worker keeps overlapping requests within the upstream arXiv quota.
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="research")
-        self.lock = Lock()
-        self.jobs: dict[UUID, ResearchJob] = {}
-
-    def _expire(self):
-        cutoff = monotonic() - RETENTION_SECONDS
-        for job_id, job in list(self.jobs.items()):
-            if job.finished_at is not None and job.finished_at < cutoff:
-                del self.jobs[job_id]
-
-    def submit(self, parameters: ResearchRequest) -> dict:
-        with self.lock:
-            self._expire()
-            if sum(job.status in ACTIVE for job in self.jobs.values()) >= MAX_ACTIVE:
-                raise HTTPException(429, "调研任务队列已满，请稍后重试。", {"Retry-After": "30"})
-            if len(self.jobs) >= MAX_RETAINED:
-                oldest = min(
-                    (job for job in self.jobs.values() if job.finished_at is not None),
-                    key=lambda job: job.finished_at,
-                )
-                del self.jobs[oldest.id]
-            job = ResearchJob(id=uuid4())
-            self.jobs[job.id] = job
-            self.executor.submit(self._run, job, parameters)
-            return job.payload()
-
-    def _run(self, job: ResearchJob, parameters: ResearchRequest):
-        def progress(stage: str):
-            with self.lock:
-                job.status = "running"
-                job.stage = stage
-
-        try:
-            progress("searching")
-            report = self.query(parameters.query, days=parameters.days, progress=progress)
-            progress("rendering")
-            html = html_report(report)
-            pdf = self._try_pdf(report)
-        except Exception as exc:
-            LOG.error("Research job %s failed (%s)", job.id, type(exc).__name__)
-            with self.lock:
-                job.error = "调研报告生成失败，请稍后重试。"
-                job.status = "failed"
-                job.stage = None
-                job.finished_at = monotonic()
-            return
-        with self.lock:
-            job.html = html
-            job.pdf = pdf
-            job.status = "complete"
-            job.stage = None
-            job.finished_at = monotonic()
-
-    def _try_pdf(self, report: dict) -> bytes | None:
-        try:
-            with TemporaryDirectory(prefix="sage-research-") as folder:
-                output = Path(folder) / "report.pdf"
-                self.pdf_renderer(report, output)
-                return output.read_bytes()
-        except Exception as exc:
-            LOG.warning("Research PDF unavailable (%s); HTML is available", type(exc).__name__)
-            return None
-
-    def _find(self, job_id: UUID) -> ResearchJob:
-        self._expire()
-        if job_id not in self.jobs:
-            raise HTTPException(404, "调研任务不存在或已过期。")
-        return self.jobs[job_id]
-
-    def status(self, job_id: UUID) -> dict:
-        with self.lock:
-            return self._find(job_id).payload()
-
-    def report(self, job_id: UUID, fmt: str) -> str | bytes:
-        with self.lock:
-            job = self._find(job_id)
-            if job.status != "complete":
-                raise HTTPException(409, "调研报告尚未生成。")
-            content = job.pdf if fmt == "pdf" else job.html
-            if content is None:
-                raise HTTPException(404, "此报告没有 PDF 版本。")
-            return content
+def _payload(job):
+    payload = {
+        "id": str(job["id"]),
+        "status": job["status"],
+        "query": job["query"],
+        "days": job["days"],
+        "cached": job.get("cached", False),
+    }
+    for field in ("stage", "error", "errorCode", "synthesisStatus"):
+        if job.get(field) is not None:
+            payload[field] = job[field]
+    if job.get("retryable") is not None:
+        payload["retryable"] = job["retryable"]
+    for field in ("createdAt", "finishedAt", "generatedAt"):
+        value = job.get(field)
+        if value is not None:
+            payload[field] = (
+                datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+                if isinstance(value, (int, float))
+                else value
+            )
+    if job["status"] == "complete":
+        prefix = f"{JOBS_PATH}/{job['id']}"
+        payload["report"] = {"html": f"{prefix}/report.html", "json": f"{prefix}/report.json"}
+        if job.get("hasPdf"):
+            payload["report"]["pdf"] = f"{prefix}/report.pdf"
+    return payload
 
 
-def _allowed_origins() -> tuple[str, ...]:
+def _allowed_origins():
     origins = tuple(value.strip() for value in os.getenv("RESEARCH_ALLOWED_ORIGINS", "").split(","))
     origins = tuple(dict.fromkeys(value for value in origins if value))
     for origin in origins:
@@ -175,9 +107,11 @@ def _allowed_origins() -> tuple[str, ...]:
     return origins
 
 
-async def _parameters(request: Request) -> ResearchRequest:
-    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if media_type != "application/json":
+async def _parameters(request):
+    if (
+        request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        != "application/json"
+    ):
         raise HTTPException(415, "请使用 application/json 提交调研查询。")
     body = bytearray()
     async for chunk in request.stream():
@@ -190,34 +124,125 @@ async def _parameters(request: Request) -> ResearchRequest:
         raise HTTPException(422, "请输入 2–120 个字符的查询，时间范围为 7–365 天。") from None
 
 
-def _live_query(query: str, *, days: int, progress: Callable[[str], None]) -> dict:
+def _idempotency_key(request):
+    values = request.headers.getlist("idempotency-key")
+    if not values:
+        return None
+    value = values[0]
+    if (
+        len(values) != 1
+        or not 1 <= len(value) <= 128
+        or any(ord(char) < 33 or ord(char) > 126 for char in value)
+    ):
+        raise HTTPException(422, "Idempotency-Key 须为 1–128 个可见 ASCII 字符。")
+    return value
+
+
+def _model_identity():
+    backend = os.getenv("RESEARCH_MODEL_BACKEND") or os.getenv("SAGE_DAILY_BACKEND", "longcat")
+    try:
+        config = ModelConfig.for_report(backend)
+        return {
+            "backend": backend,
+            "model": config.model,
+            "baseUrl": config.base_url,
+            "thinking": config.thinking,
+        }
+    except ValueError:
+        return {"backend": backend, "model": os.getenv("SAGE_DAILY_MODEL", ""), "invalid": True}
+
+
+def _live_query(query, *, days, progress):
     return run_query(
         query, days=days, backend=os.getenv("RESEARCH_MODEL_BACKEND") or None, progress=progress
     )
 
 
 def create_app(
-    query: Callable[..., dict] = _live_query, pdf_renderer: Callable = render_pdf
+    query: Callable[..., dict] = _live_query,
+    pdf_renderer: Callable = render_pdf,
+    *,
+    data_dir: Path | str | None = None,
+    web_dir: Path | str | None = None,
 ) -> FastAPI:
     origins = _allowed_origins()
+    directory = Path(
+        data_dir or os.getenv("RESEARCH_DATA_DIR") or Path.home() / ".local/share/sage-research"
+    ).expanduser()
+    website = web_dir or os.getenv("RESEARCH_WEB_DIR")
 
     @asynccontextmanager
-    async def lifespan(application: FastAPI):
-        queue = ResearchQueue(query, pdf_renderer)
-        application.state.research_queue = queue
-        try:
-            yield
-        finally:
-            queue.executor.shutdown(cancel_futures=True)
+    async def lifespan(application):
+        with InstanceLock(directory):
+            store = ResearchStore(directory)
+            store.recover_interrupted()
+            store.prune()
+            worker = ResearchWorker(store, query, pdf_renderer, model_identity=_model_identity)
+            application.state.research_store = store
+            application.state.research_worker = worker
+            worker.start()
+            try:
+                yield
+            finally:
+                await asyncio.to_thread(worker.stop)
 
-    application = FastAPI(title="Auto Research Report API", version="1.0", lifespan=lifespan)
+    application = FastAPI(title="Auto Research Report API", version="1.1", lifespan=lifespan)
     if origins:
         application.add_middleware(
             CORSMiddleware,
             allow_origins=origins,
-            allow_methods=["GET", "POST"],
-            allow_headers=["Content-Type"],
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Content-Type", "Idempotency-Key"],
+            expose_headers=["Location", "Retry-After"],
         )
+
+    @application.middleware("http")
+    async def security_headers(request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.path.startswith("/api/") or request.url.path in ("/healthz", "/readyz"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    @application.exception_handler(JobNotFound)
+    async def missing_job(request, exc):
+        return JSONResponse({"detail": "调研任务不存在或已过期。"}, status_code=404)
+
+    @application.exception_handler(JobConflict)
+    async def conflicted_job(request, exc):
+        message = (
+            "此 Idempotency-Key 已用于不同的查询参数。"
+            if isinstance(exc, IdempotencyConflict)
+            else "当前任务状态不支持此操作。"
+        )
+        return JSONResponse({"detail": message}, status_code=409)
+
+    @application.exception_handler(JobCapacity)
+    @application.exception_handler(JobRateLimited)
+    async def limited_submission(request, exc):
+        return JSONResponse(
+            {"detail": "调研提交已达到限制，请稍后重试。"},
+            status_code=429,
+            headers={"Retry-After": str(exc.retry_after)},
+        )
+
+    @application.exception_handler(sqlite3.Error)
+    async def unavailable_store(request, exc):
+        LOG.error("Research storage unavailable (%s)", type(exc).__name__)
+        return JSONResponse({"detail": "调研存储暂不可用，请稍后重试。"}, status_code=503)
+
+    @application.get("/healthz")
+    def health():
+        return {"status": "ok"}
+
+    @application.get("/readyz")
+    def readiness(request: Request):
+        store = request.app.state.research_store
+        worker = request.app.state.research_worker
+        if not worker.ready() or not store.healthcheck():
+            raise HTTPException(503, "调研服务暂未就绪。")
+        return {"status": "ready"}
 
     @application.post(
         JOBS_PATH,
@@ -231,37 +256,79 @@ def create_app(
     )
     async def submit(request: Request, response: Response):
         parameters = await _parameters(request)
-        payload = request.app.state.research_queue.submit(parameters)
+        key = _idempotency_key(request)
+        if not request.app.state.research_worker.ready():
+            raise HTTPException(503, "调研服务暂未就绪。")
+        model = _model_identity()
+        fingerprint = request_fingerprint(
+            parameters.query, parameters.days, model=model, cache_version=CACHE_VERSION
+        )
+        job, _ = await asyncio.to_thread(
+            request.app.state.research_store.enqueue,
+            parameters.query,
+            parameters.days,
+            fingerprint=fingerprint,
+            idempotency_key=key,
+            force_refresh=parameters.force_refresh,
+            model=model,
+            cache_version=CACHE_VERSION,
+        )
+        request.app.state.research_worker.notify()
         response.headers.update(JOB_HEADERS)
-        response.headers["Location"] = f"{JOBS_PATH}/{payload['id']}"
-        return payload
+        response.headers["Location"] = f"{JOBS_PATH}/{job['id']}"
+        return _payload(job)
+
+    @application.get(JOBS_PATH)
+    def history(
+        request: Request,
+        limit: int = Query(20, ge=1, le=100),
+        offset: int = Query(0, ge=0, le=10000),
+    ):
+        jobs = request.app.state.research_store.list_jobs(limit=limit, offset=offset)
+        return {"jobs": [_payload(job) for job in jobs], "limit": limit, "offset": offset}
 
     @application.get(f"{JOBS_PATH}/{{job_id}}")
-    def status(job_id: UUID, request: Request, response: Response):
-        response.headers.update(JOB_HEADERS)
-        return request.app.state.research_queue.status(job_id)
+    def status(job_id: UUID, request: Request):
+        return _payload(request.app.state.research_store.get(str(job_id)))
+
+    @application.delete(f"{JOBS_PATH}/{{job_id}}", status_code=204)
+    def delete(job_id: UUID, request: Request):
+        request.app.state.research_store.delete(str(job_id))
+        return Response(status_code=204)
 
     @application.get(f"{JOBS_PATH}/{{job_id}}/report.{{fmt}}")
     def report(job_id: UUID, fmt: str, request: Request, download: bool = False):
-        if fmt not in {"html", "pdf"}:
+        if fmt not in {"html", "pdf", "json"}:
             raise HTTPException(404, "此报告格式不可用。")
-        content = request.app.state.research_queue.report(job_id, fmt)
+        structured, html, pdf = request.app.state.research_store.artifacts(str(job_id))
+        content = {"html": html, "pdf": pdf, "json": structured}[fmt]
+        if content is None:
+            raise HTTPException(404, "此报告没有 PDF 版本。")
+        disposition = "attachment" if download else "inline"
         headers = {
             **JOB_HEADERS,
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
+            "Content-Disposition": f'{disposition}; filename="research-{job_id}.{fmt}"',
         }
-        disposition = "attachment" if download else "inline"
-        headers["Content-Disposition"] = f'{disposition}; filename="research-{job_id}.{fmt}"'
-        mime = "application/pdf"
+        if fmt == "json":
+            return JSONResponse(content=content, headers=headers)
         if fmt == "html":
-            mime = "text/html"
             ancestors = " ".join(("'self'", *origins))
             headers["Content-Security-Policy"] = (
                 "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
                 f"form-action 'none'; frame-ancestors {ancestors}"
             )
+        mime = "text/html" if fmt == "html" else "application/pdf"
         return Response(content=content, media_type=mime, headers=headers)
+
+    if website:
+
+        @application.api_route(
+            "/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+        )
+        def unknown_api(path: str):
+            raise HTTPException(404, "接口不存在。")
+
+        application.mount("/", StaticFiles(directory=Path(website).expanduser(), html=True))
 
     return application
 

@@ -1,0 +1,127 @@
+# 服务器部署与研究记忆
+
+本版用于课题组内部查询。API 监听服务器的 `127.0.0.1:8765`，通过已授权的 SSH 或私有 Coder 入口访问。设置 `RESEARCH_WEB_DIR` 后由同一个服务提供查询网页，浏览器的页面、接口和报告使用相同来源。
+
+## 运行结构
+
+```mermaid
+flowchart TD
+    Browser[组内浏览器] --> Access[SSH 隧道或私有 Coder 入口]
+    Access --> API[FastAPI 页面与查询接口]
+    API --> DB[持久卷 SQLite 任务与报告]
+    DB --> Worker[单任务处理线程]
+    Worker --> Sources[arXiv 与 GitHub]
+    Worker --> Model[已配置的模型服务]
+    Worker --> Render[HTML 与中文 PDF]
+    Render --> DB
+```
+
+HTTP 请求只负责校验与入队，任务写入数据库后才返回任务 ID。工作线程按顺序领取任务，生成完整报告后在同一个事务中保存 JSON、HTML、PDF 和完成状态。数据库启用 WAL，程序使用参数绑定执行查询。数据目录有进程锁，第二个 API 实例会明确启动失败，防止多实例同时恢复任务。
+
+## 研究记忆
+
+记忆保存为可查看、可删除的组内研究档案。
+
+| 保存内容 | 用途 | 保存边界 |
+| --- | --- | --- |
+| 查询、状态和时间 | 重启后查看或继续尚未执行的任务 | 默认 30 天，最多 1,000 项 |
+| 论文与 PR 摘录、URL、时间和状态 | 追溯生成报告时实际看到的材料 | 随对应报告保存 |
+| 报告 JSON、HTML、PDF | 下载、核查引用、后续比较 | 随对应任务保存 |
+| 模型名称与证据协议版本 | 识别生成来源，决定复用是否有效 | 随对应报告保存 |
+| 同日成功报告的一小时缓存 | 减少重复检索和模型调用 | 有来源缺失或综合失败时重新检索 |
+
+Research Gap 始终保留“待验证假设”及其来源。新查询从公开来源重新取材或明确复用带时间的报告。当前组内历史为共享数据，访问权限继承 SSH 或 Coder 的授权范围。删除任务会同时移除该任务的报告及重试键，提交频率计数保留到一小时窗口结束，防止通过删除绕过限额。
+
+被中断的运行任务标为失败并提示重新提交。这样可以由查询者决定是否再次调用模型。已排队任务、已完成报告和历史记录保留。备份包含创建时的历史快照，删除任务后已有备份仍受备份保留策略管理。
+
+## 安装
+
+需要 Python 3.11–3.13、持久目录和中文 TrueType 字体。服务使用单个 Uvicorn worker，查询 API 只安装 `.[api]`，日报相关可选依赖按实际用途另行安装。
+
+本次 Coder 环境为 ARM64 openEuler，`/root` 是持久卷，系统由 Coder agent 管理。采用以下目录布局。
+
+```text
+/root/research-query/
+    releases/             固定版本的后端源码
+    current               指向当前后端版本的软链接
+    venv/                 独立 Python 环境
+    config/service.json   服务配置与模型凭据，权限 0600
+    config/supervisord.conf
+    data/research.sqlite3 SQLite 数据库与 WAL
+    web/                  固定版本的前端构建
+    fonts/                中文字体及其许可
+    logs/                 有容量限制的日志
+    run/                  Supervisor 本地管理 socket 与进程状态
+    backups/              在线一致性备份
+```
+
+创建虚拟环境后安装依赖。以下命令在服务器上运行。
+
+```bash
+python3 -m venv /root/research-query/venv
+/root/research-query/venv/bin/python -m pip install \
+    "/root/research-query/current[api]" supervisor==4.3.0
+```
+
+openEuler 可以安装 `wqy-zenhei-fonts`。将字体及许可保留在持久目录，并设置 `TOPIC_PDF_FONT` 指向持久字体文件。安装前端时，使用默认根路径构建，`VITE_RESEARCH_API_BASE` 留空以使用同源接口，上传 `dist` 的实际内容到 `web`。
+
+在私有 `service.json` 中配置下列字符串。模型密钥通过受保护的部署通道写入此文件，文件归服务账号所有，权限为 0600。
+
+| 设置 | 组内实例的取值 |
+| --- | --- |
+| `RESEARCH_DATA_DIR` | `/root/research-query/data` |
+| `RESEARCH_WEB_DIR` | 前端构建所在的绝对目录 |
+| `RESEARCH_MODEL_BACKEND` | `opencode-go` |
+| `OPENCODE_GO_API_KEY` | 已授权的模型凭据 |
+| `GITHUB_TOKEN` | 用于公开仓库检索的凭据 |
+| `TOPIC_PDF_FONT` | `/root/research-query/fonts/wqy-zenhei.ttc` |
+
+启动脚本清理继承的环境，只传入允许的服务配置。应用以 `researchquery` 用户运行，其目录权限仅允许读取代码、字体与配置，并写入数据目录。Supervisor 管理 socket 只有管理员可访问，日志轮转为每文件 5 MiB、保留 3 份。
+
+把 `deploy/research/supervisord.conf` 安装为 `config/supervisord.conf`，然后运行。
+
+```bash
+bash /root/research-query/current/scripts/start_research_service.sh
+/root/research-query/venv/bin/supervisorctl \
+    -c /root/research-query/config/supervisord.conf status
+curl --fail http://127.0.0.1:8765/readyz
+```
+
+## 访问与安全
+
+在已有 SSH 权限的电脑运行以下命令，把主机别名换成已配置的服务器。
+
+```bash
+ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 your-coder-host
+```
+
+浏览器访问 `http://127.0.0.1:18765/#/research`。通信通过 SSH 加密。服务端的 HTTP 端口仅绑定回环地址。也可使用 Coder 私有端口入口，但需要实测该部署的代理地址和授权范围。跨域来源设置只控制浏览器读取响应，直接 API 访问由 SSH、Coder 或网关的访问控制承担。
+
+查询接口限制请求大小、任务积压和创建频率。来源和模型返回内容作为不可信材料处理，HTML 转义并通过沙箱预览。报告使用独立 CSP，日志保留任务 ID、失败类型和运行状态。
+
+## 进程恢复与工作区重建
+
+Supervisor 会恢复崩溃的 API 进程，SSH 断开后服务继续运行。启动脚本可以重复执行。
+
+Coder 容器重建会保留 `/root` 下的源码、依赖、字体、配置和数据库。应将下面一行加入 Coder 模板的启动脚本或 `coder_script`，在工作区启动时恢复服务。
+
+```bash
+bash /root/research-query/current/scripts/start_research_service.sh
+```
+
+模板启动脚本属于 Coder 控制面的配置。本次已查到持久环境文件在登录 shell 中加载，因此可以提供登录时的恢复入口。是否实现“重建后首次登录之前自动恢复”，需以模板启动入口的实际配置和重建测试为准。
+
+## 备份与升级
+
+使用 SQLite 在线备份接口取得一致快照，命令执行完成后会校验备份完整性。
+
+```bash
+/root/research-query/venv/bin/python \
+    /root/research-query/current/scripts/backup_research.py \
+    --data-dir /root/research-query/data \
+    --output-dir /root/research-query/backups
+```
+
+升级前先备份，在 `releases` 下安装新版本并完成依赖检查，再切换 `current`，通过 Supervisor 重启，最后检查 `readyz`、提交查询、下载和历史。只有当前 schema 版本兼容时才直接回退代码，涉及 schema 变化时同时按对应备份恢复。当前 schema 版本为 1。
+
+参考 [Coder 端口访问](https://coder.com/docs/user-guides/workspace-access/port-forwarding)、[Supervisor 配置](https://supervisord.org/configuration.html)和 [SQLite 在线备份](https://www.sqlite.org/backup.html)。

@@ -479,7 +479,19 @@ def run_query(
                 synthesis = _synthesize(query, coverage, papers, pull_requests, model)
             except MODEL_ERRORS:
                 pass
-        return _assemble_report(query, days, coverage, papers, pull_requests, synthesis)
+        report = _assemble_report(query, days, coverage, papers, pull_requests, synthesis)
+        model_config = getattr(model, "config", None)
+        report["generation"] = {
+            "capturedAt": _stamp(end),
+            "provider": getattr(model_config, "provider", None),
+            "model": getattr(model_config, "model", None),
+            "status": report["synthesisStatus"],
+            "evidenceVersion": "topic-query-v1",
+        }
+        report["version"] = digest(
+            {key: value for key, value in report.items() if key != "version"}
+        )
+        return report
     finally:
         if owned_model is not None:
             owned_model.close()
