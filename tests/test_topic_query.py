@@ -1,3 +1,4 @@
+import html
 import json
 from datetime import datetime, timezone
 
@@ -77,7 +78,8 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
         payload = json.loads(request.content)
         messages = payload["messages"]
         user_input = messages[1]["content"]
-        assert PAPER_ID in user_input and PR_ID in user_input
+        if REVIEW_PROMPT not in messages[0]["content"]:
+            assert PAPER_ID in user_input and PR_ID in user_input
         assert "fake-github-token" not in user_input
         review = {
             "approved": True,
@@ -101,6 +103,13 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
                 }
             ],
         }
+        if REVIEW_PROMPT in messages[0]["content"]:
+            decoded = html.unescape(html.unescape(user_input))
+            scoped = json.JSONDecoder().raw_decode(decoded[decoded.index("{") :])[0]
+            if not scoped["requiredPRIds"]:
+                review["prAssessments"] = []
+            if not scoped["requiredGapBindings"]:
+                review["gapAssessments"] = []
         synthesis = {
             "prDecisions": [
                 {

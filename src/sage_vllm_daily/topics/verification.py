@@ -15,6 +15,7 @@ from sage_vllm_daily.review.rules import extract_numbers
 
 MAX_SUPPLEMENT_ROUNDS = 2
 WORKFLOW_SECONDS = 220
+PR_REVIEW_BATCH_SIZE = 6
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1200)]
 
 
@@ -183,6 +184,8 @@ REVIEW_PROMPT = """你是独立证据审查员，核对调研稿的每项事实�
 优化方法、效果与边界，再核对gaps。兼容字段abstract、sections等存在时也须检查。
 每条PR三段只能由对应sourceId的作者说明支撑，不能借另一PR或论文的性能数字补证。
 必须在prAssessments中逐项记录每个requiredPRIds的判定，sourceId恰好覆盖这些ID。
+每次只审查本批candidate。evidence中的其他条目仅供关联和取代关系核对，
+不要为requiredPRIds之外的背景条目生成prAssessments。
 每项含verdict、relevanceSupported、reason和sourceIds；sourceIds至少含该PR自己的ID。
 verdict取supported、unsupported或needs_evidence。direct的三段均有据才能supported，
 related或excluded的判定有据时也可supported。relevanceSupported只评价相关性判定是否有据，
@@ -204,6 +207,7 @@ Research Gap 应是本次证据支持的待验证问题，必须承认已有局�
 只有读完现有摘录仍无法回答研究方向中的具体问题时，才用 missing_evidence 提出定向补查。
 模型尚待处理、摘要格式错误或pending条目尚待筛选属于处理状态，不能据此要求外部补查。
 若 PR 未报告修复后结果、对照或复测，直接要求把表述改成已有证据与待验证边界。
+稿中说明省略了未核对的量化表述，表示本次报告没有引用这些数字，不能解读为原 PR 没有做测试。
 归属、夸大或表述错误用修订纠正，不为它们另找其他 PR 的数字。
 只有所有实质性结论均通过本次证据检查时 approved=true，同时 issues 和 supplementQueries 为空。
 必须在 gapAssessments 中逐项记录每个候选 gap.id 的审查，包含 gapId、verdict、reason 和 sourceIds。
@@ -386,7 +390,7 @@ def _validate_review(result, candidate, excerpts):
     return result
 
 
-def review_candidate(query, candidate, coverage, excerpts, model, deadline):
+def _review_batch(query, candidate, coverage, excerpts, model, deadline):
     validate_citations(candidate, excerpts)
     payload = {
         "query": query,
@@ -419,7 +423,7 @@ def review_candidate(query, candidate, coverage, excerpts, model, deadline):
     payload["candidate"]["prProgress"] = candidate.get("prProgress", [])
     payload["candidate"]["prDecisions"] = candidate.get("prDecisions", [])
     # Missing server usage is estimated by UTF-8 bytes in the shared harness.
-    budget = deadline.budget("topic-evidence-review", 55, 90000)
+    budget = deadline.budget("topic-evidence-review", 30, 90000)
     diagnostics = []
     for attempt in range(1, 3):
         try:
@@ -461,3 +465,144 @@ def review_candidate(query, candidate, coverage, excerpts, model, deadline):
                 "instruction": "重新核对同一稿件并返回完整JSON。prAssessments严格覆盖requiredPRIds，gapAssessments严格覆盖requiredGapBindings及其实际来源。保留真实否定结论，不能为通过格式而批准。",
                 "validation": diagnostic.get("validation", []),
             }
+
+
+def _review_groups(candidate, excerpts):
+    decisions = candidate.get("prDecisions") or [
+        {"sourceId": row["sourceId"], "relevance": "direct", "reason": "已进入待审查正文。"}
+        for row in candidate.get("prProgress", [])
+    ]
+    by_id = {source["id"]: source for source in excerpts}
+    siblings = {
+        (source.get("repository"), source["id"].rsplit("-", 1)[-1]): source["id"]
+        for source in excerpts
+        if source.get("repository")
+    }
+    groups = []
+    for offset in range(0, len(decisions), PR_REVIEW_BATCH_SIZE):
+        batch = decisions[offset : offset + PR_REVIEW_BATCH_SIZE]
+        ids = {row["sourceId"] for row in batch}
+        context = set()
+        for row in batch:
+            repository = by_id[row["sourceId"]].get("repository")
+            for number in re.findall(r"#([1-9][0-9]*)", row.get("reason", "")):
+                sibling = siblings.get((repository, number))
+                if sibling and sibling not in ids:
+                    context.add(sibling)
+        selected = [source for source in excerpts if source["id"] in ids]
+        selected.extend(
+            {**by_id[source_id], "summary": by_id[source_id].get("summary", "")[:450]}
+            for source_id in sorted(context)[:2]
+        )
+        part = {
+            "abstract": "",
+            "researchQuestions": [],
+            "sections": [],
+            "taxonomy": [],
+            "gaps": [],
+            "prDecisions": batch,
+            "prProgress": [
+                row for row in candidate.get("prProgress", []) if row["sourceId"] in ids
+            ],
+        }
+        groups.append(("pr", part, selected))
+    legacy = ("abstract", "researchQuestions", "sections", "taxonomy", "gaps")
+    if any(candidate.get(key) for key in legacy):
+        part = {key: candidate.get(key, "" if key == "abstract" else []) for key in legacy}
+        part.update(prDecisions=[], prProgress=[])
+        ids = {
+            source_id
+            for key in ("sections", "taxonomy", "gaps")
+            for row in part[key]
+            for source_id in row["sourceIds"]
+        }
+        selected = [source for source in excerpts if source["id"] in ids]
+        groups.append(("gaps", part, selected or excerpts[:PR_REVIEW_BATCH_SIZE]))
+    return groups
+
+
+def review_candidate(query, candidate, coverage, excerpts, model, deadline):
+    validate_citations(candidate, excerpts)
+    groups = _review_groups(candidate, excerpts)
+    if not groups:
+        return {
+            "approved": True,
+            "issues": [],
+            "supplementQueries": [],
+            "gapAssessments": [],
+            "prAssessments": [],
+            "_diagnostics": [],
+            "_formatAttempts": 0,
+            "_reviewBatches": [],
+            "_evidenceIds": [],
+        }
+    combined = {
+        "approved": True,
+        "issues": [],
+        "supplementQueries": [],
+        "gapAssessments": [],
+        "prAssessments": [],
+        "_diagnostics": [],
+        "_formatAttempts": 0,
+        "_reviewBatches": [],
+        "_evidenceIds": [],
+    }
+    completed = 0
+    for kind, part, selected in groups:
+        source_ids = [row["sourceId"] for row in part["prDecisions"]]
+        gap_ids = [row["id"] for row in part["gaps"]]
+        receipt = {
+            "kind": kind,
+            "sourceIds": source_ids,
+            "gapIds": gap_ids,
+            "status": "pending",
+            "formatAttempts": 0,
+        }
+        try:
+            result = _review_batch(query, part, coverage, selected, model, deadline)
+            completed += 1
+            receipt.update(status="complete", formatAttempts=result["_formatAttempts"])
+            combined["approved"] &= result["approved"]
+            for key in ("issues", "supplementQueries", "gapAssessments", "prAssessments"):
+                combined[key].extend(result[key])
+            combined["_diagnostics"].extend(result["_diagnostics"])
+            combined["_formatAttempts"] = max(
+                combined["_formatAttempts"], result["_formatAttempts"]
+            )
+            combined["_evidenceIds"].extend(row["id"] for row in selected)
+        except (HarnessError, ResearchDeadline, ValueError) as error:
+            combined["approved"] = False
+            diagnostics = getattr(error, "diagnostics", None) or [
+                failure_diagnostic(error, "reviewing")
+            ]
+            combined["_diagnostics"].extend(
+                {**diagnostic, "sourceIds": source_ids, "gapIds": gap_ids}
+                for diagnostic in diagnostics
+            )
+            combined["prAssessments"].extend(
+                {
+                    "sourceId": source_id,
+                    "verdict": "needs_evidence",
+                    "relevanceSupported": None,
+                    "processingStatus": "pending",
+                    "reason": "本批审查未完成，摘要仍待核查。",
+                    "sourceIds": [source_id],
+                }
+                for source_id in source_ids
+            )
+            combined["gapAssessments"].extend(
+                {
+                    "gapId": gap["id"],
+                    "verdict": "needs_evidence",
+                    "reason": "本批研究问题审查未完成。",
+                    "sourceIds": gap["sourceIds"],
+                    "processingStatus": "pending",
+                }
+                for gap in part["gaps"]
+            )
+        combined["_reviewBatches"].append(receipt)
+    if completed == 0:
+        raise ReviewFailure(combined["_diagnostics"])
+    combined["supplementQueries"] = list(dict.fromkeys(combined["supplementQueries"]))[:2]
+    combined["_evidenceIds"] = sorted(set(combined["_evidenceIds"]))
+    return _validate_review(combined, candidate, excerpts)

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
-from sage_vllm_daily.agents.harness import LLMClient
+from sage_vllm_daily.agents.harness import BudgetExceeded, LLMClient
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import query, verification
 
@@ -30,6 +30,24 @@ def pr_sources(repository, count=8):
         }
         for number in range(1, count + 1)
     ]
+
+
+def test_explicit_successor_groups_only_the_old_pr_in_the_same_repository():
+    old, continuation = pr_sources("vllm-project/vllm", 2)
+    unrelated = pr_sources("vllm-project/vllm-ascend", 1)[0]
+    continuation["title"] = "Updated cache change (supersedes #1)"
+    sources = [old, continuation, unrelated]
+    draft = {
+        "prDecisions": [
+            {"sourceId": row["id"], "relevance": "direct", "reason": "缓冲区改动"}
+            for row in sources
+        ],
+        "prProgress": [{"sourceId": row["id"]} for row in sources],
+    }
+    query._group_superseded_prs(draft, sources)
+    assert [row["relevance"] for row in draft["prDecisions"]] == ["related", "direct", "direct"]
+    assert "#2" in draft["prDecisions"][0]["reason"]
+    assert [row["sourceId"] for row in draft["prProgress"]] == [continuation["id"], unrelated["id"]]
 
 
 def decision(source_id, relevance="direct"):
@@ -153,7 +171,13 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
             "summarized": 12,
         }
         assert report["review"]["status"] == "approved"
-        assert len(reviews) == 1
+        assert len(reviews) == 3
+        assert all(
+            len(review["requiredPRIds"]) <= verification.PR_REVIEW_BATCH_SIZE for review in reviews
+        )
+        assert {
+            source_id for review in reviews for source_id in review["requiredPRIds"]
+        } == expected_ids
     elif failure_mode == "omit_all":
         assert coverage["pending"] == 16 and coverage["screened"] == coverage["summarized"] == 0
         assert not reviews
@@ -274,3 +298,75 @@ def test_individually_signed_prs_survive_a_rejected_neighbor_and_prune_bibliogra
     assert workflow.review_status == "needs_review"
     assert workflow.stop_reason == "partial_review"
     verification.validate_citations(published, sources)
+
+
+def test_timed_out_review_batch_keeps_neighbor_signatures_and_bounded_context(monkeypatch):
+    sources = pr_sources(query.REPOSITORIES[0], count=14)
+    candidate = query.Synthesis().model_dump()
+    candidate["prDecisions"] = [
+        {
+            key: value
+            for key, value in decision(source["id"]).items()
+            if key in ("sourceId", "relevance", "reason")
+        }
+        for source in sources
+    ]
+    candidate["prDecisions"][0]["reason"] = "同仓 #10 声明了后续取代关系，需要核对。"
+    candidate["prProgress"] = [
+        {
+            key: value
+            for key, value in decision(source["id"]).items()
+            if key in ("sourceId", *verification.PROSE_FIELDS)
+        }
+        for source in sources
+    ]
+    calls = []
+
+    def review(role, system, payload, schema, budget, **kwargs):
+        decoded = html.unescape(html.unescape(payload))
+        scoped = json.JSONDecoder().raw_decode(decoded[decoded.index("{") :])[0]
+        calls.append(scoped)
+        assert budget.max_seconds <= 30
+        assert len(scoped["requiredPRIds"]) <= verification.PR_REVIEW_BATCH_SIZE
+        if len(calls) == 1:
+            assert sources[9]["id"] in {row["id"] for row in scoped["evidence"]}
+            assert sources[9]["id"] not in scoped["requiredPRIds"]
+            raise BudgetExceeded("seconds", budget.used)
+        return schema(
+            approved=True,
+            issues=[],
+            supplementQueries=[],
+            gapAssessments=[],
+            prAssessments=[
+                {
+                    "sourceId": source_id,
+                    "verdict": "supported",
+                    "relevanceSupported": True,
+                    "reason": "对应来源支持本条三段。",
+                    "sourceIds": [source_id],
+                }
+                for source_id in scoped["requiredPRIds"]
+            ],
+        )
+
+    monkeypatch.setattr(verification, "run_structured", review)
+    result = verification.review_candidate(
+        "KV cache",
+        candidate,
+        {},
+        sources,
+        object(),
+        verification.Deadline(),
+    )
+    assert len(calls) == 3
+    assert not result["approved"] and result["supplementQueries"] == []
+    assert [batch["status"] for batch in result["_reviewBatches"]] == [
+        "pending",
+        "complete",
+        "complete",
+    ]
+    signed = {row["sourceId"] for row in result["prAssessments"] if row["verdict"] == "supported"}
+    assert signed == {row["id"] for row in sources[6:]}
+    pending = [row for row in result["prAssessments"] if row["verdict"] == "needs_evidence"]
+    assert len(pending) == 6 and all(row["relevanceSupported"] is None for row in pending)
+    assert result["_diagnostics"][0]["code"] == "step_timeout"

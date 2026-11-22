@@ -128,9 +128,11 @@ related表示有具体背景关联但未直接改变该机制；excluded表示�
 通用模板或无关性能对照中提及关键词。不能只依据标题或关键词次数决定。
 若作者明确说明本PR已被后续PR取代，可将旧项列为related并在reason保留继任关系，避免把同一改动当成两项独立进展。
 每项判定都要说明当前摘录中的具体依据。没有测试数据不会让直接的机制修复变得不相关。
+叠加开发的PR要看相对其共同基础的本次增量。继承的实现、父提交的改动和仅作为前提的兼容能力不算本PR的新改动。
 每项 PR 使用同一来源的三段中文，problem写原有问题，optimization写本次优化方法，
 effects_and_limits写作者报告的效果、测试条件和适用边界。每段一句，建议20–80字。
 direct必须填写上述三字段，related和excluded将三字段留空。不得把多个PR混为一项或推测未说明的收益。
+若标题和摘录只说计划优化且未详述原有问题，problem直接写“原 PR 未说明具体问题”。方法未详述时也直接标明。
 缺少测量时写清“本次摘录未见配对性能测试数据”，并保留可核实的机制和适用边界。
 论文摘要用于核查背景与研究问题。
 论文只提供 arXiv 摘要；PR 只提供 GitHub 元数据和作者描述摘录。不得声称核验了全文、提交差异、评论或复现实验。
@@ -477,7 +479,7 @@ def _normalize_batch(result, sources, required_ids):
     fallback = {
         "problem": "本次摘录中的问题参数尚待核查，具体情况以原始PR说明为准。",
         "optimization": "本次摘录中的实现参数尚待核查，具体机制以原始PR说明为准。",
-        "effects_and_limits": "本次摘录中的数值尚未完成同口径核对，当前不据此给出性能结论，收益与适用范围仍待验证。",
+        "effects_and_limits": "本摘要省略了未能同口径核对的量化表述。实际测试、数据及适用条件见原 PR。",
     }
     for row in decisions:
         if row["relevance"] == "direct":
@@ -629,6 +631,29 @@ class PRBatchFailure(HarnessError):
         self.decisions, self.receipts, self.diagnostics = decisions, receipts, diagnostics
 
 
+def _group_superseded_prs(draft, sources):
+    """Use explicit same-repository successor links to count a change once."""
+    direct = {row["sourceId"]: row for row in draft["prDecisions"] if row["relevance"] == "direct"}
+    by_number = {
+        (source["repository"], source["number"]): source
+        for source in sources
+        if source["id"] in direct and type(source.get("number")) is int
+    }
+    replaced = set()
+    for (repository, number), source in by_number.items():
+        for older_number in re.findall(
+            r"\bsupersedes\s+(?:PR\s+)?#(\d+)\b", source["title"], flags=re.I
+        ):
+            target = by_number.get((repository, int(older_number)))
+            if target and target["number"] < number:
+                replaced.add(target["id"])
+                direct[target["id"]].update(
+                    relevance="related",
+                    reason=f"同仓 #{number} 在标题中明确声明承接该 PR，合并到后续变更说明。",
+                )
+    draft["prProgress"] = [row for row in draft["prProgress"] if row["sourceId"] not in replaced]
+
+
 def _synthesize(query, coverage, sources, model, deadline, previous=None, issues=None):
     papers = [source for source in sources if not source.get("repository")]
     prs = [source for source in sources if source.get("repository")]
@@ -683,6 +708,7 @@ def _synthesize(query, coverage, sources, model, deadline, previous=None, issues
     direct = {row["sourceId"] for row in merged["prDecisions"] if row["relevance"] == "direct"}
     if not direct <= completed or not any(row["status"] == "complete" for row in receipts):
         raise PRBatchFailure(merged["prDecisions"], receipts, diagnostics)
+    _group_superseded_prs(merged, prs)
     merged["references"] = list({row["id"]: row for row in merged["references"]}.values())
     # Only the first successful batch supplies scoped research questions.
     merged["gaps"] = merged["gaps"][:3]
@@ -875,9 +901,10 @@ class _ResearchWorkflow:
                 "gapAssessments": self.gap_assessments,
                 "prAssessments": self.pr_assessments,
                 "reviewedGapCount": len(self.gap_assessments),
-                "evidenceIds": [row["id"] for row in self.evidence],
+                "evidenceIds": result.pop("_evidenceIds", [row["id"] for row in self.evidence]),
                 "citationCheck": citation_receipt(candidate),
                 "formatAttempts": result.pop("_formatAttempts", 1),
+                "reviewBatches": result.pop("_reviewBatches", []),
             }
         )
         self.last_reviewed = candidate, result, list(self.evidence)
@@ -902,7 +929,7 @@ class _ResearchWorkflow:
         if candidate.get("prDecisions"):
             ledger = {row["sourceId"]: deepcopy(row) for row in candidate["prDecisions"]}
             for assessment in review.get("prAssessments", []):
-                if not assessment["relevanceSupported"]:
+                if assessment["relevanceSupported"] is False:
                     ledger[assessment["sourceId"]] = {
                         "sourceId": assessment["sourceId"],
                         "relevance": "pending",
@@ -1042,7 +1069,7 @@ class _ResearchWorkflow:
                         "relevanceObjection": True,
                     }
                     for row in result.get("prAssessments", [])
-                    if not row["relevanceSupported"]
+                    if row["relevanceSupported"] is False
                 )
                 candidate = self._draft(previous=candidate, issues=revision_issues)
                 result = self._review(candidate)
@@ -1187,7 +1214,7 @@ def run_query(
             "provider": getattr(model_config, "provider", None),
             "model": getattr(model_config, "model", None),
             "status": report["synthesisStatus"],
-            "evidenceVersion": "topic-query-pr-signed-v5",
+            "evidenceVersion": "topic-query-pr-batched-review-v6",
         }
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}
