@@ -61,6 +61,22 @@ def failure_diagnostic(error, stage, *, attempt=1):
         "gapId",
         "verdict",
         "supplementQueries",
+        "abstract",
+        "researchQuestions",
+        "sections",
+        "taxonomy",
+        "gaps",
+        "title",
+        "paragraphs",
+        "observation",
+        "question",
+        "validation",
+        "problem",
+        "approach",
+        "tradeoff",
+        "id",
+        "status",
+        "references",
     }
     details = []
     for detail in getattr(error, "details", [])[:8]:

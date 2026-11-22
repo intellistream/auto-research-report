@@ -13,7 +13,7 @@
 
 首次检索后系统判断资料是否覆盖论文和工程证据。资料不足时，补查模型提出尚未用过的检索词，程序继续查询同一组公开来源并去重。审稿发现缺证时可以使用剩余的补查额度，两处共用最多两轮。系统先检查引用 ID，再用单独的审稿调用核对结论和 Research Gap 与摘录之间的关系，最多修订一次。未能通过核查时，报告保留来源和检索局限，并标明核查结果。
 
-JSON 报告的 `researchProcess` 记录补查关键词、实际请求、新增来源和终止原因。`review.checks` 按轮记录引用核对与 Research Gap 审稿结果，`review.publicationCitationCheck` 记录正式报告的最后一次引用核对。审稿响应格式有误时，可以在同一时间预算内校正一次，`review.diagnostics` 只保留错误类型和校验位置。Research Gap 仍是待验证假设。只有本次来源可用且审稿通过的新版报告才参与一小时复用。
+JSON 报告的 `researchProcess` 记录补查关键词、实际请求、新增来源和终止原因。`review.checks` 按轮记录引用核对与 Research Gap 审稿结果，`review.publicationCitationCheck` 记录正式报告的最后一次引用核对。写稿和审稿响应校验失败时，可在该步骤的时间预算内校正一次，`review.diagnostics` 只保留错误类型和校验位置。Research Gap 仍是待验证假设。只有本次来源可用且审稿通过的新版报告才参与一小时复用。
 
 ## 本地运行
 

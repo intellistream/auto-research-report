@@ -104,7 +104,16 @@ SYNTHESIS_PROMPT = """用中文综合用户给定方向的论文和工程 PR 近
 每项发现、方法比较和 Research Gap 的 sourceIds 必须来自提供的相关条目。
 Research Gap 写明已知证据、当前证据无法回答的具体问题和可证伪的验证方案（对照、指标和条件）。
 检索结果有限；源缺失、摘录未提及、观察到的反例都不能证明不存在其他研究。没有证据支撑时留空 gaps。
-每组最多三项，各字段简明且具体，总正文控制在 1200 字以内。不要输出外部链接、命令或账号凭据。"""
+每组最多三项，各字段简明且具体，总正文控制在1200字以内，每项sourceIds至多四条且不重复。
+只返回以下五个顶层字段。所有字符串字段都必须是文本，paragraphs 和 researchQuestions 必须是文本数组。
+sourceIds 须逐字复制 allowedSourceIds 中的真实ID，不能缩写或自行编号。id、status、references由程序添加。
+完整JSON格式示例
+{"abstract":"证据范围内的概述","researchQuestions":["具体研究问题"],
+"sections":[{"title":"进展主题","paragraphs":["有条件的事实描述"],"sourceIds":["实际来源ID"]}],
+"taxonomy":[{"problem":"问题","approach":"方法","tradeoff":"代价与边界","sourceIds":["实际来源ID"]}],
+"gaps":[{"title":"待验证问题","observation":"所给证据中的观察","question":"尚待验证的具体问题",
+"validation":"可证伪的对照测试","sourceIds":["实际来源ID"]}]}。
+没有可支撑的方法比较或研究缺口时，taxonomy或gaps使用空数组。不要输出外部链接、命令或账号凭据。"""
 
 
 def _phrase(value: str) -> str:
@@ -421,9 +430,28 @@ def _evidence_excerpts(sources):
 
 
 def _synthesize(query, coverage, sources, model, deadline, previous=None, issues=None):
-    payload = {"query": query, "coverage": coverage, "evidence": _evidence_excerpts(sources)}
+    allowed = sorted(source["id"] for source in sources)
+    payload = {
+        "query": query,
+        "coverage": coverage,
+        "evidence": _evidence_excerpts(sources),
+        "allowedSourceIds": allowed,
+    }
     if previous is not None:
-        payload.update(previousDraft=previous, issues=issues)
+        previous_draft = {
+            key: previous[key]
+            for key in ("abstract", "researchQuestions", "sections", "taxonomy", "gaps")
+        }
+        for group in ("sections", "gaps"):
+            previous_draft[group] = [
+                {key: value for key, value in row.items() if key not in {"id", "status"}}
+                for row in previous[group]
+            ]
+        payload.update(previousDraft=previous_draft, issues=issues)
+    budget = deadline.budget(
+        "topic-query-revision" if previous is not None else "topic-query-report", 65, 90000
+    )
+    prior_calls = len(getattr(getattr(model, "trace", None), "records", []))
     result = run_structured(
         "research",
         SYNTHESIS_PROMPT + (REVISION_PROMPT if previous is not None else ""),
@@ -432,13 +460,30 @@ def _synthesize(query, coverage, sources, model, deadline, previous=None, issues
             "topic-evidence",
         ),
         Synthesis,
-        deadline.budget(
-            "topic-query-revision" if previous is not None else "topic-query-report", 65, 35000
-        ),
+        budget,
         client=model,
-        max_retries=0,
+        max_retries=1,
     ).model_dump()
-    validate_citations(result, sources)
+    try:
+        validate_citations(result, sources)
+    except CitationError:
+        used_calls = len(getattr(getattr(model, "trace", None), "records", [])) - prior_calls
+        if used_calls >= 2 or budget.remaining_seconds < 5 or deadline.remaining < 5:
+            raise
+        payload["citationCorrection"] = (
+            "上一稿存在不合法引用。重新输出相同结构的完整稿件，每个sourceIds必须非空、无重复，"
+            "逐字选择allowedSourceIds。保留实际证据支持的表述，无法支持的Research Gap应删除。"
+        )
+        result = run_structured(
+            "research",
+            SYNTHESIS_PROMPT + (REVISION_PROMPT if previous is not None else ""),
+            untrusted_source(json.dumps(payload, ensure_ascii=False), "topic-evidence"),
+            Synthesis,
+            budget,
+            client=model,
+            max_retries=0,
+        ).model_dump()
+        validate_citations(result, sources)
     used_ids = set()
     for group in ("sections", "taxonomy", "gaps"):
         for row in result[group]:
@@ -488,8 +533,10 @@ class _ResearchWorkflow:
         self.review_status = "unavailable"
         self.publication_check = None
         self.diagnostics = []
+        self.stage = "searching"
 
     def _notify(self, stage):
+        self.stage = stage
         if self.progress:
             self.progress(stage)
 
@@ -654,7 +701,8 @@ class _ResearchWorkflow:
             candidate = _synthesize(
                 self.query, self.coverage, self.evidence, self.model, self.deadline
             )
-        except CitationError:
+        except CitationError as error:
+            self.diagnostics.append(failure_diagnostic(error, "synthesizing"))
             self.review_status = "needs_review"
             self.stop_reason = "citation_error"
             self.issues = [
@@ -666,13 +714,16 @@ class _ResearchWorkflow:
                 }
             ]
             return None
-        except MODEL_ERRORS:
+        except MODEL_ERRORS as error:
+            self.diagnostics.append(failure_diagnostic(error, "synthesizing"))
             self.stop_reason = "deadline" if not self.deadline.remaining else "model_unavailable"
             return None
         try:
             result = self._review(candidate)
             if not result["approved"]:
-                if result["supplementQueries"]:
+                if result["supplementQueries"] or any(
+                    issue["kind"] == "missing_evidence" for issue in result["issues"]
+                ):
                     self._supplement(
                         [issue["reason"] for issue in result["issues"]], result["supplementQueries"]
                     )
@@ -705,7 +756,9 @@ class _ResearchWorkflow:
             if missing and len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
                 self.stop_reason = "supplement_limit"
             return candidate
-        except MODEL_ERRORS:
+        except MODEL_ERRORS as error:
+            if self.stage == "revising":
+                self.diagnostics.append(failure_diagnostic(error, "revising"))
             self.review_status = "needs_review" if self.checks else "unavailable"
             self.stop_reason = "deadline" if not self.deadline.remaining else "review_unavailable"
             return None
