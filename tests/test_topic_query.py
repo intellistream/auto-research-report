@@ -168,13 +168,14 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
         assert result["gaps"] == result["references"] == []
 
     document = html_report(result)
-    assert "检索覆盖" in document and "暂不可用" in document
+    assert "部分来源暂不可用" in document
+    assert "检索与综合方法" not in document
     assert "首次提交于 2026-11-17" in document
     assert "2026-11-17 合入 · 当前状态 已合入" in document
     assert 'href="https://arxiv.org/abs/2611.12345v2"' in document
     assert "fake-github-token" not in document
     if gap_citation == PAPER_ID:
-        assert f'href="#ref-{PAPER_ID}"' in document
+        assert 'href="https://arxiv.org/abs/2611.12345v2"' in document.split('id="gaps"', 1)[1]
     else:
         assert "本次研究缺口的依据仍需核查" in document
 

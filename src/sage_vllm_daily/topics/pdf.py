@@ -1,49 +1,41 @@
-"""Typeset a versioned research report as a searchable, linked Chinese PDF."""
+"""Typeset the PR-first research report as a linked Chinese PDF."""
 
 import os
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from sage_vllm_daily.topics.reports import (
+    _beijing_day,
     _http_url,
-    query_coverage_lines,
-    query_evidence_groups,
     query_gap_notice,
-    query_process_sections,
+    reader_excerpt,
+    reader_gaps,
+    reader_metadata,
+    reader_pr_entries,
+    reader_sources,
 )
 
 
 def render_pdf(report, path, font_path=None):
-    """Create the complete paper from the same validated report used by the website.
-
-    Fonts are embedded. Set TOPIC_PDF_FONT on non-Windows hosts; we never silently
-    replace Chinese with a font that lacks its glyphs. No remote assets are fetched.
-    """
+    """Render the same reader content as HTML using an embedded CJK font."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import (
-        HRFlowable,
-        LongTable,
-        Paragraph,
-        SimpleDocTemplate,
-        Spacer,
-        TableStyle,
-    )
+    from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate
 
     font_path = font_path or os.environ.get("TOPIC_PDF_FONT")
     if not font_path:
         font_path = next(
             (
-                p
-                for p in (
+                candidate
+                for candidate in (
                     "C:/Windows/Fonts/simhei.ttf",
                     "/usr/share/fonts/truetype/arphic/uming.ttc",
                     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
                 )
-                if Path(p).is_file()
+                if Path(candidate).is_file()
             ),
             None,
         )
@@ -51,234 +43,164 @@ def render_pdf(report, path, font_path=None):
         raise ValueError("Chinese PDF font missing; set TOPIC_PDF_FONT to a CJK TrueType font")
     font = "TopicCJK"
     pdfmetrics.registerFont(TTFont(font, str(font_path)))
-    ink, green, muted = (
-        colors.HexColor("#203b33"),
-        colors.HexColor("#23684f"),
-        colors.HexColor("#61746c"),
+    ink = colors.HexColor("#203b33")
+    green = colors.HexColor("#23684f")
+    muted = colors.HexColor("#61746c")
+    body = ParagraphStyle(
+        "ReaderBody",
+        fontName=font,
+        fontSize=10,
+        leading=16,
+        textColor=ink,
+        spaceAfter=8,
+        wordWrap="CJK",
     )
     styles = {
+        "body": body,
         "title": ParagraphStyle(
-            "Title",
-            fontName=font,
-            fontSize=22,
-            leading=31,
-            textColor=ink,
-            spaceAfter=15,
-            wordWrap="CJK",
-        ),
-        "body": ParagraphStyle(
-            "Body",
-            fontName=font,
-            fontSize=10,
-            leading=15,
-            textColor=ink,
-            spaceAfter=5,
-            wordWrap="CJK",
+            "ReaderTitle",
+            parent=body,
+            fontSize=21,
+            leading=29,
+            spaceAfter=12,
         ),
         "heading": ParagraphStyle(
-            "Heading",
-            fontName=font,
+            "ReaderHeading",
+            parent=body,
             fontSize=14,
             leading=21,
+            spaceBefore=16,
+            spaceAfter=10,
             textColor=green,
-            spaceBefore=12,
-            spaceAfter=6,
             keepWithNext=True,
-            wordWrap="CJK",
         ),
-        "small": ParagraphStyle(
-            "Small",
-            fontName=font,
+        "entry": ParagraphStyle(
+            "ReaderEntry",
+            parent=body,
+            fontSize=11,
+            leading=17,
+            spaceBefore=12,
+            spaceAfter=4,
+            textColor=green,
+            keepWithNext=True,
+        ),
+        "meta": ParagraphStyle(
+            "ReaderMeta",
+            parent=body,
             fontSize=8,
             leading=12,
             textColor=muted,
-            spaceAfter=7,
-            wordWrap="CJK",
-        ),
-        "cell": ParagraphStyle(
-            "Cell", fontName=font, fontSize=8, leading=12, textColor=ink, wordWrap="CJK"
+            spaceAfter=8,
         ),
     }
+    styles["metaLead"] = ParagraphStyle("ReaderMetaLead", parent=styles["meta"], keepWithNext=True)
 
-    styles["reference"] = ParagraphStyle(
-        "Reference", parent=styles["small"], leading=11, spaceAfter=5
-    )
-    styles["cited"] = ParagraphStyle("CitedBody", parent=styles["body"], keepWithNext=True)
-    styles["sourceTitle"] = ParagraphStyle(
-        "SourceTitle", parent=styles["body"], spaceBefore=8, spaceAfter=3, keepWithNext=True
-    )
-    styles["sourceDetails"] = ParagraphStyle(
-        "SourceDetails", parent=styles["small"], spaceAfter=4, keepWithNext=True
-    )
+    def p(text, style="body"):
+        return Paragraph(escape(str(text)).replace("\n", "<br/>"), styles[style])
 
-    def p(value, style="body"):
-        return Paragraph(escape(str(value)).replace("\n", "<br/>"), styles[style])
-
-    references = report.get("references", [])
-    numbers = {ref["id"]: i for i, ref in enumerate(references, 1)}
-    evidence = {
-        source["id"]: source
-        for source in [*report["papers"], *report["pullRequests"]]
-        if "id" in source
-    }
-
-    def citations(ids):
-        return " ".join(
-            f'<link href="#ref-{numbers[x]}" color="#23684f">[{numbers[x]}]</link>' for x in ids
+    def linked_title(url, title):
+        _http_url(url)
+        url = escape(url, {'"': "&quot;"})
+        return Paragraph(
+            f'<link href="{url}" color="#23684f">{escape(title)}</link>',
+            styles["entry"],
         )
 
-    def process_citations(ids):
+    sources = reader_sources(report)
+
+    def evidence_links(ids):
         links = []
         for source_id in ids:
-            if source_id in numbers:
-                links.append(citations([source_id]))
-            elif source_id in evidence:
-                url = evidence[source_id]["url"]
-                _http_url(url)
-                url = escape(url, {'"': "&quot;"})
-                links.append(f'<link href="{url}" color="#23684f">[{escape(source_id)}]</link>')
-            else:
-                links.append(f"[{escape(source_id)}]（未关联来源）")
-        return " ".join(links)
+            source = sources.get(source_id)
+            if source is None:
+                continue
+            _http_url(source["url"])
+            title = source.get("title", source_id)
+            if "number" in source:
+                title = f"{source['repository']} #{source['number']}"
+            url = escape(source["url"], {'"': "&quot;"})
+            links.append(f'<link href="{url}" color="#23684f">{escape(title)}</link>')
+        return Paragraph(" · ".join(links), styles["meta"]) if links else None
 
-    story = [p("研究查询 / 专题调研报告", "small"), p(report["title"], "title")]
-    version = report.get("version", "")
-    date = report.get("asOf", "")
-    story += [
-        p(f"版本 {version[:12]}  |  资料截止 {date}  |  研究报告", "small"),
-        HRFlowable(width="100%", thickness=1.2, color=green),
+    story = [
+        p(report["title"], "title"),
+        p(reader_metadata(report), "meta"),
+        HRFlowable(width="100%", thickness=1, color=colors.HexColor("#c5d8cb")),
+        p("PR 进展", "heading"),
     ]
-    if report.get("publication", {}).get("notice"):
-        story.append(p(report["publication"]["notice"], "small"))
-    story.append(p("摘要", "heading"))
-    abstract = report["abstract"]
-    for paragraph in abstract if isinstance(abstract, list) else [abstract]:
-        story.append(p(paragraph))
-    story += [p("研究问题", "heading")]
-    for i, question in enumerate(report["researchQuestions"], 1):
-        story.append(p(f"RQ{i}. {question}"))
-    story.append(p("研究范围与方法", "heading"))
-    method = report["methodology"]
-    if isinstance(method, dict):
-        method_labels = {
-            "type": "综述类型",
-            "searchDate": "检索日期",
-            "scope": "覆盖范围",
-            "searchStrategy": "检索策略",
-            "inclusionCriteria": "纳入标准",
-            "exclusionCriteria": "排除标准",
-            "synthesis": "综合方法",
-        }
-        for key, value in method.items():
-            text = "；".join(map(str, value)) if isinstance(value, list) else str(value)
-            story.append(p(f"{method_labels.get(key, key)}：{text}"))
-    else:
-        for paragraph in method if isinstance(method, list) else [method]:
-            story.append(p(paragraph))
-
-    story.append(p("检索覆盖", "heading"))
-    story.extend(p(line) for line in query_coverage_lines(report))
-    for heading, rows in query_process_sections(report):
-        story.append(p(heading, "heading"))
-        for text, ids in rows:
-            story.append(p(text))
-            if ids:
-                story.append(Paragraph("涉及来源 " + process_citations(ids), styles["small"]))
-
-    if report["taxonomy"]:
-        story.append(p("技术路线与适用边界", "heading"))
-        rows = [[p(x, "cell") for x in ("核心问题", "技术路线", "代价与边界")]]
-        for row in report["taxonomy"]:
-            row_cells = [p(row[key], "cell") for key in ("problem", "approach", "tradeoff")]
-            row_cells[-1] = Paragraph(
-                escape(row["tradeoff"]) + " " + citations(row.get("sourceIds", [])), styles["cell"]
-            )
-            rows.append(row_cells)
-        table = LongTable(
-            rows, colWidths=[107, 176, 196], repeatRows=1, hAlign="LEFT", splitInRow=1
+    entries = reader_pr_entries(report)
+    reviewed = [row for row in entries if row[2].get("status") == "reviewed"]
+    candidates = [row for row in entries if row[2].get("status") != "reviewed"]
+    if not entries:
+        story.append(p("本次检索范围内没有可展示的 PR。"))
+    for source, metadata, progress in reviewed:
+        story.extend(
+            [
+                linked_title(source["url"], progress.get("title") or source["title"]),
+                p(metadata, "metaLead"),
+            ]
         )
-        table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e6efe9")),
-                    (
-                        "ROWBACKGROUNDS",
-                        (0, 1),
-                        (-1, -1),
-                        [colors.white, colors.HexColor("#f6f8f6")],
-                    ),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 8),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                    ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.HexColor("#b4cbbd")),
-                ]
-            )
+        for field, label in (
+            ("problem", "问题"),
+            ("optimization", "优化方法"),
+            ("effects_and_limits", "效果与边界"),
+        ):
+            story.append(p(f"{label}　{progress[field]}"))
+    if candidates and reviewed:
+        story.append(p("其他近期 PR", "heading"))
+        story.append(p("以下为检索线索，相关性与优化结论待核查。", "meta"))
+    elif candidates:
+        story.append(p("以下为已找到的 PR 材料，具体优化结论待核查。", "meta"))
+    for source, metadata, progress in candidates:
+        excerpt = "" if reviewed else progress.get("optimization") or source.get("summary", "")
+        story.append(linked_title(source["url"], source["title"]))
+        story.append(p(metadata, "metaLead" if excerpt else "meta"))
+        if excerpt:
+            story.append(p(reader_excerpt(excerpt)))
+    story.append(p("相关论文", "heading"))
+    if not report["papers"]:
+        story.append(p("本次检索范围内没有可展示的论文。"))
+    for paper in report["papers"]:
+        summary = reader_excerpt(paper.get("summary", ""))
+        story.extend(
+            [
+                linked_title(paper["url"], paper["title"]),
+                p(
+                    f"首次提交于 {_beijing_day(paper['publishedAt'])} · 预印本摘要",
+                    "metaLead" if summary else "meta",
+                ),
+            ]
         )
-        story += [table, Spacer(1, 8)]
-    for i, section in enumerate(report["sections"], 1):
-        story.append(p(f"{i}. {section['title']}", "heading"))
-        paragraphs = section["paragraphs"]
-        story.extend(p(text) for text in paragraphs[:-1])
-        story.append(p(paragraphs[-1], "cited"))
-        if section.get("sourceIds"):
-            story.append(Paragraph("证据来源 " + citations(section["sourceIds"]), styles["small"]))
-    story.append(p("Research Gaps 与未来研究方向", "heading"))
-    if not report["gaps"]:
+        if summary:
+            story.append(p(summary))
+    story.append(p("Research Gap", "heading"))
+    gaps = reader_gaps(report)
+    if not gaps:
         story.append(p(query_gap_notice(report)))
-    for i, gap in enumerate(report["gaps"], 1):
-        story.append(p(f"G{i}. {gap['title']}", "heading"))
-        story.append(p("研究假设 / 本次证据范围内待验证", "small"))
-        for key, label in (
+    for gap in gaps:
+        story.append(p(gap["title"], "entry"))
+        story.append(p("本次证据范围内的待验证问题", "metaLead"))
+        for field, label in (
             ("observation", "已有证据"),
             ("question", "待验证问题"),
             ("validation", "验证方案"),
         ):
-            story.append(p(f"{label}：{gap[key]}"))
-        story.append(Paragraph("证据范围 " + citations(gap.get("sourceIds", [])), styles["small"]))
-    for _key, heading, entries, empty in query_evidence_groups(report):
-        story.append(p(heading, "heading"))
-        if not entries:
-            story.append(p(empty))
-        for entry, details in entries:
-            _http_url(entry["url"])
-            url = escape(entry["url"], {'"': "&quot;"})
-            title = escape(entry["title"])
-            story.append(
-                Paragraph(
-                    f'<link href="{url}" color="#23684f">{title}</link>', styles["sourceTitle"]
-                )
-            )
-            story.append(p(details, "sourceDetails" if entry["summary"] else "small"))
-            if entry["summary"]:
-                story.append(p(entry["summary"]))
-    story.append(p("局限性", "heading"))
-    story += [p(x) for x in report["limitations"]]
-    if references:
-        story.append(p("参考文献与工程证据", "heading"))
-    for i, ref in enumerate(references, 1):
-        _http_url(ref["url"])
-        title = escape(ref["title"])
-        url = escape(ref["url"], {'"': "&quot;"})
-        meta = escape(str(ref.get("evidenceLevel", "")))
-        note = f"<br/>{escape(ref['note'])}" if ref.get("note") else ""
-        story.append(
-            Paragraph(
-                f'<a name="ref-{i}"/>[{i}] {title}. {escape(str(ref.get("year", "")))} '
-                f"[{escape(ref['kind'])} · {meta}]<br/>"
-                f'<link href="{url}" color="#23684f">{url}</link>{note}',
-                styles["reference"],
-            )
-        )
+            story.append(p(f"{label}　{gap[field]}"))
+        links = evidence_links(gap.get("sourceIds", []))
+        if links is not None:
+            story.append(links)
 
-    def footer(canvas, doc):
+    version = report.get("version", "")[:12]
+
+    def footer(canvas, document):
+        width, _height = A4
         canvas.saveState()
-        width, height = A4
         canvas.setStrokeColor(colors.HexColor("#dbe5dd"))
-        canvas.line(58, 47, width - 58, 47)
+        canvas.line(54, 46, width - 54, 46)
         canvas.setFont(font, 8)
         canvas.setFillColor(muted)
-        canvas.drawString(58, 32, f"专题调研报告 | {version[:12]}")
-        canvas.drawRightString(width - 58, 32, str(doc.page))
+        canvas.drawString(54, 31, f"研究调研报告 | {version}")
+        canvas.drawRightString(width - 54, 31, str(document.page))
         canvas.restoreState()
 
     path = Path(path)
@@ -286,10 +208,10 @@ def render_pdf(report, path, font_path=None):
     document = SimpleDocTemplate(
         str(path),
         pagesize=A4,
-        leftMargin=58,
-        rightMargin=58,
-        topMargin=52,
-        bottomMargin=63,
+        leftMargin=54,
+        rightMargin=54,
+        topMargin=48,
+        bottomMargin=61,
         title=report["title"],
         author="Community Research Reports",
         pageCompression=1,

@@ -84,6 +84,18 @@ def workflow_report():
 
 def with_verification(report):
     report = deepcopy(report)
+    pr = report["pullRequests"][0]
+    report["prProgress"] = [
+        {
+            "sourceId": pr["id"],
+            "sourceIds": [pr["id"]],
+            "title": pr["title"],
+            "problem": "重复请求后需要恢复缓存元数据。",
+            "optimization": "复用已保存的缓存元数据。",
+            "effects_and_limits": "作者说明覆盖元数据恢复，跨设备性能仍待验证。",
+            "status": "reviewed",
+        }
+    ]
     issue = {
         "kind": "overstated_gap",
         "claim": "<script>尚无缓存迁移研究</script>",
@@ -162,27 +174,33 @@ def test_legacy_reports_render_without_verification_receipts():
     assert list(query_process_sections(report)) == []
     document = html_report(report)
     assert "自动证据审查" not in document
-    assert "缓存迁移" in document
+    assert "Restore cache metadata" in document
+    assert "The author describes metadata restoration." in document
 
 
-def test_receipts_link_uncited_sources_and_escape_review_text():
+def test_reader_leads_with_linked_prs_and_keeps_audit_only_in_json():
     report = with_verification(workflow_report())
+    report["prProgress"][0]["problem"] = "<script>来源文本</script>"
     document = html_report(report)
-    assert "2026-11-22 01:05:06（北京时间）" in document
-    assert "test-provider · test-model" in document
-    assert "第 1 轮补查" in document
-    assert "本轮新增 1 条来源" in document
-    assert "cache migration · 覆盖受限 · 返回 1 条" in document
-    assert "本轮证据审查通过" in document
-    assert "第 1 次审查" in document and "第 2 次审查" in document
-    assert "已执行一次修订" in document
-    assert "能找到本次审查使用的来源" in document
-    assert "研究问题核验 · 迁移代价" in document
-    assert "本次所给证据支持的待验证问题" in document
-    assert 'href="#ref-paper-one"' in document
-    assert 'href="#source-pr-one"' in document
+    assert document.index('id="pull-requests"') < document.index('id="papers"')
+    assert document.index("Restore cache metadata") < document.index('id="gaps"')
+    assert "<dt>问题</dt>" in document
+    assert "<dt>优化方法</dt>" in document
+    assert "<dt>效果与边界</dt>" in document
+    assert "2026-10-24 至 2026-11-22" in document
+    assert 'href="https://arxiv.org/abs/2611.00001"' in document
+    assert 'href="https://github.com/vllm-project/vllm/pull/100"' in document
     assert 'id="source-pr-one"' in document
     assert "<script>" not in document and "&lt;script&gt;" in document
+    for audit_label in (
+        "检索与综合方法",
+        "报告生成记录",
+        "第 1 轮补查",
+        "自动证据审查",
+        "研究问题核验",
+    ):
+        assert audit_label not in document
+    assert report["review"]["checks"] and report["researchProcess"]["supplementRounds"]
     assert "private-prompt" not in document
     assert "private-trace" not in document
     assert "private-log" not in document
@@ -206,26 +224,48 @@ def test_gap_assessment_preserves_unfinished_states(status, expected):
     assert "本轮证据审查通过" not in document
 
 
-def test_unknown_review_source_remains_readable_without_broken_link():
+def test_internal_review_diagnostics_do_not_appear_in_reader_output():
     report = with_verification(workflow_report())
     report["review"]["checks"][0]["issues"][0]["sourceIds"] = ["missing-source"]
     document = html_report(report)
-    assert "[missing-source]（未关联来源）" in document
+    assert "missing-source" not in document
     assert 'href="#ref-missing-source"' not in document
     assert 'href="#source-missing-source"' not in document
 
 
-def test_citation_receipt_displays_only_actual_checked_counts():
+def test_detailed_citation_receipt_remains_available_only_in_json():
     report = with_verification(workflow_report())
     report["review"]["checks"][0]["citationCheck"] = {
         "checkedStatements": 3,
         "sourceIds": ["paper-one", "pr-one"],
     }
     document = html_report(report)
-    assert "程序引用检查 · 已检查 3 项带引文表述 · 能找到 2 个来源" in document
-    assert document.count("程序引用检查") == 1
+    assert "程序引用检查" not in document
+    assert report["review"]["checks"][0]["citationCheck"]["checkedStatements"] == 3
     del report["review"]["checks"][0]["citationCheck"]
     assert "程序引用检查" not in html_report(report)
+
+
+def test_reviewed_prs_precede_compact_candidates_and_mobile_content_wraps():
+    report = with_verification(workflow_report())
+    candidate = {
+        **report["pullRequests"][0],
+        "id": "pr-two",
+        "number": 101,
+        "title": "Unreviewed related change",
+        "url": "https://github.com/vllm-project/vllm/pull/101",
+        "summary": "candidate-excerpt-should-stay-compact",
+    }
+    report["pullRequests"].insert(0, candidate)
+    document = html_report(report)
+    assert document.index("Restore cache metadata") < document.index("Unreviewed related change")
+    assert "其他近期 PR" in document
+    assert candidate["summary"] not in document
+    assert "box-sizing:border-box" in document
+    assert "overflow-wrap:anywhere" in document
+    assert "width:100%;max-width:54rem" in document
+    report["prProgress"] = []
+    assert candidate["summary"] in html_report(report)
 
 
 def test_pdf_renders_review_sources_outside_main_bibliography(tmp_path):
@@ -331,21 +371,24 @@ def review_result(approved=True, *, supplement_queries=None):
     }
 
 
-def test_missing_research_evidence_triggers_real_supplement_receipt(monkeypatch):
+def test_dated_pr_evidence_can_proceed_without_automatic_paper_supplements(monkeypatch):
     attempts = mock_searches(monkeypatch, missing_papers=1)
     stages = []
     monkeypatch.setattr(query, "plan_supplement", lambda *args: ["cache migration"])
-    monkeypatch.setattr(query, "_synthesize", lambda *args, **kwargs: candidate_result())
-    monkeypatch.setattr(query, "review_candidate", lambda *args: review_result())
+    candidate = candidate_result()
+    candidate["sections"][0]["sourceIds"] = ["pr-one"]
+    candidate["gaps"] = []
+    candidate["references"] = []
+    review = review_result()
+    review["gapAssessments"] = []
+    monkeypatch.setattr(query, "_synthesize", lambda *args, **kwargs: deepcopy(candidate))
+    monkeypatch.setattr(query, "review_candidate", lambda *args: deepcopy(review))
     report = run_offline_query(progress=stages.append)
-    assert attempts == [["KV cache"], ["cache migration"]]
-    assert stages == ["searching", "supplementing_1", "synthesizing", "reviewing"]
+    assert attempts == [["KV cache"]]
+    assert stages == ["searching", "synthesizing", "reviewing"]
     assert report["review"]["status"] == "approved"
-    assert report["review"]["roundsUsed"] == 1
-    supplement = report["researchProcess"]["supplementRounds"][0]
-    assert supplement["addedSourceIds"] == ["paper-one"]
-    assert {attempt["source"] for attempt in supplement["queries"]} == {"arXiv", "GitHub"}
-    assert "第 1 轮补查" in html_report(report)
+    assert report["review"]["roundsUsed"] == 0
+    assert report["researchProcess"]["supplementRounds"] == []
 
 
 def test_empty_sources_stop_after_two_supplements_without_conclusions(monkeypatch):

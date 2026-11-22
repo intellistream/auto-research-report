@@ -107,7 +107,12 @@ def test_query_report_routes_escape_content_and_return_downloads(monkeypatch):
             "frame-ancestors 'self' https://example.test" in html.headers["content-security-policy"]
         )
         assert "KV &lt;script&gt;" in html.text and "<script>" not in html.text
-        assert "最近 30 天" in html.text
+        assert "2026-10-19 至 2026-11-17" in html.text
+        assert html.text.index("<h2>PR 进展") < html.text.index("<h2>相关论文")
+        assert "检索与综合方法" not in html.text
+        assert "报告生成记录" not in html.text
+        structured = client.get(job["report"]["json"]).json()
+        assert structured["methodology"]["searchDate"] == "2026-11-17"
 
         pdf = client.get(job["report"]["pdf"] + "?download=1")
         assert pdf.headers["content-type"] == "application/pdf"

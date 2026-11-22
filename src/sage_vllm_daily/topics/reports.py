@@ -224,142 +224,185 @@ def _review_issue_rows(issues):
         yield issue["reason"], issue.get("sourceIds", [])
 
 
+def reader_metadata(report):
+    coverage = report.get("coverage", {})
+    start = coverage.get("startDate", report.get("asOf", ""))
+    end = coverage.get("endDate", report.get("asOf", ""))
+    parts = [f"{start} 至 {end}", "论文摘要与 PR 作者说明", "有限检索"]
+    if any(source["status"] == "unavailable" for source in coverage.get("sources", [])):
+        parts.append("部分来源暂不可用")
+    if report.get("review", {}).get("status") in ("needs_review", "unavailable"):
+        parts.append("综合结论待核查")
+    return " · ".join(parts)
+
+
+def reader_pr_entries(report):
+    progress = {entry["sourceId"]: entry for entry in report.get("prProgress", [])}
+    entries = []
+    for key, _heading, items, _empty in query_evidence_groups(report):
+        if key != "pull-requests":
+            continue
+        for source, metadata in items:
+            entry = progress.get(source.get("id"), {})
+            entries.append((source, metadata, entry))
+    return sorted(entries, key=lambda row: row[2].get("status") != "reviewed")
+
+
+def reader_sources(report):
+    return {
+        source["id"]: source
+        for source in [*report["references"], *report["papers"], *report["pullRequests"]]
+        if "id" in source
+    }
+
+
+def reader_gaps(report):
+    review = report.get("review")
+    if review is None:
+        return report["gaps"]
+    if review["status"] != "approved":
+        return []
+    assessments = {
+        assessment["gapId"]: assessment["verdict"]
+        for assessment in review.get("gapAssessments", [])
+    }
+    return [gap for gap in report["gaps"] if assessments.get(gap.get("id")) == "supported"]
+
+
+def reader_excerpt(text, limit=320):
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit].rstrip() + " […]"
+
+
 def html_report(report):
-    """Escaped, standalone paper HTML with linked citations and print pagination."""
+    """Render a responsive PR-first report with direct evidence links."""
 
-    version = report["version"][:12]
-
-    def p(text):
-        return f"<p>{escape(str(text))}</p>"
+    def p(text, css_class=None):
+        attribute = f' class="{css_class}"' if css_class else ""
+        return f"<p{attribute}>{escape(str(text))}</p>"
 
     def source_link(url, title):
         _http_url(url)
-        attributes = ' target="_blank" rel="noopener noreferrer"'
-        return f'<a href="{escape(url, quote=True)}"{attributes}>{escape(title)}</a>'
-
-    def cites(ids):
         return (
-            '<p class="citations">证据：'
-            + " ".join(f'<a href="#ref-{escape(x, quote=True)}">[{escape(x)}]</a>' for x in ids)
-            + "</p>"
+            f'<a href="{escape(url, quote=True)}" target="_blank" '
+            f'rel="noopener noreferrer">{escape(title)}</a>'
         )
 
-    reference_ids = {reference["id"] for reference in report["references"]}
-    known_source_ids = {
-        source["id"] for source in [*report["papers"], *report["pullRequests"]] if "id" in source
-    }
+    sources = reader_sources(report)
 
-    def process_cites(ids):
+    def evidence_links(ids):
         links = []
         for source_id in ids:
-            label = escape(source_id)
-            if source_id in reference_ids:
-                anchor = f"ref-{source_id}"
-            elif source_id in known_source_ids:
-                anchor = f"source-{source_id}"
-            else:
-                links.append(f"[{label}]（未关联来源）")
+            source = sources.get(source_id)
+            if source is None:
                 continue
-            links.append(f'<a href="#{escape(anchor, quote=True)}">[{label}]</a>')
-        return '<p class="citations">涉及来源 ' + " ".join(links) + "</p>"
+            title = source.get("title", source_id)
+            if "number" in source:
+                title = f"{source['repository']} #{source['number']}"
+            links.append(source_link(source["url"], title))
+        return '<p class="citations">' + " · ".join(links) + "</p>" if links else ""
 
+    css = """
+*{box-sizing:border-box}
+html{width:100%;color:#203b33;background:#fff}
+body{width:100%;max-width:54rem;margin:2rem auto;padding:0 clamp(1rem,4vw,2rem);font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif;line-height:1.8;overflow-wrap:anywhere}
+article,section,nav,dl,dd{min-width:0;max-width:100%}
+h1{font-size:clamp(1.5rem,5vw,2.15rem);line-height:1.35;margin:0 0 .75rem}
+h2{font-size:1.35rem;margin:2rem 0 1rem;padding-bottom:.4rem;border-bottom:1px solid #dbe5dd}
+h3{font-size:1.05rem;line-height:1.6;margin:0 0 .35rem}
+p{margin:.45rem 0}
+a{color:#23684f;text-underline-offset:.15em;overflow-wrap:anywhere}
+.meta,.citations{color:#61746c;font-size:.85rem}
+nav{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin:1rem 0 1.5rem}
+.pr-entry{border-left:3px solid #bdd3c5;padding:0 0 0 1rem;margin:1.5rem 0 2rem}
+dl{margin:.75rem 0 0}
+dt{font-weight:650;color:#304e40}
+dd{margin:.15rem 0 .8rem}
+.paper,.gap,.pr-candidate{margin:1.25rem 0}
+@media(max-width:600px){body{margin:1.25rem auto}h2{font-size:1.2rem}.pr-entry{padding-left:.75rem}}
+@page{size:A4;margin:20mm}
+@media print{body{max-width:none;margin:0;padding:0;font-size:10pt}nav{display:none}h2,h3,dt{break-after:avoid}a{color:inherit}.pr-entry{border-left:0;padding-left:0}}
+"""
     chunks = [
-        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>',
-        escape(report["title"]),
-        "</title><style>body{font-family:serif;color:#203b33;max-width:850px;margin:3rem auto;padding:0 1.5rem;line-height:1.8}h1{font-size:2rem}h2{margin-top:2rem;border-bottom:1px solid #ccd7cf}h3{margin-top:1.5rem}a{color:#23684f;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{border:1px solid #ccd7cf;padding:.6rem;vertical-align:top}small,.citations{color:#61746c}li{margin:.5rem 0}.notice{background:#f0f5f1;padding:1rem}@page{size:A4;margin:22mm}@media print{body{max-width:none;margin:0;padding:0}h2,h3{break-after:avoid}tr{break-inside:avoid}a{color:inherit}}</style></head><body><article>",
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width,initial-scale=1">',
+        f"<title>{escape(report['title'])}</title><style>{css}</style></head><body><article>",
         f"<h1>{escape(report['title'])}</h1>",
-        p(f"版本 {report['revision']} · 资料截止 {report['asOf']} · {version}"),
-        '<p class="notice">' + escape(report["publication"]["notice"]) + "</p>",
+        p(reader_metadata(report), "meta"),
+        '<nav aria-label="调研报告目录"><a href="#pull-requests">PR 进展</a>',
+        '<a href="#papers">相关论文</a><a href="#gaps">Research Gap</a></nav>',
+        '<section id="pull-requests"><h2>PR 进展</h2>',
     ]
-    chunks.append(
-        '<nav aria-label="调研报告目录"><a href="#papers">论文进展</a> · '
-        '<a href="#pull-requests">近期 PR 历史</a> · <a href="#gaps">Research Gap</a></nav>'
-    )
-    chunks += [
-        "<h2>摘要</h2>",
-        p(report["abstract"]),
-        "<h2>研究问题</h2><ol>",
-    ]
-    chunks += [f"<li>{escape(q)}</li>" for q in report["researchQuestions"]]
-    chunks += ["</ol><h2>检索与综合方法</h2>"]
-    method = report["methodology"]
-    for key, label in (
-        ("type", "综述类型"),
-        ("searchDate", "检索日期"),
-        ("scope", "范围"),
-        ("searchStrategy", "检索策略"),
-        ("synthesis", "综合方法"),
-    ):
-        chunks.append(p(f"{label}：{method[key]}"))
-    for key, label in (("inclusionCriteria", "纳入标准"), ("exclusionCriteria", "排除标准")):
-        chunks += [
-            f"<h3>{label}</h3><ul>",
-            *[f"<li>{escape(text)}</li>" for text in method[key]],
-            "</ul>",
-        ]
-    chunks += [
-        "<h2>检索覆盖</h2><ul>",
-        *[f"<li>{escape(line)}</li>" for line in query_coverage_lines(report)],
-        "</ul>",
-    ]
-    for heading, rows in query_process_sections(report):
-        chunks.append(f"<h2>{escape(heading)}</h2>")
-        for text, source_ids in rows:
-            chunks.append(p(text))
-            if source_ids:
-                chunks.append(process_cites(source_ids))
-
-    for section in report["sections"]:
-        chunks += [
-            f'<h2 id="section-{escape(section["id"], quote=True)}">{escape(section["title"])}</h2>',
-            *[p(text) for text in section["paragraphs"]],
-            cites(section["sourceIds"]),
-        ]
-    if report["taxonomy"]:
-        chunks += [
-            "<h2>技术方法比较</h2><table><thead><tr><th>核心问题</th><th>方法</th><th>取舍与边界</th><th>证据</th></tr></thead><tbody>"
-        ]
-        for row in report["taxonomy"]:
-            chunks += [
-                "<tr>",
-                *[f"<td>{escape(row[key])}</td>" for key in ("problem", "approach", "tradeoff")],
-                f"<td>{cites(row['sourceIds'])}</td></tr>",
+    entries = reader_pr_entries(report)
+    reviewed = [row for row in entries if row[2].get("status") == "reviewed"]
+    candidates = [row for row in entries if row[2].get("status") != "reviewed"]
+    if not entries:
+        chunks.append(p("本次检索范围内没有可展示的 PR。"))
+    for source, metadata, progress in reviewed:
+        anchor = f' id="source-{escape(source["id"], quote=True)}"' if source.get("id") else ""
+        chunks.extend(
+            [
+                f'<section class="pr-entry"{anchor}>',
+                f"<h3>{source_link(source['url'], progress.get('title') or source['title'])}</h3>",
+                p(metadata, "meta"),
+                "<dl>",
             ]
-        chunks += ["</tbody></table>"]
-    chunks.append('<h2 id="gaps">Research Gap 与未来方向</h2>')
-    if not report["gaps"]:
+        )
+        for field, label in (
+            ("problem", "问题"),
+            ("optimization", "优化方法"),
+            ("effects_and_limits", "效果与边界"),
+        ):
+            chunks.append(f"<dt>{label}</dt><dd>{escape(progress[field])}</dd>")
+        chunks.append("</dl></section>")
+    if candidates and reviewed:
+        chunks.append("<h3>其他近期 PR</h3>")
+        chunks.append(p("以下为检索线索，相关性与优化结论待核查。", "meta"))
+    elif candidates:
+        chunks.append(p("以下为已找到的 PR 材料，具体优化结论待核查。", "meta"))
+    for source, metadata, progress in candidates:
+        anchor = f' id="source-{escape(source["id"], quote=True)}"' if source.get("id") else ""
+        chunks.extend(
+            [
+                f'<section class="pr-candidate"{anchor}>',
+                f"<h3>{source_link(source['url'], source['title'])}</h3>",
+                p(metadata, "meta"),
+            ]
+        )
+        excerpt = progress.get("optimization") or source.get("summary", "")
+        if excerpt and not reviewed:
+            chunks.append(p(reader_excerpt(excerpt)))
+        chunks.append("</section>")
+    chunks.append('</section><section id="papers"><h2>相关论文</h2>')
+    if not report["papers"]:
+        chunks.append(p("本次检索范围内没有可展示的论文。"))
+    for paper in report["papers"]:
+        anchor = f' id="source-{escape(paper["id"], quote=True)}"' if paper.get("id") else ""
+        chunks.extend(
+            [
+                f'<section class="paper"{anchor}>',
+                f"<h3>{source_link(paper['url'], paper['title'])}</h3>",
+                p(f"首次提交于 {_beijing_day(paper['publishedAt'])} · 预印本摘要", "meta"),
+                p(reader_excerpt(paper.get("summary", ""))),
+                "</section>",
+            ]
+        )
+    chunks.append('</section><section id="gaps"><h2>Research Gap</h2>')
+    gaps = reader_gaps(report)
+    if not gaps:
         chunks.append(p(query_gap_notice(report)))
-    for gap in report["gaps"]:
-        chunks += [
-            f"<h3>{escape(gap['title'])} ({escape(gap['status'])})</h3>",
-            p(f"观察：{gap['observation']}"),
-            p(f"研究问题：{gap['question']}"),
-            p(f"验证路径：{gap['validation']}"),
-            cites(gap["sourceIds"]),
-        ]
-    for key, label, entries, empty in query_evidence_groups(report):
-        chunks.append(f'<h2 id="{key}">{label}</h2>')
-        if not entries:
-            chunks.append(p(empty))
-        for entry, details in entries:
-            anchor = f' id="source-{escape(entry["id"], quote=True)}"' if entry.get("id") else ""
-            chunks += [
-                f"<h3{anchor}>{source_link(entry['url'], entry['title'])}</h3>",
-                f"<p><small>{escape(details)}</small></p>",
+    for gap in gaps:
+        chunks.extend(
+            [
+                '<section class="gap">',
+                f"<h3>{escape(gap['title'])}</h3>",
+                p("本次证据范围内的待验证问题", "meta"),
+                f"<dl><dt>已有证据</dt><dd>{escape(gap['observation'])}</dd>",
+                f"<dt>待验证问题</dt><dd>{escape(gap['question'])}</dd>",
+                f"<dt>验证方案</dt><dd>{escape(gap['validation'])}</dd></dl>",
+                evidence_links(gap.get("sourceIds", [])),
+                "</section>",
             ]
-            if entry["summary"]:
-                chunks.append(p(entry["summary"]))
-    chunks += ["<h2>局限与有效性威胁</h2><ul>"]
-    chunks += [f"<li>{escape(text)}</li>" for text in report["limitations"]]
-    chunks += ["</ul>"]
-    if report["references"]:
-        chunks += ["<h2>参考文献</h2><ol>"]
-        for ref in report["references"]:
-            chunks += [
-                f'<li id="ref-{escape(ref["id"], quote=True)}">[{escape(ref["id"])}] {source_link(ref["url"], ref["title"])}. {escape(str(ref.get("year", "")))} [{escape(ref["kind"])} / {escape(ref["evidenceLevel"])}]',
-                p(ref.get("note", "")),
-                "</li>",
-            ]
-        chunks += ["</ol>"]
-    chunks += ["</article></body></html>"]
+        )
+    chunks.append("</section></article></body></html>")
     return "".join(chunks)
