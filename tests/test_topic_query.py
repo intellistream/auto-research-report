@@ -83,6 +83,15 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
             "approved": True,
             "issues": [],
             "supplementQueries": [],
+            "prAssessments": [
+                {
+                    "sourceId": PR_ID,
+                    "verdict": "supported",
+                    "relevanceSupported": True,
+                    "reason": "对应PR的三段与实际来源一致。",
+                    "sourceIds": [PR_ID],
+                }
+            ],
             "gapAssessments": [
                 {
                     "gapId": "gap-1",

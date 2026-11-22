@@ -81,7 +81,22 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
         payload = user_payload(request)
         if verification.REVIEW_PROMPT in system:
             reviews.append(payload)
-            output = {"approved": True, "issues": [], "supplementQueries": [], "gapAssessments": []}
+            output = {
+                "approved": True,
+                "issues": [],
+                "supplementQueries": [],
+                "gapAssessments": [],
+                "prAssessments": [
+                    {
+                        "sourceId": row["sourceId"],
+                        "verdict": "supported",
+                        "relevanceSupported": True,
+                        "reason": "相关性与三段均依据对应来源。",
+                        "sourceIds": [row["sourceId"]],
+                    }
+                    for row in payload["candidate"]["prDecisions"]
+                ],
+            }
         else:
             expected = payload["expectedPRIds"]
             writes.append(expected)
@@ -191,3 +206,71 @@ def test_revision_cannot_discard_previously_direct_pr_ids():
     assert set(requested) == {source["id"] for source in sources}
     assert {row["sourceId"] for row in caught.value.decisions} == set(requested)
     assert all(row["relevance"] == "direct" for row in caught.value.decisions)
+
+
+def test_unbound_numeric_field_preserves_six_classifications_and_other_prose():
+    sources = pr_sources(query.REPOSITORIES[0], count=6)
+    rows = [decision(source["id"]) for source in sources]
+    rows[-1]["effects_and_limits"] = "时延降低至1 ms，收益稳定。"
+    draft = query.Synthesis(prDecisions=rows).model_dump()
+    normalized = query._normalize_batch(draft, sources, [])
+    assert len(normalized["prDecisions"]) == len(normalized["prProgress"]) == 6
+    assert normalized["_localRepairs"] == [
+        {
+            "stage": "synthesizing",
+            "code": "numeric_claim_unbound",
+            "sourceId": sources[-1]["id"],
+            "field": "effects_and_limits",
+        }
+    ]
+    assert normalized["prProgress"][0]["effects_and_limits"] == rows[0]["effects_and_limits"]
+    assert "1 ms" not in normalized["prProgress"][-1]["effects_and_limits"]
+    verification.validate_citations(normalized, sources)
+
+
+def test_individually_signed_prs_survive_a_rejected_neighbor_and_prune_bibliography():
+    sources = pr_sources(query.REPOSITORIES[0], count=3)
+    candidate = query.Synthesis(
+        prDecisions=[decision(source["id"]) for source in sources]
+    ).model_dump()
+    query._normalize_batch(candidate, sources, [])
+    candidate["references"] = [
+        {key: source[key] for key in ("id", "title", "url")} for source in sources
+    ]
+    now = datetime(2026, 11, 22, tzinfo=timezone.utc)
+    workflow = query._ResearchWorkflow(
+        "KV cache",
+        object(),
+        None,
+        start=now,
+        end=now,
+        repositories=query.REPOSITORIES,
+        token="",
+        deadline=verification.Deadline(),
+        progress=None,
+    )
+    workflow.evidence = workflow.pull_requests = sources
+    workflow.pr_decisions = candidate["prDecisions"]
+    review = {
+        "approved": False,
+        "gapAssessments": [],
+        "prAssessments": [
+            {
+                "sourceId": source["id"],
+                "verdict": "unsupported" if index == 1 else "supported",
+                "relevanceSupported": True,
+                "reason": "逐项核对对应来源。",
+                "sourceIds": [source["id"]],
+            }
+            for index, source in enumerate(sources)
+        ],
+    }
+    published = workflow._publish_supported(candidate, review)
+    signed_ids = {sources[0]["id"], sources[2]["id"]}
+    assert {row["sourceId"] for row in published["prProgress"]} == signed_ids
+    assert {row["id"] for row in published["references"]} == signed_ids
+    assert published["pendingPRIds"] == [sources[1]["id"]]
+    assert len(workflow.pr_decisions) == 3
+    assert workflow.review_status == "needs_review"
+    assert workflow.stop_reason == "partial_review"
+    verification.validate_citations(published, sources)

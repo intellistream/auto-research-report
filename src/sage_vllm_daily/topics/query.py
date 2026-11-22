@@ -6,6 +6,7 @@ import re
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from datetime import time as clock_time
@@ -38,6 +39,7 @@ from .verification import (
     failure_diagnostic,
     plan_supplement,
     review_candidate,
+    unsupported_numeric_fields,
     validate_citations,
 )
 
@@ -470,16 +472,43 @@ def _normalize_batch(result, sources, required_ids):
     if not set(required_ids) <= direct:
         raise CitationError("Revision must retain every previously direct PR")
     progress = []
+    local_repairs = []
+    by_id = {source["id"]: source for source in _evidence_excerpts(sources)}
+    fallback = {
+        "problem": "本次摘录中的问题参数尚待核查，具体情况以原始PR说明为准。",
+        "optimization": "本次摘录中的实现参数尚待核查，具体机制以原始PR说明为准。",
+        "effects_and_limits": "本次摘录中的数值尚未完成同口径核对，当前不据此给出性能结论，收益与适用范围仍待验证。",
+    }
     for row in decisions:
         if row["relevance"] == "direct":
-            if not all(row.get(field) for field in PROSE_FIELDS):
-                raise CitationError("Every directly relevant PR needs three prose fields")
+            for field in PROSE_FIELDS:
+                if not row.get(field):
+                    row[field] = fallback[field]
+                    local_repairs.append(
+                        {
+                            "stage": "synthesizing",
+                            "code": "pr_field_unavailable",
+                            "sourceId": row["sourceId"],
+                            "field": field,
+                        }
+                    )
+            for field in unsupported_numeric_fields(row, by_id[row["sourceId"]]):
+                row[field] = fallback[field]
+                local_repairs.append(
+                    {
+                        "stage": "synthesizing",
+                        "code": "numeric_claim_unbound",
+                        "sourceId": row["sourceId"],
+                        "field": field,
+                    }
+                )
             progress.append({key: row[key] for key in ("sourceId", *PROSE_FIELDS)})
     result["prProgress"] = progress
     result["prDecisions"] = [
         {key: row[key] for key in ("sourceId", "relevance", "reason")} for row in decisions
     ]
     validate_citations(result, _evidence_excerpts(sources))
+    result["_localRepairs"] = local_repairs
     return result
 
 
@@ -498,7 +527,12 @@ def _write_batch(
     required_ids = [
         row["sourceId"]
         for row in (previous or {}).get("prDecisions", [])
-        if row["relevance"] == "direct" and row["sourceId"] in payload["expectedPRIds"]
+        if row["relevance"] == "direct"
+        and row["sourceId"] in payload["expectedPRIds"]
+        and not any(
+            issue.get("relevanceObjection") and row["sourceId"] in issue["sourceIds"]
+            for issue in issues or []
+        )
     ]
     payload["requiredDirectIds"] = required_ids
     if previous is not None:
@@ -602,6 +636,12 @@ def _synthesize(query, coverage, sources, model, deadline, previous=None, issues
         prs[offset : offset + PR_BATCH_SIZE] for offset in range(0, len(prs), PR_BATCH_SIZE)
     ] or [[]]
     prior_decisions = {row["sourceId"]: row for row in (previous or {}).get("prDecisions", [])}
+    reclassified = {
+        source_id
+        for issue in issues or []
+        if issue.get("relevanceObjection")
+        for source_id in issue["sourceIds"]
+    }
     merged = Synthesis().model_dump()
     merged["references"] = []
     receipts, diagnostics = [], []
@@ -620,6 +660,7 @@ def _synthesize(query, coverage, sources, model, deadline, previous=None, issues
             )
             for field in ("prProgress", "prDecisions", "gaps"):
                 merged[field].extend(result[field])
+            diagnostics.extend(result.pop("_localRepairs", []))
             merged["references"].extend(result["references"])
             receipts.append({"sourceIds": expected, "status": "complete"})
         except MODEL_ERRORS as error:
@@ -631,7 +672,7 @@ def _synthesize(query, coverage, sources, model, deadline, previous=None, issues
                 prior = prior_decisions.get(source_id)
                 merged["prDecisions"].append(
                     prior
-                    if prior and prior["relevance"] == "direct"
+                    if prior and prior["relevance"] == "direct" and source_id not in reclassified
                     else {
                         "sourceId": source_id,
                         "relevance": "pending",
@@ -700,6 +741,8 @@ class _ResearchWorkflow:
         self.stage = "searching"
         self.pr_decisions = []
         self.pr_batches = []
+        self.pr_assessments = []
+        self.last_reviewed = None
 
     def _notify(self, stage):
         self.stage = stage
@@ -823,19 +866,89 @@ class _ResearchWorkflow:
         self.diagnostics.extend(result.pop("_diagnostics", []))
         self.issues = result["issues"]
         self.gap_assessments = result["gapAssessments"]
+        self.pr_assessments = result.get("prAssessments", [])
         self.checks.append(
             {
                 "pass": len(self.checks) + 1,
                 "approved": result["approved"],
                 "issues": self.issues,
                 "gapAssessments": self.gap_assessments,
+                "prAssessments": self.pr_assessments,
                 "reviewedGapCount": len(self.gap_assessments),
                 "evidenceIds": [row["id"] for row in self.evidence],
                 "citationCheck": citation_receipt(candidate),
                 "formatAttempts": result.pop("_formatAttempts", 1),
             }
         )
+        self.last_reviewed = candidate, result, list(self.evidence)
         return result
+
+    def _publish_supported(self, candidate, review, evidence=None):
+        published = deepcopy(candidate)
+        signed = {
+            row["sourceId"]
+            for row in review.get("prAssessments", [])
+            if row["verdict"] == "supported" and row["relevanceSupported"]
+        }
+        published["prProgress"] = [
+            row for row in candidate.get("prProgress", []) if row["sourceId"] in signed
+        ]
+        accepted_gaps = {
+            row["gapId"] for row in review["gapAssessments"] if row["verdict"] == "supported"
+        }
+        published["gaps"] = [row for row in candidate["gaps"] if row["id"] in accepted_gaps]
+        if not review["approved"]:
+            published.update(abstract="", researchQuestions=[], sections=[], taxonomy=[])
+        if candidate.get("prDecisions"):
+            ledger = {row["sourceId"]: deepcopy(row) for row in candidate["prDecisions"]}
+            for assessment in review.get("prAssessments", []):
+                if not assessment["relevanceSupported"]:
+                    ledger[assessment["sourceId"]] = {
+                        "sourceId": assessment["sourceId"],
+                        "relevance": "pending",
+                        "reason": "相关性判定仍待核查 " + assessment["reason"],
+                    }
+            for source in self.pull_requests:
+                ledger.setdefault(
+                    source["id"],
+                    {
+                        "sourceId": source["id"],
+                        "relevance": "pending",
+                        "reason": "新增补查材料尚未完成逐项审查。",
+                    },
+                )
+            published["prDecisions"] = list(ledger.values())
+            self.pr_decisions = published["prDecisions"]
+        direct = {
+            row["sourceId"]
+            for row in published.get("prDecisions", [])
+            if row["relevance"] == "direct"
+        }
+        published["pendingPRIds"] = sorted(direct - signed)
+        if not review["approved"] and not any(
+            published.get(field) for field in ("prProgress", "gaps", "sections", "taxonomy")
+        ):
+            self.review_status = "needs_review"
+            self.stop_reason = "review_rejected"
+            return None
+        bindings = {source["id"]: source for source in self.evidence}
+        bindings.update({source["id"]: source for source in evidence or []})
+        validate_citations(published, _evidence_excerpts(list(bindings.values())))
+        self.publication_check = citation_receipt(published)
+        published["references"] = [
+            row
+            for row in published.get("references", [])
+            if row["id"] in self.publication_check["sourceIds"]
+        ]
+        processing_pending = any(row["relevance"] == "pending" for row in self.pr_decisions)
+        self.review_status = (
+            "approved"
+            if review["approved"] and not processing_pending and not published["pendingPRIds"]
+            else "needs_review"
+        )
+        if self.review_status != "approved":
+            self.stop_reason = "partial_review" if not review["approved"] else "partial_coverage"
+        return published
 
     def _draft(self, previous=None, issues=None):
         try:
@@ -919,26 +1032,31 @@ class _ResearchWorkflow:
                 )
                 self.revision_used = True
                 self._notify("revising")
-                candidate = self._draft(previous=candidate, issues=result["issues"])
+                revision_issues = list(result["issues"])
+                revision_issues.extend(
+                    {
+                        "kind": "scope_mismatch",
+                        "claim": row["sourceId"],
+                        "reason": row["reason"],
+                        "sourceIds": [row["sourceId"]],
+                        "relevanceObjection": True,
+                    }
+                    for row in result.get("prAssessments", [])
+                    if not row["relevanceSupported"]
+                )
+                candidate = self._draft(previous=candidate, issues=revision_issues)
                 result = self._review(candidate)
-            if not result["approved"]:
-                self.review_status = "needs_review"
-                self.stop_reason = "review_rejected"
-                return None
-            validate_citations(candidate, _evidence_excerpts(self.evidence))
-            self.publication_check = citation_receipt(candidate)
-            pending = any(row["relevance"] == "pending" for row in self.pr_decisions)
-            self.review_status = "needs_review" if pending else "approved"
-            if pending:
-                self.stop_reason = "partial_coverage"
+            published = self._publish_supported(candidate, result)
             if missing and len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
                 self.stop_reason = "supplement_limit"
-            return candidate
+            return published
         except MODEL_ERRORS as error:
             if self.stage == "revising":
                 self.diagnostics.append(failure_diagnostic(error, "revising"))
             self.review_status = "needs_review" if self.checks else "unavailable"
             self.stop_reason = "deadline" if not self.deadline.remaining else "review_unavailable"
+            if self.last_reviewed is not None:
+                return self._publish_supported(*self.last_reviewed)
             return None
 
     def receipts(self):
@@ -958,6 +1076,7 @@ class _ResearchWorkflow:
                 "issues": self.issues,
                 "checks": self.checks,
                 "gapAssessments": self.gap_assessments,
+                "prAssessments": self.pr_assessments,
                 "reviewedGapCount": len(self.gap_assessments),
                 "evidenceIds": self.checks[-1]["evidenceIds"] if self.checks else [],
                 "notice": notices[self.review_status],
@@ -1068,7 +1187,7 @@ def run_query(
             "provider": getattr(model_config, "provider", None),
             "model": getattr(model_config, "model", None),
             "status": report["synthesisStatus"],
-            "evidenceVersion": "topic-query-pr-coverage-v4",
+            "evidenceVersion": "topic-query-pr-signed-v5",
         }
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}

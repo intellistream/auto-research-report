@@ -61,7 +61,21 @@ def test_pr_material_goes_directly_to_daily_prose_without_missing_paper_suppleme
         system = json.loads(request.content)["messages"][0]["content"]
         if verification.REVIEW_PROMPT in system:
             model_calls.append("review")
-            output = {"approved": True, "issues": [], "supplementQueries": [], "gapAssessments": []}
+            output = {
+                "approved": True,
+                "issues": [],
+                "supplementQueries": [],
+                "gapAssessments": [],
+                "prAssessments": [
+                    {
+                        "sourceId": source_id,
+                        "verdict": "supported",
+                        "relevanceSupported": True,
+                        "reason": "三段与对应作者说明一致。",
+                        "sourceIds": [source_id],
+                    }
+                ],
+            }
         else:
             model_calls.append("write")
             output = {
