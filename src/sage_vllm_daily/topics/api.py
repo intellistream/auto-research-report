@@ -117,6 +117,13 @@ def _allowed_origins():
     return origins
 
 
+def _public_mode():
+    value = os.getenv("RESEARCH_PUBLIC_MODE", "0")
+    if value not in {"0", "1"}:
+        raise ValueError("RESEARCH_PUBLIC_MODE must be 0 or 1")
+    return value == "1"
+
+
 async def _parameters(request):
     if (
         request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -175,16 +182,26 @@ def create_app(
     data_dir: Path | str | None = None,
     web_dir: Path | str | None = None,
 ) -> FastAPI:
+    public = _public_mode()
     origins = _allowed_origins()
-    directory = Path(
-        data_dir or os.getenv("RESEARCH_DATA_DIR") or Path.home() / ".local/share/sage-research"
-    ).expanduser()
+    configured_directory = data_dir or os.getenv("RESEARCH_DATA_DIR")
+    if public and (
+        not configured_directory or not Path(configured_directory).expanduser().is_absolute()
+    ):
+        raise ValueError("Public research requires an explicit absolute RESEARCH_DATA_DIR")
+    directory = (
+        Path(configured_directory or Path.home() / ".local/share/sage-research")
+        .expanduser()
+        .resolve()
+    )
     website = web_dir or os.getenv("RESEARCH_WEB_DIR")
 
     @asynccontextmanager
     async def lifespan(application):
         with InstanceLock(directory):
-            store = ResearchStore(directory)
+            store = (
+                ResearchStore(directory, audience="public") if public else ResearchStore(directory)
+            )
             store.recover_interrupted()
             store.prune()
             worker = ResearchWorker(store, query, pdf_renderer, model_identity=_model_identity)
@@ -196,19 +213,34 @@ def create_app(
             finally:
                 await asyncio.to_thread(worker.stop)
 
-    application = FastAPI(title="Auto Research Report API", version="1.1", lifespan=lifespan)
+    application = FastAPI(
+        title="Auto Research Report API",
+        version="1.1",
+        lifespan=lifespan,
+        docs_url=None if public else "/docs",
+        redoc_url=None if public else "/redoc",
+        openapi_url=None if public else "/openapi.json",
+    )
     if origins:
         application.add_middleware(
             CORSMiddleware,
             allow_origins=origins,
-            allow_methods=["GET", "POST", "DELETE"],
-            allow_headers=["Content-Type", "Idempotency-Key"],
+            allow_methods=["GET", "POST"] if public else ["GET", "POST", "DELETE"],
+            allow_headers=["Content-Type"] if public else ["Content-Type", "Idempotency-Key"],
             expose_headers=["Location", "Retry-After"],
         )
 
     @application.middleware("http")
     async def security_headers(request, call_next):
-        response = await call_next(request)
+        path = request.url.path.rstrip("/")
+        if public and (
+            (request.method in {"GET", "HEAD"} and path == JOBS_PATH)
+            or (request.method == "DELETE" and path.startswith(JOBS_PATH))
+            or path in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+        ):
+            response = JSONResponse({"detail": "接口不存在。"}, status_code=404)
+        else:
+            response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         if request.url.path.startswith("/api/") or request.url.path in ("/healthz", "/readyz"):
@@ -266,7 +298,9 @@ def create_app(
     )
     async def submit(request: Request, response: Response):
         parameters = await _parameters(request)
-        key = _idempotency_key(request)
+        if public and request.headers.getlist("idempotency-key"):
+            raise HTTPException(422, "公开查询不接受 Idempotency-Key。")
+        key = None if public else _idempotency_key(request)
         if not request.app.state.research_worker.ready():
             raise HTTPException(503, "调研服务暂未就绪。")
         model = _model_identity()

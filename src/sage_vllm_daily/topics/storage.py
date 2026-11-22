@@ -12,6 +12,8 @@ from uuid import uuid4
 ACTIVE = ("queued", "running")
 TERMINAL = ("complete", "failed")
 HOUR = 3600
+PUBLIC_MAX_ACTIVE = 2
+PUBLIC_MAX_HOURLY = 10
 MAX_STAGE_HISTORY = 32
 METADATA_COLUMNS = """
     id, query, days, status, stage, created_at, updated_at, finished_at,
@@ -112,6 +114,7 @@ class ResearchStore:
         max_hourly=30,
         cache_seconds=HOUR,
         clock=time,
+        audience="internal",
     ):
         if (
             retention_seconds <= 0
@@ -121,20 +124,47 @@ class ResearchStore:
             or not 0 <= cache_seconds <= HOUR
         ):
             raise ValueError("Invalid research storage limits")
+        if audience not in {"internal", "public"}:
+            raise ValueError("Invalid research storage audience")
+        self.audience = audience
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.data_dir / "research.sqlite3"
+        existing_database = self.path.exists()
         self.retention_seconds = retention_seconds
         self.max_retained = max_retained
-        self.max_active = max_active
-        self.max_hourly = max_hourly
-        self.cache_seconds = cache_seconds
+        self.max_active = min(max_active, PUBLIC_MAX_ACTIVE) if audience == "public" else max_active
+        self.max_hourly = min(max_hourly, PUBLIC_MAX_HOURLY) if audience == "public" else max_hourly
+        self.cache_seconds = 0 if audience == "public" else cache_seconds
         self.clock = clock
         with self._connection() as connection:
-            connection.execute("PRAGMA journal_mode=WAL")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, 1):
                 raise ValueError("Unsupported research database version")
+            connection.execute("BEGIN IMMEDIATE")
+            metadata_exists = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_metadata'"
+            ).fetchone()
+            marker = (
+                connection.execute(
+                    "SELECT value FROM service_metadata WHERE key='audience'"
+                ).fetchone()
+                if metadata_exists
+                else None
+            )
+            if marker is not None and marker[0] != audience:
+                raise ValueError("Research database belongs to a different audience")
+            if audience == "public" and existing_database and marker is None:
+                raise ValueError("Public research requires a new, isolated database")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS service_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO service_metadata(key, value) VALUES ('audience', ?)",
+                (audience,),
+            )
+            connection.commit()
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY,
@@ -254,6 +284,12 @@ class ResearchStore:
             or not idempotency_key.isprintable()
         ):
             raise ValueError("Invalid idempotency key")
+        if self.audience == "public":
+            if idempotency_key is not None:
+                raise ValueError("Public research does not accept idempotency keys")
+            # A query or client-controlled key must never reveal another visitor's job.
+            fingerprint = f"public:{uuid4().hex}"
+            force_refresh = True
         query = " ".join(query.split())
         body = _json({"query": query, "days": days, "force_refresh": force_refresh})
         model_json = _json(model)

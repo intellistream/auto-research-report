@@ -99,6 +99,16 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 your-coder-host
 
 查询接口限制请求大小、任务积压和创建频率。来源和模型返回内容作为不可信材料处理，HTML 转义并通过沙箱预览。报告使用独立 CSP，日志保留任务 ID、失败类型和运行状态。
 
+## 公开网站的独立实例
+
+公开查询另建服务账号、配置和数据目录，保留上面的内部实例。配置增加 `"RESEARCH_PUBLIC_MODE": "1"`，并将 `RESEARCH_DATA_DIR` 显式设为独立的绝对路径，例如 `/var/lib/research-query-public`。首次启动在该目录新建数据库，禁止复制组内历史。程序在数据库记录内部或公开用途，公开实例拒绝已有未标记或内部数据库，内部实例也拒绝打开公开数据库。
+
+为公开实例创建独立的 Supervisor program、管理 socket、日志和配置文件，仍使用一个 Uvicorn worker。可用 `run_research_server.py --config /etc/research-query-public/service.json --port 8766` 启动；配置权限保持 0600，服务账号只能读取该配置、代码和字体，并写入公开数据目录。`start_research_service.sh` 专用于上述 `/root/research-query` 内部布局，不用于启动公开实例。
+
+HTTPS 入口只转发到独立公开端口，不能转发到内部 `8765`。设置 `RESEARCH_ALLOWED_ORIGINS` 为网站精确的 HTTPS 源。公开实例关闭历史列表、删除和 OpenAPI 文档，每次提交独立生成任务，最多积压 2 项、全局每小时最多 10 项。随机任务链接允许持有者读取对应报告，不能当作账号隔离；入口还可以限制单个来源的提交频率。
+
+上线检查应覆盖 `/readyz`、提交与 UUID 轮询、跨域 HTML/PDF/JSON 下载，确认历史列表、删除和文档路由均为 404，并确认旧内部任务 UUID 在公开实例中返回 404。恢复、备份和回退始终针对各自数据目录，两个实例的模型凭据与持久数据分别管理。
+
 ## 进程恢复与工作区重建
 
 Supervisor 会恢复崩溃的 API 进程，SSH 断开后服务继续运行。启动脚本可以重复执行。
