@@ -747,12 +747,13 @@ class _ResearchWorkflow:
         try:
             result = self._review(candidate)
             if not result["approved"]:
-                if result["supplementQueries"] or any(
-                    issue["kind"] == "missing_evidence" for issue in result["issues"]
-                ):
-                    self._supplement(
-                        [issue["reason"] for issue in result["issues"]], result["supplementQueries"]
-                    )
+                evidence_requests = [
+                    issue["reason"]
+                    for issue in result["issues"]
+                    if issue["kind"] == "missing_evidence"
+                ]
+                if evidence_requests:
+                    self._supplement(evidence_requests, result["supplementQueries"])
                 self.deadline.check()
                 self.evidence = _synthesis_sources(
                     self.coverage,

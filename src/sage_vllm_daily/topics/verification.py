@@ -177,7 +177,9 @@ Research Gap 应是本次证据支持的待验证问题，必须承认已有局�
 每条2–5词，明确的独立方法名可以单独使用。采用自然技术名称，最多增加一个关键限定。
 缺少一类证据时先给一条2–3词的底层机制短语。
 缺少arXiv本身不构成必须补查的问题。已有PR能说明问题、方法和边界时，可交付限定来源范围的工程进展。
-只有具体PR相关性、机制或已写出的效果缺少依据时，才提出针对该缺口的补查。
+只有读完现有摘录仍无法回答研究方向中的具体问题时，才用 missing_evidence 提出定向补查。
+若 PR 未报告修复后结果、对照或复测，直接要求把表述改成已有证据与待验证边界。
+归属、夸大或表述错误用修订纠正，不为它们另找其他 PR 的数字。
 只有所有实质性结论均通过本次证据检查时 approved=true，同时 issues 和 supplementQueries 为空。
 必须在 gapAssessments 中逐项记录每个候选 gap.id 的审查，包含 gapId、verdict、reason 和 sourceIds。
 verdict 取 supported、unsupported 或 needs_evidence。sourceIds 须覆盖该 gap 实际引用的全部来源，

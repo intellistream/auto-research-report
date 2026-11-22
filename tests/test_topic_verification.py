@@ -403,9 +403,9 @@ def test_empty_sources_stop_after_two_supplements_without_conclusions(monkeypatc
 
 
 @pytest.mark.parametrize("second_approved", [True, False])
-@pytest.mark.parametrize("planner_fallback", [True, False])
+@pytest.mark.parametrize("supplement_mode", ["terms", "planner", "revision"])
 def test_review_requests_one_revision_and_rechecks_its_evidence(
-    monkeypatch, second_approved, planner_fallback
+    monkeypatch, second_approved, supplement_mode
 ):
     attempts = mock_searches(monkeypatch)
     written, reviewed = [], []
@@ -418,11 +418,11 @@ def test_review_requests_one_revision_and_rechecks_its_evidence(
     def review(*args):
         reviewed.append(True)
         if len(reviewed) == 1:
-            if planner_fallback:
-                rejected = review_result(False)
+            proposed = [] if supplement_mode == "planner" else ["cache bandwidth"]
+            rejected = review_result(False, supplement_queries=proposed)
+            if supplement_mode != "revision":
                 rejected["issues"][0]["kind"] = "missing_evidence"
-                return rejected
-            return review_result(False, supplement_queries=["cache bandwidth"])
+            return rejected
         return review_result(second_approved)
 
     monkeypatch.setattr(query, "_synthesize", write)
@@ -430,12 +430,13 @@ def test_review_requests_one_revision_and_rechecks_its_evidence(
     monkeypatch.setattr(query, "plan_supplement", lambda *args: ["cache bandwidth"])
     report = run_offline_query(progress=stages.append)
     assert written == [False, True] and len(reviewed) == 2
-    assert attempts == [["KV cache"], ["cache bandwidth"]]
+    supplement = supplement_mode != "revision"
+    assert attempts == [["KV cache"]] + ([["cache bandwidth"]] if supplement else [])
     assert stages == [
         "searching",
         "synthesizing",
         "reviewing",
-        "supplementing_1",
+        *(["supplementing_1"] if supplement else []),
         "revising",
         "reviewing",
     ]
