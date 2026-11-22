@@ -506,6 +506,24 @@ def _synthesize(query, coverage, sources, model, deadline, previous=None, issues
     return result
 
 
+def _supplement_terms(queries, searched_terms, *, broaden=False):
+    seen = {term.casefold() for term in searched_terms}
+    terms = []
+    for query in queries:
+        phrase = _phrase(query)
+        if (
+            2 <= len(phrase) <= 100
+            and phrase.isascii()
+            and 1 <= len(phrase.split()) <= 5
+            and phrase.casefold() not in seen
+        ):
+            terms.append(phrase)
+            seen.add(phrase.casefold())
+    if broaden and not any(len(term.split()) <= 3 for term in terms):
+        return []
+    return terms[:2]
+
+
 class _ResearchWorkflow:
     def __init__(
         self, query, model, client, *, start, end, repositories, token, deadline, progress
@@ -616,26 +634,18 @@ class _ResearchWorkflow:
             self.stop_reason = "supplement_limit"
             return False
         try:
-            queries = proposed or plan_supplement(
-                self.query,
-                self.coverage,
-                reasons,
-                self.coverage["searchTerms"],
-                self.model,
-                self.deadline,
-            )
-            seen = {term.casefold() for term in self.coverage["searchTerms"]}
-            terms = []
-            for query in queries:
-                phrase = _phrase(query)
-                if (
-                    2 <= len(phrase) <= 100
-                    and phrase.isascii()
-                    and len(phrase.split()) <= 8
-                    and phrase.casefold() not in seen
-                ):
-                    terms.append(phrase)
-                    seen.add(phrase.casefold())
+            broaden = not self.papers and not self.pull_requests
+            terms = _supplement_terms(proposed or [], self.coverage["searchTerms"], broaden=broaden)
+            if not terms:
+                queries = plan_supplement(
+                    self.query,
+                    self.coverage,
+                    reasons,
+                    self.coverage["searchTerms"],
+                    self.model,
+                    self.deadline,
+                )
+                terms = _supplement_terms(queries, self.coverage["searchTerms"], broaden=broaden)
             if not terms:
                 self.stop_reason = "no_new_queries"
                 return False
