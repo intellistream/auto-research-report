@@ -399,9 +399,15 @@ def test_review_requests_one_revision_and_rechecks_its_evidence(monkeypatch, sec
 
 
 @pytest.mark.parametrize(
-    "failure", ["missing_gap", "duplicate_gap", "invented_source", "unsupported"]
+    ("failure", "code"),
+    [
+        ("missing_gap", "review_gap_coverage"),
+        ("duplicate_gap", "review_gap_coverage"),
+        ("invented_source", "review_citations"),
+        ("unsupported", "review_consistency"),
+    ],
 )
-def test_reviewer_cannot_approve_unassessed_or_unbound_gaps(monkeypatch, failure):
+def test_reviewer_cannot_approve_unassessed_or_unbound_gaps(monkeypatch, failure, code):
     candidate = candidate_result()
     excerpts = [{"id": "paper-one"}, {"id": "pr-one"}]
     review = review_result()
@@ -416,10 +422,34 @@ def test_reviewer_cannot_approve_unassessed_or_unbound_gaps(monkeypatch, failure
     monkeypatch.setattr(
         verification, "run_structured", lambda *args, **kwargs: verification.ReviewResult(**review)
     )
-    with pytest.raises(ValueError, match="Research Gap|evidence"):
+    with pytest.raises(verification.ReviewFailure) as failed:
         verification.review_candidate(
             "KV cache", candidate, {}, excerpts, object(), verification.Deadline()
         )
+    assert [row["code"] for row in failed.value.diagnostics] == [code, code]
+
+
+def test_review_repairs_its_response_once_within_same_budget(monkeypatch):
+    candidate = candidate_result()
+    excerpts = [{"id": "paper-one"}, {"id": "pr-one"}]
+    budgets = []
+
+    def respond(role, system, payload, schema, budget, **kwargs):
+        budgets.append(budget)
+        review = review_result()
+        if len(budgets) == 1:
+            review["gapAssessments"] = []
+        else:
+            assert "formatCorrection" in payload
+        return schema(**review)
+
+    monkeypatch.setattr(verification, "run_structured", respond)
+    result = verification.review_candidate(
+        "KV cache", candidate, {}, excerpts, object(), verification.Deadline()
+    )
+    assert len(budgets) == 2 and budgets[0] is budgets[1]
+    assert result["approved"] and result["_formatAttempts"] == 2
+    assert result["_diagnostics"][0]["code"] == "review_gap_coverage"
 
 
 def test_elapsed_workflow_budget_retains_a_failure_receipt(monkeypatch):

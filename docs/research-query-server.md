@@ -63,7 +63,7 @@ python3 -m venv /root/research-query/venv
     "/root/research-query/current[api]" supervisor==4.3.0
 ```
 
-openEuler 可以安装 `wqy-zenhei-fonts`。将字体及许可保留在持久目录，并设置 `TOPIC_PDF_FONT` 指向持久字体文件。安装前端时，使用默认根路径构建，`VITE_RESEARCH_API_BASE` 留空以使用同源接口，上传 `dist` 的实际内容到 `web`。
+openEuler 可以安装 `wqy-zenhei-fonts`。将字体及许可保留在持久目录，并设置 `TOPIC_PDF_FONT` 指向持久字体文件。组内同源部署时，用 `VITE_BASE_PATH=/` 构建前端，`VITE_RESEARCH_API_BASE` 留空，上传 `dist` 的实际内容到 `web`。启动后检查首页和首页引用的 JS、CSS 都可以访问。
 
 在私有 `service.json` 中配置下列字符串。模型密钥通过受保护的部署通道写入此文件，文件归服务账号所有，权限为 0600。
 

@@ -33,6 +33,7 @@ from .verification import (
     StrictResult,
     assess_evidence,
     citation_receipt,
+    failure_diagnostic,
     plan_supplement,
     review_candidate,
     validate_citations,
@@ -486,6 +487,7 @@ class _ResearchWorkflow:
         self.stop_reason = "completed"
         self.review_status = "unavailable"
         self.publication_check = None
+        self.diagnostics = []
 
     def _notify(self, stage):
         if self.progress:
@@ -599,14 +601,21 @@ class _ResearchWorkflow:
 
     def _review(self, candidate):
         self._notify("reviewing")
-        result = review_candidate(
-            self.query,
-            candidate,
-            self.coverage,
-            _evidence_excerpts(self.evidence),
-            self.model,
-            self.deadline,
-        )
+        try:
+            result = review_candidate(
+                self.query,
+                candidate,
+                self.coverage,
+                _evidence_excerpts(self.evidence),
+                self.model,
+                self.deadline,
+            )
+        except MODEL_ERRORS as error:
+            self.diagnostics.extend(
+                getattr(error, "diagnostics", None) or [failure_diagnostic(error, "reviewing")]
+            )
+            raise
+        self.diagnostics.extend(result.pop("_diagnostics", []))
         self.issues = result["issues"]
         self.gap_assessments = result["gapAssessments"]
         self.checks.append(
@@ -618,6 +627,7 @@ class _ResearchWorkflow:
                 "reviewedGapCount": len(self.gap_assessments),
                 "evidenceIds": [row["id"] for row in self.evidence],
                 "citationCheck": citation_receipt(candidate),
+                "formatAttempts": result.pop("_formatAttempts", 1),
             }
         )
         return result
@@ -719,6 +729,7 @@ class _ResearchWorkflow:
                 "evidenceIds": self.checks[-1]["evidenceIds"] if self.checks else [],
                 "notice": notices[self.review_status],
                 "publicationCitationCheck": self.publication_check,
+                "diagnostics": self.diagnostics,
             },
             "researchProcess": {
                 "version": 2,
@@ -726,6 +737,17 @@ class _ResearchWorkflow:
                 "stopReason": self.stop_reason,
                 "deadlineSeconds": self.deadline.seconds,
                 "elapsedSeconds": round(time.monotonic() - self.deadline.started, 3),
+                "modelCalls": [
+                    {
+                        "role": call["role"],
+                        "status": call["status"],
+                        "elapsedSeconds": round(call["elapsed_seconds"], 3),
+                        "tokens": call["tokens"],
+                        "usageEstimated": call.get("usage_estimated", False),
+                    }
+                    for call in getattr(getattr(self.model, "trace", None), "records", [])
+                    if call.get("kind") == "llm"
+                ],
             },
         }
 
