@@ -36,13 +36,21 @@ from sage_vllm_daily.topics.storage import (
     ResearchStore,
     request_fingerprint,
 )
+from sage_vllm_daily.topics.verification import REVIEW_PROMPT, REVISION_PROMPT, SUPPLEMENT_PROMPT
 
 LOG = logging.getLogger(__name__)
 JOBS_PATH = "/api/research/jobs"
 JOB_HEADERS = {"Cache-Control": "no-store"}
 MAX_REQUEST_BYTES = 2048
 CACHE_VERSION = digest(
-    {"version": "research-query-durable-1", "planning": PLAN_PROMPT, "synthesis": SYNTHESIS_PROMPT}
+    {
+        "version": "research-query-reviewed-2",
+        "planning": PLAN_PROMPT,
+        "synthesis": SYNTHESIS_PROMPT,
+        "supplement": SUPPLEMENT_PROMPT,
+        "review": REVIEW_PROMPT,
+        "revision": REVISION_PROMPT,
+    }
 )
 
 
@@ -69,9 +77,11 @@ def _payload(job):
         "days": job["days"],
         "cached": job.get("cached", False),
     }
-    for field in ("stage", "error", "errorCode", "synthesisStatus"):
+    for field in ("stage", "error", "errorCode", "synthesisStatus", "reviewStatus"):
         if job.get(field) is not None:
             payload[field] = job[field]
+    if job.get("stageHistory"):
+        payload["stageHistory"] = job["stageHistory"]
     if job.get("retryable") is not None:
         payload["retryable"] = job["retryable"]
     for field in ("createdAt", "finishedAt", "generatedAt"):

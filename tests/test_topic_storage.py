@@ -102,6 +102,26 @@ def test_fifo_claim_is_exclusive_and_preserves_creation_time(tmp_path, clock):
     assert current["stage"] == "synthesizing"
 
 
+def test_stage_history_is_additive_and_retains_review_loops(tmp_path):
+    original = ResearchStore(tmp_path)
+    old_job, _ = enqueue(original, "old report")
+    finish(original)
+    with sqlite3.connect(original.path) as connection:
+        connection.execute("DROP TABLE job_stages")
+
+    store = ResearchStore(tmp_path)
+    assert store.get(old_job["id"])["stageHistory"] == []
+    assert store.artifacts(old_job["id"])[2] == b"%PDF-test"
+    job, _ = enqueue(store)
+    store.claim_next()
+    for stage in ("searching", "searching", "reviewing", "supplementing_1", "reviewing"):
+        store.progress(job["id"], stage)
+    store.complete(job["id"], report(), "<p>缓存</p>")
+    completed = ResearchStore(tmp_path).get(job["id"])
+    assert completed["status"] == "complete"
+    assert completed["stageHistory"] == ["searching", "reviewing", "supplementing_1", "reviewing"]
+
+
 def test_completion_commits_all_artifacts_or_rolls_back(tmp_path, clock):
     store = ResearchStore(tmp_path, clock=lambda: clock[0])
     job, _ = enqueue(store)

@@ -79,11 +79,149 @@ def query_evidence_groups(report):
 
 
 def query_gap_notice(report):
+    review_status = report.get("review", {}).get("status")
+    review_notices = {
+        "needs_review": "本次研究缺口的依据仍需核查。",
+        "unavailable": "本次研究缺口的证据审查尚未完成。",
+        "insufficient_evidence": "现有材料不足以形成有证据支持的研究缺口。",
+    }
+    if review_status in review_notices:
+        return review_notices[review_status]
     return {
         "unavailable": "综合分析暂不可用。可以通过论文和 PR 原始链接继续核查。",
         "insufficient_evidence": "本次检索证据不足，尚未形成有来源支撑的研究缺口。",
         "generated": "本次综合未形成有来源支撑的研究缺口。",
     }[report["synthesisStatus"]]
+
+
+def query_process_sections(report):
+    """Select public provenance fields for matching HTML and PDF disclosures."""
+    generation = report.get("generation", {})
+    provenance = []
+    if generation.get("capturedAt"):
+        cutoff = datetime.fromisoformat(generation["capturedAt"]).astimezone(
+            timezone(timedelta(hours=8))
+        )
+        provenance.append((f"检索截止时间 {cutoff:%Y-%m-%d %H:%M:%S}（北京时间）", []))
+    if generation.get("model"):
+        model = " · ".join(
+            str(value) for value in (generation.get("provider"), generation["model"]) if value
+        )
+        provenance.append((f"综合模型 {model}", []))
+    if provenance:
+        yield "报告生成记录", provenance
+
+    process = report.get("researchProcess")
+    if process is not None:
+        rounds = process.get("supplementRounds", [])
+        if not rounds:
+            yield "补查记录", [("本次未追加检索。", [])]
+        statuses = {"complete": "已完成", "limited": "覆盖受限", "unavailable": "暂不可用"}
+        for round_ in rounds:
+            rows = [(f"补查原因 {round_['reason']}", [])]
+            for query in round_["queries"]:
+                source = query.get("repository") or query["source"]
+                status = statuses.get(query["status"], query["status"])
+                rows.append(
+                    (
+                        f"{source} · 检索词 {query['query']} · {status} · 返回 {query['returned']} 条",
+                        [],
+                    )
+                )
+            ids = round_["addedSourceIds"]
+            rows.append((f"本轮新增 {len(ids)} 条来源。", ids))
+            yield f"第 {round_['round']} 轮补查", rows
+        if process.get("stopReason"):
+            reasons = {
+                "completed": "已完成本次调研与证据审查。",
+                "deadline": "已达到本次调研时间预算。",
+                "supplement_limit": "已达到本次补查轮数上限。",
+                "model_unavailable": "模型综合暂不可用。",
+                "review_unavailable": "证据审查暂不可用。",
+                "review_rejected": "本轮证据审查仍有待核查意见。",
+                "insufficient_evidence": "本次材料不足以支撑综合结论。",
+                "no_new_queries": "当前没有可继续执行的补查检索词。",
+                "source_unavailable": "补查来源暂不可用。",
+                "citation_error": "稿件引用未通过来源匹配检查。",
+            }
+            reason = reasons.get(process["stopReason"], process["stopReason"])
+            yield "补查停止原因", [(reason, [])]
+
+    review = report.get("review")
+    if review is None:
+        return
+    labels = {
+        "approved": "本轮证据审查通过",
+        "needs_review": "仍需核查",
+        "unavailable": "审查未完成",
+        "insufficient_evidence": "证据不足",
+    }
+    rows = [
+        (labels.get(review["status"], review["status"]), []),
+        (
+            f"已补查 {review['roundsUsed']} 轮 · "
+            + ("已执行一次修订" if review["revisionUsed"] else "本次未执行修订"),
+            [],
+        ),
+    ]
+    if review.get("evidenceIds"):
+        rows.append(("引用匹配表示能找到本次审查使用的来源。", review["evidenceIds"]))
+    if review.get("notice"):
+        rows.append((review["notice"], []))
+    if "reviewedGapCount" in review:
+        rows.append((f"已核查 {review['reviewedGapCount']} 项研究问题。", []))
+    yield "自动证据审查", rows
+    gap_titles = {gap["id"]: gap["title"] for gap in report["gaps"] if "id" in gap}
+    verdicts = {
+        "supported": "本次所给证据支持的待验证问题",
+        "unsupported": "当前表述缺少相应证据支持",
+        "needs_evidence": "需要补充证据",
+    }
+    for index, assessment in enumerate(review.get("gapAssessments", []), 1):
+        title = gap_titles.get(assessment["gapId"], f"第 {index} 项研究问题")
+        verdict = verdicts.get(assessment["verdict"], assessment["verdict"])
+        yield (
+            f"研究问题核验 · {title}",
+            [(verdict, []), (assessment["reason"], assessment.get("sourceIds", []))],
+        )
+    checks = review.get("checks", [])
+    for check in checks:
+        status = "本轮通过" if check["approved"] else "仍有待核查意见"
+        if "reviewedGapCount" in check:
+            status += f" · 已核查 {check['reviewedGapCount']} 项研究问题"
+        rows = [(status, check.get("evidenceIds", []))]
+        citation_check = check.get("citationCheck")
+        if citation_check is not None:
+            ids = citation_check["sourceIds"]
+            rows.append(
+                (
+                    f"程序引用检查 · 已检查 {citation_check['checkedStatements']} 项带引文表述"
+                    f" · 能找到 {len(set(ids))} 个来源",
+                    ids,
+                )
+            )
+        yield (
+            f"第 {check['pass']} 次审查",
+            [*rows, *_review_issue_rows(check["issues"])],
+        )
+    if not checks:
+        issues = list(_review_issue_rows(review.get("issues", [])))
+        if issues:
+            yield "待核查意见", issues
+
+
+def _review_issue_rows(issues):
+    labels = {
+        "unsupported_claim": "结论依据",
+        "overstated_gap": "研究缺口范围",
+        "scope_mismatch": "适用范围",
+        "missing_evidence": "证据缺失",
+        "citation_error": "来源引用",
+    }
+    for issue in issues:
+        label = labels.get(issue["kind"], issue["kind"])
+        yield f"{label} · 待核查表述 {issue['claim']}", []
+        yield issue["reason"], issue.get("sourceIds", [])
 
 
 def html_report(report):
@@ -105,6 +243,25 @@ def html_report(report):
             + " ".join(f'<a href="#ref-{escape(x, quote=True)}">[{escape(x)}]</a>' for x in ids)
             + "</p>"
         )
+
+    reference_ids = {reference["id"] for reference in report["references"]}
+    known_source_ids = {
+        source["id"] for source in [*report["papers"], *report["pullRequests"]] if "id" in source
+    }
+
+    def process_cites(ids):
+        links = []
+        for source_id in ids:
+            label = escape(source_id)
+            if source_id in reference_ids:
+                anchor = f"ref-{source_id}"
+            elif source_id in known_source_ids:
+                anchor = f"source-{source_id}"
+            else:
+                links.append(f"[{label}]（未关联来源）")
+                continue
+            links.append(f'<a href="#{escape(anchor, quote=True)}">[{label}]</a>')
+        return '<p class="citations">涉及来源 ' + " ".join(links) + "</p>"
 
     chunks = [
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>',
@@ -145,6 +302,12 @@ def html_report(report):
         *[f"<li>{escape(line)}</li>" for line in query_coverage_lines(report)],
         "</ul>",
     ]
+    for heading, rows in query_process_sections(report):
+        chunks.append(f"<h2>{escape(heading)}</h2>")
+        for text, source_ids in rows:
+            chunks.append(p(text))
+            if source_ids:
+                chunks.append(process_cites(source_ids))
 
     for section in report["sections"]:
         chunks += [
@@ -179,8 +342,9 @@ def html_report(report):
         if not entries:
             chunks.append(p(empty))
         for entry, details in entries:
+            anchor = f' id="source-{escape(entry["id"], quote=True)}"' if entry.get("id") else ""
             chunks += [
-                f"<h3>{source_link(entry['url'], entry['title'])}</h3>",
+                f"<h3{anchor}>{source_link(entry['url'], entry['title'])}</h3>",
                 f"<p><small>{escape(details)}</small></p>",
             ]
             if entry["summary"]:

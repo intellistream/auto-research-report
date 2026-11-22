@@ -5,9 +5,15 @@
 ## 检索范围
 
 - 时间范围按北京时间自然日计算，截至本任务开始检索的时刻。
-- 论文来自公开的 arXiv 预印本。按首次提交时间读取一页，最多检查 24 篇，收录至多 12 篇，优先保留标题匹配，依据为摘要和元数据。
-- PR 来自 `vllm-project/vllm` 与 `vllm-project/vllm-ascend` 的公开 GitHub 搜索。每个关键词在每仓按更新时间读取一页，最多检查 24 条。标题或描述须包含检索词，每仓收录至多 12 条。时间线记录近期创建、更新、关闭或合入事件及当前状态。GitHub 更新时间也可能来自元数据编辑。
+- 论文来自公开的 arXiv 预印本。每轮按首次提交时间读取一页，最多检查 24 篇，优先保留标题匹配，依据为摘要和元数据。
+- PR 来自 `vllm-project/vllm` 与 `vllm-project/vllm-ascend` 的公开 GitHub 搜索。每个关键词在每仓按更新时间读取一页，最多检查 24 条。标题或描述须包含检索词。时间线记录近期创建、更新、关闭或合入事件及当前状态。GitHub 更新时间也可能来自元数据编辑。
 - 报告显示实际使用的关键词和各来源的可用性。来源返回不完整、样本超限或有请求失败时，报告标注覆盖边界。模型综合每个来源使用至多 6 条摘录。
+
+## 补查和审稿
+
+首次检索后系统判断资料是否覆盖论文和工程证据。资料不足时，补查模型提出尚未用过的检索词，程序继续查询同一组公开来源并去重。审稿发现缺证时可以使用剩余的补查额度，两处共用最多两轮。系统先检查引用 ID，再用单独的审稿调用核对结论和 Research Gap 与摘录之间的关系，最多修订一次。未能通过核查时，报告保留来源和检索局限，并标明核查结果。
+
+JSON 报告的 `researchProcess` 记录补查关键词、实际请求、新增来源和终止原因。`review.checks` 按轮记录引用核对与 Research Gap 审稿结果，`review.publicationCitationCheck` 记录正式报告的最后一次引用核对。Research Gap 仍是待验证假设。只有本次来源可用且审稿通过的新版报告才参与一小时复用。
 
 ## 本地运行
 
@@ -31,7 +37,7 @@ npm run dev -- --host 127.0.0.1 --port 5178
 ## 接口
 
 1. `POST /api/research/jobs` 以 `application/json` 提交 `{"query":"KV cache","days":30}`。查询长度 2–120 字符，`days` 取 7–365，省略为 30 天。成功返回 HTTP 202、任务 ID 和状态，`Location` 指向轮询地址。
-2. `GET /api/research/jobs/{id}` 返回 `queued`、`running`、`complete` 或 `failed`。运行时随状态返回检索、综合或渲染阶段。失败时通过 `error` 返回简要原因。
+2. `GET /api/research/jobs/{id}` 返回 `queued`、`running`、`complete` 或 `failed`。运行时 `stage` 可为 `searching`、`supplementing_1`、`supplementing_2`、`synthesizing`、`reviewing`、`revising` 或 `rendering`。可选 `stageHistory` 按顺序记录实际开始的阶段，可包含审稿退回补查后的重复步骤。任务完成后可通过 `reviewStatus` 读取审稿结果。失败时通过 `error` 返回简要原因。
 3. 完成后读取 `report.html`、可选的 `report.pdf` 和 `report.json` 字段。将 `?download=1` 附加到报告 URL 可下载文件。JSON 保留检索范围、证据摘录、来源引用和生成模型。
 4. `GET /api/research/jobs?limit=20&offset=0` 分页查看组内查询历史。`DELETE /api/research/jobs/{id}` 删除已结束任务及其报告，成功返回 HTTP 204。
 5. `GET /healthz` 检查 HTTP 服务，`GET /readyz` 检查数据库和任务处理线程。

@@ -8,6 +8,7 @@ from sage_vllm_daily.agents.harness import LLMClient
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import query
 from sage_vllm_daily.topics.reports import html_report
+from sage_vllm_daily.topics.verification import REVIEW_PROMPT
 
 NOW = datetime(2026, 11, 17, 1, tzinfo=timezone.utc)
 PAPER_ID = "arxiv-2611.12345"
@@ -78,7 +79,20 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
         user_input = messages[1]["content"]
         assert PAPER_ID in user_input and PR_ID in user_input
         assert "fake-github-token" not in user_input
-        output = {
+        review = {
+            "approved": True,
+            "issues": [],
+            "supplementQueries": [],
+            "gapAssessments": [
+                {
+                    "gapId": "gap-1",
+                    "verdict": "supported",
+                    "reason": "当前摘录支持限定到缓存容量的待验证问题。",
+                    "sourceIds": [PAPER_ID],
+                }
+            ],
+        }
+        synthesis = {
             "abstract": "重复请求下的缓存复用是两份来源共同涉及的问题。",
             "researchQuestions": ["重复请求可能影响哪些缓存行为？"],
             "sections": [
@@ -99,6 +113,7 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
                 }
             ],
         }
+        output = review if REVIEW_PROMPT in messages[0]["content"] else synthesis
         return httpx.Response(
             200,
             json={
@@ -125,7 +140,10 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
             transport=httpx.MockTransport(evidence_response),
             model=model,
         )
-    assert progress == ["searching", "synthesizing"]
+    expected_progress = ["searching", "synthesizing"]
+    if gap_citation == PAPER_ID:
+        expected_progress.append("reviewing")
+    assert progress == expected_progress
     assert result["asOf"] == result["coverage"]["startDate"] == "2026-11-17"
     assert [source["status"] for source in result["coverage"]["sources"]] == [
         "complete",
@@ -138,10 +156,15 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
     ] == [(PR_ID, "merged", "merged", "2026-11-16T17:30:00Z")]
     if gap_citation == PAPER_ID:
         assert result["synthesisStatus"] == "generated"
+        assert result["review"]["status"] == "approved"
+        assert result["review"]["reviewedGapCount"] == 1
+        assert result["review"]["gapAssessments"][0]["verdict"] == "supported"
         assert result["gaps"][0]["status"] == "待验证假设"
         assert {ref["id"] for ref in result["references"]} == {PR_ID, PAPER_ID}
     else:
         assert result["synthesisStatus"] == "unavailable"
+        assert result["review"]["status"] == "needs_review"
+        assert result["researchProcess"]["stopReason"] == "citation_error"
         assert result["gaps"] == result["references"] == []
 
     document = html_report(result)
@@ -153,7 +176,7 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
     if gap_citation == PAPER_ID:
         assert f'href="#ref-{PAPER_ID}"' in document
     else:
-        assert "综合分析暂不可用" in document
+        assert "本次研究缺口的依据仍需核查" in document
 
     result["papers"][0]["url"] = "javascript:alert(1)"
     with pytest.raises(ValueError, match="public HTTP"):

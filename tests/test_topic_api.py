@@ -98,6 +98,7 @@ def test_query_report_routes_escape_content_and_return_downloads(monkeypatch):
         assert submitted.status_code == 202
         job = await_job(client, submitted.headers["location"])
         assert job["status"] == "complete"
+        assert job["stageHistory"] == ["searching", "synthesizing", "rendering"]
 
         html = client.get(job["report"]["html"])
         assert html.headers["content-type"] == "text/html; charset=utf-8"

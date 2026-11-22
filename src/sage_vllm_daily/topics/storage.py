@@ -12,11 +12,16 @@ from uuid import uuid4
 ACTIVE = ("queued", "running")
 TERMINAL = ("complete", "failed")
 HOUR = 3600
+MAX_STAGE_HISTORY = 32
 METADATA_COLUMNS = """
     id, query, days, status, stage, created_at, updated_at, finished_at,
     fingerprint, model_json, cache_version, error, error_code, retryable,
     report_version, synthesis_status, pdf IS NOT NULL AS has_pdf,
-    json_extract(report_json, '$.generation.capturedAt') AS generated_at
+    json_extract(report_json, '$.generation.capturedAt') AS generated_at,
+    json_extract(report_json, '$.review.status') AS review_status,
+    (SELECT json_group_array(stage) FROM (
+        SELECT stage FROM job_stages WHERE job_id=jobs.id ORDER BY sequence
+    )) AS stage_history
 """
 
 
@@ -77,6 +82,7 @@ def _metadata(row):
         "days": row["days"],
         "status": row["status"],
         "stage": row["stage"],
+        "stageHistory": json.loads(row["stage_history"]),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
         "finishedAt": row["finished_at"],
@@ -89,6 +95,7 @@ def _metadata(row):
         "retryable": bool(row["retryable"]),
         "reportVersion": row["report_version"],
         "synthesisStatus": row["synthesis_status"],
+        "reviewStatus": row["review_status"],
         "hasPdf": bool(row["has_pdf"]),
         "cached": False,
     }
@@ -153,6 +160,12 @@ class ResearchStore:
                 );
                 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(status, created_at);
                 CREATE INDEX IF NOT EXISTS jobs_cache ON jobs(fingerprint, finished_at);
+                CREATE TABLE IF NOT EXISTS job_stages (
+                    sequence INTEGER PRIMARY KEY,
+                    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                    stage TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS job_stages_history ON job_stages(job_id, sequence);
                 CREATE TABLE IF NOT EXISTS request_keys (
                     key TEXT PRIMARY KEY,
                     body TEXT NOT NULL,
@@ -324,6 +337,12 @@ class ResearchStore:
             row = self._find(connection, job_id)
             if row["status"] != "running":
                 raise JobConflict("Research job is not running")
+            history = json.loads(row["stage_history"])
+            if len(history) < MAX_STAGE_HISTORY and (not history or history[-1] != stage):
+                connection.execute(
+                    "INSERT INTO job_stages (job_id, stage) VALUES (?, ?)",
+                    (str(job_id), stage),
+                )
             connection.execute(
                 "UPDATE jobs SET stage=?, updated_at=? WHERE id=?",
                 (stage, self.clock(), str(job_id)),
@@ -336,10 +355,17 @@ class ResearchStore:
             raise ValueError("PDF must be bytes")
         encoded = _json(report)
         sources = report.get("coverage", {}).get("sources", [])
+        review = report.get("review")
         cacheable = (
             report.get("synthesisStatus") == "generated"
+            and (review is None or review.get("status") == "approved")
             and bool(sources)
             and all(source.get("status") in ("complete", "limited") for source in sources)
+            and all(
+                request.get("status") != "unavailable"
+                for source in sources
+                for request in source.get("queries", [])
+            )
         )
         now = self.clock()
         with self._connection(write=True) as connection:

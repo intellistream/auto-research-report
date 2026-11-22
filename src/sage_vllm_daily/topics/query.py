@@ -13,9 +13,9 @@ from threading import Lock
 from typing import Annotated, Callable
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import Field, StringConstraints
 
-from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, run_structured
+from sage_vllm_daily.agents.harness import HarnessError, LLMClient, run_structured
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.collectors.arxiv_atom import parse_arxiv_feed
 from sage_vllm_daily.config import ModelConfig
@@ -23,6 +23,20 @@ from sage_vllm_daily.retrieval.arxiv_http import API_URL, MINIMUM_INTERVAL_SECON
 from sage_vllm_daily.retrieval.search_query import build_query
 
 from .reports import digest
+from .verification import (
+    MAX_SUPPLEMENT_ROUNDS,
+    REVISION_PROMPT,
+    WORKFLOW_SECONDS,
+    CitationError,
+    Deadline,
+    ResearchDeadline,
+    StrictResult,
+    assess_evidence,
+    citation_receipt,
+    plan_supplement,
+    review_candidate,
+    validate_citations,
+)
 
 REPOSITORIES = ("vllm-project/vllm", "vllm-project/vllm-ascend")
 BEIJING = timezone(timedelta(hours=8))
@@ -36,16 +50,12 @@ RESPONSE_BYTES = 3_000_000
 ARXIV_LOCK = Lock()
 _last_arxiv_request = 0.0
 
-MODEL_ERRORS = (HarnessError, httpx.HTTPError, ValueError)
-SOURCE_ERRORS = (httpx.HTTPError, ValueError, TypeError, KeyError)
+MODEL_ERRORS = (HarnessError, httpx.HTTPError, ValueError, ResearchDeadline)
+SOURCE_ERRORS = (httpx.HTTPError, ValueError, TypeError, KeyError, ResearchDeadline)
 PR_ROW_ERRORS = (*SOURCE_ERRORS, AttributeError)
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1200)]
 SourceIds = Annotated[list[Text], Field(min_length=1, max_length=8)]
-
-
-class StrictResult(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 class SearchTerms(StrictResult):
@@ -122,7 +132,7 @@ def normalize_query(query: str) -> str:
     return query
 
 
-def _search_terms(query: str, model: LLMClient | None) -> list[str]:
+def _search_terms(query: str, model: LLMClient | None, deadline=None) -> list[str]:
     literal = _phrase(query)
     if model is None or (literal.isascii() and len(literal.split()) <= 4):
         return [literal]
@@ -132,7 +142,7 @@ def _search_terms(query: str, model: LLMClient | None) -> list[str]:
             PLAN_PROMPT,
             untrusted_source(query, "query"),
             SearchTerms,
-            Budget("topic-query-terms", max_tokens=6000, max_seconds=15),
+            (deadline or Deadline()).budget("topic-query-terms", 15, 6000),
             client=model,
             max_retries=0,
         )
@@ -142,13 +152,18 @@ def _search_terms(query: str, model: LLMClient | None) -> list[str]:
     return [term for term in terms if 2 <= len(term) <= 100 and term.isascii()] or [literal]
 
 
-def _request(client: httpx.Client, url: str, *, params: dict, headers: dict) -> bytes:
-    deadline = time.monotonic() + REQUEST_SECONDS
-    with client.stream("GET", url, params=params, headers=headers) as response:
+def _request(
+    client: httpx.Client, url: str, *, params: dict, headers: dict, deadline=None
+) -> bytes:
+    if deadline:
+        deadline.check()
+    seconds = min(REQUEST_SECONDS, deadline.remaining) if deadline else REQUEST_SECONDS
+    expires = time.monotonic() + seconds
+    with client.stream("GET", url, params=params, headers=headers, timeout=seconds) as response:
         response.raise_for_status()
         body = bytearray()
         for chunk in response.iter_bytes(chunk_size=65536):
-            if len(body) + len(chunk) > RESPONSE_BYTES or time.monotonic() > deadline:
+            if len(body) + len(chunk) > RESPONSE_BYTES or time.monotonic() > expires:
                 raise ValueError("Source response exceeded request budget")
             body.extend(chunk)
     return bytes(body)
@@ -170,7 +185,7 @@ def _stamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _search_papers(client, terms, start, end):
+def _search_papers(client, terms, start, end, deadline=None):
     global _last_arxiv_request
     coverage = {
         "source": "arXiv",
@@ -181,10 +196,16 @@ def _search_papers(client, terms, start, end):
     lo, hi = (value.astimezone(timezone.utc) for value in (start, end))
     clauses = " OR ".join(f'ti:"{term}" OR abs:"{term}"' for term in terms)
     expression = f"({clauses}) AND submittedDate:[{lo:%Y%m%d%H%M} TO {hi:%Y%m%d%H%M}]"
+    coverage["queries"] = [{"query": expression, "returned": 0, "status": "unavailable"}]
     try:
         # arXiv requires sequential access and at least three seconds between calls.
-        with ARXIV_LOCK:
+        acquired = ARXIV_LOCK.acquire(timeout=deadline.remaining if deadline else -1)
+        if not acquired:
+            raise ResearchDeadline("arXiv pacing exceeded research deadline")
+        try:
             delay = _last_arxiv_request + MINIMUM_INTERVAL_SECONDS - time.monotonic()
+            if deadline and delay >= deadline.remaining:
+                raise ResearchDeadline("arXiv pacing exceeded research deadline")
             if delay > 0:
                 time.sleep(delay)
             _last_arxiv_request = time.monotonic()
@@ -199,7 +220,10 @@ def _search_papers(client, terms, start, end):
                     "sortOrder": "descending",
                 },
                 headers={"Accept": "application/atom+xml"},
+                deadline=deadline,
             )
+        finally:
+            ARXIV_LOCK.release()
         feed = parse_arxiv_feed(raw)
         if feed.start_index != 0:
             raise ValueError("Unexpected arXiv page offset")
@@ -235,6 +259,7 @@ def _search_papers(client, terms, start, end):
             + ("已限制样本数或剔除不符合条件的条目。" if limited else "")
         ),
     )
+    coverage["queries"][0].update(returned=len(rows), status=coverage["status"])
     return rows, coverage
 
 
@@ -286,7 +311,7 @@ def _pr_row(item, repository, term, start, end):
     }
 
 
-def _search_prs(client, repository, terms, start, end, token):
+def _search_prs(client, repository, terms, start, end, token, deadline=None):
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -295,19 +320,24 @@ def _search_prs(client, repository, terms, start, end, token):
     candidates = {}
     totals = []
     limited = False
+    queries = []
     window = build_query(repository, "updated", start, end, exclusive=False)
     for term in terms:
+        expression = f'"{term}" in:title,body is:public {window}'
+        receipt = {"query": expression, "returned": 0, "status": "unavailable"}
+        queries.append(receipt)
         try:
             raw = _request(
                 client,
                 "https://api.github.com/search/issues",
                 params={
-                    "q": f'"{term}" in:title,body is:public {window}',
+                    "q": expression,
                     "sort": "updated",
                     "order": "desc",
                     "per_page": PR_PAGE_SIZE,
                 },
                 headers=headers,
+                deadline=deadline,
             )
             data = json.loads(raw)
             items, total = data["items"], data["total_count"]
@@ -317,15 +347,19 @@ def _search_prs(client, repository, terms, start, end, token):
             limited = True
             continue
         totals.append(total)
-        limited |= data.get("incomplete_results") is not False or total != len(items)
+        term_limited = data.get("incomplete_results") is not False or total != len(items)
+        matched = set()
         for item in items[:PR_PAGE_SIZE]:
             try:
                 row = _pr_row(item, repository, term, start, end)
             except PR_ROW_ERRORS:
-                limited = True
+                term_limited = True
                 continue
             if row:
+                matched.add(row["id"])
                 candidates.setdefault(row["workId"], row)
+        limited |= term_limited
+        receipt.update(returned=len(matched), status="limited" if term_limited else "complete")
 
     rows = _prefer_title(list(candidates.values()), terms, "eventAt", PR_LIMIT)
     limited |= len(candidates) > PR_LIMIT
@@ -343,16 +377,34 @@ def _search_prs(client, repository, terms, start, end, token):
         "returned": len(rows),
         **({"total": totals[0]} if len(terms) == 1 and totals else {}),
         "note": note,
+        "queries": queries,
     }
 
 
-def _synthesize(query, coverage, papers, pull_requests, model):
+def _synthesis_sources(coverage, papers, pull_requests, preferred_ids=()):
     terms = coverage["searchTerms"]
-    sources = _prefer_title(papers, terms, "publishedAt", SYNTHESIS_LIMIT)
-    for repository in REPOSITORIES:
-        rows = [row for row in pull_requests if row["repository"] == repository]
-        sources.extend(_prefer_title(rows, terms, "eventAt", SYNTHESIS_LIMIT))
-    excerpts = [
+    sources = []
+    groups = [(papers, "publishedAt")]
+    groups.extend(
+        ([row for row in pull_requests if row["repository"] == repository], "eventAt")
+        for repository in REPOSITORIES
+    )
+    for rows, date_key in groups:
+        ranked = sorted(
+            rows,
+            key=lambda row: (
+                row["id"] in preferred_ids,
+                _matches(row["title"], terms),
+                row[date_key],
+            ),
+            reverse=True,
+        )
+        sources.extend(ranked[:SYNTHESIS_LIMIT])
+    return sources
+
+
+def _evidence_excerpts(sources):
+    return [
         {key: row[key] for key in ("id", "title", "evidenceLevel")}
         | {
             "date": row.get("eventAt", row.get("publishedAt")),
@@ -365,28 +417,31 @@ def _synthesize(query, coverage, papers, pull_requests, model):
         )
         for row in sources
     ]
+
+
+def _synthesize(query, coverage, sources, model, deadline, previous=None, issues=None):
+    payload = {"query": query, "coverage": coverage, "evidence": _evidence_excerpts(sources)}
+    if previous is not None:
+        payload.update(previousDraft=previous, issues=issues)
     result = run_structured(
         "research",
-        SYNTHESIS_PROMPT,
+        SYNTHESIS_PROMPT + (REVISION_PROMPT if previous is not None else ""),
         untrusted_source(
-            json.dumps(
-                {"query": query, "coverage": coverage, "evidence": excerpts}, ensure_ascii=False
-            ),
+            json.dumps(payload, ensure_ascii=False),
             "topic-evidence",
         ),
         Synthesis,
-        Budget("topic-query-report", max_tokens=70000, max_seconds=105),
+        deadline.budget(
+            "topic-query-revision" if previous is not None else "topic-query-report", 65, 35000
+        ),
         client=model,
-        max_retries=1,
+        max_retries=0,
     ).model_dump()
-    source_index = {row["id"]: row for row in sources}
+    validate_citations(result, sources)
     used_ids = set()
     for group in ("sections", "taxonomy", "gaps"):
         for row in result[group]:
-            row["sourceIds"] = list(dict.fromkeys(row["sourceIds"]))
             used_ids.update(row["sourceIds"])
-    if not used_ids.issubset(source_index):
-        raise ValueError("Query synthesis cited an unknown source")
 
     for index, section in enumerate(result["sections"], 1):
         section["id"] = f"finding-{index}"
@@ -405,6 +460,276 @@ def _synthesize(query, coverage, papers, pull_requests, model):
     return result
 
 
+class _ResearchWorkflow:
+    def __init__(
+        self, query, model, client, *, start, end, repositories, token, deadline, progress
+    ):
+        self.query = query
+        self.model = model
+        self.client = client
+        self.start, self.end = start, end
+        self.repositories, self.token = repositories, token
+        self.deadline, self.progress = deadline, progress
+        self.papers, self.pull_requests = [], []
+        self.coverage = {
+            "startDate": start.date().isoformat(),
+            "endDate": end.date().isoformat(),
+            "searchTerms": [],
+            "sources": [],
+        }
+        self.rounds = []
+        self.checks = []
+        self.evidence = []
+        self.revision_used = False
+        self.issues = []
+        self.gap_assessments = []
+        self.stop_reason = "completed"
+        self.review_status = "unavailable"
+        self.publication_check = None
+
+    def _notify(self, stage):
+        if self.progress:
+            self.progress(stage)
+
+    def _collect(self, terms, reason=None):
+        self.deadline.check()
+        prior_ids = {row["id"] for row in [*self.papers, *self.pull_requests]}
+        with ThreadPoolExecutor(max_workers=len(self.repositories) + 1) as executor:
+            paper_future = executor.submit(
+                _search_papers, self.client, terms, self.start, self.end, self.deadline
+            )
+            pr_futures = [
+                executor.submit(
+                    _search_prs,
+                    self.client,
+                    repo,
+                    terms,
+                    self.start,
+                    self.end,
+                    self.token,
+                    self.deadline,
+                )
+                for repo in self.repositories
+            ]
+            papers, paper_coverage = paper_future.result()
+            pr_results = [future.result() for future in pr_futures]
+        self.coverage["searchTerms"].extend(terms)
+        # Freeze each source's first captured excerpt for the entire review cycle.
+        self.papers = list({row["id"]: row for row in [*papers, *self.papers]}.values())
+        self.pull_requests = sorted(
+            {
+                row["id"]: row
+                for row in [*(row for rows, _ in pr_results for row in rows), *self.pull_requests]
+            }.values(),
+            key=lambda row: row["eventAt"],
+            reverse=True,
+        )
+        received = [paper_coverage, *(coverage for _, coverage in pr_results)]
+        previous = {(row["source"], row.get("repository")): row for row in self.coverage["sources"]}
+        for row in received:
+            old = previous.get((row["source"], row.get("repository")))
+            combined = {**row}
+            if old:
+                combined.pop("total", None)
+                combined["queries"] = [*old.get("queries", []), *row.get("queries", [])]
+                combined["note"] = old["note"] + " 补查记录见各次查询回执。"
+                if old["status"] != row["status"] or old["status"] == "limited":
+                    combined["status"] = "limited"
+            combined["returned"] = (
+                len(self.papers)
+                if row["source"] == "arXiv"
+                else sum(pr["repository"] == row["repository"] for pr in self.pull_requests)
+            )
+            previous[(row["source"], row.get("repository"))] = combined
+        self.coverage["sources"] = list(previous.values())
+        added = sorted({row["id"] for row in [*self.papers, *self.pull_requests]} - prior_ids)
+        if reason is not None:
+            self.rounds.append(
+                {
+                    "round": len(self.rounds) + 1,
+                    "reason": reason,
+                    "addedSourceIds": added,
+                    "queries": [
+                        {
+                            "source": row["source"],
+                            **({"repository": row["repository"]} if "repository" in row else {}),
+                            **attempt,
+                        }
+                        for row in received
+                        for attempt in row.get("queries", [])
+                    ],
+                }
+            )
+        return added
+
+    def _supplement(self, reasons, proposed=None):
+        if len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
+            self.stop_reason = "supplement_limit"
+            return False
+        try:
+            queries = proposed or plan_supplement(
+                self.query,
+                self.coverage,
+                reasons,
+                self.coverage["searchTerms"],
+                self.model,
+                self.deadline,
+            )
+            seen = {term.casefold() for term in self.coverage["searchTerms"]}
+            terms = []
+            for query in queries:
+                phrase = _phrase(query)
+                if (
+                    2 <= len(phrase) <= 100
+                    and phrase.isascii()
+                    and len(phrase.split()) <= 8
+                    and phrase.casefold() not in seen
+                ):
+                    terms.append(phrase)
+                    seen.add(phrase.casefold())
+            if not terms:
+                self.stop_reason = "no_new_queries"
+                return False
+            self._notify(f"supplementing_{len(self.rounds) + 1}")
+            self._collect(terms[:2], "；".join(reasons))
+            return True
+        except MODEL_ERRORS:
+            self.stop_reason = "deadline" if not self.deadline.remaining else "model_unavailable"
+            return False
+
+    def _review(self, candidate):
+        self._notify("reviewing")
+        result = review_candidate(
+            self.query,
+            candidate,
+            self.coverage,
+            _evidence_excerpts(self.evidence),
+            self.model,
+            self.deadline,
+        )
+        self.issues = result["issues"]
+        self.gap_assessments = result["gapAssessments"]
+        self.checks.append(
+            {
+                "pass": len(self.checks) + 1,
+                "approved": result["approved"],
+                "issues": self.issues,
+                "gapAssessments": self.gap_assessments,
+                "reviewedGapCount": len(self.gap_assessments),
+                "evidenceIds": [row["id"] for row in self.evidence],
+                "citationCheck": citation_receipt(candidate),
+            }
+        )
+        return result
+
+    def run(self, terms):
+        self._collect(terms)
+        if self.model is None:
+            self.stop_reason = "model_unavailable"
+            return None
+        missing = assess_evidence(self.papers, self.pull_requests)
+        while missing and len(self.rounds) < MAX_SUPPLEMENT_ROUNDS:
+            if not self._supplement(missing):
+                break
+            missing = assess_evidence(self.papers, self.pull_requests)
+        if not self.papers and not self.pull_requests:
+            self.review_status = "insufficient_evidence"
+            self.stop_reason = (
+                "deadline" if not self.deadline.remaining else "insufficient_evidence"
+            )
+            return None
+        self.evidence = _synthesis_sources(self.coverage, self.papers, self.pull_requests)
+        self._notify("synthesizing")
+        try:
+            candidate = _synthesize(
+                self.query, self.coverage, self.evidence, self.model, self.deadline
+            )
+        except CitationError:
+            self.review_status = "needs_review"
+            self.stop_reason = "citation_error"
+            self.issues = [
+                {
+                    "kind": "citation_error",
+                    "claim": "模型稿中的证据绑定",
+                    "reason": "程序检测到未提供的、重复的或缺少的来源引用。",
+                    "sourceIds": [],
+                }
+            ]
+            return None
+        except MODEL_ERRORS:
+            self.stop_reason = "deadline" if not self.deadline.remaining else "model_unavailable"
+            return None
+        try:
+            result = self._review(candidate)
+            if not result["approved"]:
+                if result["supplementQueries"]:
+                    self._supplement(
+                        [issue["reason"] for issue in result["issues"]], result["supplementQueries"]
+                    )
+                self.deadline.check()
+                self.evidence = _synthesis_sources(
+                    self.coverage,
+                    self.papers,
+                    self.pull_requests,
+                    self.rounds[-1]["addedSourceIds"] if self.rounds else (),
+                )
+                self.revision_used = True
+                self._notify("revising")
+                candidate = _synthesize(
+                    self.query,
+                    self.coverage,
+                    self.evidence,
+                    self.model,
+                    self.deadline,
+                    previous=candidate,
+                    issues=result["issues"],
+                )
+                result = self._review(candidate)
+            if not result["approved"]:
+                self.review_status = "needs_review"
+                self.stop_reason = "review_rejected"
+                return None
+            validate_citations(candidate, self.evidence)
+            self.publication_check = citation_receipt(candidate)
+            self.review_status = "approved"
+            if missing and len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
+                self.stop_reason = "supplement_limit"
+            return candidate
+        except MODEL_ERRORS:
+            self.review_status = "needs_review" if self.checks else "unavailable"
+            self.stop_reason = "deadline" if not self.deadline.remaining else "review_unavailable"
+            return None
+
+    def receipts(self):
+        notices = {
+            "approved": "已完成本次所给证据的审查，研究缺口仍为待验证问题。",
+            "needs_review": "仍有证据问题待核查，本报告保留来源材料。",
+            "unavailable": "证据审查未完成，本报告保留来源材料。",
+            "insufficient_evidence": "本次证据不足，尚不能形成可审查结论。",
+        }
+        return {
+            "review": {
+                "status": self.review_status,
+                "roundsUsed": len(self.rounds),
+                "revisionUsed": self.revision_used,
+                "issues": self.issues,
+                "checks": self.checks,
+                "gapAssessments": self.gap_assessments,
+                "reviewedGapCount": len(self.gap_assessments),
+                "evidenceIds": self.checks[-1]["evidenceIds"] if self.checks else [],
+                "notice": notices[self.review_status],
+                "publicationCitationCheck": self.publication_check,
+            },
+            "researchProcess": {
+                "version": 2,
+                "supplementRounds": self.rounds,
+                "stopReason": self.stop_reason,
+                "deadlineSeconds": self.deadline.seconds,
+                "elapsedSeconds": round(time.monotonic() - self.deadline.started, 3),
+            },
+        }
+
+
 def run_query(
     query: str,
     *,
@@ -416,8 +741,10 @@ def run_query(
     now: datetime | None = None,
     transport: httpx.BaseTransport | None = None,
     model: LLMClient | None = None,
+    max_seconds: float = WORKFLOW_SECONDS,
 ) -> dict:
     """Run bounded public retrieval and optional synthesis. Upstream errors stay local."""
+    deadline = Deadline(max_seconds)
     query = normalize_query(query)
     if type(days) is not int or not 1 <= days <= 365:
         raise ValueError("检索天数须为 1–365。")
@@ -441,52 +768,45 @@ def run_query(
             pass
 
     try:
-        terms = _search_terms(query, model)
-        with (
-            httpx.Client(
-                follow_redirects=False,
-                trust_env=False,
-                timeout=REQUEST_SECONDS,
-                transport=transport,
-                headers={"User-Agent": "auto-research-report/2.0 (topic query)"},
-            ) as client,
-            ThreadPoolExecutor(max_workers=len(repositories) + 1) as executor,
-        ):
-            paper_search = executor.submit(_search_papers, client, terms, start, end)
-            pr_searches = [
-                executor.submit(_search_prs, client, repo, terms, start, end, token)
-                for repo in repositories
-            ]
-            papers, paper_coverage = paper_search.result()
-            pr_results = [search.result() for search in pr_searches]
-
-        pull_requests = sorted(
-            (row for rows, _ in pr_results for row in rows),
-            key=lambda row: row["eventAt"],
-            reverse=True,
-        )
-        coverage = {
-            "startDate": start.date().isoformat(),
-            "endDate": end.date().isoformat(),
-            "searchTerms": terms,
-            "sources": [paper_coverage, *(coverage for _, coverage in pr_results)],
-        }
-        if progress:
-            progress("synthesizing")
-        synthesis = None
-        if model and (papers or pull_requests):
+        if model and token:
+            model.trace.add_secret(token)
+        terms = _search_terms(query, model, deadline)
+        with httpx.Client(
+            follow_redirects=False,
+            trust_env=False,
+            timeout=REQUEST_SECONDS,
+            transport=transport,
+            headers={"User-Agent": "auto-research-report/2.0 (topic query)"},
+        ) as client:
+            workflow = _ResearchWorkflow(
+                query,
+                model,
+                client,
+                start=start,
+                end=end,
+                repositories=repositories,
+                token=token,
+                deadline=deadline,
+                progress=progress,
+            )
             try:
-                synthesis = _synthesize(query, coverage, papers, pull_requests, model)
-            except MODEL_ERRORS:
-                pass
-        report = _assemble_report(query, days, coverage, papers, pull_requests, synthesis)
+                synthesis = workflow.run(terms)
+            except ResearchDeadline:
+                workflow.stop_reason = "deadline"
+                synthesis = None
+        report = _assemble_report(
+            query, days, workflow.coverage, workflow.papers, workflow.pull_requests, synthesis
+        )
+        report.update(workflow.receipts())
+        if report["review"]["status"] != "approved":
+            report["limitations"].append(report["review"]["notice"])
         model_config = getattr(model, "config", None)
         report["generation"] = {
             "capturedAt": _stamp(end),
             "provider": getattr(model_config, "provider", None),
             "model": getattr(model_config, "model", None),
             "status": report["synthesisStatus"],
-            "evidenceVersion": "topic-query-v1",
+            "evidenceVersion": "topic-query-agent-v2",
         }
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}

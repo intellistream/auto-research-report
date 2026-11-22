@@ -9,6 +9,7 @@ from sage_vllm_daily.topics.reports import (
     query_coverage_lines,
     query_evidence_groups,
     query_gap_notice,
+    query_process_sections,
 )
 
 
@@ -115,11 +116,30 @@ def render_pdf(report, path, font_path=None):
 
     references = report.get("references", [])
     numbers = {ref["id"]: i for i, ref in enumerate(references, 1)}
+    evidence = {
+        source["id"]: source
+        for source in [*report["papers"], *report["pullRequests"]]
+        if "id" in source
+    }
 
     def citations(ids):
         return " ".join(
             f'<link href="#ref-{numbers[x]}" color="#23684f">[{numbers[x]}]</link>' for x in ids
         )
+
+    def process_citations(ids):
+        links = []
+        for source_id in ids:
+            if source_id in numbers:
+                links.append(citations([source_id]))
+            elif source_id in evidence:
+                url = evidence[source_id]["url"]
+                _http_url(url)
+                url = escape(url, {'"': "&quot;"})
+                links.append(f'<link href="{url}" color="#23684f">[{escape(source_id)}]</link>')
+            else:
+                links.append(f"[{escape(source_id)}]（未关联来源）")
+        return " ".join(links)
 
     story = [p("研究查询 / 专题调研报告", "small"), p(report["title"], "title")]
     version = report.get("version", "")
@@ -158,6 +178,12 @@ def render_pdf(report, path, font_path=None):
 
     story.append(p("检索覆盖", "heading"))
     story.extend(p(line) for line in query_coverage_lines(report))
+    for heading, rows in query_process_sections(report):
+        story.append(p(heading, "heading"))
+        for text, ids in rows:
+            story.append(p(text))
+            if ids:
+                story.append(Paragraph("涉及来源 " + process_citations(ids), styles["small"]))
 
     if report["taxonomy"]:
         story.append(p("技术路线与适用边界", "heading"))
