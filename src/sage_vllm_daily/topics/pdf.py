@@ -10,8 +10,11 @@ from sage_vllm_daily.topics.reports import (
     query_gap_notice,
     reader_excerpt,
     reader_gaps,
+    reader_inventory_reason,
     reader_metadata,
+    reader_pr_coverage,
     reader_pr_entries,
+    reader_pr_groups,
     reader_sources,
 )
 
@@ -129,30 +132,54 @@ def render_pdf(report, path, font_path=None):
         p("PR 进展", "heading"),
     ]
     entries = reader_pr_entries(report)
-    reviewed = [row for row in entries if row[2].get("status") == "reviewed"]
-    candidates = [row for row in entries if row[2].get("status") != "reviewed"]
+    groups = reader_pr_groups(report)
+    if groups is None:
+        summarized = [row for row in entries if row[2].get("status") == "reviewed"]
+        candidates = [row for row in entries if row[2].get("status") != "reviewed"]
+    else:
+        summarized = groups["direct"]
+        candidates = []
+        story.append(p(reader_pr_coverage(groups), "meta"))
+        story.append(p("统计范围为本次检索返回的 PR 候选。", "meta"))
     if not entries:
         story.append(p("本次检索范围内没有可展示的 PR。"))
-    for source, metadata, progress in reviewed:
+    for source, metadata, progress in summarized:
         story.extend(
             [
                 linked_title(source["url"], progress.get("title") or source["title"]),
                 p(metadata, "metaLead"),
             ]
         )
+        if groups is not None and progress.get("status") != "reviewed":
+            story.append(p("直接相关 · 三段总结待完成，需人工核查。", "metaLead"))
         for field, label in (
             ("problem", "问题"),
             ("optimization", "优化方法"),
             ("effects_and_limits", "效果与边界"),
         ):
-            story.append(p(f"{label}　{progress[field]}"))
-    if candidates and reviewed:
+            text = progress.get(field) or "本次尚未形成该项总结。"
+            story.append(p(f"{label}　{text}"))
+    if groups is not None:
+        for relevance, title in (
+            ("pending", "待筛选 PR"),
+            ("related", "相关背景 PR"),
+            ("excluded", "已排除 PR"),
+        ):
+            inventory = groups[relevance]
+            if not inventory:
+                continue
+            story.append(p(f"{title}（{len(inventory)} 条）", "heading"))
+            for source, metadata, progress in inventory:
+                story.append(linked_title(source["url"], source["title"]))
+                story.append(p(metadata, "metaLead"))
+                story.append(p(reader_inventory_reason(progress, relevance)))
+    if candidates and summarized:
         story.append(p("其他近期 PR", "heading"))
         story.append(p("以下为检索线索，相关性与优化结论待核查。", "meta"))
     elif candidates:
         story.append(p("以下为已找到的 PR 材料，具体优化结论待核查。", "meta"))
     for source, metadata, progress in candidates:
-        excerpt = "" if reviewed else progress.get("optimization") or source.get("summary", "")
+        excerpt = "" if summarized else progress.get("optimization") or source.get("summary", "")
         story.append(linked_title(source["url"], source["title"]))
         story.append(p(metadata, "metaLead" if excerpt else "meta"))
         if excerpt:

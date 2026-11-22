@@ -93,6 +93,16 @@ def test_query_keeps_evidence_and_validates_gap_citations(monkeypatch, gap_citat
             ],
         }
         synthesis = {
+            "prDecisions": [
+                {
+                    "sourceId": PR_ID,
+                    "relevance": "direct",
+                    "reason": "作者说明直接改变重复请求后的缓存清理路径。",
+                    "problem": "重复请求后需要清理缓存状态。",
+                    "optimization": "调整重复请求后的缓存清理。",
+                    "effects_and_limits": "本次摘录未见配对性能测试数据。",
+                }
+            ],
             "abstract": "重复请求下的缓存复用是两份来源共同涉及的问题。",
             "researchQuestions": ["重复请求可能影响哪些缓存行为？"],
             "sections": [

@@ -167,6 +167,20 @@ def test_cache_reuses_only_fresh_successful_report_and_force_refresh_bypasses(tm
     assert not reused and final["id"] != replacement["id"]
 
 
+@pytest.mark.parametrize(
+    "coverage",
+    [{"pending": 1, "direct": 1, "summarized": 1}, {"pending": 0, "direct": 2, "summarized": 1}],
+)
+def test_incomplete_pr_coverage_is_available_without_being_cached(tmp_path, coverage):
+    store = ResearchStore(tmp_path)
+    first, _ = enqueue(store)
+    partial = report("complete") | {"prCoverage": coverage, "review": {"status": "approved"}}
+    finish(store, partial)
+    assert store.artifacts(first["id"])[0]["prCoverage"] == coverage
+    second, reused = enqueue(store)
+    assert not reused and first["id"] != second["id"]
+
+
 def test_limits_apply_atomically_and_deleting_jobs_cannot_bypass_hourly_rate(tmp_path, clock):
     store = ResearchStore(tmp_path, clock=lambda: clock[0], max_active=1, max_hourly=2)
     first, _ = enqueue(store, "first")

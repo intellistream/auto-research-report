@@ -64,7 +64,16 @@ def test_pr_material_goes_directly_to_daily_prose_without_missing_paper_suppleme
             output = {"approved": True, "issues": [], "supplementQueries": [], "gapAssessments": []}
         else:
             model_calls.append("write")
-            output = {"prProgress": [progress_fields()], "gaps": []}
+            output = {
+                "prDecisions": [
+                    {
+                        **progress_fields(),
+                        "relevance": "direct",
+                        "reason": "直接复用缓存元数据，改变重复传输路径。",
+                    }
+                ],
+                "gaps": [],
+            }
         return httpx.Response(
             200,
             json={

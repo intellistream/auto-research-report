@@ -268,7 +268,89 @@ def test_reviewed_prs_precede_compact_candidates_and_mobile_content_wraps():
     assert candidate["summary"] in html_report(report)
 
 
-def test_pdf_renders_review_sources_outside_main_bibliography(tmp_path):
+def classified_report():
+    report = with_verification(workflow_report())
+    report["prProgress"][0].update(relevance="direct", relevanceReason="直接改变缓存恢复路径。")
+    for number, relevance, status, reason in (
+        (101, "direct", "metadata_only", "直接影响缓存迁移，三段总结尚未完成。"),
+        (102, "related", "metadata_only", "提供缓存迁移使用的外围工具。"),
+        (103, "excluded", "metadata_only", "仅修改无关的日志格式。"),
+        (104, "pending", "metadata_only", "相关性筛选未完成，需要人工核查。"),
+    ):
+        source = {
+            **report["pullRequests"][0],
+            "id": f"pr-{number}",
+            "number": number,
+            "title": f"Classified PR {number}",
+            "url": f"https://github.com/vllm-project/vllm/pull/{number}",
+        }
+        report["pullRequests"].append(source)
+        report["prProgress"].append(
+            {
+                "sourceId": source["id"],
+                "sourceIds": [source["id"]],
+                "title": source["title"],
+                "status": status,
+                "relevance": relevance,
+                "relevanceReason": reason,
+                "problem": f"problem-for-{number}",
+                "optimization": f"optimization-for-{number}",
+                "effects_and_limits": f"effects-for-{number}",
+            }
+        )
+    report["prCoverage"] = {
+        "fetched": 5,
+        "screened": 4,
+        "direct": 2,
+        "related": 1,
+        "excluded": 1,
+        "pending": 1,
+        "summarized": 1,
+    }
+    return report
+
+
+def test_classified_coverage_distinguishes_summarized_and_unfinished_direct_prs():
+    report = classified_report()
+    document = html_report(report)
+    assert "获取 5 条 PR 候选，已筛选 4 条" in document
+    assert "直接相关 2 条（已总结 1 条，待总结 1 条）" in document
+    assert "相关背景 1 条，已排除 1 条，待筛选 1 条" in document
+    assert document.count("<dt>问题</dt>") == 2
+    assert document.count("<dt>优化方法</dt>") == 2
+    assert document.count("<dt>效果与边界</dt>") == 2
+    assert "直接相关 · 三段总结待完成，需人工核查" in document
+    assert "problem-for-101" in document and "effects-for-101" in document
+    assert "problem-for-102" not in document and "problem-for-103" not in document
+    assert "problem-for-104" not in document
+    assert "提供缓存迁移使用的外围工具。" in document
+    assert "仅修改无关的日志格式。" in document
+    assert "相关性筛选未完成，需要人工核查。" in document
+    assert 'class="pr-inventory"' in document
+    assert document.index("Classified PR 101") < document.index("相关背景 PR")
+    assert "报告生成记录" not in document
+
+
+def test_failed_screening_keeps_pending_inventory_and_does_not_claim_full_coverage():
+    report = with_verification(workflow_report())
+    report["prProgress"][0].update(
+        status="metadata_only",
+        relevance="pending",
+        relevanceReason="本次相关性筛选未完成，需要人工核查。",
+    )
+    report["review"]["status"] = "unavailable"
+    report["prCoverage"] = {"fetched": 1, "screened": 0, "pending": 1}
+    document = html_report(report)
+    assert "获取 1 条 PR 候选，已筛选 0 条" in document
+    assert "待筛选 1 条" in document
+    assert "待筛选 PR（1 条）" in document
+    assert "本次相关性筛选未完成，需要人工核查。" in document
+    assert "<dt>问题</dt>" not in document
+    assert "统计范围为本次检索返回的 PR 候选。" in document
+
+
+@pytest.mark.parametrize("classified", [False, True])
+def test_pdf_renders_review_sources_outside_main_bibliography(tmp_path, classified):
     pytest.importorskip("reportlab")
     font = next(
         (
@@ -283,7 +365,7 @@ def test_pdf_renders_review_sources_outside_main_bibliography(tmp_path):
     )
     if font is None:
         pytest.skip("A Chinese TrueType font is required for this rendering regression")
-    report = with_verification(workflow_report())
+    report = classified_report() if classified else with_verification(workflow_report())
     output = render_pdf(report, tmp_path / "verification.pdf", font_path=font)
     assert output.read_bytes().startswith(b"%PDF-")
     assert output.stat().st_size > 1000

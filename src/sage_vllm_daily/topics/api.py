@@ -44,7 +44,7 @@ JOB_HEADERS = {"Cache-Control": "no-store"}
 MAX_REQUEST_BYTES = 2048
 CACHE_VERSION = digest(
     {
-        "version": "research-query-pr-progress-3",
+        "version": "research-query-pr-coverage-4",
         "planning": PLAN_PROMPT,
         "synthesis": SYNTHESIS_PROMPT,
         "supplement": SUPPLEMENT_PROMPT,

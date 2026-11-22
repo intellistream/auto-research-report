@@ -356,9 +356,17 @@ class ResearchStore:
         encoded = _json(report)
         sources = report.get("coverage", {}).get("sources", [])
         review = report.get("review")
+        pr_coverage = report.get("prCoverage")
         cacheable = (
             report.get("synthesisStatus") == "generated"
             and (review is None or review.get("status") == "approved")
+            and (
+                pr_coverage is None
+                or (
+                    pr_coverage.get("pending") == 0
+                    and pr_coverage.get("summarized") == pr_coverage.get("direct")
+                )
+            )
             and bool(sources)
             and all(source.get("status") in ("complete", "limited") for source in sources)
             and all(

@@ -248,6 +248,42 @@ def reader_pr_entries(report):
     return sorted(entries, key=lambda row: row[2].get("status") != "reviewed")
 
 
+def reader_pr_groups(report):
+    entries = reader_pr_entries(report)
+    classified = "prCoverage" in report or any("relevance" in row[2] for row in entries)
+    if not classified:
+        return None
+    groups = {key: [] for key in ("direct", "related", "excluded", "pending")}
+    for row in entries:
+        relevance = row[2].get("relevance", "pending")
+        groups.get(relevance, groups["pending"]).append(row)
+    return groups
+
+
+def reader_pr_coverage(groups):
+    if groups is None:
+        return None
+    fetched = sum(len(entries) for entries in groups.values())
+    pending = len(groups["pending"])
+    direct = len(groups["direct"])
+    summarized = sum(row[2].get("status") == "reviewed" for row in groups["direct"])
+    return (
+        f"本次获取 {fetched} 条 PR 候选，已筛选 {fetched - pending} 条。"
+        f"直接相关 {direct} 条（已总结 {summarized} 条，待总结 {direct - summarized} 条），"
+        f"相关背景 {len(groups['related'])} 条，已排除 {len(groups['excluded'])} 条，"
+        f"待筛选 {pending} 条。"
+    )
+
+
+def reader_inventory_reason(progress, relevance):
+    defaults = {
+        "related": "当前作为相关背景材料。",
+        "excluded": "本次判断为与研究问题无直接关联。",
+        "pending": "尚未完成相关性筛选，需要人工核查。",
+    }
+    return progress.get("relevanceReason") or defaults[relevance]
+
+
 def reader_sources(report):
     return {
         source["id"]: source
@@ -319,6 +355,8 @@ dl{margin:.75rem 0 0}
 dt{font-weight:650;color:#304e40}
 dd{margin:.15rem 0 .8rem}
 .paper,.gap,.pr-candidate{margin:1.25rem 0}
+.pr-inventory{margin:1.25rem 0}
+.pr-inventory summary{cursor:pointer;font-weight:650;color:#304e40}
 @media(max-width:600px){body{margin:1.25rem auto}h2{font-size:1.2rem}.pr-entry{padding-left:.75rem}}
 @page{size:A4;margin:20mm}
 @media print{body{max-width:none;margin:0;padding:0;font-size:10pt}nav{display:none}h2,h3,dt{break-after:avoid}a{color:inherit}.pr-entry{border-left:0;padding-left:0}}
@@ -334,28 +372,61 @@ dd{margin:.15rem 0 .8rem}
         '<section id="pull-requests"><h2>PR 进展</h2>',
     ]
     entries = reader_pr_entries(report)
-    reviewed = [row for row in entries if row[2].get("status") == "reviewed"]
-    candidates = [row for row in entries if row[2].get("status") != "reviewed"]
+    groups = reader_pr_groups(report)
+    if groups is None:
+        summarized = [row for row in entries if row[2].get("status") == "reviewed"]
+        candidates = [row for row in entries if row[2].get("status") != "reviewed"]
+    else:
+        summarized = groups["direct"]
+        candidates = []
+        chunks.append(p(reader_pr_coverage(groups), "meta"))
+        chunks.append(p("统计范围为本次检索返回的 PR 候选。", "meta"))
     if not entries:
         chunks.append(p("本次检索范围内没有可展示的 PR。"))
-    for source, metadata, progress in reviewed:
+    for source, metadata, progress in summarized:
         anchor = f' id="source-{escape(source["id"], quote=True)}"' if source.get("id") else ""
         chunks.extend(
             [
                 f'<section class="pr-entry"{anchor}>',
                 f"<h3>{source_link(source['url'], progress.get('title') or source['title'])}</h3>",
                 p(metadata, "meta"),
-                "<dl>",
             ]
         )
+        if groups is not None and progress.get("status") != "reviewed":
+            chunks.append(p("直接相关 · 三段总结待完成，需人工核查。", "meta"))
+        chunks.append("<dl>")
         for field, label in (
             ("problem", "问题"),
             ("optimization", "优化方法"),
             ("effects_and_limits", "效果与边界"),
         ):
-            chunks.append(f"<dt>{label}</dt><dd>{escape(progress[field])}</dd>")
+            text = progress.get(field) or "本次尚未形成该项总结。"
+            chunks.append(f"<dt>{label}</dt><dd>{escape(text)}</dd>")
         chunks.append("</dl></section>")
-    if candidates and reviewed:
+    if groups is not None:
+        for relevance, title in (
+            ("pending", "待筛选 PR"),
+            ("related", "相关背景 PR"),
+            ("excluded", "已排除 PR"),
+        ):
+            inventory = groups[relevance]
+            if not inventory:
+                continue
+            chunks.append(
+                f'<details class="pr-inventory"><summary>{title}（{len(inventory)} 条）</summary>'
+            )
+            for source, metadata, progress in inventory:
+                chunks.extend(
+                    [
+                        '<section class="pr-candidate">',
+                        f"<h3>{source_link(source['url'], source['title'])}</h3>",
+                        p(metadata, "meta"),
+                        p(reader_inventory_reason(progress, relevance)),
+                        "</section>",
+                    ]
+                )
+            chunks.append("</details>")
+    if candidates and summarized:
         chunks.append("<h3>其他近期 PR</h3>")
         chunks.append(p("以下为检索线索，相关性与优化结论待核查。", "meta"))
     elif candidates:
@@ -370,7 +441,7 @@ dd{margin:.15rem 0 .8rem}
             ]
         )
         excerpt = progress.get("optimization") or source.get("summary", "")
-        if excerpt and not reviewed:
+        if excerpt and not summarized:
             chunks.append(p(reader_excerpt(excerpt)))
         chunks.append("</section>")
     chunks.append('</section><section id="papers"><h2>相关论文</h2>')

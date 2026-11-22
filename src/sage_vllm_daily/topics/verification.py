@@ -84,6 +84,8 @@ def failure_diagnostic(error, stage, *, attempt=1):
         "sourceId",
         "optimization",
         "effects_and_limits",
+        "prDecisions",
+        "relevance",
     }
     details = []
     for detail in getattr(error, "details", [])[:8]:
@@ -169,6 +171,9 @@ REVIEW_PROMPT = """你是独立证据审查员，核对调研稿的每项事实�
 你只能依据随附的实际来源摘录，不能借常识替稿件补证。优先逐项对照prProgress的原有问题、
 优化方法、效果与边界，再核对gaps。兼容字段abstract、sections等存在时也须检查。
 每条PR三段只能由对应sourceId的作者说明支撑，不能借另一PR或论文的性能数字补证。
+核对prDecisions的每项直接、相关或排除判定。真实改变目标机制的兼容性、状态契约、捕获、
+回放或缓冲路径时，即便主功能更广也直接相关；仅作测试环境、继承功能或无关对照的提及应区分。
+明确的取代关系应保留理由，不能把同一改动写成两个独立进展。不能因没有性能测试而排除真实机制改动。
 判断引文是否真的支撑对应措辞，保留硬件、版本、基线、样本、时间、PR 状态与微基准/端到端口径。
 摘要和 PR 作者说明不能被说成全文审读、源码核验或复现实验；缺失来源或摘录没有写到不能证明全领域无人解决。
 Research Gap 应是本次证据支持的待验证问题，必须承认已有局部验证并给出具体可证伪的测试。
@@ -243,6 +248,14 @@ def validate_citations(candidate, sources):
                 number.unit and (number.value, number.unit) not in provided for number in written
             ):
                 raise CitationError("PR numeric claim lacks same-source measurement evidence")
+    decisions = candidate.get("prDecisions", [])
+    if decisions:
+        decision_ids = [row["sourceId"] for row in decisions]
+        if len(decision_ids) != len(set(decision_ids)) or not set(decision_ids) <= allowed:
+            raise CitationError("PR classification must preserve distinct actual source IDs")
+        direct = {row["sourceId"] for row in decisions if row["relevance"] == "direct"}
+        if direct != seen:
+            raise CitationError("Every directly relevant PR must retain its complete prose")
     return sorted(allowed)
 
 
@@ -348,6 +361,7 @@ def review_candidate(query, candidate, coverage, excerpts, model, deadline):
         ],
     }
     payload["candidate"]["prProgress"] = candidate.get("prProgress", [])
+    payload["candidate"]["prDecisions"] = candidate.get("prDecisions", [])
     # Missing server usage is estimated by UTF-8 bytes in the shared harness.
     budget = deadline.budget("topic-evidence-review", 55, 90000)
     diagnostics = []
