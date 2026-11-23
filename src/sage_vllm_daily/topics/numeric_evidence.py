@@ -19,6 +19,11 @@ _CONNECTOR = re.compile(
     r"\s*(?:降至|升至|增加到|减少到|到|至|和|及|对|to|→|->|[–—~～/、])\s*", re.I
 )
 _COUNT_FRACTION = re.compile(r"(?<![A-Za-z0-9_.])\d+/\d+(?![A-Za-z0-9_.%])")
+_TIME_PER_TOKEN = re.compile(
+    rf"(?<![A-Za-z0-9_.]){rules._VALUE}\s*"
+    r"(?P<unit>ns|us|μs|µs|ms|s|纳秒|微秒|毫秒|秒)\s*/\s*(?:tokens?|tok)(?![A-Za-z0-9_])",
+    re.I,
+)
 _MULTIPLIER_RANGE_CELL = re.compile(
     rf"(?P<low>{rules._VALUE})\s*[–—-]\s*(?P<high>{rules._VALUE})\s*(?P<unit>[x×])"
     rf"(?:\s*[,，]\s*geomean\s*(?P<mean>{rules._VALUE})\s*[x×])?",
@@ -74,7 +79,7 @@ def _metric_at(text, number):
 
 
 def _numbers(text):
-    numbers = rules._context_numbers(text, _PROFILE)
+    numbers = _per_token_units(rules._context_numbers(text, _PROFILE), text)
     count_spans = [match.span() for match in _COUNT_FRACTION.finditer(text)]
     counts = {
         index
@@ -111,12 +116,38 @@ def _numbers(text):
     return numbers
 
 
+def _per_token_units(numbers, text):
+    """Keep a literal time/token denominator instead of treating it as time."""
+    by_start = {match.start(): match for match in _TIME_PER_TOKEN.finditer(text)}
+    return [
+        replace(
+            number,
+            unit=rules._unit_name(match["unit"]) + "/token",
+            raw=match.group(),
+            end=match.end(),
+        )
+        if (match := by_start.get(number.start)) and number.end <= match.end()
+        else number
+        for number in numbers
+    ]
+
+
 def _fact(number, text, metric=None):
     metric = metric or _metric_at(text, number)
+    if metric == "tpot" and number.unit in rules._SCALES:
+        if rules._SCALES[number.unit][0] == "time":
+            number = replace(number, unit=number.unit + "/token")
     direction = rules._direction(text, metric)
     if number.unit == "%" and number.raw.startswith(("-", "−", "+")):
         direction = -1 if number.value < 0 else 1
     return _Fact(number, metric, direction)
+
+
+def _canonical(number):
+    if number.unit.endswith("/token"):
+        dimension, value = rules._canonical(replace(number, unit=number.unit[:-6]))
+        return dimension + "/output_token", value
+    return rules._canonical(number)
 
 
 def _units(text):
@@ -156,7 +187,7 @@ def _cell_numbers(cell):
 
     for value in values:
         value = re.sub(r"(?:[¹²³⁴⁵⁶⁷⁸⁹⁰†‡]+|\[\^[^\]]+\])$", "", value.strip())
-        parsed = rules.extract_numbers(value)
+        parsed = _per_token_units(rules.extract_numbers(value), value)
         if len(parsed) == 1 and parsed[0].raw == value:
             group.append(parsed[0])
         else:
@@ -213,11 +244,17 @@ def _excerpt_table_facts(body):
             if not row_metric and header and column < len(header):
                 metric = _metric(header[column]) or metric
             for number in _cell_numbers(cell):
+                if number.unit.endswith("/token") and metric != "tpot":
+                    continue
                 if not number.unit:
                     if not unit:
                         continue
                     number = replace(number, unit=unit)
-                elif unit and number.unit != unit:
+                elif (
+                    unit
+                    and number.unit != unit
+                    and not (metric == "tpot" and number.unit == unit + "/token")
+                ):
                     continue
                 yield _fact(number, label, metric)
             yield from _inline_cell_facts(cell)
@@ -254,7 +291,7 @@ def _matches(claim, source):
         and (claim.number.unit in {"%", "x"} or claim.metric in {"latency", "ttft", "tpot"})
     ):
         return False
-    if rules._canonical(claim.number) == rules._canonical(source.number):
+    if _canonical(claim.number) == _canonical(source.number):
         return not (claim.direction and source.direction and claim.direction != source.direction)
     if (
         claim.metric
@@ -275,11 +312,11 @@ def _rounded_literal_matches(claim, source):
     """Allow a coarser decimal rendering, never an arbitrary numeric tolerance."""
     if claim.decimal_places < 1 or not claim.value:
         return False
-    dimension, value = rules._canonical(source)
-    claim_dimension, scale = rules._canonical(replace(claim, value=Decimal(1)))
+    dimension, value = _canonical(source)
+    claim_dimension, scale = _canonical(replace(claim, value=Decimal(1)))
     if dimension != claim_dimension:
         return False
-    source_scale = rules._canonical(replace(source, value=Decimal(1)))[1]
+    source_scale = _canonical(replace(source, value=Decimal(1)))[1]
     quantum = Decimal(1).scaleb(-claim.decimal_places)
     source_quantum = source_scale * Decimal(1).scaleb(-source.decimal_places)
     if quantum * scale <= source_quantum:

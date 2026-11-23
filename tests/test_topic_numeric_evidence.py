@@ -58,6 +58,19 @@ SOURCE_69321 = """| inputs | PR / main | `num_warps=8` / main |
 |---|---|---|
 | bf16 with fp8 KV cache (28 shapes) | 1.30–6.92×, geomean 2.88× | 1.24–3.28×, geomean 1.96× |
 """
+# Public author measurements, vllm-project/vllm-ascend#22045, fetched 2026-11-23.
+SOURCE_22045 = """A3 Qwen/Qwen3.6-35B-A3B PD Disaggregation, Dflash, num_speculative_tokens=7:
+Scenario | Configuration | Max Running Concurrency | Request Throughput | Throughput Gain | Average TTFT | TTFT Ratio | Output Throughput | Output Gain | Average TPOT | TPOT Ratio
+-- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- |
+20K/200 | Baseline | 9 | 0.556 req/s | 1.00× | 106420 ms | 1.00× | 111.28 tokens/s | 1.00× | 69.87 ms/token | 1.00× |
+20K/200 | SSM | 29 | 0.916 req/s | 1.65× | 69410 ms | 0.65× | 183.21 tokens/s | 1.65× | 78.70 ms/token | 1.12× |
+
+A5 950DT Qwen/Qwen3.6-35B-A3B 20K/200 PD Disaggregation, Dflash, num_speculative_tokens=7:
+Configuration | max-num-seqs | Average TTFT | TTFT Ratio | Average TPOT | TPOT Ratio | Average E2E | E2E Ratio | Output Throughput | Output Gain |
+-- | -- | -- | -- | -- | -- | -- | -- | -- | -- |
+Baseline | 128 | 3.240 s | 1.00× | 53.5 ms/token | 1.00× | 13.893 s | 1.00× | 1185.37 tokens/s | 1.00× |
+SSM | 128 | 3.748 s | 1.16× | 51.7 ms/token | 0.97× | 14.037 s | 1.01× | 1518.29 tokens/s | 1.28× |
+"""
 
 
 @pytest.mark.parametrize(
@@ -177,3 +190,46 @@ def test_measurements_cannot_borrow_another_pr_or_its_title():
     }
     assert unsupported_numeric_fields(prose, first) == ["effects_and_limits"]
     assert unsupported_numeric_fields(prose, second) == []
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [
+        "A3对照中平均TPOT由69.87 ms/token变为78.70 ms/token。",
+        "A3对照中平均TPOT由69.87升至78.70毫秒。",
+        "A5对照中平均TPOT为53.5对51.7 ms/token。",
+        "A5对照中平均TPOT为0.0535对0.0517秒/token。",
+    ],
+)
+def test_recoverssm_tpot_cells_preserve_the_per_output_token_unit(effect):
+    assert unsupported(SOURCE_22045, effect) == []
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [
+        "平均TTFT为69.87 ms。",
+        "平均请求时延为78.70 ms。",
+        "输出吞吐为69.87 tokens/s。",
+        "平均TPOT为106420 ms/token。",
+        "平均TPOT为111.28 ms/token。",
+        "平均TPOT为13.893秒/token。",
+    ],
+)
+def test_recoverssm_tpot_cannot_borrow_a_value_from_another_metric(effect):
+    assert unsupported(SOURCE_22045, effect) == ["effects_and_limits"]
+
+
+@pytest.mark.parametrize("label", ["TPOT", "Average TPOT", "TPOT (us/token)"])
+def test_explicit_tpot_rows_and_columns_accept_microseconds_per_token(label):
+    row = f"| Metric | Before | After |\n|---|---|---|\n| {label} | 70 us/token | 65 us/token |"
+    column = f"| Workload | {label} | Latency (ms) |\n|---|---|---|\n| test | 70 us/token | 65 |"
+    assert unsupported(row, "TPOT由0.07降至0.065毫秒/token。") == []
+    assert unsupported(column, "TPOT为0.07毫秒/token。") == []
+    assert unsupported(column, "TPOT为65毫秒/token。") == ["effects_and_limits"]
+
+
+@pytest.mark.parametrize("label", ["Latency", "Throughput", "TTFT", "Unnamed"])
+def test_time_per_token_without_an_explicit_tpot_label_cannot_support_tpot(label):
+    source = f"| Metric | Value |\n|---|---|\n| {label} | 69.87 ms/token |"
+    assert unsupported(source, "TPOT为69.87 ms/token。") == ["effects_and_limits"]

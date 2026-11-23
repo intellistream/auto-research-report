@@ -171,7 +171,7 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
             "summarized": 12,
         }
         assert report["review"]["status"] == "approved"
-        assert len(reviews) == 3
+        assert len(reviews) == len(sources)
         assert all(
             len(review["requiredPRIds"]) <= verification.PR_REVIEW_BATCH_SIZE for review in reviews
         )
@@ -328,7 +328,7 @@ def test_timed_out_review_batch_keeps_neighbor_signatures_and_bounded_context(mo
         calls.append(scoped)
         assert budget.max_seconds <= 30
         assert len(scoped["requiredPRIds"]) <= verification.PR_REVIEW_BATCH_SIZE
-        if len(calls) == 1:
+        if scoped["requiredPRIds"] == [sources[0]["id"]]:
             assert sources[9]["id"] in {row["id"] for row in scoped["evidence"]}
             assert sources[9]["id"] not in scoped["requiredPRIds"]
             raise BudgetExceeded("seconds", budget.used)
@@ -358,15 +358,14 @@ def test_timed_out_review_batch_keeps_neighbor_signatures_and_bounded_context(mo
         object(),
         verification.Deadline(),
     )
-    assert len(calls) == 3
+    assert len(calls) == len(sources)
     assert not result["approved"] and result["supplementQueries"] == []
     assert [batch["status"] for batch in result["_reviewBatches"]] == [
         "pending",
-        "complete",
-        "complete",
+        *["complete"] * (len(sources) - 1),
     ]
     signed = {row["sourceId"] for row in result["prAssessments"] if row["verdict"] == "supported"}
-    assert signed == {row["id"] for row in sources[6:]}
+    assert signed == {row["id"] for row in sources[1:]}
     pending = [row for row in result["prAssessments"] if row["verdict"] == "needs_evidence"]
-    assert len(pending) == 6 and all(row["relevanceSupported"] is None for row in pending)
+    assert len(pending) == 1 and all(row["relevanceSupported"] is None for row in pending)
     assert result["_diagnostics"][0]["code"] == "step_timeout"

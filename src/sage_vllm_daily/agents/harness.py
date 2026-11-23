@@ -17,6 +17,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import RLock
 from typing import Any, Callable, Literal, TypeVar
 from uuid import uuid4
 
@@ -192,42 +193,52 @@ class Trace:
     """
 
     def __init__(self, *, secrets: tuple[str, ...] = ()):
+        self._lock = RLock()
         self._secrets = {secret for secret in secrets if secret}
         self._records: list[dict] = []
 
     def add_secret(self, secret: str) -> None:
         if secret:
-            self._secrets.add(secret)
-            self._records = [self.clean(record) for record in self._records]
+            with self._lock:
+                self._secrets.add(secret)
+                self._records = [self._clean(record) for record in self._records]
 
     def contains_secret(self, value: Any) -> bool:
+        with self._lock:
+            return self._contains_secret(value)
+
+    def _contains_secret(self, value: Any) -> bool:
         if isinstance(value, dict):
             return any(
-                self.contains_secret(key) or self.contains_secret(item)
+                self._contains_secret(key) or self._contains_secret(item)
                 for key, item in value.items()
             )
         if isinstance(value, (list, tuple)):
-            return any(self.contains_secret(item) for item in value)
+            return any(self._contains_secret(item) for item in value)
         if isinstance(value, str):
             return any(secret in html.unescape(value) for secret in self._secrets)
         return False
 
     def clean(self, value: Any) -> Any:
+        with self._lock:
+            return self._clean(value)
+
+    def _clean(self, value: Any) -> Any:
         if isinstance(value, dict):
             return {
-                self.clean(str(key)): (
+                self._clean(str(key)): (
                     "[redacted]"
                     if re.search(
                         r"authorization|headers|api.?key|secret|password|credential|access.?token|^token$",
                         str(key),
                         re.I,
                     )
-                    else self.clean(item)
+                    else self._clean(item)
                 )
                 for key, item in value.items()
             }
         if isinstance(value, (list, tuple)):
-            return [self.clean(item) for item in value]
+            return [self._clean(item) for item in value]
         if isinstance(value, str):
             for secret in sorted(self._secrets, key=len, reverse=True):
                 value = value.replace(secret, "[redacted]")
@@ -237,14 +248,18 @@ class Trace:
 
     @property
     def records(self) -> list[dict]:
-        return [self.clean(record) for record in self._records]
+        with self._lock:
+            return [self._clean(record) for record in self._records]
 
     def record(self, **metadata) -> int:
-        self._records.append(self.clean({"step": len(self._records) + 1, **metadata}))
-        return len(self._records) - 1
+        with self._lock:
+            index = len(self._records)
+            self._records.append(self._clean({"step": index + 1, **metadata}))
+            return index
 
     def status(self, index: int, status: str) -> None:
-        self._records[index]["status"] = status
+        with self._lock:
+            self._records[index]["status"] = status
 
     def to_jsonl(self) -> str:
         return "".join(

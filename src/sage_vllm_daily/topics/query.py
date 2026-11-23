@@ -145,6 +145,7 @@ related表示有具体背景关联但未直接改变该机制；excluded表示�
 effects_and_limits写作者报告的效果、测试条件和适用边界。每段一句，建议20–80字。
 效果段只选择同一实验设置的一组代表性结果，保留比较臂和必要限制；不要为罗列全部测试而混合条件。
 CPU调度器复现与硬件端到端测量分别看待；未命中或通过数量必须属于所引用的同一实验，不能跨表拼接。
+测试状态准确翻译：deselected是“未选中”，skipped是“跳过”，errors是“错误”；不能把未执行项目说成通过或取消。
 direct必须填写上述三字段，related和excluded将三字段留空。不得把多个PR混为一项或推测未说明的收益。
 若来源只陈述新增支持而没有明确描述旧缺陷，problem写“本次目标是为……提供……”，忠实说明适配目标；
 不能由新增支持反推旧实现存在故障、不可用或性能差。方法未详述时如实标明。
@@ -513,6 +514,11 @@ def _normalize_batch(result, sources, required_ids):
     received = [row["sourceId"] for row in decisions]
     if len(received) != len(set(received)) or set(received) != expected:
         raise CitationError("Every supplied PR must receive exactly one relevance decision")
+    supplied = result.get("prProgress", [])
+    prose_ids = [row["sourceId"] for row in supplied]
+    if len(prose_ids) != len(set(prose_ids)) or not set(prose_ids) <= expected:
+        raise CitationError("Supplied PR prose must preserve distinct actual source IDs")
+    supplied_prose = {row["sourceId"]: row for row in supplied}
     direct = {row["sourceId"] for row in decisions if row["relevance"] == "direct"}
     if not set(required_ids) <= direct:
         raise CitationError("Revision must retain every previously direct PR")
@@ -521,6 +527,17 @@ def _normalize_batch(result, sources, required_ids):
     by_id = {source["id"]: source for source in _evidence_excerpts(sources)}
     for row in decisions:
         if row["relevance"] == "direct":
+            for field in PROSE_FIELDS:
+                if not row.get(field) and row["sourceId"] in supplied_prose:
+                    row[field] = supplied_prose[row["sourceId"]][field]
+                    local_repairs.append(
+                        {
+                            "stage": "synthesizing",
+                            "code": "pr_prose_recovered",
+                            "sourceId": row["sourceId"],
+                            "field": field,
+                        }
+                    )
             for field in _unavailable_pr_fields(row):
                 row[field] = PR_FIELD_FALLBACKS[field]
                 local_repairs.append(
@@ -1011,7 +1028,8 @@ class _ResearchWorkflow:
         fresh_objections = {
             source_id
             for issue in result["issues"]
-            if issue["kind"] in {"unsupported_claim", "scope_mismatch", "citation_error"}
+            if issue.get("scope") != "gaps"
+            and issue["kind"] in {"unsupported_claim", "scope_mismatch", "citation_error"}
             for source_id in issue["sourceIds"]
         }
         for row in retained_prs:
@@ -1151,6 +1169,7 @@ class _ResearchWorkflow:
         challenged = {
             source_id
             for issue in [*review["issues"], *result["issues"]]
+            if issue.get("scope") != "gaps"
             for source_id in issue["sourceIds"]
         }
         reused = []
@@ -1190,7 +1209,8 @@ class _ResearchWorkflow:
         unavailable.update(
             source_id
             for issue in review.get("issues", [])
-            if issue["kind"] in {"unsupported_claim", "scope_mismatch", "citation_error"}
+            if issue.get("scope") != "gaps"
+            and issue["kind"] in {"unsupported_claim", "scope_mismatch", "citation_error"}
             for source_id in issue["sourceIds"]
         )
         signed = {
@@ -1291,7 +1311,12 @@ class _ResearchWorkflow:
             for row in review.get("prAssessments", [])
             if row["verdict"] != "supported" or row["relevanceSupported"] is not True
         }
-        targets.update(source_id for issue in issues for source_id in issue["sourceIds"])
+        targets.update(
+            source_id
+            for issue in issues
+            if issue.get("scope") != "gaps"
+            for source_id in issue["sourceIds"]
+        )
         targets.update(
             source["id"]
             for source in self.evidence
@@ -1314,7 +1339,12 @@ class _ResearchWorkflow:
                     self.model,
                     self.deadline,
                     previous=candidate,
-                    issues=issues,
+                    issues=[
+                        issue
+                        for issue in issues
+                        if issue.get("scope") != "gaps"
+                        and (not issue["sourceIds"] or set(issue["sourceIds"]) & set(source_ids))
+                    ],
                     include_gaps=False,
                 )
                 for field in ("prDecisions", "prProgress"):
@@ -1593,7 +1623,7 @@ def run_query(
             "provider": getattr(model_config, "provider", None),
             "model": getattr(model_config, "model", None),
             "status": report["synthesisStatus"],
-            "evidenceVersion": "topic-query-pr-evidence-repair-v9",
+            "evidenceVersion": "topic-query-pr-evidence-repair-v11",
         }
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}

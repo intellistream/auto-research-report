@@ -229,7 +229,19 @@ def test_rejected_gap_is_removed_without_rewriting_good_prs(monkeypatch):
     monkeypatch.setattr(
         query, "_write_batch", lambda *a, **kw: pytest.fail("No PR needs rewriting")
     )
-    revised = state._revise(candidate, checked, [])
+    revised = state._revise(
+        candidate,
+        checked,
+        [
+            {
+                "kind": "overstated_gap",
+                "scope": "gaps",
+                "claim": "不充分假设。",
+                "reason": "来源不足以支持这个假设。",
+                "sourceIds": [sources[0]["id"]],
+            }
+        ],
+    )
     assert revised["prProgress"] == candidate["prProgress"]
     assert revised["gaps"] == []
 
@@ -327,6 +339,36 @@ def test_model_approval_cannot_turn_a_program_placeholder_into_a_summary(monkeyp
     assert checked["issues"][-1]["sourceIds"] == [sources[0]["id"]]
 
 
+def test_valid_separate_prose_is_not_discarded_when_decision_fields_are_empty():
+    sources = [source(701)]
+    candidate = query.Synthesis(
+        prDecisions=[
+            {"sourceId": sources[0]["id"], "relevance": "direct", "reason": "直接改变缓存路径。"}
+        ],
+        prProgress=[prose(sources[0]["id"])],
+    ).model_dump()
+    result = query._normalize_batch(candidate, sources, [])
+    assert result["prProgress"] == [prose(sources[0]["id"])]
+    assert [row["code"] for row in result["_localRepairs"]] == ["pr_prose_recovered"] * 3
+    verification.validate_citations(result, sources)
+
+
+def test_separate_prose_still_requires_a_matching_source_and_supported_numbers():
+    sources = [source(701)]
+    candidate = query.Synthesis(
+        prDecisions=[{"sourceId": sources[0]["id"], "relevance": "direct", "reason": "缓存路径。"}],
+        prProgress=[prose("pr-vllm-702")],
+    ).model_dump()
+    with pytest.raises(verification.CitationError, match="actual source"):
+        query._normalize_batch(candidate, sources, [])
+    candidate["prProgress"] = [prose(sources[0]["id"], "时延为99 ms。")]
+    result = query._normalize_batch(candidate, sources, [])
+    assert (
+        result["prProgress"][0]["effects_and_limits"]
+        == query.PR_FIELD_FALLBACKS["effects_and_limits"]
+    )
+
+
 def test_publication_counts_no_placeholder_even_if_given_a_bad_approval():
     sources = [source(701)]
     candidate = draft(sources)
@@ -383,7 +425,8 @@ def test_changed_context_requires_fresh_review_of_all_prs(monkeypatch):
     assert state.checks[-1]["reusedPRIds"] == []
 
 
-def test_fresh_objection_revokes_a_cached_pr_signature(monkeypatch):
+@pytest.mark.parametrize("issue_scope", ["pr", "gaps"])
+def test_fresh_objection_revokes_only_the_signature_it_actually_reviews(monkeypatch, issue_scope):
     sources = [source(701), source(702)]
     candidate = draft(sources)
     state = workflow(sources)
@@ -402,17 +445,22 @@ def test_fresh_objection_revokes_a_cached_pr_signature(monkeypatch):
                 "claim": "PR701的优化陈述。",
                 "reason": "本轮核查发现该陈述缺少来源支撑。",
                 "sourceIds": [sources[0]["id"]],
+                "scope": issue_scope,
             }
         ]
         return checked
 
     monkeypatch.setattr(query, "review_candidate", check)
     checked = state._review(candidate)
-    assert checked["prAssessments"][-1]["verdict"] == "needs_evidence"
-    assert state.checks[-1]["reusedPRIds"] == []
+    assert checked["prAssessments"][-1]["verdict"] == (
+        "needs_evidence" if issue_scope == "pr" else "supported"
+    )
+    assert state.checks[-1]["reusedPRIds"] == ([] if issue_scope == "pr" else [sources[0]["id"]])
     result = state._publish_supported(candidate, checked)
-    assert [row["sourceId"] for row in result["prProgress"]] == [sources[1]["id"]]
-    assert result["pendingPRIds"] == [sources[0]["id"]]
+    assert {row["sourceId"] for row in result["prProgress"]} == (
+        {sources[1]["id"]} if issue_scope == "pr" else {row["id"] for row in sources}
+    )
+    assert result["pendingPRIds"] == ([sources[0]["id"]] if issue_scope == "pr" else [])
 
 
 @pytest.mark.parametrize("last_pass", [True, False])
