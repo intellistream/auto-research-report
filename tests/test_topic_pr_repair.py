@@ -102,6 +102,9 @@ def test_numeric_failure_gets_one_same_source_field_correction(repair_kind):
             payload = json.JSONDecoder().raw_decode(content[content.index("{") :])[0]
             assert payload["expectedPRIds"] == [sources[1]["id"]]
             assert [row["id"] for row in payload["evidence"]] == [sources[1]["id"]]
+            assert "20 ms" not in payload["previousDraft"][0]["effects_and_limits"]
+            assert "已撤回" in payload["previousDraft"][0]["effects_and_limits"]
+            assert payload["previousDraft"][0]["problem"] == prose(sources[1]["id"])["problem"]
             fixed = prose(sources[1]["id"])
             fixed["problem"] = "这段未被标记，不应覆盖原有问题。"
             if repair_kind in {"invented_number", "qualitative"}:

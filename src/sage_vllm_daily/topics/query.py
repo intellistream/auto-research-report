@@ -26,6 +26,7 @@ from sage_vllm_daily.review.rules import extract_numbers
 
 from .pr_evidence import pr_excerpt
 from .reports import digest
+from .research_agent import AGENT_VERSION, synthesize_research
 from .verification import (
     MAX_SUPPLEMENT_ROUNDS,
     PROSE_FIELDS,
@@ -158,6 +159,7 @@ direct必须填写上述三字段，related和excluded将三字段留空。不�
 尽量照录来源数字的精度，避免擅自四舍五入；不计算来源未报告的收益百分比。
 读表时同时核对表头、行名、单位、比较顺序和紧邻测试条件；不要串用不同表或不同配置的数字。
 MTP与无投机解码、BF16与C8、开启与关闭等比较臂必须明确区分；失败或未完成不能当成零时延。
+Base graph→MTP graph的测量必须在效果句写出无MTP基线与启用MTP两臂，不能只写MTP K和ACLGraph配置，不能单独归因于本PR其他重构。
 重基前候选的结果只能标为该候选上的作者测试，不能宣称最新提交已获得同样验证。
 优先给出少量有明确口径的数字；数字口径不完整时仍须用中文说明已知机制、已报告的测试和缺失的条件，
 不要用“本摘要省略量化表述”“见原PR”替代整段总结，也不要将未采用某组数字说成原PR未测试。
@@ -178,6 +180,7 @@ PR_FIELD_REPAIR_PROMPT = """修正同一PR中文总结中未通过程序校验�
 每个expectedPRIds恰好返回一项prProgress，包含sourceId、problem、optimization、effects_and_limits。
 只依据对应sourceId的作者说明，不能借其他PR的数字或靠常识补证。failedFields指出需要修复的字段。
 核对表头、行名、单位、比较臂和测试条件；只引用能在同一来源中定位、口径明确的数字。
+来源若比较Base graph与MTP graph，效果句必须写明无MTP基线对启用MTP；不能当作其他重构开关的独立A/B收益。
 无法准确转述某个数字时删除该数字，用有据的机制、实际测试及适用条件完成中文总结；
 不得改成“待核查”“省略量化表述”“见原PR”等空白占位，也不能把省略数字说成作者没有测试。
 来源只说明新增能力时，以“本次目标是……”描述目标，不虚构旧缺陷。
@@ -584,7 +587,16 @@ def _repair_pr_fields(
         "expectedPRIds": sorted(failed),
         "evidence": [excerpts[source_id] for source_id in failed],
         "failedFields": failed,
-        "previousDraft": [originals[source_id] for source_id in failed],
+        "previousDraft": [
+            {
+                **originals[source_id],
+                **{
+                    field: "[该字段已撤回；只根据对应来源重新整理，不继承旧结论。]"
+                    for field in fields
+                },
+            }
+            for source_id, fields in failed.items()
+        ],
     }
     instruction = PR_FIELD_REPAIR_PROMPT
     if qualitative_only:
@@ -1378,8 +1390,17 @@ class _ResearchWorkflow:
         validate_citations(revised, _evidence_excerpts(self.evidence))
         return revised
 
-    def run(self, terms):
+    def collect(self, terms):
+        self.deadline.check()
         self._collect(terms)
+        return terms
+
+    def run(self, terms):
+        self.collect(terms)
+        return self.run_collected(terms)
+
+    def run_collected(self, terms):
+        self.deadline.check()
         if self.model is None:
             self.stop_reason = "model_unavailable"
             return None
@@ -1573,8 +1594,8 @@ def run_query(
     owned_model = None
     if model is None:
         try:
-            config = ModelConfig.for_report(backend or os.getenv("SAGE_DAILY_BACKEND"))
-            owned_model = model = LLMClient(replace(config, timeout_seconds=65, max_tokens=5000))
+            config = ModelConfig.for_research(backend)
+            owned_model = model = LLMClient(replace(config, timeout_seconds=65, max_tokens=6500))
         except ValueError:
             pass
 
@@ -1597,14 +1618,48 @@ def run_query(
                 end=end,
                 repositories=repositories,
                 token=token,
-                deadline=deadline,
+                deadline=Deadline(max_seconds * 0.60),
                 progress=progress,
             )
+            synthesis_receipt = {}
+            workflow.deadline.expires = min(workflow.deadline.expires, deadline.expires)
+
+            def read_and_synthesize(candidate):
+                nonlocal synthesis_receipt
+                signed = {row["sourceId"] for row in (candidate or {}).get("prProgress", [])}
+                sources = [
+                    source
+                    for source in workflow.evidence
+                    if not source.get("repository") or source["id"] in signed
+                ]
+                overview, synthesis_receipt = synthesize_research(
+                    query, workflow.coverage, sources, model, deadline, progress=progress
+                )
+                if not overview:
+                    return candidate
+                result = candidate or Synthesis().model_dump()
+                result.update(overview)
+                bindings = {row["id"]: row for row in result.get("references", [])}
+                for source in sources:
+                    if source["id"] in synthesis_receipt["readSourceIds"]:
+                        bindings[source["id"]] = {
+                            key: source[key] for key in ("id", "title", "url", "evidenceLevel")
+                        }
+                result["references"] = list(bindings.values())
+                validate_citations(result, _evidence_excerpts(workflow.evidence))
+                workflow.publication_check = citation_receipt(result)
+                return result
+
             try:
-                synthesis = workflow.run(terms)
+                from .agent_runtime import run_research_graph
+
+                synthesis, runtime_receipt = run_research_graph(
+                    workflow, terms, synthesis=read_and_synthesize
+                )
             except ResearchDeadline:
                 workflow.stop_reason = "deadline"
                 synthesis = None
+                runtime_receipt = {"engine": "SAGE", "status": "deadline"}
         report = _assemble_report(
             query,
             days,
@@ -1615,6 +1670,19 @@ def run_query(
             pr_decisions=workflow.pr_decisions,
         )
         report.update(workflow.receipts())
+        report["researchSynthesis"] = synthesis_receipt or {"status": "unavailable"}
+        report["researchProcess"]["runtime"] = runtime_receipt
+        report["researchProcess"]["elapsedSeconds"] = round(time.monotonic() - deadline.started, 3)
+        report["researchProcess"]["deadlineSeconds"] = deadline.seconds
+        report["researchProcess"]["version"] = 3
+        if report["researchSynthesis"]["status"] == "approved":
+            report["methodology"]["synthesis"] = (
+                "阅读归档作者说明与论文摘要，综合机制、借鉴前提和阅读路线，并单独审查修订。"
+            )
+        else:
+            report["limitations"].append(
+                "研究综合尚未通过独立检查；本次保留已核查的条目与原始材料。"
+            )
         if report["review"]["status"] != "approved":
             report["limitations"].append(report["review"]["notice"])
         model_config = getattr(model, "config", None)
@@ -1623,7 +1691,7 @@ def run_query(
             "provider": getattr(model_config, "provider", None),
             "model": getattr(model_config, "model", None),
             "status": report["synthesisStatus"],
-            "evidenceVersion": "topic-query-pr-evidence-repair-v11",
+            "evidenceVersion": AGENT_VERSION,
         }
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}

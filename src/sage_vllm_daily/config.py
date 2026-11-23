@@ -1,7 +1,8 @@
 """Explicit backend selection; credentials remain in the environment."""
 
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 BACKENDS = {
@@ -40,6 +41,15 @@ class ModelConfig:
         if self.provider == "opencode-go":
             return "OPENCODE_GO_API_KEY"
         return "LONGCAT_API_KEY" if self.provider == "longcat" else "SAGE_CODEX_API_KEY"
+
+    @classmethod
+    def for_research(cls, backend: str | None = None):
+        selected = backend or os.getenv("RESEARCH_MODEL_BACKEND", "opencode-go")
+        config = cls.for_report(selected)
+        model = os.getenv("RESEARCH_MODEL", config.model).strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", model):
+            raise ValueError("Invalid research model name")
+        return replace(config, model=model)
 
     @classmethod
     def for_report(cls, backend: str | None = None):
@@ -121,6 +131,14 @@ def _model_proxy() -> str | None:
     except ValueError:
         raise ValueError("Model proxy port is invalid") from None
     return proxy
+
+
+def research_review_model(config: ModelConfig) -> str:
+    default = "deepseek-v4-pro" if config.provider == "opencode-go" else config.model
+    model = os.getenv("RESEARCH_REVIEW_MODEL", default).strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", model):
+        raise ValueError("Invalid research review model name")
+    return model
 
 
 def personal_api_key(config: ModelConfig | None = None) -> str:

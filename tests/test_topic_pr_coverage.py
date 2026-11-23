@@ -11,6 +11,8 @@ from sage_vllm_daily.agents.harness import BudgetExceeded, LLMClient
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics import query, verification
 
+pytestmark = pytest.mark.usefixtures("legacy_topic_pipeline")
+
 
 def pr_sources(repository, count=8):
     return [

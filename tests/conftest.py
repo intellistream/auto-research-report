@@ -26,6 +26,16 @@ def annotation():
 
 
 @pytest.fixture
+def legacy_topic_pipeline(monkeypatch):
+    """Keep original PR workflow tests independent of the separately tested reader."""
+    from sage_vllm_daily.topics import query
+
+    monkeypatch.setattr(
+        query, "synthesize_research", lambda *args, **kwargs: ({}, {"status": "unavailable"})
+    )
+
+
+@pytest.fixture
 def card_graph_runner(monkeypatch):
     """Run the production wiring, optionally injecting the same reference agents."""
     from sage.foundation import BatchFunction, SinkFunction

@@ -10,6 +10,8 @@ from sage_vllm_daily.topics import query, verification
 from sage_vllm_daily.topics.pdf import render_pdf
 from sage_vllm_daily.topics.reports import html_report, query_process_sections
 
+pytestmark = pytest.mark.usefixtures("legacy_topic_pipeline")
+
 
 def workflow_report():
     paper = {

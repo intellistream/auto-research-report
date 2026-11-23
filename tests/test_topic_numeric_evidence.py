@@ -16,6 +16,20 @@ def unsupported(source, effect):
     )
 
 
+def test_graph_throughput_comparison_preserves_mtp_treatment_and_base_arm():
+    source = "**Base graph → MTP graph**: C1 37.924→82.598 tok/s; C4 124.784→211.831 tok/s."
+    assert unsupported(source, "MTP K=5配置下ACLGraph吞吐从37.924升至82.598 tok/s。") == [
+        "effects_and_limits"
+    ]
+    assert (
+        unsupported(
+            source,
+            "无MTP的Base graph对启用MTP graph，吞吐从37.924升至82.598 tok/s；不能单独归因于权重共享重构。",
+        )
+        == []
+    )
+
+
 # Verbatim measurement excerpts from job 670015fd-c5bc-4b36-9ee6-365171e60f23.
 # The headers can be missing because pr_excerpt retains selected result rows.
 SOURCE_66027 = """Prefill, TTFT (s) of a single needle-in-a-haystack request, median of 3 seeds:

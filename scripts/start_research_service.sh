@@ -27,7 +27,13 @@ chown researchquery:researchquery "$service_root/config/service.json"
 chmod 700 "$service_root/data"
 chmod 600 "$service_root/config/service.json"
 
+runuser -u researchquery -- "$service_python" -I -B -c \
+    'from sage.foundation import BatchFunction, MapFunction, SinkFunction; from sage.runtime import LocalEnvironment, StopSignal'
+install -m 600 "$service_root/current/deploy/research/supervisord.conf" "$service_config"
+
 if env -u PYTHONPATH "$service_control" -c "$service_config" pid >/dev/null 2>&1; then
+    env -u PYTHONPATH "$service_control" -c "$service_config" reread >/dev/null
+    env -u PYTHONPATH "$service_control" -c "$service_config" update >/dev/null
     if ! env -u PYTHONPATH "$service_control" -c "$service_config" status research-api \
         | grep -q 'RUNNING'; then
         env -u PYTHONPATH "$service_control" -c "$service_config" start research-api >/dev/null

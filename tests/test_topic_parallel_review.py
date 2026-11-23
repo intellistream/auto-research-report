@@ -114,7 +114,8 @@ def test_review_reaches_three_workers_and_merges_in_source_order(monkeypatch):
     assert result["approved"]
     assert [row["sourceId"] for row in result["prAssessments"]] == ids
     assert [row["sourceIds"] for row in result["_reviewBatches"]] == [[value] for value in ids]
-    assert verification.WORKFLOW_SECONDS == 220
+    # Keep the original per-PR 30-second cap while reserving time for the reader.
+    assert verification.WORKFLOW_SECONDS == 360
 
 
 @pytest.mark.parametrize("failure", ["transport", "deadline", "wrong_source"])

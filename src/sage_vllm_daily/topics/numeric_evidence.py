@@ -327,14 +327,33 @@ def _rounded_literal_matches(claim, source):
 def unsupported_fields(progress, source, fields):
     body = _CODE.sub("", source.get("summary", ""))
     facts = list(_source_facts(body))
+    graph_pair_numbers = {
+        _canonical(number)
+        for line in body.replace("**", "").splitlines()
+        if re.search(r"\bbase\s+graph\b.{0,30}\bMTP\s+graph\b", line, re.I)
+        for number in _numbers(line)
+        if number.unit
+    }
     unsupported = []
     for field in fields:
-        claims = (
+        claims = [
             _fact(number, sentence)
             for sentence in rules._assertions(progress[field], _PROFILE)
             for number in _numbers(sentence)
             if number.unit
+        ]
+        text = progress[field]
+        graph_pair = any(_canonical(claim.number) in graph_pair_numbers for claim in claims)
+        omitted_arms = graph_pair and not (
+            re.search(r"(?<![A-Za-z])MTP(?![A-Za-z])|多.?token预测|投机解码", text, re.I)
+            and re.search(
+                r"(?<![A-Za-z])base(?![A-Za-z])|无\s*MTP|无投机|非投机|不启用|未启用|关闭",
+                text,
+                re.I,
+            )
         )
-        if any(not any(_matches(claim, fact) for fact in facts) for claim in claims):
+        if omitted_arms or any(
+            not any(_matches(claim, fact) for fact in facts) for claim in claims
+        ):
             unsupported.append(field)
     return unsupported

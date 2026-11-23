@@ -15,7 +15,7 @@ import math
 import re
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import RLock
 from typing import Any, Callable, Literal, TypeVar
@@ -374,6 +374,18 @@ class LLMClient:
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
+
+    def with_role_model(self, role: Role, model: str) -> "LLMClient":
+        """Borrow this transport and audit trace with an independent role model."""
+        roles = dict(self.roles)
+        roles[role] = replace(roles[role], model=model)
+        return LLMClient(
+            replace(self.config, model=model),
+            client=self._client,
+            api_key=self._key,
+            roles=roles,
+            trace=self.trace,
+        )
 
     def __enter__(self):
         return self

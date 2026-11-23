@@ -14,7 +14,7 @@ from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.daily_report.prose import PROSE_FIELDS
 
 MAX_SUPPLEMENT_ROUNDS = 2
-WORKFLOW_SECONDS = 220
+WORKFLOW_SECONDS = 360
 PR_REVIEW_BATCH_SIZE = 1
 PR_REVIEW_WORKERS = 3
 GAP_REVIEW_CONTEXT_LIMIT = 6
@@ -202,6 +202,7 @@ related或excluded的判定有据时也可supported。relevanceSupported只评�
 对于明确相关但说明稀少的WIP，三段如实注明“本次摘录未展开具体机制”或“本次摘录未见测试数据”
 是有据的边界表述，应独立评价；不要求为填满三段而补写机制或收益。
 判断引文是否真的支撑对应措辞，保留硬件、版本、基线、样本、时间、PR 状态与微基准/端到端口径。
+逐项核对效果段每组数字紧邻的条件：cold与host-hit是否用同一种draft；块数与并发测试是否同为MTP或同为无投机；SQ full、完成数与长稳测试是否属于同一提示长度、请求数与并发。不能让段首一组配置统辖来源中的其他实验。对比包含启用MTP时，不得单独归因于embedding共享等联合改动。
 特别核对“仅”“全部”“开关均”等强限定：来源的 A+B 容量不能简写为“仅 A”；
 只在一个配置披露的样本量或批量测试，不得套用到另一个配置。保留“未量化”等决定适用范围的限定。
 摘要和 PR 作者说明不能被说成全文审读、源码核验或复现实验；缺失来源或摘录没有写到不能证明全领域无人解决。

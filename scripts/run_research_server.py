@@ -11,6 +11,8 @@ CONFIG_KEYS = {
     "RESEARCH_DATA_DIR",
     "RESEARCH_WEB_DIR",
     "RESEARCH_MODEL_BACKEND",
+    "RESEARCH_MODEL",
+    "RESEARCH_REVIEW_MODEL",
     "RESEARCH_ALLOWED_ORIGINS",
     "RESEARCH_PUBLIC_MODE",
     "TOPIC_PDF_FONT",
@@ -84,7 +86,7 @@ def main():
             "--timeout-keep-alive",
             "5",
             "--timeout-graceful-shutdown",
-            "240",
+            "420",
         ],
     )
 

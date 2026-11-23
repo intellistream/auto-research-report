@@ -28,6 +28,12 @@ CLEAN_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin", "HOME": str(SERVICE_ROOT), "LANG
 CLONE_NEWUSER = 0x10000000
 CLONE_NEWNET = 0x40000000
 CLONE_NEWNS = 0x00020000
+# The API allows 420s for graceful shutdown after a bounded 360s query.
+# Supervisor templates are checked against these nested grace periods in tests.
+API_STOP_SECONDS = 450
+NAMESPACE_STOP_SECONDS = API_STOP_SECONDS + 30
+PREVIOUS_NAMESPACE_WAIT_SECONDS = NAMESPACE_STOP_SECONDS + 10
+OUTER_STOP_SECONDS = NAMESPACE_STOP_SECONDS + 30
 BLOCKED_NETWORKS = (
     "0.0.0.0/8",
     "10.0.0.0/8",
@@ -399,8 +405,8 @@ def process_starttime(pid):
         return None
 
 
-def wait_for_previous_namespace(state, stop, timeout=260):
-    """A killed wrapper can leave a gracefully stopping Supervisor for 250s."""
+def wait_for_previous_namespace(state, stop, timeout=PREVIOUS_NAMESPACE_WAIT_SECONDS):
+    """Allow the previous namespace to finish its full nested shutdown grace."""
     if not state.exists():
         return
     info = state.lstat()
@@ -644,7 +650,7 @@ def run(config, check=False, check_rootfs=False):
                 except OSError:
                     pass
         if child is not None:
-            terminate_child(child, 250)
+            terminate_child(child, NAMESPACE_STOP_SECONDS)
         if slirp is not None and slirp.poll() is None:
             slirp.terminate()
             try:
