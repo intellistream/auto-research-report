@@ -1,0 +1,335 @@
+"""Repair a rejected statement without erasing independently supported PR work."""
+
+import html
+import json
+from copy import deepcopy
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+
+from sage_vllm_daily.agents.harness import HarnessError, LLMClient
+from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.topics import query, verification
+
+
+def source(number):
+    return {
+        "id": f"pr-vllm-{number}",
+        "workId": f"github:vllm-project/vllm#{number}",
+        "repository": "vllm-project/vllm",
+        "number": number,
+        "title": "Reuse KV cache metadata",
+        "url": f"https://github.com/vllm-project/vllm/pull/{number}",
+        "summary": "Reuse KV metadata instead of repeated transfers. Author measured latency 10 ms.",
+        "evidenceLevel": "PR author description",
+        "state": "open",
+        "event": "updated",
+        "eventAt": "2026-11-23T03:00:00Z",
+        "createdAt": "2026-11-22T03:00:00Z",
+    }
+
+
+def prose(source_id, effect="作者报告单负载时延为10 ms，其他负载尚未测量。"):
+    return {
+        "sourceId": source_id,
+        "problem": "原路径重复传输缓存元数据。",
+        "optimization": "复用缓存元数据，减少重复传输。",
+        "effects_and_limits": effect,
+    }
+
+
+def draft(sources):
+    rows = [
+        {**prose(row["id"]), "relevance": "direct", "reason": "直接改变缓存传输路径。"}
+        for row in sources
+    ]
+    result = query.Synthesis(prDecisions=rows).model_dump()
+    query._normalize_batch(result, sources, [])
+    result["references"] = []
+    return result
+
+
+def assessment(source_id, supported=True, **extra):
+    return {
+        "sourceId": source_id,
+        "verdict": "supported" if supported else "needs_evidence",
+        "relevanceSupported": True,
+        "reason": "三段与同一来源一致。" if supported else "需要纠正对照口径。",
+        "sourceIds": [source_id],
+        **extra,
+    }
+
+
+def review(sources, rejected=()):
+    return {
+        "approved": not rejected,
+        "issues": [],
+        "supplementQueries": [],
+        "gapAssessments": [],
+        "prAssessments": [assessment(row["id"], row["id"] not in rejected) for row in sources],
+    }
+
+
+def workflow(sources):
+    result = query._ResearchWorkflow(
+        "KV cache",
+        object(),
+        None,
+        start=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        end=datetime(2026, 11, 23, tzinfo=timezone.utc),
+        repositories=("vllm-project/vllm",),
+        token="",
+        deadline=verification.Deadline(),
+        progress=None,
+    )
+    result.evidence = deepcopy(sources)
+    result.pull_requests = deepcopy(sources)
+    return result
+
+
+@pytest.mark.parametrize("repair_kind", ["valid", "invented_number", "wrong_source"])
+def test_numeric_failure_gets_one_same_source_field_correction(repair_kind):
+    sources = [source(701), source(702)]
+    calls = []
+
+    def respond(request):
+        messages = json.loads(request.content)["messages"]
+        is_repair = query.PR_FIELD_REPAIR_PROMPT in messages[0]["content"]
+        calls.append(is_repair)
+        if is_repair:
+            content = html.unescape(html.unescape(messages[1]["content"]))
+            payload = json.JSONDecoder().raw_decode(content[content.index("{") :])[0]
+            assert payload["expectedPRIds"] == [sources[1]["id"]]
+            assert [row["id"] for row in payload["evidence"]] == [sources[1]["id"]]
+            fixed = prose(sources[1]["id"])
+            fixed["problem"] = "这段未被标记，不应覆盖原有问题。"
+            if repair_kind == "invented_number":
+                fixed["effects_and_limits"] = "作者报告单负载时延为99 ms。"
+            if repair_kind == "wrong_source":
+                fixed["sourceId"] = sources[0]["id"]
+            output = {"prProgress": [fixed]}
+        else:
+            output = {
+                "prDecisions": [
+                    {**prose(sources[0]["id"]), "relevance": "direct", "reason": "改变缓存路径。"},
+                    {
+                        **prose(sources[1]["id"], "作者报告时延为20 ms。"),
+                        "relevance": "direct",
+                        "reason": "改变缓存路径。",
+                    },
+                ],
+                "gaps": [],
+            }
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": json.dumps(output)}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 200},
+            },
+        )
+
+    with LLMClient(
+        ModelConfig(base_url="https://model.example/v1", model="fixture"),
+        transport=httpx.MockTransport(respond),
+        api_key="fixture-key",
+    ) as model:
+        result = query._write_batch("KV cache", {}, sources, model, verification.Deadline())
+    assert calls == [False, True]
+    first, repaired = result["prProgress"]
+    assert first == prose(sources[0]["id"])
+    assert repaired["problem"] == prose(sources[1]["id"])["problem"]
+    assert (repaired["effects_and_limits"] == prose(sources[1]["id"])["effects_and_limits"]) == (
+        repair_kind == "valid"
+    )
+    assert "20 ms" not in repaired["effects_and_limits"]
+    assert "99 ms" not in repaired["effects_and_limits"]
+    verification.validate_citations(result, sources)
+
+
+@pytest.mark.parametrize("revision_fails", [False, True])
+def test_revision_targets_only_rejected_pr_and_preserves_signed_neighbors(
+    monkeypatch, revision_fails
+):
+    sources = [source(701), source(702)]
+    candidate = draft(sources)
+    initial = deepcopy(candidate)
+    reviewed = review(sources, rejected=[sources[1]["id"]])
+    state = workflow(sources)
+    called = []
+
+    def write(_query, _coverage, selected, _model, _deadline, **kwargs):
+        called.append([row["id"] for row in selected])
+        assert kwargs["include_gaps"] is False
+        if revision_fails:
+            raise HarnessError("fixture service failure")
+        result = draft([sources[1]])
+        result["prProgress"][0]["optimization"] = "复用元数据，并保留原缓存传输契约。"
+        return result
+
+    monkeypatch.setattr(query, "_write_batch", write)
+    result = state._revise(candidate, reviewed, [])
+    assert called == [[sources[1]["id"]]]
+    assert candidate == initial
+    assert result["prProgress"][0] == candidate["prProgress"][0]
+    assert len(result["prProgress"]) == 2
+    assert state.pr_batches[-1]["status"] == ("pending" if revision_fails else "complete")
+    verification.validate_citations(result, sources)
+
+
+@pytest.mark.parametrize(
+    "change", [None, "prose", "source", "context", "decision", "explicit_rejection"]
+)
+def test_reuse_requires_an_identical_previously_checked_pr(change):
+    sources = [source(701)]
+    old = draft(sources)
+    state = workflow(sources)
+    state.last_reviewed = deepcopy(old), review(sources), deepcopy(sources)
+    candidate = deepcopy(old)
+    current = review(sources, rejected=[sources[0]["id"]])
+    current["prAssessments"][0].update(processingStatus="pending", relevanceSupported=None)
+    if change == "prose":
+        candidate["prProgress"][0]["optimization"] += "也改变其他路径。"
+    elif change == "source":
+        state.evidence[0]["summary"] += "Updated author evidence."
+    elif change == "context":
+        state.evidence.append(source(702))
+    elif change == "decision":
+        candidate["prDecisions"][0]["reason"] += "新判断。"
+    elif change == "explicit_rejection":
+        current["prAssessments"][0].pop("processingStatus")
+    reused = state._reuse_completed_assessments(candidate, current)
+    assert reused == ([sources[0]["id"]] if change is None else [])
+    assert current["approved"] == (change is None)
+
+
+def test_rejected_gap_is_removed_without_rewriting_good_prs(monkeypatch):
+    sources = [source(701)]
+    candidate = draft(sources)
+    candidate["gaps"] = [
+        {
+            "id": "gap-1",
+            "status": "待验证假设",
+            "title": "不充分问题",
+            "observation": "观察",
+            "question": "问题",
+            "validation": "验证",
+            "sourceIds": [sources[0]["id"]],
+        }
+    ]
+    checked = review(sources)
+    checked["approved"] = False
+    checked["gapAssessments"] = [{"gapId": "gap-1", "verdict": "unsupported"}]
+    state = workflow(sources)
+    monkeypatch.setattr(
+        query, "_write_batch", lambda *a, **kw: pytest.fail("No PR needs rewriting")
+    )
+    revised = state._revise(candidate, checked, [])
+    assert revised["prProgress"] == candidate["prProgress"]
+    assert revised["gaps"] == []
+
+
+def test_supplement_ranking_keeps_the_paper_of_an_unchanged_supported_gap(monkeypatch):
+    sources = [source(701)]
+    old_paper = {
+        "id": "paper-old",
+        "title": "KV cache study",
+        "summary": "A measured cache study.",
+        "publishedAt": "2026-11-20T03:00:00Z",
+        "evidenceLevel": "arXiv abstract",
+    }
+    new_paper = {**old_paper, "id": "paper-new"}
+    candidate = draft(sources)
+    candidate["gaps"] = [
+        {
+            "id": "gap-1",
+            "status": "待验证假设",
+            "title": "更长上下文",
+            "observation": "仅测量当前长度。",
+            "question": "更长上下文是否仍成立？",
+            "validation": "固定配置比较上下文长度。",
+            "sourceIds": [old_paper["id"]],
+        }
+    ]
+    state = workflow(sources)
+    state.papers = [old_paper]
+    monkeypatch.setattr(state, "_collect", lambda terms: None)
+    monkeypatch.setattr(state, "_draft", lambda: deepcopy(candidate))
+    monkeypatch.setattr(
+        query,
+        "_synthesis_sources",
+        lambda *args: [
+            *sources,
+            new_paper if state.rounds else old_paper,
+        ],
+    )
+    monkeypatch.setattr(query, "_write_batch", lambda *args, **kwargs: draft(sources))
+
+    def supplement(*args):
+        state.papers.append(new_paper)
+        state.rounds.append({"addedSourceIds": [new_paper["id"]]})
+        return True
+
+    monkeypatch.setattr(state, "_supplement", supplement)
+    reviews = []
+
+    def check(current):
+        checked = review(sources, rejected=[sources[0]["id"]] if not reviews else [])
+        checked["gapAssessments"] = [
+            {
+                "gapId": "gap-1",
+                "verdict": "supported",
+                "sourceIds": [old_paper["id"]],
+            }
+        ]
+        if not reviews:
+            checked["issues"] = [
+                {
+                    "kind": "missing_evidence",
+                    "claim": "核对配置。",
+                    "reason": "补充同配置证据。",
+                    "sourceIds": [sources[0]["id"]],
+                }
+            ]
+        else:
+            assert {row["id"] for row in state.evidence} == {
+                sources[0]["id"],
+                old_paper["id"],
+                new_paper["id"],
+            }
+            verification.validate_citations(current, query._evidence_excerpts(state.evidence))
+        reviews.append(current)
+        return checked
+
+    monkeypatch.setattr(state, "_review", check)
+    result = state.run(["KV cache"])
+    assert len(reviews) == 2
+    assert result["gaps"][0]["sourceIds"] == [old_paper["id"]]
+
+
+def test_model_approval_cannot_turn_a_program_placeholder_into_a_summary(monkeypatch):
+    sources = [source(701)]
+    candidate = draft(sources)
+    candidate["prProgress"][0]["effects_and_limits"] = query.PR_FIELD_FALLBACKS[
+        "effects_and_limits"
+    ]
+    state = workflow(sources)
+    monkeypatch.setattr(query, "review_candidate", lambda *args: review(sources))
+    checked = state._review(candidate)
+    assert checked["approved"] is False
+    assert checked["prAssessments"][0]["verdict"] == "needs_evidence"
+    assert checked["issues"][-1]["kind"] == "unsupported_claim"
+    assert checked["issues"][-1]["sourceIds"] == [sources[0]["id"]]
+
+
+def test_publication_counts_no_placeholder_even_if_given_a_bad_approval():
+    sources = [source(701)]
+    candidate = draft(sources)
+    candidate["prProgress"][0]["effects_and_limits"] = query.PR_FIELD_FALLBACKS[
+        "effects_and_limits"
+    ]
+    state = workflow(sources)
+    result = state._publish_supported(candidate, review(sources))
+    assert result["prProgress"] == []
+    assert result["pendingPRIds"] == [sources[0]["id"]]
+    assert state.review_status == "needs_review"

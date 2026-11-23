@@ -22,6 +22,7 @@ from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
 from sage_vllm_daily.topics.pdf import render_pdf
 from sage_vllm_daily.topics.query import (
     PLAN_PROMPT,
+    PR_FIELD_REPAIR_PROMPT,
     SYNTHESIS_PROMPT,
     normalize_query,
     run_query,
@@ -44,9 +45,10 @@ JOB_HEADERS = {"Cache-Control": "no-store"}
 MAX_REQUEST_BYTES = 2048
 CACHE_VERSION = digest(
     {
-        "version": "research-query-pr-coverage-4",
+        "version": "research-query-pr-evidence-repair-5",
         "planning": PLAN_PROMPT,
         "synthesis": SYNTHESIS_PROMPT,
+        "fieldRepair": PR_FIELD_REPAIR_PROMPT,
         "supplement": SUPPLEMENT_PROMPT,
         "review": REVIEW_PROMPT,
         "revision": REVISION_PROMPT,
