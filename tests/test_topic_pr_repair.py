@@ -274,7 +274,7 @@ def test_supplement_ranking_keeps_the_paper_of_an_unchanged_supported_gap(monkey
     state = workflow(sources)
     state.papers = [old_paper]
     monkeypatch.setattr(state, "_collect", lambda terms: None)
-    monkeypatch.setattr(state, "_draft", lambda: deepcopy(candidate))
+    monkeypatch.setattr(state, "_draft", lambda **kwargs: deepcopy(candidate))
     monkeypatch.setattr(
         query,
         "_synthesis_sources",
@@ -285,12 +285,13 @@ def test_supplement_ranking_keeps_the_paper_of_an_unchanged_supported_gap(monkey
     )
     monkeypatch.setattr(query, "_write_batch", lambda *args, **kwargs: draft(sources))
 
-    def supplement(*args):
-        state.papers.append(new_paper)
-        state.rounds.append({"addedSourceIds": [new_paper["id"]]})
-        return True
+    def collect(terms, reason=None):
+        if reason is not None:
+            state.papers.append(new_paper)
+            state.rounds.append({"addedSourceIds": [new_paper["id"]]})
 
-    monkeypatch.setattr(state, "_supplement", supplement)
+    monkeypatch.setattr(state, "_collect", collect)
+    monkeypatch.setattr(query, "plan_supplement", lambda *args: ["cache reuse"])
     reviews = []
 
     def check(current):
@@ -472,11 +473,12 @@ def test_pr_repair_gets_at_most_two_targeted_revisions(monkeypatch, last_pass):
     candidate = draft(sources)
     state = workflow(sources)
     monkeypatch.setattr(state, "_collect", lambda terms: None)
-    monkeypatch.setattr(state, "_draft", lambda: deepcopy(candidate))
+    monkeypatch.setattr(state, "_draft", lambda **kwargs: deepcopy(candidate))
     monkeypatch.setattr(query, "_synthesis_sources", lambda *args: sources)
     revisions, reviews = [], []
 
-    def revise(current, _checked, _issues):
+    def revise(current, _checked, _issues, *, repair_fields=True):
+        assert repair_fields is False
         revisions.append(True)
         return current
 

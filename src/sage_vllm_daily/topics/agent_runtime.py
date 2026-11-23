@@ -1,102 +1,347 @@
-"""Execute one bounded research workflow in the real SAGE local runtime.
+"""Native SAGE feedback dispatch for single-step research operations.
 
-The graph owns request dispatch and completion. Evidence collection, review,
-and revision keep their existing shared deadline inside the research loop.
+Every action is a separate map instance. Only SAGE routes a returned action to
+the next node; this module never drives a business loop in Python.
 """
 
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from time import monotonic
 from uuid import uuid4
 
-from sage.foundation import BatchFunction, MapFunction, SinkFunction
+from sage.foundation import BatchFunction, FilterFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
+
+GRAPH_VERSION = "sage-research-feedback-v1"
+MAX_GRAPH_STEPS = 160
+COMPLETE = "complete"
+
+
+class UnknownResearchAction(ValueError):
+    """The controller returned an action with no configured SAGE branch."""
+
+
+class ResearchGraphStepLimit(RuntimeError):
+    """The graph exhausted its dispatch budget without completing."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActionEnvelope:
+    action: str
+    terms: tuple[str, ...]
+
+
+@dataclass
+class GraphAudit:
+    nodes: list[str] = field(default_factory=list)
+    transitions: list[dict] = field(default_factory=list)
+    filter_visits: Counter = field(default_factory=Counter)
+    steps: int = 0
+
+    def visit(self, node):
+        self.nodes.append(node)
+
+    def transition(self, controller, source, target, node):
+        record = {"from": source, "to": target, "node": node}
+        snapshot = getattr(controller, "snapshot", None)
+        if callable(snapshot):
+            state = snapshot()
+            if isinstance(state, dict):
+                record["state"] = {
+                    key: state[key]
+                    for key in (
+                        "phase",
+                        "stage",
+                        "supplementRounds",
+                        "prRevisionRounds",
+                        "readerAttempt",
+                        "readSourceIds",
+                    )
+                    if key in state
+                }
+        self.transitions.append(record)
+
+
+def _require_action(action):
+    if not isinstance(action, str) or action not in KNOWN_ACTIONS:
+        raise UnknownResearchAction("Research controller returned an unknown graph action")
+    return action
 
 
 class QueryTermsSource(BatchFunction):
-    def __init__(self, terms, executed):
+    def __init__(self, terms, audit, initial_action="collect_evidence"):
         super().__init__()
-        self.terms = list(terms)
-        self.executed = executed
+        self.envelope = ActionEnvelope(_require_action(initial_action), tuple(terms))
+        self.audit = audit
         self.emitted = False
 
     def execute(self):
         if self.emitted:
             return StopSignal("Research request dispatched")
         self.emitted = True
-        self.executed.append(type(self).__name__)
-        return self.terms
+        self.audit.visit(type(self).__name__)
+        return self.envelope
 
 
-class CollectEvidence(MapFunction):
-    def __init__(self, workflow, executed):
+class GuardAction(MapFunction):
+    def __init__(self, controller, audit, max_steps):
         super().__init__()
-        self.workflow = workflow
-        self.executed = executed
+        self.controller, self.audit, self.max_steps = controller, audit, max_steps
 
-    def execute(self, terms):
-        self.executed.append(type(self).__name__)
-        return self.workflow.collect(terms)
+    def execute(self, envelope):
+        self.audit.visit(type(self).__name__)
+        original = _require_action(envelope.action)
+        action = _require_action(self.controller.guard(original))
+        if action != original:
+            self.audit.transition(self.controller, original, action, type(self).__name__)
+        if action != COMPLETE and self.audit.steps >= self.max_steps:
+            raise ResearchGraphStepLimit("Research graph exceeded its action dispatch limit")
+        return replace(envelope, action=action)
 
 
-class InvestigateEvidence(MapFunction):
-    def __init__(self, workflow, executed):
+class SelectAction(FilterFunction):
+    def __init__(self, action, audit):
         super().__init__()
-        self.workflow = workflow
-        self.executed = executed
+        self.action, self.audit = action, audit
 
-    def execute(self, terms):
-        self.executed.append(type(self).__name__)
-        # SAGE uses None to signal an empty stream in some execution paths.
-        # Wrap it so an evidence-only result is still a completed request.
-        return {"result": self.workflow.run_collected(terms)}
+    def execute(self, envelope):
+        self.audit.filter_visits["Select_" + self.action] += 1
+        # A sibling map may mutate the controller before other filters run;
+        # the immutable packet must never match a second action as a result.
+        return envelope.action == self.action
 
 
-class SynthesizeResearch(MapFunction):
-    def __init__(self, synthesis, executed):
+class ResearchAction(MapFunction):
+    action = None
+
+    def __init__(self, controller, audit):
         super().__init__()
-        self.synthesis = synthesis
-        self.executed = executed
+        self.controller, self.audit = controller, audit
 
-    def execute(self, value):
-        self.executed.append(type(self).__name__)
-        return {"result": self.synthesis(value["result"])}
+    def execute(self, envelope):
+        self.audit.visit(type(self).__name__)
+        self.audit.steps += 1
+        next_action = _require_action(self.controller.step(self.action))
+        self.audit.transition(self.controller, self.action, next_action, type(self).__name__)
+        return replace(envelope, action=next_action)
+
+
+class CollectEvidence(ResearchAction):
+    action = "collect_evidence"
+
+
+class AssessEvidence(ResearchAction):
+    action = "assess_evidence"
+
+
+class PlanSupplement(ResearchAction):
+    action = "plan_supplement"
+
+
+class FetchSupplement(ResearchAction):
+    action = "fetch_supplement"
+
+
+class DraftPR(ResearchAction):
+    action = "draft_pr"
+
+
+class ReviewPR(ResearchAction):
+    action = "review_pr"
+
+
+class RepairPRFields(ResearchAction):
+    action = "repair_pr_fields"
+
+
+class RoutePR(ResearchAction):
+    action = "route_pr"
+
+
+class PreparePRRevision(ResearchAction):
+    action = "prepare_pr_revision"
+
+
+class RevisePR(ResearchAction):
+    action = "revise_pr"
+
+
+class FinishPR(ResearchAction):
+    action = "finish_pr"
+
+
+class PrepareResearch(ResearchAction):
+    action = "prepare_research"
+
+
+class PrepareReaderAttempt(ResearchAction):
+    action = "prepare_reader_attempt"
+
+
+class DraftResearch(ResearchAction):
+    action = "draft_research"
+
+
+class ReadEvidence(ResearchAction):
+    action = "read_evidence"
+
+
+class ValidateResearch(ResearchAction):
+    action = "validate_research"
+
+
+class ReviewResearch(ResearchAction):
+    action = "review_research"
+
+
+class RouteResearch(ResearchAction):
+    action = "route_research"
+
+
+class ReviseResearch(ResearchAction):
+    action = "revise_research"
+
+
+class FinishResearch(ResearchAction):
+    action = "finish_research"
+
+
+class WaitModel(ResearchAction):
+    action = "wait_model"
+
+
+ACTION_NODES = (
+    CollectEvidence,
+    AssessEvidence,
+    PlanSupplement,
+    FetchSupplement,
+    DraftPR,
+    RepairPRFields,
+    ReviewPR,
+    RoutePR,
+    PreparePRRevision,
+    RevisePR,
+    FinishPR,
+    PrepareResearch,
+    PrepareReaderAttempt,
+    DraftResearch,
+    ReadEvidence,
+    ValidateResearch,
+    ReviewResearch,
+    RouteResearch,
+    ReviseResearch,
+    FinishResearch,
+    WaitModel,
+)
+KNOWN_ACTIONS = frozenset(node.action for node in ACTION_NODES) | {COMPLETE}
+
+
+class FeedbackTransition(MapFunction):
+    def __init__(self, audit):
+        super().__init__()
+        self.audit = audit
+
+    def execute(self, envelope):
+        self.audit.visit(type(self).__name__)
+        return envelope
 
 
 class CaptureResearch(SinkFunction):
-    def __init__(self, results, executed):
+    def __init__(self, controller, results, audit):
         super().__init__()
-        self.results = results
-        self.executed = executed
+        self.controller, self.results, self.audit = controller, results, audit
 
-    def execute(self, value):
-        self.executed.append(type(self).__name__)
-        self.results.append(value["result"])
+    def execute(self, envelope):
+        self.audit.visit(type(self).__name__)
+        self.results.append(self.controller.result)
 
 
-def run_research_graph(workflow, terms, *, synthesis=None):
-    """Return ``(result, runtime_receipt)``; propagate failures without fallback."""
-    results, executed = [], []
+def _topology(env, future, feedback):
+    """Inspect configured transformations after SAGE resolves its future edge."""
+    return {
+        "nodes": [
+            {
+                "id": node.basename,
+                "operator": type(node).__name__,
+                "function": node.function_class.__name__,
+                **(
+                    {"action": node.function_class.action}
+                    if issubclass(node.function_class, ResearchAction)
+                    else {}
+                ),
+            }
+            for node in env.pipeline
+        ],
+        "edges": [
+            {"from": upstream.basename, "to": node.basename}
+            for node in env.pipeline
+            for upstream in node.upstreams
+        ],
+        "futureBinding": {
+            "future": future.transformation.future_name,
+            "from": feedback.transformation.basename,
+            "to": "GuardAction",
+        },
+    }
+
+
+def run_research_graph(controller, terms):
+    """Run one controller in SAGE; ``step`` must perform exactly one action.
+
+    The controller already owns its terms and state. ``guard(action)`` may
+    redirect an expired phase to a finish action. ``result`` is read only by
+    the terminal sink. Exceptions propagate with ``sage_runtime_receipt``.
+    """
+    results, audit = [], GraphAudit()
     started = monotonic()
     env = LocalEnvironment(f"topic-research-{uuid4().hex[:12]}")
+    topology = {}
 
     def receipt(status):
         return {
             "engine": "sage-local",
             "version": version("isage"),
             "status": status,
-            "nodes": list(executed),
+            "graphVersion": GRAPH_VERSION,
+            "nativeFeedback": True,
+            "topology": topology,
+            "nodes": list(audit.nodes),
+            "visits": dict(Counter(audit.nodes)),
+            "filterVisits": dict(audit.filter_visits),
+            "transitions": list(audit.transitions),
+            "steps": audit.steps,
+            "maxSteps": MAX_GRAPH_STEPS,
             "elapsedSeconds": round(monotonic() - started, 3),
         }
 
     try:
-        graph = (
-            env.from_batch(QueryTermsSource, terms, executed)
-            .map(CollectEvidence, workflow, executed)
-            .map(InvestigateEvidence, workflow, executed)
+        future = env.from_future("research_feedback")
+        dispatch = (
+            env.from_batch(
+                QueryTermsSource,
+                terms,
+                audit,
+                getattr(controller, "initial_action", "collect_evidence"),
+            )
+            .connect(future)
+            .map(GuardAction, controller, audit, MAX_GRAPH_STEPS)
         )
-        if synthesis is not None:
-            graph = graph.map(SynthesizeResearch, synthesis, executed)
-        graph.sink(CaptureResearch, results, executed)
+        dispatch.filter(SelectAction, COMPLETE, audit, name="Select_complete").sink(
+            CaptureResearch, controller, results, audit
+        )
+        branches = [
+            dispatch.filter(SelectAction, node.action, audit, name="Select_" + node.action).map(
+                node, controller, audit
+            )
+            for node in ACTION_NODES
+        ]
+        merged = branches[0]
+        for branch in branches[1:]:
+            merged = merged.connect(branch)
+        feedback = merged.map(FeedbackTransition, audit)
+        feedback.fill_future(future)
+        topology = _topology(env, future, feedback)
         env.submit(autostop=True)
         if len(results) != 1:
             raise RuntimeError("SAGE research graph did not complete exactly one request")

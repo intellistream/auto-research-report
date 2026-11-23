@@ -1,0 +1,952 @@
+{
+  "schemaVersion": 1,
+  "clientDate": "2026-11-24",
+  "purpose": "SAGE-native research feedback and bounded output-quality validation",
+  "baselineCommit": "b893dcd",
+  "currentBusinessNodeCount": 21,
+  "nodeCountNote": "QuantFlashMLA/KV and the first ACL sample preserve their historical 19-node topology. Current code adds RepairPRFields and WaitModel; only new runs can validate those nodes.",
+  "localChecks": {
+    "pytest": {
+      "status": "passed",
+      "total": 616,
+      "passed": 609,
+      "skipped": 7,
+      "elapsedSeconds": 30.258,
+      "source": "root aggregate v3 local regression result"
+    },
+    "ruff": {
+      "status": "passed",
+      "checkedFiles": 372,
+      "scope": "repository-wide",
+      "source": "root aggregate v3 lint result"
+    }
+  },
+  "runs": [
+    {
+      "id": "quantflashmla-replay",
+      "mode": "frozen-replay",
+      "status": "pass_with_notes",
+      "summary": "关键机制、比较臂与阅读路线保持可用，未发现结构重构造成的实质退化。",
+      "report": "outputs/feedback-validation/quantflashmla-replay/report.json",
+      "reportSha256": "889fb0fd875522145a30a65b664b820590e0612691f08fb7bc3ed026700d4914",
+      "evidenceScope": "captured GitHub PR author-description excerpts and arXiv abstracts; no full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 19,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 15,
+        "maxSteps": 160,
+        "elapsedSeconds": 55.676,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 16,
+          "CollectEvidence": 1,
+          "FeedbackTransition": 15,
+          "AssessEvidence": 1,
+          "DraftPR": 1,
+          "ReviewPR": 1,
+          "RoutePR": 1,
+          "FinishPR": 1,
+          "PrepareResearch": 1,
+          "PrepareReaderAttempt": 1,
+          "DraftResearch": 2,
+          "ReadEvidence": 1,
+          "ValidateResearch": 1,
+          "ReviewResearch": 1,
+          "RouteResearch": 1,
+          "FinishResearch": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "draft_research",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "draft_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "fetched": 2,
+        "screened": 2,
+        "direct": 2,
+        "related": 0,
+        "excluded": 0,
+        "pending": 0,
+        "summarized": 2
+      },
+      "reviewStatus": "approved",
+      "researchSynthesisStatus": "approved",
+      "readerAttempts": 1,
+      "readSourceCount": 2,
+      "independentQuality": {
+        "verdict": "pass_with_notes",
+        "deliverable": true,
+        "readingValueScore": 4,
+        "audit": "outputs/feedback-validation/quantflashmla-replay/quality-audit.json",
+        "auditSha256": "15a38bf0d40dc1dc527d169301c54880e527763309fb225e51efec410037ebd5"
+      },
+      "configurationGeneration": "feedback-v2 before PR Pro-default and operation-direction guard",
+      "reviewModelConfigurationAtRun": {
+        "pr": "deepseek-v4.1-flash",
+        "researchSynthesis": "deepseek-v4-pro"
+      }
+    },
+    {
+      "id": "kv-cache-replay",
+      "mode": "frozen-replay",
+      "status": "pass_with_notes",
+      "summary": "真实补查、PR两轮修订、工具补读和引用拒绝后综合修订均发生；未签署条目诚实降级。",
+      "report": "outputs/feedback-validation/kv-cache-replay/report.json",
+      "reportSha256": "3cdc196c9faf0ca7f068e3f5a5eba3f6604397ece22e8dd2df387dcb41ed90cb",
+      "evidenceScope": "captured GitHub PR author-description excerpts and arXiv abstracts; no full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 19,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 29,
+        "maxSteps": 160,
+        "elapsedSeconds": 286.944,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 30,
+          "CollectEvidence": 1,
+          "FeedbackTransition": 29,
+          "AssessEvidence": 1,
+          "DraftPR": 1,
+          "ReviewPR": 3,
+          "RoutePR": 3,
+          "PlanSupplement": 1,
+          "FetchSupplement": 1,
+          "PreparePRRevision": 2,
+          "RevisePR": 2,
+          "FinishPR": 1,
+          "PrepareResearch": 1,
+          "PrepareReaderAttempt": 1,
+          "DraftResearch": 2,
+          "ReadEvidence": 2,
+          "ValidateResearch": 2,
+          "RouteResearch": 2,
+          "ReviseResearch": 1,
+          "ReviewResearch": 1,
+          "FinishResearch": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "route_pr",
+          "to": "plan_supplement",
+          "count": 1
+        },
+        {
+          "from": "fetch_supplement",
+          "to": "prepare_pr_revision",
+          "count": 1
+        },
+        {
+          "from": "prepare_pr_revision",
+          "to": "revise_pr",
+          "count": 2
+        },
+        {
+          "from": "revise_pr",
+          "to": "review_pr",
+          "count": 2
+        },
+        {
+          "from": "draft_research",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "draft_research",
+          "count": 1
+        },
+        {
+          "from": "validate_research",
+          "to": "route_research",
+          "count": 1
+        },
+        {
+          "from": "route_research",
+          "to": "revise_research",
+          "count": 1
+        },
+        {
+          "from": "revise_research",
+          "to": "validate_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "fetched": 24,
+        "screened": 24,
+        "direct": 15,
+        "related": 7,
+        "excluded": 2,
+        "pending": 0,
+        "summarized": 13
+      },
+      "reviewStatus": "needs_review",
+      "researchSynthesisStatus": "approved",
+      "readerAttempts": 2,
+      "readSourceCount": 11,
+      "independentQuality": {
+        "verdict": "pass_with_notes",
+        "deliverable": true,
+        "readingValueScore": 4,
+        "audit": "outputs/feedback-validation/kv-cache-replay/quality-audit.json",
+        "auditSha256": "260cb2b3c9a943e4f8dd756a982b9c7a4c6792517049d1b5a5aa432e2194c12d"
+      },
+      "configurationGeneration": "feedback-v2 before PR Pro-default and operation-direction guard",
+      "reviewModelConfigurationAtRun": {
+        "pr": "deepseek-v4.1-flash",
+        "researchSynthesis": "deepseek-v4-pro"
+      }
+    },
+    {
+      "id": "acl-graph-live",
+      "mode": "live-retrieval",
+      "status": "failed_429",
+      "summary": "初次联网样本完成PR反馈但阅读综合连续429，不能计为质量通过。",
+      "report": "outputs/feedback-validation/acl-graph-live/report.json",
+      "reportSha256": "629d0d7203ff193f6021c19a6f7a3c2355b0b918177ada02ae7a1dc98c24cebb",
+      "evidenceScope": "captured GitHub PR author-description excerpts and arXiv abstracts; no full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 19,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 27,
+        "maxSteps": 160,
+        "elapsedSeconds": 208.177,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 28,
+          "CollectEvidence": 1,
+          "FeedbackTransition": 27,
+          "AssessEvidence": 1,
+          "DraftPR": 1,
+          "ReviewPR": 3,
+          "RoutePR": 3,
+          "PlanSupplement": 1,
+          "FetchSupplement": 1,
+          "PreparePRRevision": 2,
+          "RevisePR": 2,
+          "FinishPR": 1,
+          "PrepareResearch": 1,
+          "PrepareReaderAttempt": 3,
+          "DraftResearch": 3,
+          "RouteResearch": 3,
+          "FinishResearch": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "route_pr",
+          "to": "plan_supplement",
+          "count": 1
+        },
+        {
+          "from": "fetch_supplement",
+          "to": "prepare_pr_revision",
+          "count": 1
+        },
+        {
+          "from": "prepare_pr_revision",
+          "to": "revise_pr",
+          "count": 2
+        },
+        {
+          "from": "revise_pr",
+          "to": "review_pr",
+          "count": 2
+        },
+        {
+          "from": "route_research",
+          "to": "prepare_reader_attempt",
+          "count": 2
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "fetched": 22,
+        "screened": 22,
+        "direct": 12,
+        "related": 10,
+        "excluded": 0,
+        "pending": 0,
+        "summarized": 6
+      },
+      "reviewStatus": "needs_review",
+      "researchSynthesisStatus": "unavailable",
+      "readerAttempts": 3,
+      "readSourceCount": 0,
+      "errorTypes": [
+        "ModelRateLimited"
+      ],
+      "independentQuality": {
+        "verdict": "not_passed",
+        "deliverable": false,
+        "reason": "ModelRateLimited prevented a completed reader synthesis; native graph completion alone is insufficient."
+      },
+      "configurationGeneration": "feedback-v2 before PR Pro-default and operation-direction guard",
+      "reviewModelConfigurationAtRun": {
+        "pr": "deepseek-v4.1-flash",
+        "researchSynthesis": "deepseek-v4-pro"
+      }
+    },
+    {
+      "id": "acl-graph-live-final",
+      "mode": "live-retrieval",
+      "status": "pass_with_notes",
+      "summary": "当前21节点真实联网通过独立质量审查；字段修补、补查、PR修订和工具反馈均有实际访问，未签署部分诚实降级。",
+      "report": "outputs/feedback-validation/acl-graph-live-final/report.json",
+      "reportSha256": "c2c46cc27b9b2db6c35116b6ed9e90a1578562f5d04063abfc26c925b873482d",
+      "evidenceScope": "captured GitHub PR author-description excerpts; no arXiv papers found; no full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 21,
+      "requestElapsedSeconds": 198.656,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 31,
+        "maxSteps": 160,
+        "elapsedSeconds": 198.466,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 32,
+          "CollectEvidence": 1,
+          "FeedbackTransition": 31,
+          "AssessEvidence": 1,
+          "DraftPR": 1,
+          "RepairPRFields": 6,
+          "ReviewPR": 3,
+          "RoutePR": 3,
+          "PlanSupplement": 1,
+          "FetchSupplement": 1,
+          "PreparePRRevision": 2,
+          "RevisePR": 2,
+          "FinishPR": 1,
+          "PrepareResearch": 1,
+          "PrepareReaderAttempt": 1,
+          "DraftResearch": 2,
+          "ReadEvidence": 1,
+          "ValidateResearch": 1,
+          "ReviewResearch": 1,
+          "RouteResearch": 1,
+          "FinishResearch": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "draft_pr",
+          "to": "repair_pr_fields",
+          "count": 1
+        },
+        {
+          "from": "repair_pr_fields",
+          "to": "repair_pr_fields",
+          "count": 3
+        },
+        {
+          "from": "repair_pr_fields",
+          "to": "review_pr",
+          "count": 3
+        },
+        {
+          "from": "route_pr",
+          "to": "plan_supplement",
+          "count": 1
+        },
+        {
+          "from": "fetch_supplement",
+          "to": "prepare_pr_revision",
+          "count": 1
+        },
+        {
+          "from": "prepare_pr_revision",
+          "to": "revise_pr",
+          "count": 2
+        },
+        {
+          "from": "revise_pr",
+          "to": "repair_pr_fields",
+          "count": 2
+        },
+        {
+          "from": "draft_research",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "draft_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "fetched": 13,
+        "screened": 13,
+        "direct": 10,
+        "related": 3,
+        "excluded": 0,
+        "pending": 0,
+        "summarized": 7
+      },
+      "reviewStatus": "needs_review",
+      "researchSynthesisStatus": "approved",
+      "readerAttempts": 1,
+      "readSourceCount": 6,
+      "independentQuality": {
+        "verdict": "pass_with_notes",
+        "deliverable": true,
+        "readingValueScore": 4,
+        "audit": "outputs/feedback-validation/acl-graph-live-final/quality-audit.json",
+        "auditSha256": "011b81e8d3cdcf34d9040227e1b248d707b7329cc9ca38ac1b4c893d899e222c"
+      },
+      "live429Observed": false,
+      "configurationGeneration": "feedback-v2 before PR Pro-default and operation-direction guard",
+      "reviewModelConfigurationAtRun": {
+        "pr": "deepseek-v4.1-flash",
+        "researchSynthesis": "deepseek-v4-pro"
+      }
+    },
+    {
+      "id": "public-quantflashmla-v2",
+      "mode": "deployed-public-live-query",
+      "implementationCommit": "58b95631b21fbd9ac61f0a4627d8590420c5e4b1",
+      "status": "functional_pass_content_p2_not_deliverable",
+      "summary": "The 21-node public query completed and read both signed PR sources. Independent audit found full MLA query quantize reversed to dequantize in PR #22115 optimization. Good synthesis did not make the complete report deliverable.",
+      "report": "outputs/feedback-validation/public-quantflashmla-final/report.json",
+      "reportSha256": "26e700933f0a54d65b1dbaddefda0616a7b44257eafe7e989252b0aa4adb54a3",
+      "evidenceScope": "captured GitHub PR author-description excerpts; no papers found, full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 21,
+      "requestElapsedSeconds": 74.004,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 15,
+        "maxSteps": 160,
+        "elapsedSeconds": 73.892,
+        "visits": {
+          "AssessEvidence": 1,
+          "CaptureResearch": 1,
+          "CollectEvidence": 1,
+          "DraftPR": 1,
+          "DraftResearch": 2,
+          "FeedbackTransition": 15,
+          "FinishPR": 1,
+          "FinishResearch": 1,
+          "GuardAction": 16,
+          "PrepareReaderAttempt": 1,
+          "PrepareResearch": 1,
+          "QueryTermsSource": 1,
+          "ReadEvidence": 1,
+          "ReviewPR": 1,
+          "ReviewResearch": 1,
+          "RoutePR": 1,
+          "RouteResearch": 1,
+          "ValidateResearch": 1
+        }
+      },
+      "futureBinding": {
+        "from": "FeedbackTransition",
+        "future": "research_feedback",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "draft_research",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "draft_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "direct": 2,
+        "excluded": 0,
+        "fetched": 2,
+        "pending": 0,
+        "related": 0,
+        "screened": 2,
+        "summarized": 2
+      },
+      "reviewStatus": "approved",
+      "researchSynthesisStatus": "approved",
+      "readerAttempts": 1,
+      "readSourceCount": 2,
+      "independentQuality": {
+        "verdict": "needs_revision",
+        "deliverable": false,
+        "researchSynthesisVerdict": "pass_with_notes",
+        "audit": "outputs/feedback-validation/public-quantflashmla-final/quality-audit.json",
+        "auditSha256": "5dca1815211ade2722eab38d082042bbc0f0649382b3c17f820ba21165d436d2"
+      },
+      "live429Observed": false,
+      "configurationGeneration": "feedback-v2 before PR Pro-default and operation-direction guard",
+      "reviewModelConfigurationAtRun": {
+        "pr": "deepseek-v4.1-flash",
+        "researchSynthesis": "deepseek-v4-pro"
+      }
+    },
+    {
+      "id": "quant-direction-sage-repair-v3",
+      "mode": "targeted-real-model-native-sage-replay",
+      "implementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac",
+      "status": "passed_targeted_repair",
+      "summary": "Original wrong public PR prose was retained as the draft fixture. First Pro false approval was overridden by the conservative program guard; native feedback routed one real Flash revision and fresh Pro review. The quantize/dequantize P2 is resolved in this targeted result.",
+      "report": "outputs/feedback-validation/quant-direction-sage-repair-v3/result.json",
+      "reportSha256": "04991fb59c04905d9f863b397934fab24e23bf195ebb173c5ea869908d5bc4fa",
+      "sourceReportSha256": "26e700933f0a54d65b1dbaddefda0616a7b44257eafe7e989252b0aa4adb54a3",
+      "frozenInputSha256": "544cbb0ea4c9135d9c9cda6425514cb0a73ed837c8cf6f008776b80432b0d83f",
+      "evidenceScope": "one original captured PR #22115 author-description summary; no new evidence or external audit hints injected; not a public end-to-end query",
+      "businessNodeCountAtRun": 21,
+      "requestElapsedSeconds": 13.753,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 9,
+        "maxSteps": 160,
+        "elapsedSeconds": 13.564,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 10,
+          "AssessEvidence": 1,
+          "FeedbackTransition": 9,
+          "DraftPR": 1,
+          "ReviewPR": 2,
+          "RoutePR": 2,
+          "PreparePRRevision": 1,
+          "RevisePR": 1,
+          "FinishPR": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "review_pr",
+          "to": "route_pr",
+          "count": 2
+        },
+        {
+          "from": "route_pr",
+          "to": "prepare_pr_revision",
+          "count": 1
+        },
+        {
+          "from": "prepare_pr_revision",
+          "to": "revise_pr",
+          "count": 1
+        },
+        {
+          "from": "revise_pr",
+          "to": "review_pr",
+          "count": 1
+        },
+        {
+          "from": "route_pr",
+          "to": "finish_pr",
+          "count": 1
+        }
+      ],
+      "effectiveReviewApproved": [
+        false,
+        true
+      ],
+      "rawFirstModelApproved": true,
+      "guardDiagnostic": "pr_operation_direction_conflict",
+      "httpCalls": 3,
+      "modelsInOrder": [
+        "deepseek-v4-pro",
+        "deepseek-v4.1-flash",
+        "deepseek-v4-pro"
+      ],
+      "independentQuality": {
+        "verdict": "passed_targeted_repair",
+        "resolvedIssue": "PR #22115 full MLA query quantize/dequantize reversal",
+        "wholeReportDeliverableNotAssessed": true,
+        "audit": "outputs/feedback-validation/quant-direction-sage-repair-v3/quality-audit.json",
+        "auditSha256": "ae375a91d851cf502a2a1d8537e86a40245bafe04156cbb03ae390d730e93563"
+      },
+      "configurationGeneration": "feedback-v3 PR Pro-default plus conservative operation-direction guard"
+    },
+    {
+      "id": "public-quantflashmla-v3-first",
+      "mode": "deployed-public-live-query",
+      "implementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac",
+      "status": "bounded_model_schema_timeout",
+      "summary": "First draft schema validation failed, then the same bounded batch budget expired during format repair. Both PRs remain metadata_only/pending and the reader has no signed sources. Honest degradation is not a quality pass.",
+      "report": "outputs/feedback-validation/public-quantflashmla-v3-final/report.json",
+      "reportSha256": "d9417b4292c84f361726ab7e4bf7b778784a8854dfc191f11d8e39e08c8c9d04",
+      "evidenceScope": "two captured GitHub PR author-description summaries; no approved generated PR analysis or reader synthesis",
+      "businessNodeCountAtRun": 21,
+      "configurationGeneration": "feedback-v3 PR Pro-default plus conservative operation-direction guard",
+      "requestElapsedSeconds": 35.812,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 7,
+        "maxSteps": 160,
+        "elapsedSeconds": 35.703,
+        "visits": {
+          "AssessEvidence": 1,
+          "CaptureResearch": 1,
+          "CollectEvidence": 1,
+          "DraftPR": 1,
+          "FeedbackTransition": 7,
+          "FinishPR": 1,
+          "FinishResearch": 1,
+          "GuardAction": 8,
+          "PrepareReaderAttempt": 1,
+          "PrepareResearch": 1,
+          "QueryTermsSource": 1
+        }
+      },
+      "futureBinding": {
+        "from": "FeedbackTransition",
+        "future": "research_feedback",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "draft_pr",
+          "to": "finish_pr",
+          "count": 1
+        },
+        {
+          "from": "prepare_reader_attempt",
+          "to": "finish_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "direct": 0,
+        "excluded": 0,
+        "fetched": 2,
+        "pending": 2,
+        "related": 0,
+        "screened": 0,
+        "summarized": 0
+      },
+      "reviewStatus": "unavailable",
+      "researchSynthesisStatus": "insufficient_evidence",
+      "readerAttempts": 0,
+      "readSourceCount": 0,
+      "independentQuality": {
+        "verdict": "bounded_model_schema_timeout",
+        "deliverable": false,
+        "audit": "outputs/feedback-validation/public-quantflashmla-v3-final/quality-audit.json",
+        "auditSha256": "7d437999c77950a038117c4404796cfcb9ecb63d51908c778a294fc6e060a3e2"
+      },
+      "directionGuardTriggered": false
+    },
+    {
+      "id": "public-quantflashmla-v3-retry-final",
+      "mode": "deployed-public-live-query-unmodified-retry",
+      "implementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac",
+      "status": "passed_requested_scope_with_note",
+      "summary": "Original quantization-direction P2 is absent; BF16/C8 comparisons and #21569 cache/validation boundaries match their own archived summaries. Both unique signed sources were actually read. Reader schema/JSON failures were routed by SAGE and third attempt approved; earlier public failures remain retained.",
+      "report": "outputs/feedback-validation/public-quantflashmla-v3-retry-final/report.json",
+      "reportSha256": "42ad3d51a6a3e54667bb0139a1ac657d219c9d2f762fda5c1df5f2ed32e386ff",
+      "evidenceScope": "this report two archived GitHub PR author-description summaries; no full-paper/code-diff verification, network audit or reproduction; independent audit limited to original P2, key numbers/comparison arms and read receipts",
+      "businessNodeCountAtRun": 21,
+      "configurationGeneration": "feedback-v3 PR Pro-default plus conservative operation-direction guard",
+      "requestElapsedSeconds": 118.209,
+      "endToEndIncludingHttpDownloadSeconds": 125.943,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 26,
+        "maxSteps": 160,
+        "elapsedSeconds": 118.163,
+        "visits": {
+          "AssessEvidence": 1,
+          "CaptureResearch": 1,
+          "CollectEvidence": 1,
+          "DraftPR": 1,
+          "DraftResearch": 6,
+          "FeedbackTransition": 26,
+          "FinishPR": 1,
+          "FinishResearch": 1,
+          "GuardAction": 27,
+          "PrepareReaderAttempt": 3,
+          "PrepareResearch": 1,
+          "QueryTermsSource": 1,
+          "ReadEvidence": 3,
+          "ReviewPR": 1,
+          "ReviewResearch": 1,
+          "RoutePR": 1,
+          "RouteResearch": 3,
+          "ValidateResearch": 2
+        }
+      },
+      "futureBinding": {
+        "from": "FeedbackTransition",
+        "future": "research_feedback",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "draft_research",
+          "to": "read_evidence",
+          "count": 3
+        },
+        {
+          "from": "read_evidence",
+          "to": "draft_research",
+          "count": 3
+        },
+        {
+          "from": "validate_research",
+          "to": "route_research",
+          "count": 1
+        },
+        {
+          "from": "draft_research",
+          "to": "route_research",
+          "count": 1
+        },
+        {
+          "from": "route_research",
+          "to": "prepare_reader_attempt",
+          "count": 2
+        },
+        {
+          "from": "validate_research",
+          "to": "review_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "direct": 2,
+        "excluded": 0,
+        "fetched": 2,
+        "pending": 0,
+        "related": 0,
+        "screened": 2,
+        "summarized": 2
+      },
+      "reviewStatus": "approved",
+      "researchSynthesisStatus": "approved",
+      "readerAttempts": 3,
+      "readerAttemptStatuses": [
+        "unavailable",
+        "unavailable",
+        "approved"
+      ],
+      "readSourceCount": 2,
+      "readRecords": 6,
+      "literalEvidenceQuotesVerified": 8,
+      "readReceiptHashesVerified": true,
+      "prAndResearchReviewModel": "deepseek-v4-pro",
+      "directionGuardTriggered": false,
+      "live429Observed": false,
+      "independentQuality": {
+        "verdict": "passed_requested_scope_with_note",
+        "deliverable": true,
+        "auditScope": "original P2, key numbers/comparison arms, actual read receipts; not exhaustive scientific re-review",
+        "audit": "outputs/feedback-validation/public-quantflashmla-v3-retry-final/quality-audit.json",
+        "auditSha256": "f7a22057e2e835c6b0974937af50e1503adb0132fd60f10de7cc6dba8d76ce24"
+      },
+      "jobId": "e4829d86-8040-42b8-9f77-cb540e817032",
+      "cached": false,
+      "postPublicPreservationStatus": "passed",
+      "actualPRReviewHttpCalls": 3,
+      "actualPRReviewNote": "two PR batches and one gap batch; one business ReviewPR visit"
+    }
+  ],
+  "additionalValidation": {
+    "implementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac",
+    "remoteChecks": {
+      "status": "passed",
+      "implementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac",
+      "total": 820,
+      "passed": 817,
+      "skipped": 3,
+      "elapsedSeconds": 24.921,
+      "source": "root v3 Linux validation result"
+    },
+    "deployment": {
+      "status": "passed",
+      "implementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac",
+      "archiveSha256": "b59fc7d0113e919c704636af6b7ed23f52e7d92c298da235ffcfdaddde3c5541",
+      "ready": true,
+      "isolated": true,
+      "existingReportsUnchangedBeforePublic": 9,
+      "postPublicPreservationStatus": "passed",
+      "source": "root v3 activation result"
+    },
+    "publicLiveJob": {
+      "status": "passed_requested_scope_with_note",
+      "implementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac",
+      "report": "outputs/feedback-validation/public-quantflashmla-v3-retry-final/report.json",
+      "reportSha256": "42ad3d51a6a3e54667bb0139a1ac657d219c9d2f762fda5c1df5f2ed32e386ff",
+      "independentAudit": "outputs/feedback-validation/public-quantflashmla-v3-retry-final/quality-audit.json",
+      "independentAuditSha256": "f7a22057e2e835c6b0974937af50e1503adb0132fd60f10de7cc6dba8d76ce24",
+      "firstAttemptStatus": "bounded_model_schema_timeout",
+      "postPublicPreservationStatus": "passed",
+      "note": "Unmodified retry approved after three reader attempts; prior failed public v2/v3 samples remain retained.",
+      "jobId": "e4829d86-8040-42b8-9f77-cb540e817032",
+      "cached": false
+    },
+    "postPublicPreservation": {
+      "status": "passed",
+      "receipt": "outputs/feedback-validation/post-public-preservation-v3.json",
+      "receiptSha256": "201aa64c36253e6650718324ed75ec327dae4ceddc7b98b6dad4fcd69a1027d7",
+      "existingReportsUnchanged": 9,
+      "queueCounts": {
+        "complete": 11
+      },
+      "activeJobs": 0,
+      "currentImplementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac"
+    }
+  },
+  "rateLimitValidation": {
+    "status": "passed_with_mock_transport_and_real_sage",
+    "test": "tests/test_topic_feedback_integration.py::test_field_repair_and_rate_limit_wait_are_real_sage_nodes",
+    "coverage": "WaitModel native feedback, chunked waits, original-action retry, unchanged semantic attempts and budgets",
+    "liveApi429Recovery": "not_observed_in_final_live_query"
+  },
+  "implementationCommit": "be1cecb84586e1411e7f54d26c2de5f2aeaa17ac",
+  "modelSelection": {
+    "writer": "OpenCode Go defaults to deepseek-v4.1-flash; RESEARCH_MODEL overrides",
+    "prReview": "RESEARCH_REVIEW_MODEL > explicit review role model > provider default; OpenCode Go default deepseek-v4-pro",
+    "readerReview": "RESEARCH_REVIEW_MODEL > provider default; OpenCode Go default deepseek-v4-pro; existing reader selection has no additional explicit-role override",
+    "independence": "separate selected-model client configuration and review context; shared safety audit trace, not human review or experimental reproduction"
+  },
+  "guardBoundary": {
+    "operationDirection": "PR review-stage only: explicit affirmative quantize/dequantize contradiction on a recognized same tensor object against its own archived author summary; ambiguous/mixed/missing source operations are left to review",
+    "notGuaranteed": "all technical semantics, full research synthesis correctness, code correctness, whole-paper validity or reproduction"
+  },
+  "modelOnlyDirectionProbe": {
+    "status": "missed_existing_p2",
+    "report": "outputs/feedback-validation/quant-direction-review-probe/result.json",
+    "reportSha256": "c0dbc5ad9c94212b6225f412030fc2e93518a3b02a3f5751b044b8c84105ca28",
+    "model": "deepseek-v4-pro",
+    "promptSha256": "ddc9ccfbdddcfb8f2cef9ee250acf73744c5734c3461bfd09aadaaf4704814bb",
+    "httpCalls": 1,
+    "modelApproved": true,
+    "directionCaught": false,
+    "scope": "fresh Pro review of unchanged public PR prose and captured source with strengthened operation-direction prompt, no issue hints",
+    "conclusion": "The observed repair depends on program contradiction detection plus SAGE-routed model revision/review; model-only reliable detection is not demonstrated."
+  },
+  "historicalDeploymentValidation": {
+    "implementationCommit": "58b95631b21fbd9ac61f0a4627d8590420c5e4b1",
+    "remoteChecks": {
+      "status": "passed",
+      "total": 791,
+      "passed": 788,
+      "skipped": 3,
+      "elapsedSeconds": 24.778,
+      "source": "root Linux validation result"
+    },
+    "deployment": {
+      "status": "passed",
+      "ready": true,
+      "existingReportsUnchanged": 8,
+      "source": "root activation result and post-public preservation receipt"
+    },
+    "publicQuery": "functional pass with independent content P2; not deliverable",
+    "preservationReceipt": "outputs/feedback-validation/post-public-preservation.json",
+    "preservationReceiptSha256": "e54f5331552c26b741405c9a4d19af01efb8abd22df5d6f9b9008e0816175c77"
+  }
+}

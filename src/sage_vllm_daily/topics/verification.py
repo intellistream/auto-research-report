@@ -187,6 +187,11 @@ REVIEW_PROMPT = """你是独立证据审查员，核对调研稿的每项事实�
 摘要可以只选口径明确的部分测试；没有引用其余数字不等于否认作者做过测试。
 你只能依据随附的实际来源摘录，不能借常识替稿件补证。优先逐项对照prProgress的原有问题、
 优化方法、效果与边界，再核对gaps。兼容字段abstract、sections等存在时也须检查。
+不能只核对技术名词相同，还须逐项核对输入对象、操作方向、处理顺序和输出精度/布局的变化。
+quantize/量化与dequantize/去量化、encode/编码与decode/解码、cache hit/命中与miss/未命中等方向或条件不能互换。
+参数名含descale或其他缩放词，不代表整个动作就是去量化；以作者的动作句和输入输出关系为准。
+若方向、对象或精度变化与现有来源明确冲突，必须approved=false，以unsupported_claim指出具体字段和相应来源，要求定向重写。
+这类已有原文可纠正的语义错误不能当作missing_evidence要求补查；缺少性能实验只限制效果结论，不等于机制说明缺证。
 每条PR三段只能由对应sourceId的作者说明支撑，不能借另一PR或论文的性能数字补证。
 必须在prAssessments中逐项记录每个requiredPRIds的判定，sourceId恰好覆盖这些ID。
 每次只审查本批candidate。evidence中的其他条目仅供关联和取代关系核对，
@@ -386,6 +391,55 @@ def _validate_review(result, candidate, excerpts):
     return result
 
 
+def _review_operation_directions(result, candidate, excerpts, *, attempt):
+    """Reject explicit same-object contradictions even when the model approves."""
+    from .operation_evidence import direction_conflicts
+
+    sources = {row["id"]: row for row in excerpts}
+    diagnostics = []
+    for progress in candidate.get("prProgress", []):
+        source_id = progress["sourceId"]
+        source = sources.get(source_id)
+        if source is None:
+            continue  # Citation validation remains responsible for missing sources.
+        conflicts = direction_conflicts(progress, source)
+        if not conflicts:
+            continue
+        fields = ", ".join(sorted({conflict["field"] for conflict in conflicts}))
+        first = conflicts[0]
+        result["approved"] = False
+        result["issues"].append(
+            {
+                "kind": "unsupported_claim",
+                "claim": f"{source_id} 的 {fields} 操作方向",
+                "reason": (
+                    f"原文对{first['object']}执行{first['sourceOperation']}，"
+                    f"摘要写成{first['candidateOperation']}；请按同一来源定向修订。"
+                ),
+                "sourceIds": [source_id],
+            }
+        )
+        for assessment in result["prAssessments"]:
+            if assessment["sourceId"] == source_id:
+                assessment.update(
+                    verdict="unsupported", reason="操作方向与对应作者说明相反，须定向修订。"
+                )
+        diagnostics.extend(
+            {
+                "stage": "reviewing",
+                "code": "pr_operation_direction_conflict",
+                "attempt": attempt,
+                "sourceId": source_id,
+                **{
+                    key: conflict[key]
+                    for key in ("field", "object", "sourceOperation", "candidateOperation")
+                },
+            }
+            for conflict in conflicts
+        )
+    return diagnostics
+
+
 def _review_batch(query, candidate, coverage, excerpts, model, deadline):
     validate_citations(candidate, excerpts)
     payload = {
@@ -432,6 +486,9 @@ def _review_batch(query, candidate, coverage, excerpts, model, deadline):
                 client=model,
                 max_retries=0,
             ).model_dump()
+            diagnostics.extend(
+                _review_operation_directions(result, candidate, excerpts, attempt=attempt)
+            )
             result = _validate_review(result, candidate, excerpts)
             result["_diagnostics"] = diagnostics
             result["_formatAttempts"] = attempt

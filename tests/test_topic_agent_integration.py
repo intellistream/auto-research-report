@@ -20,7 +20,19 @@ from sage_vllm_daily.topics.research_agent import (
 
 
 @pytest.mark.parametrize("reader_approved", [True, False])
-def test_query_runs_sage_tool_read_and_independent_synthesis_review(monkeypatch, reader_approved):
+@pytest.mark.parametrize("expire_after_review", [False, True])
+def test_query_runs_sage_tool_read_and_independent_synthesis_review(
+    monkeypatch, reader_approved, expire_after_review
+):
+    deadlines = []
+    original_deadline = query.Deadline
+
+    def tracked_deadline(seconds):
+        deadline = original_deadline(seconds)
+        deadlines.append(deadline)
+        return deadline
+
+    monkeypatch.setattr(query, "Deadline", tracked_deadline)
     source = pr_sources("vllm-project/vllm", 1)[0]
     source["summary"] = (
         "KV cache metadata is retained before capture and restored into shared replay buffers. "
@@ -118,6 +130,8 @@ def test_query_runs_sage_tool_read_and_independent_synthesis_review(monkeypatch,
         messages = payload["messages"]
         if READER_REVIEW_PROMPT in messages[0]["content"]:
             calls.append("independent_review")
+            if expire_after_review:
+                deadlines[0].expires = 0
             assert source["summary"] in messages[1]["content"]
             output = {
                 "approved": reader_approved,
@@ -192,17 +206,19 @@ def test_query_runs_sage_tool_read_and_independent_synthesis_review(monkeypatch,
             progress=stages.append,
             transport=httpx.MockTransport(lambda request: pytest.fail("Unexpected source request")),
         )
-    assert report["researchProcess"]["runtime"]["engine"] == "sage-local"
-    assert report["researchProcess"]["runtime"]["nodes"] == [
-        "QueryTermsSource",
-        "CollectEvidence",
-        "InvestigateEvidence",
-        "SynthesizeResearch",
-        "CaptureResearch",
-    ]
+    runtime = report["researchProcess"]["runtime"]
+    assert runtime["engine"] == "sage-local"
+    assert runtime["nativeFeedback"] is True
+    assert {"from": "FeedbackTransition", "to": "GuardAction"} in runtime["topology"]["edges"]
     assert report["review"]["status"] == "approved"
     assert report["researchSynthesis"]["readSourceIds"] == [source["id"]]
-    expected_rounds = 1 if reader_approved else 3
+    expected_rounds = 1 if reader_approved or expire_after_review else 3
+    assert runtime["visits"]["DraftResearch"] == 2
+    assert runtime["visits"]["ReadEvidence"] == 1
+    assert runtime["visits"]["ReviewResearch"] == expected_rounds
+    assert runtime["visits"].get("ReviseResearch", 0) == expected_rounds - 1
+    assert runtime["visits"]["CaptureResearch"] == 1
+    assert runtime["visits"]["FinishResearch"] == 1
     assert calls == ["read_sources", "synthesize", "independent_review"] + [
         stage for _ in range(expected_rounds - 1) for stage in ("revise", "independent_review")
     ]

@@ -19,14 +19,14 @@ from pydantic import Field, StringConstraints
 from sage_vllm_daily.agents.harness import HarnessError, LLMClient, run_structured
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.collectors.arxiv_atom import parse_arxiv_feed
-from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.config import ModelConfig, research_review_model
 from sage_vllm_daily.retrieval.arxiv_http import API_URL, MINIMUM_INTERVAL_SECONDS
 from sage_vllm_daily.retrieval.search_query import build_query
 from sage_vllm_daily.review.rules import extract_numbers
 
 from .pr_evidence import pr_excerpt
 from .reports import digest
-from .research_agent import AGENT_VERSION, synthesize_research
+from .research_agent import AGENT_VERSION
 from .verification import (
     MAX_SUPPLEMENT_ROUNDS,
     PROSE_FIELDS,
@@ -36,13 +36,15 @@ from .verification import (
     Deadline,
     ResearchDeadline,
     StrictResult,
-    assess_evidence,
     citation_receipt,
     failure_diagnostic,
     plan_supplement,
     review_candidate,
     unsupported_numeric_fields,
     validate_citations,
+)
+from .verification import (
+    assess_evidence as assess_evidence,
 )
 
 REPOSITORIES = ("vllm-project/vllm", "vllm-project/vllm-ascend")
@@ -144,6 +146,8 @@ related表示有具体背景关联但未直接改变该机制；excluded表示�
 叠加开发的PR要看相对其共同基础的本次增量。继承的实现、父提交的改动和仅作为前提的兼容能力不算本PR的新改动。
 每项 PR 使用同一来源的三段中文，problem写原有问题，optimization写本次优化方法，
 effects_and_limits写作者报告的效果、测试条件和适用边界。每段一句，建议20–80字。
+技术动作须保留输入对象、操作方向和输出精度；quantize是量化，不能反写成dequantize（去量化）。
+descale等缩放参数的名称不能证明整个操作在去量化，须按原文动作和输入输出关系转述。
 效果段只选择同一实验设置的一组代表性结果，保留比较臂和必要限制；不要为罗列全部测试而混合条件。
 CPU调度器复现与硬件端到端测量分别看待；未命中或通过数量必须属于所引用的同一实验，不能跨表拼接。
 测试状态准确翻译：deselected是“未选中”，skipped是“跳过”，errors是“错误”；不能把未执行项目说成通过或取消。
@@ -572,7 +576,15 @@ def _normalize_batch(result, sources, required_ids):
 
 
 def _repair_pr_fields(
-    result, original_rows, sources, model, deadline, budget, *, qualitative_only=False
+    result,
+    original_rows,
+    sources,
+    model,
+    deadline,
+    budget,
+    *,
+    qualitative_only=False,
+    retry_qualitative=True,
 ):
     failed = {
         row["sourceId"]: fields
@@ -650,14 +662,23 @@ def _repair_pr_fields(
         result["_localRepairs"].append(
             {**failure_diagnostic(error, "field_repair"), "sourceIds": sorted(failed)}
         )
-    if not qualitative_only:
+    if not qualitative_only and retry_qualitative:
         _repair_pr_fields(
             result, original_rows, sources, model, deadline, budget, qualitative_only=True
         )
 
 
 def _write_batch(
-    query, coverage, sources, model, deadline, previous=None, issues=None, *, include_gaps=True
+    query,
+    coverage,
+    sources,
+    model,
+    deadline,
+    previous=None,
+    issues=None,
+    *,
+    include_gaps=True,
+    repair_fields=True,
 ):
     allowed = sorted(source["id"] for source in sources)
     payload = {
@@ -743,7 +764,8 @@ def _write_batch(
         ).model_dump()
         original_rows = deepcopy(result["prDecisions"])
         _normalize_batch(result, sources, required_ids)
-    _repair_pr_fields(result, original_rows, sources, model, deadline, budget)
+    if repair_fields:
+        _repair_pr_fields(result, original_rows, sources, model, deadline, budget)
     validate_citations(result, _evidence_excerpts(sources))
     if not include_gaps:
         result["gaps"] = []
@@ -800,7 +822,9 @@ def _group_superseded_prs(draft, sources):
     draft["prProgress"] = [row for row in draft["prProgress"] if row["sourceId"] not in replaced]
 
 
-def _synthesize(query, coverage, sources, model, deadline, previous=None, issues=None):
+def _synthesize(
+    query, coverage, sources, model, deadline, previous=None, issues=None, *, repair_fields=True
+):
     papers = [source for source in sources if not source.get("repository")]
     prs = [source for source in sources if source.get("repository")]
     batches = [
@@ -828,6 +852,7 @@ def _synthesize(query, coverage, sources, model, deadline, previous=None, issues
                 previous,
                 issues,
                 include_gaps=not merged["gaps"],
+                repair_fields=repair_fields,
             )
             for field in ("prProgress", "prDecisions", "gaps"):
                 merged[field].extend(result[field])
@@ -1024,12 +1049,21 @@ class _ResearchWorkflow:
         self._notify("reviewing")
         review_input, retained_prs, retained_gaps = self._review_input(candidate)
         try:
+            reviewer = self.model
+            if isinstance(reviewer, LLMClient):
+                role_model = reviewer.roles["review"].model
+                selected = (
+                    role_model
+                    if role_model and "RESEARCH_REVIEW_MODEL" not in os.environ
+                    else research_review_model(reviewer.config)
+                )
+                reviewer = reviewer.with_role_model("review", selected)
             result = review_candidate(
                 self.query,
                 review_input,
                 self.coverage,
                 _evidence_excerpts(self.evidence),
-                self.model,
+                reviewer,
                 self.deadline,
             )
         except MODEL_ERRORS as error:
@@ -1292,7 +1326,7 @@ class _ResearchWorkflow:
             self.stop_reason = "partial_review" if not review["approved"] else "partial_coverage"
         return published
 
-    def _draft(self, previous=None, issues=None):
+    def _draft(self, previous=None, issues=None, *, repair_fields=True):
         try:
             candidate = _synthesize(
                 self.query,
@@ -1302,6 +1336,7 @@ class _ResearchWorkflow:
                 self.deadline,
                 previous=previous,
                 issues=issues,
+                repair_fields=repair_fields,
             )
         except PRBatchFailure as error:
             self.pr_decisions = error.decisions
@@ -1313,9 +1348,9 @@ class _ResearchWorkflow:
         self.diagnostics.extend(candidate.pop("_batchDiagnostics", []))
         return candidate
 
-    def _revise(self, candidate, review, issues):
+    def _revise(self, candidate, review, issues, *, repair_fields=True):
         if not candidate.get("prDecisions"):
-            return self._draft(previous=candidate, issues=issues)
+            return self._draft(previous=candidate, issues=issues, repair_fields=repair_fields)
         revised = deepcopy(candidate)
         known = {row["sourceId"] for row in candidate["prDecisions"]}
         targets = {
@@ -1358,6 +1393,7 @@ class _ResearchWorkflow:
                         and (not issue["sourceIds"] or set(issue["sourceIds"]) & set(source_ids))
                     ],
                     include_gaps=False,
+                    repair_fields=repair_fields,
                 )
                 for field in ("prDecisions", "prProgress"):
                     revised[field] = [
@@ -1396,124 +1432,21 @@ class _ResearchWorkflow:
         return terms
 
     def run(self, terms):
-        self.collect(terms)
-        return self.run_collected(terms)
+        from .agent_runtime import run_research_graph
+        from .feedback_controller import ResearchController
+
+        controller = ResearchController(self, terms, self.deadline, include_research=False)
+        result, _ = run_research_graph(controller, terms)
+        return result
 
     def run_collected(self, terms):
-        self.deadline.check()
-        if self.model is None:
-            self.stop_reason = "model_unavailable"
-            return None
-        missing = assess_evidence(self.papers, self.pull_requests)
-        while missing and len(self.rounds) < MAX_SUPPLEMENT_ROUNDS:
-            if not self._supplement(missing):
-                break
-            missing = assess_evidence(self.papers, self.pull_requests)
-        if not self.papers and not self.pull_requests:
-            self.review_status = "insufficient_evidence"
-            self.stop_reason = (
-                "deadline" if not self.deadline.remaining else "insufficient_evidence"
-            )
-            return None
-        self.evidence = _synthesis_sources(self.coverage, self.papers, self.pull_requests)
-        self._notify("synthesizing")
-        try:
-            candidate = self._draft()
-        except CitationError as error:
-            self.diagnostics.append(failure_diagnostic(error, "synthesizing"))
-            self.review_status = "needs_review"
-            self.stop_reason = "citation_error"
-            self.issues = [
-                {
-                    "kind": "citation_error",
-                    "claim": "模型稿中的证据绑定",
-                    "reason": "程序检测到未提供的、重复的或缺少的来源引用。",
-                    "sourceIds": [],
-                }
-            ]
-            return None
-        except MODEL_ERRORS as error:
-            self.diagnostics.append(failure_diagnostic(error, "synthesizing"))
-            self.stop_reason = "deadline" if not self.deadline.remaining else "model_unavailable"
-            if isinstance(error, PRBatchFailure) and any(
-                item["code"] == "citation_error" for item in error.diagnostics
-            ):
-                self.review_status = "needs_review"
-                self.stop_reason = "citation_error"
-            return None
-        try:
-            result = self._review(candidate)
-            for _ in range(MAX_PR_REVISIONS if candidate.get("prDecisions") else 1):
-                if result["approved"]:
-                    break
-                evidence_requests = [
-                    issue["reason"]
-                    for issue in result["issues"]
-                    if issue["kind"] == "missing_evidence"
-                ]
-                if evidence_requests:
-                    self._supplement(evidence_requests, result["supplementQueries"])
-                self.deadline.check()
-                prior_evidence = self.evidence
-                self.evidence = _synthesis_sources(
-                    self.coverage,
-                    self.papers,
-                    self.pull_requests,
-                    self.rounds[-1]["addedSourceIds"] if self.rounds else (),
-                )
-                # Re-ranking after a supplement must not evict the sources of
-                # statements that the targeted revision keeps unchanged.
-                retained_ids = {
-                    source_id
-                    for group in ("sections", "taxonomy", "gaps")
-                    for row in candidate.get(group, [])
-                    for source_id in row["sourceIds"]
-                }
-                selected_ids = {source["id"] for source in self.evidence}
-                self.evidence.extend(
-                    source
-                    for source in prior_evidence
-                    if source["id"] in retained_ids and source["id"] not in selected_ids
-                )
-                self.revision_used = True
-                self.revision_rounds += 1
-                self._notify("revising")
-                revision_issues = list(result["issues"])
-                revision_issues.extend(
-                    {
-                        "kind": "scope_mismatch",
-                        "claim": row["sourceId"],
-                        "reason": row["reason"],
-                        "sourceIds": [row["sourceId"]],
-                        "relevanceObjection": True,
-                    }
-                    for row in result.get("prAssessments", [])
-                    if row["relevanceSupported"] is False
-                )
-                revision_issues.extend(
-                    {
-                        "kind": "unsupported_claim",
-                        "claim": row["sourceId"],
-                        "reason": row["reason"],
-                        "sourceIds": [row["sourceId"]],
-                    }
-                    for row in result.get("prAssessments", [])
-                    if row["verdict"] != "supported" and row["relevanceSupported"] is not False
-                )
-                candidate = self._revise(candidate, result, revision_issues)
-                result = self._review(candidate)
-            published = self._publish_supported(candidate, result)
-            if missing and len(self.rounds) >= MAX_SUPPLEMENT_ROUNDS:
-                self.stop_reason = "supplement_limit"
-            return published
-        except MODEL_ERRORS as error:
-            if self.stage == "revising":
-                self.diagnostics.append(failure_diagnostic(error, "revising"))
-            self.review_status = "needs_review" if self.checks else "unavailable"
-            self.stop_reason = "deadline" if not self.deadline.remaining else "review_unavailable"
-            if self.last_reviewed is not None:
-                return self._publish_supported(*self.last_reviewed)
-            return None
+        from .agent_runtime import run_research_graph
+        from .feedback_controller import ResearchController
+
+        controller = ResearchController(self, terms, self.deadline, include_research=False)
+        controller.initial_action = "assess_evidence"
+        result, _ = run_research_graph(controller, terms)
+        return result
 
     def receipts(self):
         notices = {
@@ -1549,6 +1482,8 @@ class _ResearchWorkflow:
                 "modelCalls": [
                     {
                         "role": call["role"],
+                        "model": call.get("model"),
+                        "step": call.get("card_id"),
                         "status": call["status"],
                         "elapsedSeconds": round(call["elapsed_seconds"], 3),
                         "tokens": call["tokens"],
@@ -1560,6 +1495,12 @@ class _ResearchWorkflow:
                 "prBatches": self.pr_batches,
             },
         }
+
+
+def _make_reader_session(*args, **kwargs):
+    from .reader_session import ReaderSession
+
+    return ReaderSession(*args, **kwargs)
 
 
 def run_query(
@@ -1621,45 +1562,22 @@ def run_query(
                 deadline=Deadline(max_seconds * 0.60),
                 progress=progress,
             )
-            synthesis_receipt = {}
             workflow.deadline.expires = min(workflow.deadline.expires, deadline.expires)
+            from .feedback_controller import ResearchController
 
-            def read_and_synthesize(candidate):
-                nonlocal synthesis_receipt
-                signed = {row["sourceId"] for row in (candidate or {}).get("prProgress", [])}
-                sources = [
-                    source
-                    for source in workflow.evidence
-                    if not source.get("repository") or source["id"] in signed
-                ]
-                overview, synthesis_receipt = synthesize_research(
-                    query, workflow.coverage, sources, model, deadline, progress=progress
-                )
-                if not overview:
-                    return candidate
-                result = candidate or Synthesis().model_dump()
-                result.update(overview)
-                bindings = {row["id"]: row for row in result.get("references", [])}
-                for source in sources:
-                    if source["id"] in synthesis_receipt["readSourceIds"]:
-                        bindings[source["id"]] = {
-                            key: source[key] for key in ("id", "title", "url", "evidenceLevel")
-                        }
-                result["references"] = list(bindings.values())
-                validate_citations(result, _evidence_excerpts(workflow.evidence))
-                workflow.publication_check = citation_receipt(result)
-                return result
-
+            controller = ResearchController(
+                workflow, terms, deadline, reader_factory=_make_reader_session
+            )
             try:
                 from .agent_runtime import run_research_graph
 
-                synthesis, runtime_receipt = run_research_graph(
-                    workflow, terms, synthesis=read_and_synthesize
-                )
-            except ResearchDeadline:
+                synthesis, runtime_receipt = run_research_graph(controller, terms)
+            except ResearchDeadline as error:
                 workflow.stop_reason = "deadline"
                 synthesis = None
-                runtime_receipt = {"engine": "SAGE", "status": "deadline"}
+                runtime_receipt = getattr(
+                    error, "sage_runtime_receipt", {"engine": "sage-local", "status": "deadline"}
+                )
         report = _assemble_report(
             query,
             days,
@@ -1670,11 +1588,11 @@ def run_query(
             pr_decisions=workflow.pr_decisions,
         )
         report.update(workflow.receipts())
-        report["researchSynthesis"] = synthesis_receipt or {"status": "unavailable"}
+        report["researchSynthesis"] = controller.research_receipt
         report["researchProcess"]["runtime"] = runtime_receipt
         report["researchProcess"]["elapsedSeconds"] = round(time.monotonic() - deadline.started, 3)
         report["researchProcess"]["deadlineSeconds"] = deadline.seconds
-        report["researchProcess"]["version"] = 3
+        report["researchProcess"]["version"] = 4
         if report["researchSynthesis"]["status"] == "approved":
             report["methodology"]["synthesis"] = (
                 "阅读归档作者说明与论文摘要，综合机制、借鉴前提和阅读路线，并单独审查修订。"
