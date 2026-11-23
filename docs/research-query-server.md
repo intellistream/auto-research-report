@@ -120,6 +120,27 @@ grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' \
 
 日志中的 HTTPS 地址是公开实例的临时入口。将域名根地址写入网站仓库的 Actions 变量 `VITE_RESEARCH_API_BASE`，设置 `RESEARCH_ALLOWED_ORIGINS` 为网站实际的 HTTPS 源，再重建发布网站。先检查临时地址的 `/readyz` 和带网站 Origin 的 OPTIONS 预检，再验收提交、轮询和下载。Quick Tunnel 重启后可能分配新域名，需要重新核对地址、更新该变量并重新构建 Pages。固定入口可后续接入团队管理的网关或命名 Tunnel。
 
+### 切换固定地址
+
+在管理 `sage.org.ai` 的 Cloudflare 账号中创建专用命名 Tunnel，将选定的固定主机名（例如 `research-api.sage.org.ai`）配置为转发到 `http://127.0.0.1:8766`。通过受保护的部署通道把该 Tunnel 的连接令牌写入 `/root/research-query-public/config/cloudflared-token`，文件归 `researchquerytunnel` 所有，权限为 0600。连接令牌只放在服务器配置文件中。
+
+把包含 `deploy/research/public-named-supervisord.conf` 的固定源码版本安装到公开实例，确认 `current` 指向该版本后执行。
+
+```bash
+bash /root/research-query-public/current/scripts/enable_named_research_tunnel.sh
+```
+
+脚本检查令牌、配置权限以及已有 Supervisor 配置的一致性，原子安装增加固定隧道的配置，并只更新 `research-public-fixed-tunnel`。固定隧道通过独立进程连接，日志写入 `fixed-tunnel.out.log` 和 `fixed-tunnel.err.log`，沿用每文件 5 MiB、保留 3 份的轮转配置。
+
+先验证固定 HTTPS 地址的 `/readyz`、带官网 Origin 的 OPTIONS 预检、查询提交、旧公开任务 UUID 及 HTML/PDF/JSON 下载。验收通过后把 `VITE_RESEARCH_API_BASE` 改成固定根地址，重新运行网站 `Website` 工作流。最后执行以下重启并再次验证健康检查和旧报告下载，确认地址持续可用。
+
+```bash
+/root/research-query-public/venv/bin/supervisorctl \
+    -c /root/research-query-public/config/supervisord.conf restart research-public-fixed-tunnel
+```
+
+Supervisor 会恢复固定隧道进程，命名 Tunnel 的主机名在进程重启后保持一致。工作区重建后仍需由下文的 Coder 启动入口恢复 Supervisor，连接令牌和配置保留在持久目录。
+
 公开实例关闭历史列表、删除和 OpenAPI 文档，每次提交独立生成任务，最多积压 2 项、全局每小时最多 10 项。随机任务链接允许持有者读取对应报告；入口还可以限制单个来源的提交频率。
 
 上线检查应覆盖 `/readyz`、提交与 UUID 轮询、跨域 HTML/PDF/JSON 下载，确认历史列表、删除和文档路由均为 404，并确认旧内部任务 UUID 在公开实例中返回 404。恢复、备份和回退始终针对各自数据目录，两个实例的模型凭据与持久数据分别管理。
