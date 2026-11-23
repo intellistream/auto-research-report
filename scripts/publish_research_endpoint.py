@@ -22,6 +22,7 @@ REPOSITORY = "ssh://git@ssh.github.com:443/intellistream/auto-research-report-ru
 ENDPOINT = re.compile(r"https://[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com")
 MAX_LOG_BYTES = 65536
 POLL_SECONDS = 30
+PUBLIC_CONFIG = "https://lab.sage.org.ai/auto-research-report-runtime/research-api.json"
 
 
 class PublisherError(RuntimeError):
@@ -178,6 +179,27 @@ def probe(endpoint):
                 raise PublisherError("endpoint_not_ready")
     except (OSError, ValueError, AttributeError, urllib.error.URLError) as exc:
         raise PublisherError("endpoint_probe_failed") from exc
+
+
+def publicly_visible(endpoint):
+    """Confirm the served Pages file, independently of a successful Git push."""
+    request = urllib.request.Request(
+        f"{PUBLIC_CONFIG}?v={int(time.time()) // POLL_SECONDS}",
+        headers={"Accept": "application/json", "Cache-Control": "no-cache"},
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=5) as response:
+            body = response.read(2049)
+            if (
+                response.status != 200
+                or response.headers.get_content_type() != "application/json"
+                or len(body) > 2048
+            ):
+                return False
+            value = json.loads(body)
+            return value.get("version") == 1 and value.get("apiBase") == endpoint
+    except (OSError, ValueError, AttributeError, urllib.error.URLError):
+        return False
 
 
 class Publisher:
@@ -388,9 +410,27 @@ class Publisher:
         tip = self.prepare_repository()
         changed = self.current_endpoint(tip) != endpoint
         commit = self.publish(endpoint, tip) if changed else tip
+        now = time.time()
+        if changed or commit != state.get("commit") or "publicationAttemptAt" not in state:
+            _, committed = self.git("show", "-s", "--format=%ct", commit)
+            state.update(
+                publicationAttemptAt=int(committed),
+                publicationRetryAt=int(committed) + 300,
+                publicationFailures=0,
+            )
+        if publicly_visible(endpoint):
+            state.update(visibleAt=timestamp(), publicationFailures=0)
+            outcome = "published" if changed else "unchanged"
+        else:
+            state.pop("visibleAt", None)
+            state["publicationFailures"] = min(state.get("publicationFailures", 0) + 1, 2)
+            if state["publicationFailures"] >= 2 and now >= state["publicationRetryAt"]:
+                commit = self.publish(endpoint, commit)
+                state.update(publicationAttemptAt=now, publicationRetryAt=now + 600)
+            outcome = "awaiting_publication"
         state.update(published=endpoint, commit=commit, checkedAt=timestamp())
         atomic_json(self.state_path, state)
-        return "published" if changed else "unchanged"
+        return outcome
 
 
 def main():

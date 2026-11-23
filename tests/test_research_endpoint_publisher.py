@@ -65,6 +65,7 @@ def configured(tmp_path, monkeypatch):
     config = publisher.Config.load(config_file)
     config.work_dir.parent.mkdir()
     monkeypatch.setattr(publisher, "probe", lambda endpoint: None)
+    monkeypatch.setattr(publisher, "publicly_visible", lambda endpoint: True)
     return publisher.Publisher(config), remote, data, config_file
 
 
@@ -195,3 +196,42 @@ def test_no_redirect_probe_and_wrong_ready_response_fail_closed(monkeypatch):
     assert publisher.NoRedirect().redirect_request(None, None, 302, "", {}, NEW) is None
     with pytest.raises(publisher.PublisherError, match="endpoint_invalid"):
         publisher.probe("https://evil.test")
+
+
+def test_late_pages_visibility_waits_without_false_success_or_commit_churn(configured, monkeypatch):
+    service, remote, _, _ = configured
+    monkeypatch.setattr(publisher, "publicly_visible", lambda endpoint: False)
+    assert service.once() == "awaiting_publication"
+    original_tip = git(remote, "rev-parse", "main")
+    assert "visibleAt" not in json.loads(service.state_path.read_text())
+    assert publisher.Publisher(service.config).once() == "awaiting_publication"
+    assert git(remote, "rev-parse", "main") == original_tip
+    monkeypatch.setattr(publisher, "publicly_visible", lambda endpoint: True)
+    assert service.once() == "unchanged"
+    state = json.loads(service.state_path.read_text())
+    assert state["visibleAt"].endswith("Z") and state["publicationFailures"] == 0
+    assert git(remote, "rev-parse", "main") == original_tip
+
+
+def test_failed_pages_publication_retriggers_only_after_persistent_cooldown(
+    configured, monkeypatch
+):
+    service, remote, _, _ = configured
+    monkeypatch.setattr(publisher, "publicly_visible", lambda endpoint: False)
+    service.once()
+    first_tip = git(remote, "rev-parse", "main")
+    first = json.loads(git(remote, "show", "main:research-api.json"))
+    attempted = json.loads(service.state_path.read_text())["publicationAttemptAt"]
+    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 299)
+    assert service.once() == "awaiting_publication"
+    assert git(remote, "rev-parse", "main") == first_tip
+    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 301)
+    monkeypatch.setattr(publisher, "timestamp", lambda: "2030-01-01T00:00:00Z")
+    assert publisher.Publisher(service.config).once() == "awaiting_publication"
+    retry_tip = git(remote, "rev-parse", "main")
+    assert retry_tip != first_tip
+    retry = json.loads(git(remote, "show", "main:research-api.json"))
+    assert retry["apiBase"] == first["apiBase"] and retry["updatedAt"] != first["updatedAt"]
+    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 900)
+    assert service.once() == "awaiting_publication"
+    assert git(remote, "rev-parse", "main") == retry_tip
