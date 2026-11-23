@@ -109,7 +109,7 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 your-coder-host
 
 ### 自动发布当前入口
 
-公开入口保存到专用的公开运行配置仓库 `intellistream/auto-research-report-runtime`。该仓库只保存当前 API 地址、更新时间和必要的格式字段。为它创建单独的 SSH 写入 Deploy Key，私钥放在 `config/runtime_publish_key`，GitHub 主机公钥放在 `config/github_known_hosts`。Deploy Key 的写入范围覆盖一个仓库，因此使用独立运行配置仓库。
+运行配置仓库启用 GitHub Pages，从 main 根目录发布 JSON。公开入口保存到专用的公开运行配置仓库 `intellistream/auto-research-report-runtime`。该仓库只保存当前 API 地址、更新时间和必要的格式字段。为它创建单独的 SSH 写入 Deploy Key，私钥放在 `config/runtime_publish_key`，GitHub 主机公钥放在 `config/github_known_hosts`。Deploy Key 的写入范围覆盖一个仓库，因此使用独立运行配置仓库。
 
 地址发布进程以 `researchquerypublisher` 运行，工作目录为 `/root/research-query-public/publisher`，权限为 0700。配置 `config/runtime-publisher.json`、私钥和主机公钥文件均归该账号所有、权限为 0600。配置包含以下字段。
 
@@ -125,7 +125,7 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 your-coder-host
 }
 ```
 
-发布进程按周期读取隧道日志，先探测新地址的 `/readyz`，确认可用后才提交运行配置。它使用专用 Deploy Key，以普通快进方式推送到运行配置仓库。隧道日志放在单独的根用户目录，只有该发布账号拥有继承的读取 ACL，轮转后的日志仍可读取。API 日志和模型配置由各自原有权限管理。
+发布进程按周期读取隧道日志，先探测新地址的 `/readyz`，确认可用后才提交运行配置。它使用专用 Deploy Key，以普通快进方式推送到运行配置仓库，并等待官网静态 JSON 确认新地址可见。Pages 构建或 CDN 更新期间会继续等待，持续不可见时按受限间隔重新触发发布。隧道日志放在单独的根用户目录，只有该发布账号拥有继承的读取 ACL，轮转后的日志仍可读取。API 日志和模型配置由各自原有权限管理。
 
 准备好源码、依赖、字体和配置后，在服务器运行。
 
@@ -138,7 +138,7 @@ grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' \
     /root/research-query-public/logs/tunnel/tunnel.err.log | tail -n 1
 ```
 
-官网从固定的运行配置文件发现当前 API 地址。初次接入时将网站 Actions 变量 `VITE_RESEARCH_API_CONFIG_URL` 设为 `https://raw.githubusercontent.com/intellistream/auto-research-report-runtime/main/research-api.json`，`VITE_RESEARCH_API_BASE` 留空，设置 `RESEARCH_ALLOWED_ORIGINS` 为网站实际的 HTTPS 源，再构建发布网站。之后隧道重启会触发地址发布，网页重新读取配置并连接新入口。任务 UUID 和报告保存在同一公开数据目录，官网中的任务链接继续使用原 UUID。
+官网从固定的运行配置文件发现当前 API 地址。初次接入时将网站 Actions 变量 `VITE_RESEARCH_API_CONFIG_URL` 设为 `https://lab.sage.org.ai/auto-research-report-runtime/research-api.json`，`VITE_RESEARCH_API_BASE` 留空，设置 `RESEARCH_ALLOWED_ORIGINS` 为网站实际的 HTTPS 源，再构建发布网站。之后隧道重启会触发地址发布，网页重新读取配置并连接新入口。任务 UUID 和报告保存在同一公开数据目录，官网中的任务链接继续使用原 UUID。
 
 未来切换固定域名时，先清空 `VITE_RESEARCH_API_CONFIG_URL`，再把 `VITE_RESEARCH_API_BASE` 改成已验收的固定根地址，并重新构建发布网站。
 
