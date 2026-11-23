@@ -140,6 +140,8 @@ grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' \
 
 官网从固定的运行配置文件发现当前 API 地址。初次接入时将网站 Actions 变量 `VITE_RESEARCH_API_CONFIG_URL` 设为 `https://lab.sage.org.ai/auto-research-report-runtime/research-api.json`，`VITE_RESEARCH_API_BASE` 留空，设置 `RESEARCH_ALLOWED_ORIGINS` 为网站实际的 HTTPS 源，再构建发布网站。之后隧道重启会触发地址发布，网页重新读取配置并连接新入口。任务 UUID 和报告保存在同一公开数据目录，官网中的任务链接继续使用原 UUID。
 
+运行配置提交后，GitHub Pages 发布和 CDN 刷新通常还需要几十秒。网页会在恢复窗口内继续重试。
+
 未来切换固定域名时，先清空 `VITE_RESEARCH_API_CONFIG_URL`，再把 `VITE_RESEARCH_API_BASE` 改成已验收的固定根地址，并重新构建发布网站。
 
 上线时检查新入口 `/readyz` 和带网站 Origin 的 OPTIONS 预检，再验收提交、轮询和下载。随后有计划地重启一次隧道，确认运行配置更新，官网能恢复既有任务并下载原报告。仅重启入口发布进程时，同样应检查配置同步和日志读取。
@@ -163,7 +165,7 @@ bash /root/research-query-public/current/scripts/start_public_research_service.s
 
 当前工作区的 `ttl_ms` 为空，模板默认空闲停止时间为零。登录恢复入口可放在本工作区持久环境文件 `/root/.config/workspace/environment` 中，以 root 身份执行公开启动脚本。Coder 模板当前没有公开服务启动命令，工作区所有者拥有工作区设置权限，模板修改权限由平台管理员管理。若工作区整个停止，需要先启动工作区。首次登录之前的自动恢复需要平台配置该工作区的启动入口并实际重建验收。
 
-公开服务准备完成后，可在服务器以 root 执行下面的幂等追加，安装当前工作区的登录恢复入口。两个环境标记用于阻止 Bash 在加载持久环境时重复调用启动脚本。
+公开服务准备完成后，可在服务器以 root 执行下面的幂等追加，安装当前工作区的登录恢复入口。两个环境标记用于阻止 Bash 在加载持久环境时重复调用启动脚本。恢复命令在后台启动，外层非阻塞锁会跳过并行登录产生的重复请求。`--close` 使长期运行的子进程继承不到登录锁。
 
 ```bash
 recovery_env=/root/.config/workspace/environment
@@ -172,7 +174,10 @@ if ! grep -Fxq '# research-query-public service recovery' "$recovery_env"; then
 
 # research-query-public service recovery
 if [ "$(id -u)" = "0" ] && [ "${RESEARCH_PUBLIC_BOOTSTRAP_ACTIVE:-}" != "1" ] && [ -f /root/research-query-public/current/scripts/start_public_research_service.sh ]; then
-    RESEARCH_PUBLIC_BOOTSTRAP_ACTIVE=1 RESEARCH_BOOTSTRAP_ACTIVE=1 /bin/bash /root/research-query-public/current/scripts/start_public_research_service.sh >/dev/null 2>&1 || true
+    RESEARCH_PUBLIC_BOOTSTRAP_ACTIVE=1 RESEARCH_BOOTSTRAP_ACTIVE=1 \
+        nohup /usr/bin/flock -n --close /root/research-query-public/run/login-recovery.lock \
+        /bin/bash /root/research-query-public/current/scripts/start_public_research_service.sh \
+        </dev/null >/dev/null 2>&1 &
 fi
 PUBLIC_RECOVERY
 fi
