@@ -20,6 +20,16 @@ from pathlib import Path
 
 REPOSITORY = "ssh://git@ssh.github.com:443/intellistream/auto-research-report-runtime.git"
 ENDPOINT = re.compile(r"https://[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com")
+_BANNER_BORDER = "+" + "-" * 92 + "+"
+_BANNER_TITLE = (
+    "|  Your quick Tunnel has been created! Visit it at "
+    "(it may take some time to be reachable):  |"
+)
+_BANNER_START = re.compile(
+    r"(?P<timestamp>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) INF "
+    + re.escape(_BANNER_BORDER)
+)
+_CANDIDATE_SOURCE = "cloudflared-startup-box-v1"
 MAX_LOG_BYTES = 65536
 POLL_SECONDS = 30
 PUBLIC_CONFIG = "https://lab.sage.org.ai/auto-research-report-runtime/research-api.json"
@@ -153,8 +163,36 @@ def log_endpoint(path):
             stream.seek(max(0, info.st_size - length))
             pieces.insert(0, stream.read(length))
             remaining -= length
-    matches = ENDPOINT.findall(b"\n".join(pieces).decode("utf-8", errors="replace"))
-    return matches[-1] if matches else None
+    # Rotations are consecutive slices of the same log stream; do not synthesize
+    # newlines that could change whether four real, consecutive lines form a box.
+    lines = b"".join(pieces).decode("utf-8", errors="replace").split("\n")
+    lines = [line.removesuffix("\r") for line in lines]
+    endpoint = None
+    consumed_through = -1
+    for index in range(len(lines) - 3):
+        if index <= consumed_through:
+            continue
+        match = _BANNER_START.fullmatch(lines[index])
+        if not match:
+            continue
+        prefix = match["timestamp"] + " INF "
+        if (
+            lines[index + 1] != prefix + _BANNER_TITLE
+            or lines[index + 3] != prefix + _BANNER_BORDER
+        ):
+            continue
+        line = lines[index + 2]
+        if (
+            not line.startswith(prefix + "|  ")
+            or not line.endswith("|")
+            or len(line) != len(prefix) + len(_BANNER_BORDER)
+        ):
+            continue
+        candidate = line[len(prefix) + 3 : -1].rstrip(" ")
+        if ENDPOINT.fullmatch(candidate) and line == prefix + "|  " + candidate.ljust(90) + "|":
+            endpoint = candidate
+            consumed_through = index + 3
+    return endpoint
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -404,11 +442,13 @@ class Publisher:
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
             if not isinstance(state, dict):
                 raise PublisherError("state_invalid")
-        endpoint = log_endpoint(self.config.log_path) or state.get("candidate")
+        endpoint = log_endpoint(self.config.log_path)
+        if endpoint is None and state.get("candidateSource") == _CANDIDATE_SOURCE:
+            endpoint = state.get("candidate")
         if not isinstance(endpoint, str) or not ENDPOINT.fullmatch(endpoint):
             raise PublisherError("endpoint_missing")
-        if state.get("candidate") != endpoint:
-            state.update(version=1, candidate=endpoint)
+        if state.get("candidate") != endpoint or state.get("candidateSource") != _CANDIDATE_SOURCE:
+            state.update(version=1, candidate=endpoint, candidateSource=_CANDIDATE_SOURCE)
             atomic_json(self.state_path, state)
         probe(endpoint)
         tip = self.prepare_repository()

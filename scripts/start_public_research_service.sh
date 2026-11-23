@@ -21,17 +21,37 @@ if [[ "$(id -u)" != 0 ]]; then
     exit 1
 fi
 
+# Missing isolation support must stop startup, never select the host network.
+for isolation_tool in slirp4netns nft ip mount; do
+    if ! command -v "$isolation_tool" >/dev/null 2>&1; then
+        printf '%s\n' 'Install slirp4netns, nftables and iproute before starting public research.' >&2
+        exit 1
+    fi
+done
+if [[ ! -e /dev/net/tun ]]; then
+    mkdir -p /dev/net
+    mknod -m 600 /dev/net/tun c 10 200
+fi
+if [[ ! -c /dev/net/tun || "$(stat -c '%t:%T' /dev/net/tun)" != a:c8 ]]; then
+    printf '%s\n' 'A genuine TUN device is required for isolated networking.' >&2
+    exit 1
+fi
+
 mkdir -p "$service_root/run" "$service_root/logs" "$service_root/bin" \
     "$tunnel_logs" "$tunnel_home" "$publisher_root"
 exec 9>"$service_root/run/bootstrap.lock"
 flock -x 9
 
-for service_user in researchquerypublic researchquerytunnel researchquerypublisher; do
+for service_user in researchquerypublic researchquerytunnel researchquerypublisher researchquerysandbox; do
     if ! id "$service_user" >/dev/null 2>&1; then
         useradd --system --user-group --no-create-home \
             --home-dir "$service_root" --shell /sbin/nologin "$service_user"
     fi
 done
+setfacl -m u:researchquerysandbox:rw- /dev/net/tun
+mkdir -p "$service_root/run/inner"
+chown researchquerysandbox:researchquerysandbox "$service_root/run/inner"
+chmod 700 "$service_root/run/inner"
 
 service_data="$("$service_python" -I -c '
 import json
@@ -44,7 +64,7 @@ with open(sys.argv[2], encoding="utf-8") as stream:
 if not isinstance(configured, str) or not Path(configured).is_absolute():
     raise SystemExit("Set an absolute public RESEARCH_DATA_DIR.")
 data = Path(configured).resolve()
-reserved = {"bin", "config", "current", "fonts", "logs", "publisher", "releases", "run", "tunnel-home", "venv"}
+reserved = {"backups", "bin", "config", "current", "fonts", "logs", "publisher", "releases", "run", "sandbox-root", "tunnel-home", "venv"}
 if not data.is_relative_to(root) or data == root or data.relative_to(root).parts[0] in reserved:
     raise SystemExit("Public data must stay in a dedicated directory under the public service root.")
 print(data)
@@ -56,9 +76,17 @@ setfacl -m u:researchquerytunnel:--x /root "$service_root" "$service_root/bin"
 setfacl -m u:researchquerypublisher:--x /root "$service_root" "$service_root/config" \
     "$service_root/logs" "$tunnel_logs"
 setfacl -d -m u:researchquerypublisher:r-- "$tunnel_logs"
+setfacl -m u:researchquerysandbox:--x "$service_root/config"
+setfacl -m u:researchquerysandbox:rwx "$service_root/logs" "$tunnel_logs"
 for tunnel_log in "$tunnel_logs"/tunnel.*.log*; do
     if [[ -f "$tunnel_log" ]]; then
         setfacl -m u:researchquerypublisher:r-- "$tunnel_log"
+        setfacl -m u:researchquerysandbox:rw- "$tunnel_log"
+    fi
+done
+for service_log in "$service_root/logs"/api.*.log* "$service_root/logs"/publisher.*.log*; do
+    if [[ -f "$service_log" ]]; then
+        setfacl -m u:researchquerysandbox:rw- "$service_log"
     fi
 done
 chown -R researchquerypublic:researchquerypublic "$service_data"
@@ -85,10 +113,15 @@ runuser -u researchquerytunnel -- test -x "$tunnel_binary"
 runuser -u researchquerypublisher -- test -x "$service_python"
 runuser -u researchquerypublisher -- test -r "$service_root/current/scripts/publish_research_endpoint.py"
 
+install -m 600 "$service_root/current/deploy/research/public-supervisord.conf" "$service_config"
+install -m 600 "$service_root/current/deploy/research/public-inner-supervisord.conf" \
+    "$service_root/config/inner-supervisord.conf"
+chown researchquerysandbox:researchquerysandbox "$service_root/config/inner-supervisord.conf"
+
 if env -u PYTHONPATH "$service_control" -c "$service_config" pid >/dev/null 2>&1; then
     env -u PYTHONPATH "$service_control" -c "$service_config" reread >/dev/null
     env -u PYTHONPATH "$service_control" -c "$service_config" update >/dev/null
-    for program in research-public-api research-public-tunnel research-public-endpoint-publisher; do
+    for program in research-public-isolated; do
         if ! env -u PYTHONPATH "$service_control" -c "$service_config" status "$program" \
             | grep -Eq '\b(RUNNING|STARTING|BACKOFF)\b'; then
             env -u PYTHONPATH "$service_control" -c "$service_config" start "$program" >/dev/null

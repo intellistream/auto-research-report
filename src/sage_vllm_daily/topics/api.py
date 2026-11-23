@@ -42,6 +42,7 @@ LOG = logging.getLogger(__name__)
 JOBS_PATH = "/api/research/jobs"
 JOB_HEADERS = {"Cache-Control": "no-store"}
 MAX_REQUEST_BYTES = 2048
+MAX_REQUEST_BODY_SECONDS = 10
 CACHE_VERSION = digest(
     {
         "version": "research-query-pr-coverage-4",
@@ -130,11 +131,23 @@ async def _parameters(request):
         != "application/json"
     ):
         raise HTTPException(415, "请使用 application/json 提交调研查询。")
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body) + len(chunk) > MAX_REQUEST_BYTES:
+    lengths = request.headers.getlist("content-length")
+    if lengths:
+        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal():
+            raise HTTPException(400, "请求长度无效。")
+        # Compare bounded text before int conversion, including very long headers.
+        length = lengths[0].lstrip("0") or "0"
+        if len(length) > 4 or int(length) > MAX_REQUEST_BYTES:
             raise HTTPException(413, "查询请求过长。")
-        body.extend(chunk)
+    body = bytearray()
+    try:
+        async with asyncio.timeout(MAX_REQUEST_BODY_SECONDS):
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > MAX_REQUEST_BYTES:
+                    raise HTTPException(413, "查询请求过长。")
+                body.extend(chunk)
+    except TimeoutError:
+        raise HTTPException(408, "提交请求超时，请重新提交。") from None
     try:
         return ResearchRequest.model_validate_json(body)
     except ValidationError:
@@ -233,7 +246,12 @@ def create_app(
     @application.middleware("http")
     async def security_headers(request, call_next):
         path = request.url.path.rstrip("/")
-        if public and (
+        request_origins = request.headers.getlist("origin")
+        if public and request_origins and (
+            len(request_origins) != 1 or request_origins[0] not in origins
+        ):
+            response = JSONResponse({"detail": "此网站未获准访问调研接口。"}, status_code=403)
+        elif public and (
             (request.method in {"GET", "HEAD"} and path == JOBS_PATH)
             or (request.method == "DELETE" and path.startswith(JOBS_PATH))
             or path in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
