@@ -101,11 +101,26 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 your-coder-host
 
 ## 公开网站的独立实例
 
-公开查询另建服务账号、配置和数据目录，保留上面的内部实例。配置增加 `"RESEARCH_PUBLIC_MODE": "1"`，并将 `RESEARCH_DATA_DIR` 显式设为独立的绝对路径，例如 `/var/lib/research-query-public`。首次启动在该目录新建数据库，禁止复制组内历史。程序在数据库记录内部或公开用途，公开实例拒绝已有未标记或内部数据库，内部实例也拒绝打开公开数据库。
+公开查询部署在 `/root/research-query-public`，API 监听 `127.0.0.1:8766`。配置增加 `"RESEARCH_PUBLIC_MODE": "1"`，并将 `RESEARCH_DATA_DIR` 显式设为该目录下的独立数据路径，例如 `/root/research-query-public/live-data`。首次启动在该目录新建数据库。程序在数据库记录内部或公开用途，公开实例拒绝已有未标记或内部数据库，内部实例也拒绝打开公开数据库。
 
-为公开实例创建独立的 Supervisor program、管理 socket、日志和配置文件，仍使用一个 Uvicorn worker。可用 `run_research_server.py --config /etc/research-query-public/service.json --port 8766` 启动；配置权限保持 0600，服务账号只能读取该配置、代码和字体，并写入公开数据目录。`start_research_service.sh` 专用于上述 `/root/research-query` 内部布局，不用于启动公开实例。
+使用 `deploy/research/public-supervisord.conf` 作为公开目录中的 `config/supervisord.conf`。API 以 `researchquerypublic` 运行，模型配置保存于 `config/service.json`，权限为 0600。`current` 指向固定版本，`venv` 保存公开实例依赖，代码、解释器和字体应允许 API 账号读取。启动脚本读取配置中的数据路径，校验它位于公开目录的专用子目录内，再设置数据目录的账号和权限。
 
-HTTPS 入口只转发到独立公开端口，不能转发到内部 `8765`。设置 `RESEARCH_ALLOWED_ORIGINS` 为网站精确的 HTTPS 源。公开实例关闭历史列表、删除和 OpenAPI 文档，每次提交独立生成任务，最多积压 2 项、全局每小时最多 10 项。随机任务链接允许持有者读取对应报告，不能当作账号隔离；入口还可以限制单个来源的提交频率。
+公开 HTTPS 入口由独立的 `research-public-tunnel` 进程连接。将经过校验的 cloudflared 2026.11.1 安装在 `bin/cloudflared-2026.11.1`，赋予执行权限。该进程以 `researchquerytunnel` 运行，使用独立的 0700 `tunnel-home`，通过清理后的环境连接 `http://127.0.0.1:8766`。API 和隧道由同一份公开 Supervisor 配置管理，管理 socket 仅 root 可访问，日志按每文件 5 MiB、保留 3 份轮转。
+
+准备好源码、依赖、字体和配置后，在服务器运行。
+
+```bash
+bash /root/research-query-public/current/scripts/start_public_research_service.sh
+/root/research-query-public/venv/bin/supervisorctl \
+    -c /root/research-query-public/config/supervisord.conf status
+curl --fail http://127.0.0.1:8766/readyz
+grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' \
+    /root/research-query-public/logs/tunnel.err.log | tail -n 1
+```
+
+日志中的 HTTPS 地址是公开实例的临时入口。将域名根地址写入网站仓库的 Actions 变量 `VITE_RESEARCH_API_BASE`，设置 `RESEARCH_ALLOWED_ORIGINS` 为网站实际的 HTTPS 源，再重建发布网站。先检查临时地址的 `/readyz` 和带网站 Origin 的 OPTIONS 预检，再验收提交、轮询和下载。Quick Tunnel 重启后可能分配新域名，需要重新核对地址、更新该变量并重新构建 Pages。固定入口可后续接入团队管理的网关或命名 Tunnel。
+
+公开实例关闭历史列表、删除和 OpenAPI 文档，每次提交独立生成任务，最多积压 2 项、全局每小时最多 10 项。随机任务链接允许持有者读取对应报告；入口还可以限制单个来源的提交频率。
 
 上线检查应覆盖 `/readyz`、提交与 UUID 轮询、跨域 HTML/PDF/JSON 下载，确认历史列表、删除和文档路由均为 404，并确认旧内部任务 UUID 在公开实例中返回 404。恢复、备份和回退始终针对各自数据目录，两个实例的模型凭据与持久数据分别管理。
 
