@@ -185,7 +185,11 @@ def publicly_visible(endpoint):
     """Confirm the served Pages file, independently of a successful Git push."""
     request = urllib.request.Request(
         f"{PUBLIC_CONFIG}?v={int(time.time()) // POLL_SECONDS}",
-        headers={"Accept": "application/json", "Cache-Control": "no-cache"},
+        headers={
+            "Accept": "application/json",
+            "Cache-Control": "no-cache",
+            "User-Agent": "sage-research-endpoint-publisher/1.0",
+        },
     )
     try:
         with urllib.request.build_opener(NoRedirect).open(request, timeout=5) as response:
