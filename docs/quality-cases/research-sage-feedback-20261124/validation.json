@@ -1,0 +1,475 @@
+{
+  "schemaVersion": 1,
+  "clientDate": "2026-11-24",
+  "purpose": "SAGE-native research feedback and bounded output-quality validation",
+  "baselineCommit": "b893dcd",
+  "currentBusinessNodeCount": 21,
+  "nodeCountNote": "QuantFlashMLA/KV and the first ACL sample preserve their historical 19-node topology. Current code adds RepairPRFields and WaitModel; only new runs can validate those nodes.",
+  "localChecks": {
+    "pytest": {
+      "status": "passed",
+      "total": 587,
+      "passed": 580,
+      "skipped": 7,
+      "elapsedSeconds": 33.775,
+      "source": "root aggregate local regression result"
+    },
+    "ruff": {
+      "status": "passed",
+      "checkedFiles": 369,
+      "scope": "repository-wide",
+      "source": "root aggregate lint result"
+    }
+  },
+  "runs": [
+    {
+      "id": "quantflashmla-replay",
+      "mode": "frozen-replay",
+      "status": "pass_with_notes",
+      "summary": "关键机制、比较臂与阅读路线保持可用，未发现结构重构造成的实质退化。",
+      "report": "outputs/feedback-validation/quantflashmla-replay/report.json",
+      "reportSha256": "889fb0fd875522145a30a65b664b820590e0612691f08fb7bc3ed026700d4914",
+      "evidenceScope": "captured GitHub PR author-description excerpts and arXiv abstracts; no full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 19,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 15,
+        "maxSteps": 160,
+        "elapsedSeconds": 55.676,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 16,
+          "CollectEvidence": 1,
+          "FeedbackTransition": 15,
+          "AssessEvidence": 1,
+          "DraftPR": 1,
+          "ReviewPR": 1,
+          "RoutePR": 1,
+          "FinishPR": 1,
+          "PrepareResearch": 1,
+          "PrepareReaderAttempt": 1,
+          "DraftResearch": 2,
+          "ReadEvidence": 1,
+          "ValidateResearch": 1,
+          "ReviewResearch": 1,
+          "RouteResearch": 1,
+          "FinishResearch": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "draft_research",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "draft_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "fetched": 2,
+        "screened": 2,
+        "direct": 2,
+        "related": 0,
+        "excluded": 0,
+        "pending": 0,
+        "summarized": 2
+      },
+      "reviewStatus": "approved",
+      "researchSynthesisStatus": "approved",
+      "readerAttempts": 1,
+      "readSourceCount": 2,
+      "independentQuality": {
+        "verdict": "pass_with_notes",
+        "deliverable": true,
+        "readingValueScore": 4,
+        "audit": "outputs/feedback-validation/quantflashmla-replay/quality-audit.json",
+        "auditSha256": "15a38bf0d40dc1dc527d169301c54880e527763309fb225e51efec410037ebd5"
+      }
+    },
+    {
+      "id": "kv-cache-replay",
+      "mode": "frozen-replay",
+      "status": "pass_with_notes",
+      "summary": "真实补查、PR两轮修订、工具补读和引用拒绝后综合修订均发生；未签署条目诚实降级。",
+      "report": "outputs/feedback-validation/kv-cache-replay/report.json",
+      "reportSha256": "3cdc196c9faf0ca7f068e3f5a5eba3f6604397ece22e8dd2df387dcb41ed90cb",
+      "evidenceScope": "captured GitHub PR author-description excerpts and arXiv abstracts; no full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 19,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 29,
+        "maxSteps": 160,
+        "elapsedSeconds": 286.944,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 30,
+          "CollectEvidence": 1,
+          "FeedbackTransition": 29,
+          "AssessEvidence": 1,
+          "DraftPR": 1,
+          "ReviewPR": 3,
+          "RoutePR": 3,
+          "PlanSupplement": 1,
+          "FetchSupplement": 1,
+          "PreparePRRevision": 2,
+          "RevisePR": 2,
+          "FinishPR": 1,
+          "PrepareResearch": 1,
+          "PrepareReaderAttempt": 1,
+          "DraftResearch": 2,
+          "ReadEvidence": 2,
+          "ValidateResearch": 2,
+          "RouteResearch": 2,
+          "ReviseResearch": 1,
+          "ReviewResearch": 1,
+          "FinishResearch": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "route_pr",
+          "to": "plan_supplement",
+          "count": 1
+        },
+        {
+          "from": "fetch_supplement",
+          "to": "prepare_pr_revision",
+          "count": 1
+        },
+        {
+          "from": "prepare_pr_revision",
+          "to": "revise_pr",
+          "count": 2
+        },
+        {
+          "from": "revise_pr",
+          "to": "review_pr",
+          "count": 2
+        },
+        {
+          "from": "draft_research",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "draft_research",
+          "count": 1
+        },
+        {
+          "from": "validate_research",
+          "to": "route_research",
+          "count": 1
+        },
+        {
+          "from": "route_research",
+          "to": "revise_research",
+          "count": 1
+        },
+        {
+          "from": "revise_research",
+          "to": "validate_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "fetched": 24,
+        "screened": 24,
+        "direct": 15,
+        "related": 7,
+        "excluded": 2,
+        "pending": 0,
+        "summarized": 13
+      },
+      "reviewStatus": "needs_review",
+      "researchSynthesisStatus": "approved",
+      "readerAttempts": 2,
+      "readSourceCount": 11,
+      "independentQuality": {
+        "verdict": "pass_with_notes",
+        "deliverable": true,
+        "readingValueScore": 4,
+        "audit": "outputs/feedback-validation/kv-cache-replay/quality-audit.json",
+        "auditSha256": "260cb2b3c9a943e4f8dd756a982b9c7a4c6792517049d1b5a5aa432e2194c12d"
+      }
+    },
+    {
+      "id": "acl-graph-live",
+      "mode": "live-retrieval",
+      "status": "failed_429",
+      "summary": "初次联网样本完成PR反馈但阅读综合连续429，不能计为质量通过。",
+      "report": "outputs/feedback-validation/acl-graph-live/report.json",
+      "reportSha256": "629d0d7203ff193f6021c19a6f7a3c2355b0b918177ada02ae7a1dc98c24cebb",
+      "evidenceScope": "captured GitHub PR author-description excerpts and arXiv abstracts; no full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 19,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 27,
+        "maxSteps": 160,
+        "elapsedSeconds": 208.177,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 28,
+          "CollectEvidence": 1,
+          "FeedbackTransition": 27,
+          "AssessEvidence": 1,
+          "DraftPR": 1,
+          "ReviewPR": 3,
+          "RoutePR": 3,
+          "PlanSupplement": 1,
+          "FetchSupplement": 1,
+          "PreparePRRevision": 2,
+          "RevisePR": 2,
+          "FinishPR": 1,
+          "PrepareResearch": 1,
+          "PrepareReaderAttempt": 3,
+          "DraftResearch": 3,
+          "RouteResearch": 3,
+          "FinishResearch": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "route_pr",
+          "to": "plan_supplement",
+          "count": 1
+        },
+        {
+          "from": "fetch_supplement",
+          "to": "prepare_pr_revision",
+          "count": 1
+        },
+        {
+          "from": "prepare_pr_revision",
+          "to": "revise_pr",
+          "count": 2
+        },
+        {
+          "from": "revise_pr",
+          "to": "review_pr",
+          "count": 2
+        },
+        {
+          "from": "route_research",
+          "to": "prepare_reader_attempt",
+          "count": 2
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "fetched": 22,
+        "screened": 22,
+        "direct": 12,
+        "related": 10,
+        "excluded": 0,
+        "pending": 0,
+        "summarized": 6
+      },
+      "reviewStatus": "needs_review",
+      "researchSynthesisStatus": "unavailable",
+      "readerAttempts": 3,
+      "readSourceCount": 0,
+      "errorTypes": [
+        "ModelRateLimited"
+      ],
+      "independentQuality": {
+        "verdict": "not_passed",
+        "deliverable": false,
+        "reason": "ModelRateLimited prevented a completed reader synthesis; native graph completion alone is insufficient."
+      }
+    },
+    {
+      "id": "acl-graph-live-final",
+      "mode": "live-retrieval",
+      "status": "pass_with_notes",
+      "summary": "当前21节点真实联网通过独立质量审查；字段修补、补查、PR修订和工具反馈均有实际访问，未签署部分诚实降级。",
+      "report": "outputs/feedback-validation/acl-graph-live-final/report.json",
+      "reportSha256": "c2c46cc27b9b2db6c35116b6ed9e90a1578562f5d04063abfc26c925b873482d",
+      "evidenceScope": "captured GitHub PR author-description excerpts; no arXiv papers found; no full-paper/code-diff verification or reproduction",
+      "businessNodeCountAtRun": 21,
+      "requestElapsedSeconds": 198.656,
+      "runtime": {
+        "engine": "sage-local",
+        "version": "0.3.2.4",
+        "graphVersion": "sage-research-feedback-v1",
+        "nativeFeedback": true,
+        "status": "completed",
+        "steps": 31,
+        "maxSteps": 160,
+        "elapsedSeconds": 198.466,
+        "visits": {
+          "QueryTermsSource": 1,
+          "GuardAction": 32,
+          "CollectEvidence": 1,
+          "FeedbackTransition": 31,
+          "AssessEvidence": 1,
+          "DraftPR": 1,
+          "RepairPRFields": 6,
+          "ReviewPR": 3,
+          "RoutePR": 3,
+          "PlanSupplement": 1,
+          "FetchSupplement": 1,
+          "PreparePRRevision": 2,
+          "RevisePR": 2,
+          "FinishPR": 1,
+          "PrepareResearch": 1,
+          "PrepareReaderAttempt": 1,
+          "DraftResearch": 2,
+          "ReadEvidence": 1,
+          "ValidateResearch": 1,
+          "ReviewResearch": 1,
+          "RouteResearch": 1,
+          "FinishResearch": 1,
+          "CaptureResearch": 1
+        }
+      },
+      "futureBinding": {
+        "future": "research_feedback",
+        "from": "FeedbackTransition",
+        "to": "GuardAction"
+      },
+      "keyTransitions": [
+        {
+          "from": "draft_pr",
+          "to": "repair_pr_fields",
+          "count": 1
+        },
+        {
+          "from": "repair_pr_fields",
+          "to": "repair_pr_fields",
+          "count": 3
+        },
+        {
+          "from": "repair_pr_fields",
+          "to": "review_pr",
+          "count": 3
+        },
+        {
+          "from": "route_pr",
+          "to": "plan_supplement",
+          "count": 1
+        },
+        {
+          "from": "fetch_supplement",
+          "to": "prepare_pr_revision",
+          "count": 1
+        },
+        {
+          "from": "prepare_pr_revision",
+          "to": "revise_pr",
+          "count": 2
+        },
+        {
+          "from": "revise_pr",
+          "to": "repair_pr_fields",
+          "count": 2
+        },
+        {
+          "from": "draft_research",
+          "to": "read_evidence",
+          "count": 1
+        },
+        {
+          "from": "read_evidence",
+          "to": "draft_research",
+          "count": 1
+        },
+        {
+          "from": "finish_research",
+          "to": "complete",
+          "count": 1
+        }
+      ],
+      "prCoverage": {
+        "fetched": 13,
+        "screened": 13,
+        "direct": 10,
+        "related": 3,
+        "excluded": 0,
+        "pending": 0,
+        "summarized": 7
+      },
+      "reviewStatus": "needs_review",
+      "researchSynthesisStatus": "approved",
+      "readerAttempts": 1,
+      "readSourceCount": 6,
+      "independentQuality": {
+        "verdict": "pass_with_notes",
+        "deliverable": true,
+        "readingValueScore": 4,
+        "audit": "outputs/feedback-validation/acl-graph-live-final/quality-audit.json",
+        "auditSha256": "011b81e8d3cdcf34d9040227e1b248d707b7329cc9ca38ac1b4c893d899e222c"
+      },
+      "live429Observed": false
+    }
+  ],
+  "additionalValidation": {
+    "remoteChecks": {
+      "status": "pending"
+    },
+    "deployment": {
+      "status": "pending"
+    },
+    "publicLiveJob": {
+      "status": "pending"
+    }
+  },
+  "rateLimitValidation": {
+    "status": "passed_with_mock_transport_and_real_sage",
+    "test": "tests/test_topic_feedback_integration.py::test_field_repair_and_rate_limit_wait_are_real_sage_nodes",
+    "coverage": "WaitModel native feedback, chunked waits, original-action retry, unchanged semantic attempts and budgets",
+    "liveApi429Recovery": "not_observed_in_final_live_query"
+  }
+}

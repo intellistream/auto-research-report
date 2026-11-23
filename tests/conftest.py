@@ -30,9 +30,17 @@ def legacy_topic_pipeline(monkeypatch):
     """Keep original PR workflow tests independent of the separately tested reader."""
     from sage_vllm_daily.topics import query
 
-    monkeypatch.setattr(
-        query, "synthesize_research", lambda *args, **kwargs: ({}, {"status": "unavailable"})
-    )
+    class SkipReader:
+        result = {}
+        receipt = {"status": "unavailable"}
+
+        def step(self, action):
+            return "complete" if action == "finish_research" else "finish_research"
+
+        def abort(self, reason):
+            return None
+
+    monkeypatch.setattr(query, "_make_reader_session", lambda *args, **kwargs: SkipReader())
 
 
 @pytest.fixture

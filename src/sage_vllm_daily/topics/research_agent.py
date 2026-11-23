@@ -1,20 +1,16 @@
 """A bounded, tool-using reader with evidence receipts and independent revision."""
 
-import json
 import re
 from hashlib import sha256
 from typing import Annotated
 
-import httpx
 from pydantic import Field, StringConstraints
 
-from sage_vllm_daily.agents.harness import HarnessError, run_structured, run_tool_loop
-from sage_vllm_daily.agents.tools import ToolError, ToolRegistry, untrusted_source
-from sage_vllm_daily.config import research_review_model
+from sage_vllm_daily.agents.tools import ToolRegistry
 
-from .verification import CitationError, ResearchDeadline, StrictResult, failure_diagnostic
+from .verification import CitationError, StrictResult
 
-AGENT_VERSION = "sage-research-reader-v1"
+AGENT_VERSION = "sage-research-feedback-v2"
 MAX_READER_ATTEMPTS = 3
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1400)]
 Ids = Annotated[list[Text], Field(min_length=1, max_length=6)]
@@ -331,141 +327,14 @@ class EvidenceReader:
 
 
 def synthesize_research(query, coverage, sources, model, deadline, *, progress=None):
-    """Publish only an independently accepted synthesis; retain failed attempt receipts."""
-    receipt = {
-        "version": AGENT_VERSION,
-        "status": "unavailable",
-        "attempts": [],
-        "readSourceIds": [],
-        "reads": [],
-        "evidenceScope": "captured-author-descriptions-and-abstracts",
-    }
-    if not sources:
-        receipt["status"] = "insufficient_evidence"
-        return {}, receipt
-    if model is None:
-        return {}, receipt
-    reviewer_model = research_review_model(model.config)
-    reviewer = model.with_role_model("review", reviewer_model)
-    receipt["reviewModel"] = reviewer_model
-    all_reads = []
-    read_ids = set()
-    payload = {
-        "query": query,
-        "coverage": coverage,
-        "sourceCatalog": [
-            {key: source[key] for key in ("id", "title", "evidenceLevel")}
-            | {"preview": source["summary"][:400]}
-            for source in sources
-        ],
-    }
-    prior = None
-    reader = None
-    errors = (HarnessError, CitationError, ValueError, httpx.HTTPError, ResearchDeadline, ToolError)
-    for attempt in range(1, MAX_READER_ATTEMPTS + 1):
-        if prior is None:
-            reader = EvidenceReader(sources)
-        read_offset = len(reader.reads)
-        record = {"attempt": attempt, "status": "unavailable"}
-        receipt["attempts"].append(record)
-        try:
-            if progress:
-                progress("synthesizing")
-            if prior is not None:
-                evidence = [reader.sources[source_id] for source_id in sorted(reader.read_ids)]
-                patch = run_structured(
-                    "research",
-                    READER_REVISION_PROMPT,
-                    untrusted_source(
-                        json.dumps(
-                            {
-                                **payload,
-                                "evidence": evidence,
-                                "evidenceSpans": [
-                                    {"id": span_id, "sourceId": source_id, "startsWith": text[:80]}
-                                    for span_id, (source_id, text) in reader.spans.items()
-                                ],
-                            },
-                            ensure_ascii=False,
-                        ),
-                        "research-revision",
-                    ),
-                    ResearchRevision,
-                    deadline.budget("research-reader-revision", 65, 100000),
-                    client=model,
-                    max_retries=1,
-                ).model_dump(exclude_none=True)
-                draft = ResearchSynthesis.model_validate({**prior, **patch}).model_dump()
-            else:
-                draft = run_tool_loop(
-                    "research",
-                    READER_PROMPT,
-                    untrusted_source(json.dumps(payload, ensure_ascii=False), "research-task"),
-                    reader.tools,
-                    ResearchSynthesis,
-                    deadline.budget("research-reader", 85, 100000),
-                    max_steps=5,
-                    client=model,
-                    max_retries=1,
-                ).model_dump()
-            prior = draft
-            reader.validate(draft)
-            if progress:
-                progress("reviewing")
-            evidence = [reader.sources[source_id] for source_id in sorted(reader.read_ids)]
-            reviewed = run_structured(
-                "review",
-                READER_REVIEW_PROMPT,
-                untrusted_source(
-                    json.dumps(
-                        {"query": query, "candidate": draft, "evidence": evidence},
-                        ensure_ascii=False,
-                    ),
-                    "reader-review",
-                ),
-                ReaderReview,
-                deadline.budget("research-reader-review", 35, 100000),
-                client=reviewer,
-                max_retries=1,
-            ).model_dump()
-            gates = (
-                "evidenceSupported",
-                "mechanismExplained",
-                "transferActionable",
-                "readingPrioritized",
-            )
-            approved = (
-                reviewed["approved"]
-                and all(reviewed[key] for key in gates)
-                and not reviewed["issues"]
-            )
-            record.update(status="approved" if approved else "needs_review", review=reviewed)
-            receipt["status"] = record["status"]
-            if approved:
-                for index, section in enumerate(draft["sections"], 1):
-                    section["id"] = f"research-finding-{index}"
-                receipt["evidenceUses"] = draft.pop("evidenceUses")
-                receipt["readSourceIds"] = sorted(reader.read_ids)
-                receipt["reads"] = [*all_reads, *reader.reads[read_offset:]]
-                return draft, receipt
-            prior = draft
-            payload.update(previousDraft=prior, reviewIssues=reviewed)
-        except errors as error:
-            record["diagnostic"] = failure_diagnostic(error, "research_synthesis", attempt=attempt)
-            payload.update(
-                previousDraft=prior,
-                validationCorrection="每项引用必须来自本轮read_sources工具读到的来源，evidenceUses使用工具实际返回的spanId，quote留null。返回完整结构，只写一次每个字段；按审查要求写具体机制、借鉴前提和优先阅读路线。",
-            )
-            if isinstance(error, CitationError):
-                payload["bindingError"] = str(error)
-                payload["validationCorrection"] = (
-                    "必须修改bindingError指出的正文字段；如果指出sections正文有错，应返回修好的sections，不能只改evidenceUses。保留未被指出问题的内容。"
-                )
-                record["bindingError"] = str(error)
-        all_reads.extend(reader.reads[read_offset:])
-        read_ids.update(reader.read_ids)
-        if deadline.remaining < 12:
-            break
-    receipt["readSourceIds"] = sorted(read_ids)
-    receipt["reads"] = all_reads
-    return {}, receipt
+    """Compatibility entry point: its feedback is executed by real SAGE nodes."""
+    from .agent_runtime import run_research_graph
+    from .feedback_controller import ReaderController
+    from .reader_session import ReaderSession
+
+    session = ReaderSession(query, coverage, sources, model, deadline, progress=progress)
+    controller = ReaderController(session, deadline)
+    result, runtime = run_research_graph(controller, [])
+    receipt = session.receipt
+    receipt["runtime"] = runtime
+    return result, receipt

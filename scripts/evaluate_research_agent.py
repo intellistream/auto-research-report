@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 from unittest.mock import patch
 
 import httpx
@@ -95,11 +96,17 @@ def main():
             )
             patches.enter_context(patch.object(query, "_search_prs", side_effect=frozen_prs))
 
+        response_lock = Lock()
+        response_count = 0
+
         def record_response(response):
+            nonlocal response_count
             response.read()
             if response.status_code == 200:
                 data = model.trace.clean(response.json())
-                index = len(list(args.output.glob("model-response-*.json"))) + 1
+                with response_lock:
+                    response_count += 1
+                    index = response_count
                 (args.output / f"model-response-{index:03}.json").write_text(
                     json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
@@ -185,10 +192,17 @@ def main():
     (args.output / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    concise = {key: value for key, value in summary.items() if key != "researchSynthesis"}
+    runtime = summary["runtime"]
+    concise["runtime"] = {
+        key: runtime[key]
+        for key in ("engine", "status", "graphVersion", "nativeFeedback", "steps", "visits")
+        if key in runtime
+    }
     print(
         "RESULT",
         json.dumps(
-            {key: value for key, value in summary.items() if key != "researchSynthesis"},
+            concise,
             ensure_ascii=False,
         ),
         flush=True,
