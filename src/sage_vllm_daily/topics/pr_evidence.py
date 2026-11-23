@@ -24,6 +24,7 @@ _RESULT = re.compile(
 )
 _BOUNDARY = re.compile(
     r"single[- ]pair|pre[- ]rebase|run order|dummy weights|same[- ]config|"
+    r"ratios? are|ratios? compare|>\s*1\s*(?:is|=)|"
     r"not run|pending|skipped|limit|未测|待验证",
     re.I,
 )
@@ -142,11 +143,22 @@ def pr_excerpt(body: str, matches: Callable[[str], bool], limit: int = PR_EXCERP
 
     # A numeric cell without its columns can reverse a comparison. Never wrap
     # or truncate table rows, and account for their context before selecting one.
-    lines = [
-        part
-        for line in lines
-        for part in ([line] if _table_line(line) else wrap(line, width=580, break_on_hyphens=False))
-    ]
+    expanded = []
+    paragraph_contexts = {}
+    for line in lines:
+        parts = [line] if _table_line(line) else wrap(line, width=580, break_on_hyphens=False)
+        indices = set(range(len(expanded), len(expanded) + len(parts)))
+        for index in indices:
+            # Preserve an ordinary mechanism paragraph as one evidence block.
+            # An exceptionally long paragraph still needs a bounded local window
+            # so a late relevant sentence can be found without its boilerplate.
+            paragraph_contexts[index] = (
+                indices
+                if len(line) <= limit
+                else {value for value in (index - 1, index) if value in indices}
+            )
+        expanded.extend(parts)
+    lines = expanded
     table_contexts = _table_contexts(lines)
     selected: set[int] = set()
 
@@ -155,12 +167,19 @@ def pr_excerpt(body: str, matches: Callable[[str], bool], limit: int = PR_EXCERP
             if index in selected:
                 continue
             candidate = selected | {index} | table_contexts.get(index, set())
+            candidate |= set().union(*(paragraph_contexts[value] for value in candidate))
             if len(_render(lines, candidate)) <= ceiling:
                 selected.update(candidate)
 
-    # Choose measurements with their conditions before spending space on broad
-    # topic matches. A row whose header/setup cannot fit is omitted altogether.
+    # The opening explains the change even when its implementation uses a
+    # different name from the query. Select complete mechanism paragraphs before
+    # broad keyword matches can retain only their trailing cache mention.
     select(range(min(2, len(lines))))
+    first_test = next(
+        (index for index, line in enumerate(lines) if _TEST_HEADING.search(line)), len(lines)
+    )
+    select(range(first_test), limit // 2)
+    # A measurement whose own header/setup cannot fit is omitted altogether.
     select(table_contexts, limit - min(240, limit // 5))
     focus = [index for index, line in enumerate(lines) if matches(line)]
     select(focus)

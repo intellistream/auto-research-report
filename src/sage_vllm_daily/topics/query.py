@@ -22,6 +22,7 @@ from sage_vllm_daily.collectors.arxiv_atom import parse_arxiv_feed
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.retrieval.arxiv_http import API_URL, MINIMUM_INTERVAL_SECONDS
 from sage_vllm_daily.retrieval.search_query import build_query
+from sage_vllm_daily.review.rules import extract_numbers
 
 from .pr_evidence import pr_excerpt
 from .reports import digest
@@ -51,6 +52,8 @@ PR_LIMIT = 12
 PR_PAGE_SIZE = 24
 SYNTHESIS_LIMIT = 6
 PR_BATCH_SIZE = 6
+QUERY_PR_EXCERPT_LIMIT = 6000
+MAX_PR_REVISIONS = 2
 PR_FIELD_FALLBACKS = {
     "problem": "本次摘录中的问题参数尚待核查，具体情况以原始PR说明为准。",
     "optimization": "本次摘录中的实现参数尚待核查，具体机制以原始PR说明为准。",
@@ -140,6 +143,8 @@ related表示有具体背景关联但未直接改变该机制；excluded表示�
 叠加开发的PR要看相对其共同基础的本次增量。继承的实现、父提交的改动和仅作为前提的兼容能力不算本PR的新改动。
 每项 PR 使用同一来源的三段中文，problem写原有问题，optimization写本次优化方法，
 effects_and_limits写作者报告的效果、测试条件和适用边界。每段一句，建议20–80字。
+效果段只选择同一实验设置的一组代表性结果，保留比较臂和必要限制；不要为罗列全部测试而混合条件。
+CPU调度器复现与硬件端到端测量分别看待；未命中或通过数量必须属于所引用的同一实验，不能跨表拼接。
 direct必须填写上述三字段，related和excluded将三字段留空。不得把多个PR混为一项或推测未说明的收益。
 若来源只陈述新增支持而没有明确描述旧缺陷，problem写“本次目标是为……提供……”，忠实说明适配目标；
 不能由新增支持反推旧实现存在故障、不可用或性能差。方法未详述时如实标明。
@@ -149,6 +154,7 @@ direct必须填写上述三字段，related和excluded将三字段留空。不�
 论文只提供 arXiv 摘要；PR 只提供 GitHub 元数据和作者描述摘录。不得声称核验了全文、提交差异、评论或复现实验。
 分别说明局部微基准和端到端结果。无配对对照时不做因果归因。更新时间可能来自元数据编辑。
 性能数字须在同一PR的作者说明中出现；PR编号、日期和代码补丁中的数字不能作为测量依据。
+尽量照录来源数字的精度，避免擅自四舍五入；不计算来源未报告的收益百分比。
 读表时同时核对表头、行名、单位、比较顺序和紧邻测试条件；不要串用不同表或不同配置的数字。
 MTP与无投机解码、BF16与C8、开启与关闭等比较臂必须明确区分；失败或未完成不能当成零时延。
 重基前候选的结果只能标为该候选上的作者测试，不能宣称最新提交已获得同样验证。
@@ -371,7 +377,9 @@ def _pr_row(item, repository, term, start, end):
         "repository": repository,
         "number": number,
         "title": _excerpt(title, 450),
-        "summary": pr_excerpt(body, lambda text: _matches(text, [term])),
+        "summary": pr_excerpt(
+            body, lambda text: _matches(text, [term]), limit=QUERY_PR_EXCERPT_LIMIT
+        ),
         "evidenceLevel": "GitHub PR 元数据与作者描述" if body.strip() else "GitHub PR 元数据",
         "state": "merged" if merged else item["state"],
         "createdAt": _stamp(created),
@@ -543,10 +551,14 @@ def _normalize_batch(result, sources, required_ids):
     return result
 
 
-def _repair_pr_fields(result, original_rows, sources, model, deadline, budget):
-    failed = {}
-    for diagnostic in result.get("_localRepairs", []):
-        failed.setdefault(diagnostic["sourceId"], []).append(diagnostic["field"])
+def _repair_pr_fields(
+    result, original_rows, sources, model, deadline, budget, *, qualitative_only=False
+):
+    failed = {
+        row["sourceId"]: fields
+        for row in result["prProgress"]
+        if (fields := _unavailable_pr_fields(row))
+    }
     if not failed or min(deadline.remaining, budget.remaining_seconds) < 5:
         return
     originals = {row["sourceId"]: row for row in original_rows}
@@ -557,10 +569,17 @@ def _repair_pr_fields(result, original_rows, sources, model, deadline, budget):
         "failedFields": failed,
         "previousDraft": [originals[source_id] for source_id in failed],
     }
+    instruction = PR_FIELD_REPAIR_PROMPT
+    if qualitative_only:
+        instruction += (
+            "\n数值修复仍未通过。此轮失败字段只用有据的中文定性描述：具体报告了哪类测试、"
+            "观察到了什么、适用配置及尚未覆盖的情形。不要再引用带单位的数值、百分比或倍数，"
+            "不要说原文没有测试数据，不要用待核查/见原文代替总结。设备或方法名称可以保留。"
+        )
     try:
         repaired = run_structured(
             "research",
-            PR_FIELD_REPAIR_PROMPT,
+            instruction,
             untrusted_source(json.dumps(payload, ensure_ascii=False), "pr-field-repair"),
             PRFieldRepairs,
             budget,
@@ -576,7 +595,8 @@ def _repair_pr_fields(result, original_rows, sources, model, deadline, budget):
             unsupported = unsupported_numeric_fields(row, excerpts[source_id])
             unavailable = _unavailable_pr_fields(row)
             for field in failed[source_id]:
-                if field in unsupported or field in unavailable:
+                quantitative = qualitative_only and bool(extract_numbers(row[field]))
+                if field in unsupported or field in unavailable or quantitative:
                     result["_localRepairs"].append(
                         {
                             "stage": "field_repair",
@@ -590,7 +610,9 @@ def _repair_pr_fields(result, original_rows, sources, model, deadline, budget):
                 result["_localRepairs"].append(
                     {
                         "stage": "synthesizing",
-                        "code": "pr_field_repaired",
+                        "code": "pr_field_qualitative_repaired"
+                        if qualitative_only
+                        else "pr_field_repaired",
                         "sourceId": source_id,
                         "field": field,
                     }
@@ -598,6 +620,10 @@ def _repair_pr_fields(result, original_rows, sources, model, deadline, budget):
     except MODEL_ERRORS as error:
         result["_localRepairs"].append(
             {**failure_diagnostic(error, "field_repair"), "sourceIds": sorted(failed)}
+        )
+    if not qualitative_only:
+        _repair_pr_fields(
+            result, original_rows, sources, model, deadline, budget, qualitative_only=True
         )
 
 
@@ -849,6 +875,7 @@ class _ResearchWorkflow:
         self.checks = []
         self.evidence = []
         self.revision_used = False
+        self.revision_rounds = 0
         self.issues = []
         self.gap_assessments = []
         self.stop_reason = "completed"
@@ -966,10 +993,11 @@ class _ResearchWorkflow:
 
     def _review(self, candidate):
         self._notify("reviewing")
+        review_input, retained_prs, retained_gaps = self._review_input(candidate)
         try:
             result = review_candidate(
                 self.query,
-                candidate,
+                review_input,
                 self.coverage,
                 _evidence_excerpts(self.evidence),
                 self.model,
@@ -980,6 +1008,30 @@ class _ResearchWorkflow:
                 getattr(error, "diagnostics", None) or [failure_diagnostic(error, "reviewing")]
             )
             raise
+        fresh_objections = {
+            source_id
+            for issue in result["issues"]
+            if issue["kind"] in {"unsupported_claim", "scope_mismatch", "citation_error"}
+            for source_id in issue["sourceIds"]
+        }
+        for row in retained_prs:
+            if row["sourceId"] in fresh_objections:
+                row.update(
+                    verdict="needs_evidence", reason="本轮审查提出新异议，既有通过记录已撤销。"
+                )
+        result.setdefault("prAssessments", []).extend(retained_prs)
+        result.setdefault("gapAssessments", []).extend(retained_gaps)
+        if retained_prs or retained_gaps:
+            result["_evidenceIds"] = sorted(
+                {
+                    *result.get("_evidenceIds", []),
+                    *(
+                        source_id
+                        for row in [*retained_prs, *retained_gaps]
+                        for source_id in row["sourceIds"]
+                    ),
+                }
+            )
         unavailable = {
             row["sourceId"]: fields
             for row in candidate.get("prProgress", [])
@@ -1002,7 +1054,12 @@ class _ResearchWorkflow:
                 }
                 for source_id, fields in unavailable.items()
             )
-        reused = self._reuse_completed_assessments(candidate, result)
+        reused = sorted(
+            {
+                *(row["sourceId"] for row in retained_prs if row["verdict"] == "supported"),
+                *self._reuse_completed_assessments(candidate, result),
+            }
+        )
         self.diagnostics.extend(result.pop("_diagnostics", []))
         self.issues = result["issues"]
         self.gap_assessments = result["gapAssessments"]
@@ -1020,10 +1077,62 @@ class _ResearchWorkflow:
                 "formatAttempts": result.pop("_formatAttempts", 1),
                 "reviewBatches": result.pop("_reviewBatches", []),
                 "reusedPRIds": reused,
+                "reusedGapIds": [row["gapId"] for row in retained_gaps],
             }
         )
         self.last_reviewed = candidate, result, list(self.evidence)
         return result
+
+    def _review_input(self, candidate):
+        """Recheck changed or rejected claims, keeping signatures of identical claims."""
+        if not candidate.get("prDecisions") or self.last_reviewed is None:
+            return candidate, [], []
+        previous, review, sources = self.last_reviewed
+        if _evidence_excerpts(sources) != _evidence_excerpts(self.evidence):
+            return candidate, [], []
+        probe = {
+            "approved": False,
+            "issues": [],
+            "supplementQueries": [],
+            "gapAssessments": [],
+            "prAssessments": [
+                {
+                    "sourceId": row["sourceId"],
+                    "verdict": "needs_evidence",
+                    "relevanceSupported": None,
+                    "processingStatus": "pending",
+                }
+                for row in candidate["prDecisions"]
+            ],
+        }
+        retained_ids = set(self._reuse_completed_assessments(candidate, probe))
+        retained_ids.difference_update(
+            row["sourceId"]
+            for row in candidate.get("prProgress", [])
+            if _unavailable_pr_fields(row)
+        )
+        retained_prs = [row for row in probe["prAssessments"] if row["sourceId"] in retained_ids]
+        old_gaps = {row["id"]: row for row in previous["gaps"]}
+        current_gaps = {row["id"]: row for row in candidate["gaps"]}
+        retained_gaps = [
+            deepcopy(row)
+            for row in review["gapAssessments"]
+            if row["verdict"] == "supported"
+            and row["gapId"] in current_gaps
+            and old_gaps.get(row["gapId"]) == current_gaps[row["gapId"]]
+        ]
+        gap_ids = {row["gapId"] for row in retained_gaps}
+        part = deepcopy(candidate)
+        for field in ("prDecisions", "prProgress"):
+            part[field] = [
+                row for row in part.get(field, []) if row["sourceId"] not in retained_ids
+            ]
+        part["gaps"] = [row for row in part["gaps"] if row["id"] not in gap_ids]
+        if "pendingPRIds" in part:
+            part["pendingPRIds"] = [
+                value for value in part["pendingPRIds"] if value not in retained_ids
+            ]
+        return part, retained_prs, retained_gaps
 
     def _reuse_completed_assessments(self, candidate, result):
         """A failed review request does not erase a prior check of identical material."""
@@ -1039,7 +1148,11 @@ class _ResearchWorkflow:
         old_prose = {row["sourceId"]: row for row in previous.get("prProgress", [])}
         new_prose = {row["sourceId"]: row for row in candidate.get("prProgress", [])}
         prior = {row["sourceId"]: row for row in review.get("prAssessments", [])}
-        challenged = {source_id for issue in result["issues"] for source_id in issue["sourceIds"]}
+        challenged = {
+            source_id
+            for issue in [*review["issues"], *result["issues"]]
+            for source_id in issue["sourceIds"]
+        }
         reused = []
         for index, row in enumerate(result.get("prAssessments", [])):
             source_id = row["sourceId"]
@@ -1074,6 +1187,12 @@ class _ResearchWorkflow:
             for row in candidate.get("prProgress", [])
             if _unavailable_pr_fields(row)
         }
+        unavailable.update(
+            source_id
+            for issue in review.get("issues", [])
+            if issue["kind"] in {"unsupported_claim", "scope_mismatch", "citation_error"}
+            for source_id in issue["sourceIds"]
+        )
         signed = {
             row["sourceId"]
             for row in review.get("prAssessments", [])
@@ -1273,7 +1392,9 @@ class _ResearchWorkflow:
             return None
         try:
             result = self._review(candidate)
-            if not result["approved"]:
+            for _ in range(MAX_PR_REVISIONS if candidate.get("prDecisions") else 1):
+                if result["approved"]:
+                    break
                 evidence_requests = [
                     issue["reason"]
                     for issue in result["issues"]
@@ -1304,6 +1425,7 @@ class _ResearchWorkflow:
                     if source["id"] in retained_ids and source["id"] not in selected_ids
                 )
                 self.revision_used = True
+                self.revision_rounds += 1
                 self._notify("revising")
                 revision_issues = list(result["issues"])
                 revision_issues.extend(
@@ -1356,6 +1478,7 @@ class _ResearchWorkflow:
                 "status": self.review_status,
                 "roundsUsed": len(self.rounds),
                 "revisionUsed": self.revision_used,
+                "revisionRounds": self.revision_rounds,
                 "issues": self.issues,
                 "checks": self.checks,
                 "gapAssessments": self.gap_assessments,
@@ -1470,7 +1593,7 @@ def run_query(
             "provider": getattr(model_config, "provider", None),
             "model": getattr(model_config, "model", None),
             "status": report["synthesisStatus"],
-            "evidenceVersion": "topic-query-pr-evidence-repair-v7",
+            "evidenceVersion": "topic-query-pr-evidence-repair-v9",
         }
         report["version"] = digest(
             {key: value for key, value in report.items() if key != "version"}

@@ -8,13 +8,22 @@ excerpts additionally need metric-labelled rows whose table header was cut off.
 
 import re
 from dataclasses import dataclass, replace
+from decimal import ROUND_HALF_UP, Decimal
 
 from sage_vllm_daily.review import rules
 from sage_vllm_daily.review.profile import ReportProfile
 
 _PROFILE = ReportProfile()
 _CODE = re.compile(r"```(?:diff|patch)\b.*?(?:```|\Z)", re.I | re.S)
-_CONNECTOR = re.compile(r"\s*(?:降至|升至|增加到|减少到|到|至|和|及|to|→|->|[–—~～/、])\s*", re.I)
+_CONNECTOR = re.compile(
+    r"\s*(?:降至|升至|增加到|减少到|到|至|和|及|对|to|→|->|[–—~～/、])\s*", re.I
+)
+_COUNT_FRACTION = re.compile(r"(?<![A-Za-z0-9_.])\d+/\d+(?![A-Za-z0-9_.%])")
+_MULTIPLIER_RANGE_CELL = re.compile(
+    rf"(?P<low>{rules._VALUE})\s*[–—-]\s*(?P<high>{rules._VALUE})\s*(?P<unit>[x×])"
+    rf"(?:\s*[,，]\s*geomean\s*(?P<mean>{rules._VALUE})\s*[x×])?",
+    re.I,
+)
 _COMPARISON_COLUMN = re.compile(
     r"(?:.*\b(?:on|off)\b|main|base|baseline|before|after|old|new|this pr|optimized|"
     r"median|mean|p\d+(?:\.\d+)?|基线|优化前|优化后)",
@@ -22,6 +31,7 @@ _COMPARISON_COLUMN = re.compile(
 )
 _EXTRA_METRICS = {
     "throughput": ("tokens/s", "tok/s", "toks/s", "requests/s", "req/s", "qps", "rps"),
+    "latency": ("wall time", "wall"),
     "acceptance": ("acceptance", "接受率", "接收率"),
     "accuracy": ("accuracy", "准确率", "正确率"),
 }
@@ -46,26 +56,57 @@ def _metric(text):
     hits = []
     for kind in ("latency", "throughput", "memory", "ttft", "tpot", "acceptance", "accuracy"):
         for alias in (*_PROFILE.glossary.get(kind, ()), *_EXTRA_METRICS.get(kind, ())):
-            for match in re.finditer(re.escape(alias), text, re.I):
+            pattern = re.escape(alias)
+            if alias in {"qps", "rps"}:
+                pattern = rf"(?<![A-Za-z]){pattern}(?![A-Za-z])"
+            for match in re.finditer(pattern, text, re.I):
                 hits.append((match.start(), kind))
     return max(hits)[1] if hits else None
 
 
 def _metric_at(text, number):
-    return _metric(text[: number.start]) or _metric(text[number.end :])
+    # An unrelated later comma clause (e.g. GSM8K accuracy) cannot label an
+    # earlier concurrency multiplier. Keep a following label such as "15 s
+    # wall" only within the number's own clause.
+    prefix = re.split(r"[,，;；。!?！?]", text[: number.start])[-1]
+    suffix = re.split(r"[,，;；。!?！?]", text[number.end :])[0]
+    return _metric(prefix) or _metric(suffix)
 
 
 def _numbers(text):
     numbers = rules._context_numbers(text, _PROFILE)
+    count_spans = [match.span() for match in _COUNT_FRACTION.finditer(text)]
+    counts = {
+        index
+        for index, number in enumerate(numbers)
+        if not rules.extract_numbers(number.raw)[0].unit
+        and any(start <= number.start and number.end <= end for start, end in count_spans)
+    }
+    numbers = [
+        replace(number, unit="") if index in counts else number
+        for index, number in enumerate(numbers)
+    ]
     # Inherit a shared unit only across a literal comparison/list connector.
     # A batch size next to an unrelated latency therefore remains untyped.
     for index in range(len(numbers) - 1, 0, -1):
         before, after = numbers[index - 1 : index + 1]
-        if not before.unit and after.unit and _CONNECTOR.fullmatch(text[before.end : after.start]):
+        if (
+            index - 1 not in counts
+            and index not in counts
+            and not before.unit
+            and after.unit
+            and _CONNECTOR.fullmatch(text[before.end : after.start])
+        ):
             numbers[index - 1] = replace(before, unit=after.unit)
     for index in range(1, len(numbers)):
         before, after = numbers[index - 1 : index + 1]
-        if before.unit and not after.unit and _CONNECTOR.fullmatch(text[before.end : after.start]):
+        if (
+            index - 1 not in counts
+            and index not in counts
+            and before.unit
+            and not after.unit
+            and _CONNECTOR.fullmatch(text[before.end : after.start])
+        ):
             numbers[index] = replace(after, unit=before.unit)
     return numbers
 
@@ -88,6 +129,15 @@ def _cell_numbers(cell):
     if _MEASUREMENT_DENIAL.search(cell):
         return
     cell = re.sub(r"\([^()]*\)|（[^（）]*）", "", cell.replace("**", "")).strip(" `*")
+    # Only this explicit, whole-cell grammar supplies the lower endpoint's
+    # shared multiplier. Shape counts and bare parenthetical means stay bare.
+    multiplier_range = _MULTIPLIER_RANGE_CELL.fullmatch(cell)
+    if multiplier_range:
+        for name in ("low", "high", "mean"):
+            value = multiplier_range[name]
+            if value is not None:
+                yield rules.extract_numbers(value + multiplier_range["unit"])[0]
+        return
     # Split numeric lists without splitting the slash inside tok/s or GB/s.
     values = re.split(r"(?<![A-Za-z])/(?![A-Za-z])", cell)
     group = []
@@ -105,7 +155,7 @@ def _cell_numbers(cell):
         ]
 
     for value in values:
-        value = value.strip()
+        value = re.sub(r"(?:[¹²³⁴⁵⁶⁷⁸⁹⁰†‡]+|\[\^[^\]]+\])$", "", value.strip())
         parsed = rules.extract_numbers(value)
         if len(parsed) == 1 and parsed[0].raw == value:
             group.append(parsed[0])
@@ -113,6 +163,18 @@ def _cell_numbers(cell):
             yield from flush()
             group = []
     yield from flush()
+
+
+def _inline_cell_facts(cell):
+    """Use explicit metric labels inside a mixed result cell, not its neighbours."""
+    if _MEASUREMENT_DENIAL.search(cell):
+        return
+    prose = re.sub(r"\([^()]*\)|（[^（）]*）", "", cell.replace("**", ""))
+    for clause in re.split(r"[,，](?!\d)|[;；]", prose):
+        if _metric(clause):
+            for number in _numbers(clause):
+                if number.unit:
+                    yield _fact(number, clause)
 
 
 def _excerpt_table_facts(body):
@@ -131,7 +193,9 @@ def _excerpt_table_facts(body):
             continue
         label = cells[0]
         row_metric, row_units = _metric(label), _units(label)
-        has_values = any(list(_cell_numbers(cell)) for cell in cells[1:])
+        has_values = any(
+            list(_cell_numbers(cell)) or list(_inline_cell_facts(cell)) for cell in cells[1:]
+        )
         if not has_values:
             header = cells
             continue
@@ -146,6 +210,8 @@ def _excerpt_table_facts(body):
                     metric, unit = caption
                 elif re.fullmatch(r"change|delta|变化", header[column], re.I):
                     metric = caption[0]
+            if not row_metric and header and column < len(header):
+                metric = _metric(header[column]) or metric
             for number in _cell_numbers(cell):
                 if not number.unit:
                     if not unit:
@@ -154,6 +220,7 @@ def _excerpt_table_facts(body):
                 elif unit and number.unit != unit:
                     continue
                 yield _fact(number, label, metric)
+            yield from _inline_cell_facts(cell)
 
 
 def _source_facts(body):
@@ -184,10 +251,16 @@ def _matches(claim, source):
     if (
         claim.metric
         and not source.metric
-        and (claim.number.unit in {"%", "x"} or claim.metric in {"ttft", "tpot"})
+        and (claim.number.unit in {"%", "x"} or claim.metric in {"latency", "ttft", "tpot"})
     ):
         return False
     if rules._canonical(claim.number) == rules._canonical(source.number):
+        return not (claim.direction and source.direction and claim.direction != source.direction)
+    if (
+        claim.metric
+        and claim.metric == source.metric
+        and _rounded_literal_matches(claim.number, source.number)
+    ):
         return not (claim.direction and source.direction and claim.direction != source.direction)
     if claim.number.unit == source.number.unit == "%":
         return (
@@ -196,6 +269,22 @@ def _matches(claim, source):
             and claim.direction == source.direction
         )
     return False
+
+
+def _rounded_literal_matches(claim, source):
+    """Allow a coarser decimal rendering, never an arbitrary numeric tolerance."""
+    if claim.decimal_places < 1 or not claim.value:
+        return False
+    dimension, value = rules._canonical(source)
+    claim_dimension, scale = rules._canonical(replace(claim, value=Decimal(1)))
+    if dimension != claim_dimension:
+        return False
+    source_scale = rules._canonical(replace(source, value=Decimal(1)))[1]
+    quantum = Decimal(1).scaleb(-claim.decimal_places)
+    source_quantum = source_scale * Decimal(1).scaleb(-source.decimal_places)
+    if quantum * scale <= source_quantum:
+        return False
+    return (value / scale).quantize(quantum, rounding=ROUND_HALF_UP) == claim.value
 
 
 def unsupported_fields(progress, source, fields):

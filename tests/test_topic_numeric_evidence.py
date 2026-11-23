@@ -37,17 +37,27 @@ SOURCE_22115 = """| GPQA acceptance fraction | 43.7513% | 44.6818% |
 | Mean TPOT (ms) | 13.9 | 14.1 |
 | Mean request latency (ms) | 22921.1 | 22884.6 |
 """
-SOURCE_68440 = """That is 22% fewer KV blocks per request at 2.5k tokens, 13% at 32k and 3.2% at 262k (MTP 3; 20% / 9% / 1.7% without spec decode)."""
+SOURCE_68440 = """That is 22% fewer KV blocks per request at 2.5k tokens, 13% at 32k and 3.2% at 262k (MTP 3; 20% / 9% / 1.7% without spec decode).
+| | main | PR |
+|---|---|---|
+| DEP4: max concurrency at 262k / GSM8K | 18.08x / 0.9575 | 18.40x / 0.9591 |
+| DEP4 + MTP 3: max concurrency / GSM8K | 14.75x¹ / 0.9659 | 15.22x / 0.9666 |
+"""
 SOURCE_67863 = """| | LBHNC (chosen by this PR) | LBNHC (forced) |
 |---|---|---|
 | TTFT p50, prompt 3.5k / 13k / 27k tokens (conc 1, 3 runs each) | 0.43 / 0.69 / 0.97 s | 0.51 / 0.98 s / **0 of 3 finished** |
 | TTFT p50, prompt 53k / 105k / 211k tokens | 1.52 / 2.72 / 5.57 s | not run (sweep stops at the first failing length) |
+| 32 requests of 27k tokens at conc 16 | 32/32, TTFT p50 7.2 s, 15 s wall | 5/32, TTFT p50 64 s, 371 s wall |
 """
 SOURCE_68836 = """| full attention | 8,192 tokens, 7,360-token prefix | 0% (16 x 0) | 89.1% (16 x 7,296) |
 | full attention | 100,000 tokens, 90,112-token prefix | 0% (16 x 0) | 90.0% (16 x 90,048) |
 | **this PR** | full attention | **89.1%** (16 x 7,296) | **90.0%** (16 x 90,048) |
 """
 SOURCE_68837 = """| base | 6 (2 prefixes x 3 Mamba groups) | 10.4% (2 x 82,944, 14 x 0) | 62.2% (12 x 82,944) |"""
+SOURCE_69321 = """| inputs | PR / main | `num_warps=8` / main |
+|---|---|---|
+| bf16 with fp8 KV cache (28 shapes) | 1.30–6.92×, geomean 2.88× | 1.24–3.28×, geomean 1.96× |
+"""
 
 
 @pytest.mark.parametrize(
@@ -87,6 +97,22 @@ SOURCE_68837 = """| base | 6 (2 prefixes x 3 Mamba groups) | 10.4% (2 x 82,944, 
         (SOURCE_68836, "CPU命中比例为89.1%和90.0%，结论限于作者的CPU调度器级复现。"),
         (SOURCE_68837, "基线复现列出了10.4%和62.2%的命中比例；摘录未保留完整比较列名。"),
         ("Without prefix caching, measured TTFT was 10 ms.", "TTFT为10 ms。"),
+        ("Latency 18.36 s.", "平均时延为18.36秒。"),
+        # Exact model strings captured by normalization-2-records.json.
+        (
+            SOURCE_68440,
+            "2.5k/32k/262k令牌分别少22%/13%/3.2%；262k最大并发DEP4 18.08x→18.40x、MTP 3 14.75x→15.22x，GSM8K准确率基本不变。",
+        ),
+        (SOURCE_67863, "27k提示并发16时32/32完成、TTFT p50 7.2s对5/32和64s。"),
+        (SOURCE_67863, "27k提示并发16时LBHNC完成32/32、TTFT p50 7.2s，LBNHC仅5/32、TTFT p50 64s。"),
+        (SOURCE_67863, "LBHNC的TTFT为7.2秒，总耗时15秒；LBNHC完成请求的TTFT为64秒，总耗时371秒。"),
+        (SOURCE_22115, "输出吞吐167.25对170.41 tokens/s，TPOT 13.9对14.1 ms。"),
+        ("TTFT is 2502 ms.", "TTFT为2.50秒。"),
+        (
+            SOURCE_69321,
+            "bf16配fp8 KV缓存时，本PR微基准为1.30–6.92倍，几何均值2.88倍；num_warps=8比较臂为1.24–3.28倍，几何均值1.96倍。",
+        ),
+        ("| workload | median TTFT |\n|---|---|\n| one | 1.14–1.16× |", "TTFT改善1.14–1.16倍。"),
     ],
 )
 def test_supported_measurements_keep_their_metric_and_explicit_unit(source, effect):
@@ -117,6 +143,24 @@ def test_supported_measurements_keep_their_metric_and_explicit_unit(source, effe
         (SOURCE_68837, "吞吐提升62.2%。"),
         ("| TTFT (s) |\n|---|\n| 0 (not measured) |", "TTFT为0秒。"),
         ("Without latency measurements, 10 ms is an estimate.", "时延为10 ms。"),
+        (SOURCE_67863, "TTFT为371秒。"),
+        (SOURCE_68440, "并发倍率为0.9659倍。"),
+        (SOURCE_22115, "输出吞吐为170.42 tokens/s。"),
+        (SOURCE_22115, "输出吞吐为167.250 tokens/s。"),
+        ("Throughput is 167.25 tokens/s.", "输出吞吐为167.2501 tokens/s。"),
+        ("TTFT is 1.234 ms.", "TPOT为1.23 ms。"),
+        ("TTFT is 0.0049 s.", "TTFT为0.00秒。"),
+        ("TTFT is 0.2 s.", "TTFT为0秒。"),
+        ("TTFT is 0.2 s.", "TTFT为0.0秒。"),
+        ("5 passed in 18.36s", "平均时延为18.36秒。"),
+        (SOURCE_69321, "本PR获得28倍加速。"),
+        (SOURCE_69321, "本PR获得6.93倍加速。"),
+        (SOURCE_69321, "输出吞吐提升1.24倍。"),
+        (SOURCE_69321, "gfx1201为16GB显卡。"),
+        (SOURCE_69321, "微基准工作集为256MiB。"),
+        ("| inputs | PR |\n|---|---|\n| bf16 | 1.30–6.92, geomean 2.88 |", "加速为1.30倍。"),
+        ("| inputs | PR |\n|---|---|\n| bf16 | 1.30–6.92×, geomean 2.88 |", "几何均值为2.88倍。"),
+        ("Measured proportion is 10.123%.", "比例为10.12%。"),
     ],
 )
 def test_unbound_or_wrong_metric_numbers_still_fail(source, effect):

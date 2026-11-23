@@ -88,7 +88,7 @@ def workflow(sources):
     return result
 
 
-@pytest.mark.parametrize("repair_kind", ["valid", "invented_number", "wrong_source"])
+@pytest.mark.parametrize("repair_kind", ["valid", "invented_number", "wrong_source", "qualitative"])
 def test_numeric_failure_gets_one_same_source_field_correction(repair_kind):
     sources = [source(701), source(702)]
     calls = []
@@ -104,8 +104,10 @@ def test_numeric_failure_gets_one_same_source_field_correction(repair_kind):
             assert [row["id"] for row in payload["evidence"]] == [sources[1]["id"]]
             fixed = prose(sources[1]["id"])
             fixed["problem"] = "这段未被标记，不应覆盖原有问题。"
-            if repair_kind == "invented_number":
+            if repair_kind in {"invented_number", "qualitative"}:
                 fixed["effects_and_limits"] = "作者报告单负载时延为99 ms。"
+                if repair_kind == "qualitative" and sum(calls) == 2:
+                    fixed["effects_and_limits"] = "作者完成了单负载时延测量；其他负载尚未覆盖。"
             if repair_kind == "wrong_source":
                 fixed["sourceId"] = sources[0]["id"]
             output = {"prProgress": [fixed]}
@@ -135,7 +137,7 @@ def test_numeric_failure_gets_one_same_source_field_correction(repair_kind):
         api_key="fixture-key",
     ) as model:
         result = query._write_batch("KV cache", {}, sources, model, verification.Deadline())
-    assert calls == [False, True]
+    assert calls == ([False, True] if repair_kind == "valid" else [False, True, True])
     first, repaired = result["prProgress"]
     assert first == prose(sources[0]["id"])
     assert repaired["problem"] == prose(sources[1]["id"])["problem"]
@@ -144,6 +146,9 @@ def test_numeric_failure_gets_one_same_source_field_correction(repair_kind):
     )
     assert "20 ms" not in repaired["effects_and_limits"]
     assert "99 ms" not in repaired["effects_and_limits"]
+    if repair_kind == "qualitative":
+        assert repaired["effects_and_limits"] == "作者完成了单负载时延测量；其他负载尚未覆盖。"
+        assert result["_localRepairs"][-1]["code"] == "pr_field_qualitative_repaired"
     verification.validate_citations(result, sources)
 
 
@@ -333,3 +338,104 @@ def test_publication_counts_no_placeholder_even_if_given_a_bad_approval():
     assert result["prProgress"] == []
     assert result["pendingPRIds"] == [sources[0]["id"]]
     assert state.review_status == "needs_review"
+
+
+def test_revision_review_checks_only_changed_or_previously_rejected_prs(monkeypatch):
+    sources = [source(701), source(702)]
+    old = draft(sources)
+    state = workflow(sources)
+    state.last_reviewed = (
+        deepcopy(old),
+        review(sources, rejected=[sources[1]["id"]]),
+        deepcopy(sources),
+    )
+    candidate = deepcopy(old)
+    candidate["prProgress"][1]["optimization"] = "复用元数据并保留传输契约。"
+    inspected = []
+
+    def check(_query, part, *_args):
+        inspected.extend(row["sourceId"] for row in part["prDecisions"])
+        return review([sources[1]])
+
+    monkeypatch.setattr(query, "review_candidate", check)
+    result = state._review(candidate)
+    assert inspected == [sources[1]["id"]]
+    assert result["approved"]
+    assert {row["sourceId"] for row in result["prAssessments"]} == {row["id"] for row in sources}
+    assert state.checks[-1]["reusedPRIds"] == [sources[0]["id"]]
+
+
+def test_changed_context_requires_fresh_review_of_all_prs(monkeypatch):
+    sources = [source(701), source(702)]
+    candidate = draft(sources)
+    state = workflow(sources)
+    state.last_reviewed = deepcopy(candidate), review(sources), deepcopy(sources)
+    state.evidence.append(source(703))
+    inspected = []
+
+    def check(_query, part, *_args):
+        inspected.extend(row["sourceId"] for row in part["prDecisions"])
+        return review(sources)
+
+    monkeypatch.setattr(query, "review_candidate", check)
+    state._review(candidate)
+    assert inspected == [row["id"] for row in sources]
+    assert state.checks[-1]["reusedPRIds"] == []
+
+
+def test_fresh_objection_revokes_a_cached_pr_signature(monkeypatch):
+    sources = [source(701), source(702)]
+    candidate = draft(sources)
+    state = workflow(sources)
+    state.last_reviewed = (
+        deepcopy(candidate),
+        review(sources, rejected=[sources[1]["id"]]),
+        deepcopy(sources),
+    )
+
+    def check(*args):
+        checked = review([sources[1]])
+        checked["approved"] = False
+        checked["issues"] = [
+            {
+                "kind": "unsupported_claim",
+                "claim": "PR701的优化陈述。",
+                "reason": "本轮核查发现该陈述缺少来源支撑。",
+                "sourceIds": [sources[0]["id"]],
+            }
+        ]
+        return checked
+
+    monkeypatch.setattr(query, "review_candidate", check)
+    checked = state._review(candidate)
+    assert checked["prAssessments"][-1]["verdict"] == "needs_evidence"
+    assert state.checks[-1]["reusedPRIds"] == []
+    result = state._publish_supported(candidate, checked)
+    assert [row["sourceId"] for row in result["prProgress"]] == [sources[1]["id"]]
+    assert result["pendingPRIds"] == [sources[0]["id"]]
+
+
+@pytest.mark.parametrize("last_pass", [True, False])
+def test_pr_repair_gets_at_most_two_targeted_revisions(monkeypatch, last_pass):
+    sources = [source(701)]
+    candidate = draft(sources)
+    state = workflow(sources)
+    monkeypatch.setattr(state, "_collect", lambda terms: None)
+    monkeypatch.setattr(state, "_draft", lambda: deepcopy(candidate))
+    monkeypatch.setattr(query, "_synthesis_sources", lambda *args: sources)
+    revisions, reviews = [], []
+
+    def revise(current, _checked, _issues):
+        revisions.append(True)
+        return current
+
+    def check(current):
+        approved = last_pass and len(reviews) == 2
+        reviews.append(True)
+        return review(sources, rejected=[] if approved else [sources[0]["id"]])
+
+    monkeypatch.setattr(state, "_revise", revise)
+    monkeypatch.setattr(state, "_review", check)
+    state.run(["KV cache"])
+    assert len(revisions) == state.revision_rounds == 2
+    assert len(reviews) == 3
