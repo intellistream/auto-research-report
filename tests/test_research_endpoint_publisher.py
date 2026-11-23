@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,17 @@ spec.loader.exec_module(publisher)
 
 OLD = "https://old-tunnel.trycloudflare.com"
 NEW = "https://new-tunnel.trycloudflare.com"
+FOREIGN = "https://attacker-controlled.trycloudflare.com"
+
+
+def banner(endpoint, stamp="2026-11-23T06:05:14Z"):
+    prefix = stamp + " INF "
+    border = "+" + "-" * 92 + "+"
+    title = (
+        "|  Your quick Tunnel has been created! Visit it at "
+        "(it may take some time to be reachable):  |"
+    )
+    return "\n".join(prefix + line for line in (border, title, "|  " + endpoint.ljust(90) + "|", border)) + "\n"
 
 
 def git(directory, *arguments, input=None):
@@ -49,7 +61,7 @@ def configured(tmp_path, monkeypatch):
     known_hosts.write_text("synthetic-unused-hostkey", encoding="utf-8")
     known_hosts.chmod(0o600)
     log = tmp_path / "tunnel.err.log"
-    log.write_text(f"Quick Tunnel created\n| {OLD} |\n", encoding="utf-8")
+    log.write_text(banner(OLD), encoding="utf-8")
     data = {
         "repository": str(remote),
         "branch": "main",
@@ -84,6 +96,7 @@ def test_empty_remote_first_publish_and_unchanged_poll_create_only_one_commit(co
         assert git(service.config.work_dir, "status", "--porcelain") == ""
         state = json.loads(service.state_path.read_text())
         assert state["published"] == OLD and state["commit"] == original_tip
+        assert state["candidateSource"] == "cloudflared-startup-box-v1"
 
 
 def test_rotation_new_endpoint_and_restart_preserve_remote_history(configured):
@@ -92,7 +105,7 @@ def test_rotation_new_endpoint_and_restart_preserve_remote_history(configured):
     first_tip = git(remote, "rev-parse", "main")
     log = service.config.log_path
     log.rename(Path(f"{log}.1"))
-    log.write_text(f"Quick Tunnel created\n| {NEW} |\n", encoding="utf-8")
+    log.write_text(banner(NEW, "2026-11-23T06:08:01Z"), encoding="utf-8")
     restarted = publisher.Publisher(service.config)
     assert restarted.once() == "published"
     assert git(remote, "rev-parse", "main^") == first_tip
@@ -106,7 +119,7 @@ def test_failed_probe_does_not_change_remote_and_recovers_on_next_poll(configure
     service, remote, _, _ = configured
     service.once()
     original_tip = git(remote, "rev-parse", "main")
-    service.config.log_path.write_text(NEW, encoding="utf-8")
+    service.config.log_path.write_text(banner(NEW), encoding="utf-8")
 
     def failed_probe(endpoint):
         raise publisher.PublisherError("endpoint_probe_failed")
@@ -141,13 +154,141 @@ def test_dirty_worktree_or_changed_origin_is_not_reset_or_published(configured):
 
 def test_log_tail_is_bounded_and_prefers_current_over_rotated_files(tmp_path):
     log = tmp_path / "tunnel.err.log"
-    Path(f"{log}.1").write_text(OLD, encoding="utf-8")
-    log.write_text("x" * publisher.MAX_LOG_BYTES + "\n" + NEW, encoding="utf-8")
+    Path(f"{log}.1").write_text(banner(OLD), encoding="utf-8")
+    log.write_text("x" * publisher.MAX_LOG_BYTES + "\n" + banner(NEW), encoding="utf-8")
     assert publisher.log_endpoint(log) == NEW
     log.write_text("x" * publisher.MAX_LOG_BYTES, encoding="utf-8")
     assert publisher.log_endpoint(log) is None
     log.write_text("new process starting\n", encoding="utf-8")
     assert publisher.log_endpoint(log) == OLD
+
+
+def test_actual_cloudflared_startup_box_is_recognized(tmp_path):
+    log = tmp_path / "tunnel.err.log"
+    log.write_text(
+        "2026-11-23T06:05:14Z INF +--------------------------------------------------------------------------------------------+\n"
+        "2026-11-23T06:05:14Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |\n"
+        "2026-11-23T06:05:14Z INF |  https://happens-reconstruction-cook-lots.trycloudflare.com                                |\n"
+        "2026-11-23T06:05:14Z INF +--------------------------------------------------------------------------------------------+\n",
+        encoding="utf-8",
+    )
+    assert publisher.log_endpoint(log) == "https://happens-reconstruction-cook-lots.trycloudflare.com"
+
+
+@pytest.mark.parametrize(
+    "untrusted",
+    [
+        FOREIGN,
+        f"2026-11-23T06:08:01Z INF Current endpoint: {FOREIGN}\n",
+        f'2026-11-23T06:08:01Z ERR HTTP error requestURI="/?target={FOREIGN}"\n',
+        f'2026-11-23T06:08:01Z INF error="Your quick Tunnel has been created! {FOREIGN}"\n',
+        "2026-11-23T06:08:01Z INF |  " + FOREIGN.ljust(90) + "|\n",
+        banner(FOREIGN).replace("Your quick Tunnel", "Your Quick Tunnel"),
+        banner(FOREIGN).replace(" INF ", " ERR "),
+        "".join("requestURI=" + line + "\n" for line in banner(FOREIGN).splitlines()),
+        banner(FOREIGN).replace("\n", "\\n"),
+        banner(FOREIGN).replace("2026-11-23T06:05:14Z INF |  https", "2026-11-23T06:05:15Z INF |  https"),
+        banner(FOREIGN + "/readyz"),
+        banner('"' + FOREIGN + '"'),
+        banner("requestURI=" + FOREIGN),
+        banner(OLD + " " + NEW),
+        "\n".join(banner(FOREIGN).splitlines()[1:]) + "\n",
+        "\n".join(banner(FOREIGN).splitlines()[:-1]) + "\n",
+        banner(FOREIGN).replace("\n", "\n\n", 1),
+        banner(FOREIGN).replace("2026", "２０２６"),
+    ],
+)
+def test_error_urls_and_forged_lines_never_become_endpoints(tmp_path, untrusted):
+    log = tmp_path / "tunnel.err.log"
+    log.write_text(untrusted, encoding="utf-8")
+    assert publisher.log_endpoint(log) is None
+    log.write_text(banner(OLD) + untrusted, encoding="utf-8")
+    assert publisher.log_endpoint(log) == OLD
+
+
+def test_last_real_startup_box_wins_over_later_error_urls(tmp_path):
+    log = tmp_path / "tunnel.err.log"
+    log.write_text(
+        banner(OLD)
+        + banner(NEW, "2026-11-23T06:08:01Z")
+        + f'2026-11-23T06:09:00Z ERR requestURI="/?url={FOREIGN}"\n',
+        encoding="utf-8",
+    )
+    assert publisher.log_endpoint(log) == NEW
+
+
+@pytest.mark.parametrize("split", [50, 119, 251])
+def test_startup_box_survives_rotation_between_lines_or_within_one(tmp_path, split):
+    log = tmp_path / "tunnel.err.log"
+    current = banner(NEW, "2026-11-23T06:08:01Z").encode("utf-8")
+    Path(f"{log}.1").write_bytes(banner(OLD).encode("utf-8") + current[:split])
+    log.write_bytes(current[split:] + f'HTTP error url="{FOREIGN}"\n'.encode("utf-8"))
+    assert publisher.log_endpoint(log) == NEW
+
+
+def test_valid_rotated_box_is_used_when_active_log_only_has_untrusted_urls(tmp_path):
+    log = tmp_path / "tunnel.err.log"
+    Path(f"{log}.3").write_text(banner(OLD), encoding="utf-8")
+    Path(f"{log}.2").write_text("previous connection messages\n", encoding="utf-8")
+    Path(f"{log}.1").write_text(banner(NEW), encoding="utf-8")
+    log.write_text(f'ERR requestURI="/?url={FOREIGN}"\n', encoding="utf-8")
+    assert publisher.log_endpoint(log) == NEW
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="Linux NOFOLLOW is unavailable")
+def test_log_symlink_is_not_followed(tmp_path):
+    target = tmp_path / "other.log"
+    target.write_text(banner(FOREIGN), encoding="utf-8")
+    log = tmp_path / "tunnel.err.log"
+    log.symlink_to(target)
+    with pytest.raises(OSError):
+        publisher.log_endpoint(log)
+
+
+def test_untrusted_error_address_is_neither_probed_nor_published(configured, monkeypatch):
+    service, remote, _, _ = configured
+    service.once()
+    tip = git(remote, "rev-parse", "main")
+    with service.config.log_path.open("a", encoding="utf-8") as stream:
+        stream.write(f'2026-11-23T06:08:01Z ERR requestURI="/?target={FOREIGN}"\n')
+    probed = []
+    monkeypatch.setattr(publisher, "probe", probed.append)
+    assert service.once() == "unchanged"
+    assert probed == [OLD]
+    assert git(remote, "rev-parse", "main") == tip
+    assert json.loads(service.state_path.read_text())["candidate"] == OLD
+
+
+@pytest.mark.parametrize("legacy_source", [None, "legacy-regex"])
+def test_unverified_legacy_candidate_is_ignored_without_a_real_box(configured, legacy_source, monkeypatch):
+    service, remote, _, _ = configured
+    service.once()
+    tip = git(remote, "rev-parse", "main")
+    state = json.loads(service.state_path.read_text())
+    state["candidate"] = FOREIGN
+    state.pop("candidateSource")
+    if legacy_source:
+        state["candidateSource"] = legacy_source
+    service.state_path.write_text(json.dumps(state), encoding="utf-8")
+    service.config.log_path.write_text(f"Current endpoint: {FOREIGN}\n", encoding="utf-8")
+    probed = []
+    monkeypatch.setattr(publisher, "probe", probed.append)
+    with pytest.raises(publisher.PublisherError, match="endpoint_missing"):
+        service.once()
+    assert probed == []
+    assert git(remote, "rev-parse", "main") == tip
+
+
+def test_current_real_box_upgrades_legacy_state_even_when_endpoint_is_unchanged(configured):
+    service, _, _, _ = configured
+    service.once()
+    state = json.loads(service.state_path.read_text())
+    state.pop("candidateSource")
+    service.state_path.write_text(json.dumps(state), encoding="utf-8")
+    assert service.once() == "unchanged"
+    state = json.loads(service.state_path.read_text())
+    assert state["candidate"] == OLD
+    assert state["candidateSource"] == "cloudflared-startup-box-v1"
 
 
 def test_config_restricts_repository_branch_file_and_paths(configured):

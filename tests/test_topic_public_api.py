@@ -136,6 +136,31 @@ def test_public_same_query_never_shares_active_or_completed_jobs():
         completed(client, third.headers["location"])
 
 
+def test_public_rejects_untrusted_and_duplicate_origins_before_submission(monkeypatch):
+    monkeypatch.setenv("RESEARCH_ALLOWED_ORIGINS", "https://reports.example.test")
+    calls = []
+
+    def tracked_query(query, **kwargs):
+        calls.append(query)
+        return report(query, **kwargs)
+
+    with TestClient(create_app(tracked_query, pdf_renderer)) as client:
+        for headers in (
+            {"Origin": "https://untrusted.example.test"},
+            {"Origin": "null"},
+            [("Origin", "https://reports.example.test"), ("Origin", "https://evil.test")],
+        ):
+            response = client.post(JOBS_PATH, json={"query": "KV cache"}, headers=headers)
+            assert response.status_code == 403
+            assert "access-control-allow-origin" not in response.headers
+        assert calls == []
+        assert client.app.state.research_store.list_jobs() == []
+        # A public API is also usable by non-browser clients with no Origin header.
+        created = client.post(JOBS_PATH, json={"query": "KV cache"})
+        assert created.status_code == 202
+        completed(client, created.headers["location"])
+
+
 def test_public_requires_explicit_absolute_data_directory_and_valid_switch(monkeypatch):
     monkeypatch.delenv("RESEARCH_DATA_DIR")
     with pytest.raises(ValueError, match="explicit absolute"):
