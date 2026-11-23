@@ -10,7 +10,7 @@ from sage_vllm_daily.agents.tools import ToolRegistry
 
 from .verification import CitationError, StrictResult
 
-AGENT_VERSION = "sage-research-feedback-v2"
+AGENT_VERSION = "sage-research-feedback-v3"
 MAX_READER_ATTEMPTS = 3
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1400)]
 Ids = Annotated[list[Text], Field(min_length=1, max_length=6)]

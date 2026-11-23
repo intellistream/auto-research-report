@@ -19,7 +19,7 @@ from pydantic import Field, StringConstraints
 from sage_vllm_daily.agents.harness import HarnessError, LLMClient, run_structured
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.collectors.arxiv_atom import parse_arxiv_feed
-from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.config import ModelConfig, research_review_model
 from sage_vllm_daily.retrieval.arxiv_http import API_URL, MINIMUM_INTERVAL_SECONDS
 from sage_vllm_daily.retrieval.search_query import build_query
 from sage_vllm_daily.review.rules import extract_numbers
@@ -146,6 +146,8 @@ related表示有具体背景关联但未直接改变该机制；excluded表示�
 叠加开发的PR要看相对其共同基础的本次增量。继承的实现、父提交的改动和仅作为前提的兼容能力不算本PR的新改动。
 每项 PR 使用同一来源的三段中文，problem写原有问题，optimization写本次优化方法，
 effects_and_limits写作者报告的效果、测试条件和适用边界。每段一句，建议20–80字。
+技术动作须保留输入对象、操作方向和输出精度；quantize是量化，不能反写成dequantize（去量化）。
+descale等缩放参数的名称不能证明整个操作在去量化，须按原文动作和输入输出关系转述。
 效果段只选择同一实验设置的一组代表性结果，保留比较臂和必要限制；不要为罗列全部测试而混合条件。
 CPU调度器复现与硬件端到端测量分别看待；未命中或通过数量必须属于所引用的同一实验，不能跨表拼接。
 测试状态准确翻译：deselected是“未选中”，skipped是“跳过”，errors是“错误”；不能把未执行项目说成通过或取消。
@@ -1047,12 +1049,21 @@ class _ResearchWorkflow:
         self._notify("reviewing")
         review_input, retained_prs, retained_gaps = self._review_input(candidate)
         try:
+            reviewer = self.model
+            if isinstance(reviewer, LLMClient):
+                role_model = reviewer.roles["review"].model
+                selected = (
+                    role_model
+                    if role_model and "RESEARCH_REVIEW_MODEL" not in os.environ
+                    else research_review_model(reviewer.config)
+                )
+                reviewer = reviewer.with_role_model("review", selected)
             result = review_candidate(
                 self.query,
                 review_input,
                 self.coverage,
                 _evidence_excerpts(self.evidence),
-                self.model,
+                reviewer,
                 self.deadline,
             )
         except MODEL_ERRORS as error:
