@@ -105,7 +105,27 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 your-coder-host
 
 使用 `deploy/research/public-supervisord.conf` 作为公开目录中的 `config/supervisord.conf`。API 以 `researchquerypublic` 运行，模型配置保存于 `config/service.json`，权限为 0600。`current` 指向固定版本，`venv` 保存公开实例依赖，代码、解释器和字体应允许 API 账号读取。启动脚本读取配置中的数据路径，校验它位于公开目录的专用子目录内，再设置数据目录的账号和权限。
 
-公开 HTTPS 入口由独立的 `research-public-tunnel` 进程连接。将经过校验的 cloudflared 2026.11.1 安装在 `bin/cloudflared-2026.11.1`，赋予执行权限。该进程以 `researchquerytunnel` 运行，使用独立的 0700 `tunnel-home`，通过清理后的环境连接 `http://127.0.0.1:8766`。API 和隧道由同一份公开 Supervisor 配置管理，管理 socket 仅 root 可访问，日志按每文件 5 MiB、保留 3 份轮转。
+公开 HTTPS 入口由独立的 `research-public-tunnel` 进程连接。将经过校验的 cloudflared 2026.11.1 安装在 `bin/cloudflared-2026.11.1`，赋予执行权限。该进程以 `researchquerytunnel` 运行，使用独立的 0700 `tunnel-home`，通过清理后的环境连接 `http://127.0.0.1:8766`。API、隧道和地址发布进程由同一份公开 Supervisor 配置管理，管理 socket 仅 root 可访问，日志按每文件 5 MiB、保留 3 份轮转。
+
+### 自动发布当前入口
+
+运行配置仓库启用 GitHub Pages，从 main 根目录发布 JSON。公开入口保存到专用的公开运行配置仓库 `intellistream/auto-research-report-runtime`。该仓库只保存当前 API 地址、更新时间和必要的格式字段。为它创建单独的 SSH 写入 Deploy Key，私钥放在 `config/runtime_publish_key`，GitHub 主机公钥放在 `config/github_known_hosts`。Deploy Key 的写入范围覆盖一个仓库，因此使用独立运行配置仓库。
+
+地址发布进程以 `researchquerypublisher` 运行，工作目录为 `/root/research-query-public/publisher`，权限为 0700。配置 `config/runtime-publisher.json`、私钥和主机公钥文件均归该账号所有、权限为 0600。配置包含以下字段。
+
+```json
+{
+  "repository": "ssh://git@ssh.github.com:443/intellistream/auto-research-report-runtime.git",
+  "branch": "main",
+  "file": "research-api.json",
+  "work_dir": "/root/research-query-public/publisher/repository",
+  "ssh_key": "/root/research-query-public/config/runtime_publish_key",
+  "known_hosts": "/root/research-query-public/config/github_known_hosts",
+  "log_path": "/root/research-query-public/logs/tunnel/tunnel.err.log"
+}
+```
+
+发布进程按周期读取隧道日志，先探测新地址的 `/readyz`，确认可用后才提交运行配置。它使用专用 Deploy Key，以普通快进方式推送到运行配置仓库，并等待官网静态 JSON 确认新地址可见。Pages 构建或 CDN 更新期间会继续等待，持续不可见时按受限间隔重新触发发布。隧道日志放在单独的根用户目录，只有该发布账号拥有继承的读取 ACL，轮转后的日志仍可读取。API 日志和模型配置由各自原有权限管理。
 
 准备好源码、依赖、字体和配置后，在服务器运行。
 
@@ -115,10 +135,14 @@ bash /root/research-query-public/current/scripts/start_public_research_service.s
     -c /root/research-query-public/config/supervisord.conf status
 curl --fail http://127.0.0.1:8766/readyz
 grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' \
-    /root/research-query-public/logs/tunnel.err.log | tail -n 1
+    /root/research-query-public/logs/tunnel/tunnel.err.log | tail -n 1
 ```
 
-日志中的 HTTPS 地址是公开实例的临时入口。将域名根地址写入网站仓库的 Actions 变量 `VITE_RESEARCH_API_BASE`，设置 `RESEARCH_ALLOWED_ORIGINS` 为网站实际的 HTTPS 源，再重建发布网站。先检查临时地址的 `/readyz` 和带网站 Origin 的 OPTIONS 预检，再验收提交、轮询和下载。Quick Tunnel 重启后可能分配新域名，需要重新核对地址、更新该变量并重新构建 Pages。固定入口可后续接入团队管理的网关或命名 Tunnel。
+官网从固定的运行配置文件发现当前 API 地址。初次接入时将网站 Actions 变量 `VITE_RESEARCH_API_CONFIG_URL` 设为 `https://lab.sage.org.ai/auto-research-report-runtime/research-api.json`，`VITE_RESEARCH_API_BASE` 留空，设置 `RESEARCH_ALLOWED_ORIGINS` 为网站实际的 HTTPS 源，再构建发布网站。之后隧道重启会触发地址发布，网页重新读取配置并连接新入口。任务 UUID 和报告保存在同一公开数据目录，官网中的任务链接继续使用原 UUID。
+
+未来切换固定域名时，先清空 `VITE_RESEARCH_API_CONFIG_URL`，再把 `VITE_RESEARCH_API_BASE` 改成已验收的固定根地址，并重新构建发布网站。
+
+上线时检查新入口 `/readyz` 和带网站 Origin 的 OPTIONS 预检，再验收提交、轮询和下载。随后有计划地重启一次隧道，确认运行配置更新，官网能恢复既有任务并下载原报告。仅重启入口发布进程时，同样应检查配置同步和日志读取。
 
 公开实例关闭历史列表、删除和 OpenAPI 文档，每次提交独立生成任务，最多积压 2 项、全局每小时最多 10 项。随机任务链接允许持有者读取对应报告；入口还可以限制单个来源的提交频率。
 
@@ -128,13 +152,31 @@ grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' \
 
 Supervisor 会恢复崩溃的 API 进程，SSH 断开后服务继续运行。启动脚本可以重复执行。
 
+公开实例的 Supervisor 同时恢复隧道和地址发布进程。其启动失败重试上限为 30 次，发布进程还会周期重试网络或 Git 同步。恢复入口始终读取原来的 `service.json` 和公开 SQLite 数据目录。
+
 Coder 容器重建会保留 `/root` 下的源码、依赖、字体、配置和数据库。应将下面一行加入 Coder 模板的启动脚本或 `coder_script`，在工作区启动时恢复服务。
 
 ```bash
 bash /root/research-query/current/scripts/start_research_service.sh
+bash /root/research-query-public/current/scripts/start_public_research_service.sh
 ```
 
-模板启动脚本属于 Coder 控制面的配置。本次已查到持久环境文件在登录 shell 中加载，因此可以提供登录时的恢复入口。是否实现“重建后首次登录之前自动恢复”，需以模板启动入口的实际配置和重建测试为准。
+当前工作区的 `ttl_ms` 为空，模板默认空闲停止时间为零。登录恢复入口可放在本工作区持久环境文件 `/root/.config/workspace/environment` 中，以 root 身份执行公开启动脚本。Coder 模板当前没有公开服务启动命令，工作区所有者拥有工作区设置权限，模板修改权限由平台管理员管理。若工作区整个停止，需要先启动工作区。首次登录之前的自动恢复需要平台配置该工作区的启动入口并实际重建验收。
+
+公开服务准备完成后，可在服务器以 root 执行下面的幂等追加，安装当前工作区的登录恢复入口。两个环境标记用于阻止 Bash 在加载持久环境时重复调用启动脚本。
+
+```bash
+recovery_env=/root/.config/workspace/environment
+if ! grep -Fxq '# research-query-public service recovery' "$recovery_env"; then
+    cat >>"$recovery_env" <<'PUBLIC_RECOVERY'
+
+# research-query-public service recovery
+if [ "$(id -u)" = "0" ] && [ "${RESEARCH_PUBLIC_BOOTSTRAP_ACTIVE:-}" != "1" ] && [ -f /root/research-query-public/current/scripts/start_public_research_service.sh ]; then
+    RESEARCH_PUBLIC_BOOTSTRAP_ACTIVE=1 RESEARCH_BOOTSTRAP_ACTIVE=1 /bin/bash /root/research-query-public/current/scripts/start_public_research_service.sh >/dev/null 2>&1 || true
+fi
+PUBLIC_RECOVERY
+fi
+```
 
 ## 备份与升级
 
