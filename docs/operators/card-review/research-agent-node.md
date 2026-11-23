@@ -1,5 +1,7 @@
 # ResearchAgentNode：根据反馈修订卡片并返回复审
 
+2026-11-23 审查修复：论文机制返工与首次分析共用行首 Design 步骤编号处理；只忽略行首编号，正文中的性能数字、条件数字仍必须来自引用证据。支持的编号改写和无来源数字拒绝例见 `tests/test_arxiv_analysis_chain.py`。
+
 2026-11-02 联调修复：旧版 Analysis 没有独立 conditions 单元，condition_missing 问题定向到 performance_summary；补条件时不允许删除已有数值结果。ReviewIssue.reason 传入具体评审理由，claim 保持原句。表格首轮引文保留所在 Markdown 小节，避免表前单位与表后限制被空行拆开。
 
 当前实现：[operators/review/research.py](../../../src/sage_vllm_daily/operators/review/research.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。

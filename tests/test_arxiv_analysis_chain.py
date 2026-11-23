@@ -177,3 +177,71 @@ def test_model_analysis_uses_paper_prompt_and_resolves_abstract_quote(tmp_path):
     assert result.analysis.evidence_quotes == [ARCHIVED_ABSTRACT]
     assert "问题描述规则" in requests[0]["messages"][0]["content"]
     assert "Key idea" in requests[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("legacy_event", [False, True])
+def test_live_search_analysis_and_section_verification_skip_placement_models(
+    tmp_path, legacy_event
+):
+    from test_analysis_report_section import agent_for, live_node
+
+    from sage_vllm_daily.contracts.report_sections import valid_section_verification
+
+    batch = SearchEvents(paper_bundle(tmp_path), DAY, max_events=5).execute()
+    if legacy_event:
+        batch["subjects"] = []
+        batch["evidence"][0] = batch["evidence"][0].model_copy(
+            update={"event_id": batch["events"][0].event_id}
+        )
+    agent, calls = agent_for([ANNOTATION])
+    analyzed = live_node(agent).execute(batch)
+    assert not analyzed["analysis_failures"]
+    card = analyzed["cards"][0]
+    assert card.report_section.section_id == "papers"
+    verified = agent.section_classifier().verify(card)
+    assert valid_section_verification(verified)
+    assert len(calls) == 1  # Body analysis only; placement and confirmation use identity.
+    assert verified.analysis == card.analysis
+
+
+@pytest.mark.parametrize("legacy_event", [False, True])
+def test_paper_source_classification_mismatch_is_rejected(tmp_path, legacy_event):
+    from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
+
+    batch = SearchEvents(paper_bundle(tmp_path), DAY, max_events=5).execute()
+    event = batch["events"][0] if legacy_event else batch["subjects"][0]
+    with pytest.raises(ValueError, match="Classification conflicts"):
+        EvidenceCard(
+            event=event,
+            analysis=Analysis.model_validate(ANNOTATION),
+            analysis_source="fixture",
+            evidence_items=[batch["evidence"][0].item],
+            report_section=ReportSectionAssignment(
+                section_id="decode",
+                reason="Wrong engineering placement",
+                evidence_item_ids=[batch["evidence"][0].item.item_id],
+            ),
+        )
+
+
+@pytest.mark.parametrize("unsupported_number", [False, True])
+def test_paper_revision_ignores_only_design_ordinals(tmp_path, unsupported_number):
+    from test_research_agent import agent_for, issue, rewrite
+
+    batch = SearchEvents(paper_bundle(tmp_path), DAY, max_events=5).execute()
+    subject = batch["subjects"][0]
+    card = AnalyzeEvents({subject.subject_id: ANNOTATION}, None, guard()).execute(batch)["cards"][0]
+    text = (
+        "Key idea：提前发起 KV Cache 跨节点传输。\nDesign：\n"
+        "1. 全局调度器选择执行节点。\n2. 节点管理器搬运 KV Cache。"
+        + ("性能提升 99%。" if unsupported_number else "")
+    )
+    agent, calls = agent_for({"rewrites": [rewrite(card, text=text)]})
+    result = agent.revise(card, [issue(card, "mechanism")], card.evidence_items)
+    assert len(calls) == 1
+    if unsupported_number:
+        assert result.analysis.mechanism == card.analysis.mechanism
+        assert result.revision_notes["issue"].status == "cannot_fix"
+    else:
+        assert result.analysis.mechanism == text
+        assert result.revision_notes["issue"].status == "fixed"

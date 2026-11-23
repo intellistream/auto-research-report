@@ -172,10 +172,8 @@ class ReviewState(Contract):
         if self.report_section is not None:
             if not set(self.report_section.evidence_item_ids) <= items.keys():
                 raise ValueError("Unknown classification evidence IDs")
-            origin = getattr(self, "origin", None)
-            is_paper = getattr(origin, "kind", None) == "paper"
             section = self.report_section.section_id
-            if section is not None and (section == "papers") != is_paper:
+            if section is not None and (section == "papers") != is_paper_source(self):
                 raise ValueError("Classification conflicts with source kind")
         if any(item.retrieved_round > self.round for item in items.values()):
             raise ValueError("Evidence retrieved_round must not exceed card round")
@@ -533,6 +531,13 @@ def card_pull_request(card) -> tuple[str, int] | None:
     if not repository or number is None:
         return None
     return repository, number
+
+
+def is_paper_source(value) -> bool:
+    """Recognize explicit paper identity on both card versions and input events."""
+    if getattr(getattr(value, "origin", None), "kind", None) == "paper":
+        return True
+    return isinstance(getattr(value, "event", value), (PaperEvent, PaperSubject))
 
 
 def card_paper(card) -> tuple[str, str] | None:

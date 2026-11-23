@@ -1,5 +1,7 @@
 # ReviewAgentNode：逐轮审查卡片并决定下一步
 
+2026-11-23 栏目确认：明确的论文来源直接归入论文栏目，并由程序生成绑定当前证据/分析摘要的栏目回执（`model=source-kind-rule`）；不调用栏目确认模型。论文相关性、机制与效果的事实审查仍照常执行。PR 栏目继续使用原模型复核。
+
 当前实现：[operators/review/review.py](../../../src/sage_vllm_daily/operators/review/review.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：卡片审查与修订。SAGE类型：_AgentNode（继承MapFunction）。主责与交接评审方见[负责人表](../../contributing/ownership.md)。

@@ -24,7 +24,7 @@ SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInp
 
 论文卡在模型输出和公共卡片边界同时执行负责人要求：`problem` 必须是陈述句，按“场景/已有做法 → 瓶颈 → 后果”描述，不得以“如何、是否、为什么”等疑问形式表达，也不得把本文方案倒写进问题；`mechanism` 必须以 `Key idea：` 开头，随后是 `Design：` 和从 1 开始的编号设计项；`performance_summary` 只能在摘要、实验或结论证据明确给出结果时生成，并保留工作负载、基线和适用条件。摘要未给出组件细节时只写可证实的一项设计并把缺口写入 limitations，不从常识补造架构。
 
-模型路径在生成 Analysis 前单独调用栏目提议，PR 候选为十一章模板的第三至第十章。第九章使用 `output_return`，第十章使用 `resource_reclaim`，二者在首次调用的输出约束中已经拆开。第一、二章由组稿生成，论文有单独的第十一章分类入口。
+模型路径在生成 Analysis 前提议栏目，PR 使用独立模型调用，候选为十一章模板的第三至第十章。第九章使用 `output_return`，第十章使用 `resource_reclaim`。第一、二章由组稿生成。明确的论文实体（PaperEvent、PaperSubject 或 v2 paper origin）通过共享来源判断直接归入 `papers`，栏目提议和后续确认均不调用模型；缺少证据时保留待确认。正文分析与事实审查仍照常执行。
 
 数字检查按字段执行。等价的中文数量、小数、误差范围写法和算式空格使用相同的数值口径，独立的正负读数保留符号。遇到无对应来源的数字时，用原证据和同一张卡的预算定向修正，最多两次，其他字段和引用保持原样。性能数值只能在非补丁证据中核对，PR 编号和事件时间不能作为测量依据。性能数字仍无法核对时撤下性能结论，保留问题、改法和核查记录，卡片继续进入审查。问题、机制等必填字段的数字仍无依据时记录 `InitialNumericError`，追踪保留未解决的字段名。
 
@@ -132,7 +132,7 @@ def analyze_events():
     }
 ```
 
-同一案例随后把 `synthetic_collection()` 交给 `SearchEvents`，以 `subject_id` 提供 fixture annotation，并断言两条 `activity_events` 只产生一张卡；再把版本化 arXiv 论文与摘要送入同一路径，验证问题为陈述句、机制采用 `Key idea + Design` 结构。完整构造以脚本为准，避免在本页复制可能漂移的采集包。
+同一案例随后把 `synthetic_collection()` 交给 `SearchEvents`，以 `subject_id` 提供 fixture annotation，并断言两条 `activity_events` 只产生一张卡；再把版本化 arXiv 论文与摘要送入同一路径，验证问题为陈述句、机制采用 `Key idea + Design` 结构，并验证论文栏目提议/确认消耗零模型 token。完整构造以脚本为准，避免在本页复制可能漂移的采集包。
 
 本次离线执行的输出摘要：
 

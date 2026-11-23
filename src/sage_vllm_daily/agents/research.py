@@ -59,6 +59,7 @@ from sage_vllm_daily.schemas import (
     RawEvent,
     ReviewIssue,
     RevisionNote,
+    is_paper_source,
 )
 
 Card = TypeVar("Card", EvidenceCard, EvidenceCardV2)
@@ -286,10 +287,14 @@ def _numbers(value: JsonValue) -> set[str]:
     return {_canonical_number(token) for token in _NUMBER.findall(text)} | quantities | words
 
 
+def _without_design_ordinals(value):
+    return re.sub(r"(?m)^\s*\d+[.、]\s+", "", value)
+
+
 def _analysis_numbers(field, value, *, paper=False):
     """Ignore only the ordinal markers required by the paper Design format."""
     if paper and field == "mechanism" and isinstance(value, str):
-        value = re.sub(r"(?m)^\s*\d+[.、]\s+", "", value)
+        value = _without_design_ordinals(value)
     return _numbers(value)
 
 
@@ -1174,9 +1179,12 @@ class ResearchAgent:
                         )
                     cited = sorted({c.evidence_item_id for c in revision.citations})
                     supported = _revision_numbers([items[key].text for key in cited])
+                    revised_text = revision.new_text
+                    if is_paper_source(card) and issue.field == "mechanism" and revised_text:
+                        revised_text = _without_design_ordinals(revised_text)
                     numbers = _revision_numbers(
                         [
-                            revision.new_text,
+                            revised_text,
                             revision.new_values.model_dump(exclude_unset=True)
                             if revision.new_values
                             else None,

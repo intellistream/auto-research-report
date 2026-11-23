@@ -4,6 +4,8 @@ SearchEvents 已接入 `run --collection`（事件筛选 + 首次取材），并
 
 ## 当前入口
 
+2026-11-23：`run --collect` 默认将已有 arXiv 缓存绑定到 `<collection-root>/.cache/arxiv`，有无复用归档均启用；注入的 collector 仍按原样执行。缓存 TTL 继续为 3600 秒，命中保留原 `captured_at` 并另记 `reused_at`。相同查询在有效期内重复运行不再下载；过期、失败或解析不通过的页面沿用原有缓存规则。
+
 `collect` 是独立执行的采集链。`run --collect` 先归档再回放分析，自动开启 `archive_pull_files` 和 `versioned_patch_evidence`。独立 `collect` 可通过 `--archive-pull-files` 和 `--versioned-patch-evidence` 显式启用。
 
 对应实现为 [retrieval/pipeline.py](../../src/sage_vllm_daily/retrieval/pipeline.py)。`RequireComplete` 已实现，但这条入口没有调用它。节点接口见[采集算子手册](../operators/README.md#采集与归档)，字段及产物见[采集契约](../contracts/collection.md)。

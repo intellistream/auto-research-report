@@ -13,6 +13,8 @@
 
 ## PR/论文分析单元与版本
 
+栏目提议与卡片校验共用 `is_paper_source`，同时识别 PaperEvent、PaperSubject 与 v2 paper origin；论文只能归 `papers`，PR 不能归 `papers`。论文栏目通过来源身份确定，无证据时不确认；确认回执绑定当前输入摘要，证据或正文改变后需要重新确认。
+
 `SearchEvents` 仍用 `events` 保留当天发生了什么，但以 `subjects: list[PullRequestSubject]` 指定真正的分析/卡片单元。同一批次内按 `repository + pr_number` 只生成一个 subject；其 `activity_events` 保留事件 ID、精确类型、发生时间、来源定位、时间依据及与选定 head 的关系。`subject_id` 固定为 `github:pull:<repository>:<pr_number>`，也是卡片 ID。
 
 `PullRequestVersion` 必须给出 `base_sha`、`head_sha` 和选择原因。存在可归因到截止时间的归档 diff 时选择最新 head，附 `PatchCoverage(material_id,total_files,files_with_patch,unavailable)`；该字段描述归档覆盖，不等于分析实际收到全文，交付范围仍以卡内EvidenceItem及其truncated为准。没有归档 patch 时仍明确记录观察到的版本，但 `selection=observed_record_without_patch` 且 `patch=null`，不得伪装成已检查代码。同一 PR 出现多个版本也只生成一张卡，旧版本 diff 记入 `omitted`，事件列表仍完整保留。旧 `run --input` 快照没有 `subjects`，继续逐事件分析，保持兼容。

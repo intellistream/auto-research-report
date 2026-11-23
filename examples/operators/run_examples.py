@@ -599,6 +599,18 @@ def analyze_events():
     paper_card = next(card for card in paper_result["cards"] if card.card_id == paper.subject_id)
     assert not paper_card.analysis.problem.endswith("？")
     assert paper_card.analysis.mechanism.startswith("Key idea：")
+    from sage_vllm_daily.agents import Budget
+    from sage_vllm_daily.agents.section import SectionClassifier
+    from sage_vllm_daily.config import ModelConfig
+    from sage_vllm_daily.contracts.report_sections import valid_section_verification
+
+    classifier = SectionClassifier(
+        ModelConfig(base_url="https://offline.invalid/v1", model="offline"),
+        budget=Budget(paper.subject_id),
+    )
+    paper_card.report_section = classifier.propose(paper, paper_card.evidence_items)
+    assert valid_section_verification(classifier.verify(paper_card))
+    assert classifier.budget.tokens == 0
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )

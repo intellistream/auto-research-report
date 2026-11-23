@@ -172,8 +172,10 @@ def run_pipeline(
             )
             screening = search_plan.get("verdicts", ())
             reuse_roots.append(search_plan_directory)
-        if collector is None and reuse_roots:
-            collector = make_default_collector(reuse_roots=reuse_roots)
+        if collector is None:
+            collector = make_default_collector(
+                reuse_roots=reuse_roots, cache_dir=collection_root / ".cache" / "arxiv"
+            )
 
         collection_path = run_collection(collection_request, collection_root, collector=collector)
     collection = None
