@@ -185,8 +185,11 @@ def run_pipeline(
         if collection.status != "complete" and not (
             daily_report and collection.complete_merge_discovery
         ):
+            from sage_vllm_daily.retrieval.status import collection_status_text
+
             raise ValueError(
-                "Collection is incomplete; no normal draft will be generated. "
+                collection_status_text(collection)
+                + ". Collection is incomplete; no normal draft will be generated. "
                 f"Inspect the archive at {collection_path}"
             )
         snapshot = project_events(collection)

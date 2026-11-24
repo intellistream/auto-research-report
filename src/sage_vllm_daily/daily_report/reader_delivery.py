@@ -31,6 +31,7 @@ from sage_vllm_daily.daily_report.measurement_hints import (
 from sage_vllm_daily.daily_report.merged_method import method_proof_issues
 from sage_vllm_daily.daily_report.method_scope import parallel_scope_conflict
 from sage_vllm_daily.daily_report.observed_comparisons import observed_comparison_issues
+from sage_vllm_daily.daily_report.paper_relations import paper_relation_issues
 from sage_vllm_daily.daily_report.prose import _ARCHITECTURE_NAME
 from sage_vllm_daily.daily_report.reader import (
     FIELDS,
@@ -1875,6 +1876,9 @@ def bind_reader_review(
             and _reference_only_measurement(fact, key_facts, fields["effects_and_limits"])
         ]
         key_facts = [fact for fact in key_facts if fact not in reference_facts]
+    for field, note in paper_relation_issues(fields, sources).items():
+        checks[field]["ok"] = False
+        checks[field]["note"] = note
     status = (
         "verified"
         if all(check["ok"] for check in checks.values())
@@ -1905,6 +1909,8 @@ def bind_reader_review(
 def replay_reader_review(
     receipt, fields, sources, *, current_provenance_check=False, headline_actions=False
 ):
+    if receipt["status"] == "verified" and paper_relation_issues(fields, sources):
+        raise ValueError("Reader review checkpoint conflicts with source relationships")
     if (
         receipt["source_sha256"] != reader_source_hash(sources)
         or receipt["fields_sha256"] != reader_source_hash(fields)

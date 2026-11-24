@@ -70,9 +70,12 @@ class PaperGenerator(Generator, ModelGenerator):
         return fields, receipt
 
 
-@pytest.mark.parametrize("approved,verified", [(True, True), (True, False), (False, True)])
+@pytest.mark.parametrize(
+    "approved,verified,plan_failure",
+    [(True, True, False), (True, False, False), (False, True, False), (True, True, True)],
+)
 def test_direct_paper_reader_requires_approval_and_verified_prose(
-    tmp_path, monkeypatch, approved, verified
+    tmp_path, monkeypatch, approved, verified, plan_failure
 ):
     paper, _ = paper_with_search_evidence()
     if approved:
@@ -91,6 +94,15 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
     )
     monkeypatch.setattr("sage_vllm_daily.retrieval.storage.replay_collection", lambda _: collection)
     generator = PaperGenerator(verified=verified)
+    if plan_failure:
+
+        def fail_plan(*args):
+            from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
+
+            generator.order.append("plan")
+            raise ReaderReviewProtocol("reader_evidence_unanchored_number")
+
+        generator.plan_reader_evidence = fail_plan
     output = tmp_path / "report"
 
     def run():
@@ -104,7 +116,16 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
             direct_reader_writing=True,
         )
 
-    if approved and verified:
+    if plan_failure:
+        with pytest.raises(DailyReportFailed):
+            run()
+        saved = json.loads((output / "manifest.json").read_bytes())
+        assert saved["review_status"] == "needs_review"
+        assert saved["error_code"] == "reader_evidence_unanchored_number"
+        assert saved["next_action"] == "repair_evidence_plan"
+        assert generator.order == ["plan"]
+        assert not (output / "report.docx").exists()
+    elif approved and verified:
         run()
         assert generator.order == ["plan", "draft", "audit"]
         manifest = json.loads((output / "manifest.json").read_bytes())

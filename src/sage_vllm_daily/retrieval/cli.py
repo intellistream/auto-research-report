@@ -184,6 +184,11 @@ def run_command(args):
             page_size=args.page_size,
         )
         manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+        from sage_vllm_daily.retrieval.contracts import CollectionBundle
+        from sage_vllm_daily.retrieval.status import collection_status_text
+
+        bundle = CollectionBundle.model_validate_json((path / "collection.json").read_bytes())
+        print(collection_status_text(bundle))
         print(
             f"Collection {manifest['status']}: {path}; "
             f"{manifest['record_count']} records / {manifest['event_count']} events"

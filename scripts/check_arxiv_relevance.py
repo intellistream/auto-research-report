@@ -44,14 +44,38 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--backend", choices=tuple(BACKENDS), default=None)
+    parser.add_argument(
+        "--theme-suite",
+        action="store_true",
+        help="Use topic queries and reviewer-supplied independent paper seeds",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     queries = ['all:"cache"', 'all:"KV cache"']
+    cases = list(CASES)
+    if args.theme_suite:
+        queries = ['all:"KV cache"', 'all:"LLM serving"', 'all:"attention"']
+        cases += [
+            (
+                "2407.08608",
+                "2024-07-11",
+                True,
+                "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+                "Reviewer-supplied independent seed: attention computation",
+            ),
+            (
+                "2401.09670",
+                "2024-01-18",
+                True,
+                "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving",
+                "Reviewer-supplied independent seed: LLM serving",
+            ),
+        ]
     categories = ["cs.DC", "cs.LG", "cs.PF"]
     plan = {
         "queries": queries,
         "categories": categories,
-        "cases": CASES,
+        "cases": cases,
         "label_author": "agent-reviewed; maintainer confirmation pending",
         "scope": "archived abstracts only",
     }
@@ -59,7 +83,7 @@ def main():
         json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     rows = []
-    for identifier, day, expected, title, reason in CASES:
+    for identifier, day, expected, title, reason in cases:
         row = dict(
             identifier=identifier, day=day, title=title, expected=expected, label_reason=reason
         )

@@ -1083,6 +1083,20 @@ def run_daily_report(
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__
+        from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
+
+        if isinstance(error, ReaderReviewProtocol):
+            manifest["review_status"] = "needs_review"
+            manifest["error_code"] = (
+                str(error)
+                if re.fullmatch(r"reader_[a-z_]+", str(error))
+                else "reader_evidence_binding_failed"
+            )
+            manifest["next_action"] = (
+                "repair_evidence_plan"
+                if str(error).startswith("reader_evidence_")
+                else "review_reader_entry"
+            )
         from pydantic import ValidationError
 
         from sage_vllm_daily.daily_report.production import WritingHandoffError

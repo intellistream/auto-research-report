@@ -834,6 +834,16 @@ class ModelGenerator:
                     payload["number_gaps"] = reader_evidence_number_gaps(
                         reply, source_texts, catalog=catalog
                     )
+                    candidate_ids = list(
+                        dict.fromkeys(
+                            ref
+                            for gap in payload["number_gaps"]
+                            for ref in gap.get("candidate_citations", ())
+                        )
+                    )
+                    payload["citation_repair_candidates"] = {
+                        ref: catalog[ref] for ref in candidate_ids
+                    }
                 guidance += (
                     "\nprevious_plan未通过程序的原文绑定，validation_error给出具体错误代码。"
                     "从同一原文重新提取并完整返回计划；核对每项事实与全部引用，不猜数字、不删除核验。"

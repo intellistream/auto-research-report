@@ -1,5 +1,7 @@
 # ReportReviewLoopOperator：审查整篇报告并修订
 
+2026-11-24：直接阅读写作的独立交付核对增加论文步骤、结果归属和比较双方检查，固定错稿及已知边界见 [后续核对](../../pr68-followup-20261124.md)。引用计划绑定失败只重试一次局部选证；未通过时保存待审核状态和 repair_evidence_plan 下一动作，不生成成稿。算子图与原报告级审查接口未改变。
+
 当前实现：[operators/report/review.py](../../../src/sage_vllm_daily/operators/report/review.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：汇总与报告输出。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。

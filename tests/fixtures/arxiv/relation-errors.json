@@ -1,0 +1,32 @@
+[
+  {
+    "id": "gemm-softmax-order",
+    "url": "https://arxiv.org/html/2407.08608v2#S3.SS2",
+    "source": "Within the mainloop (lines 8 to 16), the second WGMMA operation of iteration j (line 11) is overlapped with softmax operations from iteration j+1 (line 13).",
+    "wrong_method": "下一块的矩阵乘法，与当前块的 softmax 重叠。",
+    "correct_method": "当前块的第二次矩阵乘法，与下一块的 softmax 重叠。",
+    "wrong_effect": "论文报告了实验结果。",
+    "correct_effect": "论文报告了实验结果。",
+    "field": "optimization"
+  },
+  {
+    "id": "system-result-local-method",
+    "url": "https://arxiv.org/html/2407.00079v5#S8.SS1.SSS3",
+    "source": "We further utilize 10 prefill instances and 10 decoding instances, labeled Mooncake-[10P+10D], along with 20 instances of vLLM, referred to as vLLM-[20M], to replay real request traces and conduct load tests on both Mooncake and vLLM. In this experiment, Mooncake can process approximately 75% more requests while adhering to the SLOs.",
+    "wrong_method": "提前拒绝无法被执行的请求。",
+    "correct_method": "预填充分离部署并使用缓存调度；提前拒绝无法被执行的请求。",
+    "wrong_effect": "该策略使系统多处理75%的请求。",
+    "correct_effect": "整套系统在该系统级对照中多处理75%的请求。",
+    "field": "effects_and_limits"
+  },
+  {
+    "id": "simulator-comparison-parties",
+    "url": "https://arxiv.org/html/2401.09670v3#S6.SS4",
+    "source": "For \"vLLM\" and \"DistServe-Low\", we compare the SLO attainment reported by the simulator and by real runs on our testbed under different rates. The error is less than 2% in all cases, verifying the accuracy of our simulator.",
+    "wrong_method": "预填充和解码分开部署。",
+    "correct_method": "预填充和解码分开部署。",
+    "wrong_effect": "DistServe和vLLM的达标率相差不到2个百分点。",
+    "correct_effect": "各系统自身的模拟结果与实测达标率相差不到2个百分点。",
+    "field": "effects_and_limits"
+  }
+]
