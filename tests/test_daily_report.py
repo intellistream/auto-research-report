@@ -2321,6 +2321,7 @@ def test_reader_evidence_planner_reextracts_once_with_binding_feedback(monkeypat
                     "missing_numbers": ["24", "30.4"],
                     "citations": ["p2"],
                     "candidate_citations": ["p1"],
+                    "candidate_number_matches": {"p1": ["24", "30.4"]},
                 }
             ]
             assert '"missing_numbers": ["24", "30.4"]' in kwargs["correction"]
@@ -2389,9 +2390,9 @@ def test_reader_plan_number_gaps_reuse_signed_percentage_binding():
     assert reader_evidence_number_gaps(reply, sources, catalog=catalog) == [
         {
             "kind": "boundary",
-            "missing_numbers": ["4E+1"],
+            "missing_numbers": ["40"],
             "citations": ["p1"],
-            "unhinted_numbers": ["4E+1"],
+            "unhinted_numbers": ["40"],
         }
     ]
     assert reply["boundary"]["fact"] == "组件耗时40毫秒。"
@@ -2412,9 +2413,10 @@ def test_reader_plan_number_gap_suggests_existing_source_ids_without_adding_cita
     assert reader_evidence_number_gaps(reply, sources, catalog=catalog) == [
         {
             "kind": "result",
-            "missing_numbers": ["8E+1"],
+            "missing_numbers": ["80"],
             "citations": ["p1"],
             "candidate_citations": ["p2"],
+            "candidate_number_matches": {"p2": ["80"]},
         }
     ]
     assert reply["result"]["citations"] == ["p1"]

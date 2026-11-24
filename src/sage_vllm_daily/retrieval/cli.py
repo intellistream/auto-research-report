@@ -75,7 +75,7 @@ def add_commands(commands):
     export.add_argument("--output", type=Path, required=True)
 
 
-def _arxiv_source(args, keywords, queries):
+def arxiv_source_from_options(keywords, queries, categories):
     if keywords and queries:
         raise ValueError("--keyword and --query are different interfaces; use one of them")
     if keywords:
@@ -86,7 +86,7 @@ def _arxiv_source(args, keywords, queries):
         raise ValueError("arXiv collection requires --keyword, --query or a --config file")
     return ArxivSource(
         queries=expressions,
-        categories=[category for category in (args.category or [])],
+        categories=list(categories or []),
     )
 
 
@@ -140,7 +140,7 @@ def collection_request(args):
                 )
             )
         else:
-            sources.append(_arxiv_source(args, args.keyword, args.query))
+            sources.append(arxiv_source_from_options(args.keyword, args.query, args.category))
     if performance:
         overrides = {
             "max_requests": 2000,

@@ -56,6 +56,8 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 ## 输出
 
+关系核对里，确认或否定稿件主张都必须引用原文。若审稿模型判断证据不足，允许同时留下空的 `source_quote` 和空的 `citations`，表示该项无法核实。整稿仍进入 `needs_revision`。理由末尾明确写出的结论与判定字段冲突时，程序拒绝这份回执。
+
 论文 `--direct-reader-writing` 的来源核对回执新增 `paper_relations`，内部策略版本为 `paper-relations/1`，不改变 Card、阶段交接或报告信封版本。回执绑定 `source_sha256`、`fields_sha256`，包含 `sequence`、`attribution`、`comparison` 三项。每项保存完整 `display_quote`、精确 `source_quote`、带原文偏移的 `citations`、理由和 `supported / contradicted / not_established` 判定；后两项均使关系回执为 `needs_revision` 并阻止成稿。已知来源规则覆盖模型结论时，`rule_overrides` 单列模型原判和规则理由，不把规则命中算成模型成功识别。
 
 旧论文直接写作检查点缺少该回执须重新核对，显式响应重放则明确拒绝；来源、稿件或原文定位改变时拒绝旧回执。失败 manifest 标记 `needs_review`，`review_paper_relations` 指向待处理的关系核对；证据计划和引用补丁绑定失败则使用 `repair_evidence_plan`。这些是诊断产物，不增加自动发布行为。

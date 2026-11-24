@@ -1,5 +1,6 @@
 """Independent, source-bound semantic relation review for paper delivery."""
 
+import re
 from typing import Literal
 
 from pydantic import Field
@@ -13,6 +14,13 @@ DIMENSIONS = {
     "comparison": "effects_and_limits",
 }
 
+# Only read a labelled final verdict. A reason may legitimately discuss
+# rejected alternatives or contain several verdict words in quoted material.
+_FINAL_VERDICT = re.compile(
+    r"(?:结论\s*[=：:]|故为|最终判定为)\s*(supported|contradicted|not_established)\s*[。.！!]?\s*$",
+    re.IGNORECASE,
+)
+
 
 class RelationAuditError(ValueError):
     """Safe error code; no model content or credentials in failure diagnostics."""
@@ -21,8 +29,8 @@ class RelationAuditError(ValueError):
 class RelationCheck(Contract):
     verdict: Literal["supported", "contradicted", "not_established"]
     display_field: Literal["optimization", "effects_and_limits"]
-    source_quote: NonEmptyText
-    citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
+    source_quote: str
+    citations: list[NonEmptyText] = Field(max_length=8)
     reason: NonEmptyText
 
 
@@ -33,15 +41,27 @@ class RelationAudit(Contract):
 
 
 def bind_relation_audit(reply, fields, sources, catalog):
+    from sage_vllm_daily.daily_report.reader_delivery import _single_passage_groups
+
     checks = RelationAudit.model_validate(reply)
+    aliases = _single_passage_groups(sources, catalog)
     rows = {}
     for key, check in checks:
+        conclusion = _FINAL_VERDICT.search(check.reason)
+        if conclusion and conclusion[1].lower() != check.verdict:
+            raise RelationAuditError("paper_relation_conflicting_verdict")
         if check.display_field != DIMENSIONS[key]:
             raise RelationAuditError("paper_relation_incomplete_display_coverage")
-        if any(ref not in catalog for ref in check.citations):
+        selected = [aliases.get(ref, ref) for ref in check.citations]
+        if any(ref not in catalog for ref in selected):
             raise RelationAuditError("paper_relation_unknown_citation")
-        refs = [catalog[ref] for ref in dict.fromkeys(check.citations)]
-        if not any(check.source_quote in ref["quote"] for ref in refs):
+        refs = [catalog[ref] for ref in dict.fromkeys(selected)]
+        # A lack of evidence cannot itself have a supporting quote. Keep that
+        # finding pending; every affirmative or contrary finding still needs proof.
+        abstained = check.verdict == "not_established" and not refs and check.source_quote == ""
+        if not abstained and not (
+            check.source_quote.strip() and any(check.source_quote in ref["quote"] for ref in refs)
+        ):
             raise RelationAuditError("paper_relation_unknown_source_quote")
         rows[key] = {
             **check.model_dump(exclude={"citations", "display_field"}),

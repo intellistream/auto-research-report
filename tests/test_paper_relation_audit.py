@@ -36,6 +36,45 @@ def example():
     return fields, sources, catalog, reply
 
 
+@pytest.mark.parametrize("ending", ["故为 contradicted。", "结论=not_established"])
+def test_relation_reason_rejects_its_own_passing_verdict(ending):
+    fields, sources, catalog, reply = example()
+    reply["comparison"]["reason"] = "稿件对调了两个系统的吞吐量，" + ending
+    with pytest.raises(RelationAuditError, match="paper_relation_conflicting_verdict"):
+        bind_relation_audit(reply, fields, sources, catalog)
+
+
+def test_verdict_word_in_discussion_does_not_override_final_conclusion():
+    fields, sources, catalog, reply = example()
+    reply["comparison"]["reason"] = (
+        "考虑过 contradicted，核对后两侧均指同一完整系统。结论=supported"
+    )
+    assert bind_relation_audit(reply, fields, sources, catalog)["status"] == "verified"
+
+
+def test_absence_of_source_can_only_bind_an_abstention():
+    fields, sources, catalog, reply = example()
+    check = reply["sequence"]
+    check.update(verdict="not_established", citations=[], source_quote="")
+    receipt = bind_relation_audit(reply, fields, sources, catalog)
+    assert validate_relation_audit(receipt, fields, sources)["status"] == "needs_revision"
+    for verdict, quote in [("supported", ""), ("contradicted", ""), ("not_established", "draft")]:
+        check.update(verdict=verdict, source_quote=quote)
+        with pytest.raises(RelationAuditError, match="unknown_source_quote"):
+            bind_relation_audit(reply, fields, sources, catalog)
+
+
+def test_single_paragraph_group_is_unambiguous_but_a_multi_paragraph_group_is_not():
+    fields, sources, catalog, reply = example()
+    reply["comparison"]["citations"] = ["s1", "p1"]
+    receipt = bind_relation_audit(reply, fields, sources, catalog)
+    assert receipt["checks"]["comparison"]["citations"] == [catalog["p1"]]
+    sources["paper"] += "\n\nA separate experiment."
+    _, catalog = review_passages(sources)
+    with pytest.raises(RelationAuditError, match="unknown_citation"):
+        bind_relation_audit(reply, fields, sources, catalog)
+
+
 @pytest.mark.parametrize(
     "mutation", ["missing_dimension", "partial_display", "unknown_citation", "invented_quote"]
 )
@@ -122,6 +161,7 @@ def test_known_errors_override_model_pass_with_separate_attribution(case, englis
     assert len(calls) == 1
     assert calls[0][0] == "reader_relations"
     assert calls[0][2]["role"] == "review"
+    assert ("j+1" in calls[0][2]["correction"]) == (target == "sequence")
 
 
 def test_invalid_model_json_is_a_safe_review_failure(monkeypatch):

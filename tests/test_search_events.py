@@ -828,6 +828,19 @@ def test_run_collect_rejects_missing_or_stray_selectors():
         collection_request_for_run(run_args(collect=False, repository=[REPO]))
     with pytest.raises(ValueError, match="--category requires --keyword"):
         collection_request_for_run(run_args(category=["cs.DC"]))
+    with pytest.raises(ValueError, match="require --collect"):
+        collection_request_for_run(run_args(collect=False, query=['all:"attention"']))
+    with pytest.raises(ValueError, match="use one"):
+        collection_request_for_run(run_args(keyword=["attention"], query=['ti:"inference"']))
+
+
+def test_run_collect_keeps_raw_arxiv_query_and_category():
+    from sage_vllm_daily.cli import collection_request_for_run
+
+    expressions = ['all:"attention"', '(ti:"large language models" AND abs:"accelerators")']
+    source = collection_request_for_run(run_args(query=expressions, category=["cs.LG"])).sources[0]
+    assert source.queries == expressions
+    assert source.categories == ["cs.LG"]
 
 
 def test_collect_mode_fails_fast_before_spending_the_collection(tmp_path, monkeypatch):

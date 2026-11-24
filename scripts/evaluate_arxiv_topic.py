@@ -22,6 +22,9 @@ def main():
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
+        "--cache-dir", type=Path, help="Reuse fresh, validated arXiv responses across evaluations"
+    )
+    parser.add_argument(
         "--collection", type=Path, help="Reuse a verified production collection archive"
     )
     parser.add_argument("--resume-from", type=Path)
@@ -49,7 +52,9 @@ def main():
             ):
                 raise ValueError("Resume collection manifest changed")
         if archive is None:
-            archive = run_collection(request, path, cache_dir=args.output / "cache")
+            archive = run_collection(
+                request, path, cache_dir=args.cache_dir or args.output / "cache"
+            )
         location = {
             "path": str(archive.resolve()),
             "manifest_sha256": hashlib.sha256((archive / "manifest.json").read_bytes()).hexdigest(),

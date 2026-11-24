@@ -10,6 +10,18 @@ python scripts/evaluate_arxiv_topic.py --reference MY-REFERENCE.json --collectio
 python scripts/evaluate_arxiv_topic.py --reference MY-REFERENCE.json --resume-from outputs/TOPIC-ARCHIVED --max-papers 20 --output outputs/TOPIC-RESUMED
 ```
 
+例如，复跑 1 月 19 日的真实对照可使用下面的命令。当天最终查询有 21 篇候选，预算需要覆盖这 21 篇。换查询时使用同一缓存目录可以复用仍在有效期内的相同请求；已有完整归档时，使用上面的 `--collection` 可直接离线重放采集部分。失败的请求仍需成功取得材料才能评分。
+
+```bash
+python scripts/evaluate_arxiv_topic.py --reference examples/arxiv-topic/reference.2024-01-19.json --cache-dir outputs/arxiv-cache --max-papers 30 --output outputs/JAN19-EVAL
+```
+
+要复查参考清单是否漏了同日同类的记录，可以独立按类别采集，再对照返回的 ID 和版本。保留 complete 归档；若遇到限流，可先复用之前完整的归档，单独记录本次请求失败。
+
+```bash
+sage-daily collect --source arxiv --date 2024-01-19 --query 'cat:cs.DC OR cat:cs.LG OR cat:cs.PF' --category cs.DC --category cs.LG --category cs.PF --cache-dir outputs/arxiv-cache --output outputs/reference-collections
+```
+
 新采集先保存plan.json，再运行生产采集图并校验归档。`--collection`重用已经通过完整性校验的采集目录，不能拿HTML读取成功替代失败的元数据请求。窗口、查询或类别不匹配时，在调用模型之前拒绝该归档。
 
 `candidates.json`在模型请求前保存全部候选。跨查询同一论文只分析一次，存在多个观察版本时选择最新观察版本；它不代表历史首版摘要。默认本轮最多20次论文分析尝试，失败也消耗预算；ResearchAgent内部可能重试，analysis_attempts不等于HTTP模型请求次数。剩余项标记budget_exhausted，不丢弃候选。

@@ -455,15 +455,26 @@ def _citation_repair_hints(missing, fact, catalog, *, limit=5):
         if covered:
             words = set(re.findall(r"[a-z][a-z0-9_-]*", locator["quote"].lower()))
             candidates.append((ref, covered, len(tokens & words), index))
-    selected, uncovered = [], set(missing)
+    selected, uncovered = {}, set(missing)
     while candidates and len(selected) < limit:
         best = max(
             candidates, key=lambda row: (len(row[1] & uncovered), row[2], len(row[1]), -row[3])
         )
-        selected.append(best[0])
+        selected[best[0]] = _diagnostic_numbers(best[1])
         uncovered -= best[1]
         candidates.remove(best)
-    return selected, sorted(uncovered)
+    return selected, _diagnostic_numbers(uncovered)
+
+
+def _diagnostic_numbers(values):
+    # The binder uses canonical identities (e.g. 8E+1). Show ordinary hardware
+    # capacities as printed in papers, without expanding arbitrary exponents.
+    return sorted(
+        format(Decimal(value), "f")
+        if re.fullmatch(r"-?\d(?:\.\d+)?E\+(?:[1-9]|1[0-2])", value)
+        else value
+        for value in values
+    )
 
 
 def reader_evidence_number_gaps(reply, sources, *, catalog):
@@ -485,9 +496,13 @@ def reader_evidence_number_gaps(reply, sources, *, catalog):
             gaps.append(
                 {
                     "kind": kind,
-                    "missing_numbers": sorted(missing),
+                    "missing_numbers": _diagnostic_numbers(missing),
                     "citations": fact.citations,
-                    **({"candidate_citations": hints} if hints else {}),
+                    **(
+                        {"candidate_citations": list(hints), "candidate_number_matches": hints}
+                        if hints
+                        else {}
+                    ),
                     **({"unhinted_numbers": unhinted} if unhinted else {}),
                 }
             )

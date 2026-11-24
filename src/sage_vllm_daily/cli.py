@@ -15,10 +15,13 @@ from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
 from sage_vllm_daily.operators.search.planning import INPUT_POLICIES
 from sage_vllm_daily.orchestration.daily import run_pipeline
-from sage_vllm_daily.retrieval.arxiv_mapping import keyword_expression
-from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
+from sage_vllm_daily.retrieval.cli import (
+    COMMANDS,
+    add_commands,
+    arxiv_source_from_options,
+    run_command,
+)
 from sage_vllm_daily.retrieval.contracts import (
-    ArxivSource,
     Budget,
     GitHubSource,
     RetrievalRequest,
@@ -44,9 +47,10 @@ def collection_request_for_run(args):
         raise ValueError(
             "--performance-candidates requires --collect --repository and a positive limit"
         )
+    query = getattr(args, "query", None)
     if not getattr(args, "collect", False):
-        if args.repository or args.keyword or args.category:
-            raise ValueError("--repository, --keyword and --category require --collect")
+        if args.repository or args.keyword or query or args.category:
+            raise ValueError("--repository, --keyword, --query and --category require --collect")
         return None
     sources = []
     if args.repository:
@@ -64,17 +68,12 @@ def collection_request_for_run(args):
                 ),
             )
         )
-    if args.category and not args.keyword:
-        raise ValueError("--category requires --keyword")
-    if args.keyword:
-        sources.append(
-            ArxivSource(
-                queries=[keyword_expression(keyword) for keyword in args.keyword],
-                categories=list(args.category or []),
-            )
-        )
+    if args.category and not (args.keyword or query):
+        raise ValueError("--category requires --keyword or --query")
+    if args.keyword or query:
+        sources.append(arxiv_source_from_options(args.keyword, query, args.category))
     if not sources:
-        raise ValueError("--collect requires --repository, --keyword or --category")
+        raise ValueError("--collect requires --repository, --keyword or --query")
     return RetrievalRequest(
         window=Window.for_day(args.date),
         sources=sources,
@@ -122,6 +121,7 @@ def main() -> int:
         "--repository", action="append", choices=["vllm-project/vllm", "vllm-project/vllm-ascend"]
     )
     live.add_argument("--keyword", action="append", help='arXiv phrase; encoded as all:"..."')
+    live.add_argument("--query", action="append", help="arXiv API query expression, repeatable")
     live.add_argument("--category", action="append", help="arXiv category, repeatable")
     live.add_argument(
         "--performance-candidates",

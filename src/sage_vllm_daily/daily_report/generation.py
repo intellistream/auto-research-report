@@ -792,12 +792,22 @@ class ModelGenerator:
         )
 
         passages, catalog = review_passages(sources)
+        method = fields["optimization"]
+        iteration_hint = ""
+        if re.search(r"当前|本轮|本块|\bcurrent\b", method, re.I) and re.search(
+            r"下一|下轮|下块|\bnext\b", method, re.I
+        ):
+            iteration_hint = (
+                "\n稿件明确提到当前和下一项。若原文描述相邻迭代，先按原文列出每个动作属于 j 还是 j+1，"
+                "再独立列出稿件中的对应项。允许交换描述顺序，每个动作所属的迭代必须相同。"
+            )
         raw = self._generate(
             "reader_relations",
             {"fields": fields, "sources": passages},
             "paper-relations:" + card_id,
             require_json=True,
             role="review",
+            correction=iteration_hint,
         )
         try:
             receipt = bind_relation_audit(json.loads(raw), fields, sources, catalog)

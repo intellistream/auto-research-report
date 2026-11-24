@@ -122,6 +122,8 @@ def test_repair_hints_cover_rare_missing_settings_after_many_common_matches():
     }
     gap = reader_evidence_number_gaps(plan, sources, catalog=catalog)[0]
     assert gap["candidate_citations"][0] == "p10"
+    assert gap["candidate_number_matches"]["p10"] == ["100", "120", "80"]
+    assert gap["candidate_number_matches"]["p2"] == ["80"]
     assert "unhinted_numbers" not in gap
     assert len(gap["candidate_citations"]) <= 5
 

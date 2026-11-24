@@ -4,6 +4,8 @@ SearchEvents 已接入 `run --collection`（事件筛选 + 首次取材），并
 
 ## 当前入口
 
+`run --collect` 和 `collect --source arxiv` 都支持重复传入 `--query`。例如，`--query 'all:"attention"' --query '(ti:"large language models" AND abs:"accelerators")' --category cs.LG` 会分别执行两组查询并合并候选。简单短语仍可通过 `--keyword` 传入。要复用实测的检索范围，将[参考清单](../../examples/arxiv-topic/reference.2024-01-18.json)里的每个 queries 值传给一个 `--query`，每个 categories 值传给一个 `--category`。
+
 2026-11-24 验收补充：CLI 对 complete 显示“请求成功，本次查询结果为 N 条”；failed 显示“请求失败，结果未确认”；partial 显示“部分完成”，并列出未完成查询/范围。不完整采集退出2且不生成正常日报，不把失败或部分成功解释为空结果。对应测试 `tests/test_arxiv_collection_status.py`。
 
 2026-11-23：`run --collect` 默认将已有 arXiv 缓存绑定到 `<collection-root>/.cache/arxiv`，有无复用归档均启用；注入的 collector 仍按原样执行。缓存 TTL 继续为 3600 秒，命中保留原 `captured_at` 并另记 `reused_at`。相同查询在有效期内重复运行不再下载；过期、失败或解析不通过的页面沿用原有缓存规则。
