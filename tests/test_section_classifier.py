@@ -1,3 +1,5 @@
+import base64
+import gzip
 import json
 from pathlib import Path
 
@@ -243,6 +245,62 @@ def test_reproposal_may_preserve_the_original_candidate_after_a_false_rejection(
     assert result.report_section.section_id == "prefill"
     assert result.report_section.status == "proposed"
     assert not valid_section_verification(result)
+    assert len(requests) == 2
+
+
+def test_empty_reproposal_preserves_existing_candidate_without_confirmation(pr_card):
+    approved, _ = classifier(pr_card, [response(section_id="prefill")])
+    card = approved.verify(pr_card)
+    assert valid_section_verification(card)
+    before = card.model_dump(exclude={"report_section"})
+    original_reason = card.report_section.reason
+    agent, requests = classifier(
+        card, [response("reclassify", "prefill"), role_response(None, primary=None)]
+    )
+    result = agent.verify(card)
+    assert result.report_section.section_id == "prefill"
+    assert result.report_section.reason == original_reason
+    assert result.report_section.status == "proposed"
+    assert result.report_section.verification is None
+    assert not valid_section_verification(result)
+    assert result.model_dump(exclude={"report_section"}) == before
+    assert valid_section_verification(card), "the input Card is not mutated"
+    assert len(requests) == 2
+    assert agent.trace.records[-1]["reason"] == "reproposal_without_supported_replacement"
+
+
+def test_initially_empty_candidate_can_remain_empty(pr_card):
+    pr_card.report_section = None
+    agent, requests = classifier(pr_card, [role_response(None, primary=None)])
+    result = agent.verify(pr_card)
+    assert result.report_section.section_id is None
+    assert result.report_section.status == "needs_review"
+    assert not valid_section_verification(result)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("probe", [1, 2, 3])
+def test_empty_reproposal_keeps_nonempty_archived_reader_prose(probe):
+    archive = Path(
+        "docs/quality-cases/section-primary-role-20261104/preservation-artifacts.json.gz"
+    )
+    files = json.loads(gzip.decompress(archive.read_bytes()))["files"]
+    row = json.loads(base64.b64decode(files[f"cases/card-{probe}/input.json"]))
+    card = EvidenceCard.model_validate(row["initial"])
+    assert card.report_content is not None
+    card.report_section = ReportSectionAssignment(
+        section_id="prefill",
+        reason="Existing unconfirmed candidate",
+        evidence_item_ids=[card.evidence_items[0].item_id],
+    )
+    before = card.model_dump(mode="json", exclude={"report_section"})
+    agent, requests = classifier(card, [response("reclassify"), role_response(None, primary=None)])
+    agent.api_key = "offline-prose-fixture-credential"
+    result = agent.verify(card)
+    assert result.report_section.section_id == "prefill"
+    assert result.report_section.status == "proposed"
+    assert result.report_section.verification is None
+    assert result.model_dump(mode="json", exclude={"report_section"}) == before
     assert len(requests) == 2
 
 

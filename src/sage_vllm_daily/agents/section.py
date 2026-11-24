@@ -366,6 +366,16 @@ class SectionClassifier:
                 # rejection must not silently remove existing correct content.
                 needs_proposal = True
             else:
+                if reviewed.section_id is None and candidate is not None and candidate.section_id:
+                    # No supported replacement is not evidence that the previous
+                    # candidate should disappear. Keep it visibly unconfirmed.
+                    self.trace.record(
+                        kind="section_verification",
+                        card_id=card.card_id,
+                        status="unconfirmed",
+                        reason="reproposal_without_supported_replacement",
+                    )
+                    break
                 result.report_section = candidate = reviewed
                 if candidate.section_id is None:
                     break
