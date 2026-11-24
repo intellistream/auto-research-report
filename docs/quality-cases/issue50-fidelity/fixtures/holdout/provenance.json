@@ -1,0 +1,11 @@
+{
+  "guard": {
+    "max_rounds": 3,
+    "max_tokens_per_card": 42000,
+    "max_tool_calls_per_card": 5,
+    "max_seconds_per_card": 150.0,
+    "no_progress_rounds": 2
+  },
+  "model": "LongCat-2.5",
+  "premise": "Fresh shared first review, same one targeted repair prefix, then current loop; no external search."
+}

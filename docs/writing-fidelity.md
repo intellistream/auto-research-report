@@ -25,6 +25,8 @@
 
 ## 对照工具
 
+跨初析、审查、修订及组稿的固定样例见 [#50 首轮保真验收](quality-cases/issue50-fidelity/README.md)。该入口提供离线回放、终态矩阵和逐条语义裁定。
+
 ```powershell
 python scripts/evaluate_writing_fidelity.py run --cards path/to/cards.jsonl --output path/to/new-run --baseline-ref 7a3d3cf --backend a6000
 python scripts/evaluate_writing_fidelity.py score --run path/to/new-run --assessments path/to/assessment.json --output path/to/metrics.json

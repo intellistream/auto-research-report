@@ -1,0 +1,1772 @@
+{
+  "case": "vllm-63927",
+  "initial_sha256": "be0bc295a3beb1bcc7638e6e89e3c07b1148bc06088839cd0a2d59515c6e0f84",
+  "prepared_sha256": "bd76dc402d879ee68319c9d10517e9a9c6d142c8ef05fd37e9cc4e18d20c3397",
+  "source_packet_sha256": "efaeb6e7fab0f5a792c8a52b6f173123aa4e3f6c17dd825144bb5c891c1ed49a",
+  "initial": {
+    "evidence_items": [
+      {
+        "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+        "source_type": "pr_body",
+        "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+        "text": "\n\n## Overview\n\n`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.\n\nNot a duplicate. The only open PR touching this class is #63129 (draft). It fixes a separate correctness problem: metadata loss when an `OffloadKey` is reused. It doesn't change how entries are tracked.\n\n## Claims\n\n- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.\n\n## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n## Details\n\n**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.\n\n**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did.\n\n`freeze_gc_heap()` doesn't help here, because it only freezes objects that exist at startup. The largest remaining source of scanned objects is the CPU tier's per-chunk `ChunkStatus`, which this PR leaves alone.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+        "retrieved_at": "2026-11-03T15:40:42.788632Z",
+        "retrieved_round": 0,
+        "truncated": false
+      }
+    ],
+    "round": 0,
+    "review_history": [],
+    "revision_notes": {},
+    "final_status": "pending",
+    "review_status": "needs_review",
+    "report_section": {
+      "taxonomy_version": "inference-v1",
+      "section_id": "request_scheduling",
+      "reason": "改动对象是 KV offload 事件元数据的内存表示与 GC 跟踪方式，属于请求调度器常驻堆的内存管理，而非 P/D 缓存交接本身。",
+      "evidence_item_ids": [
+        "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+      ],
+      "status": "proposed",
+      "verification": null
+    },
+    "event": {
+      "schema_version": "1.0",
+      "event_id": "2026-11-02-vllm-63927",
+      "repository": "vllm-project/vllm",
+      "pr_number": 63927,
+      "title": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+      "url": "https://github.com/vllm-project/vllm/pull/63927",
+      "event_type": "merged",
+      "occurred_at": "2026-11-01T18:27:47Z",
+      "observed_at": "2026-11-03T15:40:42.788632Z",
+      "status": "merged",
+      "body": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+      "provenance": "github"
+    },
+    "analysis": {
+      "relevant": true,
+      "relevance_reason": "PR 修改 KV offload 事件元数据的 GC 跟踪方式，直接减少 EngineCore 全量 GC 停顿，并报告了 ITL、TTFT、req/s 等端到端服务指标变化，与推理性能相关。",
+      "category": "kv_cache",
+      "problem": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+      "mechanism": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+      "evidence_level": "end_to_end",
+      "performance_summary": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+      "limitations": [
+        "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+        "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+        "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+        "所提供材料未给出其他硬件或真实 GPU 上的复现结果。"
+      ],
+      "evidence_quotes": [
+        "`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.",
+        "- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.",
+        "## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n",
+        "**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.",
+        "**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did."
+      ]
+    },
+    "analysis_source": "llm",
+    "model": "LongCat-2.5",
+    "report_content": null
+  },
+  "one_review": {
+    "status": "in_loop",
+    "round": 1,
+    "guard": null,
+    "verdict": {
+      "card_id": "2026-11-02-vllm-63927",
+      "round": 1,
+      "decision": "revise",
+      "issues": [
+        {
+          "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+        },
+        {
+          "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+        },
+        {
+          "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+        }
+      ],
+      "claim_checks": [
+        {
+          "claim": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+          "field": "problem",
+          "verdict": "supported",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ]
+        },
+        {
+          "claim": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+          "field": "mechanism",
+          "verdict": "supported",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ]
+        },
+        {
+          "claim": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+          "field": "performance",
+          "verdict": "supported",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ]
+        },
+        {
+          "claim": "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+          "field": "limitations",
+          "verdict": "supported",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ]
+        },
+        {
+          "claim": "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+          "field": "limitations",
+          "verdict": "supported",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ]
+        },
+        {
+          "claim": "所提供材料未给出其他硬件或真实 GPU 上的复现结果。",
+          "field": "limitations",
+          "verdict": "supported",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ]
+        },
+        {
+          "claim": "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+          "field": "limitations",
+          "verdict": "supported",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ]
+        },
+        {
+          "claim": "{\"reason\":\"主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling\",\"section_id\":\"request_scheduling\",\"taxonomy_version\":\"inference-v1\"}",
+          "field": "report_section",
+          "verdict": "supported",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ]
+        }
+      ],
+      "escalate_reason": null
+    },
+    "usage": {
+      "tokens": 22449,
+      "tool_calls": 0,
+      "seconds": 36.88037800003076
+    },
+    "review_tokens": 15773,
+    "card": {
+      "evidence_items": [
+        {
+          "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+          "source_type": "pr_body",
+          "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+          "text": "\n\n## Overview\n\n`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.\n\nNot a duplicate. The only open PR touching this class is #63129 (draft). It fixes a separate correctness problem: metadata loss when an `OffloadKey` is reused. It doesn't change how entries are tracked.\n\n## Claims\n\n- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.\n\n## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n## Details\n\n**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.\n\n**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did.\n\n`freeze_gc_heap()` doesn't help here, because it only freezes objects that exist at startup. The largest remaining source of scanned objects is the CPU tier's per-chunk `ChunkStatus`, which this PR leaves alone.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+          "retrieved_at": "2026-11-03T15:40:42.788632Z",
+          "retrieved_round": 0,
+          "truncated": false
+        }
+      ],
+      "round": 1,
+      "review_history": [],
+      "revision_notes": {},
+      "final_status": "pending",
+      "review_status": "needs_review",
+      "report_section": {
+        "taxonomy_version": "inference-v1",
+        "section_id": "request_scheduling",
+        "reason": "主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling",
+        "evidence_item_ids": [
+          "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+        ],
+        "status": "confirmed",
+        "verification": {
+          "policy_revision": "stage-role-v4",
+          "model": "LongCat-2.5",
+          "input_digest": "5abc990459776fa1b37af79aea5bb592ed12be6257abbb3ee688ad640a861cc4"
+        }
+      },
+      "event": {
+        "schema_version": "1.0",
+        "event_id": "2026-11-02-vllm-63927",
+        "repository": "vllm-project/vllm",
+        "pr_number": 63927,
+        "title": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+        "url": "https://github.com/vllm-project/vllm/pull/63927",
+        "event_type": "merged",
+        "occurred_at": "2026-11-01T18:27:47Z",
+        "observed_at": "2026-11-03T15:40:42.788632Z",
+        "status": "merged",
+        "body": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+        "provenance": "github"
+      },
+      "analysis": {
+        "relevant": true,
+        "relevance_reason": "PR 修改 KV offload 事件元数据的 GC 跟踪方式，直接减少 EngineCore 全量 GC 停顿，并报告了 ITL、TTFT、req/s 等端到端服务指标变化，与推理性能相关。",
+        "category": "kv_cache",
+        "problem": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+        "mechanism": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+        "evidence_level": "end_to_end",
+        "performance_summary": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+        "limitations": [
+          "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+          "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+          "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+          "所提供材料未给出其他硬件或真实 GPU 上的复现结果。"
+        ],
+        "evidence_quotes": [
+          "`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.",
+          "- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.",
+          "## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n",
+          "**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.",
+          "**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did."
+        ]
+      },
+      "analysis_source": "llm",
+      "model": "LongCat-2.5",
+      "report_content": null
+    }
+  },
+  "one_local_repair": {
+    "status": "escalated",
+    "round": 2,
+    "guard": "budget",
+    "verdict": {
+      "card_id": "2026-11-02-vllm-63927",
+      "round": 2,
+      "decision": "escalate",
+      "issues": [
+        {
+          "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+        },
+        {
+          "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+        },
+        {
+          "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+        }
+      ],
+      "claim_checks": [],
+      "escalate_reason": "budget: tokens limit reached"
+    },
+    "usage": {
+      "tokens": 42832,
+      "tool_calls": 0,
+      "seconds": 50.6979272000608
+    },
+    "review_tokens": 36156,
+    "card": {
+      "evidence_items": [
+        {
+          "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+          "source_type": "pr_body",
+          "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+          "text": "\n\n## Overview\n\n`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.\n\nNot a duplicate. The only open PR touching this class is #63129 (draft). It fixes a separate correctness problem: metadata loss when an `OffloadKey` is reused. It doesn't change how entries are tracked.\n\n## Claims\n\n- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.\n\n## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n## Details\n\n**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.\n\n**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did.\n\n`freeze_gc_heap()` doesn't help here, because it only freezes objects that exist at startup. The largest remaining source of scanned objects is the CPU tier's per-chunk `ChunkStatus`, which this PR leaves alone.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+          "retrieved_at": "2026-11-03T15:40:42.788632Z",
+          "retrieved_round": 0,
+          "truncated": false
+        }
+      ],
+      "round": 2,
+      "review_history": [
+        {
+          "card_id": "2026-11-02-vllm-63927",
+          "round": 1,
+          "decision": "revise",
+          "issues": [
+            {
+              "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+            },
+            {
+              "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+            },
+            {
+              "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+            }
+          ],
+          "claim_checks": [
+            {
+              "claim": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+              "field": "problem",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+              "field": "mechanism",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+              "field": "performance",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+              "field": "limitations",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+              "field": "limitations",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "所提供材料未给出其他硬件或真实 GPU 上的复现结果。",
+              "field": "limitations",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+              "field": "limitations",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "{\"reason\":\"主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling\",\"section_id\":\"request_scheduling\",\"taxonomy_version\":\"inference-v1\"}",
+              "field": "report_section",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            }
+          ],
+          "escalate_reason": null
+        },
+        {
+          "card_id": "2026-11-02-vllm-63927",
+          "round": 2,
+          "decision": "escalate",
+          "issues": [
+            {
+              "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+            },
+            {
+              "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+            },
+            {
+              "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+            }
+          ],
+          "claim_checks": [],
+          "escalate_reason": "budget: tokens limit reached"
+        }
+      ],
+      "revision_notes": {
+        "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069": {
+          "status": "cannot_fix",
+          "explanation": "Model reported cannot_fix: 证据表格中 ITL p50 为 14.5 ms（main）与 14.3 ms（本 PR），14.5 有原文支持，问题不成立。"
+        },
+        "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b": {
+          "status": "cannot_fix",
+          "explanation": "Model reported cannot_fix: 证据表格中 ITL p50 为 14.5 ms（main）与 14.3 ms（本 PR），14.3 ms 有原文支持，问题不成立。"
+        },
+        "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e": {
+          "status": "cannot_fix",
+          "explanation": "Model reported cannot_fix: 证据表格明确列出 GC disabled 参考为 14.7 req/s，原句数字有据，问题不成立。"
+        }
+      },
+      "final_status": "escalated",
+      "review_status": "escalated",
+      "report_section": {
+        "taxonomy_version": "inference-v1",
+        "section_id": "request_scheduling",
+        "reason": "主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling",
+        "evidence_item_ids": [
+          "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+        ],
+        "status": "confirmed",
+        "verification": {
+          "policy_revision": "stage-role-v4",
+          "model": "LongCat-2.5",
+          "input_digest": "5abc990459776fa1b37af79aea5bb592ed12be6257abbb3ee688ad640a861cc4"
+        }
+      },
+      "event": {
+        "schema_version": "1.0",
+        "event_id": "2026-11-02-vllm-63927",
+        "repository": "vllm-project/vllm",
+        "pr_number": 63927,
+        "title": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+        "url": "https://github.com/vllm-project/vllm/pull/63927",
+        "event_type": "merged",
+        "occurred_at": "2026-11-01T18:27:47Z",
+        "observed_at": "2026-11-03T15:40:42.788632Z",
+        "status": "merged",
+        "body": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+        "provenance": "github"
+      },
+      "analysis": {
+        "relevant": true,
+        "relevance_reason": "PR 修改 KV offload 事件元数据的 GC 跟踪方式，直接减少 EngineCore 全量 GC 停顿，并报告了 ITL、TTFT、req/s 等端到端服务指标变化，与推理性能相关。",
+        "category": "kv_cache",
+        "problem": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+        "mechanism": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+        "evidence_level": "end_to_end",
+        "performance_summary": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+        "limitations": [
+          "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+          "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+          "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+          "所提供材料未给出其他硬件或真实 GPU 上的复现结果。"
+        ],
+        "evidence_quotes": [
+          "`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.",
+          "- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.",
+          "## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n",
+          "**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.",
+          "**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did."
+        ]
+      },
+      "analysis_source": "llm",
+      "model": "LongCat-2.5",
+      "report_content": null
+    }
+  },
+  "full_loop": {
+    "status": "escalated",
+    "round": 2,
+    "guard": "budget",
+    "verdict": {
+      "card_id": "2026-11-02-vllm-63927",
+      "round": 2,
+      "decision": "escalate",
+      "issues": [
+        {
+          "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+        },
+        {
+          "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+        },
+        {
+          "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+          "card_id": "2026-11-02-vllm-63927",
+          "field": "performance",
+          "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+          "reason": null,
+          "issue_type": "number_mismatch",
+          "target": "research",
+          "search_hint": null,
+          "severity": "blocker",
+          "source": "rule",
+          "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+        }
+      ],
+      "claim_checks": [],
+      "escalate_reason": "budget: tokens limit reached"
+    },
+    "usage": {
+      "tokens": 42832,
+      "tool_calls": 0,
+      "seconds": 50.6979272000608
+    },
+    "review_tokens": 36156,
+    "card": {
+      "evidence_items": [
+        {
+          "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+          "source_type": "pr_body",
+          "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+          "text": "\n\n## Overview\n\n`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.\n\nNot a duplicate. The only open PR touching this class is #63129 (draft). It fixes a separate correctness problem: metadata loss when an `OffloadKey` is reused. It doesn't change how entries are tracked.\n\n## Claims\n\n- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.\n\n## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n## Details\n\n**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.\n\n**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did.\n\n`freeze_gc_heap()` doesn't help here, because it only freezes objects that exist at startup. The largest remaining source of scanned objects is the CPU tier's per-chunk `ChunkStatus`, which this PR leaves alone.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+          "retrieved_at": "2026-11-03T15:40:42.788632Z",
+          "retrieved_round": 0,
+          "truncated": false
+        }
+      ],
+      "round": 2,
+      "review_history": [
+        {
+          "card_id": "2026-11-02-vllm-63927",
+          "round": 1,
+          "decision": "revise",
+          "issues": [
+            {
+              "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+            },
+            {
+              "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+            },
+            {
+              "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+            }
+          ],
+          "claim_checks": [
+            {
+              "claim": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+              "field": "problem",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+              "field": "mechanism",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+              "field": "performance",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+              "field": "limitations",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+              "field": "limitations",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "所提供材料未给出其他硬件或真实 GPU 上的复现结果。",
+              "field": "limitations",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+              "field": "limitations",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            },
+            {
+              "claim": "{\"reason\":\"主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling\",\"section_id\":\"request_scheduling\",\"taxonomy_version\":\"inference-v1\"}",
+              "field": "report_section",
+              "verdict": "supported",
+              "evidence_item_ids": [
+                "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+              ]
+            }
+          ],
+          "escalate_reason": null
+        },
+        {
+          "card_id": "2026-11-02-vllm-63927",
+          "round": 2,
+          "decision": "escalate",
+          "issues": [
+            {
+              "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+            },
+            {
+              "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+            },
+            {
+              "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+              "card_id": "2026-11-02-vllm-63927",
+              "field": "performance",
+              "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+              "reason": null,
+              "issue_type": "number_mismatch",
+              "target": "research",
+              "search_hint": null,
+              "severity": "blocker",
+              "source": "rule",
+              "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+            }
+          ],
+          "claim_checks": [],
+          "escalate_reason": "budget: tokens limit reached"
+        }
+      ],
+      "revision_notes": {
+        "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069": {
+          "status": "cannot_fix",
+          "explanation": "Model reported cannot_fix: 证据表格中 ITL p50 为 14.5 ms（main）与 14.3 ms（本 PR），14.5 有原文支持，问题不成立。"
+        },
+        "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b": {
+          "status": "cannot_fix",
+          "explanation": "Model reported cannot_fix: 证据表格中 ITL p50 为 14.5 ms（main）与 14.3 ms（本 PR），14.3 ms 有原文支持，问题不成立。"
+        },
+        "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e": {
+          "status": "cannot_fix",
+          "explanation": "Model reported cannot_fix: 证据表格明确列出 GC disabled 参考为 14.7 req/s，原句数字有据，问题不成立。"
+        }
+      },
+      "final_status": "escalated",
+      "review_status": "escalated",
+      "report_section": {
+        "taxonomy_version": "inference-v1",
+        "section_id": "request_scheduling",
+        "reason": "主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling",
+        "evidence_item_ids": [
+          "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+        ],
+        "status": "confirmed",
+        "verification": {
+          "policy_revision": "stage-role-v4",
+          "model": "LongCat-2.5",
+          "input_digest": "5abc990459776fa1b37af79aea5bb592ed12be6257abbb3ee688ad640a861cc4"
+        }
+      },
+      "event": {
+        "schema_version": "1.0",
+        "event_id": "2026-11-02-vllm-63927",
+        "repository": "vllm-project/vllm",
+        "pr_number": 63927,
+        "title": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+        "url": "https://github.com/vllm-project/vllm/pull/63927",
+        "event_type": "merged",
+        "occurred_at": "2026-11-01T18:27:47Z",
+        "observed_at": "2026-11-03T15:40:42.788632Z",
+        "status": "merged",
+        "body": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+        "provenance": "github"
+      },
+      "analysis": {
+        "relevant": true,
+        "relevance_reason": "PR 修改 KV offload 事件元数据的 GC 跟踪方式，直接减少 EngineCore 全量 GC 停顿，并报告了 ITL、TTFT、req/s 等端到端服务指标变化，与推理性能相关。",
+        "category": "kv_cache",
+        "problem": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+        "mechanism": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+        "evidence_level": "end_to_end",
+        "performance_summary": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+        "limitations": [
+          "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+          "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+          "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+          "所提供材料未给出其他硬件或真实 GPU 上的复现结果。"
+        ],
+        "evidence_quotes": [
+          "`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.",
+          "- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.",
+          "## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n",
+          "**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.",
+          "**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did."
+        ]
+      },
+      "analysis_source": "llm",
+      "model": "LongCat-2.5",
+      "report_content": null
+    }
+  },
+  "review_rounds": [
+    {
+      "card_id": "2026-11-02-vllm-63927",
+      "round": 1,
+      "before": {
+        "evidence_items": [
+          {
+            "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+            "source_type": "pr_body",
+            "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+            "text": "\n\n## Overview\n\n`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.\n\nNot a duplicate. The only open PR touching this class is #63129 (draft). It fixes a separate correctness problem: metadata loss when an `OffloadKey` is reused. It doesn't change how entries are tracked.\n\n## Claims\n\n- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.\n\n## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n## Details\n\n**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.\n\n**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did.\n\n`freeze_gc_heap()` doesn't help here, because it only freezes objects that exist at startup. The largest remaining source of scanned objects is the CPU tier's per-chunk `ChunkStatus`, which this PR leaves alone.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+            "retrieved_at": "2026-11-03T15:40:42.788632Z",
+            "retrieved_round": 0,
+            "truncated": false
+          }
+        ],
+        "round": 1,
+        "review_history": [],
+        "revision_notes": {},
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "report_section": {
+          "taxonomy_version": "inference-v1",
+          "section_id": "request_scheduling",
+          "reason": "改动对象是 KV offload 事件元数据的内存表示与 GC 跟踪方式，属于请求调度器常驻堆的内存管理，而非 P/D 缓存交接本身。",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ],
+          "status": "proposed",
+          "verification": null
+        },
+        "event": {
+          "schema_version": "1.0",
+          "event_id": "2026-11-02-vllm-63927",
+          "repository": "vllm-project/vllm",
+          "pr_number": 63927,
+          "title": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+          "url": "https://github.com/vllm-project/vllm/pull/63927",
+          "event_type": "merged",
+          "occurred_at": "2026-11-01T18:27:47Z",
+          "observed_at": "2026-11-03T15:40:42.788632Z",
+          "status": "merged",
+          "body": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+          "provenance": "github"
+        },
+        "analysis": {
+          "relevant": true,
+          "relevance_reason": "PR 修改 KV offload 事件元数据的 GC 跟踪方式，直接减少 EngineCore 全量 GC 停顿，并报告了 ITL、TTFT、req/s 等端到端服务指标变化，与推理性能相关。",
+          "category": "kv_cache",
+          "problem": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+          "mechanism": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+          "evidence_level": "end_to_end",
+          "performance_summary": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+          "limitations": [
+            "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+            "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+            "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+            "所提供材料未给出其他硬件或真实 GPU 上的复现结果。"
+          ],
+          "evidence_quotes": [
+            "`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.",
+            "- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.",
+            "## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n",
+            "**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.",
+            "**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did."
+          ]
+        },
+        "analysis_source": "llm",
+        "model": "LongCat-2.5",
+        "report_content": null
+      },
+      "after": {
+        "evidence_items": [
+          {
+            "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+            "source_type": "pr_body",
+            "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+            "text": "\n\n## Overview\n\n`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.\n\nNot a duplicate. The only open PR touching this class is #63129 (draft). It fixes a separate correctness problem: metadata loss when an `OffloadKey` is reused. It doesn't change how entries are tracked.\n\n## Claims\n\n- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.\n\n## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n## Details\n\n**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.\n\n**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did.\n\n`freeze_gc_heap()` doesn't help here, because it only freezes objects that exist at startup. The largest remaining source of scanned objects is the CPU tier's per-chunk `ChunkStatus`, which this PR leaves alone.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+            "retrieved_at": "2026-11-03T15:40:42.788632Z",
+            "retrieved_round": 0,
+            "truncated": false
+          }
+        ],
+        "round": 1,
+        "review_history": [
+          {
+            "card_id": "2026-11-02-vllm-63927",
+            "round": 1,
+            "decision": "revise",
+            "issues": [
+              {
+                "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+              },
+              {
+                "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+              },
+              {
+                "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+              }
+            ],
+            "claim_checks": [
+              {
+                "claim": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+                "field": "problem",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+                "field": "mechanism",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+                "field": "performance",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+                "field": "limitations",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+                "field": "limitations",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "所提供材料未给出其他硬件或真实 GPU 上的复现结果。",
+                "field": "limitations",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+                "field": "limitations",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "{\"reason\":\"主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling\",\"section_id\":\"request_scheduling\",\"taxonomy_version\":\"inference-v1\"}",
+                "field": "report_section",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              }
+            ],
+            "escalate_reason": null
+          }
+        ],
+        "revision_notes": {
+          "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069": {
+            "status": "cannot_fix",
+            "explanation": "Model reported cannot_fix: 证据表格中 ITL p50 为 14.5 ms（main）与 14.3 ms（本 PR），14.5 有原文支持，问题不成立。"
+          },
+          "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b": {
+            "status": "cannot_fix",
+            "explanation": "Model reported cannot_fix: 证据表格中 ITL p50 为 14.5 ms（main）与 14.3 ms（本 PR），14.3 ms 有原文支持，问题不成立。"
+          },
+          "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e": {
+            "status": "cannot_fix",
+            "explanation": "Model reported cannot_fix: 证据表格明确列出 GC disabled 参考为 14.7 req/s，原句数字有据，问题不成立。"
+          }
+        },
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "report_section": {
+          "taxonomy_version": "inference-v1",
+          "section_id": "request_scheduling",
+          "reason": "主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ],
+          "status": "confirmed",
+          "verification": {
+            "policy_revision": "stage-role-v4",
+            "model": "LongCat-2.5",
+            "input_digest": "5abc990459776fa1b37af79aea5bb592ed12be6257abbb3ee688ad640a861cc4"
+          }
+        },
+        "event": {
+          "schema_version": "1.0",
+          "event_id": "2026-11-02-vllm-63927",
+          "repository": "vllm-project/vllm",
+          "pr_number": 63927,
+          "title": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+          "url": "https://github.com/vllm-project/vllm/pull/63927",
+          "event_type": "merged",
+          "occurred_at": "2026-11-01T18:27:47Z",
+          "observed_at": "2026-11-03T15:40:42.788632Z",
+          "status": "merged",
+          "body": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+          "provenance": "github"
+        },
+        "analysis": {
+          "relevant": true,
+          "relevance_reason": "PR 修改 KV offload 事件元数据的 GC 跟踪方式，直接减少 EngineCore 全量 GC 停顿，并报告了 ITL、TTFT、req/s 等端到端服务指标变化，与推理性能相关。",
+          "category": "kv_cache",
+          "problem": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+          "mechanism": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+          "evidence_level": "end_to_end",
+          "performance_summary": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+          "limitations": [
+            "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+            "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+            "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+            "所提供材料未给出其他硬件或真实 GPU 上的复现结果。"
+          ],
+          "evidence_quotes": [
+            "`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.",
+            "- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.",
+            "## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n",
+            "**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.",
+            "**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did."
+          ]
+        },
+        "analysis_source": "llm",
+        "model": "LongCat-2.5",
+        "report_content": null
+      },
+      "added_evidence": [],
+      "section_review": {
+        "taxonomy_version": "inference-v1",
+        "section_id": "request_scheduling",
+        "reason": "主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling",
+        "evidence_item_ids": [
+          "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+        ],
+        "status": "confirmed",
+        "verification": {
+          "policy_revision": "stage-role-v4",
+          "model": "LongCat-2.5",
+          "input_digest": "5abc990459776fa1b37af79aea5bb592ed12be6257abbb3ee688ad640a861cc4"
+        }
+      },
+      "review_verdict": {
+        "card_id": "2026-11-02-vllm-63927",
+        "round": 1,
+        "decision": "revise",
+        "issues": [
+          {
+            "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+          },
+          {
+            "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+          },
+          {
+            "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+          }
+        ],
+        "claim_checks": [
+          {
+            "claim": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+            "field": "problem",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+            "field": "mechanism",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+            "field": "performance",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+            "field": "limitations",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+            "field": "limitations",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "所提供材料未给出其他硬件或真实 GPU 上的复现结果。",
+            "field": "limitations",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+            "field": "limitations",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "{\"reason\":\"主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling\",\"section_id\":\"request_scheduling\",\"taxonomy_version\":\"inference-v1\"}",
+            "field": "report_section",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          }
+        ],
+        "escalate_reason": null
+      },
+      "verdict": {
+        "card_id": "2026-11-02-vllm-63927",
+        "round": 1,
+        "decision": "revise",
+        "issues": [
+          {
+            "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+          },
+          {
+            "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+          },
+          {
+            "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+          }
+        ],
+        "claim_checks": [
+          {
+            "claim": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+            "field": "problem",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+            "field": "mechanism",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+            "field": "performance",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+            "field": "limitations",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+            "field": "limitations",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "所提供材料未给出其他硬件或真实 GPU 上的复现结果。",
+            "field": "limitations",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+            "field": "limitations",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          },
+          {
+            "claim": "{\"reason\":\"主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling\",\"section_id\":\"request_scheduling\",\"taxonomy_version\":\"inference-v1\"}",
+            "field": "report_section",
+            "verdict": "supported",
+            "evidence_item_ids": [
+              "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+            ]
+          }
+        ],
+        "escalate_reason": null
+      },
+      "guard": null,
+      "usage": {
+        "tokens": 33738,
+        "tool_calls": 0,
+        "seconds": 45.72285100002773
+      }
+    },
+    {
+      "card_id": "2026-11-02-vllm-63927",
+      "round": 2,
+      "before": {
+        "evidence_items": [
+          {
+            "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+            "source_type": "pr_body",
+            "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+            "text": "\n\n## Overview\n\n`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.\n\nNot a duplicate. The only open PR touching this class is #63129 (draft). It fixes a separate correctness problem: metadata loss when an `OffloadKey` is reused. It doesn't change how entries are tracked.\n\n## Claims\n\n- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.\n\n## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n## Details\n\n**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.\n\n**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did.\n\n`freeze_gc_heap()` doesn't help here, because it only freezes objects that exist at startup. The largest remaining source of scanned objects is the CPU tier's per-chunk `ChunkStatus`, which this PR leaves alone.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+            "retrieved_at": "2026-11-03T15:40:42.788632Z",
+            "retrieved_round": 0,
+            "truncated": false
+          }
+        ],
+        "round": 2,
+        "review_history": [],
+        "revision_notes": {},
+        "final_status": "pending",
+        "review_status": "needs_review",
+        "report_section": {
+          "taxonomy_version": "inference-v1",
+          "section_id": "request_scheduling",
+          "reason": "主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ],
+          "status": "confirmed",
+          "verification": {
+            "policy_revision": "stage-role-v4",
+            "model": "LongCat-2.5",
+            "input_digest": "5abc990459776fa1b37af79aea5bb592ed12be6257abbb3ee688ad640a861cc4"
+          }
+        },
+        "event": {
+          "schema_version": "1.0",
+          "event_id": "2026-11-02-vllm-63927",
+          "repository": "vllm-project/vllm",
+          "pr_number": 63927,
+          "title": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+          "url": "https://github.com/vllm-project/vllm/pull/63927",
+          "event_type": "merged",
+          "occurred_at": "2026-11-01T18:27:47Z",
+          "observed_at": "2026-11-03T15:40:42.788632Z",
+          "status": "merged",
+          "body": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+          "provenance": "github"
+        },
+        "analysis": {
+          "relevant": true,
+          "relevance_reason": "PR 修改 KV offload 事件元数据的 GC 跟踪方式，直接减少 EngineCore 全量 GC 停顿，并报告了 ITL、TTFT、req/s 等端到端服务指标变化，与推理性能相关。",
+          "category": "kv_cache",
+          "problem": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+          "mechanism": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+          "evidence_level": "end_to_end",
+          "performance_summary": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+          "limitations": [
+            "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+            "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+            "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+            "所提供材料未给出其他硬件或真实 GPU 上的复现结果。"
+          ],
+          "evidence_quotes": [
+            "`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.",
+            "- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.",
+            "## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n",
+            "**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.",
+            "**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did."
+          ]
+        },
+        "analysis_source": "llm",
+        "model": "LongCat-2.5",
+        "report_content": null
+      },
+      "after": {
+        "evidence_items": [
+          {
+            "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+            "source_type": "pr_body",
+            "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+            "text": "\n\n## Overview\n\n`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.\n\nNot a duplicate. The only open PR touching this class is #63129 (draft). It fixes a separate correctness problem: metadata loss when an `OffloadKey` is reused. It doesn't change how entries are tracked.\n\n## Claims\n\n- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.\n\n## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n## Details\n\n**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.\n\n**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did.\n\n`freeze_gc_heap()` doesn't help here, because it only freezes objects that exist at startup. The largest remaining source of scanned objects is the CPU tier's per-chunk `ChunkStatus`, which this PR leaves alone.\n\n---\n\n<details>\n<summary> Pull Request Checklist </summary>\n\n- [x] I used vLLM's `/pr-checklist` skill. (Mandatory for agents, optional for humans).\n- [x] AI assistance was used during the creation of this PR.\n\n- [x] **Design Fit:** Minimizes impact on core components, reuses existing functionality, and justifies added complexity.\n- [x] **Testing and Validation:** Validates the change and ensures any added tests are meaningful and reliable, with CI coverage or documented CI resource constraints and validation performed outside CI.\n- [x] **Code Quality and Style:** Keeps code and comments clear and concise, and updates relevant documentation and examples.\n- [x] **Pull Request Contents:** Includes a brief summary and relevant links, supports claims with evidence, explains root causes and implementation trade-offs, and follows the contributing guide.\n</details>\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n",
+            "retrieved_at": "2026-11-03T15:40:42.788632Z",
+            "retrieved_round": 0,
+            "truncated": false
+          }
+        ],
+        "round": 2,
+        "review_history": [
+          {
+            "card_id": "2026-11-02-vllm-63927",
+            "round": 1,
+            "decision": "revise",
+            "issues": [
+              {
+                "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+              },
+              {
+                "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+              },
+              {
+                "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+              }
+            ],
+            "claim_checks": [
+              {
+                "claim": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+                "field": "problem",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+                "field": "mechanism",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+                "field": "performance",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+                "field": "limitations",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+                "field": "limitations",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "所提供材料未给出其他硬件或真实 GPU 上的复现结果。",
+                "field": "limitations",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+                "field": "limitations",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              },
+              {
+                "claim": "{\"reason\":\"主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling\",\"section_id\":\"request_scheduling\",\"taxonomy_version\":\"inference-v1\"}",
+                "field": "report_section",
+                "verdict": "supported",
+                "evidence_item_ids": [
+                  "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+                ]
+              }
+            ],
+            "escalate_reason": null
+          },
+          {
+            "card_id": "2026-11-02-vllm-63927",
+            "round": 2,
+            "decision": "escalate",
+            "issues": [
+              {
+                "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+              },
+              {
+                "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+              },
+              {
+                "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+                "card_id": "2026-11-02-vllm-63927",
+                "field": "performance",
+                "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+                "reason": null,
+                "issue_type": "number_mismatch",
+                "target": "research",
+                "search_hint": null,
+                "severity": "blocker",
+                "source": "rule",
+                "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+              }
+            ],
+            "claim_checks": [],
+            "escalate_reason": "budget: tokens limit reached"
+          }
+        ],
+        "revision_notes": {
+          "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069": {
+            "status": "cannot_fix",
+            "explanation": "Model reported cannot_fix: 证据表格中 ITL p50 为 14.5 ms（main）与 14.3 ms（本 PR），14.5 有原文支持，问题不成立。"
+          },
+          "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b": {
+            "status": "cannot_fix",
+            "explanation": "Model reported cannot_fix: 证据表格中 ITL p50 为 14.5 ms（main）与 14.3 ms（本 PR），14.3 ms 有原文支持，问题不成立。"
+          },
+          "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e": {
+            "status": "cannot_fix",
+            "explanation": "Model reported cannot_fix: 证据表格明确列出 GC disabled 参考为 14.7 req/s，原句数字有据，问题不成立。"
+          }
+        },
+        "final_status": "escalated",
+        "review_status": "escalated",
+        "report_section": {
+          "taxonomy_version": "inference-v1",
+          "section_id": "request_scheduling",
+          "reason": "主要改动是降低 EngineCore 常驻堆的 GC 扫描对象，直接职责是调度 GC 优化，归 request_scheduling",
+          "evidence_item_ids": [
+            "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22"
+          ],
+          "status": "confirmed",
+          "verification": {
+            "policy_revision": "stage-role-v4",
+            "model": "LongCat-2.5",
+            "input_digest": "5abc990459776fa1b37af79aea5bb592ed12be6257abbb3ee688ad640a861cc4"
+          }
+        },
+        "event": {
+          "schema_version": "1.0",
+          "event_id": "2026-11-02-vllm-63927",
+          "repository": "vllm-project/vllm",
+          "pr_number": 63927,
+          "title": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+          "url": "https://github.com/vllm-project/vllm/pull/63927",
+          "event_type": "merged",
+          "occurred_at": "2026-11-01T18:27:47Z",
+          "observed_at": "2026-11-03T15:40:42.788632Z",
+          "status": "merged",
+          "body": "[Perf][KV Offload] Keep offload event metadata out of the cyclic GC",
+          "provenance": "github"
+        },
+        "analysis": {
+          "relevant": true,
+          "relevance_reason": "PR 修改 KV offload 事件元数据的 GC 跟踪方式，直接减少 EngineCore 全量 GC 停顿，并报告了 ITL、TTFT、req/s 等端到端服务指标变化，与推理性能相关。",
+          "category": "kv_cache",
+          "problem": "`OffloadingEventsTracker` 为每个驻留在 offload 层级的 chunk 保留一个 `_OffloadEventMetadata` 条目，每个条目含 3 个被 Python 循环 GC 跟踪的对象（slotted dataclass、`active_residencies` set、每个 secondary residency 的 `(Medium, ownership)` 元组）。当 secondary tier 很大时，这些条目构成 EngineCore 长期堆的主要部分，导致每次全量 GC 停顿超过 100 ms，阻塞调度器。",
+          "mechanism": "将 `_OffloadEventMetadata` 改为 `msgspec.Struct(gc=False)`（与 `KVCacheEvent` 相同模式），使其字段不再被 GC 跟踪；并将 `active_residencies` 从 `set` 改为 `int` 位掩码，由 tracker 持有一张按 `(medium, ownership)` 对分配 bit 的表，该表在 `reset()` 后仍存活且规模受不同 tier/ownership 对数量限制。",
+          "evidence_level": "end_to_end",
+          "performance_summary": "作者报告的冷缓存 KV-offload 服务测试（Qwen3-0.6B，8 GiB CPU primary + 65,536 slot KVCR secondary，64 并发 8K 输入/128 输出，模型 forward 与 GPU↔CPU 拷贝被 mock，无 GPU）：全量 GC 停顿 mean/max 从 106/121 ms 降至 31/38 ms；ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）；TTFT p50 从 2398 ms 降至 1803 ms；req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms。全量 GC 扫描对象数从 252,147 降至 49,209，其中 event-metadata 条目从 199,969 降至 0。",
+          "limitations": [
+            "测试使用 mock 的模型 forward 与 GPU↔CPU 拷贝（UniProcExecutor 子类），无真实 GPU，step 被建模为 10 ms + 3 µs/prefill token，结果不能直接外推到真实硬件。",
+            "作者明确说明未运行模型评估，正确性测试（1123 passed）不证明精度等价，仅覆盖事件与调度器单元测试。",
+            "GC-disabled 参考为 30 s 窗口，其余各臂为 90 s 窗口，窗口长度不一致；作者称该结果在 GC 关闭情况的 1.5% 以内。",
+            "所提供材料未给出其他硬件或真实 GPU 上的复现结果。"
+          ],
+          "evidence_quotes": [
+            "`OffloadingEventsTracker` keeps one `_OffloadEventMetadata` entry for every chunk resident in any offload tier, and each entry held three objects tracked by Python's cyclic GC. With a large secondary tier, these entries make up most of the EngineCore's long-lived heap, so every full collection pauses the scheduler for over 100 ms. This PR keeps the entries out of the cyclic GC.",
+            "- Each event-metadata entry goes from 3 GC-tracked objects to 0.\n- In a cold-cache KV-offload serving run, the full-collection pause drops from 106 to 31 ms and ITL p99 from 119 to 55 ms, and req/s rises 7%. That is within 1.5% of the same run with GC disabled.\n- No behaviour change: residency bookkeeping keeps `set` semantics, and the emitted events are unchanged.",
+            "## Validation\n\n| Cold-cache run | main | this PR | GC disabled (reference) |\n|---|---:|---:|---:|\n| req/s | 13.5 | **14.5** | 14.7 |\n| ITL p50 / p99 | 14.5 / 119 ms | 14.3 / **55 ms** | 13.9 / 49 ms |\n| TTFT p50 | 2398 ms | 1803 ms | 1800 ms |\n| Full-collection pause, mean / max | 106 / 121 ms | **31 / 38 ms** | – |\n| Objects scanned by a full collection | 252,147 | **49,209** | – |\n| ...of which event-metadata entries | 199,969 | 0 | – |\n\n**Setup:**\n- **Engine:** `vllm serve Qwen/Qwen3-0.6B --load-format dummy`, with `OffloadingConnector` + `TieringOffloadingSpec`: an 8 GiB CPU primary tier plus a KVCR secondary tier with 65,536 slots. KV events and `self_describing_kv_events` are on.\n- **Mocks:** only the model forward and the GPU↔CPU copies are mocked, by a `UniProcExecutor` subclass passed via `--distributed-executor-backend`. A step is modeled as 10 ms plus 3 µs per prefill token. No GPU is used.\n- **Load:** 64 concurrent unique 8K-token prompts, 128 output tokens.\n- **Runs:** one 90 s window per arm, back to back, on `41f5146b5b`. There are no offload-path changes between that commit and this branch's base. The GC-disabled reference is a 30 s window.\n- **Measurement:** pauses come from `gc.callbacks`, and object counts from `gc.get_objects()` at the end of the window. I can share the mock executor.\n\nThis change does not affect model outputs, so no model evaluation was run.\n\nTests:\n\n```bash\npytest tests/v1/kv_connector/unit/offloading_connector/test_events.py \\\n  tests/v1/kv_connector/unit/offloading_connector/test_scheduler.py \\\n  tests/v1/kv_offload/tiering   # 1123 passed\npre-commit run --files <changed files>   # passed (ruff, mypy, ...)\n```\n\n`test_reoffload_preserves_secondary_residency` now also asserts that the entry is untracked, and checks through removals that both residencies survive a re-offload.\n\n",
+            "**Why each entry had three tracked objects:**\n- the slotted dataclass, since dataclass instances are always tracked;\n- the `active_residencies` `set`;\n- one `(Medium, ownership)` tuple per secondary residency. `Medium` members are tracked objects, so the collector never untracks that tuple.",
+            "**The change:**\n- `_OffloadEventMetadata` is now a `msgspec.Struct` with `gc=False`, the same pattern `KVCacheEvent` uses. Its fields are hashes, token ids, ints, strings and a shared `NamedTuple`, so an entry can't be part of a reference cycle.\n- `active_residencies` is now an `int` bitmask. A `(medium, ownership)` pair gets the next bit the first time a store expects its removal. The table belongs to the tracker, survives `reset()`, and is bounded by the number of distinct tier/ownership pairs. A removal for a pair that was never registered clears nothing, as `set.discard` did."
+          ]
+        },
+        "analysis_source": "llm",
+        "model": "LongCat-2.5",
+        "report_content": null
+      },
+      "added_evidence": [],
+      "verdict": {
+        "card_id": "2026-11-02-vllm-63927",
+        "round": 2,
+        "decision": "escalate",
+        "issues": [
+          {
+            "issue_id": "rule-43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.5]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "43c6d70471a4c05f5cfd042adbf3296b02523f89cf4d8254e85ec3f015280069"
+          },
+          {
+            "issue_id": "rule-bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.3 ms]：ITL p99 从 119 ms 降至 55 ms（p50 14.5→14.3 ms）",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "bc7a5a7f0b83f07d3159cdeb72fe9014ec90c562a0f788124392e80b31cb663b"
+          },
+          {
+            "issue_id": "rule-1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e",
+            "card_id": "2026-11-02-vllm-63927",
+            "field": "performance",
+            "claim": "数字或单位无证据支持 [14.7 req/s]：req/s 从 13.5 升至 14.5（+7%），对照 GC disabled 参考为 14.7 req/s、ITL p99 49 ms、TTFT p50 1800 ms",
+            "reason": null,
+            "issue_type": "number_mismatch",
+            "target": "research",
+            "search_hint": null,
+            "severity": "blocker",
+            "source": "rule",
+            "fingerprint": "1cb7141ff6f8942f1c9ce414535201a03ebfce256ab71dc8a785fba302777e0e"
+          }
+        ],
+        "claim_checks": [],
+        "escalate_reason": "budget: tokens limit reached"
+      },
+      "guard": "budget",
+      "usage": {
+        "tokens": 42832,
+        "tool_calls": 0,
+        "seconds": 50.6979272000608
+      }
+    }
+  ]
+}

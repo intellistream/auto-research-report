@@ -1,0 +1,227 @@
+{
+  "schema_version": "daily-report/0.4",
+  "day": "2026-11-04",
+  "synthetic": false,
+  "coverage_notice": "本次输入的采集完整性未确认。",
+  "summary": "",
+  "chapters": [
+    {
+      "key": "startup",
+      "title": "三 服务启动与模型准备",
+      "groups": [
+        {
+          "title": "将仅用于类型注解的导入移出运行路径",
+          "entries": [
+            {
+              "number": "V1",
+              "card": {
+                "card_id": "github:pull:vllm-project/vllm:65423",
+                "work_id": "github:vllm-project/vllm#65423",
+                "source_type": "upstream",
+                "content": {
+                  "chapter": "startup",
+                  "title_zh": "把 OpenAI 依赖移出配置导入路径",
+                  "original_title": "[Perf][Startup] Keep openai out of import vllm.config via lazy ToolServer import",
+                  "title_status": "generated",
+                  "body": null,
+                  "body_source": "analysis_projection",
+                  "problem": "每个 vLLM 进程启动时都会读取配置模块，而推理解析器在模块加载阶段就引入了工具服务器，后者又连带引入 OpenAI 相关依赖。工具服务器在这里只用于类型注解，运行时并不使用，因此这些导入对核心引擎和工作进程来说都是多余的启动开销。",
+                  "optimization": "把仅用于类型注解的工具服务器导入移到类型检查分支，运行时不再加载它。该文件没有启用延迟注解，唯一用到这个类型的地方写成字符串形式，因此运行路径上不再需要这个导入。",
+                  "effects_and_limits": "改动后，导入 vllm.config 不再连带加载 openai 和 openai_harmony，CPU 上这两个包引入的模块数从 524 降为 0，CUDA 上同样确认。CPU 三次运行中，vllm.config.reasoning 的累计导入时间由 439、408、310 毫秒降到 5.6、6.5、9.2 毫秒；整份 import vllm.config 的总时间由 4987、4705、4395 毫秒降到 4364、4071、3864 毫秒。CPU 上 pytest tests/reasoning 在改动前后均为 485 项通过。新增的 lazy_imports.py 会在导入 vllm.config 再次引入 openai 时报错，但该测试目前只在已被注释掉的任务中运行。API 服务仍会通过 OpenAI 入口导入 openai，本次改动只让共享的配置导入路径不再加载它。",
+                  "source_links": [
+                    {
+                      "label": "vLLM #65423",
+                      "url": "https://github.com/vllm-project/vllm/pull/65423"
+                    }
+                  ],
+                  "diagram_nodes": [
+                    "startup"
+                  ]
+                },
+                "needs_review": true
+              }
+            }
+          ]
+        }
+      ],
+      "intro": "本章关注 vLLM 启动路径中因模块加载阶段引入非必要依赖而产生的额外开销。"
+    },
+    {
+      "key": "scheduling",
+      "title": "四 请求接入与调度",
+      "groups": [
+        {
+          "title": "复制前转换一次性内容为列表",
+          "entries": [
+            {
+              "number": "V2",
+              "card": {
+                "card_id": "github:pull:vllm-project/vllm:62647",
+                "work_id": "github:vllm-project/vllm#62647",
+                "source_type": "upstream",
+                "content": {
+                  "chapter": "scheduling",
+                  "title_zh": "复制消息前把只能读一次的内容转成列表",
+                  "original_title": "[Bugfix][Frontend] Materialize DeepSeek V4.1 content iterators before deepcopy",
+                  "title_status": "generated",
+                  "body": null,
+                  "body_source": "analysis_projection",
+                  "problem": "原有行为及其影响仍待核对。",
+                  "optimization": "改动做法及适用范围仍待核对。",
+                  "effects_and_limits": "现有结果与适用条件仍待核对。",
+                  "source_links": [
+                    {
+                      "label": "vLLM #62647",
+                      "url": "https://github.com/vllm-project/vllm/pull/62647"
+                    }
+                  ],
+                  "diagram_nodes": [
+                    "scheduling"
+                  ]
+                },
+                "needs_review": true
+              }
+            }
+          ]
+        }
+      ],
+      "intro": "本节关注复制消息前对只能读一次内容的处理方式。"
+    },
+    {
+      "key": "prefill",
+      "title": "五 Prefill 输入上下文处理",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "pd_transfer",
+      "title": "六 P/D 分离部署的缓存交接",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "decode",
+      "title": "七 Decode 常规生成",
+      "groups": [
+        {
+          "title": "修正采样模块导入名",
+          "entries": [
+            {
+              "number": "A1",
+              "card": {
+                "card_id": "github:pull:vllm-project/vllm-ascend:20857",
+                "work_id": "github:vllm-project/vllm-ascend#20857",
+                "source_type": "ascend",
+                "content": {
+                  "chapter": "decode",
+                  "title_zh": "修正采样路径的导入名",
+                  "original_title": "[Bugfix] Fix  310p import error",
+                  "title_status": "generated",
+                  "body": null,
+                  "body_source": "analysis_projection",
+                  "problem": "原有行为及其影响仍待核对。",
+                  "optimization": "将采样模块及其初始化文件中的导入名从带 NPU 后缀的截断函数改为实际导出的不带后缀版本，使其与模块实际导出一致。",
+                  "effects_and_limits": "PR 仅说明 CI 通过现有测试，未提供针对该修复的回归测试或端到端验证。未提供性能测量数据，无法评估对推理性能的影响。",
+                  "source_links": [
+                    {
+                      "label": "Ascend #20857",
+                      "url": "https://github.com/vllm-project/vllm-ascend/pull/20857"
+                    }
+                  ],
+                  "diagram_nodes": [
+                    "decode"
+                  ]
+                },
+                "needs_review": true
+              }
+            }
+          ]
+        }
+      ],
+      "intro": "本章条目按下列主题展开，具体事实见各条正文。"
+    },
+    {
+      "key": "speculative",
+      "title": "八 推测解码",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "output_return",
+      "title": "九 输出返回与状态更新",
+      "groups": [],
+      "intro": ""
+    },
+    {
+      "key": "resource_reclaim",
+      "title": "十 资源回收与缓存保留",
+      "groups": [
+        {
+          "title": "让已转存缓存块优先淘汰",
+          "entries": [
+            {
+              "number": "V3",
+              "card": {
+                "card_id": "github:pull:vllm-project/vllm:59383",
+                "work_id": "github:vllm-project/vllm#59383",
+                "source_type": "upstream",
+                "content": {
+                  "chapter": "resource_reclaim",
+                  "title_zh": "让已转存的缓存块优先被淘汰",
+                  "original_title": "[Bugfix][KV Offload] Return lazily offloaded GPU blocks to the eviction end",
+                  "title_status": "generated",
+                  "body": null,
+                  "body_source": "analysis_projection",
+                  "problem": "原有行为及其影响仍待核对。",
+                  "optimization": "给释放 GPU 块的接口增加一个参数，默认关闭，开启后把缓存块放到空闲队列前端，也就是优先淘汰的一端。延迟转存完成时启用该参数，立即转存模式和已经放弃的转存仍按原方式处理。",
+                  "effects_and_limits": "作者报告，只有当 CPU 缓存层小于 GPU 缓存、且 GPU 空闲队列远长于一次延迟扫描搬入的块数时，这个顺序问题才会影响吞吐。GPU 缓存较小时块的先后顺序无关紧要，主干分支和修复分支的 CPU 命中率相同。现有材料未提供端到端或微基准性能测量，只有正确性回归测试。",
+                  "source_links": [
+                    {
+                      "label": "vLLM #59383",
+                      "url": "https://github.com/vllm-project/vllm/pull/59383"
+                    }
+                  ],
+                  "diagram_nodes": [
+                    "resource_reclaim"
+                  ]
+                },
+                "needs_review": true
+              }
+            }
+          ]
+        }
+      ],
+      "intro": "本章条目按下列主题展开，具体事实见各条正文。"
+    },
+    {
+      "key": "papers",
+      "title": "十一 论文",
+      "groups": [],
+      "intro": ""
+    }
+  ],
+  "numbers": {
+    "github:pull:vllm-project/vllm:65423": "V1",
+    "github:pull:vllm-project/vllm:62647": "V2",
+    "github:pull:vllm-project/vllm-ascend:20857": "A1",
+    "github:pull:vllm-project/vllm:59383": "V3"
+  },
+  "diagram_numbers": {
+    "startup": [
+      "V1"
+    ],
+    "scheduling": [
+      "V2"
+    ],
+    "prefill": [],
+    "pd_transfer": [],
+    "decode": [
+      "A1"
+    ],
+    "speculative": [],
+    "output_return": [],
+    "resource_reclaim": [
+      "V3"
+    ]
+  }
+}

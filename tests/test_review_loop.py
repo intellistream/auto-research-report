@@ -16,6 +16,7 @@ from sage_vllm_daily.schemas import (
     LoopGuardConfig,
     ReviewIssue,
     ReviewVerdict,
+    RevisionNote,
 )
 
 
@@ -143,6 +144,38 @@ def test_overclaim_rewrites_without_search(card, guard):
     )
     assert [v.decision for v in result.review_history] == ["revise", "pass"]
     assert any(i.issue_type == "overclaim" for i in result.review_history[0].issues)
+    assert searcher.calls == 0
+
+
+def test_contradicted_claim_that_cannot_be_repaired_stays_pending(card, guard):
+    card.effects[0].text = "The optimization increases the measured latency."
+    original = card.effects[0].text
+
+    class Contradiction:
+        def review(self, card, round):
+            verdict = CompositeReviewer().review(card, round)
+            return verdict.model_copy(
+                update={
+                    "decision": "revise",
+                    "issues": [issue(card, original, kind="unsupported", target="research")],
+                }
+            )
+
+    class CannotRepair:
+        def revise(self, card, issues, evidence):
+            for issue in issues:
+                card.revision_notes[issue.issue_id] = RevisionNote(
+                    status="cannot_fix", explanation="现有修订响应无法处理原文矛盾。"
+                )
+            return card
+
+    searcher = FixtureSearcher()
+    result = run(card, guard, Contradiction(), searcher, CannotRepair())
+    assert result.final_status == result.review_status == "escalated"
+    assert result.review_history[-1].escalate_reason.startswith("no_progress:")
+    assert result.effects[0].text == original
+    (contradiction,) = [i for i in result.review_history[0].issues if i.source == "llm"]
+    assert result.revision_notes[contradiction.issue_id].status == "cannot_fix"
     assert searcher.calls == 0
 
 
