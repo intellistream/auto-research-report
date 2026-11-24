@@ -200,6 +200,26 @@ def run_daily_report(
         write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
         manifest["analysis_failures"] = len(failures)
         raw = raw_input.decode("utf-8-sig")
+        originals = None
+        paper_only = False
+        if input_path.suffix == ".jsonl":
+            from sage_vllm_daily.schemas import (
+                EvidenceCard,
+                EvidenceCardV2,
+                PaperEvent,
+                PaperSubject,
+            )
+
+            values = [json.loads(line) for line in raw.splitlines() if line.strip()]
+            originals = [
+                (EvidenceCardV2 if "origin" in value else EvidenceCard).model_validate(value)
+                for value in values
+            ]
+            paper_only = bool(originals) and all(
+                isinstance(card, EvidenceCard)
+                and isinstance(card.event, (PaperEvent, PaperSubject))
+                for card in originals
+            )
         reader_writer = getattr(generator, "write_reader_entry", None)
         if not getattr(generator, "reader_projection", False) or allow_legacy_analysis or synthetic:
             reader_writer = None
@@ -218,10 +238,21 @@ def run_daily_report(
             source_collection = None
         from sage_vllm_daily.daily_report.generation import ReplayGenerator
 
-        if direct_reader_writing and (inventory is None or source_collection is None):
+        if direct_reader_writing and (
+            (inventory is None and not paper_only) or source_collection is None
+        ):
             raise ValueError(
-                "Direct reader writing requires the original merged inventory and source archive"
+                "Direct reader writing requires the source archive and, for PR inputs, the original merged inventory"
             )
+        if (
+            direct_reader_writing
+            and paper_only
+            and any(
+                card.final_status != "passed" or card.review_status != "auto_passed"
+                for card in originals
+            )
+        ):
+            raise ValueError("Direct paper writing requires independently approved paper Cards")
         verify_reader = (
             verify_reader
             or reader_checkpoint is not None
@@ -253,7 +284,7 @@ def run_daily_report(
             raise ValueError("Body history requires body selection")
         if input_path.suffix == ".jsonl":
             from sage_vllm_daily.daily_report.production import production_input
-            from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, RawEvent
+            from sage_vllm_daily.schemas import RawEvent
 
             (output / "cards.jsonl").write_bytes(raw_input)
             if writing_audit is None:
@@ -266,7 +297,9 @@ def run_daily_report(
             write_json(output / "writing-audit.json", writing_audit)
             manifest["writing_failures"] = sum(r.get("status") == "failed" for r in writing_audit)
             manifest["handoff_mode"] = (
-                "source_bound_reader"
+                "paper_source_bound_reader"
+                if direct_reader_writing and paper_only
+                else "source_bound_reader"
                 if direct_reader_writing
                 else "legacy_analysis"
                 if allow_legacy_analysis
@@ -282,11 +315,6 @@ def run_daily_report(
                 responses["plain_chinese"] = True
             if day is None:
                 raise ValueError("production cards.jsonl requires --date")
-            values = [json.loads(line) for line in raw.splitlines() if line.strip()]
-            originals = [
-                (EvidenceCardV2 if "origin" in value else EvidenceCard).model_validate(value)
-                for value in values
-            ]
             failed_events = []
             events_path = input_path.with_name("events.jsonl")
             if (
@@ -400,8 +428,10 @@ def run_daily_report(
                 repeated_method,
             )
             from sage_vllm_daily.daily_report.reader_delivery import (
+                checkpoint_reader_evidence,
                 rejected_reader_claims,
                 replay_reader_review,
+                validate_reader_evidence,
             )
 
             stage("reader_projection")
@@ -437,6 +467,29 @@ def run_daily_report(
                 getattr(generator, "draft_reader_entry", None) if audit_reader is not None else None
             )
             resume_review = getattr(generator, "resume_reader_review", None)
+            paper_plans = {}
+
+            def paper_evidence(card_id, sources):
+                card = original_cards.get(card_id)
+                if (
+                    not direct_reader_writing
+                    or not isinstance(card, EvidenceCard)
+                    or not isinstance(card.event, (PaperEvent, PaperSubject))
+                    or not isinstance(generator, ModelGenerator)
+                ):
+                    return None
+                digest = reader_source_hash(sources)
+                saved = paper_plans.get(card_id)
+                if saved is None or saved[0] != digest:
+                    evidence, _ = checkpoint_reader_evidence(cached_reviews.get(card_id), sources)
+                    if evidence is not None:
+                        evidence = validate_reader_evidence(evidence, sources)
+                    else:
+                        evidence = generator.plan_reader_evidence(card_id, sources)
+                    saved = (digest, evidence)
+                    paper_plans[card_id] = saved
+                return saved[1]
+
             cached_entries, cached_reviews = {}, {}
             if reader_checkpoint is not None:
                 if source_collection is None or audit_reader is None:
@@ -486,6 +539,16 @@ def run_daily_report(
                 return record
 
             def write_reader(card_id, sources):
+                def draft(*, existing=None):
+                    evidence = paper_evidence(card_id, sources)
+                    if evidence is not None:
+                        return generator.draft_reader_entry(
+                            card_id, sources, existing=existing, evidence=evidence
+                        )
+                    if existing is not None and isinstance(generator, ModelGenerator):
+                        return reader_writer(card_id, sources, existing=existing)
+                    return reader_writer(card_id, sources)
+
                 cached = reusable_review(card_id, sources)
                 checkpoint = cached_reviews.get(card_id)
                 previous = checkpoint.get("receipt") if isinstance(checkpoint, dict) else None
@@ -505,7 +568,7 @@ def run_daily_report(
                 ):
                     # Restart writing after an exhausted local repair, while keeping the
                     # failed review available to the independent audit below.
-                    fields = dict(reader_writer(card_id, sources))
+                    fields = dict(draft())
                     manifest["reader_regenerated_after_rejection"] = (
                         manifest.get("reader_regenerated_after_rejection", 0) + 1
                     )
@@ -525,19 +588,23 @@ def run_daily_report(
                     if len(seed) == len(FIELDS):
                         fields, reused = seed, True
                     elif seed and resume_writer is not None:
-                        fields = dict(resume_writer(card_id, sources, existing=seed))
+                        fields = dict(
+                            draft(existing=seed)
+                            if paper_evidence(card_id, sources) is not None
+                            else resume_writer(card_id, sources, existing=seed)
+                        )
                         if not all(fields.get(key) for key in FIELDS):
                             if isinstance(generator, ModelGenerator):
-                                fields = dict(reader_writer(card_id, sources, existing=fields))
+                                fields = dict(draft(existing=fields))
                             else:
-                                fields = dict(reader_writer(card_id, sources)) | fields
+                                fields = dict(draft()) | fields
                         manifest["reader_reused_fields"] += sum(
                             fields.get(key) == text for key, text in seed.items()
                         )
                     else:
-                        fields = dict(reader_writer(card_id, sources))
+                        fields = dict(draft())
                 else:
-                    fields = dict(reader_writer(card_id, sources))
+                    fields = dict(draft())
                 if reused:
                     manifest["reader_reused_drafts"] = manifest.get("reader_reused_drafts", 0) + 1
                 if (benchmark := protected_benchmark(sources)) and (
@@ -566,12 +633,29 @@ def run_daily_report(
                 if cached is not None and fields == cached["final"]:
                     final, receipt = dict(cached["final"]), cached["receipt"]
                     manifest["reader_reused_reviews"] += 1
-                elif resume_review is not None and card_id in cached_reviews:
+                elif (
+                    resume_review is not None
+                    and card_id in cached_reviews
+                    and paper_evidence(card_id, sources) is None
+                ):
                     final, receipt = resume_review(
                         card_id, fields, sources, cached_reviews[card_id]
                     )
                 else:
-                    final, receipt = audit_reader(card_id, fields, sources)
+                    evidence = paper_evidence(card_id, sources)
+                    final, receipt = (
+                        audit_reader(
+                            card_id,
+                            fields,
+                            sources,
+                            evidence=evidence,
+                            prior_claims=rejected_reader_claims(
+                                cached_reviews.get(card_id), sources
+                            ),
+                        )
+                        if evidence is not None
+                        else audit_reader(card_id, fields, sources)
+                    )
                 responses["reader_delivery"][card_id] = {
                     "draft_sha256": reader_source_hash(fields),
                     "final": final,

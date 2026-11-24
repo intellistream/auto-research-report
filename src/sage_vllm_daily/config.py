@@ -5,16 +5,18 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 BACKENDS = {
+    "opencode-go": "https://opencode.ai/inference/go/openai/v1",
     "longcat": "https://api.longcat.chat/openai/v1",
     "a100": "https://a100-engine.sage.org.ai/v1",
     "a6000": "https://a6000-engine.sage.org.ai/v1",
 }
-DEFAULT_BACKEND = "longcat"
-DEFAULT_MODEL = "LongCat-2.5"
-REPORT_BACKENDS = ("longcat", "opencode-go")
 OPENCODE_GO_MODEL = "deepseek-v4.1-flash"
+DEFAULT_BACKEND = "opencode-go"
+DEFAULT_MODEL = OPENCODE_GO_MODEL
+REPORT_BACKENDS = ("opencode-go", "longcat")
 BACKEND_MODELS = {
-    "longcat": DEFAULT_MODEL,
+    "opencode-go": OPENCODE_GO_MODEL,
+    "longcat": "LongCat-2.5",
     "a100": "Qwen/Qwen3.5-35B-A3B",
     "a6000": "Qwen/Qwen3.5-35B-A3B",
 }
@@ -43,18 +45,11 @@ class ModelConfig:
 
     @classmethod
     def for_report(cls, backend: str | None = None):
-        if backend == "opencode-go":
-            return cls(
-                base_url="https://opencode.ai/inference/go/openai/v1",
-                model=OPENCODE_GO_MODEL,
-                provider=backend,
-                proxy=_model_proxy(),
-            )
         selected = backend or os.getenv("SAGE_DAILY_BACKEND", DEFAULT_BACKEND)
-        if selected != "longcat":
-            raise ValueError("Report generation requires LongCat; set SAGE_DAILY_BACKEND=longcat")
+        if selected not in REPORT_BACKENDS:
+            raise ValueError("Report generation requires an OpenCode Go or LongCat backend")
         config = cls.from_env(selected)
-        if not config.model.casefold().startswith("longcat-"):
+        if selected == "longcat" and not config.model.casefold().startswith("longcat-"):
             raise ValueError("Report generation requires a LongCat model; check SAGE_DAILY_MODEL")
         return config
 
@@ -63,6 +58,15 @@ class ModelConfig:
         selected = backend or os.getenv("SAGE_DAILY_BACKEND", DEFAULT_BACKEND)
         if selected not in BACKENDS:
             raise ValueError("SAGE_DAILY_BACKEND must be " + ", ".join(BACKENDS))
+        if selected == "opencode-go":
+            # Pin the paid Go route and model. Stale generic overrides must not
+            # send the Go key to a different provider or select a free model.
+            return cls(
+                base_url=BACKENDS[selected],
+                model=OPENCODE_GO_MODEL,
+                provider=selected,
+                proxy=_model_proxy(),
+            )
         base = os.getenv("SAGE_DAILY_BASE_URL", BACKENDS[selected]).rstrip("/")
         parsed = urlsplit(base)
         if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
@@ -77,9 +81,13 @@ class ModelConfig:
         ):
             base += "/v1"
         if (
-            selected == "longcat"
-            and parsed.hostname in {"a100-engine.sage.org.ai", "a6000-engine.sage.org.ai"}
-        ) or (selected != "longcat" and parsed.hostname == "api.longcat.chat"):
+            (
+                selected == "longcat"
+                and parsed.hostname in {"a100-engine.sage.org.ai", "a6000-engine.sage.org.ai"}
+            )
+            or (selected != "longcat" and parsed.hostname == "api.longcat.chat")
+            or (parsed.hostname == "opencode.ai")
+        ):
             raise ValueError("Backend and endpoint provider differ; check SAGE_DAILY_BASE_URL")
         thinking = (
             os.getenv("LONGCAT_THINKING", "disabled") if selected == "longcat" else "disabled"

@@ -18,11 +18,12 @@ from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue
 
 _VALUE = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
+_LATEX_MULTIPLIER = r"(?:\$[ \t]*)?\\+times(?:[ \t]*\$)?"
 _UNIT = (
     r"tokens?\s*/\s*s|toks?\s*/\s*s|requests?\s*/\s*s|req\s*/\s*s|"
     r"(?:词元|令牌|请求)\s*/\s*秒|"
     r"[kmgt]i?b\s*/\s*s|[numμµ]?s|毫秒|微秒|纳秒|秒|"
-    r"[kmgt]i?b|bytes?|%|％|倍|[x×]|qps|rps"
+    rf"[kmgt]i?b|bytes?|%|％|倍|{_LATEX_MULTIPLIER}|[x×]|qps|rps"
 )
 _NUMBER = re.compile(
     rf"(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})\s*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
@@ -92,6 +93,8 @@ class ExtractedNumber:
 
 def _unit_name(unit: str) -> str:
     unit = re.sub(r"\s+", "", unit).lower()
+    if re.fullmatch(_LATEX_MULTIPLIER, unit):
+        return "x"
     return _ALIASES.get(unit, unit)
 
 
@@ -137,6 +140,9 @@ def _sentences(text: str) -> list[str]:
 
 
 def _negated(text: str) -> bool:
+    # "without / with causal mask" enumerates benchmark configurations; it
+    # does not deny the measurement or the hardware described in that sentence.
+    text = re.sub(r"\b(?:without\s*/\s*with|with\s*/\s*without)\b", "with", text, flags=re.I)
     return bool(
         re.search(
             r"未(?:提供|给出|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
@@ -183,6 +189,17 @@ def _metric(text: str, profile: ReportProfile) -> str | None:
 
 
 def _metric_at(text: str, number: ExtractedNumber, profile: ReportProfile) -> str | None:
+    # A capacity suffix (A100-80GB or H100 80GB) describes that device,
+    # even if the same sentence later discusses latency or throughput.
+    identifier = re.search(
+        r"\b[A-Za-z][A-Za-z0-9_]*\d[A-Za-z0-9_]*(?:-|[ \t]+)$", text[: number.start]
+    )
+    if (
+        _canonical(number)[0] == "bytes"
+        and identifier
+        and (identifier[0].endswith("-") or _has_condition(identifier[0], "hardware"))
+    ):
+        return "memory"
     return _metric(text[: number.start], profile) or _metric(text[number.end :], profile)
 
 
@@ -227,6 +244,50 @@ _STATISTIC_LIST = re.compile(
     re.I,
 )
 _CELL_DELTA = re.compile(r"\s+\([+-]?\d+(?:\.\d+)?\s*[%％]\)\s*$")
+_HEADER_SPAN = re.compile(r"\s*\[((?:rowspan|colspan)=\d+(?:,\s*(?:rowspan|colspan)=\d+)*)\]\s*$")
+
+
+def _spanned_header(lines: list[str], start: int) -> tuple[list[str], int] | None:
+    """Expand explicit arXiv HTML header spans without guessing data-cell units."""
+    if not any(_HEADER_SPAN.search(cell) for cell in lines[start].split("|")):
+        return None
+    grid = {}
+    depth, width, row = 1, 0, 0
+    while row < depth:
+        if start + row >= len(lines) or "|" not in lines[start + row]:
+            return None
+        cells = [c.strip() for c in lines[start + row].strip().strip("|").split("|")]
+        column = 0
+        for cell in cells:
+            span = _HEADER_SPAN.search(cell)
+            label = cell[: span.start()].strip() if span else cell
+            numbers = extract_numbers(label)
+            if len(numbers) == 1 and numbers[0].raw == label:
+                return None  # A header span must not absorb numeric data rows.
+            sizes = dict(re.findall(r"(rowspan|colspan)=(\d+)", span[1])) if span else {}
+            height, length = int(sizes.get("rowspan", 1)), int(sizes.get("colspan", 1))
+            if not (1 <= height <= 8 and 1 <= length <= 128):
+                return None
+            while (row, column) in grid:
+                column += 1
+            if row and (column + length > width or row + height > depth):
+                return None
+            depth = max(depth, row + height)
+            for ri in range(row, row + height):
+                for ci in range(column, column + length):
+                    if (ri, ci) in grid:
+                        return None
+                    grid[ri, ci] = label
+            column += length
+        if not row:
+            width = column
+        if any((row, ci) not in grid for ci in range(width)):
+            return None
+        row += 1
+    return [
+        " ".join(dict.fromkeys(grid[ri, ci] for ri in range(depth) if grid[ri, ci]))
+        for ci in range(width)
+    ], depth
 
 
 def _row_measurement(header, cells, profile):
@@ -256,7 +317,12 @@ def _table_cells(text: str, profile: ReportProfile):
     header = None
     caption = None
     throughput_unit = None
-    for line in text.replace("\r", "").splitlines():
+    lines = text.replace("\r", "").splitlines()
+    skip = 0
+    for index, line in enumerate(lines):
+        if skip:
+            skip -= 1
+            continue
         if header is not None and "|" not in line:
             throughput_unit = None
             if line.strip():
@@ -297,7 +363,12 @@ def _table_cells(text: str, profile: ReportProfile):
         if all(re.fullmatch(r":?-+:?", c) for c in cells):
             continue
         if header is None:
-            header = cells
+            expanded = _spanned_header(lines, index)
+            if expanded:
+                header, count = expanded
+                skip = count - 1
+            else:
+                header = cells
             continue
         if len(cells) != len(header):
             header = None
@@ -523,7 +594,8 @@ _COMPONENT_BENCHMARK = re.compile(
 )
 _COMPONENT_INPUT = re.compile(
     r"\b(?:hidden(?:[ _-]size)?|(?:input|tensor|matrix) shape|matrix dimensions|"
-    r"elements|vector length|head dim)\s*(?:[:=]|\d)|张量形状|隐藏维度",
+    r"elements|vector length|head[ _-]dim(?:ension)?)\s*(?:[:=]|\d)|张量形状|隐藏维度|"
+    r"\{[^{}\n]*(?:shape|seqlen|nheads|hdim|head_dim)[^{}\n]*\}\s*=\s*\{[^{}\n]*\d",
     re.I,
 )
 _MARKDOWN_TABLE = re.compile(r"(?:^[^\n]*\|[^\n]*\n?)+", re.M)
@@ -733,7 +805,11 @@ def _standalone_component_benchmark(claim, texts, profile):
     ):
         return False
     return any(
-        _COMPONENT_BENCHMARK.search(setup)
+        (
+            _COMPONENT_BENCHMARK.search(setup)
+            or re.search(r"\b(?:benchmark(?:ing|s)?|measur\w*|runtime|ablat\w*)\b", setup, re.I)
+            and _has_data(setup, profile)
+        )
         and _COMPONENT_INPUT.search(setup)
         and not _SERVICE_BENCHMARK.search(setup)
         for text in texts
@@ -1089,7 +1165,39 @@ def rule_review(
             add("format", f"引用不属于声明的 source {span.source_id}：{span.quote}", "unsupported")
 
     def texts_for(ids):
-        return [items[key] for key in ids if key in items and key not in invalid_ids]
+        texts = [items[key] for key in ids if key in items and key not in invalid_ids]
+        if legacy:
+            # HTML sections flatten embedded tables. Recover only the layout
+            # whose COMPLETE header and data already occur in a cited section
+            # from the same document. No uncited caption or value is imported.
+            sections = [
+                item
+                for item in card.evidence_items
+                if item.item_id in ids
+                and item.item_id not in invalid_ids
+                and item.source_type == "arxiv_section"
+            ]
+            for item in card.evidence_items:
+                if item.source_type != "arxiv_table" or item.item_id in invalid_ids:
+                    continue
+                rows = [line for line in item.text.splitlines() if "|" in line]
+                if len(rows) < 2:
+                    continue
+                flat = " ".join(
+                    " ".join(
+                        _HEADER_SPAN.sub("", cell).strip()
+                        for cell in line.strip().strip("|").split("|")
+                    )
+                    for line in rows
+                )
+                flat = " ".join(flat.split())
+                if flat and any(
+                    urldefrag(section.locator)[0] == urldefrag(item.locator)[0]
+                    and flat in " ".join(section.text.split())
+                    for section in sections
+                ):
+                    texts.append("\n".join(rows))
+        return texts
 
     def valid_citations(ids):
         if not ids or any(key not in items or key in invalid_ids for key in ids):
@@ -1155,7 +1263,12 @@ def rule_review(
                 name == "model"
                 and (measurement_level or level) == "microbenchmark"
                 and (
-                    (legacy and _standalone_component_benchmark(label, texts, profile))
+                    (
+                        legacy
+                        and _standalone_component_benchmark(
+                            label + " " + " ".join(limitations), texts, profile
+                        )
+                    )
                     or any(
                         re.search(
                             r"\bno model evaluation\b|\bmodel.free\b|不涉及模型|无需模型",

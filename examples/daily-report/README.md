@@ -14,7 +14,7 @@ python -m pytest tests/test_daily_report.py
 
 各 *.schema.json 从同名 Pydantic 类型导出；测试核对源码与 Schema 同步。新增入口不是 SAGE 算子类，因此不冒充 examples/operators/CASES 的额外节点；20个已有节点案例另行完整运行。
 
-真实模型运行将 --responses 改为 --model，密钥来自已配置环境；网络需要时显式 --model-proxy。已完成运行的 responses.json 可在同输入下显式重放到新目录，输入哈希变化则拒绝；不覆盖旧目录，不永久缓存单张 Card 的组名。
+真实模型运行将 --responses 改为 --model，默认使用 OpenCode Go 的 `deepseek-v4.1-flash`，先配置 `OPENCODE_GO_API_KEY`；也可显式加 `--backend opencode-go`，覆盖旧终端的后端设置。网络需要时显式 --model-proxy。已完成运行的 responses.json 可在同输入下显式重放到新目录，输入哈希变化则拒绝；不覆盖旧目录，不永久缓存单张 Card 的组名。冻结响应及历史卡片记录的模型名仍代表原始来源，不因当前默认模型变化而改写。
 
 [report.expected.md](report.expected.md) 与 [flow.example.png](flow.example.png) 是本离线响应的实际示例产物；[numbers.expected.json](numbers.expected.json) 是统一编号清单。它们只描述这一批冻结输入，不是固定分类标准。示例Markdown的图片路径指向同目录flow.example.png；运行输出仍使用flow.png。
 

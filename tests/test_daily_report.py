@@ -387,6 +387,85 @@ def test_reader_draft_repairs_only_missing_fields_before_separate_audit(monkeypa
     assert len(calls) == 2 and not generator.fallbacks
 
 
+def test_reader_draft_keeps_one_source_bound_evidence_plan_through_local_rewrite(monkeypatch):
+    from sage_vllm_daily.daily_report.reader_delivery import bind_reader_evidence, review_passages
+
+    sources = {
+        "paper": "Caching reduced latency from 100 us to 80 us. Only a dummy model was tested."
+    }
+    _, catalog = review_passages(sources)
+    evidence = bind_reader_evidence(
+        {
+            "result": {
+                "scope": "serving",
+                "fact": "缓存后耗时从100降至80微秒。",
+                "citations": ["p1"],
+            },
+            "boundary": {"scope": "serving", "fact": "仅测试替代模型。", "citations": ["p1"]},
+        },
+        sources,
+        catalog=catalog,
+    )
+    fields = {
+        "title_zh": "复用缓存以减少计算耗时",
+        "problem": "旧路径重复执行相同计算。",
+        "optimization": "复用缓存以跳过重复计算。",
+        "effects_and_limits": "缓存后耗时从100降至80微秒，仅测试替代模型。",
+    }
+    generator = ModelGenerator(None)
+    calls = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        calls.append(payload)
+        assert payload["bound_result"]["fact"] == evidence["key_facts"][0]["fact"]
+        assert payload["bound_boundary"]["citations"] == evidence["key_facts"][1]["citations"]
+        assert "同一" in kwargs["correction"] and "不能" in kwargs["correction"]
+        assert "dummy" in kwargs["correction"] and "替代模型" in kwargs["correction"]
+        if len(calls) == 1:
+            return json.dumps({key: text for key, text in fields.items() if key != "problem"})
+        assert prompt == "reader_edit" and payload["requested"] == ["problem"]
+        return json.dumps({"problem": fields["problem"]})
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    assert generator.draft_reader_entry("paper", sources, evidence=evidence) == fields
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("change", ["source_hash", "quote", "offset", "source_id", "number"])
+def test_reader_draft_rejects_stale_or_unbound_plan_before_model_call(monkeypatch, change):
+    from sage_vllm_daily.daily_report.reader_delivery import bind_reader_evidence, review_passages
+
+    sources = {"paper": "Latency fell from 100 us to 80 us."}
+    _, catalog = review_passages(sources)
+    evidence = bind_reader_evidence(
+        {
+            "result": {"scope": "serving", "fact": "耗时从100降至80微秒。", "citations": ["p1"]},
+            "boundary": None,
+        },
+        sources,
+        catalog=catalog,
+    )
+    citation = evidence["key_facts"][0]["citations"][0]
+    if change == "source_hash":
+        evidence["source_sha256"] = "0" * 64
+    elif change == "number":
+        evidence["key_facts"][0]["fact"] = "耗时从100降至20微秒。"
+    else:
+        citation[{"quote": "quote", "offset": "start", "source_id": "source_id"}[change]] = {
+            "quote": "Fabricated evidence.",
+            "offset": 1,
+            "source_id": "other",
+        }[change]
+    generator = ModelGenerator(None)
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("Invalid evidence must not reach a model request")
+
+    monkeypatch.setattr(generator, "_generate", unexpected_call)
+    with pytest.raises(ValueError):
+        generator.draft_reader_entry("paper", sources, evidence=evidence)
+
+
 @pytest.mark.parametrize("bad_method", ["placeholder", "problem", "title_zh"])
 def test_reader_rewrites_invalid_method_from_source(monkeypatch, bad_method):
     source = "The old worker copied the entire cache. The new worker only copies missing blocks."
@@ -2198,6 +2277,127 @@ def test_reader_evidence_plan_matches_worded_decline_to_a_signed_percentage():
         result["fact"] = unsupported
         with pytest.raises(ValueError, match="reader_evidence_unanchored_number"):
             bind_reader_evidence(reply, sources, catalog=catalog)
+
+
+@pytest.mark.parametrize("bad", ["number", "json"])
+def test_reader_evidence_planner_reextracts_once_with_binding_feedback(monkeypatch, bad):
+    generator = ModelGenerator(None)
+    sources = {"paper": "Kernel latency fell from 30.4 us to 24.0 us."}
+    good = {
+        "result": {
+            "scope": "component",
+            "fact": "算子耗时从30.4降至24.0微秒。",
+            "citations": ["p1"],
+        },
+        "boundary": None,
+    }
+    malformed = json.loads(json.dumps(good))
+    malformed["result"]["fact"] = "算子耗时从30.4降至4.0微秒。"
+    calls = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        calls.append(payload)
+        assert prompt == "reader_evidence_plan"
+        assert "主实验" in kwargs["correction"] and "消融" in kwargs["correction"]
+        if len(calls) == 1:
+            assert list(payload) == ["sources"]
+            return "{invalid json" if bad == "json" else json.dumps(malformed)
+        assert payload["sources"] == calls[0]["sources"]
+        assert payload["validation_error"] == (
+            "reader_evidence_invalid_json" if bad == "json" else "reader_evidence_unanchored_number"
+        )
+        assert payload["previous_plan"] == ("{invalid json" if bad == "json" else malformed)
+        assert "可信绑定诊断" in kwargs["correction"]
+        assert malformed["result"]["fact"] not in kwargs["correction"]
+        assert sources["paper"] not in kwargs["correction"]
+        if bad == "number":
+            assert payload["number_gaps"] == [
+                {"kind": "result", "missing_numbers": ["4"], "citations": ["p1"]}
+            ]
+            assert '"missing_numbers": ["4"]' in kwargs["correction"]
+        else:
+            assert "number_gaps" not in payload
+        return json.dumps(good)
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    evidence = generator.plan_reader_evidence("paper", sources)
+    assert len(calls) == 2
+    assert evidence["key_facts"][0]["fact"] == good["result"]["fact"]
+    assert evidence["key_facts"][0]["citations"][0]["quote"] == sources["paper"]
+
+
+def test_reader_evidence_planner_does_not_accept_or_repair_a_second_bad_plan(monkeypatch):
+    generator = ModelGenerator(None)
+    calls = []
+
+    def generate(prompt, payload, identity, **kwargs):
+        calls.append(payload)
+        return json.dumps(
+            {
+                "result": {"scope": "component", "fact": "耗时降至4.0微秒。", "citations": ["p1"]},
+                "boundary": None,
+            }
+        )
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    with pytest.raises(ValueError, match="reader_evidence_unanchored_number"):
+        generator.plan_reader_evidence("paper", {"paper": "Kernel latency was 24.0 us."})
+    assert len(calls) == 2
+
+
+def test_reader_evidence_planner_does_not_retry_unrelated_transport_failure(monkeypatch):
+    generator = ModelGenerator(None)
+    calls = []
+
+    def generate(*args, **kwargs):
+        calls.append(args)
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(generator, "_generate", generate)
+    with pytest.raises(RuntimeError, match="provider unavailable"):
+        generator.plan_reader_evidence("paper", {"paper": "Kernel latency was 24.0 us."})
+    assert len(calls) == 1
+
+
+def test_reader_plan_number_gaps_reuse_signed_percentage_binding():
+    from sage_vllm_daily.daily_report.reader_delivery import (
+        reader_evidence_number_gaps,
+        review_passages,
+    )
+
+    sources = {"paper": "Service time: −21.0%. Component cost: 24 ms."}
+    _, catalog = review_passages(sources)
+    reply = {
+        "result": {"scope": "serving", "fact": "服务耗时下降21%。", "citations": ["p1"]},
+        "boundary": {"scope": "component", "fact": "组件耗时40毫秒。", "citations": ["p1"]},
+    }
+    assert reader_evidence_number_gaps(reply, sources, catalog=catalog) == [
+        {"kind": "boundary", "missing_numbers": ["4E+1"], "citations": ["p1"]}
+    ]
+    assert reply["boundary"]["fact"] == "组件耗时40毫秒。"
+
+
+def test_reader_plan_number_gap_suggests_existing_source_ids_without_adding_citations():
+    from sage_vllm_daily.daily_report.reader_delivery import (
+        reader_evidence_number_gaps,
+        review_passages,
+    )
+
+    sources = {"table": "Latency was 24 ms.", "settings": "The GPU has 80 GB memory."}
+    _, catalog = review_passages(sources)
+    reply = {
+        "result": {"scope": "component", "fact": "80GB显存上耗时24毫秒。", "citations": ["p1"]},
+        "boundary": None,
+    }
+    assert reader_evidence_number_gaps(reply, sources, catalog=catalog) == [
+        {
+            "kind": "result",
+            "missing_numbers": ["8E+1"],
+            "citations": ["p1"],
+            "candidate_citations": ["p2"],
+        }
+    ]
+    assert reply["result"]["citations"] == ["p1"]
 
 
 def test_reader_localizes_time_units_and_keeps_architecture_limits_bound_to_source():

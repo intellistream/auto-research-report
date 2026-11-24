@@ -682,7 +682,7 @@ def production_input(
                                 original["display_content"]["title_status"] = "generated"
                         fields = {**fields, **accepted}
                         policy = "three-fields/1.3" if reader_view else "three-fields/1.2"
-                        if isinstance(card, EvidenceCard):
+                        if isinstance(card, EvidenceCard) and card_pull_request(card) is not None:
                             activity = (
                                 card.event.activity_events
                                 if isinstance(card.event, PullRequestSubject)

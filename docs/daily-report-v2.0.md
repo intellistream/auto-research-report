@@ -17,15 +17,20 @@ python -m venv .venv
 
 在运行终端配置 `OPENCODE_GO_API_KEY`。以下命令从 GitHub CLI 把检索所需的令牌传给当前进程。所用 OpenCode Go 后端为付费 `deepseek-v4.1-flash`，此版本的该后端请求关闭思考。
 
+当前开发分支也把该后端用于普通分析和三栏写作。下面显式设置当前进程的后端，避免终端中遗留的 `longcat` 或 Qwen 配置影响未传 `--backend` 的命令；不修改系统环境。缺少 Go 密钥时会报错，不会改用其他模型。
+
 ```powershell
 $githubToken = gh auth token --hostname github.com
 if ($LASTEXITCODE -ne 0 -or -not $githubToken) { throw '请先登录 GitHub CLI。' }
 $env:GITHUB_TOKEN = $githubToken.Trim()
+$env:SAGE_DAILY_BACKEND = 'opencode-go'
 if (-not $env:OPENCODE_GO_API_KEY) {
     $env:OPENCODE_GO_API_KEY = [Environment]::GetEnvironmentVariable('OPENCODE_GO_API_KEY', 'User')
 }
 if (-not $env:OPENCODE_GO_API_KEY) { throw '请配置 OPENCODE_GO_API_KEY。' }
 ```
+
+可用 `sage-daily run --help`、`sage-daily write-entry --help` 和 `sage-daily assemble-report --help` 查看后端选项。复现 `v2.0` 发布标签时，继续使用下方已有的显式 `--backend opencode-go` 参数；开发分支的默认值不改变历史发布版本。
 
 ## 生成日报
 

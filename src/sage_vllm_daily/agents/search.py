@@ -237,8 +237,13 @@ class SearchAgent:
             args = {"arxiv_id": f"{base}v{args['version']}"}
         if name == "search_in_paper":
             args["query"] = query
-        if name == "paper_tables" and query:
-            numbers = re.findall(r"(?:\btable\s*|第\s*)(\d+)(?:\s*(?:张)?表)?", query, re.I)
+        if name in {"paper_tables", "paper_sections"} and query:
+            numbers = [
+                english or chinese
+                for english, chinese in re.findall(
+                    r"\btable\s*(\d+)\b|第\s*(\d+)\s*(?:张)?表", query, re.I
+                )
+            ]
             if numbers:
                 args["table_numbers"] = list(dict.fromkeys(int(n) for n in numbers))
         items = getattr(arxiv, name)(**args, client=self.arxiv_client, retrieved_round=round)
@@ -418,7 +423,7 @@ class SearchAgent:
                 required.append("query")
             if name == "pr_files":
                 properties["path_filter"] = {"type": "string", "minLength": 1, "maxLength": 200}
-            if name == "paper_tables":
+            if name in {"paper_tables", "paper_sections"}:
                 properties["table_numbers"] = {
                     "type": "array",
                     "minItems": 1,
@@ -493,7 +498,7 @@ class SearchAgent:
                     deterministic(
                         name,
                         [issue.issue_id],
-                        issue.search_hint if name == "paper_tables" else None,
+                        issue.search_hint if name in {"paper_tables", "paper_sections"} else None,
                     )
             # A nonempty file list/comment is not an answer to an experiment gap.
             # Let the planner inspect what was returned before deciding to stop.

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from sage_vllm_daily.agents import HarnessError
 from sage_vllm_daily.agents.research import ResearchAgent
-from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.config import BACKENDS, ModelConfig
 from sage_vllm_daily.retrieval.contracts import ArxivSource, RetrievalRequest, Window
 from sage_vllm_daily.retrieval.pipeline import make_default_collector
 from sage_vllm_daily.retrieval.projection import project_events
@@ -43,7 +43,7 @@ CASES = [
 def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--backend", default="a6000")
+    parser.add_argument("--backend", choices=tuple(BACKENDS), default=None)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     queries = ['all:"cache"', 'all:"KV cache"']

@@ -74,7 +74,12 @@ INITIAL_NUMERIC_REPAIR_PROMPT = (
     "没有可核对的性能测量时将 performance_summary 设为 null。"
     "论文问题必须保持陈述句，论文机制必须保持 Key idea：与编号 Design 列表。"
 )
-_NUMBER = re.compile(r"[+-]?(?:(?<![A-Za-z0-9_])\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+# Thousands groups must cover a whole comma-delimited number, not a prefix or
+# tail of a compact shape such as {4,8448,16,128}.
+_NUMBER = re.compile(
+    r"[+-]?(?:(?<![A-Za-z0-9_,])\d{1,3}(?:,\d{3})+(?![\d,])|\d+)"
+    r"(?:\.\d+)?(?:[eE][+-]?\d+)?"
+)
 _PLUS_MINUS = re.compile(r"(?<![\w+])\+[ \t]*(?:/[ \t]*)?-[ \t]*(?=\d+(?:\.\d+)?[ \t]*%)", re.ASCII)
 _SUBTRACTION = re.compile(
     r"(?P<operand>[*/][ \t]*\([ \t]*[A-Za-z_]\w*)[ \t]*-[ \t]*"
@@ -265,6 +270,9 @@ def _numbers(value: JsonValue) -> set[str]:
     # A compact count range (1-3) does not introduce a negative count. Standalone
     # signed changes and scientific exponents retain their signs.
     text = re.sub(r"(?<=\d)[-–—](?=\d)", " ", text)
+    # A parameter-size suffix belongs to a model identifier: OPT-66B and 66B
+    # denote the same size. A standalone -66B or -66% keeps its measured sign.
+    text = re.sub(r"(?<=[A-Za-z0-9_])-(?=\d+(?:\.\d+)?[MBT]\b)", " ", text)
     english = dict(
         zip("zero one two three four five six seven eight nine ten".split(), range(11), strict=True)
     )
@@ -886,6 +894,41 @@ class ResearchAgent:
             )
         return type(card).model_validate(result.model_dump())
 
+    def _refresh_paper_analysis(self, card, issues, items):
+        """Synchronize all paper fields after the loop attaches new full-text evidence.
+
+        Reusing the initial task avoids carrying an abstract-only caveat through a
+        performance-only rewrite. This is a new proposal, never an approval; the
+        loop retains its state and runs its independent reviewer again.
+        """
+        fresh = self._analyze(card.event, items, card.round, allow_numeric_repair=True)
+        result = card.model_copy(deep=True)
+        result.analysis = fresh.analysis
+        result.analysis_source, result.model = fresh.analysis_source, fresh.model
+        result.report_content = None
+        if result.report_section is not None:
+            result.report_section.status = (
+                "proposed" if result.report_section.section_id else "needs_review"
+            )
+            result.report_section.verification = None
+        for issue in issues:
+            result.revision_notes[issue.issue_id] = RevisionNote(
+                status="cannot_fix" if issue.target == "human" else "fixed",
+                explanation=(
+                    "人工问题仍需人工核对；新材料分析不构成批准。"
+                    if issue.target == "human"
+                    else "已依据全部实际材料重新生成论文三段分析，等待独立复审。"
+                ),
+            )
+        self.trace.record(
+            kind="paper_evidence_refresh",
+            card_id=card.card_id,
+            round=card.round,
+            status="proposed",
+            evidence_item_ids=list(items),
+        )
+        return type(card).model_validate(result.model_dump())
+
     def revise(
         self, card: Card, issues: Sequence[ReviewIssue], evidence: Sequence[EvidenceItem]
     ) -> Card:
@@ -906,6 +949,18 @@ class ResearchAgent:
         attached = _evidence(card.evidence_items, card.round)
         if any(attached.get(key) != item for key, item in items.items()):
             raise ValueError("ReviewLoop must attach evidence before research revision")
+        if (
+            isinstance(card, EvidenceCard)
+            and is_paper_source(card)
+            and card.round > 0
+            and any(issue.target != "human" and issue.field != "report_section" for issue in issues)
+            and any(
+                item.retrieved_round == card.round
+                and item.source_type in {"arxiv_section", "arxiv_table"}
+                for item in attached.values()
+            )
+        ):
+            return self._refresh_paper_analysis(card, issues, attached)
         section_issues = [issue for issue in issues if issue.field == "report_section"]
         if section_issues:
             others = [issue for issue in issues if issue.field != "report_section"]

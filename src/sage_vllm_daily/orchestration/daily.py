@@ -94,7 +94,7 @@ def run_pipeline(
         report_profile = ReportProfile.inference()
     if direct_reader_writing and (not daily_report or synthetic or snapshot_path is not None):
         raise ValueError(
-            "Direct reader writing requires a production daily report from merged archives"
+            "Direct reader writing requires a production daily report from source archives"
         )
     if defer_reader_rework and (not direct_reader_writing or no_review or select_report_body):
         raise ValueError(

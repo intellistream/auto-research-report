@@ -8,6 +8,8 @@
 
 按[安装指南](docs/daily-report-v2.0.md#安装)检出 `v2.0`，用 Python 3.11–3.13 创建虚拟环境并安装 `.[report]`。在运行终端配置 `GITHUB_TOKEN` 和 `OPENCODE_GO_API_KEY`。下面的生产配置使用 OpenCode Go 付费版 DeepSeek V4.1 Flash，关闭思考模式。
 
+当前开发分支的分析、补查、审查、三栏写作和组稿均默认使用 `deepseek-v4.1-flash`；省略 `--backend` 时读取 `SAGE_DAILY_BACKEND`，未设置则选择 `opencode-go`。如果终端留有旧后端设置，请改为 `opencode-go`，或使用下面命令中的显式参数。
+
 在项目目录运行以下 PowerShell 命令，把日期改为北京时间已经结束的一天。
 
 ```powershell

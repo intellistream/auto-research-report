@@ -8,7 +8,14 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from markdown_it import MarkdownIt
-from pydantic import Field, StrictBool, ValidationError, create_model, model_validator
+from pydantic import (
+    Field,
+    StrictBool,
+    ValidationError,
+    ValidationInfo,
+    create_model,
+    model_validator,
+)
 from sage.foundation import MapFunction
 
 from sage_vllm_daily.agents import Budget, LLMClient, RoleConfig
@@ -61,7 +68,7 @@ from sage_vllm_daily.editorial.writing_validation import (
     validate_source_coverage,
 )
 from sage_vllm_daily.review.writing_recovery import writing_recovery
-from sage_vllm_daily.schemas import EvidenceCard
+from sage_vllm_daily.schemas import EvidenceCard, PaperEvent, PaperSubject
 
 
 class WritingLimits(Contract):
@@ -98,7 +105,14 @@ class WritingUnit(Contract):
 
 
 class WireValue(Contract):
-    value: Decimal = Field(allow_inf_nan=False)
+    value: Decimal = Field(
+        allow_inf_nan=False,
+        description=(
+            "单个可核对的十进制数，如20；百分号和单位放unit。"
+            "禁止填基线、约100、50%至525%、8P+8D、输出形状或状态。"
+            "只有相对提升时记录提升幅度的单值观测，不编造基线为0的比较。"
+        ),
+    )
     unit: NonEmptyText
     origin: Literal["observed", "calculated", "author_estimate"]
     operands: list["WireValue"] = Field(default_factory=list, max_length=16)
@@ -165,6 +179,68 @@ class WireExtraction(Extraction):
         data = self.model_dump(mode="json")
         data["mechanisms"] = [m.mechanism().model_dump(mode="json") for m in self.mechanisms]
         return Extraction.model_validate(data)
+
+
+class PaperExtraction(WireExtraction):
+    @model_validator(mode="after")
+    def three_paragraph_roles(self, info: ValidationInfo):
+        roles = {frame.behavior_role for frame in self.mechanisms}
+        required = (info.context or {}).get("paper_required_fields", set())
+        if ("problem" in required and "prior_behavior" not in roles) or (
+            "method" in required and not roles.intersection({"pr_change", "proposal"})
+        ):
+            raise ValueError("paper_three_paragraph_roles_missing")
+        return self
+
+
+def _paper_required_fields(card):
+    """Only require roles for claims the prior independent review actually supported."""
+    if not card.review_history or card.review_history[-1].decision != "pass":
+        return []
+    evidence_ids = {item.item_id for item in card.evidence_items}
+    return [
+        label
+        for field, label, text in (
+            ("problem", "problem", card.analysis.problem),
+            ("mechanism", "method", card.analysis.mechanism),
+        )
+        if any(
+            check.field == field
+            and check.claim == text
+            and check.verdict == "supported"
+            and evidence_ids.intersection(check.evidence_item_ids)
+            for check in card.review_history[-1].claim_checks
+        )
+    ]
+
+
+PAPER_WRITING_GUIDANCE = (
+    "\n当前输入是论文，目标成稿只有研究问题、优化方法、效果与边界三段。"
+    "writing_focus只用于安排重点，不能作为证据；每个事实仍须引用原文span_id。"
+    "来源明确说明原有瓶颈或失败行为时，研究问题用mechanisms中的prior_behavior保留；"
+    "论文已实现的方法用pr_change保留动作，不能全放入qualitative_findings或existing_behavior。"
+    "这里pr_change表示论文作者实际实现的方法，不要求本项目有代码修改；"
+    "proposal仅用于作者明确尚未实现的设想，已实现但未公开代码不等于proposal。"
+    "required_fields列出的问题/方法已获上游来源审查支持，必须分配对应角色；"
+    "仍须逐字引用来源，不得根据栏目要求编造来源未说明的问题或动作。"
+    "实验数值和限制进入效果与边界。通常合计10至16个单元，合并重复摘要、正文和表格对同一事实的引用。"
+    "硬件、模型、数据集、实例数、SLO阈值是各自实验的conditions，不要每个配置数字建一个数值结果。"
+    "辅助表可以用一个完整statement保留其行列、数值和适用条件，避免每个单元格都建一个结果；"
+    "主要对照、反例、限制与不同实验口径必须保留，不得用精简为由删掉。"
+    "原文仅说相对基线提升20%时，用numeric_measurements记录20、单位%、指标写相对基线的提升，"
+    "并在subject/conditions保留基线；绝不改成从0%到20%的comparison。"
+    "范围如50%至525%用完整statement保留上下限与条件，不塞入Decimal也不擅取一个端点。"
+    "近似值的数值字段只填数字，约/大约/最高等限定放caveats；不能丢失限定。"
+    "所有label和描述用中文短句（模型名加中文角色，如模型名+基线），无需翻译的技术名称保留。"
+    "介绍称本文或本研究，不称本PR。"
+)
+
+
+def _validation_issues(error):
+    return [
+        {"path": ".".join(map(str, issue["loc"])), "type": issue["type"], "message": issue["msg"]}
+        for issue in error.errors(include_input=False, include_url=False)
+    ]
 
 
 class QualitativeExtraction(WireExtraction):
@@ -898,6 +974,7 @@ class WriteReportCards(MapFunction):
         protocol=None,
         scoped=False,
         visible_spans=None,
+        validation_context=None,
     ):
         budget.before_llm()
         if receipt.calls >= self.limits.max_calls:
@@ -950,12 +1027,14 @@ class WriteReportCards(MapFunction):
             if scoped:
                 parsed = restore_scopes(parsed, relations=True)
             attempt["resolved_response"] = self.client.trace.clean(parsed)
-            result = schema.model_validate(parsed)
+            result = schema.model_validate(parsed, context=validation_context)
             attempt["status"] = "validated"
             return result
         except Exception as error:
             attempt["status"] = "failed"
             attempt["error_type"] = type(error).__name__
+            if isinstance(error, ValidationError):
+                attempt["validation_errors"] = _validation_issues(error)
             raise
         finally:
             # Harness trace is safe metadata, not HTTP bodies or exception text.
@@ -1091,10 +1170,24 @@ class WriteReportCards(MapFunction):
                         ],
                     }
                 extraction_type = (
-                    RepeatedMeasurementNarrative
+                    PaperExtraction
+                    if isinstance(card.event, (PaperEvent, PaperSubject))
+                    else RepeatedMeasurementNarrative
                     if repeated_units and not extraction_material["tables"]["tables"]
                     else extraction_schema(extraction_material)
                 )
+                is_paper = isinstance(card.event, (PaperEvent, PaperSubject))
+                if is_paper:
+                    extraction_material = {
+                        **extraction_material,
+                        "writing_focus": {
+                            "required_fields": _paper_required_fields(card),
+                            "problem": card.analysis.problem,
+                            "method": card.analysis.mechanism,
+                            "results": card.analysis.performance_summary,
+                            "limits": card.analysis.limitations,
+                        },
+                    }
                 extraction_instruction = (
                     "从原始材料提取完整的中文事实。所有描述字段（含mechanisms.text）用中文，"
                     "仅代码标识符、单位和逐字引文保留原文。不要用英文句子填描述。\n"
@@ -1152,6 +1245,8 @@ class WriteReportCards(MapFunction):
                     + f"所有数组合计最多{MAX_WRITING_UNITS - len(protected_units)}个单元；避免重复列出同一事实。"
                     + SOURCE_ROLE_RULES
                 )
+                if is_paper:
+                    extraction_instruction += PAPER_WRITING_GUIDANCE
                 for attempt in range(2):
                     try:
                         extracted = self.call(
@@ -1163,6 +1258,11 @@ class WriteReportCards(MapFunction):
                             receipt,
                             protocol=protocol,
                             scoped=True,
+                            validation_context={
+                                "paper_required_fields": _paper_required_fields(card)
+                            }
+                            if is_paper
+                            else None,
                         )
                         break
                     except ValidationError as error:
@@ -1184,6 +1284,8 @@ class WriteReportCards(MapFunction):
                                 if oversized
                                 else ""
                             )
+                            + "具体字段错误："
+                            + json.dumps(_validation_issues(error)[:8], ensure_ascii=False)
                         )
                 extracted = extracted.normalized()
                 translated_literals, receipt.literal_translations = translate_literals(
@@ -1235,6 +1337,7 @@ class WriteReportCards(MapFunction):
                     else (
                         "只写简短中文引言，说明问题与修改目的。机制细节由冻结单元呈现，不再次改写前后行为；"
                         "不重复结果数值，不宣称结果以外收益，不改变提案/已测量状态。保留必要范围和限定词。"
+                        + ("当前是论文，写本研究，不写本PR。" if is_paper else "")
                         + SOURCE_ROLE_RULES
                     ),
                     (
@@ -1279,9 +1382,9 @@ class WriteReportCards(MapFunction):
                         frames[0].subject.text if frames else None,
                     )
                     intro = Introduction(
-                        text=f"本PR涉及{main_actor}。"
+                        text=f"{'本研究' if is_paper else '本PR'}涉及{main_actor}。"
                         if main_actor
-                        else "本PR的结果与适用条件如下。"
+                        else f"{'本研究' if is_paper else '本PR'}的结果与适用条件如下。"
                     )
                 candidate = assemble_report_card(card, intro=intro.text, packet=packet)
                 protected_checks = [

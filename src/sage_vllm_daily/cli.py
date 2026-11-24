@@ -177,7 +177,7 @@ def main() -> int:
     live.add_argument(
         "--direct-reader-writing",
         action="store_true",
-        help="Write from the merged source archive with independent reader checks",
+        help="Write from the source archive with independent reader checks (PRs or papers)",
     )
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
@@ -218,9 +218,7 @@ def main() -> int:
         command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
-        command.add_argument(
-            "--backend", choices=REPORT_BACKENDS if command is live else ("longcat",)
-        )
+        command.add_argument("--backend", choices=REPORT_BACKENDS)
         command.add_argument("--max-events", type=int)
         command.add_argument(
             "--one-event-per-work",
@@ -281,8 +279,6 @@ def main() -> int:
     try:
         from sage_vllm_daily.reporting import ReportProfile
 
-        if args.backend == "opencode-go" and not args.daily_report:
-            raise ValueError("--backend opencode-go requires --daily-report")
         if annotations is None and not args.daily_report:
             ModelConfig.for_report(args.backend)
         destination = run_pipeline(

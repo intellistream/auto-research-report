@@ -23,7 +23,7 @@ sage-daily assemble-report --input examples/daily-report/input.json --responses 
 sage-daily assemble-report --input delivered-cards.json --model --output outputs/daily-report-model
 ```
 
-组稿默认使用 LongCat，通过环境变量 `LONGCAT_API_KEY` 配置凭据。Word 条目使用「问题」「优化方法」「效果与边界」三段式。生产组稿可直接从同批归档为上游待审条目写出实际内容，分析和核对失败原因写入运行台账。归档不足以生成可用正文时，运行结束在读者稿阶段并保留诊断。已生成内容仍有待核对的事实时，运行清单记录待审状态。
+组稿默认使用 OpenCode Go 的 `deepseek-v4.1-flash`，通过环境变量 `OPENCODE_GO_API_KEY` 配置凭据。Word 条目使用「问题」「优化方法」「效果与边界」三段式。生产组稿可直接从同批归档为上游待审条目写出实际内容，分析和核对失败原因写入运行台账。归档不足以生成可用正文时，运行结束在读者稿阶段并保留诊断。已生成内容仍有待核对的事实时，运行清单记录待审状态。
 
 章首导语和本日归纳对照实际展示正文核对。首章读取当天全部展示条目，按共同问题和代表做法组织。测量读数留在条目正文。首章用词与正文沿用同一份术语转换，并在核对前作用于实际展示文字。
 
@@ -63,7 +63,7 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 代码补证纳入的条目会把已引用的差异片段重新定位到本次采集的版本后优先送稿。没有符合截止时间的 PR 正文、且所有代码引文均能重新定位时，读者稿使用该版本的代码说明机制和边界。
 
-`run --daily-report --direct-reader-writing` 从当日合入来源包直接写读者稿，初析和卡片审查照常执行。已有卡片也可以用 `assemble-report --direct-reader-writing --source-collection` 续跑，需要保留卡片旁边原有的 `pr-inventory.json`。所有展示条目须通过独立原文核对才进入组稿。复核区分代码实现、测试覆盖和实际运行结果。旧回执的结果若只引用测试代码差异，会重新核对。仍需修订时保存逐条回执和候选台账，可用 `--reader-checkpoint` 继续。
+`run --daily-report --direct-reader-writing` 从来源包直接写读者稿，初析和卡片审查照常执行。已有卡片也可以用 `assemble-report --direct-reader-writing --source-collection` 续跑。PR 输入需要保留卡片旁边原有的 `pr-inventory.json`；全部输入都是已通过独立审查的论文时，只需原始采集包，无需 PR 清单。论文先从固定版本原文选定代表结果和关键边界，再围绕同一组证据写“研究问题、优化方法、效果与边界”，最后独立核对三段与标题；不再先拆成代码 PR 的大量中间事实。论文来源总量限 32,000 字符，超限明确报错，不会静默丢掉后面的实验章节。所有展示条目须通过独立原文核对才进入组稿。复核区分代码实现、测试覆盖、作者报告的实验和本项目实际复现。旧回执的结果若只引用测试代码差异，会重新核对。仍需修订时保存逐条回执和候选台账，可用 `--reader-checkpoint` 继续。
 
 首章从全部展示条目提炼主题。每句复核只读取该句允许引用的正文。例子都通过时只重写未通过的主题句。主题已通过且修订仍使用该主题的来源时，保留已核对的例句，单独复核补写的例子。主题未完成来源核对时，运行清单将 Word 标为验收稿。
 
@@ -71,7 +71,7 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 初稿和修订稿的核对回执均检查引文编号、稿件定位及字段结构。仅有附加字段时，取原合同字段并继续核对。必要字段或引文无效时，对同一稿件做一次定向重核。保留原表读数时，在对应结果处注明会改变判断的被测版本、部分缓存口径或替代权重条件。相邻的独立试验按各自条件核对。旧回执也复放这些检查，条件缺失时进入定向修订。修订稿通过复核后才替换原稿，修订和复核的记录见 `reader-delivery.json`。
 
-对照模型时，在独立组稿命令上加 `--backend opencode-go`，并在进程环境设置 `OPENCODE_GO_API_KEY`。该选项固定请求 OpenCode Go 的付费 `deepseek-v4.1-flash`，发送关闭思考的请求参数。组稿使用 LongCat 作为默认后端。若工作区限制了 DeepSeek，在 OpenCode Console 的 Settings › Privacy 中检查 Regions 是否允许 Global。若希望只消耗 Go 套餐额度，在 Go 页面关闭 Extra Usage。参见 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)。
+默认后端与 `--backend opencode-go` 均固定请求 OpenCode Go 的付费 `deepseek-v4.1-flash`，发送关闭思考的请求参数，凭据为 `OPENCODE_GO_API_KEY`。需要保留旧模型对照时显式选择 `--backend longcat`。若工作区限制了 DeepSeek，在 OpenCode Console 的 Settings › Privacy 中检查 Regions 是否允许 Global。若希望只消耗 Go 套餐额度，在 Go 页面关闭 Extra Usage。参见 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)。
 
 ## 输出、失败与检查边界
 

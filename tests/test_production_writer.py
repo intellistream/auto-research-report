@@ -311,13 +311,16 @@ def test_producer_creates_bound_body_and_reuses_receipt(card, writing_client):
     assert not valid_writing_receipt(result, receipt)
 
 
-def test_writer_retries_malformed_extraction_with_same_evidence(card, writing_client, monkeypatch):
+@pytest.mark.parametrize("invalid", ["基线", "50% 至 525%", "约 100", "8P+8D"])
+def test_writer_retries_malformed_extraction_with_same_evidence(
+    card, writing_client, monkeypatch, invalid
+):
     real = protocol_response
 
     def respond(payload):
         result = real(payload)
         if len(writing_client.requests) == 1:
-            result["comparisons"][0]["baseline"]["value"]["value"] = "failed"
+            result["comparisons"][0]["baseline"]["value"]["value"] = invalid
         return result
 
     monkeypatch.setattr("test_production_writer.protocol_response", respond)
@@ -326,9 +329,126 @@ def test_writer_retries_malformed_extraction_with_same_evidence(card, writing_cl
     first, second = writing_client.requests[:2]
     assert first["messages"][1] == second["messages"][1]
     assert "单个十进制数" in second["messages"][0]["content"]
+    assert "comparisons.0.baseline.value.value" in second["messages"][0]["content"]
     assert receipt["attempts"][0]["error_type"] == "ValidationError"
+    assert receipt["attempts"][0]["validation_errors"][0]["type"] == "decimal_parsing"
+    assert "input" not in receipt["attempts"][0]["validation_errors"][0]
     assert receipt["calls"] == 5
     assert valid_writing_receipt(result["cards"][0], receipt)
+
+
+def test_paper_extraction_requires_separate_problem_and_method_roles():
+    from pydantic import ValidationError
+
+    from sage_vllm_daily.operators.report.write_content import PaperExtraction
+
+    data = {
+        "contexts": [{"context_id": "paper"}],
+        "qualitative_findings": [
+            {
+                "unit_id": "background",
+                "context_id": "paper",
+                "subject": "系统架构",
+                "metric": "机制",
+                "predicate": "研究拆分预填充与解码。",
+                "source_refs": [{"source_id": "paper", "quote": "disaggregated architecture"}],
+            }
+        ],
+        "comparisons": [],
+        "numeric_measurements": [],
+        "mechanisms": [],
+    }
+    # Missing source support is not a reason to invent a problem or method.
+    assert PaperExtraction.model_validate(data).mechanisms == []
+    with pytest.raises(ValidationError, match="paper_three_paragraph_roles_missing"):
+        PaperExtraction.model_validate(
+            data, context={"paper_required_fields": ["problem", "method"]}
+        )
+
+
+def test_paper_writer_retries_missing_reviewed_roles_without_publishing(card, writing_client):
+    from sage_vllm_daily.schemas import ClaimCheck, PaperEvent, ReviewVerdict
+
+    original = card.event
+    card.event = PaperEvent(
+        event_id="arxiv:2407.00079@v1",
+        arxiv_id="2407.00079",
+        version="v1",
+        title="Synthetic paper protocol fixture",
+        url="https://arxiv.org/abs/2407.00079v1",
+        event_type="first_submission",
+        occurred_at=original.occurred_at,
+        observed_at=original.observed_at,
+        abstract=original.body,
+        provenance="synthetic",
+    )
+    card.analysis.problem = "重复拷贝增加推理计算开销。"
+    card.analysis.mechanism = "Key idea：复用缓冲区。\nDesign：\n1. 复用已分配的缓冲区。"
+    card.analysis.performance_summary = None
+    card.evidence_items[0].source_type = "arxiv_abstract"
+    card.evidence_items[0].locator = str(card.event.url)
+    card.review_history = [
+        ReviewVerdict(
+            card_id=card.card_id,
+            round=1,
+            decision="pass",
+            issues=[],
+            claim_checks=[
+                ClaimCheck(
+                    field=field,
+                    claim=claim,
+                    verdict="supported",
+                    evidence_item_ids=["body"],
+                )
+                for field, claim in (
+                    ("problem", card.analysis.problem),
+                    ("mechanism", card.analysis.mechanism),
+                )
+            ],
+        )
+    ]
+    card.round = 1
+    # The fixture responds with a valid numeric result but omits the reviewed
+    # problem/method roles. A numeric card alone is not a three-paragraph draft.
+    type(card).model_validate(card.model_dump(mode="json"))
+    result = WriteReportCards(client=writing_client).execute({"cards": [passed(card)]})
+    receipt = result["writing_audit"][0]
+    assert receipt["status"] == "failed" and receipt["error_code"] == "ValidationError"
+    assert result["cards"][0].report_content is None
+    assert len(writing_client.requests) == 2
+    first, second = writing_client.requests
+    material = json.loads(first["messages"][1]["content"])
+    assert material["writing_focus"]["required_fields"] == ["problem", "method"]
+    assert "当前输入是论文" in first["messages"][0]["content"]
+    assert "不要求本项目有代码修改" in first["messages"][0]["content"]
+    assert "paper_three_paragraph_roles_missing" in second["messages"][0]["content"]
+
+
+def test_paper_required_roles_only_follow_current_source_bound_supported_claims(card):
+    from sage_vllm_daily.operators.report.write_content import _paper_required_fields
+    from sage_vllm_daily.schemas import ClaimCheck, ReviewVerdict
+
+    assert _paper_required_fields(card) == []
+    check = ClaimCheck(
+        field="problem",
+        claim=card.analysis.problem,
+        verdict="supported",
+        evidence_item_ids=["body"],
+    )
+    card.review_history = [
+        ReviewVerdict(
+            card_id=card.card_id, round=1, decision="pass", claim_checks=[check], issues=[]
+        )
+    ]
+    assert _paper_required_fields(card) == ["problem"]
+    check.claim += "过期描述"
+    assert _paper_required_fields(card) == []
+    check.claim = card.analysis.problem
+    check.verdict = "partial"
+    assert _paper_required_fields(card) == []
+    check.verdict = "supported"
+    check.evidence_item_ids = ["unavailable"]
+    assert _paper_required_fields(card) == []
 
 
 @pytest.mark.parametrize("mode", ["irrelevant", "escalated", "missing", "bot", "truncated"])

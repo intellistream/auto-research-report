@@ -727,6 +727,8 @@ def render(run_path, output):
 
 
 def main(argv=None):
+    from sage_vllm_daily.config import BACKENDS
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prep = commands.add_parser("prepare", help="Offline: freeze deterministic archive inputs")
@@ -741,7 +743,7 @@ def main(argv=None):
         default="initial",
         help="initial consumes prepare output; loop consumes a completed initial run",
     )
-    execute.add_argument("--backend", choices=["longcat", "a100", "a6000"], default=None)
+    execute.add_argument("--backend", choices=tuple(BACKENDS), default=None)
     execute.add_argument("--max-rounds", type=int, default=2)
     execute.add_argument("--max-tokens", type=int, default=32000)
     execute.add_argument("--max-seconds", type=int, default=120)

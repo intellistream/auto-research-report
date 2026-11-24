@@ -387,10 +387,10 @@ def _bound_headline_reviews(clauses, decisions, method, catalog, groups):
     return verdicts
 
 
-def _fact_numbers_anchored(fact, excerpts):
+def _unanchored_fact_numbers(fact, excerpts):
     missing = _numbers(fact) - _numbers(excerpts)
     if not missing:
-        return True
+        return missing
     declines = {
         number.value
         for number in extract_numbers(excerpts)
@@ -401,7 +401,11 @@ def _fact_numbers_anchored(fact, excerpts):
         amount = match["amount"]
         if Decimal(amount.replace(",", "")).copy_negate() in declines:
             missing.difference_update(_numbers(amount))
-    return not missing
+    return missing
+
+
+def _fact_numbers_anchored(fact, excerpts):
+    return not _unanchored_fact_numbers(fact, excerpts)
 
 
 def _bind_fact_metric(text, citations, catalog, *, preserve=False):
@@ -430,6 +434,95 @@ def bind_reader_evidence(reply, sources, *, catalog):
             raise ReaderReviewProtocol("reader_evidence_unanchored_number")
         facts.append({"kind": kind, "scope": fact.scope, "fact": text, "citations": citations})
     return {"source_sha256": reader_source_hash(sources), "key_facts": facts}
+
+
+def reader_evidence_number_gaps(reply, sources, *, catalog):
+    """Describe failed numeric bindings; never add a citation or change a fact."""
+    evidence = ReaderEvidence.model_validate(reply)
+    groups = _single_passage_groups(sources, catalog)
+    gaps = []
+    for kind in ("result", "boundary"):
+        fact = getattr(evidence, kind)
+        if fact is None:
+            continue
+        try:
+            refs = _bind_citations(fact.citations, catalog, groups)
+        except ReaderReviewProtocol:
+            continue
+        missing = _unanchored_fact_numbers(fact.fact, "\n".join(ref["quote"] for ref in refs))
+        if missing:
+            candidates = [
+                (len(missing.intersection(_numbers(locator["quote"]))), ref)
+                for ref, locator in catalog.items()
+            ]
+            candidates.sort(key=lambda pair: -pair[0])
+            hints = [ref for score, ref in candidates if score][:5]
+            gaps.append(
+                {
+                    "kind": kind,
+                    "missing_numbers": sorted(missing),
+                    "citations": fact.citations,
+                    **({"candidate_citations": hints} if hints else {}),
+                }
+            )
+    return gaps
+
+
+def validate_reader_evidence(evidence, sources):
+    """Revalidate a stored plan before either drafting or independently reviewing it."""
+    if not isinstance(evidence, dict) or evidence.get("source_sha256") != reader_source_hash(
+        sources
+    ):
+        raise ReaderReviewProtocol("reader_evidence_plan_source_mismatch")
+    facts = evidence.get("key_facts")
+    if (
+        not isinstance(facts, list)
+        or not 1 <= len(facts) <= 3
+        or any(not isinstance(fact, dict) for fact in facts)
+        or any(not isinstance(fact.get("fact"), str) for fact in facts)
+        or sum(fact.get("kind") == "result" for fact in facts) != 1
+        or any(fact.get("kind") not in {"result", "boundary"} for fact in facts)
+        or len({fact.get("fact") for fact in facts}) != len(facts)
+    ):
+        raise ReaderReviewProtocol("reader_evidence_plan_shape")
+    _, catalog = review_passages(sources)
+    bound = []
+    for fact in facts:
+        refs = []
+        try:
+            citations = fact["citations"]
+            if not isinstance(citations, list) or not 1 <= len(citations) <= 8:
+                raise ValueError("Missing evidence citations")
+            for citation in citations:
+                if not _source_anchor_is_valid(citation, sources):
+                    raise ValueError("Evidence citation does not match original text")
+                ref = f"validated-{len(catalog) + 1}"
+                catalog[ref] = citation
+                refs.append(ref)
+            if "scope" not in fact and evidence.get("scope") == "prior_reader_review":
+                # Historical source-bound review receipts predate the per-fact
+                # scope field. Validate their anchors without inventing a scope.
+                text = _bind_fact_metric(fact["fact"], citations, catalog, preserve=True)
+                if not _fact_numbers_anchored(text, "\n".join(ref["quote"] for ref in citations)):
+                    raise ValueError("Evidence numbers do not match cited original text")
+                checked = dict(fact)
+            else:
+                checked = bind_reader_evidence(
+                    {
+                        "result": {"scope": fact["scope"], "fact": fact["fact"], "citations": refs},
+                        "boundary": None,
+                    },
+                    sources,
+                    catalog=catalog,
+                )["key_facts"][0]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ReaderReviewProtocol("reader_evidence_plan_binding") from error
+        bound.append({**checked, "kind": fact["kind"]})
+    return {
+        "source_sha256": evidence["source_sha256"],
+        "key_facts": bound,
+        **({"scope": evidence["scope"]} if "scope" in evidence else {}),
+    }
 
 
 def _supported_display(kind, fact, quote, fields):

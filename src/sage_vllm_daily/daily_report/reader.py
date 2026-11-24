@@ -6,6 +6,7 @@ import json
 import re
 from collections import Counter
 from difflib import SequenceMatcher
+from urllib.parse import unquote, urlsplit
 
 from sage_vllm_daily.daily_report.benchmarks import protected_benchmark
 from sage_vllm_daily.daily_report.environment_scope import (
@@ -135,6 +136,8 @@ _READER_TERMS = {
     "softmax": "指数归一化",
     "ttft": "首词元等待时间",
     "tpot": "每个输出词元耗时",
+    "tbt": "每个输出词元间隔",
+    "slo": "时延目标",
     "gemm": "矩阵乘法",
     "triton_unfused": "未融合的 Triton 路径",
     "logits": "未归一化分数",
@@ -161,7 +164,18 @@ _READER_TERM = re.compile(
     re.I | re.ASCII,
 )
 _PER_RANK = re.compile(r"(?:每|各|单)(?:个)?[ \t]*rank(?![a-zA-Z0-9_./-])[ \t]*", re.I)
-_PD_REPLICAS = re.compile(r"(?<![A-Za-z0-9_.-])(?P<p>\d+)P(?P<d>\d+)D(?![A-Za-z0-9_.-])", re.I)
+_PD_REPLICAS = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?P<p>\d+)P[ \t]*\+?[ \t]*(?P<d>\d+)D(?![A-Za-z0-9_.-])",
+    re.I,
+)
+_NAMED_INSTANCE_LAYOUT = re.compile(r"(?P<name>[A-Za-z][A-Za-z0-9_.-]*)-\[(?P<layout>[^\]\r\n]+)\]")
+_VLLM_MIXED_INSTANCES = re.compile(r"(?P<count>\d+)M", re.I)
+_VLLM_INSTANCE_SOURCE = re.compile(r"\b(?:instances?\s+of\s+vllm|vllm\s+instances?)\b", re.I)
+_VLLM_COUPLED_SOURCE = re.compile(
+    r"\bvllm\b[^.\r\n]{0,100}\bcouples?\b[^.\r\n]{0,60}\bprefill\b"
+    r"[^.\r\n]{0,60}\bdecod(?:e|ing)\b",
+    re.I,
+)
 _PERCENTILE = re.compile(r"(?<![A-Za-z0-9_.-])p(?P<rank>50|90|95|99)(?![A-Za-z0-9_.-])", re.I)
 _CODE_LITERAL = re.compile(
     r"(?<![A-Za-z0-9_])(?:"
@@ -331,13 +345,37 @@ def reader_source_hash(sources):
     return hashlib.sha256(json.dumps(sources, ensure_ascii=False).encode()).hexdigest()
 
 
+def _reader_instance_layout(match, sources):
+    if _PD_REPLICAS.fullmatch(match["layout"]):
+        return f"{match['name']}（{match['layout']}）"
+    mixed = _VLLM_MIXED_INSTANCES.fullmatch(match["layout"])
+    if match["name"].casefold() != "vllm" or mixed is None:
+        return match[0]
+    # M is ambiguous outside a named instance layout. Keep the original label
+    # unless the paper identifies it as vLLM instances with coupled P/D stages.
+    if not any(
+        match[0].casefold() in source.casefold() and _VLLM_INSTANCE_SOURCE.search(source)
+        for source in sources
+    ):
+        return match[0]
+    if not any(
+        (coupled := _VLLM_COUPLED_SOURCE.search(source))
+        and not re.search(r"\b(?:not|never|no longer)\b", coupled[0], re.I)
+        for source in sources
+    ):
+        return match[0]
+    return f"{mixed['count']} 个未拆分的 {match['name']} 实例"
+
+
 def paragraph(text, sources=()):
     sources = tuple(sources)
     text = re.sub(r"预\s*emption|\bpreemption\b", "抢占", text, flags=re.I)
     text = _READER_TERM.sub(lambda match: _READER_TERMS[match[0].casefold()], text.replace("`", ""))
+    text = re.sub(r"(秒[ \t]*/[ \t]*)tokens?(?![A-Za-z0-9_./-])", r"\1词元", text, flags=re.I)
     text = _PER_RANK.sub(
         lambda match: {"每": "每个", "各": "各", "单": "单个"}[match[0][0]] + "并行进程", text
     )
+    text = _NAMED_INSTANCE_LAYOUT.sub(lambda match: _reader_instance_layout(match, sources), text)
     text = _PD_REPLICAS.sub(
         lambda match: f"{match['p']} 个预填充实例配 {match['d']} 个解码实例", text
     )
@@ -992,7 +1030,75 @@ def archived_reader_sources(
     return output
 
 
+def _cited_reader_excerpt(text, quotes):
+    """Keep one original, bounded passage containing the written card's citations."""
+    excerpt = text[:8000]
+    if all(quote in excerpt for quote in quotes):
+        return excerpt
+    starts = [text.find(quote) for quote in quotes]
+    if any(start < 0 for start in starts):
+        raise ValueError("reader_source_evidence_unavailable")
+    first = min(starts)
+    last = max(start + len(quote) for start, quote in zip(starts, quotes))
+    if last - first > 8000:
+        raise ValueError("reader_source_evidence_budget_exceeded: cited passage exceeds 8000 chars")
+    start = max(0, first - 400, last - 8000)
+    return text[start : start + 8000]
+
+
+PAPER_READER_SOURCE_CHARACTERS = 32000
+
+
+def _paper_reader_sources(card):
+    """Hand off bounded, version-pinned original paper material without row loss."""
+    from sage_vllm_daily.lookup.arxiv import is_unavailable
+
+    event = card.event
+    if not event.version or not re.fullmatch(r"v[1-9]\d*", event.version):
+        raise ValueError("reader_paper_version_required")
+    expected = event.arxiv_id + event.version
+    sources, seen, total = {}, set(), 0
+    for item in card.evidence_items:
+        if is_unavailable(item) or not item.text.strip():
+            continue
+        if item.source_type not in {"arxiv_abstract", "arxiv_section", "arxiv_table"}:
+            raise ValueError("reader_paper_source_type_invalid")
+        locator = urlsplit(item.locator)
+        kind, separator, identifier = unquote(locator.path).lstrip("/").partition("/")
+        if (
+            locator.scheme not in {"http", "https"}
+            or locator.hostname not in {"arxiv.org", "www.arxiv.org"}
+            or locator.username
+            or locator.password
+            or not separator
+            or kind not in {"abs", "html", "pdf"}
+            or identifier.removesuffix(".pdf") != expected
+        ):
+            raise ValueError("reader_paper_source_version_mismatch")
+        identity = (item.source_type, item.locator, item.text)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        source_id = f"{item.item_id} | {item.locator}"
+        total += len(source_id) + len(item.text)
+        if total > PAPER_READER_SOURCE_CHARACTERS:
+            raise ValueError("reader_source_evidence_budget_exceeded: paper exceeds 32000 chars")
+        sources[source_id] = item.text
+    if not sources:
+        raise ValueError("reader_source_evidence_unavailable: paper has no original material")
+    return sources
+
+
 def reader_sources(card, archived):
+    from sage_vllm_daily.schemas import PaperEvent, PaperSubject
+
+    content = getattr(card, "report_content", None)
+    if content is None and isinstance(getattr(card, "event", None), (PaperEvent, PaperSubject)):
+        return _paper_reader_sources(card)
+    refs = [ref for unit in content.packet.units for ref in unit.source_refs] if content else []
+    quotes = {}
+    for ref in refs:
+        quotes.setdefault(ref.source_id, []).append(ref.quote)
     sources = {
         key: text for key, text in archived.items() if not is_environment_default_source(key)
     }
@@ -1004,8 +1110,25 @@ def reader_sources(card, archived):
             ):
                 continue
             if item.source_type != "diff" or not sources:
-                sources.setdefault(item.item_id, item.text[:8000])
-    return dict(list(sources.items())[:8]) | extra
+                if item.item_id not in sources and item.item_id not in extra:
+                    sources[item.item_id] = _cited_reader_excerpt(
+                        item.text, quotes.get(item.item_id, [])
+                    )
+    required = {}
+    available = sources | extra
+    for ref in refs:
+        # Archived PR patch sections may use file-specific IDs instead of the
+        # analysis card's whole-diff ID. Keep their independent source selection.
+        source_id = ref.source_id
+        if ref.quote not in available.get(source_id, ""):
+            source_id = next((key for key, text in available.items() if ref.quote in text), None)
+        if source_id is None:
+            raise ValueError(f"reader_source_evidence_unavailable: {ref.source_id}")
+        if source_id not in extra:
+            required[source_id] = sources[source_id]
+    if len(required) > 8:
+        raise ValueError("reader_source_evidence_budget_exceeded: more than 8 cited sources")
+    return dict(list((required | sources).items())[:8]) | extra
 
 
 def reader_placement_chapter(receipt, sources):

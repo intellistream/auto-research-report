@@ -32,12 +32,24 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
                 raise ValueError("unsupported origin kind for this report template")
         else:
             event = raw["event"]
-            card_id = raw["card_id"] if "card_id" in raw else event["event_id"]
-            repository, number = event["repository"], event["pr_number"]
-            if type(number) is not int or number < 1:
-                raise ValueError("invalid PR identity")
-            source_type = REPOSITORIES[repository]
-            work_id = f"github:{repository}#{number}"
+            if event.get("subject_type") == "arxiv_paper" or event.get("source_type") == "arxiv":
+                from sage_vllm_daily.schemas import PaperEvent, PaperSubject
+
+                paper = (
+                    PaperSubject if event.get("subject_type") == "arxiv_paper" else PaperEvent
+                ).model_validate(event)
+                card_id = raw.get("card_id") or (
+                    paper.subject_id if isinstance(paper, PaperSubject) else paper.event_id
+                )
+                source_type = "paper"
+                work_id = "paper:" + paper.arxiv_id
+            else:
+                card_id = raw["card_id"] if "card_id" in raw else event["event_id"]
+                repository, number = event["repository"], event["pr_number"]
+                if type(number) is not int or number < 1:
+                    raise ValueError("invalid PR identity")
+                source_type = REPOSITORIES[repository]
+                work_id = f"github:{repository}#{number}"
         if raw.get("report_section") is not None and not raw.get("display_needs_review", False):
             from sage_vllm_daily.daily_report.production import SECTION_CHAPTER
 

@@ -245,6 +245,28 @@ def test_extract_numbers_table(text, expected):
     assert extract_numbers(text) == found
 
 
+@pytest.mark.parametrize("unit", [r"$\times$", r"$\\times$", r"\times", r"\times$"])
+def test_latex_multiplier_keeps_unit_value_and_original_offsets(unit):
+    text = "Measured speedup 2.6" + unit
+    (number,) = extract_numbers(text)
+    assert (number.value, number.unit) == (Decimal("2.6"), "x")
+    assert text[number.start : number.end].strip() == number.raw
+
+
+def test_latex_ratio_source_supports_only_its_own_value_and_unit():
+    from sage_vllm_daily.review.rules import _number_supported
+
+    source = r"The measured attention-kernel speedup is 2.0$\times$."
+    for claim, supported in [
+        ("Kernel speedup 2.0×", True),
+        ("Kernel speedup 2.6×", False),
+        ("Kernel speedup -2.0×", False),
+        ("Kernel speedup 2.0%", False),
+    ]:
+        (number,) = extract_numbers(claim)
+        assert _number_supported(number, claim, [source], ReportProfile()) is supported
+
+
 @pytest.mark.parametrize(
     ("filename", "kind", "severity"),
     [
@@ -675,6 +697,83 @@ def test_legacy_review_checks_model_condition_at_the_measured_scope(
     )
     issues = issues_of(legacy, "condition_missing")
     assert any(issue.claim.endswith("model") for issue in issues) == missing_model
+
+
+@pytest.mark.parametrize(
+    "setup,level,claim,missing_model",
+    [
+        (
+            "We ablate non-causal FP16 with fixed parameters "
+            "{batch,seqlen,nheads,hdim}={4,8448,16,128}. Time: 3.538 ms.",
+            "microbenchmark",
+            "耗时为 3.538 ms。",
+            False,
+        ),
+        (
+            "We measure runtime for head dimension 64 or 128. Time: 3.538 ms.",
+            "microbenchmark",
+            "耗时为 3.538 ms。",
+            False,
+        ),
+        (
+            "We measure runtime for head dimension 64. Time: 3.538 ms.",
+            "end_to_end",
+            "耗时为 3.538 ms。",
+            True,
+        ),
+        (
+            "We measure runtime for head dimension 64. Time: 3.538 ms.",
+            "microbenchmark",
+            "端到端服务时延为 3.538 ms。",
+            True,
+        ),
+        (
+            "We measure runtime. Time: 3.538 ms.",
+            "microbenchmark",
+            "耗时为 3.538 ms。",
+            True,
+        ),
+        (
+            "We plan to measure runtime for head dimension 64.",
+            "microbenchmark",
+            "耗时为 3.538 ms。",
+            True,
+        ),
+    ],
+)
+def test_operator_scope_in_limitations_uses_measured_inputs_without_requiring_a_full_model(
+    snapshot, setup, level, claim, missing_model
+):
+    event = snapshot.events[0]
+    card = EvidenceCard(
+        event=event,
+        analysis=Analysis(
+            relevant=True,
+            category="kernel",
+            problem="注意力反复读写显存。",
+            mechanism="重叠矩阵计算和数据搬运。",
+            evidence_level=level,
+            performance_summary=claim,
+            limitations=[
+                "实验为注意力算子级 microbenchmark，未提供完整模型或服务级端到端吞吐、时延或 SLO 结果。",
+                "Hardware: H100; workload: fixed shape; baseline: old attention operator.",
+            ],
+            evidence_quotes=[setup],
+        ),
+        analysis_source="fixture",
+        evidence_items=[
+            EvidenceItem(
+                item_id="setup",
+                source_type="arxiv_section",
+                locator="https://arxiv.org/html/2407.08608v2#S4.SS2",
+                text=setup,
+                retrieved_at=event.observed_at,
+                retrieved_round=0,
+            )
+        ],
+    )
+    issues = issues_of(card, "condition_missing")
+    assert any(issue.claim.endswith("model") for issue in issues) is missing_model
 
 
 def test_legacy_card_cannot_use_diff_alone_as_performance_evidence(card, snapshot):
@@ -1108,6 +1207,158 @@ def test_legacy_table_header_supplies_only_its_own_unit():
     ]:
         number = extract_numbers(text)[0]
         assert _number_supported(number, text, [source], profile) is expected
+
+
+def test_device_capacity_keeps_its_metric_inside_a_latency_claim(card):
+    source = "Each node has 8 NVIDIA SXM A100-80GB GPUs connected with NVLINK."
+    evidence(card, source)
+    no_measurements(card)
+    effect(card, "在 A100-80GB 上，系统使请求满足时延约束。")
+    assert not issues_of(card, "number_mismatch")
+    for unsupported in ("A100-96GB", "A100-80ms", "A100 -80GB", "A100-80GB/s"):
+        effect(card, f"在 {unsupported} 上，系统使请求满足时延约束。")
+        assert issues_of(card, "number_mismatch"), unsupported
+
+
+@pytest.mark.parametrize("mask_options", ["without / with", "with/without"])
+def test_spaced_gpu_capacity_is_supported_in_benchmark_condition_alternatives(card, mask_options):
+    source = (
+        "We measure runtime on an H100 80GB SXM5 GPU for different settings "
+        f"({mask_options} causal mask, head dimension 64 or 128)."
+    )
+    evidence(card, source)
+    no_measurements(card)
+    effect(card, "在 H100 80GB SXM5 GPU 上，系统使请求满足时延约束。")
+    assert not issues_of(card, "number_mismatch")
+    for unsupported in ("H100 96GB", "H100 -80GB", "H100 80ms", "H100 80GB/s"):
+        effect(card, f"在 {unsupported} SXM5 GPU 上，系统使请求满足时延约束。")
+        assert issues_of(card, "number_mismatch"), unsupported
+    effect(card, "p99 latency 80GB。")
+    assert issues_of(card, "number_mismatch")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Without evidence, runtime improved by 2.0x.",
+        "No measurements on H100 80GB GPUs.",
+        "We did not measure runtime with/without causal mask.",
+    ],
+)
+def test_condition_alternatives_do_not_erase_real_measurement_denials(text):
+    from sage_vllm_daily.review.rules import _negated
+
+    assert _negated(text)
+
+
+def test_arxiv_multilevel_header_preserves_request_rate_column_units():
+    from sage_vllm_daily.review.rules import _number_supported
+
+    # DistServe Table 2: the first header spans two rows, while each system
+    # spans its real-system and simulator columns. Rates are input conditions.
+    source = (
+        "Table 2: Comparison of SLO attainment reported by simulator and real system.\n"
+        "Rate (req/s) [rowspan=2] | vLLM [colspan=2] | DistServe-Low [colspan=2]\n"
+        "Real System | Simulator | Real System | Simulator\n"
+        "2.0 | 52.8% | 51.0% | 99.3% | 99.3%\n"
+        "4.0 | 23.6% | 24.1% | 70.0% | 68.9%\n"
+        "Another table\nKey | Value\nother | 8.0"
+    )
+    for literal, expected in [
+        ("2.0 req/s", True),
+        ("4.0 req/s", True),
+        ("-2.0 req/s", False),
+        ("2.25 req/s", False),
+        ("52.8 req/s", False),
+        ("2.0 ms", False),
+        ("2.0 tokens/s", False),
+        ("8.0 req/s", False),
+    ]:
+        (number,) = extract_numbers(literal)
+        assert _number_supported(number, literal, [source], ReportProfile()) is expected
+
+
+def test_spanned_header_never_borrows_a_neighbouring_columns_unit():
+    from sage_vllm_daily.review.rules import _number_supported
+
+    source = (
+        "Rate (req/s) [rowspan=2] | Measurements [colspan=2]\n"
+        "Latency (ms) | Memory (GB)\n"
+        "2.0 | 52.8 | 51.0"
+    )
+    for literal, expected in [
+        ("2.0 req/s", True),
+        ("Latency 52.8 ms", True),
+        ("Memory 51.0 GB", True),
+        ("Latency 51.0 ms", False),
+        ("Memory 52.8 GB", False),
+        ("2.0 ms", False),
+    ]:
+        (number,) = extract_numbers(literal)
+        assert _number_supported(number, literal, [source], ReportProfile()) is expected
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["complete", "partial", "different_value", "other_document", "uncited", "caption_only"],
+)
+def test_legacy_cited_section_recovers_only_its_complete_same_document_table(snapshot, variant):
+    rows = (
+        "Rate (req/s) [rowspan=2] | vLLM [colspan=2] | DistServe-Low [colspan=2]\n"
+        "Real System | Simulator | Real System | Simulator\n"
+        "2.0 | 52.8% | 51.0% | 99.3% | 99.3%\n"
+        "4.0 | 23.6% | 24.1% | 70.0% | 68.9%"
+    )
+    flat = (
+        "Rate (req/s) vLLM DistServe-Low Real System Simulator Real System Simulator "
+        "2.0 52.8% 51.0% 99.3% 99.3% 4.0 23.6% 24.1% 70.0% 68.9%"
+    )
+    if variant == "partial":
+        flat = flat.split(" 4.0")[0]
+    if variant == "different_value":
+        flat = flat.replace("2.0", "2.5")
+    source = "6.3 Latency Breakdown. " + flat + ". Table 2: SLO attainment."
+    event = snapshot.events[0]
+    url = "https://arxiv.org/html/2401.09670v3"
+    section = EvidenceItem(
+        item_id="section",
+        source_type="arxiv_section",
+        locator=url + "#S6.SS3",
+        text=source,
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+    table = section.model_copy(
+        update={
+            "item_id": "table",
+            "source_type": "arxiv_table",
+            "locator": (url + "-other" if variant == "other_document" else url) + "#T2",
+            "text": "Table caption: throughput 99 req/s.\n" + rows,
+        }
+    )
+    abstract = section.model_copy(
+        update={"item_id": "abstract", "source_type": "arxiv_abstract", "text": "Study."}
+    )
+    card = EvidenceCard(
+        event=event,
+        analysis=Analysis(
+            relevant=True,
+            category="scheduling",
+            problem="请求不能满足服务时延要求。",
+            mechanism="分离预填充与解码。",
+            evidence_level="end_to_end",
+            performance_summary=(
+                "吞吐 99 req/s。"
+                if variant == "caption_only"
+                else "在 2.0 req/s 时，SLO 达成率为 52.8%；在 4.0 req/s 时为 23.6%。"
+            ),
+            limitations=["其他负载需要验证。"],
+            evidence_quotes=["Study." if variant == "uncited" else source],
+        ),
+        analysis_source="fixture",
+        evidence_items=[section, table, abstract],
+    )
+    assert bool(issues_of(card, "number_mismatch")) is (variant != "complete")
 
 
 def test_unicode_minus_retains_sign_and_original_offsets():
