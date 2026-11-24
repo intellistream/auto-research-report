@@ -202,7 +202,14 @@ def card_draft(payload, *, corrected=True, count=1):
     result = card(corrected=corrected)
     result.pop("findings")
     catalog = payload["evidenceCatalog"]
-    by_section = {entry["section"]: entry for entry in catalog}
+    by_section = {
+        block["section"]: next(
+            entry
+            for entry in catalog
+            if entry["section"] == block["section"] and quote in entry["quote"]
+        )
+        for block, quote in zip(BLOCKS, QUOTES, strict=True)
+    }
     for anchor, block in zip(result["support"], BLOCKS, strict=True):
         anchor["blockId"] = by_section[block["section"]]["blockId"]
     preferred = by_section["Method"]
@@ -211,9 +218,35 @@ def card_draft(payload, *, corrected=True, count=1):
     return result
 
 
+def assert_finding_context(payload, block):
+    assert set(payload) == {"evidence", "sourceContext", "validationCorrection"}
+    evidence, context = payload["evidence"], payload["sourceContext"]
+    assert "claim" not in evidence
+    quote_start = (
+        (evidence["span"] - 1) * 400
+        if evidence.get("span") is not None
+        else block["text"].index(evidence["quote"])
+    )
+    start = max(0, quote_start - 400)
+    end = min(len(block["text"]), quote_start + len(evidence["quote"]) + 400)
+    assert context == {
+        "blockId": evidence["blockId"],
+        "start": start,
+        "end": end,
+        "text": block["text"][start:end],
+    }
+    assert evidence["quote"] in context["text"]
+    assert len(context["text"]) <= len(evidence["quote"]) + 800
+
+
 def finding_text(payload):
-    assert set(payload) == {"evidence", "validationCorrection"}
-    assert "claim" not in payload["evidence"]
+    evidence = payload["evidence"]
+    block = next(
+        block
+        for index, block in enumerate(BLOCKS, start=1)
+        if evidence["blockId"] in {block["id"], f"B{index:03}"}
+    )
+    assert_finding_context(payload, block)
     return {"claim": "作者说明：" + payload["evidence"]["quote"].split(". ", 1)[0]}
 
 
@@ -841,6 +874,7 @@ def test_actual_model_requests_use_short_aliases_and_only_known_output_ids_are_r
         if FINDING_PROMPT in system:
             calls["finding"] += 1
             assert data["evidence"]["blockId"] in by_alias
+            assert_finding_context(data, by_alias[data["evidence"]["blockId"]])
             return reply(finding_text(data))
         assert data["paper"]["id"] == PAPER_ID
         if CHUNK_PROMPT in system:
@@ -951,9 +985,14 @@ def test_catalog_support_may_use_unselected_quote_but_not_unoffered_full_text(mo
         def model(prompt, payload, *args, **kwargs):
             if prompt == CARD_PROMPT:
                 result = card_draft(payload)
-                assert result["findingIds"] == ["E002"]
-                assert len(payload["evidenceCatalog"]) == 4
-                assert result["support"][0]["blockId"] != payload["evidenceCatalog"][1]["blockId"]
+                selected = next(
+                    entry
+                    for entry in payload["evidenceCatalog"]
+                    if entry["id"] == result["findingIds"][0]
+                )
+                assert selected["section"] == "Method"
+                assert len(payload["evidenceCatalog"]) >= 4
+                assert result["support"][0]["blockId"] != selected["blockId"]
                 assert late_quote in session._chunks[0]["blocks"][0]["text"]
                 assert all(late_quote not in entry["quote"] for entry in payload["evidenceCatalog"])
                 if use_late_quote:
@@ -979,10 +1018,15 @@ def test_catalog_support_may_use_unselected_quote_but_not_unoffered_full_text(mo
 
 
 @pytest.mark.parametrize("repair", [True, False])
-def test_native_finding_numeric_guard_retries_once_in_same_budget_before_review(
+def test_native_finding_numeric_guard_has_bounded_shared_budget_retries_before_review(
     monkeypatch, repair
 ):
-    simple_search(monkeypatch)
+    document = fulltext()
+    original_text = document["blocks"][1]["text"]
+    document["blocks"][1]["text"] = (
+        original_text[:250] + " A separate setup measurement costs 20 ms. " + original_text[250:]
+    )
+    simple_search(monkeypatch, document)
     calls = Counter()
     budget_ids = []
     corrections = []
@@ -996,12 +1040,14 @@ def test_native_finding_numeric_guard_retries_once_in_same_budget_before_review(
             return reply(card_draft(data))
         if FINDING_PROMPT in system:
             calls["finding"] += 1
-            assert set(data) == {"evidence", "validationCorrection"}
+            assert set(data) == {"evidence", "sourceContext", "validationCorrection"}
             assert "20" not in data["evidence"]["quote"]
+            assert_finding_context(data, document["blocks"][1])
+            assert "20 ms" in data["sourceContext"]["text"]
             corrections.append(data["validationCorrection"])
             if calls["finding"] == 1 or not repair:
                 return reply({"claim": "作者报告时延为20 ms。"})
-            return reply(finding_text(data))
+            return reply({"claim": "作者说明：" + QUOTES[1]})
         assert PAPER_REVIEW_PROMPT in system
         calls["review"] += 1
         assert "20" not in data["card"]["findings"][0]["claim"]
@@ -1029,9 +1075,10 @@ def test_native_finding_numeric_guard_retries_once_in_same_budget_before_review(
         monkeypatch.setattr(session, "_model", watched)
         _, runtime = run_paper_graph(session)
 
-    assert calls["finding"] == runtime["visits"]["DraftPaperFinding"] == 2
+    expected_attempts = 2 if repair else 3
+    assert calls["finding"] == runtime["visits"]["DraftPaperFinding"] == expected_attempts
     assert len(set(budget_ids)) == 1
-    assert corrections[0] is None and "20" in corrections[1]
+    assert corrections[0] is None and all("20" in error for error in corrections[1:])
     card_result = session.workflow.papers[0]["readingCard"]
     if repair:
         assert calls["review"] == 1 and card_result["status"] == "approved"
@@ -1039,3 +1086,100 @@ def test_native_finding_numeric_guard_retries_once_in_same_budget_before_review(
     else:
         assert calls["review"] == 0 and card_result["accessLevel"] == "full_text_partial"
         assert session.review_receipt.get("draftedFindings", []) == []
+
+
+@pytest.mark.parametrize("context_number_error", [False, True])
+def test_native_finding_scope_and_context_number_errors_retry_same_node_before_review(
+    monkeypatch, context_number_error
+):
+    measured_quote = "All executed cells matched the reference token IDs."
+    skipped_quote = "Oversized workspace configurations were skipped rather than passed."
+    document = fulltext()
+    document["blocks"][1]["text"] += (
+        " " + measured_quote + " " + skipped_quote + " A separate setup measurement costs 20 ms."
+    )
+    simple_search(monkeypatch, document)
+    calls = Counter()
+    corrections, budget_ids = [], []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        system, data = payload["messages"][0]["content"], task(payload)
+        if CHUNK_PROMPT in system:
+            result = focused_notes(data["chunk"])
+            for block in data["chunk"]["blocks"]:
+                if block["section"] == "Method":
+                    result["result"] = {
+                        "claim": "This AI-authored note must not reach the finding writer.",
+                        "blockId": block["id"],
+                        "quote": measured_quote,
+                    }
+            return reply(result)
+        if CARD_PROMPT in system:
+            result = card_draft(data)
+            result["findingIds"] = [
+                next(
+                    entry["id"]
+                    for entry in data["evidenceCatalog"]
+                    if entry["quote"] == measured_quote
+                )
+            ]
+            return reply(result)
+        if FINDING_PROMPT in system:
+            calls["finding"] += 1
+            assert set(data) == {"evidence", "sourceContext", "validationCorrection"}
+            assert data["evidence"]["quote"] == measured_quote
+            assert_finding_context(data, document["blocks"][1])
+            assert skipped_quote in data["sourceContext"]["text"]
+            assert "20 ms" in data["sourceContext"]["text"]
+            assert "20" not in data["evidence"]["quote"]
+            assert "AI-authored" not in json.dumps(data)
+            assert calls["review"] == 0
+            corrections.append(data["validationCorrection"])
+            if calls["finding"] == 1:
+                claim = "所有单元格均匹配参考token IDs。"
+            elif context_number_error and calls["finding"] == 2:
+                claim = "实际执行的单元格均匹配参考token IDs，另有20 ms准备耗时。"
+            else:
+                claim = "实际执行的单元格均匹配参考token IDs。"
+            return reply({"claim": claim})
+        assert PAPER_REVIEW_PROMPT in system
+        calls["review"] += 1
+        assert calls["finding"] == (3 if context_number_error else 2)
+        assert data["card"]["findings"][0]["claim"] == "实际执行的单元格均匹配参考token IDs。"
+        assert skipped_quote in json.dumps(data["evidence"])
+        return reply(paper_review())
+
+    with LLMClient(
+        ModelConfig(
+            base_url="https://model.invalid/v1", model="deepseek-v4.1-flash", provider="opencode-go"
+        ),
+        api_key="fixture-scoped-finding-274d",
+        transport=httpx.MockTransport(handler),
+    ) as model:
+        session = PaperSession(state(model=model), Deadline(100))
+        original_model = session._model
+
+        def watched(prompt, payload, schema, label, *args, **kwargs):
+            try:
+                return original_model(prompt, payload, schema, label, *args, **kwargs)
+            finally:
+                if prompt == FINDING_PROMPT:
+                    budget = session._budgets[label]
+                    budget_ids.append(id(budget))
+                    assert budget.max_seconds <= 55
+
+        monkeypatch.setattr(session, "_model", watched)
+        _, runtime = run_paper_graph(session)
+
+    expected_attempts = 3 if context_number_error else 2
+    assert calls == {"finding": expected_attempts, "review": 1}
+    assert runtime["visits"]["DraftPaperFinding"] == expected_attempts
+    assert len(set(budget_ids)) == 1
+    assert corrections[0] is None and "actually executed or measured" in corrections[1]
+    if context_number_error:
+        assert "New numbers absent from the selected source quote: 20" in corrections[2]
+    transitions = [(item["from"], item["to"]) for item in runtime["transitions"]]
+    assert ("draft_paper_finding", "draft_paper_finding") in transitions
+    assert len(session.review_receipt["draftedFindings"]) == 1
+    assert session.workflow.papers[0]["readingCard"]["status"] == "approved"

@@ -430,7 +430,7 @@ def test_public_paper_flow_uses_raw_catalog_and_isolated_finding_writer_without_
             return _reply(draft)
         if FINDING_PROMPT in system:
             calls["finding"] += 1
-            assert set(data) == {"evidence", "validationCorrection"}
+            assert set(data) == {"evidence", "sourceContext", "validationCorrection"}
             assert data["evidence"]["id"] in selected_ids
             assert AI_PROSE not in json.dumps(data) and "999999" not in json.dumps(data)
             assert "paper" not in data and "query" not in data and "card" not in data

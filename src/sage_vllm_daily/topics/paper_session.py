@@ -161,7 +161,7 @@ class PaperSession:
                 following = "triage_papers"
             elif action == "read_paper_chunk" and self._chunk_tries < 2:
                 following = "read_paper_chunk"
-            elif action == "draft_paper_finding" and self._finding_tries < 2:
+            elif action == "draft_paper_finding" and self._finding_tries < 3:
                 following = "draft_paper_finding"
             elif action == "draft_paper_finding":
                 self._issues = ["结果句未通过原文绑定：" + self._finding_error]
@@ -526,9 +526,31 @@ class PaperSession:
     def _draft_paper_finding(self):
         index, entry = self._finding_queue[0]
         self._finding_tries += 1
+        block = next(
+            block
+            for chunk in self._chunks
+            for block in chunk["blocks"]
+            if block["id"] == entry["blockId"]
+        )
+        quote_start = (
+            (entry["span"] - 1) * 400
+            if entry.get("span") is not None
+            else block["text"].index(entry["quote"])
+        )
+        context_start = max(0, quote_start - 400)
+        context_end = min(len(block["text"]), quote_start + len(entry["quote"]) + 400)
         result = self._model(
             FINDING_PROMPT,
-            {"evidence": entry, "validationCorrection": self._finding_error},
+            {
+                "evidence": entry,
+                "sourceContext": {
+                    "blockId": block["id"],
+                    "start": context_start,
+                    "end": context_end,
+                    "text": block["text"][context_start:context_end],
+                },
+                "validationCorrection": self._finding_error,
+            },
             PaperFindingText,
             f"paper-finding-{self._revisions}-{index}",
             55,

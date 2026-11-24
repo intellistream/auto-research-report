@@ -614,7 +614,7 @@ def test_evidence_catalog_contains_stable_raw_passages_and_no_ai_claims_or_cavea
 
     chunks, notes, catalog, _ = source_first_fixture()
     before = deepcopy(notes)
-    assert [entry["id"] for entry in catalog] == ["E001", "E002", "E003", "E004", "E005"]
+    assert [entry["id"] for entry in catalog] == [f"E{i:03}" for i in range(1, len(catalog) + 1)]
     assert all(entry["quote"] == QUOTES[entry["blockId"]] for entry in catalog)
     assert all("claim" not in entry and "caveats" not in entry for entry in catalog)
     assert "UNTRUSTED_AI" not in json.dumps(catalog)
@@ -670,10 +670,11 @@ def test_card_draft_binds_selected_ids_to_internal_raw_quote_claims_without_ai_r
     assert (catalog, draft) == before
 
 
-@pytest.mark.parametrize("ids", [["unknown"], ["E005", "E005"]])
-def test_card_draft_rejects_unknown_or_duplicate_evidence_ids(ids):
+@pytest.mark.parametrize("selection", ["unknown", "duplicate"])
+def test_card_draft_rejects_unknown_or_duplicate_evidence_ids(selection):
     chunks, _, catalog, draft = source_first_fixture()
-    draft["findingIds"] = ids
+    known = next(entry["id"] for entry in catalog if entry["quote"] == QUOTES["result"])
+    draft["findingIds"] = ["unknown"] if selection == "unknown" else [known, known]
     with pytest.raises(PaperEvidenceError):
         resolve_card_draft(draft, catalog, chunks)
 
@@ -765,4 +766,165 @@ def test_source_first_prompts_select_ids_and_draft_from_one_raw_passage():
     assert "PaperCardDraft" in PAPER_REVISION_PROMPT and "不生成 findings" in PAPER_REVISION_PROMPT
     assert "只收到一个原文证据条目" in FINDING_PROMPT
     assert "其他上下文" in FINDING_PROMPT and "单位换算" in FINDING_PROMPT
-    assert "原数" not in FINDING_PROMPT or "数字和单位" in FINDING_PROMPT
+    assert "数字和单位" in FINDING_PROMPT
+
+
+def test_catalog_keeps_primary_and_one_raw_neighbor_on_each_side_without_full_block_leak():
+    source = {
+        "blocks": [
+            {
+                "id": "measured",
+                "page": 3,
+                "section": "Correctness",
+                "text": "A" * 400 + "B" * 400 + "C" * 400 + "D" * 400 + "x" * 15,
+            },
+            {"id": "other", "page": 4, "section": "Other", "text": "unselected " * 50},
+        ]
+    }
+    chunks = make_reading_chunks(source)
+    note = notes_for(chunks[0])
+    note["findings"] = [
+        {"claim": "Unreviewed interpretation.", "blockId": "measured", "span": 2, "quote": None}
+    ]
+    catalog = evidence_catalog([note], chunks)
+    assert [entry["span"] for entry in catalog] == [2, 1, 3]
+    assert [entry["quote"] for entry in catalog] == ["B" * 400, "A" * 400, "C" * 400]
+    assert all(entry["blockId"] == "measured" and entry["page"] == 3 for entry in catalog)
+    assert all(entry["section"] == "Correctness" for entry in catalog)
+    assert [(entry["start"], entry["end"]) for entry in catalog] == [
+        (400, 800),
+        (0, 400),
+        (800, 1200),
+    ]
+    assert catalog == evidence_catalog([note], chunks)
+    note["findings"].append(
+        {"claim": "Another note.", "blockId": "measured", "span": 3, "quote": None}
+    )
+    expanded = evidence_catalog([note], chunks)
+    assert [entry["span"] for entry in expanded] == [2, 1, 3, 4]
+    assert len({(entry["blockId"], entry["span"]) for entry in expanded}) == len(expanded)
+    assert all(len(entry["quote"]) >= 16 for entry in expanded)
+
+
+def test_adjacent_catalog_spans_do_not_cross_generated_block_slices():
+    chunks = make_reading_chunks(
+        {
+            "blocks": [
+                {
+                    "id": "long",
+                    "page": 7,
+                    "section": "Results",
+                    "text": "A" * 800 + "B" * 400 + "C" * 400,
+                }
+            ]
+        },
+        max_chars=800,
+    )
+    notes = [notes_for(chunk) for chunk in chunks]
+    block_id = chunks[1]["blocks"][0]["id"]
+    notes[1]["findings"] = [{"claim": "A note.", "blockId": block_id, "span": 1, "quote": None}]
+    catalog = evidence_catalog(notes, chunks)
+    assert [entry["quote"] for entry in catalog] == ["B" * 400, "C" * 400]
+    assert all(
+        entry["blockId"] == block_id and entry["parentBlockId"] == "long" for entry in catalog
+    )
+    assert [(entry["start"], entry["end"]) for entry in catalog] == [(800, 1200), (1200, 1600)]
+
+
+def test_added_neighbor_can_support_card_but_distant_unprovided_span_still_cannot():
+    source = {"blocks": [{"id": "source", "text": "A" * 400 + "B" * 400 + "C" * 400 + "D" * 400}]}
+    chunks = make_reading_chunks(source)
+    notes = notes_for(chunks[0])
+    notes["findings"] = [{"claim": "A note.", "blockId": "source", "span": 1, "quote": None}]
+    catalog = evidence_catalog([notes], chunks)
+    draft = card()
+    draft.pop("findings")
+    draft["findingIds"] = [next(entry["id"] for entry in catalog if entry["quote"] == "A" * 400)]
+    draft["support"] = [
+        {"field": field, "blockId": "source", "span": 2, "quote": None}
+        for field in ("problem", "method", "conditions", "limitations")
+    ]
+    assert all(
+        anchor["quote"] == "B" * 400
+        for anchor in resolve_card_draft(draft, catalog, chunks)["support"]
+    )
+    draft["support"][0]["span"] = 4
+    with pytest.raises(PaperEvidenceError, match="evidenceCatalog passages"):
+        resolve_card_draft(draft, catalog, chunks)
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "所有单元格均匹配参考输出。",
+        "作者报告全部测试通过。",
+        "每个配置的输出都一致。",
+        "全矩阵测试均正确。",
+        "All cells match the reference.",
+        "The authors report every test passed.",
+        "Each configuration produces identical output.",
+        "The entire matrix is correct.",
+    ],
+)
+def test_universal_correctness_requires_actual_execution_scope_even_when_source_says_all(claim):
+    with pytest.raises(PaperEvidenceError, match="Universal correctness.*executed or measured"):
+        validate_finding_text(
+            claim,
+            {"quote": "The campaign covered the planned configurations and every cell matches."},
+        )
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "所有实际运行单元格均匹配参考输出。",
+        "实际执行的测试全部通过。",
+        "已测配置的每个输出都一致。",
+        "已运行测试全部正确。",
+        "已执行样本全部通过。",
+        "All measured cells match the reference.",
+        "Every actually executed test passed.",
+        "The evaluated configurations all produce identical output.",
+        "Each tested sample is correct.",
+        "全部GPU时间来自计算，通信由主机处理。",
+        "在路由解码延迟测试中，所提方法在全部点上均快于两个基线。",
+        "In latency testing the method is faster at all points.",
+        "作者仅报告实际执行配置的结果，不涉及未运行单元。",
+    ],
+)
+def test_measured_scope_and_non_correctness_universals_remain_compatible(claim):
+    assert (
+        validate_finding_text(claim, {"quote": "Original source contains no numeric claims."})
+        == claim
+    )
+
+
+def test_source_context_prompt_only_narrows_scope_and_never_authorizes_other_numbers():
+    assert "sourceContext" in FINDING_PROMPT
+    assert "不能从 sourceContext 拼入 quote 之外的新结果、数字或比较臂" in FINDING_PROMPT
+    assert "all/every" in FINDING_PROMPT
+    assert "作者报告”只是归属" in FINDING_PROMPT
+    with pytest.raises(PaperEvidenceError, match="New numbers.*256"):
+        validate_finding_text(
+            "作者报告实际运行的256个配置均通过。",
+            {
+                "quote": "The measured configurations match the reference.",
+                "sourceContext": "The planned matrix has 256 configurations.",
+            },
+        )
+
+
+def test_finding_output_prefers_qualitative_explanation_while_literal_numbers_remain_compatible():
+    assert "以定性解释为主" in FINDING_PROMPT
+    assert "精确测量数字已原样展示在 quote" in FINDING_PROMPT
+    assert "不再重述数字、倍率或带数字型号" in FINDING_PROMPT
+    assert "精确配置交给 Card 的 conditions/limitations 及其原文 support" in FINDING_PROMPT
+    description = PaperFindingText.model_json_schema()["properties"]["claim"]["description"]
+    assert "定性解释" in description and "实际执行或已测样本" in description
+    claim = "作者在已测配置报告延迟由12 ms降至10 ms。"
+    assert (
+        validate_finding_text(
+            claim, {"quote": "The measured latency decreases from 12 ms to 10 ms."}
+        )
+        == claim
+    )

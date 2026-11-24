@@ -35,18 +35,18 @@ GuardAction ─ Select_complete ─ CaptureResearch
 - 近期论文与背景任一类缺少纳入候选时，走 `AssessPaperCoverage → PlanPaperSupplement → FetchPaperSupplement → TriagePapers → AssessPaperCoverage`；论文补查最多两轮，不借用 PR 补查计数。没有可执行的新检索式则停止补查并保留覆盖限制。
 - `SelectPaperFullTexts` 按初筛优先级选至多两篇，优先兼顾近期与背景；随后 `FetchPaperFullText → ReadPaperChunk`。全文必须可获取、覆盖完整且身份核验通过，才能进入完整阅读流程。
 - `ReadPaperChunk → ReadPaperChunk` 逐块读取，全部块通过覆盖与引文校验后才进入 `AssemblePaperCard → DraftPaperFinding → ReviewPaperCard → RoutePaperCard`。`DraftPaperFinding` 是独立的真实 Map，动作名为 `draft_paper_finding`；每次只针对一个已绑定原文片段生成一句结果，尚有结果待处理时由 SAGE 回入自身。
-- 审查否决时，`RoutePaperCard → RevisePaperCard → DraftPaperFinding → ReviewPaperCard`，每篇最多一次业务修订。未形成合法草稿时可回 `AssemblePaperCard`，最多两次组卡尝试；单个 chunk 和单条结果句各最多两次尝试。结果句持续未通过校验时走 `RoutePaperCard` 保留失败，不跳过该结果直接批准。错误反馈和剩余预算限制都保留。
+- 审查否决时，`RoutePaperCard → RevisePaperCard → DraftPaperFinding → ReviewPaperCard`，每篇最多一次业务修订。未形成合法草稿时可回 `AssemblePaperCard`，最多两次组卡尝试；单个 chunk 最多两次、单条结果句最多三次尝试，重试共享原 55 秒预算。结果句持续未通过校验时走 `RoutePaperCard` 保留失败，不跳过该结果直接批准。
 - 当前论文结束后，`RoutePaperCard → FetchPaperFullText` 处理下一篇，或进入 `FinishPapers → CollectEvidence`。全文失败、只读部分块或审稿未完成均保留降级状态。
 
 `paper_reading.py` 将全文按至多 12,000 字符分 chunk。长 block 分段保留 `parentBlockId` 和原始半开字符范围，正文不因预览而截断。每块提供按 400 字符划分的编号片段；模型优先选 `blockId + span`，程序填回原文 quote。末段不足 16 字符不能选作引文，但仍保留在完整正文和覆盖范围中。
 
 每个 chunk 的 `coveredBlockIds` 必须恰好覆盖全部实际块。当前生产阅读使用 `FocusedChunkNotes`：以整个 chunk 为单位，在研究问题、方法、作者结果、条件、局限、相关工作六类中，各选一个可空的单独对象，提取代表证据，不按每个 block 抄写笔记。每条主张只说同一原文片段能支持的一件事，完整正文仍逐块提供，正常查询客户端以 **6,500 tokens 响应预算**控制总量。
 
-`normalize_focused_notes` 将六类非空对象转换为既有 findings，并执行相同的全块覆盖、原文锚点与片段校验，返回已解析引文的普通字典。旧 `ChunkNotes`/findings 格式仍兼容，所有合法旧笔记保留，不按条数截断。**笔记的 `claim` 和 `caveats` 不作为组卡证据。** `evidence_catalog` 仅从校验过的笔记选取原文锚点，形成 `E001` 等唯一编号及对应的逐字 quote、block/span、页节与位置元数据，不携带 AI 笔记主张。
+`normalize_focused_notes` 将六类非空对象转换为既有 findings，并执行相同的全块覆盖、原文锚点与片段校验，返回已解析引文的普通字典。旧 `ChunkNotes`/findings 格式仍兼容，所有合法旧笔记保留，不按条数截断。**笔记的 `claim` 和 `caveats` 不作为组卡证据。** `evidence_catalog` 从校验过的笔记选取原文锚点，并加入同块前后各一个合法相邻片段，保留紧邻条件和例外；形成 `E001` 等唯一编号及逐字 quote、block/span、页节与位置元数据，不携带 AI 笔记主张。
 
 组卡与修订使用 `PaperCardDraft`：模型只选择 **1–4 个已知且不重复的 E 编号**作为结果来源，不生成结果 claim 或新结果引文；研究问题、方法、条件、局限四个事实字段都必须有对应原文 support，共 **4–8 条 support**。证据输入为原文 `evidenceCatalog` 和程序生成的 `readingScope`；查询、论文元数据、旧卡及审查意见只提供任务或修订上下文，不能代替原文证据。程序拒绝未知编号、跨当前论文的锚点及目录外的事实支持；借鉴与阅读路线仍明确作为建议。
 
-程序将所选 E 编号绑定到原片段，再交给 `DraftPaperFinding`。每次模型输入只有**一个原文证据条目**及本条校验反馈，要求输出一句 `PaperFindingText.claim`；不提供笔记 claim、其他结果或其他论文来补写。`validate_finding_text` 检查句中数字是否均存在于这一个 quote，允许千分逗号和等值尾零格式，拒绝片段中不存在的新数，包括任意舍入、单位换算或推导后产生的新数。数字存在只是必要条件：比较臂、单位、统计口径、因果和第三方归属仍须由后续独立 Pro 审查。结果处理完才进入 `ReviewPaperCard`，修订后也重新逐条生成并重审。
+程序将所选 E 编号绑定到原片段，再交给 `DraftPaperFinding`。每次输入一个原文证据条目、同块原文上下文和本条校验反馈，输出一句定性的中文作者结果；上下文仅用于缩小条件与识别例外，精确数字在 quote 中原样展示。不提供笔记 claim、其他结果或其他论文来补写。`validate_finding_text` 检查数字是否均来自主 quote，并拒绝未限定实际执行样本的正确性全称；不允许从上下文拼入新数字。数字只允许千分逗号、等值尾零和范围标点等格式归一，不做任意舍入、单位换算或派生。比较臂、单位、统计口径、因果和第三方归属仍须由独立 Pro 审查。全部结果处理完才进入 `ReviewPaperCard`，修订后也重新逐条生成并重审。
 
 访问完整性依据 `readingScope` 的程序元数据：全文获取与身份状态、原文 SHA、总/已读 chunk、block、字符数及章节列表。精选证据目录没有某一章节，不等于该章未获取或未阅读；模型不能把笔记遗漏写成全文缺失。文字覆盖完整也不表示图表已经视觉核对。最终对外论文卡保留 **1–4 条 findings、4–8 条 support**；引文不能拼接不连续原文，旧式 16–500 字符逐字 quote 继续支持。相关工作保留第三方归属，跳过单元、配置差异、统计聚合范围和未视觉核对的图表边界仍须保留。
 
