@@ -36,6 +36,7 @@ from .research_agent import (
     ReaderReview,
     ResearchRevision,
     ResearchSynthesis,
+    evidence_text,
 )
 from .verification import CitationError, ResearchDeadline, failure_diagnostic
 
@@ -89,6 +90,13 @@ class ReaderSession:
             "sourceCatalog": [
                 {key: source[key] for key in ("id", "title", "evidenceLevel")}
                 | {"preview": source["summary"][:400]}
+                | {
+                    "period": source.get("period"),
+                    "publishedAt": source.get("publishedAt"),
+                    "accessLevel": source.get("readingCard", {}).get(
+                        "accessLevel", "abstract_or_author_description"
+                    ),
+                }
                 for source in self.sources
             ],
         }
@@ -297,7 +305,21 @@ class ReaderSession:
         return "review_research"
 
     def _evidence(self):
-        return [self._reader.sources[source_id] for source_id in sorted(self._reader.read_ids)]
+        return [
+            source
+            if not source.get("readingCard")
+            else {
+                "id": source_id,
+                "title": source["title"],
+                "summary": evidence_text(source),
+                "period": source.get("period"),
+                "evidenceLevel": source["evidenceLevel"],
+                "accessLevel": source.get("readingCard", {}).get("accessLevel"),
+                "visualLimitations": source.get("fullText", {}).get("visualLimitations", []),
+            }
+            for source_id in sorted(self._reader.read_ids)
+            for source in [self._reader.sources[source_id]]
+        ]
 
     def _review_research(self):
         if not self._validated:
@@ -484,6 +506,9 @@ class ReaderSession:
                 error, "research_synthesis", attempt=self._record["attempt"]
             )
             self._record["diagnostic"]["action"] = action
+            self._payload["validationCorrectionDetails"] = self._record["diagnostic"].get(
+                "validation", []
+            )
         self._continuation = None
         self._review = None
         self._validated = False

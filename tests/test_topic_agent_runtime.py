@@ -110,12 +110,30 @@ def test_forced_supplement_reads_and_review_revisions_reenter_real_nodes():
 
     topology = receipt["topology"]
     actions = [node for node in topology["nodes"] if "action" in node]
-    assert len(actions) == 21
+    assert len(actions) == 36
     assert {node["action"] for node in actions} == {
         node.action for node in agent_runtime.ACTION_NODES
     }
     assert all(node["operator"] == "MapTransformation" for node in actions)
-    assert len({node["function"] for node in actions}) == 21
+    assert len({node["function"] for node in actions}) == 36
+    paper_actions = {
+        "plan_paper_search",
+        "search_recent_papers",
+        "search_background_papers",
+        "triage_papers",
+        "assess_paper_coverage",
+        "plan_paper_supplement",
+        "fetch_paper_supplement",
+        "select_paper_full_texts",
+        "fetch_paper_full_text",
+        "read_paper_chunk",
+        "assemble_paper_card",
+        "review_paper_card",
+        "route_paper_card",
+        "revise_paper_card",
+        "finish_papers",
+    }
+    assert paper_actions <= {node["action"] for node in actions}
     assert {"from": "FeedbackTransition", "to": "GuardAction"} in topology["edges"]
     assert topology["futureBinding"] == {
         "future": "research_feedback",

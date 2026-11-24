@@ -41,6 +41,7 @@ def legacy_topic_pipeline(monkeypatch):
             return None
 
     monkeypatch.setattr(query, "_make_reader_session", lambda *args, **kwargs: SkipReader())
+    monkeypatch.setattr(query, "_make_paper_session", lambda *args, **kwargs: None)
 
 
 @pytest.fixture

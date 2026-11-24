@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from sage_vllm_daily.topics.verification import WORKFLOW_SECONDS
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/run_public_research_network.py"
 spec = importlib.util.spec_from_file_location("public_network", SCRIPT)
 network = importlib.util.module_from_spec(spec)
@@ -31,7 +33,8 @@ class PublicResearchNetworkTests(unittest.TestCase):
             values = [item.value if isinstance(item, ast.Constant) else None for item in node.elts]
             if "--timeout-graceful-shutdown" in values:
                 graceful = int(values[values.index("--timeout-graceful-shutdown") + 1])
-        self.assertEqual(graceful, 420)
+        self.assertEqual(graceful, 660)
+        self.assertGreaterEqual(graceful, WORKFLOW_SECONDS + 60)
         self.assertGreaterEqual(network.API_STOP_SECONDS, graceful + 30)
         for filename, section, expected in (
             ("supervisord.conf", "program:research-api", network.API_STOP_SECONDS),

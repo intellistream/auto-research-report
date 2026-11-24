@@ -87,6 +87,9 @@ def main():
         ExitStack() as patches,
     ):
         if args.source_report:
+            # A frozen report is a source replay, not a fresh arXiv discovery
+            # run. Existing paper cards/passages remain part of the input.
+            patches.enter_context(patch.object(query, "_make_paper_session", return_value=None))
             patches.enter_context(
                 patch.object(
                     query,
@@ -185,6 +188,8 @@ def main():
         "researchSynthesis": result["researchSynthesis"],
         "runtime": result["researchProcess"]["runtime"],
         "prCoverage": result["prCoverage"],
+        "paperCoverage": result.get("paperCoverage"),
+        "paperReviewStatus": result.get("paperReview", {}).get("status"),
         "elapsedSeconds": result["researchProcess"]["elapsedSeconds"],
         "modelCalls": len(result["researchProcess"]["modelCalls"]),
         "tokens": sum(call["tokens"] for call in result["researchProcess"]["modelCalls"]),
@@ -194,6 +199,12 @@ def main():
     )
     concise = {key: value for key, value in summary.items() if key != "researchSynthesis"}
     runtime = summary["runtime"]
+    if concise.get("paperCoverage"):
+        concise["paperCoverage"] = {
+            key: summary["paperCoverage"][key]
+            for key in ("status", "recent", "background", "selectedFullTextIds", "stopReason")
+            if key in summary["paperCoverage"]
+        }
     concise["runtime"] = {
         key: runtime[key]
         for key in ("engine", "status", "graphVersion", "nativeFeedback", "steps", "visits")

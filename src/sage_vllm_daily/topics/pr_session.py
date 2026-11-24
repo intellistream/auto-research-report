@@ -114,7 +114,9 @@ class PRSession:
         if workflow.model is None:
             workflow.stop_reason = "model_unavailable"
             return "finish_pr"
-        self.missing = query.assess_evidence(workflow.papers, workflow.pull_requests)
+        self.missing = query.assess_evidence(
+            [] if workflow.pr_only else workflow.papers, workflow.pull_requests
+        )
         if (
             self.missing
             and not self._initial_supplement_stopped
@@ -146,7 +148,7 @@ class PRSession:
         if len(workflow.rounds) >= query.MAX_SUPPLEMENT_ROUNDS:
             return self._supplement_failed("supplement_limit")
         try:
-            broaden = not workflow.papers and not workflow.pull_requests
+            broaden = not workflow.pull_requests and (workflow.pr_only or not workflow.papers)
             terms = query._supplement_terms(
                 self._supplement_proposed, workflow.coverage["searchTerms"], broaden=broaden
             )

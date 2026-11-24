@@ -19,6 +19,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from sage_vllm_daily.config import ModelConfig, research_review_model
 from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
+from sage_vllm_daily.topics.paper_reading import (
+    CARD_PROMPT,
+    CHUNK_PROMPT,
+    PAPER_REVIEW_PROMPT,
+    PAPER_REVISION_PROMPT,
+)
+from sage_vllm_daily.topics.paper_search import PLAN_PROMPT as PAPER_PLAN_PROMPT
 from sage_vllm_daily.topics.pdf import render_pdf
 from sage_vllm_daily.topics.query import (
     PLAN_PROMPT,
@@ -62,6 +69,11 @@ CACHE_VERSION = digest(
         "supplement": SUPPLEMENT_PROMPT,
         "review": REVIEW_PROMPT,
         "revision": REVISION_PROMPT,
+        "paperPlanning": PAPER_PLAN_PROMPT,
+        "paperChunkReading": CHUNK_PROMPT,
+        "paperCard": CARD_PROMPT,
+        "paperCardReview": PAPER_REVIEW_PROMPT,
+        "paperCardRevision": PAPER_REVISION_PROMPT,
     }
 )
 
@@ -89,7 +101,15 @@ def _payload(job):
         "days": job["days"],
         "cached": job.get("cached", False),
     }
-    for field in ("stage", "error", "errorCode", "synthesisStatus", "reviewStatus"):
+    for field in (
+        "stage",
+        "error",
+        "errorCode",
+        "synthesisStatus",
+        "reviewStatus",
+        "prReviewStatus",
+        "paperReviewStatus",
+    ):
         if job.get(field) is not None:
             payload[field] = job[field]
     if job.get("stageHistory"):

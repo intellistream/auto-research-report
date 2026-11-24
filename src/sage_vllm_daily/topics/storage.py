@@ -21,6 +21,7 @@ METADATA_COLUMNS = """
     report_version, synthesis_status, pdf IS NOT NULL AS has_pdf,
     json_extract(report_json, '$.generation.capturedAt') AS generated_at,
     json_extract(report_json, '$.review.status') AS review_status,
+    json_extract(report_json, '$.paperReview.status') AS paper_review_status,
     (SELECT json_group_array(stage) FROM (
         SELECT stage FROM job_stages WHERE job_id=jobs.id ORDER BY sequence
     )) AS stage_history
@@ -78,6 +79,13 @@ def _metadata(row):
             .isoformat()
             .replace("+00:00", "Z")
         )
+    review_status = row["review_status"]
+    if (
+        row["paper_review_status"] is not None
+        and row["paper_review_status"] != "approved"
+        and review_status == "approved"
+    ):
+        review_status = "needs_review"
     return {
         "id": row["id"],
         "query": row["query"],
@@ -97,7 +105,9 @@ def _metadata(row):
         "retryable": bool(row["retryable"]),
         "reportVersion": row["report_version"],
         "synthesisStatus": row["synthesis_status"],
-        "reviewStatus": row["review_status"],
+        "reviewStatus": review_status,
+        "prReviewStatus": row["review_status"],
+        "paperReviewStatus": row["paper_review_status"],
         "hasPdf": bool(row["has_pdf"]),
         "cached": False,
     }
@@ -398,6 +408,10 @@ class ResearchStore:
             report.get("synthesisStatus") == "generated"
             and (review is None or review.get("status") == "approved")
             and (research_synthesis is None or research_synthesis.get("status") == "approved")
+            and (
+                report.get("paperReview") is None
+                or report["paperReview"].get("status") == "approved"
+            )
             and (
                 pr_coverage is None
                 or (

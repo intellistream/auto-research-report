@@ -481,6 +481,7 @@ def _synthesis_sources(coverage, papers, pull_requests, preferred_ids=()):
         ranked = sorted(
             rows,
             key=lambda row: (
+                row.get("readingCard", {}).get("status") == "approved",
                 row["id"] in preferred_ids,
                 _matches(row["title"], terms),
                 row[date_key],
@@ -498,6 +499,15 @@ def _evidence_excerpts(sources):
             "date": row.get("eventAt", row.get("publishedAt")),
             "summary": row["summary"] if "repository" in row else _excerpt(row["summary"], 1050),
         }
+        | (
+            {
+                "evidenceLevel": "论文摘要（全文精读另行验收）",
+                "accessScope": "abstract_only",
+                "period": row.get("period", "recent"),
+            }
+            if "repository" not in row
+            else {}
+        )
         | (
             {"state": row["state"], "event": row["event"], "repository": row["repository"]}
             if "state" in row
@@ -941,6 +951,7 @@ class _ResearchWorkflow:
         self.pr_batches = []
         self.pr_assessments = []
         self.last_reviewed = None
+        self.pr_only = False
 
     def _notify(self, stage):
         self.stage = stage
@@ -951,8 +962,12 @@ class _ResearchWorkflow:
         self.deadline.check()
         prior_ids = {row["id"] for row in [*self.papers, *self.pull_requests]}
         with ThreadPoolExecutor(max_workers=len(self.repositories) + 1) as executor:
-            paper_future = executor.submit(
-                _search_papers, self.client, terms, self.start, self.end, self.deadline
+            paper_future = (
+                None
+                if self.pr_only
+                else executor.submit(
+                    _search_papers, self.client, terms, self.start, self.end, self.deadline
+                )
             )
             pr_futures = [
                 executor.submit(
@@ -967,7 +982,7 @@ class _ResearchWorkflow:
                 )
                 for repo in self.repositories
             ]
-            papers, paper_coverage = paper_future.result()
+            papers, paper_coverage = paper_future.result() if paper_future else ([], None)
             pr_results = [future.result() for future in pr_futures]
         self.coverage["searchTerms"].extend(terms)
         # Freeze each source's first captured excerpt for the entire review cycle.
@@ -980,7 +995,10 @@ class _ResearchWorkflow:
             key=lambda row: row["eventAt"],
             reverse=True,
         )
-        received = [paper_coverage, *(coverage for _, coverage in pr_results)]
+        received = [
+            *([paper_coverage] if paper_coverage else []),
+            *(coverage for _, coverage in pr_results),
+        ]
         previous = {(row["source"], row.get("repository")): row for row in self.coverage["sources"]}
         for row in received:
             old = previous.get((row["source"], row.get("repository")))
@@ -1503,6 +1521,12 @@ def _make_reader_session(*args, **kwargs):
     return ReaderSession(*args, **kwargs)
 
 
+def _make_paper_session(*args, **kwargs):
+    from .paper_session import PaperSession
+
+    return PaperSession(*args, **kwargs)
+
+
 def run_query(
     query: str,
     *,
@@ -1559,14 +1583,18 @@ def run_query(
                 end=end,
                 repositories=repositories,
                 token=token,
-                deadline=Deadline(max_seconds * 0.60),
+                deadline=Deadline(min(216, max_seconds * 0.60)),
                 progress=progress,
             )
             workflow.deadline.expires = min(workflow.deadline.expires, deadline.expires)
             from .feedback_controller import ResearchController
 
             controller = ResearchController(
-                workflow, terms, deadline, reader_factory=_make_reader_session
+                workflow,
+                terms,
+                deadline,
+                reader_factory=_make_reader_session,
+                paper_factory=_make_paper_session,
             )
             try:
                 from .agent_runtime import run_research_graph
@@ -1589,13 +1617,16 @@ def run_query(
         )
         report.update(workflow.receipts())
         report["researchSynthesis"] = controller.research_receipt
+        if controller.paper is not None:
+            report["paperCoverage"] = controller.paper.coverage
+            report["paperReview"] = controller.paper.review_receipt
         report["researchProcess"]["runtime"] = runtime_receipt
         report["researchProcess"]["elapsedSeconds"] = round(time.monotonic() - deadline.started, 3)
         report["researchProcess"]["deadlineSeconds"] = deadline.seconds
-        report["researchProcess"]["version"] = 4
+        report["researchProcess"]["version"] = 5
         if report["researchSynthesis"]["status"] == "approved":
             report["methodology"]["synthesis"] = (
-                "阅读归档作者说明与论文摘要，综合机制、借鉴前提和阅读路线，并单独审查修订。"
+                "论文与PR分开检索验收，分别标明近期/背景和摘要/全文精读范围；综合机制与借鉴前提后独立审稿。"
             )
         else:
             report["limitations"].append(
@@ -1603,6 +1634,20 @@ def run_query(
             )
         if report["review"]["status"] != "approved":
             report["limitations"].append(report["review"]["notice"])
+        if controller.paper is not None:
+            report["methodology"]["scope"] += " 背景论文早于本期窗口，独立列示，不计近期新增。"
+            report["methodology"]["inclusionCriteria"] = [
+                "近期论文：本期首次提交，且独立初筛为机制相关的arXiv候选。",
+                "背景论文：早于本期窗口、与研究问题有明确联系的文献；不因较早就宣称经典。",
+                "工程PR：本期有活动且经独立相关性和证据审查的公开变更。",
+            ]
+            report["limitations"][0] = (
+                "近期论文按本期首次提交筛选；早于窗口的背景文献单列，不计为近期新增。全文获取、文字精读与审稿状态分别记录，图表图像未经视觉复核。"
+            )
+            if report["paperReview"]["status"] != "approved":
+                report["limitations"].append(
+                    "论文全文精读尚未全部通过独立验收；保留实际访问与未完成状态。"
+                )
         model_config = getattr(model, "config", None)
         report["generation"] = {
             "capturedAt": _stamp(end),
