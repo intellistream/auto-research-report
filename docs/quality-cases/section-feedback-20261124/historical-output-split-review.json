@@ -1,0 +1,23 @@
+{
+  "taxonomy_version": "inference-v2",
+  "policy_revision": "stage-role-v5",
+  "source_sha256": "d3410ea7df496a4ba43950ac24c32af4e43103edc301716685e8d221a0d411f3",
+  "source_archive": "docs/quality-cases/section-primary-role-20261104/approval-artifacts.json.gz",
+  "reviewed_at_utc": "2026-11-24T11:32:33.305467+00:00",
+  "annotation_method": "Independent second source-based review of the old output_reclamation case. Original labels and input bytes retained unchanged. Does not replace the complete historical-labels.json adjudication.",
+  "cases": [
+    {
+      "case_id": "2026-11-02-vllm-65037",
+      "section": "output_return",
+      "reason": "主要改动是 Responses API 流式文本逐 delta 累积以降低响应交付的 CPU 复制；清空属性只是原地 append 技术步骤，并非请求完成后释放资源或缓存保留。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65037:body:5a490ab88154",
+          "quote": "Responses API streaming appends each delta to `SimpleContext._accumulated_text` and `SimpleStreamingState.accumulated_text` with `+=` on an attribute, which CPython cannot do in place, so every token copies the whole text so far."
+        }
+      ],
+      "source_input_sha256": "b179c400aa9d185fc33ee3937c6f951581a6cb68b1034173d57a01c75b794f4b",
+      "original_section": "output_reclamation"
+    }
+  ]
+}

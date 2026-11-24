@@ -1,0 +1,24 @@
+{
+  "metrics": {
+    "scope": "Fidelity-only probes without class labels; confirmations are not classification correctness.",
+    "planned": 3,
+    "nonempty_report_content_inputs": 3,
+    "returned": 1,
+    "missing_outputs": 2,
+    "all_non_section_preserved": 1,
+    "prose_preserved": 1,
+    "evidence_preserved": 1,
+    "valid_receipts": 1,
+    "incremental_tokens": 6283,
+    "incremental_seconds": 154.93463259981945
+  },
+  "elapsed_wall_seconds": 67.05377299990505,
+  "run_manifest_sha256": "ce6097f399e0c28c609bec7fe310117c8b5670598c16e5b643a02a51c0852ee2",
+  "scorer_sha256": {
+    "scorer/evaluate_section_feedback.py": "f96e4fc72e698901288d7dcf7f54585c30c48a0f1520ba19a92788ec9a38c268",
+    "scorer/evaluate_section_repair.py": "0c16e377a58062139f10cdda00ebe28488b4792b120c7e752c6b11087528eb81",
+    "scorer/evaluate_report_pair.py": "e59c9b7aa1d95e6338c81c9e12d7cf57f5e243b869d08facda7ade1fc86a63d8",
+    "scorer/seal.py": "5ed98af8024acf15a8cba1067bda518afa3325771524a592646e115859060496"
+  },
+  "ambiguous_reference": "Preregistered null references stay in all-member cost/failure/preservation totals and have separate confirmation outcomes; no class accuracy is assigned to the three prose probes."
+}

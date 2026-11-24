@@ -1,0 +1,35 @@
+{
+  "reviewed_at_utc": "2026-11-24T11:53:11.271217+00:00",
+  "reviewer": "independent audit_latest agent",
+  "all_passed": true,
+  "checks": {
+    "parent_complete": true,
+    "mechanism_not_started": true,
+    "parent_manifest_hash": true,
+    "ledger_frozen_hash": true,
+    "all_53_once": true,
+    "identities_equal_parent_roster": true,
+    "frozen_src_matches_parent": true,
+    "frozen_source_hashes": true,
+    "frozen_driver_hashes": true,
+    "configuration_equal_parent": true,
+    "eligible_cases_equal_plan": true,
+    "independent_baseline_only_reselection_equal": true,
+    "helpers_imported_from_frozen_driver": true
+  },
+  "selection_counts": {
+    "initial_empty_placement": 7,
+    "auditor_supported_candidate": 30,
+    "all_source_checked_baseline_rejections": 16
+  },
+  "eligible": 16,
+  "total_baseline_roster": 53,
+  "driver_dependencies": {
+    "paired": "H:\\AppDataMigrate\\Admin\\AppData\\Local\\OpenAI-Profiles\\personal\\codex-home\\worktrees\\issue29-section-feedback\\auto-research-report\\outputs\\issue29-feedback-mechanism-20261124\\driver\\evaluate_section_feedback.py",
+    "repair": "H:\\AppDataMigrate\\Admin\\AppData\\Local\\OpenAI-Profiles\\personal\\codex-home\\worktrees\\issue29-section-feedback\\auto-research-report\\outputs\\issue29-feedback-mechanism-20261124\\driver\\evaluate_section_repair.py",
+    "HTTPArchive": "H:\\AppDataMigrate\\Admin\\AppData\\Local\\OpenAI-Profiles\\personal\\codex-home\\worktrees\\issue29-section-feedback\\auto-research-report\\outputs\\issue29-feedback-mechanism-20261124\\driver\\evaluate_report_pair.py"
+  },
+  "frozen_manifest_sha256": "aaa8cc5f0e197d5660fa7a1d087d07105091d71345ce365ebacf2cfdd681b956",
+  "selection_ledger_sha256": "c4fe2d368107f087ce542c4289ca5bfef11e87e25e845fb32b9b0e545f0ec57e",
+  "scope": "Read-only audit of frozen mechanism inputs plus a baseline-only selection recomputation into a temporary directory. No new-arm outcomes or labels used for selection; no model/network requests or frozen-source edits."
+}

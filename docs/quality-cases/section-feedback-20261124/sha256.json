@@ -1,0 +1,30 @@
+{
+  "paired-artifacts.json.gz": {
+    "sha256": "a8f2a2225cb219fefafe21762deb92e93b356f1730b4860bc3674566ba4c3917",
+    "files": 949
+  },
+  "prose-artifacts.json.gz": {
+    "sha256": "95f24e28e39d9eff3f9d8593b790047556bc0bce296ffbe26777fe8976954fc8",
+    "files": 281
+  },
+  "mechanism-artifacts.json.gz": {
+    "sha256": "0f8f6ce3395d5a8d53ed42547699b754fc45f3a5baa25d05944ff61ab3adb232",
+    "files": 637
+  },
+  "guard-replay-artifacts.json.gz": {
+    "sha256": "367300b0da044a932a656551ab1201017a0c0f1dfef533a986471af09913592d",
+    "files": 1059
+  },
+  "guard-replay-v1-artifacts.json.gz": {
+    "sha256": "647883bade4b6e3de914833b547368fb7ca3979944920caec2bf336382982042",
+    "files": 1057,
+    "status": "superseded",
+    "reason": "Initial replay driver looked for a sibling helper it did not copy, so it could import identical live helpers. Replaced by isolated v2 replay; original bytes retained."
+  },
+  "guard-replay-v2-integrated-artifacts.json.gz": {
+    "sha256": "b517b2e11c2775364eab2fc833026873c48968b7fbf80e4c38750a0129042da9",
+    "files": 1059,
+    "status": "supplementary_integrated_tree",
+    "reason": "Cold offline replay passed; full new source tree also included previously merged issue38 fixes and formatting. Primary v3 uses the original dependency tree with only the final section module replaced."
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "reviewed_at_utc": "2026-11-24T12:17:15.371616+00:00",
+  "reviewer": "independent audit_latest agent",
+  "final_replay_version": "v3-controlled-guard-only-source",
+  "all_passed": true,
+  "checks": {
+    "replay_manifest_completed": true,
+    "replay_artifacts_unchanged": true,
+    "original_live_manifests_still_match": true,
+    "only_section_guard_source_changed": true,
+    "source_old_unchanged": true,
+    "classifier_prompt_bytes_unchanged": true,
+    "old_independent_replay_matches_published": true,
+    "new_independent_replay_matches_published": true,
+    "published_package_matches_v3_hash": true,
+    "checkpoint_fixture_and_final_code_committed": true
+  },
+  "jobs": 141,
+  "old_jobs": 69,
+  "new_jobs": 72,
+  "recorded_model_attempts": 189,
+  "guard_transitions": 7,
+  "changed_source_files": [
+    "src/sage_vllm_daily/agents/section.py"
+  ],
+  "ambient_sensitive_env_names_removed_count": 3,
+  "model_credentials_resolver_hard_disabled": true,
+  "socket_and_DNS_hard_disabled": true,
+  "committed_fixture_checks": {
+    "docs/quality-cases/section-feedback-20261124/prose-artifacts.json.gz": true,
+    "tests/test_section_failure_checkpoint.py": true,
+    "src/sage_vllm_daily/agents/section.py": true
+  },
+  "published_artifact_sha256": "367300b0da044a932a656551ab1201017a0c0f1dfef533a986471af09913592d",
+  "scope": "Independent execution of both frozen v3 replay workers on cold temporary copies, with ambient model/key/token/secret/credential env removed, personal_api_key resolvers and socket.connect/getaddrinfo hard-disabled. Exact request hash/body, attempt/HTTP counts, spent tokens, final/error and guard-only assertions executed by frozen driver. No network/model calls, frozen-source edits or changes to original live evidence.",
+  "interpretation": "Conditional deterministic guard replay, not new live accuracy. Original adverse 32-call mechanism result remains preserved; guard prevents unsupported null replacement from erasing an existing unconfirmed candidate."
+}
