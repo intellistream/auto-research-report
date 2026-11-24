@@ -14,7 +14,7 @@ from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.daily_report.prose import PROSE_FIELDS
 
 MAX_SUPPLEMENT_ROUNDS = 2
-WORKFLOW_SECONDS = 600
+WORKFLOW_SECONDS = 720
 PR_REVIEW_BATCH_SIZE = 1
 PR_REVIEW_WORKERS = 3
 GAP_REVIEW_CONTEXT_LIMIT = 6

@@ -45,7 +45,7 @@ PAPER_ACTIONS = frozenset(
         "finish_papers",
     }
 )
-PAPER_SECONDS = 420
+PAPER_SECONDS = 480
 MAX_PAPER_SUPPLEMENTS = 2
 MAX_FULL_TEXTS = 2
 

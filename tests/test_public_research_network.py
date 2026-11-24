@@ -33,7 +33,7 @@ class PublicResearchNetworkTests(unittest.TestCase):
             values = [item.value if isinstance(item, ast.Constant) else None for item in node.elts]
             if "--timeout-graceful-shutdown" in values:
                 graceful = int(values[values.index("--timeout-graceful-shutdown") + 1])
-        self.assertEqual(graceful, 660)
+        self.assertEqual(graceful, 780)
         self.assertGreaterEqual(graceful, WORKFLOW_SECONDS + 60)
         self.assertGreaterEqual(network.API_STOP_SECONDS, graceful + 30)
         for filename, section, expected in (

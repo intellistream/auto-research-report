@@ -86,7 +86,7 @@ def main():
             "--timeout-keep-alive",
             "5",
             "--timeout-graceful-shutdown",
-            "660",
+            "780",
         ],
     )
 
