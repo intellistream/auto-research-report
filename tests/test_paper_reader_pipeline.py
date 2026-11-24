@@ -8,19 +8,20 @@ from test_paper_evidence_refresh import paper_with_search_evidence
 from test_production_daily_report import Generator
 
 from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
-from sage_vllm_daily.daily_report.generation import ModelGenerator
+from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
 from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
 from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
 from sage_vllm_daily.retrieval.contracts import Window
 
 
 class PaperGenerator(Generator, ModelGenerator):
-    def __init__(self, *, verified=True):
+    def __init__(self, *, verified=True, relation_verdict="supported"):
         Generator.__init__(self)
         self.fallbacks = []
         self.reader_summary_review = None
         self.source_bound_overview = False
         self.verified = verified
+        self.relation_verdict = relation_verdict
         self.order = []
         self.plan = {"synthetic": "source-bound plan sentinel"}
 
@@ -69,13 +70,42 @@ class PaperGenerator(Generator, ModelGenerator):
         )
         return fields, receipt
 
+    def audit_paper_relations(self, card_id, fields, sources):
+        from sage_vllm_daily.daily_report.relation_audit import DIMENSIONS, bind_relation_audit
+
+        self.order.append("relations")
+        if self.relation_verdict == "invalid":
+            from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
+
+            raise RelationAuditError("paper_relation_invalid_response")
+        _, catalog = review_passages(sources)
+        reply = {
+            key: {
+                "verdict": self.relation_verdict,
+                "display_field": field,
+                "source_quote": next(iter(catalog.values()))["quote"],
+                "citations": [next(iter(catalog))],
+                "reason": "Synthetic checked relationship",
+            }
+            for key, field in DIMENSIONS.items()
+        }
+        return bind_relation_audit(reply, fields, sources, catalog)
+
 
 @pytest.mark.parametrize(
-    "approved,verified,plan_failure",
-    [(True, True, False), (True, False, False), (False, True, False), (True, True, True)],
+    "approved,verified,plan_failure,relation_verdict",
+    [
+        (True, True, False, "supported"),
+        (True, False, False, "supported"),
+        (False, True, False, "supported"),
+        (True, True, True, "supported"),
+        (True, True, False, "contradicted"),
+        (True, True, False, "not_established"),
+        (True, True, False, "invalid"),
+    ],
 )
 def test_direct_paper_reader_requires_approval_and_verified_prose(
-    tmp_path, monkeypatch, approved, verified, plan_failure
+    tmp_path, monkeypatch, approved, verified, plan_failure, relation_verdict
 ):
     paper, _ = paper_with_search_evidence()
     if approved:
@@ -93,7 +123,7 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
         request=SimpleNamespace(window=Window.for_day(day)), records=[], materials=[]
     )
     monkeypatch.setattr("sage_vllm_daily.retrieval.storage.replay_collection", lambda _: collection)
-    generator = PaperGenerator(verified=verified)
+    generator = PaperGenerator(verified=verified, relation_verdict=relation_verdict)
     if plan_failure:
 
         def fail_plan(*args):
@@ -125,9 +155,23 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
         assert saved["next_action"] == "repair_evidence_plan"
         assert generator.order == ["plan"]
         assert not (output / "report.docx").exists()
+    elif approved and verified and relation_verdict != "supported":
+        with pytest.raises(DailyReportFailed):
+            run()
+        saved = json.loads((output / "manifest.json").read_bytes())
+        assert saved["review_status"] == "needs_review"
+        assert saved["next_action"] == "review_paper_relations"
+        assert generator.order == ["plan", "draft", "audit", "relations"]
+        assert not (output / "report.docx").exists()
+        if relation_verdict != "invalid":
+            reviews = json.loads((output / "reader-delivery.json").read_bytes())
+            assert reviews[paper.card_id]["receipt"]["status"] == "needs_revision"
+            assert (
+                reviews[paper.card_id]["receipt"]["paper_relations"]["status"] == "needs_revision"
+            )
     elif approved and verified:
         run()
-        assert generator.order == ["plan", "draft", "audit"]
+        assert generator.order == ["plan", "draft", "audit", "relations"]
         manifest = json.loads((output / "manifest.json").read_bytes())
         assert manifest["handoff_mode"] == "paper_source_bound_reader"
         assert manifest["reader_delivery"]["verified"] == 1
@@ -145,6 +189,38 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
             reader_checkpoint=output,
         )
         assert cached.order == []
+        frozen = json.loads((output / "responses.json").read_bytes())
+        del frozen["reader_delivery"][paper.card_id]["receipt"]["paper_relations"]
+        with pytest.raises(DailyReportFailed):
+            run_daily_report(
+                source,
+                tmp_path / "legacy-replay",
+                ReplayGenerator(frozen),
+                day=day,
+                source_collection_path=archive,
+                collection_complete=True,
+                direct_reader_writing=True,
+            )
+        failed = json.loads((tmp_path / "legacy-replay" / "manifest.json").read_bytes())
+        assert failed["error_code"] == "paper_relation_missing_receipt"
+        assert failed["next_action"] == "review_paper_relations"
+        # Old verified receipts predate this gate and must undergo the new audit.
+        checkpoint = output / "reader-delivery.json"
+        reviews = json.loads(checkpoint.read_bytes())
+        del reviews[paper.card_id]["receipt"]["paper_relations"]
+        checkpoint.write_text(json.dumps(reviews), encoding="utf-8")
+        refreshed = PaperGenerator()
+        run_daily_report(
+            source,
+            tmp_path / "refreshed",
+            refreshed,
+            day=day,
+            source_collection_path=archive,
+            collection_complete=True,
+            direct_reader_writing=True,
+            reader_checkpoint=output,
+        )
+        assert refreshed.order == ["plan", "audit", "relations"]
     else:
         with pytest.raises(DailyReportFailed, match="reader_projection" if approved else "input"):
             run()
@@ -166,4 +242,4 @@ def test_direct_paper_reader_requires_approval_and_verified_prose(
                 direct_reader_writing=True,
                 reader_checkpoint=output,
             )
-            assert retried.order == ["plan", "draft", "audit"]
+            assert retried.order == ["plan", "draft", "audit", "relations"]

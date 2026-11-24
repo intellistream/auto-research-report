@@ -310,6 +310,15 @@ class ReaderEvidence(Contract):
     boundary: EvidenceFact | None
 
 
+class CitationPatch(Contract):
+    kind: Literal["result", "boundary"]
+    citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
+
+
+class CitationRepair(Contract):
+    repairs: list[CitationPatch] = Field(min_length=1, max_length=2)
+
+
 class ReaderReviewProtocol(ValueError):
     """Stable diagnostic without model response text."""
 
@@ -467,6 +476,30 @@ def reader_evidence_number_gaps(reply, sources, *, catalog):
                 }
             )
     return gaps
+
+
+def bind_reader_citation_repair(reply, previous, sources, *, catalog):
+    """Repair only citations on facts with diagnosed numeric gaps, then rebind all facts."""
+    try:
+        repair = CitationRepair.model_validate(reply)
+    except ValueError:
+        raise ReaderReviewProtocol("reader_citation_repair_shape") from None
+    required = {
+        gap["kind"] for gap in reader_evidence_number_gaps(previous, sources, catalog=catalog)
+    }
+    if (
+        not required
+        or len(repair.repairs) != len(required)
+        or {r.kind for r in repair.repairs} != required
+    ):
+        raise ReaderReviewProtocol("reader_citation_repair_scope")
+    patched = ReaderEvidence.model_validate(previous).model_dump()
+    for row in repair.repairs:
+        refs = list(dict.fromkeys([*patched[row.kind]["citations"], *row.citations]))
+        if len(refs) > 8:
+            raise ReaderReviewProtocol("reader_citation_repair_budget")
+        patched[row.kind]["citations"] = refs
+    return bind_reader_evidence(patched, sources, catalog=catalog)
 
 
 def validate_reader_evidence(evidence, sources):
@@ -1909,6 +1942,12 @@ def bind_reader_review(
 def replay_reader_review(
     receipt, fields, sources, *, current_provenance_check=False, headline_actions=False
 ):
+    if "paper_relations" in receipt:
+        from sage_vllm_daily.daily_report.relation_audit import validate_relation_audit
+
+        relation = validate_relation_audit(receipt["paper_relations"], fields, sources)
+        if receipt["status"] == "verified" and relation["status"] != "verified":
+            raise ValueError("Reader review has unresolved paper relationships")
     if receipt["status"] == "verified" and paper_relation_issues(fields, sources):
         raise ValueError("Reader review checkpoint conflicts with source relationships")
     if (

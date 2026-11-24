@@ -2282,7 +2282,7 @@ def test_reader_evidence_plan_matches_worded_decline_to_a_signed_percentage():
 @pytest.mark.parametrize("bad", ["number", "json"])
 def test_reader_evidence_planner_reextracts_once_with_binding_feedback(monkeypatch, bad):
     generator = ModelGenerator(None)
-    sources = {"paper": "Kernel latency fell from 30.4 us to 24.0 us."}
+    sources = {"paper": "Kernel latency fell from 30.4 us to 24.0 us.\n\nThe GPU was H100."}
     good = {
         "result": {
             "scope": "component",
@@ -2292,12 +2292,16 @@ def test_reader_evidence_planner_reextracts_once_with_binding_feedback(monkeypat
         "boundary": None,
     }
     malformed = json.loads(json.dumps(good))
-    malformed["result"]["fact"] = "算子耗时从30.4降至4.0微秒。"
+    malformed["result"]["citations"] = ["p2"]
     calls = []
 
     def generate(prompt, payload, identity, **kwargs):
         calls.append(payload)
-        assert prompt == "reader_evidence_plan"
+        assert prompt == (
+            "reader_citation_repair"
+            if bad == "number" and len(calls) == 2
+            else "reader_evidence_plan"
+        )
         assert "主实验" in kwargs["correction"] and "消融" in kwargs["correction"]
         if len(calls) == 1:
             assert list(payload) == ["sources"]
@@ -2312,18 +2316,27 @@ def test_reader_evidence_planner_reextracts_once_with_binding_feedback(monkeypat
         assert sources["paper"] not in kwargs["correction"]
         if bad == "number":
             assert payload["number_gaps"] == [
-                {"kind": "result", "missing_numbers": ["4"], "citations": ["p1"]}
+                {
+                    "kind": "result",
+                    "missing_numbers": ["24", "30.4"],
+                    "citations": ["p2"],
+                    "candidate_citations": ["p1"],
+                }
             ]
-            assert '"missing_numbers": ["4"]' in kwargs["correction"]
+            assert '"missing_numbers": ["24", "30.4"]' in kwargs["correction"]
         else:
             assert "number_gaps" not in payload
-        return json.dumps(good)
+        return json.dumps(
+            {"repairs": [{"kind": "result", "citations": ["p1"]}]} if bad == "number" else good
+        )
 
     monkeypatch.setattr(generator, "_generate", generate)
     evidence = generator.plan_reader_evidence("paper", sources)
     assert len(calls) == 2
     assert evidence["key_facts"][0]["fact"] == good["result"]["fact"]
-    assert evidence["key_facts"][0]["citations"][0]["quote"] == sources["paper"]
+    assert sources["paper"].split("\n\n")[0] in {
+        ref["quote"] for ref in evidence["key_facts"][0]["citations"]
+    }
 
 
 def test_reader_evidence_planner_does_not_accept_or_repair_a_second_bad_plan(monkeypatch):
@@ -2332,6 +2345,8 @@ def test_reader_evidence_planner_does_not_accept_or_repair_a_second_bad_plan(mon
 
     def generate(prompt, payload, identity, **kwargs):
         calls.append(payload)
+        if len(calls) == 2:
+            return json.dumps({"repairs": [{"kind": "result", "citations": ["p1"]}]})
         return json.dumps(
             {
                 "result": {"scope": "component", "fact": "耗时降至4.0微秒。", "citations": ["p1"]},

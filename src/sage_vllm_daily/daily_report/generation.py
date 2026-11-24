@@ -784,9 +784,53 @@ class ModelGenerator:
             self.fallbacks.append({"stage": "reader-entry:" + card_id, "unresolved": feedback})
         return accepted
 
+    def audit_paper_relations(self, card_id, fields, sources):
+        from sage_vllm_daily.daily_report.reader_delivery import review_passages
+        from sage_vllm_daily.daily_report.relation_audit import (
+            RelationAuditError,
+            bind_relation_audit,
+        )
+
+        passages, catalog = review_passages(sources)
+        raw = self._generate(
+            "reader_relations",
+            {"fields": fields, "sources": passages},
+            "paper-relations:" + card_id,
+            require_json=True,
+            role="review",
+        )
+        try:
+            receipt = bind_relation_audit(json.loads(raw), fields, sources, catalog)
+            from sage_vllm_daily.daily_report.paper_relations import paper_relation_findings
+
+            for dimension, note in paper_relation_findings(fields, sources).items():
+                refs = [
+                    ref
+                    for ref in catalog.values()
+                    if dimension in paper_relation_findings(fields, {"passage": ref["quote"]})
+                ]
+                if refs:
+                    receipt.setdefault("rule_overrides", {})[dimension] = {
+                        "model_verdict": receipt["checks"][dimension]["verdict"],
+                        "reason": note,
+                    }
+                    receipt["checks"][dimension].update(
+                        verdict="contradicted",
+                        reason=note,
+                        citations=refs[:8],
+                        source_quote=refs[0]["quote"],
+                    )
+                    receipt["status"] = "needs_revision"
+            return receipt
+        except RelationAuditError:
+            raise
+        except ValueError:
+            raise RelationAuditError("paper_relation_invalid_response") from None
+
     def plan_reader_evidence(self, card_id, source_texts):
         from sage_vllm_daily.daily_report.reader_delivery import (
             ReaderReviewProtocol,
+            bind_reader_citation_repair,
             bind_reader_evidence,
             reader_evidence_number_gaps,
             review_passages,
@@ -801,8 +845,9 @@ class ModelGenerator:
             "涉及消融时逐行核对保留和去除的对象；一行只写去掉一个步骤，不能补成同时去掉其他步骤。"
         )
         for attempt in range(2):
+            repair_citations = bool(attempt and payload.get("number_gaps"))
             raw = self._generate(
-                "reader_evidence_plan",
+                "reader_citation_repair" if repair_citations else "reader_evidence_plan",
                 payload,
                 "reader-evidence-plan:" + card_id + (":retry" if attempt else ""),
                 require_json=True,
@@ -812,6 +857,10 @@ class ModelGenerator:
             reply = raw
             try:
                 reply = json.loads(raw)
+                if repair_citations:
+                    return bind_reader_citation_repair(
+                        reply, payload["previous_plan"], source_texts, catalog=catalog
+                    )
                 return bind_reader_evidence(reply, source_texts, catalog=catalog)
             except (json.JSONDecodeError, ReaderReviewProtocol) as error:
                 code = (
@@ -846,9 +895,13 @@ class ModelGenerator:
                     }
                 guidance += (
                     "\nprevious_plan未通过程序的原文绑定，validation_error给出具体错误代码。"
-                    "从同一原文重新提取并完整返回计划；核对每项事实与全部引用，不猜数字、不删除核验。"
-                    "number_gaps若存在，列出了所属事实、当前引用及在这些引用中未找到的数值；"
-                    "重新查原文确认支持它的段落或撤下无依据事实，不能只原样重发上一稿。"
+                    "核对每项事实与全部引用，不猜数字、不删除核验。"
+                )
+                guidance += (
+                    "number_gaps列出所属事实、当前引用和未找到的数值；本次仅返回repairs引用补丁，"
+                    "不得修改fact、scope或未报错项。找不到支持原文时返回空citations，停止并交由人工处理。"
+                    if payload.get("number_gaps")
+                    else "从同一原文重新提取并完整返回计划。"
                 )
                 diagnostic = {
                     "validation_error": code

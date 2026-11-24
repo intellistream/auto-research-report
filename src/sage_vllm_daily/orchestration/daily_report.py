@@ -522,6 +522,14 @@ def run_daily_report(
                 try:
                     if record["receipt"]["status"] != "verified":
                         return None
+                    from sage_vllm_daily.schemas import is_paper_source
+
+                    if (
+                        direct_reader_writing
+                        and is_paper_source(original_cards.get(card_id))
+                        and "paper_relations" not in record["receipt"]
+                    ):
+                        return None
                     fields = record["final"]
                     replay_reader_review(
                         record["receipt"],
@@ -656,6 +664,33 @@ def run_daily_report(
                         if evidence is not None
                         else audit_reader(card_id, fields, sources)
                     )
+                from sage_vllm_daily.schemas import is_paper_source
+
+                if (
+                    direct_reader_writing
+                    and is_paper_source(original_cards.get(card_id))
+                    and receipt["status"] == "verified"
+                ):
+                    from sage_vllm_daily.daily_report.relation_audit import (
+                        DIMENSIONS,
+                        RelationAuditError,
+                        validate_relation_audit,
+                    )
+
+                    relation = receipt.get("paper_relations")
+                    if relation is None:
+                        if not isinstance(generator, ModelGenerator):
+                            raise RelationAuditError("paper_relation_missing_receipt")
+                        relation = generator.audit_paper_relations(card_id, final, sources)
+                    validate_relation_audit(relation, final, sources)
+                    receipt["paper_relations"] = relation
+                    if relation["status"] != "verified":
+                        receipt["status"] = "needs_revision"
+                        for key, check in relation["checks"].items():
+                            if check["verdict"] != "supported":
+                                field = DIMENSIONS[key]
+                                receipt["fields"][field]["ok"] = False
+                                receipt["fields"][field]["note"] = check["reason"]
                 responses["reader_delivery"][card_id] = {
                     "draft_sha256": reader_source_hash(fields),
                     "final": final,
@@ -711,6 +746,13 @@ def run_daily_report(
                 raise ValueError("Reader prose could not be sourced for all displayed entries")
             if unverified:
                 manifest["semantic_quality"] = "reader_entries_need_review"
+                if any(
+                    entry["receipt"].get("paper_relations", {}).get("status") == "needs_revision"
+                    for entry in responses["reader_delivery"].values()
+                ):
+                    from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
+
+                    raise RelationAuditError("paper_relations_unverified")
                 raise ReportCheckFailed(
                     "direct_reader_verification_incomplete", {"entries": unverified}
                 )
@@ -1084,6 +1126,12 @@ def run_daily_report(
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__
         from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
+        from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
+
+        if isinstance(error, RelationAuditError):
+            manifest["review_status"] = "needs_review"
+            manifest["error_code"] = str(error)
+            manifest["next_action"] = "review_paper_relations"
 
         if isinstance(error, ReaderReviewProtocol):
             manifest["review_status"] = "needs_review"
@@ -1094,7 +1142,7 @@ def run_daily_report(
             )
             manifest["next_action"] = (
                 "repair_evidence_plan"
-                if str(error).startswith("reader_evidence_")
+                if str(error).startswith(("reader_evidence_", "reader_citation_repair_"))
                 else "review_reader_entry"
             )
         from pydantic import ValidationError

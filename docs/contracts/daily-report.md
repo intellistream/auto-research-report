@@ -56,6 +56,10 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 ## 输出
 
+论文 `--direct-reader-writing` 的来源核对回执新增 `paper_relations`，内部策略版本为 `paper-relations/1`，不改变 Card、阶段交接或报告信封版本。回执绑定 `source_sha256`、`fields_sha256`，包含 `sequence`、`attribution`、`comparison` 三项。每项保存完整 `display_quote`、精确 `source_quote`、带原文偏移的 `citations`、理由和 `supported / contradicted / not_established` 判定；后两项均使关系回执为 `needs_revision` 并阻止成稿。已知来源规则覆盖模型结论时，`rule_overrides` 单列模型原判和规则理由，不把规则命中算成模型成功识别。
+
+旧论文直接写作检查点缺少该回执须重新核对，显式响应重放则明确拒绝；来源、稿件或原文定位改变时拒绝旧回执。失败 manifest 标记 `needs_review`，`review_paper_relations` 指向待处理的关系核对；证据计划和引用补丁绑定失败则使用 `repair_evidence_plan`。这些是诊断产物，不增加自动发布行为。
+
 `report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose、entry_titles 和 pending_prose，分别保存正文润色、独立标题及待核查字段的最终替换。分组与归纳保存复核后结果，全部绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
 
 最终输出 Markdown、原生可编辑 Word、flow.svg/png；程序核对文本、链接、字体声明、图图片字节及编号。页面排版由开发验证另外渲染检查，运行时记为 not_checked_by_runtime。成功状态 completed_program_checks 仅表示程序检查完成，始终记录 semantic_quality=not_assessed；待处理、正文失败和标题失败分别记录。未包含自动发布或周期任务。
