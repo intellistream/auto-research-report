@@ -22,8 +22,7 @@ REPOSITORY = "ssh://git@ssh.github.com:443/intellistream/auto-research-report-ru
 ENDPOINT = re.compile(r"https://[a-z0-9]+(?:-[a-z0-9]+)*\.trycloudflare\.com")
 _BANNER_BORDER = "+" + "-" * 92 + "+"
 _BANNER_TITLE = (
-    "|  Your quick Tunnel has been created! Visit it at "
-    "(it may take some time to be reachable):  |"
+    "|  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |"
 )
 _BANNER_START = re.compile(
     r"(?P<timestamp>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) INF "

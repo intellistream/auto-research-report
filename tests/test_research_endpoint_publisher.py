@@ -28,7 +28,12 @@ def banner(endpoint, stamp="2026-11-23T06:05:14Z"):
         "|  Your quick Tunnel has been created! Visit it at "
         "(it may take some time to be reachable):  |"
     )
-    return "\n".join(prefix + line for line in (border, title, "|  " + endpoint.ljust(90) + "|", border)) + "\n"
+    return (
+        "\n".join(
+            prefix + line for line in (border, title, "|  " + endpoint.ljust(90) + "|", border)
+        )
+        + "\n"
+    )
 
 
 def git(directory, *arguments, input=None):
@@ -172,7 +177,9 @@ def test_actual_cloudflared_startup_box_is_recognized(tmp_path):
         "2026-11-23T06:05:14Z INF +--------------------------------------------------------------------------------------------+\n",
         encoding="utf-8",
     )
-    assert publisher.log_endpoint(log) == "https://happens-reconstruction-cook-lots.trycloudflare.com"
+    assert (
+        publisher.log_endpoint(log) == "https://happens-reconstruction-cook-lots.trycloudflare.com"
+    )
 
 
 @pytest.mark.parametrize(
@@ -187,7 +194,9 @@ def test_actual_cloudflared_startup_box_is_recognized(tmp_path):
         banner(FOREIGN).replace(" INF ", " ERR "),
         "".join("requestURI=" + line + "\n" for line in banner(FOREIGN).splitlines()),
         banner(FOREIGN).replace("\n", "\\n"),
-        banner(FOREIGN).replace("2026-11-23T06:05:14Z INF |  https", "2026-11-23T06:05:15Z INF |  https"),
+        banner(FOREIGN).replace(
+            "2026-11-23T06:05:14Z INF |  https", "2026-11-23T06:05:15Z INF |  https"
+        ),
         banner(FOREIGN + "/readyz"),
         banner('"' + FOREIGN + '"'),
         banner("requestURI=" + FOREIGN),
@@ -260,7 +269,9 @@ def test_untrusted_error_address_is_neither_probed_nor_published(configured, mon
 
 
 @pytest.mark.parametrize("legacy_source", [None, "legacy-regex"])
-def test_unverified_legacy_candidate_is_ignored_without_a_real_box(configured, legacy_source, monkeypatch):
+def test_unverified_legacy_candidate_is_ignored_without_a_real_box(
+    configured, legacy_source, monkeypatch
+):
     service, remote, _, _ = configured
     service.once()
     tip = git(remote, "rev-parse", "main")
