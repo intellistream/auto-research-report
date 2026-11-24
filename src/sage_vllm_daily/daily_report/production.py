@@ -170,7 +170,16 @@ def _reconciled_plan(rows, receipts, ledger_rows):
         selection = (
             ReportSelection.model_validate(raw_selection) if raw_selection is not None else None
         )
-        if selection != receipt.report_selection:
+        # Response IDs are local to each archive; collection rebinds the plan's
+        # citations while retaining the exact source field, quote and digest.
+        comparison = {"evidence": {"response_id"}}
+        planned = selection.model_dump(exclude=comparison) if selection is not None else None
+        archived = (
+            receipt.report_selection.model_dump(exclude=comparison)
+            if receipt.report_selection is not None
+            else None
+        )
+        if planned != archived:
             raise ValueError("Search plan report selection disagrees with the archived receipt")
         reconciled[record_id] = row
     return reconciled
@@ -215,34 +224,44 @@ def merged_pr_inventory(collection, root, snapshot, screening=()):
         key = (entry.repository, entry.number)
         event = events.get(key)
         receipt = receipts.get(entry.record_id)
-        excluded = entry.disposition == "screened_out"
-        reason = receipt.reason if excluded and receipt is not None else None
+        policy_excluded = entry.disposition == "screened_out"
+        excluded = policy_excluded and receipt is not None and receipt.excludes
+        legacy_exclusion = policy_excluded and not excluded
+        reason = receipt.reason if excluded else None
         selection = receipt.report_selection if receipt else None
         if excluded and selection is not None and selection.status == "duplicate":
             reason = selection.reason
         if excluded and receipt is not None and receipt.shortlist is not None:
             status = "候补待核" if receipt.shortlist.status == "reserve" else "暂不取材"
             reason = f"高价值初选（{status}）：{receipt.shortlist.reason}"
+        if receipt is None:
+            verified_screening = None
+        elif receipt.outcome != "judged":
+            verified_screening = "uncertain"
+        else:
+            verified_screening = receipt.verdict
+        if entry.disposition == "failed":
+            issue = f"PR 详情采集失败（{entry.failure}）"
+        elif entry.disposition == "budget_stopped":
+            issue = "采集预算中断，未完成详情或扇出"
+        elif legacy_exclusion:
+            issue = "历史或策略筛选排除，缺少已验证的相关性依据"
+        elif receipt is not None and receipt.outcome != "judged":
+            issue = f"相关性初筛未验证（{receipt.outcome}），保留候选"
+        elif event is None and not excluded:
+            issue = "合入事件未在详情中核实"
+        elif _conflict(entry):
+            issue = "搜索索引与PR详情合入时间不一致；以详情为准"
+        else:
+            issue = None
         inventory[key] = PRCandidate(
             repository=entry.repository,
             pr_number=entry.number,
             title=entry.title or f"PR #{entry.number}",
             event_id=entry.record_id if event else None,
-            screening=None if entry.screening == "not_screened" else entry.screening,
+            screening=verified_screening,
             exclusion_reason=reason,
-            source_issue=(
-                f"PR 详情采集失败（{entry.failure}）"
-                if entry.disposition == "failed"
-                else "采集预算中断，未完成详情或扇出"
-                if entry.disposition == "budget_stopped"
-                else "缺少原筛选回执，需核查排除依据"
-                if excluded and not reason
-                else "合入事件未在详情中核实"
-                if event is None and not excluded
-                else "搜索索引与PR详情合入时间不一致；以详情为准"
-                if _conflict(entry)
-                else None
-            ),
+            source_issue=issue,
         )
     return list(inventory.values())
 
@@ -278,7 +297,7 @@ def report_diagnostics(collection, root, screening=()):
             parts.append(f"详情采集失败：{entry.failure}")
         if entry.budget_stopped:
             parts.append("采集预算中断，未完成该候选")
-        if receipt is not None and receipt.verdict == "irrelevant":
+        if receipt is not None and receipt.verdict == "irrelevant" and receipt.relevance_excludes:
             parts.append(f"相关性排除：{receipt.reason}")
         elif receipt is not None and receipt.shortlist is not None and receipt.excludes:
             status = "候补待核" if receipt.shortlist.status == "reserve" else "暂不取材"
@@ -286,9 +305,13 @@ def report_diagnostics(collection, root, screening=()):
         elif receipt is not None and receipt.excludes and receipt.report_selection is not None:
             parts.append(f"往期重复：{receipt.report_selection.reason}")
         elif entry.disposition == "screened_out":
-            parts.append("候选筛选器排除，归档中没有相关性回执")
+            parts.append(
+                "历史或策略筛选排除（未验证本版本相关性依据）"
+                if receipt is not None
+                else "候选筛选器排除，归档中没有相关性回执"
+            )
         elif receipt is not None:
-            parts.append(f"相关性判定：{receipt.verdict}")
+            parts.append(f"相关性判定：{receipt.verdict}（{receipt.outcome}）")
         if entry.record_id in plan:
             parts.append("外部筛选计划一致")
         rows.append(

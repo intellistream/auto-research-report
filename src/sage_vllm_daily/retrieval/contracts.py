@@ -163,10 +163,12 @@ class ScreeningReceipt(Contract):
         if (
             self.verdict == "irrelevant"
             and self.relevance_excludes
-            and not self.citations
             and not self.policy_version.startswith("custom-")
         ):
-            raise ValueError("A judged irrelevant receipt must cite the text that excludes it")
+            if not self.citations:
+                raise ValueError("A judged irrelevant receipt must cite the text that excludes it")
+            if self.material_state not in {"complete", "unstructured"}:
+                raise ValueError("An incomplete source cannot support a verified exclusion")
         if self.shortlist is not None and self.relevance_excludes:
             raise ValueError(
                 "A PR already excluded by relevance must not have a shortlist decision"

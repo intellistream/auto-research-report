@@ -3,7 +3,7 @@ import json
 
 import httpx
 import pytest
-from test_screen_wiring import DAY, NOW, REPO, item
+from test_screen_wiring import DAY, NOW, REPO, detail, item
 
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.operators.search import editorial, focus, planning
@@ -359,6 +359,9 @@ def test_runtime_recheck_rescues_evidenced_change_before_collection(tmp_path, mo
 
     def github(request):
         paths.append(request.url.path)
+        if request.url.path.startswith(f"/repos/{REPO}/pulls/"):
+            number = int(request.url.path.rsplit("/", 1)[-1])
+            return httpx.Response(200, json=detail(number, bodies[number]))
         assert request.url.path == "/search/issues"
         return httpx.Response(
             200,
@@ -412,12 +415,16 @@ def test_runtime_recheck_rescues_evidenced_change_before_collection(tmp_path, mo
             input_policy=editorial.POLICY_V2,
         )
     rid = f"github:pull:{REPO}:1"
-    assert paths == ["/search/issues"]
-    assert phases == [("initial", [1, 2, 3]), ("runtime-recheck", [1, 3])]
+    assert paths == ["/search/issues", *[f"/repos/{REPO}/pulls/{i}" for i in bodies]]
+    assert phases == [
+        ("initial", [1, 2, 3]),
+        ("bounded_review", [1, 2, 3]),
+        ("runtime-recheck", [1, 3]),
+    ]
     assert selected.sources[0].selected_records == [rid]
     assert plan["editorial"]["runtime_recheck"]["recovered"] == [rid]
     receipt = selected.sources[0].screening_receipts[0]
-    assert (receipt.verdict, receipt.stage, receipt.attempt) == ("relevant", "bounded_review", 2)
+    assert (receipt.verdict, receipt.stage, receipt.attempt) == ("relevant", "bounded_review", 3)
     assert "Reuse processed weights" in receipt.citations[0].quote
     shortlisted, _ = apply_shortlist(
         selected.sources[0].screening_receipts,
