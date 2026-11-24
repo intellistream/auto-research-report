@@ -135,8 +135,8 @@ def disposition_of(
       and nobody checked. Collapsing the two would turn an observation into a proof.
     * `failed` before screening: a candidate whose detail failed did not reach analysis,
       whatever the screen said about its title.
-    * `screened_out` covers both a judged-irrelevant receipt and a policy exclusion, and it
-      outranks `budget_stopped`: an exclusion that was decided was not lost.
+    * `screened_out` reflects the collector's actual policy exclusion, never a failed
+      model answer that happened to say `irrelevant`.
     * `budget_stopped` means the run never finished this candidate — the one state that is
       neither a verdict nor a failure.
     * `retained` does not require `confirmed_in`: a retained candidate that is index-only
@@ -149,11 +149,11 @@ def disposition_of(
         return "index_out_unverified"
     if failure is not None:
         return "failed"
-    if policy == "excluded" or screening == "irrelevant":
+    if policy == "excluded":
         return "screened_out"
     if budget_stopped:
         return "budget_stopped"
-    if screening in ("relevant", "uncertain"):
+    if policy == "selected" or screening in ("relevant", "uncertain"):
         return "retained"
     if date_state == "confirmed_in" and detail_date in ("in", "out"):
         return "not_screened"
@@ -283,6 +283,50 @@ def _read(root: Path, raw) -> object | None:
         return None
 
 
+def _check_citations(receipt, items, response_ids, raws, root, repository, number):
+    """Bind current screening evidence to this candidate's archived source text."""
+    if receipt is None or receipt.input_rule_version not in {"screen-input-v1", "screen-input-v2"}:
+        return
+    bodies = [str(item.get("body") or "") for item in items]
+    path = f"/repos/{repository}/pulls/{number}"
+    citations = list(receipt.citations)
+    if receipt.report_selection is not None and receipt.report_selection.evidence:
+        citations.append(receipt.report_selection.evidence)
+    if receipt.shortlist is not None:
+        citations.extend(receipt.shortlist.citations)
+    for citation in citations:
+        if citation.response_id is None and citation.source_field is None:
+            # Segment screening predates explicit JSON source locators.
+            matched = any(body[citation.start : citation.end] == citation.quote for body in bodies)
+        else:
+            raw = raws.get(citation.response_id)
+            value = None
+            if (
+                raw is not None
+                and raw.status_code == 200
+                and not raw.error
+                and citation.source_field
+            ):
+                source_path = httpx.URL(str(raw.url)).path
+                if raw.response_id in response_ids or source_path in (path, path + "/files"):
+                    value = _read(root, raw)
+                    try:
+                        for part in citation.source_field.split("/")[1:]:
+                            key = part.replace("~1", "/").replace("~0", "~")
+                            value = value[int(key)] if isinstance(value, list) else value[key]
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        value = None
+                    if raw.response_id in response_ids and value not in bodies:
+                        value = None
+            matched = (
+                isinstance(value, str) and value[citation.start : citation.end] == citation.quote
+            )
+        if not matched:
+            raise ValueError(
+                f"Screening citation not found in archived source: {receipt.record_id}"
+            )
+
+
 def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
     """Derive the ledger from the archive. Pure: same bytes, same ledger."""
     root = Path(root)
@@ -405,6 +449,7 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
 
         failure = failures.get(record_id)
         receipt = receipts.get(record_id)
+        _check_citations(receipt, items, row["responses"], raws, root, repository, number)
         discovery = discoveries.get(record_id)
         policy = "none"
         if discovery is not None:
@@ -466,7 +511,8 @@ def build(bundle: CollectionBundle, root: Path) -> CandidateLedger:
     parents = {query.query_id for query in merged_queries if query.status == "split"}
     leaves = [query for query in merged_queries if query.query_id not in parents]
     discovery_complete = (
-        bool(leaves)
+        bundle.complete_merge_discovery
+        and bool(leaves)
         and {query.repository for query in leaves} >= set(source.repositories)
         and all(query.status == "complete" and query.response_ids for query in leaves)
         and not unreadable

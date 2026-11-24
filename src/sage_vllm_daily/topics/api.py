@@ -247,8 +247,10 @@ def create_app(
     async def security_headers(request, call_next):
         path = request.url.path.rstrip("/")
         request_origins = request.headers.getlist("origin")
-        if public and request_origins and (
-            len(request_origins) != 1 or request_origins[0] not in origins
+        if (
+            public
+            and request_origins
+            and (len(request_origins) != 1 or request_origins[0] not in origins)
         ):
             response = JSONResponse({"detail": "此网站未获准访问调研接口。"}, status_code=403)
         elif public and (

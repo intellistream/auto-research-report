@@ -8,7 +8,7 @@ import pytest
 from test_screen_wiring import DAY, NOW, REPO, detail, item
 
 from sage_vllm_daily.config import ModelConfig
-from sage_vllm_daily.daily_report.production import report_diagnostics
+from sage_vllm_daily.daily_report.production import merged_pr_inventory, report_diagnostics
 from sage_vllm_daily.operators.search import editorial, focus, planning, shortlist
 from sage_vllm_daily.retrieval.contracts import (
     GitHubSource,
@@ -18,7 +18,7 @@ from sage_vllm_daily.retrieval.contracts import (
     Window,
 )
 from sage_vllm_daily.retrieval.github import collect_github
-from sage_vllm_daily.retrieval.storage import replay_collection, save_collection
+from sage_vllm_daily.retrieval.storage import replay_collection, save_collection, snapshot_v1
 
 RUNTIME = "## What this PR does\n\nFuse two device kernels to remove a synchronization."
 BACKPORT = "## What this PR does\n\nBackport of #3. Fuse two kernels to remove a synchronization."
@@ -538,6 +538,70 @@ def test_screen_resume_keeps_unique_archive_ids_and_rebinds_cached_receipt(tmp_p
     assert len({row["query_id"] for row in index}) == len(index) == 2
 
 
+@pytest.mark.parametrize("policy", editorial.EDITORIAL_POLICIES)
+@pytest.mark.parametrize("invalid_cache", ["citation", "json", "utf8"])
+def test_invalid_editorial_cache_is_quarantined_and_recovers_with_bounded_retry(
+    tmp_path, monkeypatch, policy, invalid_cache
+):
+    row = {
+        "record_id": record(1),
+        "title": "Fuse two kernels",
+        **editorial.make_segments(RUNTIME, REPO, 1000, source_complete=True),
+    }
+    config = ModelConfig("https://example.com", "test")
+    attempts, fabricated = [], False
+
+    def call(self, batch, phase, prompt):
+        attempts.append(phase)
+        return {
+            record(1): {
+                "id": "p1",
+                "verdict": "relevant",
+                "reason": "去掉同步",
+                "evidence": "s999" if fabricated else row["segments"][0]["id"],
+                "object": "内核",
+                "action": "融合",
+            }
+        }
+
+    monkeypatch.setattr(editorial.CompactScreen, "_call", call)
+    expected = editorial.CompactScreen(config, tmp_path, policy).run([row], "initial")
+    (path,) = tmp_path.glob("initial-item-*.json")
+    raw = json.loads(path.read_bytes())
+    raw["evidence"] = "s999"
+    bad_bytes = {
+        "citation": json.dumps(raw, ensure_ascii=False, indent=3).encode(),
+        "json": b'{"broken":',
+        "utf8": b"\xff\xfe{",
+    }[invalid_cache]
+    path.write_bytes(bad_bytes)
+    fabricated = True
+    attempts.clear()
+    model = editorial.CompactScreen(config, tmp_path, policy)
+    assert model.run([row], "initial") == {}
+    assert attempts == ["initial", "initial"]
+    assert model.cache_hits == 0
+    assert not path.exists()
+    quarantine = path.with_name(f"{path.stem}.invalid-{hashlib.sha256(bad_bytes).hexdigest()}.json")
+    assert quarantine.read_bytes() == bad_bytes
+    failure = json.loads(path.with_suffix(".failed.json").read_bytes())
+    assert failure["kind"] == "invalid_cached_reply"
+    assert failure["quarantined_checkpoint"] == quarantine.name
+    assert model.validation_failures[0] == failure
+
+    fabricated = False
+    attempts.clear()
+    recovered = editorial.CompactScreen(config, tmp_path, policy)
+    assert recovered.run([row], "initial") == expected
+    assert attempts == ["initial"]
+    attempts.clear()
+    reused = editorial.CompactScreen(config, tmp_path, policy)
+    assert reused.run([row], "initial") == expected
+    assert not attempts
+    assert reused.cache_hits == 1
+    assert quarantine.read_bytes() == bad_bytes
+
+
 def test_shortlist_retry_records_the_model_judgment_separately_from_validation(
     tmp_path, monkeypatch
 ):
@@ -686,6 +750,8 @@ def test_high_value_shortlist_controls_full_fetch_and_survives_replay(
     seen = []
     shortlist_phases = []
     items = [item(i, RUNTIME) for i in (1, 2, 3, 4, 5)]
+    docs = "Update examples only. No runtime file was edited."
+    items[3] = item(4, docs)
     recheck = invalid_focus == "archived_recheck"
     measured = (
         RUNTIME + "\n\n## Validation\n\nOn the fallback path, startup fell from 260.8 s to 171.0 s."
@@ -702,10 +768,10 @@ def test_high_value_shortlist_controls_full_fetch_and_survives_replay(
             return httpx.Response(
                 200, json={"total_count": len(items), "incomplete_results": False, "items": items}
             )
-        if path in {f"/repos/{REPO}/pulls/{number}" for number in (1, 2, 6)}:
+        if path in {f"/repos/{REPO}/pulls/{number}" for number in (1, 2, 4, 6)}:
             number = int(path.rsplit("/", 1)[-1])
             return httpx.Response(
-                200, json=detail(number, {2: measured, 6: blocker}.get(number, RUNTIME))
+                200, json=detail(number, {2: measured, 4: docs, 6: blocker}.get(number, RUNTIME))
             )
         return httpx.Response(200, json=[])
 
@@ -815,7 +881,8 @@ def test_high_value_shortlist_controls_full_fetch_and_survives_replay(
             shortlist_high_value=True,
             recheck_archived=recheck,
         )
-        assert seen == ["/search/issues"]
+        # Unknown search completeness needs a bounded detail check before excluding PR 4.
+        assert seen == ["/search/issues", f"/repos/{REPO}/pulls/4"]
         assert set(plan["high_value_shortlist"]["relevance_retained"]) == {
             record(i) for i in (1, 2, 3, 5, 6)
         }
@@ -836,7 +903,7 @@ def test_high_value_shortlist_controls_full_fetch_and_survives_replay(
         staging = tmp_path / "staging"
         bundle = collect_github(selected, staging, client=client, reuse_roots=[root])
     assert {path for path in seen if "/pulls/" in path and path.rsplit("/", 1)[-1].isdigit()} == {
-        f"/repos/{REPO}/pulls/{rid.rsplit(':', 1)[-1]}" for rid in expected
+        f"/repos/{REPO}/pulls/{rid.rsplit(':', 1)[-1]}" for rid in [*expected, record(4)]
     }
     saved = save_collection(bundle, staging, tmp_path / "saved")
     archived = replay_collection(saved)
@@ -953,7 +1020,11 @@ def test_merged_planner_reviews_patch_and_excludes_only_verified_duplicate(tmp_p
     archived = replay_collection(saved)
     assert {r.record_id for r in archived.records} == {record(1), record(4)}
     diagnostics = report_diagnostics(archived, saved, plan["verdicts"])
-    assert "往期重复" in next(r.reason for r in diagnostics if r.record_id == record(2))
+    # The retained comparison source also proves the excluded PR's merge date.
+    assert record(2) not in {row.record_id for row in diagnostics}
+    inventory = merged_pr_inventory(archived, saved, snapshot_v1(archived), plan["verdicts"])
+    excluded = next(row for row in inventory if row.pr_number == 2)
+    assert excluded.exclusion_reason == receipts[record(2)].report_selection.reason
 
 
 @pytest.mark.parametrize(
@@ -1052,6 +1123,7 @@ def test_v2_truncated_body_requires_complete_file_scope(
     assert plan["editorial"]["review_responses"] == 2
     if excludes:
         assert receipt.stage == "bounded_review"
+        assert receipt.material_state == "complete"
         assert receipt.citations[0].source_field == "/0/filename"
         assert receipt.citations[0].quote == files[0]["filename"]
         if files[0].get("patch"):
@@ -1176,17 +1248,26 @@ def test_history_retry_reuses_valid_peer_and_explains_the_quote_error(tmp_path, 
     assert calls == [[record(1), record(2)], [record(2)]]
 
 
-def test_v2_recovers_available_search_text_without_claiming_complete_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("detail_available", [False, True])
+def test_v2_recovers_search_text_but_verifies_completeness_before_excluding(
+    tmp_path, monkeypatch, detail_available
+):
     body = "Update examples only. " + "Example output. " * 230 + "No runtime file was edited."
+    seen, phases = [], []
 
     def github(request):
-        assert request.url.path == "/search/issues"
-        return httpx.Response(
-            200, json={"total_count": 1, "incomplete_results": False, "items": [item(1, body)]}
+        seen.append(request.url.path)
+        if request.url.path == "/search/issues":
+            return httpx.Response(
+                200, json={"total_count": 1, "incomplete_results": False, "items": [item(1, body)]}
+            )
+        assert request.url.path == f"/repos/{REPO}/pulls/1"
+        return (
+            httpx.Response(200, json=detail(1, body)) if detail_available else httpx.Response(404)
         )
 
     def call(self, batch, phase, prompt):
-        assert phase == "initial"
+        phases.append(phase)
         row = batch[0]
         evidence = next(
             s["id"] for s in row["segments"] if "No runtime file was edited." in s["text"]
@@ -1215,8 +1296,21 @@ def test_v2_recovers_available_search_text_without_claiming_complete_source(tmp_
             input_policy=editorial.POLICY_V2,
         )
     receipt = selected.sources[0].screening_receipts[0]
-    assert receipt.excludes
-    assert receipt.material_state == "source_unknown"
-    citation = receipt.citations[0]
-    assert citation.quote == body[citation.start : citation.end]
-    assert plan["editorial"]["review_responses"] == 0
+    initial = plan["editorial"]["initial_verdicts"][0]
+    assert initial["verdict"] == "uncertain"
+    assert initial["material_state"] == "source_unknown"
+    assert receipt.excludes == detail_available
+    assert plan["editorial"]["review_responses"] == 1
+    assert seen == ["/search/issues", f"/repos/{REPO}/pulls/1"]
+    if detail_available:
+        assert phases == ["initial", "bounded_review"]
+        assert receipt.material_state in editorial.COMPLETE_STATES
+        assert receipt.stage == "bounded_review"
+        citation = receipt.citations[0]
+        assert citation.quote == body[citation.start : citation.end]
+        assert citation.source_field == "/body"
+    else:
+        assert phases == ["initial"]
+        assert receipt.verdict == "uncertain"
+        assert receipt.material_state == "source_unknown"
+        assert selected.sources[0].selected_records == [record(1)]
