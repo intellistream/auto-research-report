@@ -13,7 +13,7 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, FilterFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
-GRAPH_VERSION = "sage-research-feedback-v1"
+GRAPH_VERSION = "sage-research-paper-feedback-v3"
 MAX_GRAPH_STEPS = 160
 COMPLETE = "complete"
 
@@ -57,6 +57,8 @@ class GraphAudit:
                         "prRevisionRounds",
                         "readerAttempt",
                         "readSourceIds",
+                        "paperSupplementRounds",
+                        "paperReadChunks",
                     )
                     if key in state
                 }
@@ -211,6 +213,70 @@ class WaitModel(ResearchAction):
     action = "wait_model"
 
 
+class PlanPaperSearch(ResearchAction):
+    action = "plan_paper_search"
+
+
+class SearchRecentPapers(ResearchAction):
+    action = "search_recent_papers"
+
+
+class SearchBackgroundPapers(ResearchAction):
+    action = "search_background_papers"
+
+
+class TriagePapers(ResearchAction):
+    action = "triage_papers"
+
+
+class AssessPaperCoverage(ResearchAction):
+    action = "assess_paper_coverage"
+
+
+class PlanPaperSupplement(ResearchAction):
+    action = "plan_paper_supplement"
+
+
+class FetchPaperSupplement(ResearchAction):
+    action = "fetch_paper_supplement"
+
+
+class SelectPaperFullTexts(ResearchAction):
+    action = "select_paper_full_texts"
+
+
+class FetchPaperFullText(ResearchAction):
+    action = "fetch_paper_full_text"
+
+
+class ReadPaperChunk(ResearchAction):
+    action = "read_paper_chunk"
+
+
+class AssemblePaperCard(ResearchAction):
+    action = "assemble_paper_card"
+
+
+class DraftPaperFinding(ResearchAction):
+    action = "draft_paper_finding"
+
+
+class ReviewPaperCard(ResearchAction):
+    action = "review_paper_card"
+
+
+class RoutePaperCard(ResearchAction):
+    action = "route_paper_card"
+
+
+class RevisePaperCard(ResearchAction):
+    action = "revise_paper_card"
+
+
+class FinishPapers(ResearchAction):
+    action = "finish_papers"
+
+
 ACTION_NODES = (
     CollectEvidence,
     AssessEvidence,
@@ -233,6 +299,22 @@ ACTION_NODES = (
     ReviseResearch,
     FinishResearch,
     WaitModel,
+    PlanPaperSearch,
+    SearchRecentPapers,
+    SearchBackgroundPapers,
+    TriagePapers,
+    AssessPaperCoverage,
+    PlanPaperSupplement,
+    FetchPaperSupplement,
+    SelectPaperFullTexts,
+    FetchPaperFullText,
+    ReadPaperChunk,
+    AssemblePaperCard,
+    DraftPaperFinding,
+    ReviewPaperCard,
+    RoutePaperCard,
+    RevisePaperCard,
+    FinishPapers,
 )
 KNOWN_ACTIONS = frozenset(node.action for node in ACTION_NODES) | {COMPLETE}
 

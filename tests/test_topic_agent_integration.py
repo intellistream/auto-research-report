@@ -19,6 +19,12 @@ from sage_vllm_daily.topics.research_agent import (
 )
 
 
+@pytest.fixture(autouse=True)
+def keep_pr_reader_test_scope(monkeypatch):
+    """The paper lane has its own native integration tests."""
+    monkeypatch.setattr(query, "_make_paper_session", lambda *args, **kwargs: None)
+
+
 @pytest.mark.parametrize("reader_approved", [True, False])
 @pytest.mark.parametrize("expire_after_review", [False, True])
 def test_query_runs_sage_tool_read_and_independent_synthesis_review(

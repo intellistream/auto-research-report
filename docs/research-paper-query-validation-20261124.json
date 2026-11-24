@@ -1,0 +1,439 @@
+{
+  "schemaVersion": 2,
+  "validationDate": "2026-11-24",
+  "status": "validated_scoped_public_report",
+  "scope": "One uncached public ACL Graph query on the final deployed backend. Text reading and bounded source coverage; no hardware reproduction or visual figure verification.",
+  "release": {
+    "commit": "00f2d586c8c696b78cb8e878de8b6b088b26420c",
+    "archive": {
+      "path": "outputs/paper-validation/research-agent-00f2d586c8c696b78cb8e878de8b6b088b26420c.tar.gz",
+      "sha256": "9f0f157b555c103884add73e3b7a1798bf3350899fed27681a1cac3d0efb2578"
+    },
+    "activation": {
+      "path": "outputs/paper-validation/final-public-release/activation-summary.json",
+      "sha256": "53698b86264c1da600514ce2686be10391be2b76a25e6230f56c47fdc369dd40"
+    },
+    "activated": true,
+    "isolated": true
+  },
+  "architecture": {
+    "configuredActionNodes": 37,
+    "graphVersion": "sage-research-paper-feedback-v3"
+  },
+  "budgets": {
+    "globalSeconds": 720,
+    "paperMaximumSeconds": 480,
+    "prMaximumSeconds": 216,
+    "finalSynthesisReservedSeconds": 60
+  },
+  "tests": {
+    "windowsLocal": {
+      "tests": 879,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 7,
+      "passed": 872,
+      "evidence": {
+        "path": "outputs/paper-validation/regression-release-latest.xml",
+        "sha256": "e26b2cc648420218775df7372dd919fefa9e4708100f05dbc9296f454cefaa5a"
+      }
+    },
+    "linuxDeployment": {
+      "tests": 1083,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 5,
+      "passed": 1078,
+      "evidence": {
+        "path": "outputs/paper-validation/final-public-release/activation-summary.json",
+        "sha256": "53698b86264c1da600514ce2686be10391be2b76a25e6230f56c47fdc369dd40"
+      }
+    },
+    "githubActions": {
+      "status": "not_collected_for_final_release",
+      "evidence": null
+    }
+  },
+  "oldReportProtection": {
+    "protectedCount": 13,
+    "expectedMinimumCount": 13,
+    "unchangedAtDeployment": true,
+    "deploymentEvidence": {
+      "path": "outputs/paper-validation/final-public-release/activation-summary.json",
+      "sha256": "53698b86264c1da600514ce2686be10391be2b76a25e6230f56c47fdc369dd40"
+    },
+    "initialBackupCount": 12,
+    "initialBackupHashSetSha256": "b3f0a58388f2251e2ad159e91270b823f80bb05bb752a24886e52c6d80073e3b",
+    "initialBackupEvidence": {
+      "path": "outputs/paper-validation/public-release/old-reports-pending.json",
+      "sha256": "e411fa9c7dfcec1e46535899c7d483d1daaa617667a0c9efd3d1f0633aff9817"
+    },
+    "initialBackupSubsetMatchesDeployment": true,
+    "includesPreviousPublicV6": true,
+    "unchangedAfterPublicQuery": true,
+    "postQueryEvidence": {
+      "path": "outputs/paper-validation/acl-public-live-v7/old-reports-post.json",
+      "sha256": "b7b2d30f9f76e6dcfddc00f5dce05f2d3fe16e000329138c6818daa1c63771b1"
+    },
+    "baselineHashSetSha256": "5c2b269908ca6838dc3aa3f183f1f9bc4f016745f91fb64f77cd3d11889bd75a",
+    "checkedArtifactCount": 39,
+    "initialBackupSubsetMatchesAfterQuery": true,
+    "initialBackupReadOnlyRechecked": true
+  },
+  "previousLocalV5": {
+    "status": "needs_card_correction",
+    "qualityPassed": false,
+    "originalBudgetSeconds": {
+      "global": 600,
+      "paper": 420
+    },
+    "prCoverage": {
+      "fetched": 13,
+      "screened": 13,
+      "direct": 9,
+      "related": 4,
+      "pending": 0,
+      "summarized": 8
+    },
+    "evidence": {
+      "path": "outputs/paper-validation/acl-live-full-v5/evaluation.json",
+      "sha256": "b5675bf5bbb4f0014413f3362ffeb43114eb3dbd0b01029a33aa61519730e58f"
+    },
+    "lessons": [
+      "Pro approval missed confusion between the overall mean and two equally sized group means; that card required correction.",
+      "All source chunks were read, but the background revision reached the old paper deadline before independent re-review.",
+      "Thirteen PR rows were not thirteen signed summaries: 8 of 9 direct PRs were summarized."
+    ]
+  },
+  "previousPublicV6": {
+    "status": "failed_quality_validation",
+    "qualityPassed": false,
+    "jobId": "de855da5-cd27-4ccb-8eb7-4282c2ec80ac",
+    "release": "b4e0c78778fd74dc7d85001a7e4f10c68b96d4ab",
+    "elapsedSeconds": 631.739,
+    "paperReviewStatus": "unavailable",
+    "prCoverage": {
+      "direct": 6,
+      "excluded": 0,
+      "fetched": 13,
+      "pending": 6,
+      "related": 1,
+      "screened": 7,
+      "summarized": 6
+    },
+    "evidence": {
+      "path": "outputs/paper-validation/acl-public-live-v6/evaluation.json",
+      "sha256": "b65bd1812d7708c8d7186d9afb64ddae7640eb7e291d6a25ebe4b745818df2c6"
+    },
+    "lessons": [
+      "Complete source reading did not imply an approved card: compound claims exceeded the attached single quoted span.",
+      "The background source was completely read but assembly reached the paper deadline; it was not accepted as full_text_read."
+    ]
+  },
+  "stageOnlyResumedReadingV4": {
+    "status": "passed_limited_stage_scope",
+    "scope": "stage-only-resumed-from-verified-reading",
+    "publicFreshAcceptance": false,
+    "newSourceHttpCalls": 0,
+    "newReadPaperChunkCalls": 0,
+    "reusedValidatedReadChunks": 18,
+    "modelCalls": 14,
+    "elapsedSeconds": 57.455,
+    "configuredActionNodes": 37,
+    "visits": {
+      "AssemblePaperCard": 2,
+      "DraftPaperFinding": 10,
+      "ReviewPaperCard": 2,
+      "RoutePaperCard": 2,
+      "FinishPapers": 1,
+      "CaptureResearch": 1
+    },
+    "findingCount": 7,
+    "supportCount": 16,
+    "result": {
+      "path": "outputs/paper-validation/acl-paper-source-first-resume-v4/result.json",
+      "sha256": "f7fc5cef22f58721f16683d1880dc4257dd64de32b9eb8fbe2e9f97c2bc3c609"
+    },
+    "independentAudit": {
+      "path": "outputs/paper-validation/acl-paper-source-first-resume-v4/independent-audit.json",
+      "sha256": "bf280e29a155a659b67a025617db51c155acae25102fbb7d89a1fdd4b81240cd"
+    },
+    "contextProof": {
+      "path": "outputs/paper-validation/acl-paper-source-first-resume-v4/context-proof.json",
+      "sha256": "8718c3cd64453e68cb8088195e4e817730f3df156793a2dea4317e71e38a8566"
+    },
+    "mustFix": [],
+    "readingReceiptOrigin": {
+      "path": "outputs/paper-validation/acl-paper-reading-focused-v5/result.json",
+      "sha256": "07b834381db79f7c6c9219711b2427e658fc3a7bcc6688ca41699b9010367a34"
+    },
+    "boundary": "Only verified reading checkpoints were reused; no old card, AI note claim or manually corrected card was supplied. This is not fresh retrieval, a complete public-query acceptance, or PDF QA."
+  },
+  "publicRun": {
+    "jobId": "016d7eb3-f3ac-410f-a262-a24213aa3d66",
+    "query": "ACL Graph",
+    "requestedDays": 30,
+    "cached": false,
+    "status": "complete",
+    "submission": {
+      "path": "outputs/paper-validation/acl-public-live-v7/submission.json",
+      "sha256": "78bbde8c80074b43f206b9f486daf75dfc34832853f3cf9ba7701ebb437357aa"
+    },
+    "report": {
+      "path": "outputs/paper-validation/acl-public-live-v7/report.json",
+      "sha256": "c0c043c4845fdf932537951adfe74ab83f0d64053a60e50394b60760af9c7dfc"
+    },
+    "receipt": {
+      "path": "outputs/paper-validation/acl-public-live-v7/receipt.json",
+      "sha256": "a9c3113a58d60aba64c584fc2d1ef5052b416bd75456f3ef105c0a8ba28e7406"
+    },
+    "independentAudit": {
+      "status": "passed_with_limitations",
+      "evidence": {
+        "path": "outputs/paper-validation/acl-public-live-v7/independent-audit.json",
+        "sha256": "a0247f1f55b4380bb4c5f1f4ba37871e72ab8bc8a10c249ff8619f7d03cccf02"
+      }
+    },
+    "reportVersion": "4cbed6b82d10e8da8f762af10a02a9c34122c67751bc79dba63af8190f83c9eb",
+    "elapsedSeconds": 394.299,
+    "paperCoverage": {
+      "recent": {
+        "fetched": 24,
+        "accepted": 19,
+        "fullTextRead": 1,
+        "status": "available"
+      },
+      "background": {
+        "fetched": 15,
+        "accepted": 12,
+        "fullTextRead": 1,
+        "status": "available"
+      }
+    },
+    "paperReviewStatus": "approved",
+    "prCoverage": {
+      "fetched": 13,
+      "screened": 13,
+      "direct": 8,
+      "related": 4,
+      "excluded": 1,
+      "pending": 0,
+      "summarized": 8
+    },
+    "prReviewStatus": "approved",
+    "researchSynthesisStatus": "approved",
+    "papers": [
+      {
+        "sourceId": "arxiv-2611.16219",
+        "arxivId": "2611.16219",
+        "version": "v1",
+        "title": "GC-MoE on SM120: Overlapping Expert-Parallel Token Dispatch with Warp-Level FP8xFP4 Block-Scaled MMA on Consumer Blackwell",
+        "period": "recent",
+        "publishedAt": "2026-11-12T03:10:15Z",
+        "rawSourceSha256": "e1dc846dc8d7411c5c9c519dd0e7d60e68cb2dfa6291835dcf22823a30de77e6",
+        "textSha256": "d4f12e9943e8a2ec92fd440ed0571ae3d0972c90601b103bcfa0ec0aec454aaa",
+        "reviewStatus": "approved",
+        "accessLevel": "full_text_read",
+        "readChunkCount": 6,
+        "readCharacters": 64334,
+        "findingCount": 4,
+        "supportCount": 8,
+        "independentReviewCount": 1,
+        "chunks": [
+          {
+            "index": 0,
+            "characters": 11891,
+            "sha256": "4d5273ce07de36e4363d9795b6ec5ff0426eb23effc2222d326cce6c377ff973",
+            "requestSha256": "dba294f2e3d0d850958fb4f74507cdc7fbbc9cbe12232df8b66b9df8f686bbb5",
+            "blockCount": 12,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 6
+          },
+          {
+            "index": 1,
+            "characters": 11984,
+            "sha256": "284508720d9fd2189934343ce427dbf575c6809a7b970a3eccb021f525f1aace",
+            "requestSha256": "07f763b5006278f4df7f099224fd4eb144506649d08bfada017a4e23025c3026",
+            "blockCount": 18,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 5
+          },
+          {
+            "index": 2,
+            "characters": 10922,
+            "sha256": "c42a36017179c5143ba66e7ec3f6210fbd2d5b52a0b22a346407e07372c5f770",
+            "requestSha256": "7ec122e592ed816cace8a42638f20778de6b50ac599fac96408241283ffd69da",
+            "blockCount": 13,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 6
+          },
+          {
+            "index": 3,
+            "characters": 10564,
+            "sha256": "ca8b2b32f887ae764e10667bc6fc5740f891f16807d99cae75e6ec4181052241",
+            "requestSha256": "5dd8c95df7920d251382f95217eadd8918a987a630139633ea47d8b2f5f3bab9",
+            "blockCount": 15,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 6
+          },
+          {
+            "index": 4,
+            "characters": 10884,
+            "sha256": "69a4bfd151b413d213837029caabbc441b408f3cceaf20106df142eb72816293",
+            "requestSha256": "b43712043c2381a621117ed25e44ced4d43be906992c3811d511d96e42cbe045",
+            "blockCount": 7,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 6
+          },
+          {
+            "index": 5,
+            "characters": 8089,
+            "sha256": "9df5d0ad085654343138b81bb93ba3d9e3b35e04a02935e7472caf5e9a0d0d9b",
+            "requestSha256": "daeef64d89ec706ae5ad36b6ea3c9536b51d542f1229d94c851255598d162753",
+            "blockCount": 12,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 6
+          }
+        ]
+      },
+      {
+        "sourceId": "arxiv-2610.28500",
+        "arxivId": "2610.28500",
+        "version": "v1",
+        "title": "BitMTP: When Multi-Token Prediction Meets Low-Bit Large Language Models",
+        "period": "background",
+        "publishedAt": "2026-10-20T16:42:17Z",
+        "rawSourceSha256": "5faeb10735fc054b0475a3713e726f96027fa17021191dd1b376c4b60cd1a18b",
+        "textSha256": "bb78628afdad03cfa1f942c0e071634ddcbae8e8a8abf6421e991599977f8083",
+        "reviewStatus": "approved",
+        "accessLevel": "full_text_read",
+        "readChunkCount": 6,
+        "readCharacters": 61345,
+        "findingCount": 4,
+        "supportCount": 8,
+        "independentReviewCount": 2,
+        "chunks": [
+          {
+            "index": 0,
+            "characters": 11631,
+            "sha256": "5158490f7fde19b6c18bae7e8dc1da0aa0870c7cb3d717768814d0f36e4d7125",
+            "requestSha256": "dbd79db3b6d21f9db2d8ab1a628ecab997a9c749f68928eabdb800b772e767db",
+            "blockCount": 6,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 5
+          },
+          {
+            "index": 1,
+            "characters": 10153,
+            "sha256": "5b7ecc9ae08e5a7faedfe7a7cdc2fd5ddc3b5e5d09e3a7ab34fcca6b78b798cf",
+            "requestSha256": "9632118924c5da4f7334f499c5a0031687028780dc418d3855d3c8af4087d47d",
+            "blockCount": 6,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 3
+          },
+          {
+            "index": 2,
+            "characters": 9448,
+            "sha256": "b2ee0a74e56f86901e9051841a6058cfcb50cde4eca5348c51ac3d18ef80823c",
+            "requestSha256": "3ec09775929d4d024226db70ef01c979e96f21ef235b26f1c1a2a9ade78e2384",
+            "blockCount": 3,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 5
+          },
+          {
+            "index": 3,
+            "characters": 10233,
+            "sha256": "be771495fd4b9ede69f4cb14269163480f6b8d1223d066cfebd899ec393f64d9",
+            "requestSha256": "64d53ef56aefce6d475e94d2a1d626efc11e89784e23b358ebf10a98a12dc583",
+            "blockCount": 5,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 5
+          },
+          {
+            "index": 4,
+            "characters": 11831,
+            "sha256": "dcdb7c853b942fe4c7fd3ea566a64f0dc2390e0cbfcbbf42013053ecd7aba5d5",
+            "requestSha256": "e8bcbcd1ce2a591aee40548eb97dded014e64b3e34b9630d4f14f9b4280a49bd",
+            "blockCount": 3,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 1
+          },
+          {
+            "index": 5,
+            "characters": 8049,
+            "sha256": "d03d08b749db16d0f754da61c6e456aa7ad884e80927754cb37aed4a18b032f0",
+            "requestSha256": "c9486ebc40d891c5a8b11ac9563b3c202a1c459b24e1aa890bab60752ec009e0",
+            "blockCount": 5,
+            "notesFormat": "focused-six-categories-v1",
+            "noteCount": 5
+          }
+        ]
+      }
+    ],
+    "validatedReadChunkCount": 12,
+    "readingReferenceIds": [
+      "arxiv-2611.16219",
+      "pr-vllm-62441",
+      "pr-vllm-ascend-15076",
+      "pr-vllm-ascend-20386",
+      "pr-vllm-ascend-22456",
+      "pr-vllm-ascend-22972",
+      "pr-vllm-ascend-23015"
+    ],
+    "citedSourceIds": [
+      "arxiv-2611.16219",
+      "pr-vllm-62441",
+      "pr-vllm-ascend-22972",
+      "pr-vllm-ascend-22456",
+      "pr-vllm-ascend-23015",
+      "pr-vllm-ascend-20386",
+      "pr-vllm-ascend-15076"
+    ],
+    "pdf": {
+      "path": "outputs/paper-validation/acl-public-live-v7/report.pdf",
+      "sha256": "c99cf2cec7964be1376f1fa9f537de7cd2b6fe90c38c84055b9338bfec050ce0"
+    },
+    "runtime": {
+      "engine": "sage-local",
+      "graphVersion": "sage-research-paper-feedback-v3",
+      "configuredActionNodes": 37,
+      "steps": 71,
+      "nativeFeedback": true,
+      "visits": {
+        "AssemblePaperCard": 2,
+        "AssessEvidence": 1,
+        "AssessPaperCoverage": 1,
+        "CaptureResearch": 1,
+        "CollectEvidence": 1,
+        "DraftPR": 1,
+        "DraftPaperFinding": 12,
+        "DraftResearch": 2,
+        "FeedbackTransition": 71,
+        "FetchPaperFullText": 2,
+        "FinishPR": 1,
+        "FinishPapers": 1,
+        "FinishResearch": 1,
+        "GuardAction": 72,
+        "PlanPaperSearch": 1,
+        "PrepareReaderAttempt": 1,
+        "PrepareResearch": 1,
+        "QueryTermsSource": 1,
+        "ReadEvidence": 2,
+        "ReadPaperChunk": 14,
+        "RepairPRFields": 2,
+        "ReviewPR": 1,
+        "ReviewPaperCard": 3,
+        "ReviewResearch": 1,
+        "RevisePaperCard": 1,
+        "RoutePR": 1,
+        "RoutePaperCard": 3,
+        "RouteResearch": 1,
+        "SearchBackgroundPapers": 2,
+        "SearchRecentPapers": 3,
+        "SelectPaperFullTexts": 1,
+        "TriagePapers": 7,
+        "ValidateResearch": 1
+      }
+    }
+  }
+}

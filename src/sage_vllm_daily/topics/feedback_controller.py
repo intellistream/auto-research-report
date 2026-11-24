@@ -1,8 +1,15 @@
 """Single-step business state for a SAGE-owned research feedback graph."""
 
+from .paper_session import PAPER_ACTIONS
 from .pr_session import PRSession
 from .reader_session import ReaderSession
-from .verification import ResearchDeadline, citation_receipt, failure_diagnostic, validate_citations
+from .verification import (
+    Deadline,
+    ResearchDeadline,
+    citation_receipt,
+    failure_diagnostic,
+    validate_citations,
+)
 
 PR_ACTIONS = frozenset(
     {
@@ -50,6 +57,7 @@ class ResearchController:
         *,
         reader_factory=make_reader_session,
         include_research=True,
+        paper_factory=None,
     ):
         self.workflow = workflow
         self.terms = list(terms)
@@ -63,10 +71,18 @@ class ResearchController:
         self.last_action = None
         self.next_action = "collect_evidence"
         self.initial_action = "collect_evidence"
+        self.paper = paper_factory(workflow, deadline) if paper_factory else None
+        if self.paper is not None:
+            self.initial_action = self.next_action = "plan_paper_search"
+            workflow.pr_only = True
 
     def guard(self, action):
         if action == "complete":
             return action
+        if action in PAPER_ACTIONS and action not in {"route_paper_card", "finish_papers"}:
+            if not self.deadline.remaining or not self.paper.deadline.remaining:
+                self.paper.abort("deadline")
+                return "finish_papers"
         if action in PR_ACTIONS and action != "finish_pr":
             if not self.deadline.remaining or not self.workflow.deadline.remaining:
                 self.pr.abort("deadline")
@@ -79,7 +95,18 @@ class ResearchController:
 
     def step(self, action):
         self.last_action = action
-        if action == "collect_evidence":
+        if action in PAPER_ACTIONS:
+            next_action = self.paper.step(action)
+            if action == "finish_papers":
+                # Leave a minute for the final cross-source reader instead of
+                # letting PR processing spend the entire remaining workflow.
+                self.workflow.deadline = Deadline(
+                    max(0.001, min(216, self.deadline.remaining - 60))
+                )
+                self.workflow.deadline.expires = min(
+                    self.workflow.deadline.expires, self.deadline.expires
+                )
+        elif action == "collect_evidence":
             try:
                 self.workflow.collect(self.terms)
                 next_action = "assess_evidence"
@@ -111,6 +138,13 @@ class ResearchController:
             for source in self.workflow.evidence
             if not source.get("repository") or source["id"] in signed
         ]
+        if self.paper is not None:
+            approved = [
+                paper
+                for paper in self.workflow.papers
+                if paper.get("readingCard", {}).get("status") == "approved"
+            ]
+            sources = list({source["id"]: source for source in [*sources, *approved]}.values())
         try:
             self.reader = self.reader_factory(
                 self.workflow.query,
@@ -163,6 +197,10 @@ class ResearchController:
             "prRevisionRounds": self.workflow.revision_rounds,
             "readerAttempt": len(receipt.get("attempts", [])),
             "readSourceIds": list(receipt.get("readSourceIds", [])),
+            "paperSupplementRounds": len(self.paper.coverage["supplementRounds"])
+            if self.paper
+            else 0,
+            "paperReadChunks": len(self.paper.review_receipt["readChunks"]) if self.paper else 0,
         }
 
 

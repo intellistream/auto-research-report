@@ -5,14 +5,16 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from sage_vllm_daily.topics.reports import (
-    _beijing_day,
     _http_url,
+    query_evidence_groups,
     query_gap_notice,
     reader_analysis,
     reader_excerpt,
     reader_gaps,
     reader_inventory_reason,
     reader_metadata,
+    reader_paper_coverage,
+    reader_paper_details,
     reader_pr_coverage,
     reader_pr_entries,
     reader_pr_groups,
@@ -213,21 +215,30 @@ def render_pdf(report, path, font_path=None):
         if excerpt:
             story.append(p(reader_excerpt(excerpt)))
     story.append(p("相关论文", "heading"))
-    if not report["papers"]:
-        story.append(p("本次检索范围内没有可展示的论文。"))
-    for paper in report["papers"]:
-        summary = reader_excerpt(paper.get("summary", ""))
-        story.extend(
-            [
-                linked_title(paper["url"], paper["title"]),
-                p(
-                    f"首次提交于 {_beijing_day(paper['publishedAt'])} · 预印本摘要",
-                    "metaLead" if summary else "meta",
-                ),
-            ]
-        )
-        if summary:
-            story.append(p(summary))
+    story.extend(p(line, "meta") for line in reader_paper_coverage(report))
+    for key, heading, items, empty in query_evidence_groups(report):
+        if key == "pull-requests":
+            continue
+        story.append(p(heading, "entry"))
+        if not items:
+            story.append(p(empty))
+        for paper, metadata in items:
+            details = reader_paper_details(paper)
+            story.extend(
+                [
+                    linked_title(paper["url"], paper["title"]),
+                    p(metadata, "metaLead"),
+                    p(details["status"], "metaLead"),
+                ]
+            )
+            if details["fullTextUrl"]:
+                story.append(linked_title(details["fullTextUrl"], "打开全文"))
+            if details["summary"]:
+                story.append(p("论文摘要　" + details["summary"]))
+            for label, text in details["rows"]:
+                story.append(p(label + "　" + text))
+            if details["visualLimitations"]:
+                story.append(p(details["visualLimitations"], "meta"))
     story.append(p("Research Gap", "heading"))
     gaps = reader_gaps(report)
     if not gaps:

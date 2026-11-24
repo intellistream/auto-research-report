@@ -51,11 +51,27 @@ def _beijing_day(value):
 
 
 def query_evidence_groups(report):
-    paper_items = [
-        (paper, f"首次提交于 {_beijing_day(paper['publishedAt'])} · arXiv 摘要")
-        for paper in report["papers"]
-    ]
-    yield "papers", "论文进展", paper_items, "本次检索范围内没有可展示的论文。"
+    for period, key, heading, empty in (
+        ("recent", "papers", "近期论文（本期首次提交）", "本期没有纳入可展示的近期论文。"),
+        (
+            "background",
+            "background-papers",
+            "经典与背景（早于本期，不计近期进展）",
+            "本次没有纳入经典与背景论文。",
+        ),
+    ):
+        paper_items = [
+            (paper, _paper_metadata(paper))
+            for paper in sorted(
+                report["papers"],
+                key=lambda p: (
+                    p.get("readingCard", {}).get("status") != "approved",
+                    p.get("triage", {}).get("priority", 5),
+                ),
+            )
+            if paper.get("period", "recent") == period
+        ]
+        yield key, heading, paper_items, empty
     states = {"open": "开放", "merged": "已合入", "closed": "已关闭"}
     events = {"created": "创建", "updated": "更新", "merged": "合入", "closed": "关闭"}
     pr_items = []
@@ -76,6 +92,176 @@ def query_evidence_groups(report):
             description += " · 作者说明节选"
         pr_items.append(({**pr, "summary": summary}, description))
     yield "pull-requests", "近期 PR 历史", pr_items, "本次检索范围内没有可展示的 PR。"
+
+
+def _paper_metadata(paper):
+    parts = [f"首次提交于 {_beijing_day(paper['publishedAt'])}"]
+    authors = [
+        author.get("name", "") if isinstance(author, dict) else str(author)
+        for author in paper.get("authors", [])
+    ]
+    if authors:
+        parts.append("作者 " + "、".join(author for author in authors if author))
+    parts.append(paper.get("evidenceLevel") or "预印本摘要")
+    return " · ".join(parts)
+
+
+def _paper_text(value):
+    if isinstance(value, list):
+        return "\n".join(str(item) for item in value if item)
+    return str(value) if value else ""
+
+
+def _paper_anchor_text(anchor, blocks):
+    block_id = anchor.get("blockId", "")
+    block = blocks.get(block_id, {})
+    if not block:
+        child = re.fullmatch(r"(.+):chars-(\d+)-(\d+)", block_id)
+        if child:
+            block = blocks.get(child[1], {})
+    location = []
+    if block.get("page") is not None:
+        location.append(f"第 {block['page']} 页")
+    if block.get("section"):
+        location.append(str(block["section"]))
+    if block_id:
+        location.append(f"原文块 {block_id}")
+    parts = ["定位：" + " · ".join(location)] if location else []
+    if anchor.get("quote"):
+        parts.append("原文：“" + str(anchor["quote"]) + "”")
+    return "\n".join(parts)
+
+
+def reader_paper_details(paper):
+    """Keep access, download and approved reading separate in both exports."""
+    full_text = paper.get("fullText") or {}
+    card = paper.get("readingCard") or {}
+    full_status = full_text.get("status")
+    access = card.get("accessLevel")
+    approved = card.get("status") == "approved"
+    full_read = approved and access == "full_text_read" and full_status == "available"
+    partial_read = (
+        approved
+        and access in {"full_text_read", "full_text_partial"}
+        and (full_status in {"available", "partial"})
+    )
+    acquisition = {
+        "available": "全文已获取",
+        "partial": "部分全文已获取",
+        "unavailable": "全文未获取",
+    }.get(full_status, "未记录全文获取")
+    if full_read:
+        reading = "全文精读通过"
+    elif partial_read:
+        reading = "部分全文精读通过（不代表全文已读）"
+    elif approved and access == "abstract_only":
+        reading = "摘要研读通过（非全文精读）"
+    elif card.get("status") == "needs_review":
+        reading = "精读未完成（待核查）"
+    else:
+        reading = "精读未完成"
+    status = " · ".join(
+        ["摘要已获取" if paper.get("summary") else "摘要未获取", acquisition, reading]
+    )
+    rows = []
+    if approved:
+        blocks = {
+            block.get("id", block.get("blockId")): block
+            for block in full_text.get("blocks", [])
+            if isinstance(block, dict)
+        }
+
+        def field_text(field):
+            text = _paper_text(card.get(field))
+            anchors = [
+                _paper_anchor_text(anchor, blocks)
+                for anchor in card.get("support", [])
+                if anchor.get("field") == field
+            ]
+            return "\n".join([text, *anchors]) if text else ""
+
+        for field, label in (("problem", "研究问题"), ("method", "方法")):
+            text = field_text(field)
+            if text:
+                rows.append((label, text))
+        for finding in card.get("findings", []):
+            text = str(finding.get("claim", ""))
+            anchor = _paper_anchor_text(finding, blocks)
+            if anchor:
+                text += "\n" + anchor
+            if text:
+                rows.append(("作者结果", text))
+        for field, label in (
+            ("conditions", "适用条件"),
+            ("limitations", "局限"),
+            ("transfer", "可借鉴点（建议）"),
+            ("readingGuide", "阅读路线（建议）"),
+        ):
+            text = field_text(field)
+            if text:
+                rows.append((label, text))
+    limitations = _paper_text(full_text.get("visualLimitations"))
+    if full_status in {"available", "partial"}:
+        limitations = "图像与表格未进行视觉解读；以下内容基于提取文本。" + (
+            "\n" + limitations if limitations else ""
+        )
+    return {
+        "status": status,
+        "summary": paper.get("summary", ""),
+        "rows": rows,
+        "visualLimitations": limitations,
+        "fullTextUrl": full_text.get("url") if full_status in {"available", "partial"} else None,
+    }
+
+
+def reader_paper_coverage(report):
+    """Paper coverage/review is independent of the PR review outcome."""
+    coverage = report.get("paperCoverage") or {}
+    statuses = {
+        "complete": "已完成",
+        "approved": "通过",
+        "needs_review": "仍需核查",
+        "unavailable": "未完成",
+        "limited": "覆盖受限",
+        "insufficient_evidence": "证据不足",
+        "available": "已找到相关论文",
+        "pending_triage": "候选尚待筛选",
+        "empty_after_supplement": "本次检索未纳入相关论文",
+    }
+    rows = []
+    if coverage.get("status"):
+        rows.append("论文检索：" + statuses.get(coverage["status"], coverage["status"]))
+    for period, label in (("recent", "近期论文"), ("background", "经典与背景")):
+        counts = coverage.get(period)
+        if not isinstance(counts, dict):
+            continue
+        parts = [
+            f"{name} {counts[key]} 篇"
+            for key, name in (
+                ("fetched", "获取"),
+                ("accepted", "纳入"),
+                ("fullTextRead", "全文精读"),
+            )
+            if key in counts
+        ]
+        if counts.get("status"):
+            parts.append(statuses.get(counts["status"], counts["status"]))
+        rows.append(label + "：" + " · ".join(parts))
+    if "supplementRounds" in coverage:
+        rounds = coverage["supplementRounds"]
+        rows.append(f"论文独立补查 {len(rounds) if isinstance(rounds, list) else rounds} 轮。")
+    if coverage.get("searchTerms"):
+        rows.append("论文检索词：" + "、".join(coverage["searchTerms"]))
+    for query in coverage.get("queries", []):
+        if isinstance(query, dict) and (query.get("query") or query.get("expression")):
+            period = "经典与背景" if query.get("period") == "background" else "近期论文"
+            rows.append(f"{period}检索式：{query.get('query') or query['expression']}")
+    review = report.get("paperReview") or {}
+    if review.get("status"):
+        rows.append("论文独立审查：" + statuses.get(review["status"], review["status"]))
+    if review.get("notice"):
+        rows.append(review["notice"])
+    return rows
 
 
 def query_gap_notice(report):
@@ -170,7 +356,7 @@ def query_process_sections(report):
         rows.append((review["notice"], []))
     if "reviewedGapCount" in review:
         rows.append((f"已核查 {review['reviewedGapCount']} 项研究问题。", []))
-    yield "自动证据审查", rows
+    yield "PR 与研究问题证据审查" if "paperReview" in report else "自动证据审查", rows
     gap_titles = {gap["id"]: gap["title"] for gap in report["gaps"] if "id" in gap}
     verdicts = {
         "supported": "本次所给证据支持的待验证问题",
@@ -228,7 +414,12 @@ def reader_metadata(report):
     coverage = report.get("coverage", {})
     start = coverage.get("startDate", report.get("asOf", ""))
     end = coverage.get("endDate", report.get("asOf", ""))
-    parts = [f"{start} 至 {end}", "论文摘要与 PR 作者说明", "有限检索"]
+    paper_scope = (
+        "论文材料（摘要/全文）与 PR 作者说明"
+        if any(paper.get("fullText") for paper in report.get("papers", []))
+        else "论文摘要与 PR 作者说明"
+    )
+    parts = [f"{start} 至 {end}", paper_scope, "有限检索"]
     if any(source["status"] == "unavailable" for source in coverage.get("sources", [])):
         parts.append("部分来源暂不可用")
     if report.get("review", {}).get("status") in ("needs_review", "unavailable"):
@@ -393,6 +584,7 @@ article,section,nav,dl,dd{min-width:0;max-width:100%}
 h1{font-size:clamp(1.5rem,5vw,2.15rem);line-height:1.35;margin:0 0 .75rem}
 h2{font-size:1.35rem;margin:2rem 0 1rem;padding-bottom:.4rem;border-bottom:1px solid #dbe5dd}
 h3{font-size:1.05rem;line-height:1.6;margin:0 0 .35rem}
+h4{font-size:1rem;line-height:1.6;margin:.75rem 0 .35rem}
 p{margin:.45rem 0}
 a{color:#23684f;text-underline-offset:.15em;overflow-wrap:anywhere}
 .meta,.citations{color:#61746c;font-size:.85rem}
@@ -525,19 +717,44 @@ dd{margin:.15rem 0 .8rem}
             chunks.append(p(reader_excerpt(excerpt)))
         chunks.append("</section>")
     chunks.append('</section><section id="papers"><h2>相关论文</h2>')
-    if not report["papers"]:
-        chunks.append(p("本次检索范围内没有可展示的论文。"))
-    for paper in report["papers"]:
-        anchor = f' id="source-{escape(paper["id"], quote=True)}"' if paper.get("id") else ""
-        chunks.extend(
-            [
-                f'<section class="paper"{anchor}>',
-                f"<h3>{source_link(paper['url'], paper['title'])}</h3>",
-                p(f"首次提交于 {_beijing_day(paper['publishedAt'])} · 预印本摘要", "meta"),
-                p(reader_excerpt(paper.get("summary", ""))),
-                "</section>",
-            ]
-        )
+    chunks.extend(p(line, "meta") for line in reader_paper_coverage(report))
+    for key, heading, items, empty in query_evidence_groups(report):
+        if key == "pull-requests":
+            continue
+        chunks.append(f'<section id="{key}-group"><h3>{heading}</h3>')
+        if not items:
+            chunks.append(p(empty))
+        for paper, metadata in items:
+            details = reader_paper_details(paper)
+            anchor = f' id="source-{escape(paper["id"], quote=True)}"' if paper.get("id") else ""
+            chunks.extend(
+                [
+                    f'<section class="paper"{anchor}>',
+                    f"<h4>{source_link(paper['url'], paper['title'])}</h4>",
+                    p(metadata, "meta"),
+                    p(details["status"], "meta"),
+                ]
+            )
+            if details["fullTextUrl"]:
+                chunks.append(
+                    '<p class="meta">全文来源：'
+                    + source_link(details["fullTextUrl"], "打开全文")
+                    + "</p>"
+                )
+            if details["summary"]:
+                chunks.append("<details><summary>论文摘要</summary>")
+                chunks.append(p(details["summary"]) + "</details>")
+            if details["rows"]:
+                chunks.append("<dl>")
+                for label, text in details["rows"]:
+                    chunks.append(
+                        f"<dt>{label}</dt><dd>{escape(text).replace(chr(10), '<br>')}</dd>"
+                    )
+                chunks.append("</dl>")
+            if details["visualLimitations"]:
+                chunks.append(p(details["visualLimitations"], "meta"))
+            chunks.append("</section>")
+        chunks.append("</section>")
     chunks.append('</section><section id="gaps"><h2>Research Gap</h2>')
     gaps = reader_gaps(report)
     if not gaps:

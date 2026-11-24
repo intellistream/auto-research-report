@@ -1,0 +1,773 @@
+"""Bounded retrieval of version-pinned arXiv text, without model inference.
+
+``available`` means the entire bounded textual document was extracted, not
+that an agent has read it. Figures and layout are never visually interpreted.
+"""
+
+import hashlib
+import io
+import math
+import multiprocessing
+import re
+import time
+import unicodedata
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+MAX_BYTES = 12 * 1024 * 1024
+MAX_PAGES = 48
+MAX_TEXT_CHARS = 180000
+MAX_BLOCK_CHARS = 4000
+MAX_BLOCKS = 96
+MAX_FETCH_SECONDS = 20
+MAX_REDIRECTS = 2
+MIN_TEXT_CHARS = 300
+PDF_MEMORY_BYTES = 512 * 1024 * 1024
+IDENTITY = re.compile(
+    r"(?P<base>(?:\d{4}\.\d{4,5}|[A-Za-z][A-Za-z0-9.-]*/\d{7}))(?P<version>v[1-9]\d*)?\Z"
+)
+VISUAL_LIMITATIONS = [
+    "仅提取正文及图表、公式中可提取的文字和说明；未对图像、图表或页面版式进行视觉解读。"
+]
+
+
+class _Problem(Exception):
+    def __init__(self, code, *, fatal=False, coverage="none", **details):
+        super().__init__(code)
+        self.code, self.fatal, self.coverage, self.details = code, fatal, coverage, details
+
+
+class _Budget:
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.expires = time.monotonic() + min(MAX_FETCH_SECONDS, max(0, deadline.remaining))
+        self.downloaded = 0
+
+    @property
+    def remaining(self):
+        return max(0, min(self.expires - time.monotonic(), self.deadline.remaining))
+
+    def check(self):
+        if self.remaining <= 0:
+            raise _Problem("time_limit", fatal=True)
+
+
+def _limits():
+    return {
+        "bytes": MAX_BYTES,
+        "pages": MAX_PAGES,
+        "textCharacters": MAX_TEXT_CHARS,
+        "blockCharacters": MAX_BLOCK_CHARS,
+        "blocks": MAX_BLOCKS,
+        "seconds": MAX_FETCH_SECONDS,
+        "redirectsPerFormat": MAX_REDIRECTS,
+    }
+
+
+def _identity(paper):
+    value = paper.get("arxivId") or paper.get("baseId")
+    match = IDENTITY.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise _Problem("invalid_arxiv_identity", fatal=True)
+    base, embedded = match["base"], match["version"]
+    supplied = paper.get("version")
+    if type(supplied) is int and supplied > 0:
+        supplied = f"v{supplied}"
+    if supplied is not None and (
+        not isinstance(supplied, str) or not re.fullmatch(r"v[1-9]\d*", supplied)
+    ):
+        raise _Problem("invalid_arxiv_version", fatal=True)
+    if supplied and embedded and supplied != embedded:
+        raise _Problem("conflicting_arxiv_version", fatal=True)
+    version = supplied or embedded
+    if not version:
+        raise _Problem("version_required", fatal=True)
+    if paper.get("baseId") and paper["baseId"] != base:
+        raise _Problem("conflicting_arxiv_identity", fatal=True)
+    return base, version
+
+
+def _document_id(value):
+    value = value.strip()
+    if value.startswith("https://arxiv.org/"):
+        parsed = urlsplit(value)
+        value = re.sub(r"^/(?:abs|html|pdf)/", "", parsed.path).removesuffix(".pdf").rstrip("/")
+    value = re.sub(r"^arxiv:\s*", "", value, flags=re.I)
+    return value if IDENTITY.fullmatch(value) else None
+
+
+def _title(value):
+    value = re.sub(r"^\s*title\s*:\s*", "", value, flags=re.I)
+    # arXiv metadata uses ASCII x where MathML renders the multiplication
+    # operator. Normalize only that operator, without fuzzy title matching.
+    value = re.sub(r"\\times\b", "x", value).replace("×", "x")
+    return "".join(
+        character
+        for character in unicodedata.normalize("NFKC", value).casefold()
+        if character.isalnum()
+    )
+
+
+def _verified(expected_title, actual_titles, document_ids, pinned):
+    titles = [value for value in actual_titles if value.strip()]
+    if titles and (
+        not expected_title or any(_title(value) != _title(expected_title) for value in titles)
+    ):
+        raise _Problem("title_mismatch", fatal=True, documentTitles=titles)
+    base = IDENTITY.fullmatch(pinned)["base"]
+    for value in document_ids:
+        match = IDENTITY.fullmatch(value)
+        if match and (match["base"] != base or (match["version"] and value != pinned)):
+            raise _Problem("document_identity_mismatch", fatal=True)
+    if titles:
+        return {"method": "title", "documentTitle": titles[0], "documentIds": document_ids}
+    if pinned in document_ids:
+        return {
+            "method": "arxiv_id_and_version",
+            "documentTitle": None,
+            "documentIds": document_ids,
+        }
+    raise _Problem("identity_unverified")
+
+
+def _blocks(segments, pinned, format_name, limits):
+    blocks = []
+    for section, page, text in segments:
+        text = " ".join(text.split())
+        if not text:
+            continue
+        # Preserve every character of a long paragraph while keeping model
+        # input chunks bounded. Adjacent paragraphs retain their section/page.
+        for offset in range(0, len(text), limits["blockCharacters"]):
+            part = text[offset : offset + limits["blockCharacters"]]
+            if (
+                blocks
+                and blocks[-1]["section"] == section
+                and blocks[-1]["page"] == page
+                and len(blocks[-1]["text"]) + len(part) + 2 <= limits["blockCharacters"]
+            ):
+                blocks[-1]["text"] += "\n\n" + part
+            else:
+                if len(blocks) >= limits["blocks"]:
+                    raise _Problem("block_limit", coverage="partial", blocks=blocks)
+                blocks.append(
+                    {
+                        "id": f"arxiv:{pinned}:{format_name}:b{len(blocks) + 1:03}",
+                        "section": section[:200],
+                        "page": page,
+                        "text": part,
+                    }
+                )
+    text = "\n\n".join(block["text"] for block in blocks)
+    if len(text) > limits["textCharacters"]:
+        raise _Problem("text_limit", coverage="partial", blocks=[])
+    return blocks
+
+
+class _ArticleParser(HTMLParser):
+    _void = {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+    # MathML annotation is an alternative encoding of the presentation tree,
+    # not another copy of the formula to concatenate into the title/body.
+    _ignore = {
+        "script",
+        "style",
+        "nav",
+        "noscript",
+        "svg",
+        "canvas",
+        "form",
+        "button",
+        "annotation",
+        "annotation-xml",
+    }
+    _boundary = {
+        "p",
+        "li",
+        "tr",
+        "figcaption",
+        "caption",
+        "blockquote",
+        "pre",
+        "dt",
+        "dd",
+        "section",
+    }
+
+    def __init__(self, budget):
+        super().__init__(convert_charrefs=True)
+        self.budget = budget
+        self.stack, self.segments, self.buffer = [], [], []
+        self.root_depth = None
+        self.closed_article = False
+        self.ignored = 0
+        self.section = "Title"
+        self.heading, self.heading_text = None, []
+        self.heading_document = False
+        self.titles, self.meta_titles, self.document_ids = [], [], []
+        self.front_titles, self.front_title_text = [], []
+        self.front_title_depth = None
+        self.center_depths = set()
+        self.seen_section = False
+        self.math_frames = []
+        self.head_title, self.in_head_title = [], False
+        self.characters = 0
+        self.body_characters = 0
+
+    def _flush(self):
+        text = " ".join("".join(self.buffer).split())
+        self.buffer = []
+        if text:
+            self.characters += len(text) + 2
+            if self.characters > MAX_TEXT_CHARS or len(self.segments) >= MAX_BLOCKS * 16:
+                raise _Problem("text_limit", coverage="partial")
+            self.segments.append((self.section, None, text))
+            label = re.sub(r"^[\d.\s]+", "", self.section).casefold()
+            if label not in {
+                "title",
+                "abstract",
+                "references",
+                "acknowledgments",
+                "acknowledgements",
+            }:
+                self.body_characters += len(text)
+
+    def handle_starttag(self, tag, attrs):
+        self.budget.check()
+        attrs = dict(attrs)
+        name, content = (
+            (attrs.get("name") or attrs.get("property") or "").casefold(),
+            attrs.get("content", ""),
+        )
+        if tag == "meta":
+            if name in {"citation_title", "dc.title", "dcterms.title"}:
+                self.meta_titles.append(content)
+            if name in {"citation_arxiv_id", "citation_pdf_url", "og:url"}:
+                if identity := _document_id(content):
+                    self.document_ids.append(identity)
+        if tag == "link" and "canonical" in attrs.get("rel", "").split():
+            if identity := _document_id(attrs.get("href", "")):
+                self.document_ids.append(identity)
+        if tag == "title" and self.root_depth is None:
+            self.in_head_title = True
+        own_ignore = tag in self._ignore
+        if tag not in self._void:
+            self.stack.append((tag, own_ignore))
+            self.ignored += own_ignore
+            if (
+                self.root_depth is None
+                and not self.ignored
+                and (tag in {"article", "main"} or "ltx_document" in attrs.get("class", "").split())
+            ):
+                self.root_depth = len(self.stack)
+                self.closed_article = False
+        if self.root_depth is None or self.ignored:
+            return
+        classes = attrs.get("class", "").split()
+        if tag not in self._void and "ltx_align_center" in classes:
+            self.center_depths.add(len(self.stack))
+        if (
+            tag == "span"
+            and "ltx_font_smallcaps" in classes
+            and not self.seen_section
+            and self.front_title_depth is None
+            and any(depth >= self.root_depth for depth in self.center_depths)
+        ):
+            # Some LaTeXML papers put the document title in a centered
+            # small-caps front-matter paragraph instead of h1. Do not search
+            # arbitrary later section text for the expected metadata title.
+            self.front_title_depth, self.front_title_text = len(self.stack), []
+        if tag == "math":
+            self.math_frames.append(
+                {
+                    "depth": len(self.stack),
+                    "visible": False,
+                    "alt": attrs.get("alttext") or attrs.get("aria-label") or "",
+                }
+            )
+        section_heading = any(
+            value in classes
+            for value in {"ltx_title_section", "ltx_title_subsection", "ltx_title_paragraph"}
+        )
+        document_heading = "ltx_title_document" in classes or (tag == "h1" and not section_heading)
+        if (
+            re.fullmatch(r"h[1-5]", tag)
+            and not document_heading
+            and "ltx_title_abstract" not in classes
+        ):
+            self.seen_section = True
+        if tag in self._boundary or re.fullmatch(r"h[1-6]", tag):
+            self._flush()
+        if re.fullmatch(r"h[1-6]", tag):
+            self.heading, self.heading_text = tag, []
+            self.heading_document = document_heading
+        elif tag in {"td", "th"}:
+            self.buffer.append(" | ")
+        elif tag in {"br", "img"}:
+            self.buffer.append(" " if tag == "br" else " " + attrs.get("alt", "") + " ")
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_head_title = False
+        matching = next(
+            (index for index in range(len(self.stack) - 1, -1, -1) if self.stack[index][0] == tag),
+            None,
+        )
+        if matching is None:
+            return
+        if not self.ignored:
+            frame = next(
+                (frame for frame in self.math_frames if frame["depth"] == matching + 1), None
+            )
+            if frame and not frame["visible"] and frame["alt"]:
+                self._visible(" " + frame["alt"] + " ")
+            if self.front_title_depth == matching + 1:
+                self.front_titles.append(" ".join("".join(self.front_title_text).split()))
+                self.front_title_depth = None
+                self.front_title_text = []
+        if self.root_depth is not None and not self.ignored:
+            if tag == self.heading:
+                text = " ".join("".join(self.heading_text).split())
+                if self.heading_document:
+                    self.titles.append(text)
+                if text:
+                    self.section = "Title" if self.heading_document else text
+                    self.buffer.append(text)
+                    self._flush()
+                self.heading, self.heading_text = None, []
+            elif tag in self._boundary:
+                self._flush()
+        closes_root = self.root_depth is not None and matching + 1 <= self.root_depth
+        for _, ignored in self.stack[matching:]:
+            self.ignored -= ignored
+        self.center_depths = {depth for depth in self.center_depths if depth < matching + 1}
+        self.math_frames = [frame for frame in self.math_frames if frame["depth"] < matching + 1]
+        del self.stack[matching:]
+        if closes_root:
+            self._flush()
+            self.closed_article = matching + 1 == self.root_depth
+            self.root_depth = None
+
+    def handle_data(self, data):
+        self.budget.check()
+        if self.in_head_title and self.root_depth is None:
+            self.head_title.append(data)
+        if self.root_depth is not None and not self.ignored:
+            self._visible(data)
+            if data.strip():
+                for frame in self.math_frames:
+                    frame["visible"] = True
+
+    def _visible(self, data):
+        (self.heading_text if self.heading else self.buffer).append(data)
+        if self.front_title_depth is not None:
+            self.front_title_text.append(data)
+
+
+def _parse_html(raw, paper, pinned, budget):
+    parser = _ArticleParser(budget)
+    try:
+        parser.feed(raw.decode("utf-8-sig", errors="strict"))
+        parser.close()
+        parser._flush()
+    except (UnicodeDecodeError, ValueError):
+        raise _Problem("html_parse_error") from None
+    blocks = _blocks(parser.segments, pinned, "html", _limits())
+    titles = [*parser.meta_titles, *parser.titles] or parser.front_titles
+    if not titles and parser.head_title:
+        head = "".join(parser.head_title)
+        if not re.fullmatch(
+            r"\s*(?:\d+(?:\.\d+)*\s*)?(?:Introduction|Background|Motivation|Methods?|Results|Conclusions?|References|Abstract)\s*",
+            head,
+            re.I,
+        ):
+            titles = [head]
+    identity = _verified(paper.get("title", ""), titles, parser.document_ids, pinned)
+    if not parser.closed_article:
+        raise _Problem(
+            "html_missing_or_truncated_article",
+            coverage="partial" if blocks else "none",
+            blocks=blocks,
+            identity=identity,
+            identityVerified=True,
+        )
+    if parser.body_characters < MIN_TEXT_CHARS:
+        raise _Problem(
+            "html_abstract_only_or_incomplete",
+            coverage="partial",
+            blocks=blocks,
+            identity=identity,
+            identityVerified=True,
+        )
+    return {"blocks": blocks, "identity": identity, "identityVerified": True}
+
+
+def _pdf_document(raw, paper, pinned, limits):
+    from pypdf import PdfReader
+
+    if not raw.startswith(b"%PDF-") or b"%%EOF" not in raw[-4096:]:
+        raise _Problem("pdf_invalid_or_truncated", coverage="partial")
+    reader = PdfReader(io.BytesIO(raw), strict=True)
+    if reader.is_encrypted:
+        raise _Problem("pdf_encrypted")
+    page_count = len(reader.pages)
+    if not page_count or page_count > limits["pages"]:
+        raise _Problem(
+            "pdf_page_limit" if page_count else "pdf_empty",
+            coverage="partial",
+            pageCount=page_count,
+        )
+    segments, first_page, typography = [], "", []
+    characters, blank_pages = 0, []
+    for index, page in enumerate(reader.pages, 1):
+
+        def capture(text, _cm, _tm, _font, size):
+            if index == 1 and text.strip():
+                typography.append((float(size), text.strip()))
+
+        text = page.extract_text(visitor_text=capture) or ""
+        if index == 1:
+            first_page = text
+        characters += len(text)
+        if characters > limits["textCharacters"]:
+            raise _Problem("text_limit", coverage="partial", pageCount=page_count)
+        if sum(character.isalpha() for character in text) < 40:
+            blank_pages.append(index)
+        segments.append((f"Page {index}", index, text))
+    if not any(text.strip() for _, _, text in segments):
+        raise _Problem("pdf_no_extractable_text", pageCount=page_count)
+    titles = []
+    metadata = reader.metadata
+    metadata_title = str(metadata.title or "").strip() if metadata else ""
+    if metadata_title and metadata_title.casefold() not in {
+        "untitled",
+        "main",
+        "main.pdf",
+        "main.dvi",
+        "none",
+    }:
+        titles.append(metadata_title)
+    if typography:
+        largest = max(size for size, _ in typography)
+        title_parts, started = [], False
+        for size, text in typography:
+            if size >= largest * 0.90:
+                title_parts.append(text)
+                started = True
+            elif started:
+                break
+        if title_parts and 11 <= largest <= 60:
+            titles.append(" ".join(title_parts))
+    ids = re.findall(
+        r"arxiv\s*:\s*((?:\d{4}\.\d{4,5}|[A-Za-z][A-Za-z0-9.-]*/\d{7})(?:v[1-9]\d*)?)",
+        first_page[:3000],
+        re.I,
+    )
+    identity = _verified(paper.get("title", ""), titles, ids, pinned)
+    blocks = _blocks(segments, pinned, "pdf", limits)
+    if blank_pages or characters < MIN_TEXT_CHARS:
+        raise _Problem(
+            "pdf_partly_scanned_or_incomplete",
+            coverage="partial",
+            blocks=blocks,
+            pageCount=page_count,
+            blankPages=blank_pages,
+        )
+    return {
+        "blocks": blocks,
+        "identity": identity,
+        "identityVerified": True,
+        "pageCount": page_count,
+    }
+
+
+def _pdf_worker(connection, raw, paper, pinned, limits):
+    try:
+        try:
+            import resource
+
+            resource.setrlimit(resource.RLIMIT_AS, (PDF_MEMORY_BYTES, PDF_MEMORY_BYTES))
+            resource.setrlimit(
+                resource.RLIMIT_CPU,
+                (math.ceil(MAX_FETCH_SECONDS), math.ceil(MAX_FETCH_SECONDS) + 1),
+            )
+        except ImportError:
+            pass
+        try:
+            result = {"ok": True, "value": _pdf_document(raw, paper, pinned, limits)}
+        except _Problem as problem:
+            result = {
+                "ok": False,
+                "code": problem.code,
+                "fatal": problem.fatal,
+                "coverage": problem.coverage,
+                "details": problem.details,
+            }
+        except Exception as error:
+            result = {
+                "ok": False,
+                "code": "pdf_parse_error",
+                "details": {"errorType": type(error).__name__},
+            }
+        connection.send(result)
+    finally:
+        connection.close()
+
+
+def _parse_pdf(raw, paper, pinned, budget):
+    # A compressed or malformed PDF must not block the API beyond its budget.
+    # Pipe avoids shared-memory/semaphore requirements in the isolated service.
+    context = multiprocessing.get_context("spawn")
+    receive, send = context.Pipe(duplex=False)
+    process = context.Process(
+        target=_pdf_worker, args=(send, raw, paper, pinned, _limits()), daemon=True
+    )
+    try:
+        budget.check()
+        process.start()
+        send.close()
+        if not receive.poll(budget.remaining):
+            raise _Problem("pdf_parse_time_limit", fatal=True, coverage="partial")
+        result = receive.recv()
+        budget.check()
+        if not result["ok"]:
+            raise _Problem(
+                result["code"],
+                fatal=result.get("fatal", False),
+                coverage=result.get("coverage", "none"),
+                **result.get("details", {}),
+            )
+        return result["value"]
+    except (EOFError, OSError, RuntimeError):
+        raise _Problem("pdf_parser_unavailable") from None
+    finally:
+        receive.close()
+        send.close()
+        if process.pid is not None:
+            if process.is_alive():
+                process.terminate()
+            process.join(timeout=1)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=1)
+            process.close()
+
+
+def _safe_url(url, kind, pinned):
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    allowed = {f"/{kind}/{pinned}", f"/{kind}/{pinned}/"}
+    if kind == "pdf":
+        allowed.add(f"/pdf/{pinned}.pdf")
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "arxiv.org"
+        and port in (None, 443)
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.query
+        and not parsed.fragment
+        and parsed.path in allowed
+    )
+
+
+def _download(client, canonical, kind, pinned, budget):
+    current = canonical
+    for _ in range(MAX_REDIRECTS + 1):
+        budget.check()
+        if not _safe_url(current, kind, pinned):
+            raise _Problem("unsafe_redirect", fatal=True)
+        seconds = min(12.0, budget.remaining)
+        request = httpx.Request(
+            "GET",
+            current,
+            headers={
+                "Accept": "text/html,application/xhtml+xml"
+                if kind == "html"
+                else "application/pdf",
+                "Accept-Encoding": "identity",
+                "User-Agent": "auto-research-report/2.0 (paper full-text)",
+            },
+            extensions={
+                "timeout": {"connect": seconds, "read": seconds, "write": seconds, "pool": seconds}
+            },
+        )
+        try:
+            response = client.send(request, stream=True, follow_redirects=False, auth=None)
+        except httpx.InvalidURL:
+            # httpx validates a redirect's next request even when automatic
+            # following is disabled; malformed Location values remain fatal.
+            raise _Problem("unsafe_redirect", fatal=True) from None
+        except httpx.RemoteProtocolError as error:
+            if "location" in str(error).casefold():
+                raise _Problem("unsafe_redirect", fatal=True) from None
+            raise
+        try:
+            if response.status_code in {301, 302, 303, 307, 308}:
+                current = urljoin(current, response.headers.get("location", ""))
+                if not _safe_url(current, kind, pinned):
+                    raise _Problem("unsafe_redirect", fatal=True)
+                continue
+            if response.status_code != 200:
+                raise _Problem(
+                    f"http_{response.status_code}", fatal=response.status_code in {401, 403, 429}
+                )
+            length = response.headers.get("content-length")
+            if length and length.isdigit() and int(length) > MAX_BYTES - budget.downloaded:
+                raise _Problem("byte_limit", coverage="partial", rawBytes=0, rawComplete=False)
+            parts, total = [], 0
+            for part in response.iter_bytes(chunk_size=65536):
+                budget.check()
+                total += len(part)
+                budget.downloaded += len(part)
+                if budget.downloaded > MAX_BYTES:
+                    raise _Problem(
+                        "byte_limit", coverage="partial", rawBytes=total, rawComplete=False
+                    )
+                parts.append(part)
+            raw = b"".join(parts)
+            if not raw:
+                raise _Problem("empty_response")
+            if (
+                length
+                and length.isdigit()
+                and not response.headers.get("content-encoding")
+                and int(length) != total
+            ):
+                raise _Problem(
+                    "truncated_response", coverage="partial", rawBytes=total, rawComplete=False
+                )
+            budget.check()
+            return raw, current
+        finally:
+            response.close()
+    raise _Problem("redirect_limit", fatal=True)
+
+
+def fetch_full_text(client, paper, deadline):
+    """Fetch one canonical version; return bounded, auditable extraction data."""
+    budget = _Budget(deadline)
+    result = {
+        "status": "unavailable",
+        "coverage": "none",
+        "identityVerified": False,
+        "blocks": [],
+        "rawSha256": None,
+        "sha256": None,
+        "rawBytes": 0,
+        "rawComplete": False,
+        "textSha256": None,
+        "format": None,
+        "canonicalUrl": None,
+        "url": None,
+        "resolvedUrl": None,
+        "visualLimitations": list(VISUAL_LIMITATIONS),
+        "limits": _limits(),
+        "attempts": [],
+        "failureReason": None,
+        "readStatus": "not_read",
+        "textComplete": False,
+    }
+    try:
+        base, version = _identity(paper)
+    except _Problem as problem:
+        result["failureReason"] = problem.code
+        return result
+    pinned = base + version
+    result.update(arxivId=pinned, baseId=base, version=version)
+    best = None
+
+    def score(value):
+        return (
+            value.get("coverage") == "partial",
+            sum(len(block["text"]) for block in value.get("blocks", [])),
+            value.get("rawComplete", False),
+        )
+
+    for kind in ("html", "pdf"):
+        canonical = f"https://arxiv.org/{kind}/{pinned}"
+        attempt = {"format": kind, "url": canonical, "status": "unavailable"}
+        result["attempts"].append(attempt)
+        captured = {"format": kind, "canonicalUrl": canonical, "url": canonical}
+        try:
+            raw, resolved = _download(client, canonical, kind, pinned, budget)
+            checksum = hashlib.sha256(raw).hexdigest()
+            captured.update(
+                rawSha256=checksum,
+                sha256=checksum,
+                rawBytes=len(raw),
+                rawComplete=True,
+                resolvedUrl=resolved,
+            )
+            parsed = (
+                _parse_html(raw, paper, pinned, budget)
+                if kind == "html"
+                else _parse_pdf(raw, paper, pinned, budget)
+            )
+            budget.check()
+            captured.update(parsed)
+            text = "\n\n".join(block["text"] for block in parsed["blocks"])
+            captured.update(
+                status="available",
+                coverage="complete",
+                textSha256=hashlib.sha256(text.encode()).hexdigest(),
+                characters=len(text),
+                failureReason=None,
+                textComplete=True,
+            )
+            attempt.update(status="available", rawSha256=checksum, rawBytes=len(raw))
+            result.update(captured)
+            return result
+        except _Problem as problem:
+            captured.update(problem.details, coverage=problem.coverage, failureReason=problem.code)
+            if captured.get("blocks"):
+                text = "\n\n".join(block["text"] for block in captured["blocks"])
+                captured.update(
+                    textSha256=hashlib.sha256(text.encode()).hexdigest(), characters=len(text)
+                )
+            attempt.update(
+                reason=problem.code,
+                **{
+                    key: captured[key]
+                    for key in ("rawSha256", "rawBytes", "rawComplete")
+                    if key in captured
+                },
+            )
+            if best is None or score(captured) >= score(best):
+                best = captured
+            if problem.fatal:
+                best = captured
+                break
+        except (httpx.HTTPError, ValueError) as error:
+            attempt.update(
+                reason="network_error"
+                if isinstance(error, httpx.HTTPError)
+                else "invalid_response",
+                errorType=type(error).__name__,
+            )
+            failed = {**captured, "failureReason": attempt["reason"]}
+            if best is None or score(failed) >= score(best):
+                best = failed
+    if best:
+        result.update(best)
+    result["status"] = "unavailable"
+    return result

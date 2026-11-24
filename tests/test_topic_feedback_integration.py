@@ -24,6 +24,12 @@ NOW = datetime(2026, 11, 24, 1, tzinfo=timezone.utc)
 CONFIG = ModelConfig(base_url="https://model.example.invalid/v1", model="fixture")
 
 
+@pytest.fixture(autouse=True)
+def keep_pr_reader_test_scope(monkeypatch):
+    """Exercise the original PR/reader feedback contract without paper search."""
+    monkeypatch.setattr(query, "_make_paper_session", lambda *args, **kwargs: None)
+
+
 def sources():
     bodies = [
         "The old path reallocates workspace on each decode call. "
