@@ -22,6 +22,7 @@ from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
 from sage_vllm_daily.topics.paper_reading import (
     CARD_PROMPT,
     CHUNK_PROMPT,
+    FINDING_PROMPT,
     PAPER_REVIEW_PROMPT,
     PAPER_REVISION_PROMPT,
 )
@@ -72,6 +73,7 @@ CACHE_VERSION = digest(
         "paperPlanning": PAPER_PLAN_PROMPT,
         "paperChunkReading": CHUNK_PROMPT,
         "paperCard": CARD_PROMPT,
+        "paperFinding": FINDING_PROMPT,
         "paperCardReview": PAPER_REVIEW_PROMPT,
         "paperCardRevision": PAPER_REVISION_PROMPT,
     }

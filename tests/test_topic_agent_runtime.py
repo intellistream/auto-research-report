@@ -51,6 +51,7 @@ def test_real_sage_feedback_preserves_one_terminal_result(result):
     assert controller.guarded == [*path, "complete"]
     assert receipt["engine"] == "sage-local" and receipt["version"]
     assert receipt["status"] == "completed" and receipt["nativeFeedback"] is True
+    assert receipt["graphVersion"] == "sage-research-paper-feedback-v3"
     assert receipt["visits"]["CaptureResearch"] == 1
     assert receipt["visits"]["FeedbackTransition"] == len(path)
     assert receipt["steps"] == len(path)
@@ -110,12 +111,12 @@ def test_forced_supplement_reads_and_review_revisions_reenter_real_nodes():
 
     topology = receipt["topology"]
     actions = [node for node in topology["nodes"] if "action" in node]
-    assert len(actions) == 36
+    assert len(actions) == 37
     assert {node["action"] for node in actions} == {
         node.action for node in agent_runtime.ACTION_NODES
     }
     assert all(node["operator"] == "MapTransformation" for node in actions)
-    assert len({node["function"] for node in actions}) == 36
+    assert len({node["function"] for node in actions}) == 37
     paper_actions = {
         "plan_paper_search",
         "search_recent_papers",
@@ -128,6 +129,7 @@ def test_forced_supplement_reads_and_review_revisions_reenter_real_nodes():
         "fetch_paper_full_text",
         "read_paper_chunk",
         "assemble_paper_card",
+        "draft_paper_finding",
         "review_paper_card",
         "route_paper_card",
         "revise_paper_card",
@@ -144,6 +146,55 @@ def test_forced_supplement_reads_and_review_revisions_reenter_real_nodes():
         assert {"from": "Select_" + node["action"], "to": node["id"]} in topology["edges"]
         assert {"from": node["id"], "to": "FeedbackTransition"} in topology["edges"]
     assert receipt["visits"] == dict(Counter(receipt["nodes"]))
+
+
+def test_paper_findings_reenter_a_distinct_native_map_before_each_card_review():
+    path = [
+        "assemble_paper_card",
+        "draft_paper_finding",
+        "draft_paper_finding",
+        "review_paper_card",
+        "route_paper_card",
+        "revise_paper_card",
+        "draft_paper_finding",
+        "review_paper_card",
+        "route_paper_card",
+        "finish_papers",
+    ]
+    controller = ScriptedController(script(path), {"approved": True})
+    controller.initial_action = path[0]
+
+    result, receipt = agent_runtime.run_research_graph(controller, ["KV cache"])
+
+    assert result is controller.result
+    assert controller.calls == path
+    assert receipt["visits"]["DraftPaperFinding"] == 3
+    assert receipt["visits"]["ReviewPaperCard"] == 2
+    assert receipt["visits"]["RevisePaperCard"] == 1
+    assert receipt["visits"]["CaptureResearch"] == 1
+    assert receipt["visits"]["FeedbackTransition"] == len(path)
+    transitions = {(row["from"], row["to"], row["node"]) for row in receipt["transitions"]}
+    assert {
+        ("assemble_paper_card", "draft_paper_finding", "AssemblePaperCard"),
+        ("draft_paper_finding", "draft_paper_finding", "DraftPaperFinding"),
+        ("revise_paper_card", "draft_paper_finding", "RevisePaperCard"),
+        ("draft_paper_finding", "review_paper_card", "DraftPaperFinding"),
+    } <= transitions
+    finding_nodes = [
+        node for node in receipt["topology"]["nodes"] if node.get("action") == "draft_paper_finding"
+    ]
+    assert finding_nodes == [
+        {
+            "id": "DraftPaperFinding",
+            "operator": "MapTransformation",
+            "function": "DraftPaperFinding",
+            "action": "draft_paper_finding",
+        }
+    ]
+    assert {"from": "Select_draft_paper_finding", "to": "DraftPaperFinding"} in receipt["topology"][
+        "edges"
+    ]
+    assert {"from": "DraftPaperFinding", "to": "FeedbackTransition"} in receipt["topology"]["edges"]
 
 
 def test_guard_can_route_an_expired_phase_to_finish_without_executing_it():

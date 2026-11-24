@@ -3,6 +3,7 @@
 import json
 from collections import deque
 from copy import deepcopy
+from hashlib import sha256
 
 import httpx
 
@@ -13,15 +14,19 @@ from .paper_fulltext import fetch_full_text
 from .paper_reading import (
     CARD_PROMPT,
     CHUNK_PROMPT,
+    FINDING_PROMPT,
     PAPER_REVIEW_PROMPT,
     PAPER_REVISION_PROMPT,
-    ChunkNotes,
-    PaperCard,
+    FocusedChunkNotes,
+    PaperCardDraft,
     PaperCardReview,
+    PaperFindingText,
+    evidence_catalog,
     make_reading_chunks,
+    normalize_focused_notes,
     reading_evidence,
-    validate_card,
-    validate_notes,
+    resolve_card_draft,
+    validate_finding_text,
 )
 from .paper_search import PaperTriageError, plan_paper_search, search_papers, triage_papers
 from .verification import CitationError, Deadline, ResearchDeadline, failure_diagnostic
@@ -39,6 +44,7 @@ PAPER_ACTIONS = frozenset(
         "fetch_paper_full_text",
         "read_paper_chunk",
         "assemble_paper_card",
+        "draft_paper_finding",
         "review_paper_card",
         "route_paper_card",
         "revise_paper_card",
@@ -92,6 +98,9 @@ class PaperSession:
         self._chunk_tries = 0
         self._chunk_error = None
         self._card = self._review = None
+        self._finding_queue = deque()
+        self._finding_tries = 0
+        self._finding_error = None
         self._issues = []
         self._revisions = self._assembly_tries = 0
         self._budgets = {}
@@ -139,12 +148,26 @@ class PaperSession:
                         "errorType": type(error).__name__,
                     }
                 )
+            if action == "draft_paper_finding":
+                message = (
+                    str(error) + " " + json.dumps(getattr(error, "details", []), ensure_ascii=False)
+                )[:900]
+                self._finding_error = (
+                    self.workflow.model.trace.clean(message) if self.workflow.model else message
+                )
             if isinstance(error, ResearchDeadline) or not self.deadline.remaining:
                 following = self.abort("deadline")
             elif action == "triage_papers" and self._triage_tries < 2:
                 following = "triage_papers"
             elif action == "read_paper_chunk" and self._chunk_tries < 2:
                 following = "read_paper_chunk"
+            elif action == "draft_paper_finding" and self._finding_tries < 2:
+                following = "draft_paper_finding"
+            elif action == "draft_paper_finding":
+                self._issues = ["结果句未通过原文绑定：" + self._finding_error]
+                self._review = None
+                self._paper_fatal = True
+                following = "route_paper_card"
             elif action in {"assemble_paper_card", "review_paper_card", "revise_paper_card"}:
                 message = (
                     str(error) + " " + json.dumps(getattr(error, "details", []), ensure_ascii=False)
@@ -359,6 +382,9 @@ class PaperSession:
         self._chunk_index = self._chunk_tries = 0
         self._chunk_error = None
         self._card = self._review = None
+        self._finding_queue = deque()
+        self._finding_tries = 0
+        self._finding_error = None
         self._issues = []
         self._revisions = self._assembly_tries = 0
         self._budgets = {}
@@ -397,11 +423,12 @@ class PaperSession:
                 "chunk": chunk,
                 "validationCorrection": self._chunk_error,
             },
-            ChunkNotes,
+            FocusedChunkNotes,
             f"paper-chunk-{self._chunk_index}",
             55,
         )
-        notes = validate_notes(notes, chunk)
+        notes_format = "legacy-findings" if "findings" in notes else "focused-six-categories-v1"
+        notes = normalize_focused_notes(notes, chunk)
         self._chunk_notes.append(notes)
         self.review_receipt["readChunks"].append(
             {
@@ -411,6 +438,8 @@ class PaperSession:
                 "sha256": chunk["sha256"],
                 "requestHash": self._last_request_hash,
                 "blockIds": list(notes["coveredBlockIds"]),
+                "notesFormat": notes_format,
+                "noteCount": len(notes["findings"]),
             }
         )
         self._chunk_index += 1
@@ -431,17 +460,97 @@ class PaperSession:
         return {
             "query": self.workflow.query,
             "paper": self._metadata(),
-            "chunkNotes": self._chunk_notes,
+            "readingScope": self._reading_scope(),
+            "evidenceCatalog": evidence_catalog(self._chunk_notes, self._chunks),
             "previousCard": self._card,
             "issues": self._issues,
         }
 
+    def _reading_scope(self):
+        """Keep full-source access separate from the concise notes in this call."""
+        fulltext = self.current.get("fullText", {})
+        complete = (
+            bool(self._chunks)
+            and self._chunk_index == len(self._chunks)
+            and len(self._chunk_notes) == len(self._chunks)
+            and all(
+                set(notes["coveredBlockIds"]) == {b["id"] for b in chunk["blocks"]}
+                for notes, chunk in zip(self._chunk_notes, self._chunks, strict=True)
+            )
+        )
+        return {
+            "fullTextAcquisition": fulltext.get("status", "unavailable"),
+            "identityVerified": bool(fulltext.get("identityVerified")),
+            "sourceRawSha256": fulltext.get("rawSha256", fulltext.get("sha256")),
+            "textCoverage": "complete"
+            if complete
+            else "partial"
+            if self._chunk_notes
+            else "not_read",
+            "coverageBasis": "all_extracted_text_blocks",
+            "readChunkCount": len(self._chunk_notes),
+            "totalChunkCount": len(self._chunks),
+            "readCharacters": sum(c["characters"] for c in self._chunks[: len(self._chunk_notes)]),
+            "sourceCharacters": sum(c["characters"] for c in self._chunks),
+            "readBlockCount": sum(len(n["coveredBlockIds"]) for n in self._chunk_notes),
+            "totalBlockCount": sum(len(c["blocks"]) for c in self._chunks),
+            "sections": list(
+                dict.fromkeys(
+                    b["section"]
+                    for chunk in self._chunks
+                    for b in chunk["blocks"]
+                    if b.get("section")
+                )
+            ),
+            "notesRepresentation": "representative_findings_after_chunk_reading",
+            "visualReview": "not_performed",
+        }
+
     def _assemble_paper_card(self):
         self._assembly_tries += 1
-        card = self._model(CARD_PROMPT, self._card_payload(), PaperCard, "paper-card", 55)
-        card = validate_card(card, self._chunks)
-        self._card = card
-        return "review_paper_card"
+        draft = self._model(CARD_PROMPT, self._card_payload(), PaperCardDraft, "paper-card", 55)
+        return self._bind_card_selection(draft)
+
+    def _bind_card_selection(self, draft):
+        catalog = evidence_catalog(self._chunk_notes, self._chunks)
+        self._card = resolve_card_draft(draft, catalog, self._chunks)
+        by_id = {entry["id"]: entry for entry in catalog}
+        self._finding_queue = deque(
+            (index, by_id[entry_id]) for index, entry_id in enumerate(draft["findingIds"])
+        )
+        self._finding_tries = 0
+        self._finding_error = None
+        self._review = None
+        return "draft_paper_finding"
+
+    def _draft_paper_finding(self):
+        index, entry = self._finding_queue[0]
+        self._finding_tries += 1
+        result = self._model(
+            FINDING_PROMPT,
+            {"evidence": entry, "validationCorrection": self._finding_error},
+            PaperFindingText,
+            f"paper-finding-{self._revisions}-{index}",
+            55,
+        )
+        claim = validate_finding_text(result["claim"], entry)
+        self._card["findings"][index]["claim"] = claim
+        self.review_receipt.setdefault("draftedFindings", []).append(
+            {
+                "sourceId": self.current["id"],
+                "revision": self._revisions,
+                "finding": index,
+                "evidenceId": entry["id"],
+                "blockId": entry["blockId"],
+                "quoteSha256": sha256(entry["quote"].encode("utf-8")).hexdigest(),
+                "claimSha256": sha256(claim.encode("utf-8")).hexdigest(),
+                "requestHash": self._last_request_hash,
+            }
+        )
+        self._finding_queue.popleft()
+        self._finding_tries = 0
+        self._finding_error = None
+        return "draft_paper_finding" if self._finding_queue else "review_paper_card"
 
     def _review_paper_card(self):
         self.workflow._notify("reviewing")
@@ -452,6 +561,7 @@ class PaperSession:
             {
                 "query": self.workflow.query,
                 "paper": self._metadata(),
+                "readingScope": self._reading_scope(),
                 "card": self._card,
                 "evidence": [by_id[block_id] for block_id in sorted(ids)],
                 "visualLimitations": self.current["fullText"].get("visualLimitations", []),
@@ -516,12 +626,10 @@ class PaperSession:
     def _revise_paper_card(self):
         self._revisions += 1
         self.workflow._notify("revising")
-        card = self._model(
-            PAPER_REVISION_PROMPT, self._card_payload(), PaperCard, "paper-revision", 55
+        draft = self._model(
+            PAPER_REVISION_PROMPT, self._card_payload(), PaperCardDraft, "paper-revision", 55
         )
-        card = validate_card(card, self._chunks)
-        self._card = card
-        return "review_paper_card"
+        return self._bind_card_selection(draft)
 
     def _finish_papers(self):
         if self.current is not None and "readingCard" not in self.current:

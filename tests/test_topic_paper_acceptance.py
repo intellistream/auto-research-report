@@ -13,7 +13,15 @@ from test_topic_verification import with_verification, workflow_report
 
 from sage_vllm_daily.agents.harness import LLMClient
 from sage_vllm_daily.config import ModelConfig
-from sage_vllm_daily.topics.paper_reading import CHUNK_PROMPT, ChunkNotes, validate_notes
+from sage_vllm_daily.topics.paper_reading import (
+    CARD_PROMPT,
+    CHUNK_PROMPT,
+    FINDING_PROMPT,
+    PAPER_REVIEW_PROMPT,
+    FocusedChunkNotes,
+    normalize_focused_notes,
+    validate_notes,
+)
 from sage_vllm_daily.topics.paper_session import PaperSession
 from sage_vllm_daily.topics.query import _evidence_excerpts
 from sage_vllm_daily.topics.research_agent import (
@@ -335,7 +343,12 @@ def test_actual_paper_model_alias_roundtrip_changes_ids_but_never_source_quotes(
         return _reply(
             {
                 "coveredBlockIds": ["b1"],
-                "findings": [{"claim": "原文保留其字面标识。", "blockId": "b1", "quote": quote}],
+                "problem": None,
+                "method": {"claim": "原文保留其字面标识。", "blockId": "b1", "quote": quote},
+                "result": None,
+                "conditions": None,
+                "limitations": None,
+                "relatedWork": None,
                 "caveats": [],
             }
         )
@@ -352,13 +365,115 @@ def test_actual_paper_model_alias_roundtrip_changes_ids_but_never_source_quotes(
         notes = session._model(
             CHUNK_PROMPT,
             {"paper": {"id": "real-paper-id", "period": "background"}, "chunk": chunk},
-            ChunkNotes,
+            FocusedChunkNotes,
             "alias-acceptance",
             30,
         )
         assert session._last_request_hash
     assert len(seen) == 1
+    notes = normalize_focused_notes(notes, chunk)
     assert notes["coveredBlockIds"] == [block_id]
     assert notes["findings"][0]["blockId"] == block_id
     assert notes["findings"][0]["quote"] == quote
     assert validate_notes(notes, chunk) == notes
+
+
+@pytest.mark.parametrize("legacy_card_response", [False, True])
+def test_public_paper_flow_uses_raw_catalog_and_isolated_finding_writer_without_legacy_bypass(
+    monkeypatch, legacy_card_response
+):
+    from test_topic_paper_session import (
+        card,
+        card_draft,
+        finding_text,
+        focused_notes,
+        paper_review,
+        run_paper_graph,
+        simple_search,
+        state,
+    )
+
+    simple_search(monkeypatch)
+    calls = {"card": 0, "finding": 0, "review": 0}
+    selected_ids = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        system, data = payload["messages"][0]["content"], _task(payload)
+        if CHUNK_PROMPT in system:
+            notes = focused_notes(data["chunk"])
+            # Note claims/caveats are deliberately untrustworthy; original anchors remain valid.
+            notes["method"]["claim"] = AI_PROSE + " 999999"
+            notes["caveats"] = [AI_PROSE + "_CAVEAT"]
+            return _reply(notes)
+        if CARD_PROMPT in system:
+            calls["card"] += 1
+            assert set(data) == {
+                "query",
+                "paper",
+                "readingScope",
+                "evidenceCatalog",
+                "previousCard",
+                "issues",
+            }
+            assert AI_PROSE not in json.dumps(data)
+            assert "chunkNotes" not in data
+            assert data["readingScope"]["textCoverage"] == "complete"
+            assert all(
+                "claim" not in entry and "caveats" not in entry for entry in data["evidenceCatalog"]
+            )
+            if legacy_card_response:
+                return _reply(card())
+            draft = card_draft(data, count=2)
+            selected_ids.extend(draft["findingIds"])
+            assert "findings" not in draft
+            return _reply(draft)
+        if FINDING_PROMPT in system:
+            calls["finding"] += 1
+            assert set(data) == {"evidence", "validationCorrection"}
+            assert data["evidence"]["id"] in selected_ids
+            assert AI_PROSE not in json.dumps(data) and "999999" not in json.dumps(data)
+            assert "paper" not in data and "query" not in data and "card" not in data
+            assert payload["model"] == "deepseek-v4.1-flash"
+            return _reply(finding_text(data))
+        assert PAPER_REVIEW_PROMPT in system
+        calls["review"] += 1
+        assert payload["model"] == "deepseek-v4-pro"
+        assert all(
+            AI_PROSE not in finding["claim"] and "999999" not in finding["claim"]
+            for finding in data["card"]["findings"]
+        )
+        assert data["readingScope"]["visualReview"] == "not_performed"
+        return _reply(paper_review())
+
+    with LLMClient(
+        ModelConfig(
+            base_url="https://offline.invalid/v1",
+            model="deepseek-v4.1-flash",
+            provider="opencode-go",
+        ),
+        api_key="source-only-acceptance-730ea",
+        transport=httpx.MockTransport(handler),
+    ) as model:
+        session = PaperSession(state(model=model), Deadline(180))
+        _, runtime = run_paper_graph(session)
+
+    assert runtime["nativeFeedback"] is True
+    assert sum("action" in node for node in runtime["topology"]["nodes"]) == 37
+    assert runtime["visits"]["CaptureResearch"] == 1
+    result = session.workflow.papers[0]
+    if legacy_card_response:
+        assert calls == {"card": 2, "finding": 0, "review": 0}
+        assert runtime["visits"].get("DraftPaperFinding", 0) == 0
+        assert result["readingCard"]["accessLevel"] == "full_text_partial"
+        assert session.review_receipt["checks"] == []
+    else:
+        assert calls == {"card": 1, "finding": 2, "review": 1}
+        assert runtime["visits"]["DraftPaperFinding"] == 2
+        assert result["readingCard"]["status"] == "approved"
+        assert len(result["readingCard"]["findings"]) == 2
+        assert AI_PROSE not in result["evidenceText"]
+        assert all(
+            len(row["quoteSha256"]) == len(row["claimSha256"]) == len(row["requestHash"]) == 64
+            for row in session.review_receipt["draftedFindings"]
+        )

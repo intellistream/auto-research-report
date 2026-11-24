@@ -22,8 +22,12 @@ from sage_vllm_daily.topics.feedback_controller import ResearchController
 from sage_vllm_daily.topics.paper_reading import (
     CARD_PROMPT,
     CHUNK_PROMPT,
+    FINDING_PROMPT,
     PAPER_REVIEW_PROMPT,
     PAPER_REVISION_PROMPT,
+    FocusedChunkNotes,
+    PaperCardDraft,
+    PaperFindingText,
 )
 from sage_vllm_daily.topics.paper_session import PaperSession
 from sage_vllm_daily.topics.verification import Deadline
@@ -153,6 +157,20 @@ def notes(chunk):
     }
 
 
+def focused_notes(chunk):
+    legacy = notes(chunk)
+    return {
+        "coveredBlockIds": legacy["coveredBlockIds"],
+        "problem": None,
+        "method": legacy["findings"][0],
+        "result": None,
+        "conditions": None,
+        "limitations": None,
+        "relatedWork": None,
+        "caveats": legacy["caveats"],
+    }
+
+
 def card(*, corrected=True):
     return {
         "problem": "作者研究重复主机派发造成的推理开销。",
@@ -179,6 +197,26 @@ def card(*, corrected=True):
     }
 
 
+def card_draft(payload, *, corrected=True, count=1):
+    """Model drafts select actual raw evidence IDs; they never author findings."""
+    result = card(corrected=corrected)
+    result.pop("findings")
+    catalog = payload["evidenceCatalog"]
+    by_section = {entry["section"]: entry for entry in catalog}
+    for anchor, block in zip(result["support"], BLOCKS, strict=True):
+        anchor["blockId"] = by_section[block["section"]]["blockId"]
+    preferred = by_section["Method"]
+    ranked = [preferred, *(entry for entry in catalog if entry["id"] != preferred["id"])]
+    result["findingIds"] = [entry["id"] for entry in ranked[:count]]
+    return result
+
+
+def finding_text(payload):
+    assert set(payload) == {"evidence", "validationCorrection"}
+    assert "claim" not in payload["evidence"]
+    return {"claim": "作者说明：" + payload["evidence"]["quote"].split(". ", 1)[0]}
+
+
 def paper_review(approved=True):
     return {
         "approved": approved,
@@ -202,6 +240,29 @@ def drive(session, *, before=None):
             before(session, action)
         session.step(action)
     return actions
+
+
+def run_paper_graph(session):
+    class PaperOnlyController:
+        initial_action = session.next_action
+        result = None
+
+        def guard(self, action):
+            if (
+                action not in {"complete", "route_paper_card", "finish_papers"}
+                and not session.deadline.remaining
+            ):
+                return session.abort("deadline")
+            return action
+
+        def step(self, action):
+            following = session.step(action)
+            if action == "finish_papers":
+                self.result = session.workflow.papers
+                return "complete"
+            return following
+
+    return run_research_graph(PaperOnlyController(), [session.workflow.query])
 
 
 def simple_search(monkeypatch, document=None):
@@ -245,9 +306,15 @@ def simple_search(monkeypatch, document=None):
 
 def model_step(prompt, payload, schema, label, seconds, *, review=False):
     if prompt == CHUNK_PROMPT:
-        return notes(payload["chunk"])
+        assert schema is FocusedChunkNotes
+        return focused_notes(payload["chunk"])
     if prompt in {CARD_PROMPT, PAPER_REVISION_PROMPT}:
-        return card()
+        assert schema is PaperCardDraft
+        assert "chunkNotes" not in payload
+        return card_draft(payload)
+    if prompt == FINDING_PROMPT:
+        assert schema is PaperFindingText
+        return finding_text(payload)
     assert prompt == PAPER_REVIEW_PROMPT
     return paper_review()
 
@@ -298,13 +365,16 @@ def test_independent_two_supplements_all_chunks_then_pro_reject_revision_and_rea
         system, data = payload["messages"][0]["content"], task(payload)
         calls.append((system, payload["model"], data))
         if CHUNK_PROMPT in system:
-            return reply(notes(data["chunk"]))
+            return reply(focused_notes(data["chunk"]))
         if CARD_PROMPT in system:
-            return reply(card(corrected=False))
+            assert "chunkNotes" not in data
+            return reply(card_draft(data, corrected=False, count=2))
         if PAPER_REVISION_PROMPT in system:
             assert "conditions" in data["issues"][0]
             assert data["previousCard"]["conditions"] != card()["conditions"]
-            return reply(card())
+            return reply(card_draft(data, count=2))
+        if FINDING_PROMPT in system:
+            return reply(finding_text(data))
         assert PAPER_REVIEW_PROMPT in system
         assert payload["model"] == "deepseek-v4-pro"
         review_number = sum(PAPER_REVIEW_PROMPT in prompt for prompt, _, _ in calls)
@@ -350,6 +420,8 @@ def test_independent_two_supplements_all_chunks_then_pro_reject_revision_and_rea
         block for chunk in session.review_receipt["readChunks"] for block in chunk["blockIds"]
     } == {block["id"] for block in BLOCKS}
     assert counts["review_paper_card"] == 2 and counts["revise_paper_card"] == 1
+    assert counts["draft_paper_finding"] == 4
+    assert len(session.review_receipt["draftedFindings"]) == 4
     assert [check["approved"] for check in session.review_receipt["checks"]] == [False, True]
     assert paper["readingCard"]["status"] == "approved"
     assert paper["readingCard"]["accessLevel"] == "full_text_read"
@@ -402,12 +474,12 @@ def test_invalid_second_chunk_retries_once_then_keeps_honest_partial(monkeypatch
 
     def reading(prompt, payload, *args, **kwargs):
         assert prompt == CHUNK_PROMPT
-        result = notes(payload["chunk"])
+        result = focused_notes(payload["chunk"])
         if payload["chunk"]["index"] == 1:
             if fault == "missing_block":
                 result["coveredBlockIds"] = ["invented-block"]
             else:
-                result["findings"][0]["quote"] = (
+                result["method"]["quote"] = (
                     "This sentence was never present in the captured source text."
                 )
         return result
@@ -431,9 +503,9 @@ def test_forged_card_anchor_never_reaches_reviewer_or_public_reading_evidence(mo
 
     def reading(prompt, payload, *args, **kwargs):
         if prompt == CHUNK_PROMPT:
-            return notes(payload["chunk"])
+            return focused_notes(payload["chunk"])
         assert prompt == CARD_PROMPT
-        result = card()
+        result = card_draft(payload)
         result["support"][0]["quote"] = "Invented evidence that the paper never contained."
         return result
 
@@ -471,7 +543,7 @@ def test_deadline_after_one_chunk_retains_partial_and_returns_pr_handoff(monkeyp
     session = PaperSession(state(), Deadline(100))
 
     def reading(prompt, payload, *args, **kwargs):
-        result = notes(payload["chunk"])
+        result = focused_notes(payload["chunk"])
         session.deadline.expires = 0
         return result
 
@@ -540,14 +612,17 @@ def native_controller(monkeypatch, *, expire=None):
     def paper_model(self, prompt, payload, *args, **kwargs):
         if prompt == CHUNK_PROMPT:
             calls["chunk"] += 1
-            result = notes(payload["chunk"])
+            result = focused_notes(payload["chunk"])
             if expire == "paper":
                 self.deadline.expires = 0
             return result
         if prompt == CARD_PROMPT:
-            return card(corrected=False)
+            return card_draft(payload, corrected=False, count=2)
         if prompt == PAPER_REVISION_PROMPT:
-            return card()
+            return card_draft(payload, count=2)
+        if prompt == FINDING_PROMPT:
+            calls["finding"] += 1
+            return finding_text(payload)
         assert prompt == PAPER_REVIEW_PROMPT
         calls["review_paper"] += 1
         approved = calls["review_paper"] == 2
@@ -572,6 +647,8 @@ def test_native_sage_schedules_every_chunk_review_revision_and_one_capture(monke
     visits = runtime["visits"]
     assert visits["ReadPaperChunk"] == len(BLOCKS)
     assert visits["ReviewPaperCard"] == 2 and visits["RevisePaperCard"] == 1
+    assert visits["DraftPaperFinding"] == 4 and calls["finding"] == 4
+    assert sum("action" in node for node in runtime["topology"]["nodes"]) == 37
     assert visits["PlanPaperSupplement"] == visits["FetchPaperSupplement"] == 2
     assert visits["FinishPapers"] == visits["CollectEvidence"] == visits["CaptureResearch"] == 1
     assert visits["ReviewPR"] == 1 and calls["collect_pr"] == 1
@@ -580,6 +657,7 @@ def test_native_sage_schedules_every_chunk_review_revision_and_one_capture(monke
     transitions = [(row["from"], row["to"]) for row in runtime["transitions"]]
     assert ("route_paper_card", "revise_paper_card") in transitions
     assert ("read_paper_chunk", "read_paper_chunk") in transitions
+    assert ("draft_paper_finding", "draft_paper_finding") in transitions
 
 
 def test_native_paper_deadline_still_allows_pr_collection_review_and_publication(monkeypatch):
@@ -751,10 +829,8 @@ def test_actual_model_requests_use_short_aliases_and_only_known_output_ids_are_r
     reverse = {block["id"]: alias for alias, block in by_alias.items()}
     calls = Counter()
 
-    def wire_card():
-        result = card()
-        for anchor in [*result["findings"], *result["support"]]:
-            anchor["blockId"] = reverse[anchor["blockId"]]
+    def wire_card(data):
+        result = card_draft(data)
         if unknown_alias:
             result["support"][0]["blockId"] = "B999"
         return result
@@ -762,6 +838,10 @@ def test_actual_model_requests_use_short_aliases_and_only_known_output_ids_are_r
     def handler(request):
         payload = json.loads(request.content)
         system, data = payload["messages"][0]["content"], task(payload)
+        if FINDING_PROMPT in system:
+            calls["finding"] += 1
+            assert data["evidence"]["blockId"] in by_alias
+            return reply(finding_text(data))
         assert data["paper"]["id"] == PAPER_ID
         if CHUNK_PROMPT in system:
             calls["read"] += 1
@@ -770,20 +850,28 @@ def test_actual_model_requests_use_short_aliases_and_only_known_output_ids_are_r
                 original = by_alias[block["id"]]
                 assert block["text"] == original["text"]
                 assert block["page"] == original["page"] and block["section"] == original["section"]
-            return reply(notes(data["chunk"]))
+            return reply(focused_notes(data["chunk"]))
         if CARD_PROMPT in system:
             calls["assemble"] += 1
-            assert {
-                source_id for chunk in data["chunkNotes"] for source_id in chunk["coveredBlockIds"]
-            } == set(by_alias)
-            assert all(
-                finding["blockId"] in by_alias
-                for chunk in data["chunkNotes"]
-                for finding in chunk["findings"]
+            scope = data["readingScope"]
+            assert scope["textCoverage"] == "complete"
+            assert scope["readChunkCount"] == scope["totalChunkCount"] == calls["read"]
+            assert (
+                scope["readCharacters"]
+                == scope["sourceCharacters"]
+                == sum(len(block["text"]) for block in original_blocks)
             )
-            return reply(wire_card())
+            assert set(scope["sections"]) == {block["section"] for block in original_blocks}
+            assert scope["visualReview"] == "not_performed"
+            assert scope["notesRepresentation"] == "representative_findings_after_chunk_reading"
+            assert "chunkNotes" not in data
+            assert {entry["blockId"] for entry in data["evidenceCatalog"]} == set(by_alias)
+            assert all("claim" not in entry for entry in data["evidenceCatalog"])
+            return reply(wire_card(data))
         assert PAPER_REVIEW_PROMPT in system
         calls["review"] += 1
+        assert data["readingScope"]["textCoverage"] == "complete"
+        assert data["readingScope"]["readChunkCount"] == calls["read"]
         assert not unknown_alias
         assert payload["model"] == "deepseek-v4-pro"
         assert {block["id"] for block in data["evidence"]} == set(by_alias)
@@ -818,14 +906,136 @@ def test_actual_model_requests_use_short_aliases_and_only_known_output_ids_are_r
         source_id for chunk in session._chunk_notes for source_id in chunk["coveredBlockIds"]
     } == set(reverse)
     if unknown_alias:
-        assert calls["assemble"] == 2 and calls["review"] == 0
+        assert calls["assemble"] == 2 and calls["review"] == calls["finding"] == 0
         assert paper["readingCard"]["accessLevel"] == "full_text_partial"
         assert "evidenceSegments" not in paper
     else:
-        assert calls["assemble"] == calls["review"] == 1
+        assert calls["assemble"] == calls["review"] == calls["finding"] == 1
         assert paper["readingCard"]["status"] == "approved"
         assert all(
             anchor["blockId"] in reverse
             for anchor in [*paper["readingCard"]["findings"], *paper["readingCard"]["support"]]
         )
         assert all(segment["blockId"] in reverse for segment in paper["evidenceSegments"])
+
+
+def test_unknown_evidence_id_never_reaches_finding_writer_or_reviewer(monkeypatch):
+    simple_search(monkeypatch)
+    session = PaperSession(state(), Deadline(100))
+
+    def model(prompt, payload, *args, **kwargs):
+        if prompt == CARD_PROMPT:
+            result = card_draft(payload)
+            result["findingIds"] = ["E999"]
+            return result
+        assert prompt not in {FINDING_PROMPT, PAPER_REVIEW_PROMPT}
+        return model_step(prompt, payload, *args, **kwargs)
+
+    monkeypatch.setattr(session, "_model", model)
+    _, runtime = run_paper_graph(session)
+    assert runtime["visits"]["AssemblePaperCard"] == 2
+    assert runtime["visits"].get("DraftPaperFinding", 0) == 0
+    assert runtime["visits"].get("ReviewPaperCard", 0) == 0
+    assert session.workflow.papers[0]["readingCard"]["accessLevel"] == "full_text_partial"
+
+
+def test_catalog_support_may_use_unselected_quote_but_not_unoffered_full_text(monkeypatch):
+    late_quote = "A later original detail was not included in the representative evidence catalog."
+    document = fulltext()
+    document["blocks"][0]["text"] += late_quote
+    simple_search(monkeypatch, document)
+
+    def execute(use_late_quote):
+        session = PaperSession(state(), Deadline(100))
+
+        def model(prompt, payload, *args, **kwargs):
+            if prompt == CARD_PROMPT:
+                result = card_draft(payload)
+                assert result["findingIds"] == ["E002"]
+                assert len(payload["evidenceCatalog"]) == 4
+                assert result["support"][0]["blockId"] != payload["evidenceCatalog"][1]["blockId"]
+                assert late_quote in session._chunks[0]["blocks"][0]["text"]
+                assert all(late_quote not in entry["quote"] for entry in payload["evidenceCatalog"])
+                if use_late_quote:
+                    result["support"][0]["quote"] = late_quote
+                return result
+            return model_step(prompt, payload, *args, **kwargs)
+
+        monkeypatch.setattr(session, "_model", model)
+        _, runtime = run_paper_graph(session)
+        return session, runtime
+
+    good, good_runtime = execute(False)
+    assert good.workflow.papers[0]["readingCard"]["status"] == "approved"
+    assert (
+        good_runtime["visits"]["DraftPaperFinding"]
+        == good_runtime["visits"]["ReviewPaperCard"]
+        == 1
+    )
+    bad, bad_runtime = execute(True)
+    assert bad.workflow.papers[0]["readingCard"]["accessLevel"] == "full_text_partial"
+    assert bad_runtime["visits"].get("DraftPaperFinding", 0) == 0
+    assert bad_runtime["visits"].get("ReviewPaperCard", 0) == 0
+
+
+@pytest.mark.parametrize("repair", [True, False])
+def test_native_finding_numeric_guard_retries_once_in_same_budget_before_review(
+    monkeypatch, repair
+):
+    simple_search(monkeypatch)
+    calls = Counter()
+    budget_ids = []
+    corrections = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        system, data = payload["messages"][0]["content"], task(payload)
+        if CHUNK_PROMPT in system:
+            return reply(focused_notes(data["chunk"]))
+        if CARD_PROMPT in system:
+            return reply(card_draft(data))
+        if FINDING_PROMPT in system:
+            calls["finding"] += 1
+            assert set(data) == {"evidence", "validationCorrection"}
+            assert "20" not in data["evidence"]["quote"]
+            corrections.append(data["validationCorrection"])
+            if calls["finding"] == 1 or not repair:
+                return reply({"claim": "作者报告时延为20 ms。"})
+            return reply(finding_text(data))
+        assert PAPER_REVIEW_PROMPT in system
+        calls["review"] += 1
+        assert "20" not in data["card"]["findings"][0]["claim"]
+        return reply(paper_review())
+
+    with LLMClient(
+        ModelConfig(
+            base_url="https://model.invalid/v1", model="deepseek-v4.1-flash", provider="opencode-go"
+        ),
+        api_key="fixture-numeric-finding-b275",
+        transport=httpx.MockTransport(handler),
+    ) as model:
+        session = PaperSession(state(model=model), Deadline(100))
+        original_model = session._model
+
+        def watched(prompt, payload, schema, label, *args, **kwargs):
+            try:
+                return original_model(prompt, payload, schema, label, *args, **kwargs)
+            finally:
+                if prompt == FINDING_PROMPT:
+                    budget = session._budgets[label]
+                    budget_ids.append(id(budget))
+                    assert budget.max_seconds <= 55
+
+        monkeypatch.setattr(session, "_model", watched)
+        _, runtime = run_paper_graph(session)
+
+    assert calls["finding"] == runtime["visits"]["DraftPaperFinding"] == 2
+    assert len(set(budget_ids)) == 1
+    assert corrections[0] is None and "20" in corrections[1]
+    card_result = session.workflow.papers[0]["readingCard"]
+    if repair:
+        assert calls["review"] == 1 and card_result["status"] == "approved"
+        assert len(session.review_receipt["draftedFindings"]) == 1
+    else:
+        assert calls["review"] == 0 and card_result["accessLevel"] == "full_text_partial"
+        assert session.review_receipt.get("draftedFindings", []) == []

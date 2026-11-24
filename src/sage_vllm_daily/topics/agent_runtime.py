@@ -13,7 +13,7 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, FilterFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
-GRAPH_VERSION = "sage-research-paper-feedback-v2"
+GRAPH_VERSION = "sage-research-paper-feedback-v3"
 MAX_GRAPH_STEPS = 160
 COMPLETE = "complete"
 
@@ -257,6 +257,10 @@ class AssemblePaperCard(ResearchAction):
     action = "assemble_paper_card"
 
 
+class DraftPaperFinding(ResearchAction):
+    action = "draft_paper_finding"
+
+
 class ReviewPaperCard(ResearchAction):
     action = "review_paper_card"
 
@@ -306,6 +310,7 @@ ACTION_NODES = (
     FetchPaperFullText,
     ReadPaperChunk,
     AssemblePaperCard,
+    DraftPaperFinding,
     ReviewPaperCard,
     RoutePaperCard,
     RevisePaperCard,

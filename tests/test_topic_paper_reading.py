@@ -8,15 +8,23 @@ from pydantic import ValidationError
 from sage_vllm_daily.topics.paper_reading import (
     CARD_PROMPT,
     CHUNK_PROMPT,
+    FINDING_PROMPT,
     PAPER_REVIEW_PROMPT,
     PAPER_REVISION_PROMPT,
     ChunkNotes,
+    FocusedChunkNotes,
     PaperCard,
+    PaperCardDraft,
     PaperCardReview,
     PaperEvidenceError,
+    PaperFindingText,
+    evidence_catalog,
     make_reading_chunks,
+    normalize_focused_notes,
     reading_evidence,
+    resolve_card_draft,
     validate_card,
+    validate_finding_text,
     validate_notes,
 )
 
@@ -423,3 +431,338 @@ def test_prompts_prefer_program_resolved_spans_without_claiming_visual_reading()
         assert "quote:null" in prompt and "span" in prompt
     assert "text 仍完整" in CHUNK_PROMPT
     assert "视觉核对" in CARD_PROMPT
+
+
+FOCUS_FIELDS = ("problem", "method", "result", "conditions", "limitations", "relatedWork")
+
+
+def focused_notes_for(chunk):
+    return {
+        "coveredBlockIds": [block["id"] for block in chunk["blocks"]],
+        **{field: None for field in FOCUS_FIELDS},
+        "caveats": ["Only extracted text was read; figures were not visually checked."],
+    }
+
+
+def test_focused_whole_chunk_notes_resolve_one_representative_per_category_without_data_loss():
+    source = fulltext()
+    source["blocks"].append(
+        {
+            "id": "relatedWork",
+            "page": 6,
+            "section": "Related work",
+            "text": "Earlier work reports a different method on a separate experimental setup.",
+        }
+    )
+    chunk = make_reading_chunks(source)[0]
+    original_chunk = deepcopy(chunk)
+    notes = focused_notes_for(chunk)
+    for field in FOCUS_FIELDS:
+        notes[field] = {
+            "claim": "A single representative observation about " + field,
+            "blockId": field,
+            "span": 1,
+            "quote": None,
+        }
+    original_notes = deepcopy(notes)
+    resolved = normalize_focused_notes(FocusedChunkNotes.model_validate(notes), chunk)
+    assert notes == original_notes and chunk == original_chunk
+    assert resolved["coveredBlockIds"] == notes["coveredBlockIds"]
+    assert resolved["caveats"] == notes["caveats"]
+    assert len(resolved["findings"]) == 6
+    assert [finding["blockId"] for finding in resolved["findings"]] == list(FOCUS_FIELDS)
+    by_id = {block["id"]: block for block in chunk["blocks"]}
+    assert all(
+        finding["quote"] == by_id[finding["blockId"]]["text"] for finding in resolved["findings"]
+    )
+    assert validate_notes(resolved, chunk) == resolved
+
+
+def test_focused_null_categories_do_not_invent_findings_or_skip_other_blocks():
+    chunk = make_reading_chunks(fulltext())[0]
+    notes = focused_notes_for(chunk)
+    notes["method"] = {
+        "claim": "The author records layouts before replay.",
+        "blockId": "method",
+        "span": 1,
+        "quote": None,
+    }
+    result = normalize_focused_notes(notes, chunk)
+    assert len(result["findings"]) == 1
+    assert result["findings"][0]["quote"] == QUOTES["method"]
+    assert result["coveredBlockIds"] == [block["id"] for block in chunk["blocks"]]
+    assert normalize_focused_notes(focused_notes_for(chunk), chunk)["findings"] == []
+
+
+@pytest.mark.parametrize("field", FOCUS_FIELDS)
+def test_each_focused_category_is_one_object_or_null_never_an_array(field):
+    chunk = make_reading_chunks(fulltext())[0]
+    notes = focused_notes_for(chunk)
+    notes[field] = [{"claim": "one fact", "blockId": "method", "span": 1, "quote": None}]
+    with pytest.raises(ValidationError):
+        normalize_focused_notes(notes, chunk)
+
+
+def test_focused_schema_requires_explicit_nullable_categories():
+    chunk = make_reading_chunks(fulltext())[0]
+    notes = focused_notes_for(chunk)
+    del notes["relatedWork"]
+    with pytest.raises(ValidationError):
+        FocusedChunkNotes.model_validate(notes)
+
+
+@pytest.mark.parametrize("change", ["omit", "extra", "duplicate"])
+def test_focused_representative_notes_still_require_exact_whole_chunk_coverage(change):
+    chunk = make_reading_chunks(fulltext())[0]
+    notes = focused_notes_for(chunk)
+    if change == "omit":
+        notes["coveredBlockIds"].pop()
+    elif change == "extra":
+        notes["coveredBlockIds"].append("never-provided")
+    else:
+        notes["coveredBlockIds"].append(notes["coveredBlockIds"][0])
+    with pytest.raises(PaperEvidenceError, match="exactly"):
+        normalize_focused_notes(notes, chunk)
+
+
+@pytest.mark.parametrize("defect", ["unread", "out_of_range", "invented_quote", "wrong_span_quote"])
+def test_focused_notes_use_the_same_original_anchor_guards(defect):
+    chunk = make_reading_chunks(fulltext())[0]
+    notes = focused_notes_for(chunk)
+    anchor = {
+        "claim": "A representative method observation.",
+        "blockId": "method",
+        "span": 1,
+        "quote": None,
+    }
+    if defect == "unread":
+        anchor["blockId"] = "unread"
+    elif defect == "out_of_range":
+        anchor["span"] = 99
+    elif defect == "invented_quote":
+        anchor.pop("span")
+        anchor["quote"] = "A made-up quote that is not in any actual source block."
+    else:
+        anchor["quote"] = QUOTES["conditions"]
+    notes["method"] = anchor
+    with pytest.raises(PaperEvidenceError):
+        normalize_focused_notes(notes, chunk)
+
+
+@pytest.mark.parametrize("count", [20, 21])
+def test_focused_normalizer_keeps_all_valid_legacy_notes_without_a_hidden_count_cutoff(count):
+    chunk = make_reading_chunks(fulltext())[0]
+    notes = notes_for(chunk)
+    notes["findings"] = [
+        {"claim": f"Legacy observation {index}.", "blockId": "method", "span": 1, "quote": None}
+        for index in range(count)
+    ]
+    expected = validate_notes(notes, chunk)
+    assert normalize_focused_notes(notes, chunk) == expected
+    assert normalize_focused_notes(ChunkNotes.model_validate(notes), chunk) == expected
+    assert len(expected["findings"]) == count
+    assert [finding["claim"] for finding in expected["findings"]] == [
+        finding["claim"] for finding in notes["findings"]
+    ]
+
+
+def test_focused_protocol_and_atomic_card_prompts_preserve_scientific_scope_rules():
+    assert "FocusedChunkNotes" in CHUNK_PROMPT
+    assert all(field in CHUNK_PROMPT for field in FOCUS_FIELDS)
+    assert "不能为数组" in CHUNK_PROMPT and "完整阅读" in CHUNK_PROMPT
+    for prompt in [CARD_PROMPT, PAPER_REVISION_PROMPT]:
+        assert "同一" in prompt and "span" in prompt
+        assert "比较臂" in prompt and "跳过" in prompt
+        assert "四舍五入" in prompt and "视觉" in prompt
+    assert "代表性结果不必穷尽" in PAPER_REVIEW_PROMPT
+    assert "其他基线" in PAPER_REVIEW_PROMPT
+
+
+def test_card_review_and_revision_use_actual_reading_receipt_instead_of_note_coverage():
+    for prompt in (CARD_PROMPT, PAPER_REVIEW_PROMPT, PAPER_REVISION_PROMPT):
+        assert "readingScope" in prompt
+        assert "程序回执" in prompt or "阅读回执" in prompt
+        assert "原全文" in prompt
+        assert "视觉" in prompt
+    assert "不得因当前目录" in CARD_PROMPT
+    assert "partial 状态则必须保留" in PAPER_REVIEW_PROMPT
+    assert "不能把未选入目录的已读完整章节写成缺失" in PAPER_REVISION_PROMPT
+
+
+def source_first_fixture():
+    chunks = make_reading_chunks(fulltext())
+    notes = notes_for(chunks[0])
+    notes["findings"] = [
+        {
+            "claim": "UNTRUSTED_AI_NOTE_CLAIM_999 " + block["id"],
+            "blockId": block["id"],
+            "span": 1,
+            "quote": None,
+        }
+        for block in chunks[0]["blocks"]
+    ]
+    notes["caveats"] = ["UNTRUSTED_AI_CAVEAT_123"]
+    catalog = evidence_catalog([notes], chunks)
+    draft = card()
+    draft.pop("findings")
+    draft["findingIds"] = [next(entry["id"] for entry in catalog if entry["blockId"] == "result")]
+    return chunks, notes, catalog, draft
+
+
+def test_evidence_catalog_contains_stable_raw_passages_and_no_ai_claims_or_caveats():
+    import json
+
+    chunks, notes, catalog, _ = source_first_fixture()
+    before = deepcopy(notes)
+    assert [entry["id"] for entry in catalog] == ["E001", "E002", "E003", "E004", "E005"]
+    assert all(entry["quote"] == QUOTES[entry["blockId"]] for entry in catalog)
+    assert all("claim" not in entry and "caveats" not in entry for entry in catalog)
+    assert "UNTRUSTED_AI" not in json.dumps(catalog)
+    assert catalog == evidence_catalog([notes], chunks)
+    assert notes == before
+    notes["findings"][0]["claim"] = "A completely different model interpretation."
+    notes["caveats"] = ["Different unreviewed caveat."]
+    assert evidence_catalog([notes], chunks) == catalog
+
+
+def test_catalog_deduplicates_same_anchor_but_keeps_same_text_at_distinct_spans():
+    source = {"blocks": [{"id": "repeat", "page": 2, "section": "Method", "text": "word " * 160}]}
+    chunks = make_reading_chunks(source)
+    notes = notes_for(chunks[0])
+    notes["findings"] = [
+        {"claim": "A representative observation.", "blockId": "repeat", "span": span, "quote": None}
+        for span in [1, 2, 1]
+    ]
+    catalog = evidence_catalog([notes], chunks)
+    assert len(catalog) == 2 and [entry["span"] for entry in catalog] == [1, 2]
+    assert catalog[0]["quote"] == catalog[1]["quote"]
+    assert [(entry["start"], entry["end"]) for entry in catalog] == [(0, 400), (400, 800)]
+
+
+def test_catalog_revalidates_all_chunks_and_does_not_create_missing_raw_evidence():
+    chunks, notes, _, _ = source_first_fixture()
+    with pytest.raises(PaperEvidenceError, match="every supplied chunk"):
+        evidence_catalog([], chunks)
+    notes["coveredBlockIds"].pop()
+    with pytest.raises(PaperEvidenceError, match="exactly"):
+        evidence_catalog([notes], chunks)
+    empty_notes = notes_for(chunks[0])
+    assert evidence_catalog([empty_notes], chunks) == []
+    empty_notes["findings"] = [
+        {
+            "claim": "Invented anchor.",
+            "blockId": "method",
+            "quote": "This source sentence has never actually been supplied.",
+        }
+    ]
+    with pytest.raises(PaperEvidenceError, match="literal"):
+        evidence_catalog([empty_notes], chunks)
+
+
+def test_card_draft_binds_selected_ids_to_internal_raw_quote_claims_without_ai_rewriting():
+    chunks, _, catalog, draft = source_first_fixture()
+    before = deepcopy((catalog, draft))
+    internal = resolve_card_draft(PaperCardDraft.model_validate(draft), catalog, chunks)
+    assert internal["findings"][0]["claim"] == QUOTES["result"]
+    assert internal["findings"][0]["quote"] == QUOTES["result"]
+    assert "findingIds" not in internal and "status" not in internal
+    assert validate_card(internal, chunks) == internal
+    assert (catalog, draft) == before
+
+
+@pytest.mark.parametrize("ids", [["unknown"], ["E005", "E005"]])
+def test_card_draft_rejects_unknown_or_duplicate_evidence_ids(ids):
+    chunks, _, catalog, draft = source_first_fixture()
+    draft["findingIds"] = ids
+    with pytest.raises(PaperEvidenceError):
+        resolve_card_draft(draft, catalog, chunks)
+
+
+def test_draft_support_cannot_reach_source_text_not_provided_in_catalog():
+    chunks, _, catalog, draft = source_first_fixture()
+    result_only = [entry for entry in catalog if entry["blockId"] == "result"]
+    with pytest.raises(PaperEvidenceError, match="evidenceCatalog passages"):
+        resolve_card_draft(draft, result_only, chunks)
+    draft["support"][0]["quote"] = QUOTES["problem"][:25]
+    assert (
+        resolve_card_draft(draft, catalog, chunks)["support"][0]["quote"] == QUOTES["problem"][:25]
+    )
+
+
+def test_draft_still_rejects_corrupted_catalog_and_invalid_factual_anchors():
+    chunks, _, catalog, draft = source_first_fixture()
+    corrupted = deepcopy(catalog)
+    corrupted[-1]["quote"] = "A forged quote that is not in the source paper."
+    with pytest.raises(PaperEvidenceError, match="literal|selected numbered span"):
+        resolve_card_draft(draft, corrupted, chunks)
+    with pytest.raises(PaperEvidenceError, match="IDs must be unique"):
+        resolve_card_draft(draft, [*catalog, catalog[0]], chunks)
+    draft["support"][0]["blockId"] = "unread"
+    with pytest.raises(PaperEvidenceError, match="Unknown or unread"):
+        resolve_card_draft(draft, catalog, chunks)
+
+
+def test_finding_text_numbers_are_bound_to_only_this_raw_entry_not_ai_note_or_other_entry():
+    _, _, catalog, _ = source_first_fixture()
+    entry = next(item for item in catalog if item["blockId"] == "result")
+    sentence = "作者报告参考臂12 ms、方法臂10 ms。"
+    assert validate_finding_text(sentence, entry) == sentence
+    with pytest.raises(PaperEvidenceError) as error:
+        validate_finding_text("作者报告999 ms、123 ms、13 ms，另一个条件也为999 ms。", entry)
+    assert error.value.new_numbers == ["999", "123", "13"]
+    assert all(number in str(error.value) for number in error.value.new_numbers)
+
+
+@pytest.mark.parametrize(
+    ("quote", "claim"),
+    [
+        (
+            "The source reports 1,000.00 items with 1.500 ms latency.",
+            "作者报告1000个条目和1.5 ms。",
+        ),
+        ("Latency is 0.97610 and the count is 752.", "作者报告0.9761和752.0。"),
+        ("Batch size ranges from 1–256 in this campaign.", "作者测量batch 1-256。"),
+        ("The input range is 1-256 with fixed settings.", "作者测量输入1–256。"),
+        ("The valid range is 1.50–2.50 ms.", "作者范围1.5 -2.5 ms。"),
+        ("A signed change of −0.50 ms is reported.", "作者变化为-0.5 ms。"),
+        ("The reported signed change is -2 ms.", "作者报告−2.0 ms。"),
+        ("A literal value of 2.0e-04 is reported.", "作者报告2e-4。"),
+    ],
+)
+def test_finding_numbers_accept_only_equivalent_presentation_formats(quote, claim):
+    assert validate_finding_text(claim, {"quote": quote}) == claim
+
+
+@pytest.mark.parametrize(
+    ("quote", "claim", "new_number"),
+    [
+        ("The result is 1.522 times faster.", "作者报告1.52倍。", "1.52"),
+        ("The recorded latency is 0.001 seconds.", "作者报告1 ms。", "1"),
+        ("The recorded positive change is 2 ms.", "作者报告−2 ms。", "-2"),
+        ("The recorded negative change is −2 ms.", "作者报告2 ms。", "2"),
+        ("Batch range is 1–256.", "作者报告1−256。", "-256"),
+        ("The literal result is 2e-4.", "作者报告0.0002。", "0.0002"),
+    ],
+)
+def test_finding_numbers_reject_rounding_conversion_new_values_and_sign_flips(
+    quote, claim, new_number
+):
+    with pytest.raises(PaperEvidenceError) as error:
+        validate_finding_text(claim, {"quote": quote})
+    assert new_number in error.value.new_numbers
+
+
+def test_finding_sentence_schema_rejects_empty_oversized_or_extra_fields():
+    for value in ["", "   ", "x" * 1401]:
+        with pytest.raises(ValidationError):
+            validate_finding_text(value, {"quote": "Original source contains no numeric claims."})
+    with pytest.raises(ValidationError):
+        PaperFindingText.model_validate({"claim": "a sentence", "evidenceId": "E001"})
+
+
+def test_source_first_prompts_select_ids_and_draft_from_one_raw_passage():
+    assert "PaperCardDraft" in CARD_PROMPT and "findingIds" in CARD_PROMPT
+    assert "PaperCardDraft" in PAPER_REVISION_PROMPT and "不生成 findings" in PAPER_REVISION_PROMPT
+    assert "只收到一个原文证据条目" in FINDING_PROMPT
+    assert "其他上下文" in FINDING_PROMPT and "单位换算" in FINDING_PROMPT
+    assert "原数" not in FINDING_PROMPT or "数字和单位" in FINDING_PROMPT
