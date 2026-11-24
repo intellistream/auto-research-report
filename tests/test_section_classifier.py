@@ -206,6 +206,55 @@ def test_rejected_existing_class_is_reproposed_not_immediately_confirmed(pr_card
     assert len(requests) == 2
 
 
+def test_reproposal_receives_source_checked_rejection_without_treating_it_as_fact(pr_card):
+    denied = response("reclassify", "prefill")
+    denied.update(
+        primary_change="The change prepares shared graph indices before execution",
+        context_only="Speculation is a supported caller, not the modified algorithm",
+        reason="Prefill is an execution context, not the primary change",
+    )
+    before = pr_card.model_dump(exclude={"report_section"})
+    agent, requests = classifier(pr_card, [denied, role_response("request_scheduling")])
+    result = agent.verify(pr_card)
+    proposal = json.loads(
+        requests[1]["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
+    )
+    feedback = proposal["rejected_candidate"]
+    assert feedback == {
+        "section_id": "prefill",
+        **{k: v for k, v in denied.items() if k != "supported"},
+    }
+    assert "candidate" not in proposal
+    assert feedback["primary_span_id"] in {s["span_id"] for s in proposal["source_spans"]}
+    assert "不是新事实" in requests[1]["messages"][0]["content"]
+    assert result.report_section.section_id == "request_scheduling"
+    assert result.report_section.status == "proposed"
+    assert not valid_section_verification(result)
+    assert result.model_dump(exclude={"report_section"}) == before
+    assert pr_card.report_section.section_id == "prefill"
+    assert len(requests) == 2
+
+
+def test_reproposal_may_preserve_the_original_candidate_after_a_false_rejection(pr_card):
+    agent, requests = classifier(
+        pr_card, [response("reclassify", "prefill"), role_response("prefill")]
+    )
+    result = agent.verify(pr_card)
+    assert result.report_section.section_id == "prefill"
+    assert result.report_section.status == "proposed"
+    assert not valid_section_verification(result)
+    assert len(requests) == 2
+
+
+def test_rejection_with_fabricated_source_never_reaches_a_reproposal(pr_card):
+    denied = response("reclassify", "prefill", refs=["fabricated"])
+    agent, requests = classifier(pr_card, [denied])
+    result = agent.verify(pr_card)
+    assert len(requests) == 1
+    assert result.report_section.section_id == "prefill"
+    assert not valid_section_verification(result)
+
+
 def test_approval_cannot_select_a_different_class(pr_card):
     raw = role_response("decode")
     raw["supported"] = True

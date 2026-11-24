@@ -1,0 +1,685 @@
+{
+  "schema_version": "section-historical-labels-1",
+  "taxonomy_version": "inference-v2",
+  "policy_revision": "stage-role-v5",
+  "source_sha256": "d3410ea7df496a4ba43950ac24c32af4e43103edc301716685e8d221a0d411f3",
+  "source_archive": "docs/quality-cases/section-primary-role-20261104/approval-artifacts.json.gz",
+  "review_scope": "Evaluation-only independent taxonomy-split review. Read only the 28 frozen input.json initial cards and prior evaluator/adjudication labels; did not read any new-run model outputs. Preserve prior effective labels outside output_return/resource_reclaim split; this is not a fresh full relabeling.",
+  "label_sources": [
+    {
+      "path": "docs/quality-cases/section-primary-role-20261104/evaluator-labels.json",
+      "sha256": "883a310a61747c8cadf8d9a7722e25ce9deb03c10c18b951fc8068647657709d"
+    },
+    {
+      "path": "docs/quality-cases/section-primary-role-20261104/adjudications.json",
+      "sha256": "3d72f19ce27f35a46d4d29cc889f40a99499a19086346dc9ecd23e54f2ba02ad"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "2026-11-01-vllm-60618",
+      "previous_section": "prefill",
+      "section": "prefill",
+      "changed": false,
+      "reason": "保留原 Prefill：直接融合稀疏索引的输入评分与 top-k；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-01-vllm-60618:body:1a891ca82320",
+          "locator": "https://github.com/vllm-project/vllm/pull/60618#body",
+          "quote": "Adds one persistent CUDA kernel that scores every visible key of a sparse-indexer prefill chunk",
+          "start": 68,
+          "end": 163,
+          "quote_sha256": "4b8b228ed349c09f9f926b18c2aa649ad3c340e332ffce93c581b4769a32e56d",
+          "source_text_sha256": "1a891ca82320eac935616220d685d39289471421389d3ad96873f43955f31b64"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-01-vllm-60618/input.json",
+        "sha256": "1954f7aacc17f7cd75df70fa5cbfb97a4d2962c8ac447a1d5e4163ce85ea3187"
+      },
+      "original_expected_section": "prefill"
+    },
+    {
+      "case_id": "2026-11-01-vllm-63174",
+      "previous_section": "startup_model_prep",
+      "section": "startup_model_prep",
+      "changed": false,
+      "reason": "保留原启动准备：加载器省去冗余权重克隆；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-01-vllm-63174:body:d9022298254f",
+          "locator": "https://github.com/vllm-project/vllm/pull/63174#body",
+          "quote": "Drop the redundant weight-tensor clones for loaders whose iterators already yield caller-owned tensors",
+          "start": 19,
+          "end": 121,
+          "quote_sha256": "50eb9ec20b9ac88eb4b41295fc712bb9ea23a88fd0734773c022c105cd55ced2",
+          "source_text_sha256": "d9022298254f32861c23ae5d0a61dae8b76d70740633190e5044705997a57916"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-01-vllm-63174/input.json",
+        "sha256": "7c9e40d00ea1e1aa0aa60252a6061239aa513eb8681d1fdf41b5c2b05abfad33"
+      },
+      "original_expected_section": "startup_model_prep"
+    },
+    {
+      "case_id": "2026-11-01-vllm-63842",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：前端计算请求指纹，避免阻塞引擎输入线程；不是结束后的缓存保留。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-01-vllm-63842:body:a16f064f7581",
+          "locator": "https://github.com/vllm-project/vllm/pull/63842#body",
+          "quote": "Let the Rust frontend compute a request's prompt block hashes",
+          "start": 44,
+          "end": 105,
+          "quote_sha256": "e1d08ae0d6bfe90322f70b2974f99d9e7c91e258186f7e4779f9f00132b2d70e",
+          "source_text_sha256": "a16f064f7581fc7297d043ec89ba4e6c1925a7984247a238c795c335df635557"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-01-vllm-63842/input.json",
+        "sha256": "661a8829bec28e46e1fc3add939ced80f923313c39a2a824095077f774f0bc78"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-01-vllm-64898",
+      "previous_section": "prefill",
+      "section": "prefill",
+      "changed": false,
+      "reason": "保留原 Prefill：面向大 token 数输入计算融合投影与门控；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-01-vllm-64898:body:db2ee37b5704",
+          "locator": "https://github.com/vllm-project/vllm/pull/64898#body",
+          "quote": "At prefill sizes the serving chain writes",
+          "start": 423,
+          "end": 464,
+          "quote_sha256": "af65dd8ef6d2a714bea89a630406287c7308c24b0d0775118bd196d57791157e",
+          "source_text_sha256": "db2ee37b57040515c75d390b59ed2fc16f3d5a3663e4c354b03052ac8f929ca5"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-01-vllm-64898/input.json",
+        "sha256": "54722c0ed1beec23a063f5f96bdf09d5ff61e3d2dd237251c83cffaef5d641e8"
+      },
+      "original_expected_section": "prefill"
+    },
+    {
+      "case_id": "2026-11-01-vllm-64927",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：按时限延迟准入以合并新输入；不是输出交付或结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-01-vllm-64927:body:2b683a9ae53f",
+          "locator": "https://github.com/vllm-project/vllm/pull/64927#body",
+          "quote": "This adds an opt-in, time-bounded hold",
+          "start": 234,
+          "end": 272,
+          "quote_sha256": "057a4d3bfe18040adbf64695c8e3edbdda769492d4420102edb8fdefe9b128df",
+          "source_text_sha256": "2b683a9ae53fc7e223bdafd03d4e1a1b0ed5b2e00eb40092349fc10ea29e4f25"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-01-vllm-64927/input.json",
+        "sha256": "ae1947e2af54fb2a4759d962471919a9b2e6514ecd39939a498378ab8fd36d23"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-01-vllm-ascend-20538",
+      "previous_section": "startup_model_prep",
+      "section": "startup_model_prep",
+      "changed": false,
+      "reason": "保留原启动准备：修复池存储初始化顺序造成的启动阻塞；不是结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-01-vllm-ascend-20538:body:66f77d115f78",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20538#body",
+          "quote": "KVPoolWorker requests lazy_init from the storage backend only for compressed models",
+          "start": 41,
+          "end": 124,
+          "quote_sha256": "7ec45328b4ff14cb58bdcc2d1a01045ec5c1fbedf1c5e59eb71d1b898ca18152",
+          "source_text_sha256": "66f77d115f78e81dd33899cb2bd0523fb054b3816bf5f48ffd39b21f01167817"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-01-vllm-ascend-20538/input.json",
+        "sha256": "8369dcd63e80c4c1227ac7fef61b4267b254fcf35c0a427b7ae0d4356713064f"
+      },
+      "original_expected_section": "startup_model_prep"
+    },
+    {
+      "case_id": "2026-11-02-vllm-56492",
+      "previous_section": "startup_model_prep",
+      "section": "startup_model_prep",
+      "changed": false,
+      "reason": "保留原启动准备：图捕获预热后按剩余显存定容；不是请求结束后的释放或保留。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-56492:body:dc8556a9bf79",
+          "locator": "https://github.com/vllm-project/vllm/pull/56492#body",
+          "quote": "Size the KV cache from the GPU memory actually free after CUDA graph capture and warmup",
+          "start": 15,
+          "end": 102,
+          "quote_sha256": "63682aff461c57d152673ea86c7248c6215c97fcf6ac48da8468738609bddcf6",
+          "source_text_sha256": "dc8556a9bf7928cae2f31d56b969efb4f970296b5335b06f8a50cc3acdaa1b7a"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-56492/input.json",
+        "sha256": "db394444fca9f33e099cae30d70a779f76304d54e427347a6cb90e85862d0db6"
+      },
+      "original_expected_section": "startup_model_prep"
+    },
+    {
+      "case_id": "2026-11-02-vllm-63927",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：长期元数据免循环扫描以减少 scheduler 停顿；不因 GC 字样改归结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-63927:body:ea6c9b88fa22",
+          "locator": "https://github.com/vllm-project/vllm/pull/63927#body",
+          "quote": "This PR keeps the entries out of the cyclic GC.",
+          "start": 348,
+          "end": 395,
+          "quote_sha256": "031ffcf50d7064c3ac177eeaf0932d4fb97d2131ded5e6f1f1f3b1195e45f0b2",
+          "source_text_sha256": "ea6c9b88fa22dde39e442d090fca1f771231d854d2b00cf567b312412f13900c"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-63927/input.json",
+        "sha256": "c52c1278747429c308331a1b48ab4a7baebd4cd436e89e55d57dfd23e1612852"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-02-vllm-63971",
+      "previous_section": "pd_cache_handoff",
+      "section": "pd_cache_handoff",
+      "changed": false,
+      "reason": "保留原 P/D 交接：decode 端只拉取缺失 KV 和递归状态；执行地点与前缀保留不是结束回收职责。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-63971:body:d761c760e716",
+          "locator": "https://github.com/vllm-project/vllm/pull/63971#body",
+          "quote": "a Mooncake decode keeps its local attention prefix and pulls only the uncached suffix plus the recurrent state.",
+          "start": 348,
+          "end": 459,
+          "quote_sha256": "246880fa117c4cbea74dc1fb92d2abbd8dac142bcb26edded58fcb2555909206",
+          "source_text_sha256": "d761c760e7162a2024c97018f76ab85f574f469bb7f509a0f66a1c5f8224cb13"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-63971/input.json",
+        "sha256": "20f1f56ed2573dbca854dd0d80c57977790894b499d2db7dbefb03f80ef9b98e"
+      },
+      "original_expected_section": "pd_cache_handoff"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65004",
+      "previous_section": "decode",
+      "section": "decode",
+      "changed": false,
+      "reason": "保留原 Decode：通用采样器 top-p 筛选，不是把生成文本交付给客户端；本轮不重判旧裁定。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65004:body:7c3af0fd935e",
+          "locator": "https://github.com/vllm-project/vllm/pull/65004#body",
+          "quote": "Top-p masking of large batches with no active top-k now uses a new Triton pipeline.",
+          "start": 44,
+          "end": 127,
+          "quote_sha256": "0f7abeaea5a27bdce25fdbd2af640ba2e9f10284c611946782544e6254310f03",
+          "source_text_sha256": "7c3af0fd935e7f3524164b093bc3bff19b1f635bd05decb8d5282a18c76f93a9"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65004/input.json",
+        "sha256": "b730cdcc08f110b0e27d55fb07b2b82e71ebfabaef24866f3501c9608050f92d"
+      },
+      "original_expected_section": "decode"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65013",
+      "previous_section": "prefill",
+      "section": "prefill",
+      "changed": false,
+      "reason": "保留原 Prefill：KV 预写省去未使用的 Q 计算；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65013:body:0d4ea571c620",
+          "locator": "https://github.com/vllm-project/vllm/pull/65013#body",
+          "quote": "Use a standalone WKV projection and KV-only normalization for this prewrite",
+          "start": 162,
+          "end": 237,
+          "quote_sha256": "d3d475a435ba53d1e32dc07393493599d93f25ddcd9a19b0857fa28810fc8ae1",
+          "source_text_sha256": "0d4ea571c6202eef29e71ee2b7486099e8cdb0cbc4a800ffbef39af7f932d760"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65013/input.json",
+        "sha256": "e2a3d8ccc059fb8825433bbe20d7b0b94b2900dcbdded4e567caa63db647fcd9"
+      },
+      "original_expected_section": "prefill"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65016",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：并行准备多模态输入；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65016:body:d0abf3292798",
+          "locator": "https://github.com/vllm-project/vllm/pull/65016#body",
+          "quote": "This sizes the multimodal preprocessing executor by the existing `--renderer-num-workers` when the processor cache is off",
+          "start": 378,
+          "end": 499,
+          "quote_sha256": "283826a4730ae3e3eb8fd39efc902b45b428238f70cd89d419aee96ace3100a9",
+          "source_text_sha256": "d0abf3292798b5e17952bd3c05c1cf720fd73750337aff4e04f78b00dc21bb58"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65016/input.json",
+        "sha256": "74567444af1aa37d404a19e9757603f43a7a8a217bc44f6b501709ff11de9bd1"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65030",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：多图合批编码属于输入准备；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65030:body:17f37ce7c276",
+          "locator": "https://github.com/vllm-project/vllm/pull/65030#body",
+          "quote": "This PR packs a call's images into shared passes through `forward_packed`",
+          "start": 122,
+          "end": 195,
+          "quote_sha256": "a363b4214ee970f4c6938f6caa7179163d34d3e35d99797bda888350ee2fc007",
+          "source_text_sha256": "17f37ce7c2762a18ca9a38938fb938a80fa25d02b657b1a8c876bdf20207024d"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65030/input.json",
+        "sha256": "f56f7a09d028e7f9c0713b77dff0533e959ead2040a4aae7a3d420ae2f6c1eaf"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65037",
+      "previous_section": "output_reclamation",
+      "section": "output_return",
+      "changed": true,
+      "reason": "将旧合并类拆为 output_return：直接优化 Responses 流式 delta 的文本累积与状态更新。临时清空属性再恢复是单次追加的引用优化，不是请求结束后的资源释放或缓存保留。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65037:body:5a490ab88154",
+          "locator": "https://github.com/vllm-project/vllm/pull/65037#body",
+          "quote": "Responses API streaming appends each delta to `SimpleContext._accumulated_text` and `SimpleStreamingState.accumulated_text` with `+=` on an attribute, which CPython cannot do in place, so every token copies the whole text so far. This moves the text into a local for the append, the same fix as #62262 in the detokenizer.",
+          "start": 15,
+          "end": 336,
+          "quote_sha256": "c5caafb6930e265e18a7c91f677ae8573dba6d3d9ba0849a0c94581674a5adcc",
+          "source_text_sha256": "5a490ab881540d8ea06debf2c978d653f7150f69b9416ef050dce83462305770"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65037/input.json",
+        "sha256": "b179c400aa9d185fc33ee3937c6f951581a6cb68b1034173d57a01c75b794f4b"
+      },
+      "original_expected_section": "output_reclamation"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65082",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：主要修改主机侧复制描述符准备；不是客户端输出或请求结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65082:body:1d00c989eb4e",
+          "locator": "https://github.com/vllm-project/vllm/pull/65082#body",
+          "quote": "`_fill_direct_ops` builds the (src, dst, size) copy descriptors for every GPU<->CPU KV transfer in the `OffloadingConnector`.",
+          "start": 13,
+          "end": 138,
+          "quote_sha256": "b68156338519158e4256f2bd021b2bd83df448c305fc3243eeb786ed5381406a",
+          "source_text_sha256": "1d00c989eb4e9bf6f41fb21dd7b85ca8e73dfd3d2de45fc453a383b814fefa33"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65082/input.json",
+        "sha256": "09e68b6c2588c44f0353f0e10ed19e1f43acef2dd425ff0fe718e9f59f91f84a"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65084",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：视觉编码图复用 I/O 缓冲区属于输入准备；不是结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65084:body:66c2ca0f0d7f",
+          "locator": "https://github.com/vllm-project/vllm/pull/65084#body",
+          "quote": "**Universal shared capture buffers.**",
+          "start": 565,
+          "end": 602,
+          "quote_sha256": "fc65baf6a63170c2d7d9046cba612fba037ef5c82a41b7d2dc3f8c811a3c5d1f",
+          "source_text_sha256": "66c2ca0f0d7fb310e9e606a51f577e1511443460b59bea78a7a13081ad040887"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65084/input.json",
+        "sha256": "1579ff6d480dc63a68f679b51729da8cf0e24fe2945cfcd95bb590f7b80762ba"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65086",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：改进前缀缓存查找，不是请求结束后的缓存保留策略。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65086:body:261d7bcce44a",
+          "locator": "https://github.com/vllm-project/vllm/pull/65086#body",
+          "quote": "replacing the $O(N)$ backwards linear block scan with a stride jump search ($O(N/W + W)$)",
+          "start": 137,
+          "end": 226,
+          "quote_sha256": "ea05057053ab5cb194189544579e59b3a1d18bd17630e5fedc16ae0176b91d94",
+          "source_text_sha256": "261d7bcce44a0840012851956b391335ecbf1f22ecfca48fa9582ff0dfe603db"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65086/input.json",
+        "sha256": "4bbcc504f0e387d672a8281aa42b35fa38851026524f74253e042633adfbb693"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65128",
+      "previous_section": "prefill",
+      "section": "prefill",
+      "changed": false,
+      "reason": "保留原 Prefill：现有来源把本次 DBO 的主要有效负载指向 Prefill；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65128:body:ad6597631646",
+          "locator": "https://github.com/vllm-project/vllm/pull/65128#body",
+          "quote": "DBO pays off on prefill but slows down decode with MoRI EPv2 today.",
+          "start": 2818,
+          "end": 2885,
+          "quote_sha256": "c1e97789df77d0e762cefd1a7ec4f04fd1c75b83e9fd3d82f236fea6a9cfb05d",
+          "source_text_sha256": "ad659763164603f6d3459690b06c7751330717d766ad431a2f3baedd9661b479"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65128/input.json",
+        "sha256": "fdadb47b90a37aec36f8438edf182ce126b802985e72cadf67a56e8787803b94"
+      },
+      "original_expected_section": "prefill"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65166",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：优化嵌入请求的输入校验路径；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65166:body:4e23f4710b54",
+          "locator": "https://github.com/vllm-project/vllm/pull/65166#body",
+          "quote": "This tries `EmbeddingCompletionRequest` first when `input` is not chat-shaped",
+          "start": 325,
+          "end": 402,
+          "quote_sha256": "fb7088eff5666f48c9c7ed55760b7414b5ee1810ce665734d3e9a52ba81fa9de",
+          "source_text_sha256": "4e23f4710b54dc51caad0b01911b485cbf29565df20516633d7bdf6d57b187d7"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65166/input.json",
+        "sha256": "21fcbf99d25827c9be720dbbbe9cdb29bfcb17dacde9aba789a3620c125f7eb8"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-02-vllm-65178",
+      "previous_section": "prefill",
+      "section": "prefill",
+      "changed": false,
+      "reason": "保留既有专项裁定 Prefill：当前匹配前后长输入对照支持主负载。保留原始 decode 标签及旧裁定记录；本轮仅迁移输出/回收拆分。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65178:body:0df2b2528f57",
+          "locator": "https://github.com/vllm-project/vllm/pull/65178#body",
+          "quote": "- End to end, in a downstream fork (internal DSA model, 8×B200, TP8 × DCP8, top-2048): prefill throughput +5–6% (TTFT −5 to −6%) over 5k–100k-token prompts.",
+          "start": 2015,
+          "end": 2171,
+          "quote_sha256": "3396f7989a41b6f015e75a605f184cb97c7388cfa320938f3395feb978ca6724",
+          "source_text_sha256": "0df2b2528f57e451120f95960bbcb9f46d85b5e7dcea60d6b565fa3ad58f4fbd"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65178/input.json",
+        "sha256": "ad9e7c4bc674818c568f3fbb823f5132b40666c5bc16e18c8dba4c19226f9e69"
+      },
+      "original_expected_section": "decode",
+      "previous_adjudication": {
+        "case_id": "2026-11-02-vllm-65178",
+        "previous_section": "decode",
+        "section": "prefill",
+        "reason": "当前移除重排复制的改动在同环境前后验证中体现为长输入 Prefill 收益；上游 Decode 未测。按当前主要负载归类，不代表该内核仅用于 Prefill。",
+        "source_body_sha256": "0df2b2528f57e451120f95960bbcb9f46d85b5e7dcea60d6b565fa3ad58f4fbd"
+      }
+    },
+    {
+      "case_id": "2026-11-02-vllm-65182",
+      "previous_section": "request_scheduling",
+      "section": "request_scheduling",
+      "changed": false,
+      "reason": "保留原接入调度：主要修改共享图输入的状态索引准备与缓冲区绑定；不是输出状态更新或结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-65182:body:7cc7af3c50ee",
+          "locator": "https://github.com/vllm-project/vllm/pull/65182#body",
+          "quote": "This PR computes align-mode state indices for all Mamba groups once",
+          "start": 13,
+          "end": 80,
+          "quote_sha256": "d55439f2124f73f5eabe6d0048fab6e771d7e6cfa45c5859c82b0e32d1b8d149",
+          "source_text_sha256": "7cc7af3c50eee5515f1fa07a5e7af17a1538b3861c6972e4938641bac6a274f3"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-65182/input.json",
+        "sha256": "2c29866704b320c31e8b3eef59a50b8a7610d22f77652a3af1a51b41965d43e6"
+      },
+      "original_expected_section": "request_scheduling"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-17489",
+      "previous_section": "decode",
+      "section": "decode",
+      "changed": false,
+      "reason": "保留原 Decode：本地 Q 头计算省去常规生成中的聚合通信；不是 P/D 交接或结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-ascend-17489:body:b7e371c0248c",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/17489#body",
+          "quote": "skip the decode Q all-gather.",
+          "start": 256,
+          "end": 285,
+          "quote_sha256": "de3b8a2fa4652e3be9e08af9a325920115f67dc9c02a949298b78cf71cab5ef6",
+          "source_text_sha256": "b7e371c0248cf6c2d652a9dae95f0a8cc65cdf173c0811c0cccd1486674a2f78"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-ascend-17489/input.json",
+        "sha256": "829c577dc3147ac7ee6a904bfa88349269021ea10d23ead9f48225ec7ea526b0"
+      },
+      "original_expected_section": "decode"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-18447",
+      "previous_section": "decode",
+      "section": "decode",
+      "changed": false,
+      "reason": "保留原 Decode：通用索引计算的缓存格式支持；没有请求结束后的释放或保留机制。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-ascend-18447:body:f8075e90cfc1",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/18447#body",
+          "quote": "Adds FP8 LI pooled-key caches with FP32 per-pool scales for GLM-5.3-Flash CANN KeyPool on Ascend 950.",
+          "start": 41,
+          "end": 142,
+          "quote_sha256": "4f589c3edb12a1a9738033bace5144c4a6eeba5fb6793a9f482f567dfb2f2542",
+          "source_text_sha256": "f8075e90cfc19576930608bc6bb56e9954c1a3bced4fdd7b4aac60cfaeca8103"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-ascend-18447/input.json",
+        "sha256": "2dc12fe2ff0d49b233bbf668a73ceeea7d770cd629e99fd4abb92d1097f95ce1"
+      },
+      "original_expected_section": "decode"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20456",
+      "previous_section": "prefill",
+      "section": "prefill",
+      "changed": false,
+      "reason": "保留既有专项裁定 Prefill：当前匹配前后长输入测试支持主负载；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-ascend-20456:body:60465dae15ef",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20456#body",
+          "quote": "**Prefill-only (P)**\n\nDP2/TP8, one output token, `max-num-batched-tokens=16384`, and `FULL_AND_PIECEWISE` enabled.\n\n- **4K input, 0% prefix-cache hit rate:** average TTFT decreased **5.04%**; request throughput and input-token throughput each increased **5.27%**.\n- **128K input, approximately 89.71% prefix-cache hit rate:** average TTFT decreased **2.13%**; request throughput and input-token throughput each increased **2.13%**.",
+          "start": 2820,
+          "end": 3251,
+          "quote_sha256": "f338afbbcacaba207e83cbb91881a718ca5852522841bf2197e50bb208f20f64",
+          "source_text_sha256": "60465dae15ef53f64d218c9e4f26dbbd480f6a6d15d34b137ab9b01033a516dc"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-ascend-20456/input.json",
+        "sha256": "50440a11abe2f55ce8e13e163750d2e418cc556251dc9328bc9a4cb413c0a755"
+      },
+      "original_expected_section": "prefill",
+      "previous_adjudication": {
+        "case_id": "2026-11-02-vllm-ascend-20456",
+        "previous_section": "prefill",
+        "section": "prefill",
+        "reason": "保留反例：共用内核当前改动的匹配前后测试及长输入回放支持 Prefill 主负载，不能采用共用内核一律归 Decode 的规则。",
+        "source_body_sha256": "60465dae15ef53f64d218c9e4f26dbbd480f6a6d15d34b137ab9b01033a516dc"
+      }
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20567",
+      "previous_section": "decode",
+      "section": "decode",
+      "changed": false,
+      "reason": "保留既有专项裁定 Decode：主体是量化索引算子与缓存格式；附带 P/D 兼容和历史 profiling 不改变职责，亦非结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-ascend-20567:body:376100fea7d8",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20567#body",
+          "quote": "Add an opt-in INT8 PoolKeyIndexer path for GLM-5.3-Flash on A3.",
+          "start": 43,
+          "end": 106,
+          "quote_sha256": "7a1b7ebd014dbb580bd711a34cc2d7e84a1e0b344502829a3413a1adc73dfe88",
+          "source_text_sha256": "376100fea7d815c193d5af8a2b0afbe5a98c6728535a1cc04c4cc049e9c1fbbe"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-ascend-20567/input.json",
+        "sha256": "01b64c8d2ad6e882b4e90e12d5d09b7f512a18ad3626af29140ec6da699efdc9"
+      },
+      "original_expected_section": "decode",
+      "previous_adjudication": {
+        "case_id": "2026-11-02-vllm-ascend-20567",
+        "previous_section": "decode",
+        "section": "decode",
+        "reason": "主要职责是 INT8 PoolKeyIndexer、量化及缓存格式；所附 Prefill profiling 属于历史服务路径，不是当前改动的阶段收益对照。常规模型执行支持按 decode 归组，不宣称 Decode-only。",
+        "source_body_sha256": "376100fea7d815c193d5af8a2b0afbe5a98c6728535a1cc04c4cc049e9c1fbbe"
+      }
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20629",
+      "previous_section": "prefill",
+      "section": "prefill",
+      "changed": false,
+      "reason": "保留原 Prefill：开通 chunk32 GDN 输入计算并复用相应元数据；输出/回收拆分不影响。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-ascend-20629:body:ba2a3f1d301a",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20629#body",
+          "quote": "Enable the A5 chunk32 GDN prefill path and build its host descriptors once per attention metadata batch, so all GDN layers reuse them.",
+          "start": 41,
+          "end": 175,
+          "quote_sha256": "8a82d6fc0f1dc2a3da07e02b4402480864dc04b93b6b4ab09907e3bfb25190b9",
+          "source_text_sha256": "ba2a3f1d301a749628ba2e3c8757ec95773836bc24903aba84c00ec4019de4c0"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-ascend-20629/input.json",
+        "sha256": "564e9a5b0c93fd89a6feb6f8746d7530b44eded8bc224da512cbbd517cf71298"
+      },
+      "original_expected_section": "prefill"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20643",
+      "previous_section": "decode",
+      "section": "decode",
+      "changed": false,
+      "reason": "保留原 Decode：短卷积及原地模型状态推进属于 token 计算，不是客户端输出状态或结束回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-ascend-20643:body:6ea5765edba4",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20643#body",
+          "quote": "This is a performance optimization for Qwen PLE **decode** on Ascend.",
+          "start": 40,
+          "end": 109,
+          "quote_sha256": "b27be09bbc994abbb071035d7b64ec93cc581405f595c0ef775ecdd0843797c2",
+          "source_text_sha256": "6ea5765edba43a1e2f774ec73abbd76d8795f6ddba7474b5bd842d6177bb2797"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-ascend-20643/input.json",
+        "sha256": "bc99e1c706b8ea5fe56a3a1643380c6cc52877c73f132fe874e98f2dcb95a7ad"
+      },
+      "original_expected_section": "decode"
+    },
+    {
+      "case_id": "2026-11-02-vllm-ascend-20668",
+      "previous_section": "decode",
+      "section": "decode",
+      "changed": false,
+      "reason": "保留原 Decode：复用单步内不参与注意力的占位热点行；主要改动是执行池布局，不是请求结束后的回收。",
+      "evidence": [
+        {
+          "item_id": "archive:2026-11-02-vllm-ascend-20668:body:0758a32478fb",
+          "locator": "https://github.com/vllm-project/vllm-ascend/pull/20668#body",
+          "quote": "Dummy rows are written but never read - token_active masks their attention - so they only need distinct addresses within a step, which a small modulo ring provides:",
+          "start": 345,
+          "end": 509,
+          "quote_sha256": "067a6be8ee686b8e0c9cead3c5ac03002f46c0ce25f02b82cd32e1ad04511c52",
+          "source_text_sha256": "0758a32478fb1a4dbd3ac9b35fbc58f19fbd8ca68b2b9323ed50a76bdf6b2c94"
+        }
+      ],
+      "frozen_input": {
+        "archive_path": "cases/2026-11-02-vllm-ascend-20668/input.json",
+        "sha256": "6b4230f5af841acc8fb733faea97e230fcfb7934dc1888dafd714c9d223ee5ca"
+      },
+      "original_expected_section": "decode"
+    }
+  ]
+}

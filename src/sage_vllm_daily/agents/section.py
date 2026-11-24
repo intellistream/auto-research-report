@@ -354,6 +354,14 @@ class SectionClassifier:
                     status="rejected",
                     reason="primary_role_not_supported",
                 )
+                # Only pass an auditor's interpretation after its source coordinates
+                # survive _assignment(). It is a question to recheck against the
+                # original spans, not a new fact or a ban on the previous candidate.
+                if raw.primary_span_id is not None and raw.evidence_span_ids:
+                    payload["rejected_candidate"] = {
+                        "section_id": candidate.section_id,
+                        **raw.model_dump(exclude={"supported"}),
+                    }
                 # Preserve the unconfirmed candidate if reproposal fails; a
                 # rejection must not silently remove existing correct content.
                 needs_proposal = True
