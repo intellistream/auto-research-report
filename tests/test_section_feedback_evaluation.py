@@ -54,6 +54,8 @@ def test_scorer_keeps_nested_github_identities_and_uncertain_reference(evaluator
                     preservation=evaluator.repair.preservation(card, card),
                 ),
             )
+            trace = tmp_path / "cases" / identity.replace(":", "_") / variant / "trace.jsonl"
+            trace.write_text('{"kind":"llm","tokens":3}\n', encoding="utf-8")
     evaluator.write_json(
         tmp_path / "manifest.json",
         dict(
@@ -68,6 +70,7 @@ def test_scorer_keeps_nested_github_identities_and_uncertain_reference(evaluator
     assert score["incremental_tokens"] == 6
     assert score["non_section_preserved_all"] == 2
     assert score["returned_outputs"] == 2
+    assert score["model_attempts"] == 2
 
 
 def test_scorer_rejects_a_missing_pair_instead_of_shrinking_the_denominator(evaluator, tmp_path):

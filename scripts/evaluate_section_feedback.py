@@ -297,6 +297,21 @@ def score(root):
                     row["usage"]["seconds"] - row["initial_usage"]["seconds"] for row in rows
                 ),
                 model_responses=sum(row["model_responses"] for row in rows),
+                model_attempts=sum(
+                    sum(
+                        json.loads(line)["kind"] == "llm"
+                        for line in (
+                            root
+                            / "cases"
+                            / row["case_id"].replace(":", "_")
+                            / variant
+                            / "trace.jsonl"
+                        )
+                        .read_text("utf-8")
+                        .splitlines()
+                    )
+                    for row in rows
+                ),
                 returned_outputs=sum(row["final"] is not None for row in rows),
             )
             result[cohort][variant] = metrics
