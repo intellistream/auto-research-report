@@ -446,6 +446,26 @@ def bind_reader_evidence(reply, sources, *, catalog):
     return {"source_sha256": reader_source_hash(sources), "key_facts": facts}
 
 
+def _citation_repair_hints(missing, fact, catalog, *, limit=5):
+    """Cover distinct missing numbers before spending hints on repeated common values."""
+    tokens = set(re.findall(r"[a-z][a-z0-9_-]*", fact.lower()))
+    candidates = []
+    for index, (ref, locator) in enumerate(catalog.items()):
+        covered = missing.intersection(_numbers(locator["quote"]))
+        if covered:
+            words = set(re.findall(r"[a-z][a-z0-9_-]*", locator["quote"].lower()))
+            candidates.append((ref, covered, len(tokens & words), index))
+    selected, uncovered = [], set(missing)
+    while candidates and len(selected) < limit:
+        best = max(
+            candidates, key=lambda row: (len(row[1] & uncovered), row[2], len(row[1]), -row[3])
+        )
+        selected.append(best[0])
+        uncovered -= best[1]
+        candidates.remove(best)
+    return selected, sorted(uncovered)
+
+
 def reader_evidence_number_gaps(reply, sources, *, catalog):
     """Describe failed numeric bindings; never add a citation or change a fact."""
     evidence = ReaderEvidence.model_validate(reply)
@@ -461,18 +481,14 @@ def reader_evidence_number_gaps(reply, sources, *, catalog):
             continue
         missing = _unanchored_fact_numbers(fact.fact, "\n".join(ref["quote"] for ref in refs))
         if missing:
-            candidates = [
-                (len(missing.intersection(_numbers(locator["quote"]))), ref)
-                for ref, locator in catalog.items()
-            ]
-            candidates.sort(key=lambda pair: -pair[0])
-            hints = [ref for score, ref in candidates if score][:5]
+            hints, unhinted = _citation_repair_hints(missing, fact.fact, catalog)
             gaps.append(
                 {
                     "kind": kind,
                     "missing_numbers": sorted(missing),
                     "citations": fact.citations,
                     **({"candidate_citations": hints} if hints else {}),
+                    **({"unhinted_numbers": unhinted} if unhinted else {}),
                 }
             )
     return gaps

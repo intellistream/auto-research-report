@@ -1,4 +1,4 @@
-"""Small, fixed development audit. Requires explicit live network/model execution."""
+"""Fixed seed audit. For all candidates and a frozen reference, use evaluate_arxiv_topic.py."""
 
 import argparse
 import json

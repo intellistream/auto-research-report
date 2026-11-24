@@ -2387,7 +2387,12 @@ def test_reader_plan_number_gaps_reuse_signed_percentage_binding():
         "boundary": {"scope": "component", "fact": "组件耗时40毫秒。", "citations": ["p1"]},
     }
     assert reader_evidence_number_gaps(reply, sources, catalog=catalog) == [
-        {"kind": "boundary", "missing_numbers": ["4E+1"], "citations": ["p1"]}
+        {
+            "kind": "boundary",
+            "missing_numbers": ["4E+1"],
+            "citations": ["p1"],
+            "unhinted_numbers": ["4E+1"],
+        }
     ]
     assert reply["boundary"]["fact"] == "组件耗时40毫秒。"
 

@@ -5,6 +5,7 @@ import pytest
 from sage_vllm_daily.daily_report.generation import ModelGenerator
 from sage_vllm_daily.daily_report.reader_delivery import (
     bind_reader_citation_repair,
+    reader_evidence_number_gaps,
     review_passages,
 )
 
@@ -102,3 +103,64 @@ def test_citation_patch_keeps_the_eight_reference_budget():
         bind_reader_citation_repair(
             {"repairs": [{"kind": "result", "citations": ["p9"]}]}, plan, sources, catalog=catalog
         )
+
+
+def test_repair_hints_cover_rare_missing_settings_after_many_common_matches():
+    sources = {
+        "results": "Runtime was 24 ms.",
+        **{f"noise{i}": "Another experiment uses 80 bytes." for i in range(8)},
+        "settings": "The accelerator was H100 with 80 GB memory and 120 processors.",
+    }
+    _, catalog = review_passages(sources)
+    plan = {
+        "result": {
+            "scope": "component",
+            "fact": "H100上使用80GB和120个处理器，耗时24毫秒。",
+            "citations": ["p1"],
+        },
+        "boundary": None,
+    }
+    gap = reader_evidence_number_gaps(plan, sources, catalog=catalog)[0]
+    assert gap["candidate_citations"][0] == "p10"
+    assert "unhinted_numbers" not in gap
+    assert len(gap["candidate_citations"]) <= 5
+
+
+def test_repair_hints_cover_distinct_values_instead_of_five_identical_matches():
+    sources = {
+        "results": "Runtime was 24 ms.",
+        **{f"noise{i}": "Capacity is 80 bytes." for i in range(8)},
+        "settings": "The workload uses 120 sequences.",
+    }
+    _, catalog = review_passages(sources)
+    plan = {
+        "result": {
+            "scope": "component",
+            "fact": "容量80，序列数120，耗时24毫秒。",
+            "citations": ["p1"],
+        },
+        "boundary": None,
+    }
+    gap = reader_evidence_number_gaps(plan, sources, catalog=catalog)[0]
+    assert "p10" in gap["candidate_citations"][:2]
+    assert "unhinted_numbers" not in gap
+
+
+def test_repair_hints_prefer_named_hardware_and_report_uncovered_values():
+    sources = {
+        "results": "H100 runtime was 24 ms.",
+        **{f"noise{i}": "Object cache capacity is 80 bytes." for i in range(8)},
+        "settings": "H100 memory capacity is 80 GB.",
+    }
+    _, catalog = review_passages(sources)
+    plan = {
+        "result": {
+            "scope": "component",
+            "fact": "H100 使用80GB显存，耗时24毫秒，负载999。",
+            "citations": ["p1"],
+        },
+        "boundary": None,
+    }
+    gap = reader_evidence_number_gaps(plan, sources, catalog=catalog)[0]
+    assert gap["candidate_citations"][0] == "p10"
+    assert gap["unhinted_numbers"] == ["999"]

@@ -287,9 +287,19 @@ def _numbers(value: JsonValue) -> set[str]:
         _canonical_chinese_quantity(match["sign"], match["number"])
         for match in _CHINESE_QUANTITY.finditer(text)
         if not (
-            not match["sign"]
-            and match["number"] == "一"
-            and match["unit"] in {"个", "次", "台", "卡"}
+            (
+                not match["sign"]
+                and match["number"] == "一"
+                and match["unit"] in {"个", "次", "台", "卡"}
+            )
+            # 二次/三次复杂度 are polynomial-degree terms, not execution counts.
+            # Keep explicit digits and real counts such as 二次测量 fully checked.
+            or (
+                not match["sign"]
+                and match["number"] in {"二", "三"}
+                and match["unit"] == "次"
+                and re.match(r"(?:时间|空间|计算)?复杂度", text[match.end("unit") :])
+            )
         )
     }
     return {_canonical_number(token) for token in _NUMBER.findall(text)} | quantities | words
