@@ -143,13 +143,19 @@ def test_paper_effect_statement_requires_experimental_evidence(tmp_path):
         )
 
 
-def test_model_analysis_uses_paper_prompt_and_resolves_abstract_quote(tmp_path):
+@pytest.mark.parametrize("separator", [". ", ".", "、"])
+def test_model_analysis_uses_paper_prompt_and_resolves_abstract_quote(tmp_path, separator):
     subject = SearchEvents(paper_bundle(tmp_path), DAY, max_events=5).execute()["subjects"][0]
     requests = []
 
     def handle(request):
         requests.append(json.loads(request.content))
         response = {**ANNOTATION, "evidence_quotes": [], "evidence_span_ids": ["s1"]}
+        response["mechanism"] = (
+            MECHANISM.replace("1. ", "1" + separator)
+            .replace("2. ", "2" + separator)
+            .replace("3. ", "3" + separator)
+        )
         return httpx.Response(
             200,
             json={
@@ -225,7 +231,8 @@ def test_paper_source_classification_mismatch_is_rejected(tmp_path, legacy_event
 
 
 @pytest.mark.parametrize("unsupported_number", [False, True])
-def test_paper_revision_ignores_only_design_ordinals(tmp_path, unsupported_number):
+@pytest.mark.parametrize("separator", [". ", ".", "、"])
+def test_paper_revision_ignores_only_design_ordinals(tmp_path, unsupported_number, separator):
     from test_research_agent import agent_for, issue, rewrite
 
     batch = SearchEvents(paper_bundle(tmp_path), DAY, max_events=5).execute()
@@ -236,6 +243,7 @@ def test_paper_revision_ignores_only_design_ordinals(tmp_path, unsupported_numbe
         "1. 全局调度器选择执行节点。\n2. 节点管理器搬运 KV Cache。"
         + ("性能提升 99%。" if unsupported_number else "")
     )
+    text = text.replace("1. ", "1" + separator).replace("2. ", "2" + separator)
     agent, calls = agent_for({"rewrites": [rewrite(card, text=text)]})
     result = agent.revise(card, [issue(card, "mechanism")], card.evidence_items)
     assert len(calls) == 1
@@ -245,3 +253,40 @@ def test_paper_revision_ignores_only_design_ordinals(tmp_path, unsupported_numbe
     else:
         assert result.analysis.mechanism == text
         assert result.revision_notes["issue"].status == "fixed"
+
+
+def test_overflow_preserves_all_candidates(tmp_path):
+    from sage_vllm_daily.operators.search.events import CandidateLimitExceeded
+
+    atoms = entry().replace("<summary>Abstract text</summary>", f"<summary>{ABSTRACT}</summary>")
+    atoms += "".join(
+        entry(f"2610.{n:05d}v1").replace(
+            "Abstract text", "Web cache replacement only, unrelated to inference."
+        )
+        for n in range(2, 22)
+    )
+    bundle = collect(tmp_path / "raw", paged({0: feed(atoms, 21, 0, size=21)}), page_size=21)
+    path = tmp_path / "failure/search-candidates.json"
+    source = SearchEvents(bundle, DAY, overflow_path=path)
+    with pytest.raises(CandidateLimitExceeded, match="21.*20") as caught:
+        source.execute()
+    saved = json.loads(path.read_text("utf-8"))
+    assert saved["status"] == "analysis_limit_exceeded"
+    assert saved["count"] == 21 and saved["limit"] == 20
+    assert len(saved["candidates"]) == 21
+    assert saved["candidates"] == caught.value.candidates == source.overflow_candidates
+    assert all(row["subject_id"] and row["title"] for row in saved["candidates"])
+
+
+@pytest.mark.parametrize("separator", [". ", ".", "、"])
+def test_initial_paper_rejects_unsupported_prose_numbers(tmp_path, separator):
+    from test_analysis_report_section import agent_for
+
+    from sage_vllm_daily.agents.research import InitialNumericError, _analysis_numbers
+
+    batch = SearchEvents(paper_bundle(tmp_path), DAY).execute()
+    bad = {**ANNOTATION, "mechanism": MECHANISM.replace("1. ", "1" + separator) + "性能提升 99%。"}
+    agent, _ = agent_for([bad] * 5)
+    with pytest.raises(InitialNumericError):
+        agent.analyze(batch["subjects"][0], [batch["evidence"][0].item], body_fallback=False)
+    assert "99.5" in _analysis_numbers("mechanism", "99.5%", paper=True)

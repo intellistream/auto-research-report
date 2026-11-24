@@ -288,7 +288,7 @@ def _numbers(value: JsonValue) -> set[str]:
 
 
 def _without_design_ordinals(value):
-    return re.sub(r"(?m)^\s*\d+[.、]\s+", "", value)
+    return re.sub(r"(?m)^[ \t]*\d+[.、][ \t]*(?!\d)", "", value)
 
 
 def _analysis_numbers(field, value, *, paper=False):

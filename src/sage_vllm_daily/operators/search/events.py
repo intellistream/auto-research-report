@@ -6,7 +6,9 @@ their native identities, and attaches only materials that pass the shared
 eligibility predicate.
 """
 
+import json
 from datetime import date, datetime
+from pathlib import Path
 
 from sage.foundation import BatchFunction
 from sage.runtime import StopSignal
@@ -177,6 +179,15 @@ def _subjects(collection, events, cutoff):
     return sorted(subjects, key=lambda subject: (subject.occurred_at, subject.subject_id))
 
 
+class CandidateLimitExceeded(ValueError):
+    def __init__(self, candidates, count, limit):
+        self.candidates = candidates
+        self.count, self.limit = count, limit
+        super().__init__(
+            f"找到 {count} 个分析对象，当前分析上限是 {limit}；全部候选已保留。Analysis-unit budget exceeded; narrow the window or raise --max-events"
+        )
+
+
 class SearchEvents(BatchFunction):
     """Emit one `PreparedInput` batch; the collection must already be verified."""
 
@@ -197,6 +208,7 @@ class SearchEvents(BatchFunction):
         max_total_chars: int = 60000,
         as_of: datetime | None = None,
         one_event_per_work: bool = False,
+        overflow_path: Path | None = None,
     ):
         super().__init__()
         if max_events < 1:
@@ -204,6 +216,8 @@ class SearchEvents(BatchFunction):
         if max_chars_per_event < 1 or max_total_chars < 1:
             raise ValueError("Evidence character budgets must be positive")
         self.one_event_per_work = one_event_per_work
+        self.overflow_path = overflow_path
+        self.overflow_candidates = []
         self.collection = collection
         self.day = day
         self.max_events = max_events
@@ -283,8 +297,31 @@ class SearchEvents(BatchFunction):
         )
         if analysis_units > self.max_events:
             if paper_count:
-                raise ValueError(
-                    "Analysis-unit budget exceeded; narrow the window or raise --max-events"
+                self.overflow_candidates = [
+                    {"subject_id": s.subject_id, "title": s.title, "url": str(s.url)}
+                    for s in subjects
+                ]
+                if self.overflow_path is not None:
+                    path = Path(self.overflow_path)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = path.with_suffix(path.suffix + ".pending")
+                    temporary.write_text(
+                        json.dumps(
+                            {
+                                "status": "analysis_limit_exceeded",
+                                "count": analysis_units,
+                                "limit": self.max_events,
+                                "candidates": self.overflow_candidates,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    temporary.replace(path)
+                raise CandidateLimitExceeded(
+                    self.overflow_candidates, analysis_units, self.max_events
                 )
             if merged_scope:
                 raise ValueError("PR budget exceeded; narrow the window or raise --max-events")

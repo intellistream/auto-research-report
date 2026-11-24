@@ -305,7 +305,13 @@ def run_pipeline(
     try:
         batches = (
             build_collection_search_stage(
-                env, collection, day, max_events, one_event_per_work=one_event_per_work
+                env,
+                collection,
+                day,
+                max_events,
+                one_event_per_work=one_event_per_work,
+                overflow_path=destination.with_name(destination.name + ".failed")
+                / "search-candidates.json",
             )
             if collection is not None
             else build_search_stage(

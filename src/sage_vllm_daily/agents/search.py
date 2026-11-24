@@ -118,7 +118,7 @@ def _route(kind: str, hint: str) -> list[str]:
         elif any(word in hint for word in ("comment", "discussion", "评论", "讨论")):
             routes.extend(("pr_issue_comments", "pr_review_comments"))
     elif kind == "paper":
-        if any(word in hint for word in ("table", "表格", "实验", "experiment", "benchmark")):
+        if any(word in hint for word in ("table", "表", "实验", "experiment", "benchmark")):
             routes.append("paper_tables")
         if any(word in hint for word in ("section", "实验", "experiment", "章节", "方法")):
             routes.append("paper_sections")
@@ -237,6 +237,10 @@ class SearchAgent:
             args = {"arxiv_id": f"{base}v{args['version']}"}
         if name == "search_in_paper":
             args["query"] = query
+        if name == "paper_tables" and query:
+            numbers = re.findall(r"(?:\btable\s*|第\s*)(\d+)(?:\s*(?:张)?表)?", query, re.I)
+            if numbers:
+                args["table_numbers"] = list(dict.fromkeys(int(n) for n in numbers))
         items = getattr(arxiv, name)(**args, client=self.arxiv_client, retrieved_round=round)
         if name == "paper_meta" and as_of is not None:
             valid = bool(items)
@@ -287,6 +291,10 @@ class SearchAgent:
         round_sizes = self._round_material_chars.setdefault(round, {})
 
         def invoke(name, issue_ids, query=None):
+            if name == "paper_tables" and query is None:
+                query = (
+                    " ".join(i.search_hint or "" for i in issues if i.issue_id in issue_ids) or None
+                )
             self._round_calls[round] = self._round_calls.get(round, 0) + 1
             if (name, query) in cache:
                 accepted = cache[name, query]
@@ -333,6 +341,14 @@ class SearchAgent:
             for item in items:
                 item = EvidenceItem.model_validate(item.model_dump())
                 if arxiv.is_unavailable(item):
+                    observations[-1].setdefault("unavailable", []).append(item.text)
+                    self.trace.record(
+                        kind="search_unavailable",
+                        card_id=card.card_id,
+                        tool=name,
+                        locator=item.locator,
+                        reason=item.text,
+                    )
                     continue
                 current = by_locator.get(item.locator)
                 if current is not None and current == item:
@@ -376,6 +392,7 @@ class SearchAgent:
                     round=round,
                     tool=name,
                     omitted_items=omitted,
+                    reason="Whole requested evidence exceeds the remaining round character budget",
                     max_chars=self.max_evidence_chars_per_round,
                 )
             for issue_id in issue_ids:
@@ -401,6 +418,12 @@ class SearchAgent:
                 required.append("query")
             if name == "pr_files":
                 properties["path_filter"] = {"type": "string", "minLength": 1, "maxLength": 200}
+            if name == "paper_tables":
+                properties["table_numbers"] = {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "integer", "minimum": 1},
+                }
             registry.register(
                 name,
                 {
@@ -409,8 +432,18 @@ class SearchAgent:
                     "required": required,
                     "additionalProperties": False,
                 },
-                lambda issue_ids, query=None, path_filter=None, name=name: invoke(
-                    name, issue_ids, path_filter if name == "pr_files" else query
+                lambda issue_ids,
+                query=None,
+                path_filter=None,
+                table_numbers=None,
+                name=name: invoke(
+                    name,
+                    issue_ids,
+                    path_filter
+                    if name == "pr_files"
+                    else " ".join(f"Table {n}" for n in table_numbers)
+                    if table_numbers
+                    else query,
                 ),
                 allowed_domains=("github.com", "api.github.com")
                 if kind == "pr"
@@ -419,11 +452,11 @@ class SearchAgent:
                 "issue_ids identifies the supplied gaps this read addresses.",
             )
 
-        def deterministic(name, issue_ids):
-            if (name, None) in cache:
+        def deterministic(name, issue_ids, query=None):
+            if (name, query) in cache:
                 for issue_id in issue_ids:
                     matches[issue_id] = list(
-                        dict.fromkeys([*matches[issue_id], *cache[name, None]])
+                        dict.fromkeys([*matches[issue_id], *cache[name, query]])
                     )
                 return
             if remaining() <= 0:
@@ -431,7 +464,7 @@ class SearchAgent:
             self.budget.before_tool()
             status = "error"
             try:
-                invoke(name, issue_ids)
+                invoke(name, issue_ids, query)
                 self.budget.check()
                 status = "ok"
             finally:
@@ -457,7 +490,11 @@ class SearchAgent:
                     deterministic("paper_meta", [])
             for issue in issues:
                 for name in _route(kind, issue.search_hint or ""):
-                    deterministic(name, [issue.issue_id])
+                    deterministic(
+                        name,
+                        [issue.issue_id],
+                        issue.search_hint if name == "paper_tables" else None,
+                    )
             # A nonempty file list/comment is not an answer to an experiment gap.
             # Let the planner inspect what was returned before deciding to stop.
             # A verified prefix->full-body upgrade completes an explicit body-read

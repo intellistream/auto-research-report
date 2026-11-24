@@ -447,6 +447,51 @@ def test_arxiv_routes_version_and_unavailable(paper, historical, unavailable):
         assert not http.is_closed
 
 
+@pytest.mark.parametrize(
+    "hint", ["Table 3 hardware batch size latency", "第3张表里的硬件、batch size 和延迟"]
+)
+@pytest.mark.parametrize("mode", ["found", "missing", "oversized"])
+def test_requested_table_selected_before_context_budget(paper, hint, mode):
+    first = (
+        '<table id="T1"><caption>Table 1 unrelated</caption><tr><td>'
+        + "x" * 20000
+        + "</td></tr></table>"
+    )
+    third = '<table id="T3"><caption>Table 3 results</caption><tr><th>Hardware</th><th>batch size</th><th>latency</th></tr><tr><td>A100</td><td>32</td><td>12 ms</td></tr></table>'
+    if mode == "missing":
+        third = ""
+    elif mode == "oversized":
+        third = third.replace("12 ms", "12 ms " + "x" * 3000)
+    page = "<section><h2>Evaluation</h2>" + first + third + "</section>"
+    clock = [0.0]
+    pacer = arxiv.RequestPacer(
+        clock=lambda: clock[0], sleep=lambda n: clock.__setitem__(0, clock[0] + n)
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, text=page))
+    ) as http:
+        reader = arxiv.ArxivClient(client=http, pacer=pacer)
+        search = agent(paper, arxiv_client=reader, max_evidence_chars_per_round=1000)
+        items, outcomes = search.search(paper, [issue(paper, hint)], 3)
+        assert outcomes[0].found == (mode == "found")
+        if mode == "found":
+            assert len(items) == 1 and items[0].locator.endswith("#T3")
+            assert all(
+                value in items[0].text
+                for value in ["Hardware", "batch size", "latency", "A100", "32", "12 ms"]
+            )
+        else:
+            assert items == []
+            assert any(
+                row.get("unavailable") or row.get("omitted_by_context_budget")
+                for record in search.trace.records
+                for row in record.get("observations", [])
+            ) or any(
+                record.get("kind") in {"search_context_limit", "search_unavailable"}
+                for record in search.trace.records
+            )
+
+
 def test_arxiv_cutoff_blocks_later_version_before_html(paper):
     requests = []
 

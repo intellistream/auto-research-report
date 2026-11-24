@@ -539,14 +539,34 @@ class ArxivClient:
         ]
 
     def paper_tables(
-        self, arxiv_id: str, version: int | str, *, retrieved_round: int = 0
+        self, arxiv_id: str, version: int | str, *, table_numbers=None, retrieved_round: int = 0
     ) -> list[EvidenceItem]:
+        if table_numbers is not None and (
+            not table_numbers or any(type(n) is not int or n < 1 for n in table_numbers)
+        ):
+            raise ValueError("table_numbers must contain positive integers")
         url, root = self._html(arxiv_id, version)
         if root is None:
             return self._unavailable(url, "arxiv_table", retrieved_round)
-        return [
-            _item("arxiv_table", loc, text, retrieved_round) for loc, text in _tables(root, url)
+        items = [
+            _item("arxiv_table", loc, text, retrieved_round)
+            for loc, text in _tables(root, url)
+            if table_numbers is None or int(loc.rsplit("#T", 1)[1]) in table_numbers
         ]
+        if table_numbers is not None:
+            found = {int(item.locator.rsplit("#T", 1)[1]) for item in items}
+            for number in table_numbers:
+                if number not in found:
+                    items.append(
+                        _item(
+                            "arxiv_table",
+                            url + f"#T{number}",
+                            f"[arxiv_unavailable:table_not_found] Table {number} not found in this version.",
+                            retrieved_round,
+                            unavailable=True,
+                        )
+                    )
+        return items
 
     def search_in_paper(
         self, arxiv_id: str, version: int | str, query: str, *, retrieved_round: int = 0
@@ -601,10 +621,18 @@ def paper_tables(
     arxiv_id: str,
     version: int | str,
     *,
+    table_numbers=None,
     client: ArxivClient | None = None,
     retrieved_round: int = 0,
 ) -> list[EvidenceItem]:
-    return _call("paper_tables", client, arxiv_id, version, retrieved_round=retrieved_round)
+    return _call(
+        "paper_tables",
+        client,
+        arxiv_id,
+        version,
+        table_numbers=table_numbers,
+        retrieved_round=retrieved_round,
+    )
 
 
 def search_in_paper(
@@ -663,7 +691,17 @@ TOOL_SPECS = [
             }
         },
     ),
-    _spec(paper_tables, "Read numbered HTML tables with captions, headers and original anchors."),
+    _spec(
+        paper_tables,
+        "Read numbered HTML tables with captions, headers and original anchors.",
+        {
+            "table_numbers": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "integer", "minimum": 1},
+            }
+        },
+    ),
     _spec(
         search_in_paper,
         "Find literal query snippets in all fixed-version sections/tables.",

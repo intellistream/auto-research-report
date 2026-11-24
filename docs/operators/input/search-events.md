@@ -68,7 +68,8 @@
 
 ```python
 def __init__(self, collection, day, max_events=20, *,
-             max_chars_per_event=8000, max_total_chars=60000):
+             max_chars_per_event=8000, max_total_chars=60000,
+             as_of=None, one_event_per_work=False, overflow_path=None):
     ...
 
 def execute(self):
@@ -82,6 +83,7 @@ def execute(self):
 | max_events | int，20 | 事件数量上限，超限直接失败 |
 | max_chars_per_event | int，8000 | 兼容参数名；采集包入口实际是单个 PR 或论文 subject 的证据字符上限 |
 | max_total_chars | int，60000 | 整批证据字符上限 |
+| overflow_path | Path \| None，None | 论文候选超量时原子保存全部候选；独立调用也可从异常或实例读取清单 |
 
 ## 运行输入
 
@@ -122,7 +124,7 @@ def execute(self):
 
 ## 状态与副作用
 
-仅修改实例 `done`；无网络、无模型、无写盘。
+不调用网络或模型。正常返回仅修改实例 `done`。论文候选超量时，`overflow_candidates` 和 `CandidateLimitExceeded.candidates` 保留全部 subject ID、标题和 URL；异常明确给出实际数量及上限。可传 `overflow_path` 原子保存清单，生产入口写入相邻 `<运行名>.failed/search-candidates.json`，状态为 `analysis_limit_exceeded`。分析上限保持不变，超量不表示当天无相关论文。
 
 ## 输入输出示例
 
