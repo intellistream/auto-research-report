@@ -92,6 +92,21 @@ def paper_relation_findings(fields, sources):
             issues["sequence"] = (
                 "原文是当前迭代的第二次矩阵乘与下一迭代 softmax 重叠；当前/下一对象写反。"
             )
+    if re.search(
+        r"limit the size of expert parallelism\s*\(EP\)\s*to (?:four|4)\b"
+        r"[^\n]{0,250}\bscale beyond (?:four|4) GPUs\b"
+        r"[^\n]{0,160}\bcombin\w* tensor parallelism",
+        source,
+        re.I,
+    ) and re.search(
+        r"(?:专家并行|(?<![A-Za-z])EP(?![A-Za-z]))(?:的?(?:规模|度|卡数))?\s*"
+        r"(?:超过|超出|大于|多于)\s*(?:四|4)\s*(?:张\s*)?(?:卡|(?:块\s*)?GPU(?![A-Za-z0-9]))"
+        r"|\b(?:expert parallelism|EP)(?: degree| size)?\s+"
+        r"(?:exceeds?|above|beyond|over)\s+(?:four|4)\s+GPUs\b",
+        method,
+        re.I,
+    ):
+        issues["sequence"] = "原文把专家并行度限制为四。超过四张 GPU 指总卡数，这时才结合张量并行。"
     if (
         re.search(
             r"10 prefill instances.*10 decoding instances.*20 instances of vLLM",

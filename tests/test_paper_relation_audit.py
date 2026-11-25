@@ -119,9 +119,14 @@ def test_known_errors_override_model_pass_with_separate_attribution(case, englis
         "gemm-softmax-order": "sequence",
         "system-result-local-method": "attribution",
         "simulator-comparison-parties": "comparison",
+        "parallel-degree-versus-device-count": "sequence",
     }[case["id"]]
     if english:
-        if target == "sequence":
+        if case["id"] == "parallel-degree-versus-device-count":
+            fields["optimization"] = (
+                "When expert parallelism exceeds four GPUs, it adds tensor parallelism."
+            )
+        elif target == "sequence":
             fields["optimization"] = (
                 "Next iteration's matrix multiplication overlaps the current iteration's softmax."
             )
@@ -161,7 +166,7 @@ def test_known_errors_override_model_pass_with_separate_attribution(case, englis
     assert len(calls) == 1
     assert calls[0][0] == "reader_relations"
     assert calls[0][2]["role"] == "review"
-    assert ("j+1" in calls[0][2]["correction"]) == (target == "sequence")
+    assert ("j+1" in calls[0][2]["correction"]) == (case["id"] == "gemm-softmax-order")
 
 
 def test_invalid_model_json_is_a_safe_review_failure(monkeypatch):

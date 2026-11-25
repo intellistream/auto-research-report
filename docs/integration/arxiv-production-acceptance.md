@@ -56,5 +56,6 @@ sage-daily run --collection saved/music2latent --date 2024-08-13 --daily-report 
 - Music2Latent 经正式入口搜到表 2、通过卡片核对。写作遇到重音字母的基线名称被错误拆分。修复后，用正式 `assemble-report --reader-checkpoint` 从同一来源卡继续写作，交付了完整三段稿并通过原文核对。方法写清编码器产出的潜向量经解码器上采样，再逐层注入一致性模型。结果段正确填写四个指标，保留 DAC 比较边界，未把质量读数当成速度。[Music2Latent 日报及核对记录](../quality-cases/arxiv-production-acceptance/music2latent-report.zip) · [原文表 2](https://arxiv.org/html/2408.06500v1#S5.T2)
 - DCFormer 使用观察时点的固定 v2 做证据链诊断，补取表 6 后通过卡片审查。结果段仍在写作检查处转待核。历史日报无法将 v2 作为首次投稿日的材料。该例用于保留仍需人工编辑的边界。[DCFormer 原文表 6](https://arxiv.org/html/2405.08553v2#S4.T6)
 - 完整空结果和一次实际传输故障均保留原始采集状态。读者稿缺字段时清单记录具体卡片和缺失栏位。混合输入的回归还覆盖单篇证据计划失败、只写两段、关系审查拒绝，验证论文转待核、通过核对的 PR 仍能交付。
+- 真实混合归档的九个分析单元均完成首次分析。论文经过补查通过卡片审查，第一次三段写作仍缺优化方法。程序生成了带有四个已验证 PR 的 Word、Markdown 和 JSON，论文单列待核，日报标为 `complete_with_pending`。通过 `assemble-report --reader-checkpoint` 续写时，复用了这四份 PR 核对结果和论文的三项已写字段。针对中间稿误把总 GPU 数写成专家并行度，增加原文关系回归。最终核对后的日报含 4 个 PR 和 1 篇论文，候选账本另外记录 4 个排除项，网站导入验证计数一致。[混合日报、检查点及网站数据](../quality-cases/arxiv-production-acceptance/mixed-report.zip)
 
 主题查询的冻结参考清单、逐篇结果、费用和仍漏的论文见[真实检索验收](../arxiv-topic-acceptance.md)。
