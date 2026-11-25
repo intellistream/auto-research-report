@@ -29,7 +29,9 @@ CheckingMode = Literal["tiered_full", "legacy"]
 PaperCheckScope = Literal["abstract", "fulltext_excerpt", "metadata"]
 PRCheckScope = Literal["pr_body", "metadata"]
 CheckStatus = Literal["verified", "unchecked_limit"]
+SecondaryTriageDecision = Literal["supplement", "related"]
 ExcludedSourceType = Literal["paper", "pr"]
+MergedSourceType = Literal["paper", "pr"]
 VerificationIssueSourceType = Literal["paper", "pr", "synthesis"]
 ReadDepth = Literal["fulltext", "abstract_only"]
 VenueTier = Literal["ccf_a", "top_venue", "peer_reviewed", "preprint", "unknown"]
@@ -150,6 +152,17 @@ class PaperEffectsAndLimits(_ReportModel):
     engineering_applicability: str = ""
 
 
+class MergedCompanionItem(_ReportModel):
+    source_id: str
+    source_type: MergedSourceType
+    title: str
+    url: str | None = None
+    repository: str | None = None
+    number: int | None = Field(default=None, ge=1)
+    relation_note: str
+    merged_into: str
+
+
 class PaperReadingCard(_ReportModel):
     paper_id: str
     arxiv_id: str | None = None
@@ -169,6 +182,7 @@ class PaperReadingCard(_ReportModel):
     evidence_refs: list[EvidenceRef] = Field(default_factory=list)
     url: str | None = None
     authors: list[str] = Field(default_factory=list)
+    merged_companions: list[MergedCompanionItem] = Field(default_factory=list)
 
 
 class PREffectsAndLimits(_ReportModel):
@@ -243,6 +257,7 @@ class PRProgressCard(_ReportModel):
     route_id: str
     evidence_refs: list[EvidenceRef] = Field(default_factory=list)
     is_placeholder: bool = False
+    merged_companions: list[MergedCompanionItem] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def mark_placeholder(self) -> Self:
@@ -382,6 +397,10 @@ class SecondaryPaperItem(_ReportModel):
     relevance_reason: str = ""
     light_summary: str
     evidence_refs: list[EvidenceRef] = Field(default_factory=list)
+    triage_decision: SecondaryTriageDecision | None = None
+    impact: str | None = None
+    support: str | None = None
+    novelty: str | None = None
 
 
 class SecondaryPRItem(_ReportModel):
@@ -402,6 +421,10 @@ class SecondaryPRItem(_ReportModel):
     relevance_reason: str = ""
     light_summary: str
     evidence_refs: list[EvidenceRef] = Field(default_factory=list)
+    triage_decision: SecondaryTriageDecision | None = None
+    impact: str | None = None
+    support: str | None = None
+    novelty: str | None = None
 
 
 class ExcludedEvidenceItem(_ReportModel):
@@ -456,6 +479,12 @@ class RetrievalCoverageSummary(_ReportModel):
     max_graph_steps_allocated: int | None = Field(default=None, ge=0)
     max_graph_steps_used: int | None = Field(default=None, ge=0)
     stop_reason: str | None = None
+    pr_window_days: int | None = Field(default=None, ge=1)
+    pr_historical_backfill_used: bool | None = None
+    paper_prefiltered_count: int | None = Field(default=None, ge=0)
+    pr_prefiltered_count: int | None = Field(default=None, ge=0)
+    merged_papers_count: int | None = Field(default=None, ge=0)
+    merged_prs_count: int | None = Field(default=None, ge=0)
 
 
 class ReportAppendices(_ReportModel):
@@ -469,6 +498,7 @@ class ReportAppendices(_ReportModel):
     excluded_papers: list[ExcludedEvidenceItem] = Field(default_factory=list)
     excluded_prs: list[ExcludedEvidenceItem] = Field(default_factory=list)
     verification_issues: list[VerificationIssueItem] = Field(default_factory=list)
+    merged_items: list[MergedCompanionItem] = Field(default_factory=list)
 
 
 class DeliveryGateCheck(_ReportModel):
@@ -525,6 +555,12 @@ _PROVENANCE_FIELDS = {
     "routeId",
     "source_ids",
     "sourceIds",
+    "source_id",
+    "sourceId",
+    "merged_into",
+    "mergedInto",
+    "triage_decision",
+    "triageDecision",
     "paper_ids",
     "paperIds",
     "pr_ids",
@@ -889,6 +925,8 @@ def evaluate_delivery_gate(
             for entry in progress
             if isinstance(entry, Mapping)
             and entry.get("relevance") == "direct"
+            and entry.get("triageDecision") != "merge"
+            and entry.get("triage_decision") != "merge"
             and (
                 entry.get("sourceId") or entry.get("prId") or entry.get("pr_id") or entry.get("id")
             )
@@ -1127,6 +1165,22 @@ def evaluate_delivery_gate(
         excluded_ids = exc_paper_ids | exc_pr_ids
         core_ids = paper_ids | pr_ids
         coverage_issues: list[str] = []
+        all_merged = list(data.appendices.merged_items)
+        for card in [*data.paper_cards, *data.pr_cards]:
+            card_id = card.paper_id if isinstance(card, PaperReadingCard) else card.pr_id
+            companion_ids = {item.source_id for item in card.merged_companions}
+            if len(companion_ids) != len(card.merged_companions):
+                coverage_issues.append(f"{card_id}: duplicate merged companion source IDs")
+            if any(item.merged_into != card_id for item in card.merged_companions):
+                coverage_issues.append(f"{card_id}: merged companions must name their host card")
+            all_merged.extend(card.merged_companions)
+        merged_paper_ids = {item.source_id for item in all_merged if item.source_type == "paper"}
+        merged_pr_ids = {item.source_id for item in all_merged if item.source_type == "pr"}
+        merged_ids = merged_paper_ids | merged_pr_ids
+        if any(item.merged_into not in core_ids for item in all_merged):
+            coverage_issues.append("Merged items reference missing core cards")
+        if any(not _substantive(item.relation_note) for item in all_merged):
+            coverage_issues.append("Merged items need substantive relation notes")
         if coverage.verification_complete is False or coverage.stop_reason == "hard_time_limit":
             coverage_issues.append("Verification was incomplete or stopped at the hard time limit")
         for name, ids, items in (
@@ -1134,11 +1188,31 @@ def evaluate_delivery_gate(
             ("secondary_prs", sec_pr_ids, secondary_prs),
             ("excluded_papers", exc_paper_ids, data.appendices.excluded_papers),
             ("excluded_prs", exc_pr_ids, data.appendices.excluded_prs),
+            (
+                "merged_items",
+                {item.source_id for item in data.appendices.merged_items},
+                data.appendices.merged_items,
+            ),
         ):
             if len(ids) != len(items):
                 coverage_issues.append(f"{name}: duplicate source IDs")
-        if core_ids & secondary_ids or core_ids & excluded_ids or secondary_ids & excluded_ids:
-            coverage_issues.append("Core, secondary and excluded source IDs must be disjoint")
+        if (
+            core_ids & merged_ids
+            or core_ids & secondary_ids
+            or core_ids & excluded_ids
+            or merged_ids & secondary_ids
+            or merged_ids & excluded_ids
+            or secondary_ids & excluded_ids
+        ):
+            coverage_issues.append(
+                "Core, merged, secondary and excluded source IDs must be disjoint"
+            )
+        for name, ids, total in (
+            ("merged_papers", merged_paper_ids, coverage.merged_papers_count),
+            ("merged_prs", merged_pr_ids, coverage.merged_prs_count),
+        ):
+            if total is not None and len(ids) < total:
+                coverage_issues.append(f"{name}: declared merged coverage is incomplete")
         if any(
             item.check_status != "verified" or not _substantive(item.light_summary)
             for item in [*secondary_papers, *secondary_prs]
@@ -1185,7 +1259,8 @@ def evaluate_delivery_gate(
         check(
             "exhaustive_coverage_complete",
             not coverage_issues,
-            "; ".join(coverage_issues) or "All core and secondary candidates are accounted for.",
+            "; ".join(coverage_issues)
+            or "All core, merged, secondary and excluded candidates are accounted for.",
         )
     return DeliveryGate(
         passed=all(item.passed for item in checks),

@@ -33,6 +33,8 @@ from sage_vllm_daily.topics.report_schema import (
     ExcludedEvidenceItem,
     ExcludedSourceType,
     ExecutiveSummary,
+    MergedCompanionItem,
+    MergedSourceType,
     PaperCheckScope,
     PaperEffectsAndLimits,
     PaperMethod,
@@ -48,6 +50,7 @@ from sage_vllm_daily.topics.report_schema import (
     RouteChapter,
     SecondaryPaperItem,
     SecondaryPRItem,
+    SecondaryTriageDecision,
     TaxonomyCategory,
     VerificationIssueItem,
     VerificationIssueSourceType,
@@ -3094,3 +3097,458 @@ def test_v26_metadata_is_exempt_from_prose_checks(tiered_full_report):
             )
         }
     )
+
+
+@pytest.fixture
+def four_bucket_report(tiered_full_report):
+    report = tiered_full_report
+    report.appendices.unread_paper_index = []
+    report.appendices.verification_issues = []
+    report.appendices.merged_items = [
+        MergedCompanionItem(
+            source_id="paper-merged",
+            source_type="paper",
+            title="Fixture companion scheduling paper",
+            url="https://example.test/merged-paper",
+            relation_note="The paper studies the same scheduling mechanism as the host paper.",
+            merged_into=report.paper_cards[0].paper_id,
+        ),
+        MergedCompanionItem(
+            source_id="pr-merged",
+            source_type="pr",
+            title="Fixture companion scheduling PR",
+            url="https://example.test/merged-pr",
+            repository="vllm-project/vllm",
+            number=71001,
+            relation_note="The PR refines the request admission policy described by the host PR.",
+            merged_into=report.pr_cards[0].pr_id,
+        ),
+    ]
+    for card, item in zip(
+        [report.paper_cards[0], report.pr_cards[0]], report.appendices.merged_items, strict=True
+    ):
+        card.merged_companions = [item.model_copy(deep=True)]
+    for item in [*report.appendices.secondary_papers, *report.appendices.secondary_prs]:
+        item.triage_decision = "supplement"
+    for item in [*report.appendices.excluded_papers, *report.appendices.excluded_prs]:
+        item.reason_code = "deterministic_prefilter"
+    coverage = report.appendices.retrieval_coverage_summary
+    coverage.core_papers_total = len(report.paper_cards)
+    coverage.core_prs_total = len(report.pr_cards)
+    coverage.pr_window_days = 7
+    coverage.pr_historical_backfill_used = False
+    coverage.paper_prefiltered_count = coverage.pr_prefiltered_count = 1
+    coverage.merged_papers_count = coverage.merged_prs_count = 1
+    return report
+
+
+def _v261_merged_items(report, location):
+    return {
+        "appendix": report.appendices.merged_items,
+        "paper_card": report.paper_cards[0].merged_companions,
+        "pr_card": report.pr_cards[0].merged_companions,
+    }[location]
+
+
+@pytest.mark.parametrize("fixture_name", ["mixed_report", "tiered_full_report"])
+@pytest.mark.parametrize("by_alias", [False, True])
+def test_v261_accepts_v25_and_v26_payloads_without_new_fields(request, fixture_name, by_alias):
+    report = request.getfixturevalue(fixture_name)
+    payload = report.model_dump(by_alias=by_alias, exclude_defaults=True)
+    cards = (
+        payload["paperCards" if by_alias else "paper_cards"]
+        + payload["prCards" if by_alias else "pr_cards"]
+    )
+    assert all(("mergedCompanions" if by_alias else "merged_companions") not in c for c in cards)
+    assert ("mergedItems" if by_alias else "merged_items") not in payload["appendices"]
+    restored = ResearchReportV2.model_validate(payload)
+    assert REPORT_CONTRACT_REVISION == 3
+    assert restored == report
+    assert evaluate_delivery_gate(payload) == evaluate_delivery_gate(report)
+    assert restored.appendices.merged_items == []
+    assert all(card.merged_companions == [] for card in [*restored.paper_cards, *restored.pr_cards])
+    coverage = restored.appendices.retrieval_coverage_summary
+    for field in (
+        "pr_window_days",
+        "pr_historical_backfill_used",
+        "paper_prefiltered_count",
+        "pr_prefiltered_count",
+        "merged_papers_count",
+        "merged_prs_count",
+    ):
+        assert getattr(coverage, field) is None
+    for item in [*restored.appendices.secondary_papers, *restored.appendices.secondary_prs]:
+        assert item.triage_decision is item.impact is item.support is item.novelty is None
+
+
+def test_v261_literal_contracts():
+    assert get_args(SecondaryTriageDecision) == ("supplement", "related")
+    assert get_args(MergedSourceType) == ("paper", "pr")
+
+
+@pytest.mark.parametrize("source_type", ["paper", "pr"])
+def test_v261_merged_companion_roundtrip_and_optional_defaults(source_type):
+    snake = {
+        "source_id": "companion",
+        "source_type": source_type,
+        "title": "Companion source",
+        "url": "https://example.test/companion",
+        "repository": "vllm-project/vllm",
+        "number": 1,
+        "relation_note": "This source refines the host scheduling mechanism.",
+        "merged_into": "host",
+    }
+    camel = {
+        "sourceId": "companion",
+        "sourceType": source_type,
+        "title": "Companion source",
+        "url": "https://example.test/companion",
+        "repository": "vllm-project/vllm",
+        "number": 1,
+        "relationNote": "This source refines the host scheduling mechanism.",
+        "mergedInto": "host",
+    }
+    item = MergedCompanionItem.model_validate(snake)
+    assert item.model_dump() == snake
+    assert item.model_dump(mode="json", by_alias=True) == camel
+    assert MergedCompanionItem.model_validate(camel) == item
+    for payload in (snake, camel):
+        assert MergedCompanionItem.model_validate_json(json.dumps(payload)) == item
+    minimal = MergedCompanionItem.model_validate(
+        {key: value for key, value in snake.items() if key not in {"url", "repository", "number"}}
+    )
+    assert minimal.url is minimal.repository is minimal.number is None
+
+
+@pytest.mark.parametrize(
+    "location, field, alias",
+    [
+        ("paper_cards", "merged_companions", "mergedCompanions"),
+        ("pr_cards", "merged_companions", "mergedCompanions"),
+        ("appendices", "merged_items", "mergedItems"),
+    ],
+)
+def test_v261_nested_merged_lists_roundtrip(four_bucket_report, location, field, alias):
+    report = four_bucket_report
+    container = getattr(report, location)
+    if isinstance(container, list):
+        container = container[0]
+    items = getattr(container, field)
+    assert container.model_dump(by_alias=True)[alias] == [
+        item.model_dump(by_alias=True) for item in items
+    ]
+    for by_alias in (False, True):
+        assert type(container).model_validate(container.model_dump(by_alias=by_alias)) == container
+        assert (
+            type(container).model_validate_json(container.model_dump_json(by_alias=by_alias))
+            == container
+        )
+        assert ResearchReportV2.model_validate(report.model_dump(by_alias=by_alias)) == report
+    assert ResearchReportV2.model_validate(serialize_report_v2(report)) == report
+
+
+@pytest.mark.parametrize("collection", ["paper_cards", "pr_cards"])
+def test_v261_merged_lists_have_independent_defaults(mixed_report, collection):
+    cards = getattr(mixed_report, collection)
+    assert cards[0].merged_companions == cards[1].merged_companions == []
+    assert cards[0].merged_companions is not cards[1].merged_companions
+    first, second = ReportAppendices(), ReportAppendices()
+    assert first.merged_items == second.merged_items == []
+    assert first.merged_items is not second.merged_items
+
+
+@pytest.mark.parametrize("collection", ["secondary_papers", "secondary_prs"])
+@pytest.mark.parametrize("decision", [None, "supplement", "related"])
+def test_v261_secondary_funnel_metadata_roundtrip(tiered_full_report, collection, decision):
+    original = getattr(tiered_full_report.appendices, collection)[0]
+    metadata = {
+        "triage_decision": decision,
+        "impact": "Reduces scheduling waits.",
+        "support": "The source describes the admission policy.",
+        "novelty": "Adds a complementary workload setting.",
+    }
+    item = type(original).model_validate(original.model_dump() | metadata)
+    expected = {
+        "triageDecision" if key == "triage_decision" else key: value
+        for key, value in metadata.items()
+    }
+    encoded = item.model_dump(by_alias=True)
+    assert {key: encoded[key] for key in expected} == expected
+    for by_alias in (False, True):
+        assert type(item).model_validate(item.model_dump(by_alias=by_alias)) == item
+        assert type(item).model_validate_json(item.model_dump_json(by_alias=by_alias)) == item
+
+
+@pytest.mark.parametrize(
+    "field, alias, value",
+    [
+        ("pr_window_days", "prWindowDays", 7),
+        ("pr_historical_backfill_used", "prHistoricalBackfillUsed", False),
+        ("pr_historical_backfill_used", "prHistoricalBackfillUsed", True),
+        ("paper_prefiltered_count", "paperPrefilteredCount", 0),
+        ("pr_prefiltered_count", "prPrefilteredCount", 2),
+        ("merged_papers_count", "mergedPapersCount", 3),
+        ("merged_prs_count", "mergedPrsCount", 4),
+    ],
+)
+def test_v261_coverage_fields_are_optional_and_roundtrip(field, alias, value):
+    assert getattr(RetrievalCoverageSummary(), field) is None
+    summary = RetrievalCoverageSummary.model_validate({field: value})
+    assert summary.model_dump(by_alias=True)[alias] == value
+    assert RetrievalCoverageSummary.model_validate({alias: value}) == summary
+    for by_alias in (False, True):
+        assert (
+            RetrievalCoverageSummary.model_validate(summary.model_dump(by_alias=by_alias))
+            == summary
+        )
+        assert (
+            RetrievalCoverageSummary.model_validate_json(summary.model_dump_json(by_alias=by_alias))
+            == summary
+        )
+    assert getattr(RetrievalCoverageSummary.model_validate({alias: None}), field) is None
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "pr_window_days",
+        "paper_prefiltered_count",
+        "pr_prefiltered_count",
+        "merged_papers_count",
+        "merged_prs_count",
+    ],
+)
+@pytest.mark.parametrize("invalid", [-1, True, "1"])
+def test_v261_coverage_counts_reject_invalid_values(field, invalid):
+    with pytest.raises(ValidationError, match=field):
+        RetrievalCoverageSummary.model_validate({field: invalid})
+    minimum = 1 if field == "pr_window_days" else 0
+    assert getattr(RetrievalCoverageSummary.model_validate({field: minimum}), field) == minimum
+
+
+def test_v261_pr_window_rejects_zero_and_backfill_requires_boolean():
+    with pytest.raises(ValidationError, match="pr_window_days"):
+        RetrievalCoverageSummary(pr_window_days=0)
+    for invalid in (-1, 0, 1, "false"):
+        with pytest.raises(ValidationError, match="pr_historical_backfill_used"):
+            RetrievalCoverageSummary(pr_historical_backfill_used=invalid)
+
+
+@pytest.mark.parametrize("collection", ["secondary_papers", "secondary_prs"])
+@pytest.mark.parametrize("invalid", ["include", "merge", "ledger", "unknown", 1])
+def test_v261_secondary_triage_rejects_invalid_literals(tiered_full_report, collection, invalid):
+    item = getattr(tiered_full_report.appendices, collection)[0]
+    with pytest.raises(ValidationError, match="triage_decision"):
+        type(item).model_validate(item.model_dump() | {"triage_decision": invalid})
+    with pytest.raises(ValidationError, match="triageDecision"):
+        type(item).model_validate(item.model_dump(by_alias=True) | {"triageDecision": invalid})
+
+
+@pytest.mark.parametrize(
+    "field, invalid",
+    [
+        ("source_type", "synthesis"),
+        ("number", -1),
+        ("number", 0),
+        ("number", True),
+        ("number", "1"),
+    ],
+)
+def test_v261_merged_companion_rejects_invalid_fields(four_bucket_report, field, invalid):
+    item = four_bucket_report.appendices.merged_items[0]
+    with pytest.raises(ValidationError, match=field):
+        MergedCompanionItem.model_validate(item.model_dump() | {field: invalid})
+
+
+@pytest.mark.parametrize(
+    "field", ["source_id", "source_type", "title", "relation_note", "merged_into"]
+)
+def test_v261_merged_companion_requires_identity_and_relation(four_bucket_report, field):
+    payload = four_bucket_report.appendices.merged_items[0].model_dump()
+    del payload[field]
+    with pytest.raises(ValidationError, match="missing"):
+        MergedCompanionItem.model_validate(payload)
+
+
+def test_v261_merged_companion_forbids_extra_fields(four_bucket_report):
+    payload = four_bucket_report.appendices.merged_items[0].model_dump()
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        MergedCompanionItem.model_validate(payload | {"unexpected": "field"})
+
+
+@pytest.mark.parametrize("by_alias", [False, True])
+@pytest.mark.parametrize("triage_key", ["triageDecision", "triage_decision"])
+@pytest.mark.parametrize("merge_is_shell", [False, True])
+def test_v261_four_buckets_pass_without_inflating_shell_ratio(
+    four_bucket_report, by_alias, triage_key, merge_is_shell
+):
+    report = four_bucket_report
+    original = report.model_dump()
+    payload = report.model_dump(by_alias=by_alias)
+    payload["prProgress"] = [
+        report.pr_cards[0].to_legacy_pr_progress()
+        | {
+            "sourceId": "pr-merged",
+            "relevance": "direct",
+            "status": "metadata_only" if merge_is_shell else "reviewed",
+            triage_key: "merge",
+        }
+    ]
+    gate = evaluate_delivery_gate(payload)
+    assert gate.passed and gate.failures == []
+    assert gate == evaluate_delivery_gate(report)
+    assert len(gate.checks) == 8 and gate.route_count == 2
+    assert gate.shell_pr_ratio == 0.0
+    shell_check = next(
+        check for check in gate.checks if check.name == "shell_pr_ratio_within_limit"
+    )
+    assert "0/2 placeholder PR cards" in shell_check.detail
+    assert report.model_dump() == original
+
+
+@pytest.mark.parametrize("storage", ["both", "cards", "appendix"])
+@pytest.mark.parametrize("declared_count", [None, 0, 1])
+def test_v261_merged_sources_count_once_from_cards_or_appendix(
+    four_bucket_report, storage, declared_count
+):
+    report = four_bucket_report
+    if storage == "cards":
+        report.appendices.merged_items = []
+    elif storage == "appendix":
+        for card in [*report.paper_cards, *report.pr_cards]:
+            card.merged_companions = []
+    coverage = report.appendices.retrieval_coverage_summary
+    coverage.merged_papers_count = coverage.merged_prs_count = declared_count
+    assert evaluate_delivery_gate(report).passed
+
+
+@pytest.mark.parametrize("location", ["appendix", "paper_card", "pr_card"])
+def test_v261_dangling_merge_hosts_fail(four_bucket_report, location):
+    _v261_merged_items(four_bucket_report, location)[0].merged_into = "missing-core"
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "missing core cards" in check.detail
+    assert "exhaustive_coverage_complete" in evaluate_delivery_gate(four_bucket_report).failures
+
+
+@pytest.mark.parametrize("collection", ["paper_cards", "pr_cards"])
+def test_v261_companions_must_name_their_actual_host(four_bucket_report, collection):
+    card = getattr(four_bucket_report, collection)[0]
+    card.merged_companions[0].merged_into = four_bucket_report.paper_cards[1].paper_id
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "must name their host card" in check.detail
+
+
+@pytest.mark.parametrize("location", ["appendix", "paper_card", "pr_card"])
+@pytest.mark.parametrize("relation_note", ["", " ", "TBD", "placeholder relation", "---"])
+def test_v261_merge_relations_must_be_substantive(four_bucket_report, location, relation_note):
+    _v261_merged_items(four_bucket_report, location)[0].relation_note = relation_note
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "substantive relation notes" in check.detail
+
+
+@pytest.mark.parametrize("location", ["appendix", "paper_card", "pr_card"])
+@pytest.mark.parametrize(
+    "bucket",
+    ["core_paper", "core_pr", "secondary_paper", "secondary_pr", "excluded_paper", "excluded_pr"],
+)
+def test_v261_merged_ids_must_be_disjoint_from_other_buckets(four_bucket_report, location, bucket):
+    report = four_bucket_report
+    source_id = {
+        "core_paper": report.paper_cards[0].paper_id,
+        "core_pr": report.pr_cards[0].pr_id,
+        "secondary_paper": report.appendices.secondary_papers[0].paper_id,
+        "secondary_pr": report.appendices.secondary_prs[0].pr_id,
+        "excluded_paper": report.appendices.excluded_papers[0].source_id,
+        "excluded_pr": report.appendices.excluded_prs[0].source_id,
+    }[bucket]
+    _v261_merged_items(report, location)[0].source_id = source_id
+    check = _v26_coverage_check(report)
+    assert not check.passed and "must be disjoint" in check.detail
+
+
+@pytest.mark.parametrize("location", ["appendix", "paper_card", "pr_card"])
+def test_v261_merged_lists_reject_internal_duplicates(four_bucket_report, location):
+    items = _v261_merged_items(four_bucket_report, location)
+    items.append(items[0].model_copy(deep=True))
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "duplicate" in check.detail
+
+
+@pytest.mark.parametrize("field", ["merged_papers_count", "merged_prs_count"])
+def test_v261_declared_merge_totals_require_enough_unique_sources(four_bucket_report, field):
+    # Each source appears twice, once on its host and once in the appendix.
+    setattr(four_bucket_report.appendices.retrieval_coverage_summary, field, 2)
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "declared merged coverage is incomplete" in check.detail
+
+
+@pytest.mark.parametrize("item_count", [1, 50])
+def test_v261_merge_and_ledger_never_dilute_shell_ratio_or_require_routes(
+    four_bucket_report, item_count
+):
+    report = four_bucket_report
+    report.pr_cards[0].is_placeholder = True
+    template = report.appendices.merged_items[1]
+    merged_prs = [
+        template.model_copy(update={"source_id": f"merged-pr-{index}"}, deep=True)
+        for index in range(item_count)
+    ]
+    report.pr_cards[0].merged_companions = [item.model_copy(deep=True) for item in merged_prs]
+    report.appendices.merged_items = [report.appendices.merged_items[0], *merged_prs]
+    excluded = report.appendices.excluded_prs[0]
+    report.appendices.excluded_prs = [
+        excluded.model_copy(update={"source_id": f"ledger-pr-{index}"}, deep=True)
+        for index in range(item_count)
+    ]
+    coverage = report.appendices.retrieval_coverage_summary
+    coverage.merged_prs_count = coverage.excluded_prs_count = item_count
+    coverage.pr_prefiltered_count = item_count
+    coverage.pr_candidates_total = 3 + 2 * item_count
+    gate = evaluate_delivery_gate(report)
+    assert gate.shell_pr_ratio == 0.5
+    assert gate.failures == ["shell_pr_ratio_within_limit"]
+    assert _v26_coverage_check(report).passed
+
+
+def test_v261_funnel_identifiers_are_exempt_from_prose_checks():
+    assert not audit_prose_cleanliness(
+        {
+            key: "> Code metadata B003 |---|"
+            for key in (
+                "source_id",
+                "sourceId",
+                "merged_into",
+                "mergedInto",
+                "triage_decision",
+                "triageDecision",
+            )
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "target, field",
+    [
+        ("paper_problem", "impact"),
+        ("merged_item", "relation_note"),
+        ("secondary_paper", "impact"),
+        ("secondary_paper", "support"),
+        ("secondary_paper", "novelty"),
+        ("secondary_pr", "impact"),
+        ("secondary_pr", "support"),
+        ("secondary_pr", "novelty"),
+    ],
+)
+def test_v261_narrative_funnel_fields_remain_prose_checked(four_bucket_report, target, field):
+    report = four_bucket_report
+    item = {
+        "paper_problem": report.paper_cards[0].problem,
+        "merged_item": report.appendices.merged_items[0],
+        "secondary_paper": report.appendices.secondary_papers[0],
+        "secondary_pr": report.appendices.secondary_prs[0],
+    }[target]
+    setattr(item, field, "> Raw quote dump.")
+    for by_alias in (False, True):
+        payload = report.model_dump(by_alias=by_alias)
+        assert audit_prose_cleanliness(payload)
+        assert "prose_cleanliness" in evaluate_delivery_gate(payload).failures
