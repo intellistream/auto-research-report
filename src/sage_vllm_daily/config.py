@@ -1,8 +1,10 @@
 """Explicit backend selection; credentials remain in the environment."""
 
+import math
 import os
 import re
 from dataclasses import dataclass, replace
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 BACKENDS = {
@@ -14,11 +16,71 @@ DEFAULT_BACKEND = "longcat"
 DEFAULT_MODEL = "LongCat-2.5"
 REPORT_BACKENDS = ("longcat", "opencode-go")
 OPENCODE_GO_MODEL = "deepseek-v4.1-flash"
+OPENCODE_GO_OPENAI_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+OPENCODE_GO_ANTHROPIC_BASE_URL = "https://opencode.ai/inference/go/anthropic/v1"
+ModelProtocol = Literal["chat-completions", "messages"]
+ResearchTier = Literal["fast", "reader", "writer", "review"]
+OPENCODE_GO_ANTHROPIC_MODELS = frozenset(
+    {"qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "claude-haiku-5-5", "minimax-m3"}
+)
+OPENCODE_GO_CHAT_MODELS = frozenset(
+    {
+        "glm-5.3",
+        "glm-5.3-flash",
+        "deepseek-v4.1-flash",
+        "deepseek-v4-pro",
+        "kimi-k3.1-pro",
+        "kimi-k3",
+        "kimi-k2.7-code",
+        "step-5-preview",
+        "hy4",
+        "hy4-preview",
+        "hy3",
+        "longcat-2.5",
+        "mimo-v2.6-pro",
+        "mimo-v2.6-flash",
+        "minimax-m3.1-flash",
+        "beam-free",
+        "hy4-flash-free",
+        "hungerg-free",
+        "iceman-contributor-free",
+    }
+)
+RESEARCH_TIER_ENV_VARS = {
+    "fast": "RESEARCH_FAST_MODEL",
+    "reader": "RESEARCH_READER_MODEL",
+    "writer": "RESEARCH_WRITER_MODEL",
+    "review": "RESEARCH_REVIEW_MODEL",
+}
+RESEARCH_TIER_EFFORT_ENV_VARS = {
+    tier: f"RESEARCH_{tier.upper()}_REASONING_EFFORT" for tier in RESEARCH_TIER_ENV_VARS
+}
+REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 BACKEND_MODELS = {
     "longcat": DEFAULT_MODEL,
     "a100": "Qwen/Qwen3.5-35B-A3B",
     "a6000": "Qwen/Qwen3.5-35B-A3B",
 }
+
+
+def _validate_model_name(model: str) -> None:
+    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", model):
+        raise ValueError("Invalid research model name")
+
+
+def model_protocol(model: str, provider: str = "opencode-go") -> ModelProtocol:
+    _validate_model_name(model)
+    if provider == "opencode-go" and model in OPENCODE_GO_ANTHROPIC_MODELS:
+        return "messages"
+    return "chat-completions"
+
+
+def opencode_go_base_url(model: str) -> str:
+    return (
+        OPENCODE_GO_ANTHROPIC_BASE_URL
+        if model_protocol(model) == "messages"
+        else OPENCODE_GO_OPENAI_BASE_URL
+    )
 
 
 @dataclass(frozen=True)
@@ -31,6 +93,111 @@ class ModelConfig:
     thinking: bool = False
     longcat_native_tools: bool = False
     proxy: str | None = None
+    reasoning_effort: str | None = None
+    protocol: ModelProtocol | None = None
+    fallback_model: str | None = None
+    fallback_reasoning_effort: str | None = None
+    fallback_max_tokens: int | None = None
+    fallback_timeout_seconds: float | None = None
+
+    def __post_init__(self):
+        for effort in (self.reasoning_effort, self.fallback_reasoning_effort):
+            if effort is not None and (
+                not isinstance(effort, str) or effort not in REASONING_EFFORTS
+            ):
+                raise ValueError("Invalid reasoning effort")
+        if self.protocol not in (None, "chat-completions", "messages"):
+            raise ValueError("Invalid model protocol")
+        if self.fallback_model is not None:
+            _validate_model_name(self.fallback_model)
+        if self.fallback_max_tokens is not None and (
+            type(self.fallback_max_tokens) is not int or self.fallback_max_tokens < 1
+        ):
+            raise ValueError("Invalid fallback token limit")
+        if self.fallback_timeout_seconds is not None and (
+            type(self.fallback_timeout_seconds) not in (int, float)
+            or not math.isfinite(self.fallback_timeout_seconds)
+            or self.fallback_timeout_seconds <= 0
+        ):
+            raise ValueError("Invalid fallback timeout")
+
+    @property
+    def resolved_protocol(self) -> ModelProtocol:
+        return self.protocol or model_protocol(self.model, self.provider)
+
+    @property
+    def resolved_base_url(self) -> str:
+        base = self.base_url.rstrip("/")
+        if self.provider == "opencode-go" and base in {
+            OPENCODE_GO_OPENAI_BASE_URL,
+            OPENCODE_GO_ANTHROPIC_BASE_URL,
+        }:
+            return (
+                OPENCODE_GO_ANTHROPIC_BASE_URL
+                if self.resolved_protocol == "messages"
+                else OPENCODE_GO_OPENAI_BASE_URL
+            )
+        return base
+
+    @property
+    def endpoint_url(self) -> str:
+        suffix = "/messages" if self.resolved_protocol == "messages" else "/chat/completions"
+        return self.resolved_base_url + suffix
+
+    def with_model(
+        self,
+        model: str,
+        *,
+        reasoning_effort=...,
+        max_tokens=...,
+        timeout_seconds=...,
+        fallback_model=...,
+        fallback_reasoning_effort=...,
+    ) -> "ModelConfig":
+        """Return a model-specific copy; omitted options retain their current values."""
+        _validate_model_name(model)
+        updates = {"model": model}
+        for name, value in (
+            ("reasoning_effort", reasoning_effort),
+            ("max_tokens", max_tokens),
+            ("timeout_seconds", timeout_seconds),
+            ("fallback_model", fallback_model),
+            ("fallback_reasoning_effort", fallback_reasoning_effort),
+        ):
+            if value is not ...:
+                updates[name] = value
+        if max_tokens is not ... and (type(max_tokens) is not int or max_tokens < 1):
+            raise ValueError("Invalid model token limit")
+        if timeout_seconds is not ... and (
+            type(timeout_seconds) not in (int, float)
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("Invalid model timeout")
+        if self.provider == "opencode-go":
+            updates["protocol"] = model_protocol(model)
+            if self.base_url.rstrip("/") in {
+                OPENCODE_GO_OPENAI_BASE_URL,
+                OPENCODE_GO_ANTHROPIC_BASE_URL,
+            }:
+                updates["base_url"] = opencode_go_base_url(model)
+        return replace(self, **updates)
+
+    def fallback_config(self) -> "ModelConfig | None":
+        if self.fallback_model is None or self.fallback_model == self.model:
+            return None
+        return replace(
+            self.with_model(
+                self.fallback_model,
+                reasoning_effort=self.fallback_reasoning_effort,
+                max_tokens=self.fallback_max_tokens or self.max_tokens,
+                timeout_seconds=self.fallback_timeout_seconds or self.timeout_seconds,
+                fallback_model=None,
+                fallback_reasoning_effort=None,
+            ),
+            fallback_max_tokens=None,
+            fallback_timeout_seconds=None,
+        )
 
     @property
     def supports_native_tools(self) -> bool:
@@ -52,10 +219,64 @@ class ModelConfig:
         return replace(config, model=model)
 
     @classmethod
+    def for_research_tier(cls, tier: ResearchTier, backend: str | None = None) -> "ModelConfig":
+        if tier not in RESEARCH_TIER_ENV_VARS:
+            raise ValueError("Unknown research tier")
+        selected = backend or os.getenv("RESEARCH_MODEL_BACKEND", "opencode-go")
+        config = cls.for_report(selected)
+        defaults = {
+            "fast": ("glm-5.3-flash", "none", 3072, 60),
+            "reader": ("glm-5.3", "low", 6144, 120),
+            "writer": ("qwen4-max", "low", 16384, 180),
+            "review": ("glm-5.3", "low", 4096, 120),
+        }
+        model, effort, max_tokens, timeout = defaults[tier]
+        if config.provider != "opencode-go":
+            model, effort = config.model, config.reasoning_effort
+            max_tokens, timeout = config.max_tokens, config.timeout_seconds
+        if tier != "review" or config.provider != "opencode-go":
+            model = os.getenv("RESEARCH_MODEL", model)
+        model = os.getenv(RESEARCH_TIER_ENV_VARS[tier], model).strip()
+        effort = os.getenv(RESEARCH_TIER_EFFORT_ENV_VARS[tier], effort)
+        if effort is not None:
+            effort = effort.strip()
+        fallback = None
+        if tier == "writer":
+            raw = os.getenv("RESEARCH_WRITER_MAX_TOKENS")
+            if raw is not None:
+                raw = raw.strip()
+                if not re.fullmatch(r"[0-9]+", raw) or int(raw) < 1:
+                    raise ValueError("Invalid research writer max tokens")
+                max_tokens = int(raw)
+            fallback = (
+                os.getenv(
+                    "RESEARCH_WRITER_FALLBACK_MODEL",
+                    "glm-5.3" if config.provider == "opencode-go" else "",
+                ).strip()
+                or None
+            )
+            if fallback is not None:
+                _validate_model_name(fallback)
+            if fallback == model:
+                fallback = None
+        return replace(
+            config.with_model(
+                model,
+                reasoning_effort=effort,
+                max_tokens=max_tokens,
+                timeout_seconds=timeout,
+                fallback_model=fallback,
+                fallback_reasoning_effort="low" if fallback else None,
+            ),
+            fallback_max_tokens=max(16384, max_tokens) if fallback else None,
+            fallback_timeout_seconds=150 if fallback else None,
+        )
+
+    @classmethod
     def for_report(cls, backend: str | None = None):
         if backend == "opencode-go":
             return cls(
-                base_url="https://opencode.ai/inference/go/openai/v1",
+                base_url=OPENCODE_GO_OPENAI_BASE_URL,
                 model=OPENCODE_GO_MODEL,
                 provider=backend,
                 proxy=_model_proxy(),
@@ -109,6 +330,51 @@ class ModelConfig:
             longcat_native_tools=native_tools == "enabled",
             proxy=_model_proxy(),
         )
+
+
+@dataclass(frozen=True)
+class ResearchModelRouting:
+    fast: ModelConfig
+    reader: ModelConfig
+    writer: ModelConfig
+    review: ModelConfig
+
+    @classmethod
+    def from_env(cls, backend: str | None = None) -> "ResearchModelRouting":
+        return cls(
+            **{
+                tier: ModelConfig.for_research_tier(tier, backend)
+                for tier in RESEARCH_TIER_ENV_VARS
+            }
+        )
+
+    def for_tier(self, tier: ResearchTier) -> ModelConfig:
+        if tier not in RESEARCH_TIER_ENV_VARS:
+            raise ValueError("Unknown research tier")
+        return getattr(self, tier)
+
+    def identity(self) -> dict[str, Any]:
+        def describe(config: ModelConfig) -> dict[str, Any]:
+            return {
+                "provider": config.provider,
+                "model": config.model,
+                "base_url": config.resolved_base_url,
+                "protocol": config.resolved_protocol,
+                "reasoning_effort": config.reasoning_effort,
+                "thinking": config.thinking,
+                "max_tokens": config.max_tokens,
+                "timeout_seconds": config.timeout_seconds,
+                "fallback_model": config.fallback_model,
+                "fallback_reasoning_effort": config.fallback_reasoning_effort,
+                "fallback_max_tokens": config.fallback_max_tokens,
+                "fallback_timeout_seconds": config.fallback_timeout_seconds,
+            }
+
+        return {tier: describe(self.for_tier(tier)) for tier in RESEARCH_TIER_ENV_VARS}
+
+
+def research_model_routing(backend: str | None = None) -> ResearchModelRouting:
+    return ResearchModelRouting.from_env(backend)
 
 
 def _model_proxy() -> str | None:
