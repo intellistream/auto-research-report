@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from threading import BoundedSemaphore, Lock, RLock
+from threading import BoundedSemaphore, Condition, Event, Lock, RLock
 from typing import Any, Callable, Literal, TypeVar
 from uuid import uuid4
 
@@ -25,7 +25,13 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from sage_vllm_daily.agents.tools import ToolError, ToolRegistry, untrusted_source
-from sage_vllm_daily.config import REASONING_EFFORTS, ModelConfig, personal_api_key
+from sage_vllm_daily.config import (
+    REASONING_EFFORTS,
+    ModelConfig,
+    ResearchTier,
+    personal_api_key,
+    research_concurrency_limits,
+)
 from sage_vllm_daily.schemas import LoopGuardConfig
 
 Role = Literal["research", "review", "search"]
@@ -44,6 +50,10 @@ class HarnessError(RuntimeError):
         super().__init__(message)
         # Locations, error types and application-authored validator messages only.
         self.details = list(details or [])
+
+
+class HarnessCancelled(HarnessError):
+    pass
 
 
 def safe_validation_details(error: ValidationError) -> list[dict]:
@@ -88,6 +98,7 @@ class ModelRateLimited(HarnessError):
     def __init__(self, retry_after: int | None = None):
         self.retry_after = retry_after
         self._cooldown_epoch: int | None = None
+        self._trace_index: int | None = None
         super().__init__("Model request failed with HTTP 429")
 
 
@@ -124,6 +135,12 @@ class Budget:
     global_deadline: float | None = None
     deadline_remaining: Callable[[], float] | None = field(default=None, repr=False)
     min_fallback_seconds: float = 25.0
+    cancel_event: Event | None = field(default=None, repr=False)
+    _cancel_events: tuple[Event, ...] = field(default=(), init=False, repr=False)
+    _wait_elapsed: float = field(default=0.0, init=False, repr=False)
+    _wait_started: float = field(default=0.0, init=False, repr=False)
+    _wait_depth: int = field(default=0, init=False, repr=False)
+    _processing_wait_started: float = field(default=0.0, init=False, repr=False)
     _fallback_extended_seconds: float = field(default=0.0, init=False, repr=False)
     _elapsed: float = field(default=0.0, init=False, repr=False)
     _depth: int = field(default=0, init=False, repr=False)
@@ -157,29 +174,52 @@ class Budget:
 
     @property
     def used(self) -> dict[str, int | float]:
+        elapsed = self._elapsed
+        if self.timing == "wall":
+            elapsed += max(0.0, self.clock() - self._started - self.wait_seconds)
+        elif self._depth:
+            elapsed += max(
+                0.0,
+                self.clock() - self._started - (self.wait_seconds - self._processing_wait_started),
+            )
         return {
             "tokens": self.tokens,
             "tool_calls": self.tool_calls,
-            "seconds": self._elapsed
-            + (
-                max(0.0, self.clock() - self._started)
-                if self.timing == "wall" or self._depth
-                else 0.0
-            ),
+            "seconds": elapsed,
         }
+
+    @property
+    def wait_seconds(self) -> float:
+        return self._wait_elapsed + (
+            max(0.0, self.clock() - self._wait_started) if self._wait_depth else 0.0
+        )
+
+    @contextmanager
+    def waiting_for_slot(self):
+        """Exclude overlapping queue/cooldown intervals from local active time."""
+        if self._wait_depth == 0:
+            self._wait_started = self.clock()
+        self._wait_depth += 1
+        try:
+            yield self
+        finally:
+            self._wait_depth -= 1
+            if self._wait_depth == 0:
+                self._wait_elapsed += max(0.0, self.clock() - self._wait_started)
 
     @contextmanager
     def processing(self):
         """Charge active work only; nested operations share the same interval."""
         if self.timing == "active" and self._depth == 0:
             self._started = self.clock()
+            self._processing_wait_started = self.wait_seconds
         self._depth += 1
         try:
             yield self
         finally:
+            if self.timing == "active" and self._depth == 1:
+                self._elapsed = self.used["seconds"]
             self._depth -= 1
-            if self.timing == "active" and self._depth == 0:
-                self._elapsed += max(0.0, self.clock() - self._started)
 
     @property
     def global_remaining_seconds(self) -> float | None:
@@ -199,7 +239,26 @@ class Budget:
         remaining = self.global_remaining_seconds
         return local if remaining is None else min(local, remaining)
 
+    @property
+    def wait_remaining_seconds(self) -> float:
+        remaining = self.global_remaining_seconds
+        return self.remaining_seconds if remaining is None else remaining
+
+    def bind_cancel_event(self, event: Event | None) -> None:
+        if event is not None and event is not self.cancel_event:
+            if self.cancel_event is None:
+                self.cancel_event = event
+            elif event not in self._cancel_events:
+                self._cancel_events += (event,)
+
+    def check_cancelled(self) -> None:
+        if (self.cancel_event is not None and self.cancel_event.is_set()) or any(
+            event.is_set() for event in self._cancel_events
+        ):
+            raise HarnessCancelled("Model operation cancelled")
+
     def check(self, *, ignore_local_seconds: bool = False) -> None:
+        self.check_cancelled()
         used = self.used
         remaining = self.global_remaining_seconds
         if remaining is not None and remaining <= 0:
@@ -211,6 +270,7 @@ class Budget:
             raise BudgetExceeded("seconds", used)
 
     def before_llm(self) -> None:
+        self.check_cancelled()
         self.check()
         if self.tokens >= self.max_tokens:
             raise BudgetExceeded("tokens", self.used)
@@ -222,6 +282,7 @@ class Budget:
         self.check(ignore_local_seconds=ignore_local_seconds)
 
     def before_tool(self) -> None:
+        self.check_cancelled()
         self.check()
         if self.tool_calls >= self.max_tool_calls:
             raise BudgetExceeded("tool_calls", self.used)
@@ -307,6 +368,10 @@ class Trace:
     def status(self, index: int, status: str) -> None:
         with self._lock:
             self._records[index]["status"] = status
+
+    def update(self, index: int, **metadata) -> None:
+        with self._lock:
+            self._records[index].update(self._clean(metadata))
 
     def to_jsonl(self) -> str:
         return "".join(
@@ -398,25 +463,152 @@ def _json(text: str) -> Any:
     return json.loads(text, parse_constant=invalid_constant, object_pairs_hook=unique_object)
 
 
-class _ModelRateCoordinator:
-    """One limiter and cooldown clock per provider/model, shared by borrowed clients."""
+def _pool_name(config: ModelConfig, role: Role, explicit_tier: ResearchTier | None = None) -> str:
+    if explicit_tier is not None:
+        return "reader_review" if explicit_tier in {"reader", "review"} else explicit_tier
+    model = config.model.lower()
+    if model.endswith(("-flash", "-flash-free")) or "haiku" in model:
+        return "fast"
+    if role == "research" and model == "qwen4-max":
+        return "writer"
+    return "reader_review" if role in {"research", "review"} else "default"
 
-    def __init__(self, max_concurrent_per_model: int):
+
+def _positive_limit(name: str, value: int) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+def _sleep_for_slot(wait: float, budget: Budget) -> None:
+    """Keep the no-cancellation path compatible with injected sleep functions."""
+    budget.check_cancelled()
+    if budget.cancel_event is None:
+        time.sleep(wait)
+    elif not budget._cancel_events:
+        budget.cancel_event.wait(timeout=wait)
+    else:
+        deadline = budget.clock() + wait
+        while (remaining := deadline - budget.clock()) > 0:
+            budget.check_cancelled()
+            budget.cancel_event.wait(timeout=min(0.025, remaining))
+    budget.check_cancelled()
+
+
+class _ProviderSlots:
+    """A semaphore whose capacity can recover or shrink while requests are in flight."""
+
+    def __init__(self, coordinator: "_ModelRateCoordinator", provider: str):
+        self.coordinator = coordinator
+        self.provider = provider
+
+    def acquire(self, *, timeout: float) -> bool:
+        coordinator, provider = self.coordinator, self.provider
+        with coordinator._condition:
+            ready = coordinator._condition.wait_for(
+                lambda: coordinator._provider_in_flight.get(provider, 0)
+                < coordinator._provider_throttle.get(provider, coordinator.max_total_in_flight),
+                timeout=timeout,
+            )
+            if ready:
+                coordinator._provider_in_flight[provider] = (
+                    coordinator._provider_in_flight.get(provider, 0) + 1
+                )
+            return ready
+
+    def release(self) -> None:
+        with self.coordinator._condition:
+            self.coordinator._provider_in_flight[self.provider] -= 1
+            self.coordinator._condition.notify_all()
+
+
+class _ModelRateCoordinator:
+    """Account pools plus model/provider cooldowns; acquired pool first, total second."""
+
+    def __init__(
+        self,
+        max_concurrent_per_model: int | None = None,
+        *,
+        pool_limits: dict[str, int] | None = None,
+        max_total_in_flight: int | None = None,
+    ):
+        defaults = research_concurrency_limits()
+        if max_concurrent_per_model is not None:
+            _positive_limit("max_concurrent_per_model", max_concurrent_per_model)
         self.max_concurrent_per_model = max_concurrent_per_model
+        self.pool_limits = {name: defaults[name] for name in ("fast", "reader_review", "writer")}
+        self.pool_limits["default"] = 3
+        if pool_limits is not None:
+            if not isinstance(pool_limits, dict) or set(pool_limits) - self.pool_limits.keys():
+                raise ValueError("Invalid pool_limits")
+            self.pool_limits.update(
+                {name: _positive_limit("pool_limits", value) for name, value in pool_limits.items()}
+            )
+        self.max_total_in_flight = (
+            max(defaults["total_in_flight"], max_concurrent_per_model or 1)
+            if max_total_in_flight is None
+            else _positive_limit("max_total_in_flight", max_total_in_flight)
+        )
         self._lock = Lock()
+        self._condition = Condition(self._lock)
         self._semaphores: dict[tuple[str, str], BoundedSemaphore] = {}
         self._cooldown_until: dict[tuple[str, str], float] = {}
         self._cooldown_epoch: dict[tuple[str, str], int] = {}
+        self._model_429_streak: dict[tuple[str, str], int] = {}
+        self._provider_429_streak: dict[str, int] = {}
+        self._provider_cooldown_until: dict[str, float] = {}
+        self._provider_cooldown_epoch: dict[str, int] = {}
+        self._provider_throttle: dict[str, int] = {}
+        self._provider_in_flight: dict[str, int] = {}
+
+    def provider_effective_limit(self, provider: str) -> int:
+        with self._lock:
+            return self._provider_throttle.get(provider, self.max_total_in_flight)
 
     def rate_limited(self, key: tuple[str, str], delay: int | None) -> int:
-        cooldown = float(min(45, delay)) if delay is not None else 2.0
-        with self._lock:
-            self._cooldown_until[key] = max(
-                self._cooldown_until.get(key, 0.0), time.monotonic() + cooldown
-            )
+        provider = key[0]
+        if delay is not None and (
+            delay < 0 or (not isinstance(delay, int) and not math.isfinite(delay))
+        ):
+            delay = None
+        with self._condition:
+            now = time.monotonic()
+            streak = self._model_429_streak.get(key, 0) + 1
+            self._model_429_streak[key] = streak
+            cooldown = min(45.0, delay if delay is not None else 2.0 * 2 ** min(streak - 1, 5))
+            self._cooldown_until[key] = max(self._cooldown_until.get(key, 0.0), now + cooldown)
             epoch = self._cooldown_epoch.get(key, 0) + 1
             self._cooldown_epoch[key] = epoch
+            pressure = self._provider_429_streak.get(provider, 0) + 1
+            self._provider_429_streak[provider] = pressure
+            if pressure >= 2:
+                cooldown = min(
+                    45.0, delay if delay is not None else 2.0 * 2 ** min(pressure - 2, 5)
+                )
+                self._provider_cooldown_until[provider] = max(
+                    self._provider_cooldown_until.get(provider, 0.0), now + cooldown
+                )
+                self._provider_cooldown_epoch[provider] = (
+                    self._provider_cooldown_epoch.get(provider, 0) + 1
+                )
+                self._provider_throttle[provider] = max(
+                    1, self._provider_throttle.get(provider, self.max_total_in_flight) // 2
+                )
+            self._condition.notify_all()
             return epoch
+
+    def succeeded(self, key: tuple[str, str]) -> None:
+        with self._condition:
+            self._model_429_streak[key] = 0
+            provider = key[0]
+            self._provider_429_streak[provider] = max(
+                0, self._provider_429_streak.get(provider, 0) - 1
+            )
+            self._provider_throttle[provider] = min(
+                self.max_total_in_flight,
+                self._provider_throttle.get(provider, self.max_total_in_flight) + 1,
+            )
+            self._condition.notify_all()
 
     def _cooldown(self, key: tuple[str, str]) -> tuple[int, float]:
         with self._lock:
@@ -424,46 +616,140 @@ class _ModelRateCoordinator:
                 0.0, self._cooldown_until.get(key, 0.0) - time.monotonic()
             )
 
+    def _provider_cooldown(self, provider: str) -> tuple[int, float]:
+        with self._lock:
+            return self._provider_cooldown_epoch.get(provider, 0), max(
+                0.0, self._provider_cooldown_until.get(provider, 0.0) - time.monotonic()
+            )
+
     def _wait(self, epoch: int, wait: float, budget: Budget, metadata: dict) -> None:
-        budget.before_llm()
-        if wait + 1 >= budget.remaining_seconds:
-            error = ModelRateLimited(math.ceil(wait))
-            error._cooldown_epoch = epoch
-            raise error
-        time.sleep(wait)
-        metadata["cooldown_waited_seconds"] = metadata.get("cooldown_waited_seconds", 0.0) + wait
+        with budget.waiting_for_slot():
+            budget.before_llm()
+            if wait + 1 >= budget.wait_remaining_seconds:
+                error = ModelRateLimited(math.ceil(wait))
+                error._cooldown_epoch = epoch
+                raise error
+            started = budget.clock()
+            wait_timeout = budget.wait_remaining_seconds
+            completed = False
+            try:
+                _sleep_for_slot(wait, budget)
+                completed = True
+            finally:
+                # Preserve requested duration for mocked sleeps, actual duration on cancellation.
+                elapsed = wait if completed else max(0.0, budget.clock() - started)
+                metadata["cooldown_waited_seconds"] = (
+                    metadata.get("cooldown_waited_seconds", 0.0) + elapsed
+                )
+            budget.before_llm()
+            if budget.clock() - started >= wait_timeout:
+                raise BudgetExceeded("seconds", budget.used)
+
+    def _acquire(self, semaphore, budget: Budget, metadata: dict) -> None:
+        with budget.waiting_for_slot():
+            budget.before_llm()
+            started = budget.clock()
+            wait_timeout = budget.wait_remaining_seconds
+            acquired = False
+            try:
+                if wait_timeout <= 0:
+                    raise BudgetExceeded("seconds", budget.used)
+                if budget.cancel_event is None:
+                    acquired = semaphore.acquire(timeout=wait_timeout)
+                else:
+                    while True:
+                        budget.check_cancelled()
+                        remaining = min(
+                            budget.wait_remaining_seconds,
+                            wait_timeout - max(0.0, budget.clock() - started),
+                        )
+                        if remaining <= 0:
+                            break
+                        acquired = semaphore.acquire(timeout=min(0.025, remaining))
+                        if acquired:
+                            break
+                budget.check_cancelled()
+                if not acquired or budget.clock() - started >= wait_timeout:
+                    raise BudgetExceeded("seconds", budget.used)
+                budget.before_llm()
+            except BaseException:
+                if acquired:
+                    semaphore.release()
+                raise
+            finally:
+                waited = max(0.0, budget.clock() - started)
+                if waited > 0:
+                    metadata["queue_waited_seconds"] = (
+                        metadata.get("queue_waited_seconds", 0) + waited
+                    )
 
     @contextmanager
-    def request_slot(self, key, budget: Budget, metadata: dict, skip_epoch: int | None):
+    def request_slot(
+        self, key, budget: Budget, metadata: dict, skip_epoch: int | None, *, pool: str = "default"
+    ):
+        pool_key = key if self.max_concurrent_per_model is not None else (key[0], pool)
         with self._lock:
-            if key not in self._semaphores:
-                self._semaphores[key] = BoundedSemaphore(self.max_concurrent_per_model)
-            semaphore = self._semaphores[key]
-        epoch, wait = self._cooldown(key)
-        if wait > 0 and epoch != skip_epoch:
-            self._wait(epoch, wait, budget, metadata)
-        # An epoch is consumed once even when a test's mocked sleep does not advance time.
-        waited_epoch = epoch
-        acquired = False
-        try:
-            budget.before_llm()
-            acquired = semaphore.acquire(timeout=budget.remaining_seconds)
-            if not acquired:
-                raise BudgetExceeded("seconds", budget.used)
-            epoch, wait = self._cooldown(key)
-            if wait > 0 and epoch != waited_epoch:
-                semaphore.release()
-                acquired = False
+            if pool_key not in self._semaphores:
+                self._semaphores[pool_key] = BoundedSemaphore(
+                    self.max_concurrent_per_model or self.pool_limits[pool]
+                )
+            semaphore = self._semaphores[pool_key]
+        total = _ProviderSlots(self, key[0])
+        waited_epoch, waited_provider_epoch = skip_epoch, None
+
+        def wait_for_cooldown():
+            nonlocal waited_epoch, waited_provider_epoch
+            epoch, model_wait = self._cooldown(key)
+            provider_epoch, provider_wait = self._provider_cooldown(key[0])
+            if epoch == waited_epoch:
+                model_wait = 0.0
+            if provider_epoch == waited_provider_epoch:
+                provider_wait = 0.0
+            wait = max(model_wait, provider_wait)
+            if wait > 0:
                 self._wait(epoch, wait, budget, metadata)
-                budget.before_llm()
-                acquired = semaphore.acquire(timeout=budget.remaining_seconds)
-                if not acquired:
-                    raise BudgetExceeded("seconds", budget.used)
+            waited_epoch, waited_provider_epoch = epoch, provider_epoch
+
+        wait_for_cooldown()
+        pool_acquired = total_acquired = False
+        try:
+            # Recheck once after queueing; a new epoch must release both slots before sleeping.
+            # The bound also avoids starvation with clocks/sleeps that do not advance in tests.
+            for attempt in range(2):
+                self._acquire(semaphore, budget, metadata)
+                pool_acquired = True
+                self._acquire(total, budget, metadata)
+                total_acquired = True
+                epoch, wait = self._cooldown(key)
+                provider_epoch, provider_wait = self._provider_cooldown(key[0])
+                if attempt == 0 and (
+                    (wait > 0 and epoch != waited_epoch)
+                    or (provider_wait > 0 and provider_epoch != waited_provider_epoch)
+                ):
+                    total.release()
+                    total_acquired = False
+                    semaphore.release()
+                    pool_acquired = False
+                    wait_for_cooldown()
+                    continue
+                break
             budget.before_llm()
             yield
         finally:
-            if acquired:
+            if total_acquired:
+                total.release()
+            if pool_acquired:
                 semaphore.release()
+
+
+_ACCOUNT_COORDINATORS: dict[tuple[str, str], _ModelRateCoordinator] = {}
+_ACCOUNT_COORDINATORS_LOCK = Lock()
+
+
+def reset_account_coordinators() -> None:
+    """Clear the registry between isolated tests; existing clients retain their coordinator."""
+    with _ACCOUNT_COORDINATORS_LOCK:
+        _ACCOUNT_COORDINATORS.clear()
 
 
 class LLMClient:
@@ -484,19 +770,40 @@ class LLMClient:
         api_key: str | None = None,
         roles: dict[Role, RoleConfig] | None = None,
         trace: Trace | None = None,
-        max_concurrent_per_model: int = 3,
+        max_concurrent_per_model: int | None = None,
+        pool_limits: dict[str, int] | None = None,
+        max_total_in_flight: int | None = None,
+        shared_account_coordinator: bool | None = None,
+        cancel_event: Event | None = None,
         _coordinator: _ModelRateCoordinator | None = None,
     ):
-        if type(max_concurrent_per_model) is not int or max_concurrent_per_model < 1:
-            raise ValueError("max_concurrent_per_model must be a positive integer")
-        self._coordinator = _coordinator or _ModelRateCoordinator(max_concurrent_per_model)
+        coordinator = _coordinator or _ModelRateCoordinator(
+            max_concurrent_per_model,
+            pool_limits=pool_limits,
+            max_total_in_flight=max_total_in_flight,
+        )
         self.config = config
+        self._tier: ResearchTier | None = None
+        self.cancel_event = cancel_event
         self._opencode_session = uuid4().hex if config.provider == "opencode-go" else None
         self._key = personal_api_key(config) if api_key is None else api_key
         if not self._key:
             raise ValueError("API key is missing")
         if client is not None and transport is not None:
             raise ValueError("Supply client or transport, not both")
+        if shared_account_coordinator is not None and type(shared_account_coordinator) is not bool:
+            raise ValueError("shared_account_coordinator must be a boolean")
+        shared = (
+            transport is None and client is None
+            if shared_account_coordinator is None
+            else shared_account_coordinator
+        )
+        if shared and _coordinator is None:
+            account = (config.provider, hashlib.sha256(self._key.encode("utf-8")).hexdigest()[:16])
+            # The first client establishes this account's limits for the registry lifetime.
+            with _ACCOUNT_COORDINATORS_LOCK:
+                coordinator = _ACCOUNT_COORDINATORS.setdefault(account, coordinator)
+        self._coordinator = coordinator
         self.trace = trace if trace is not None else Trace()
         self.trace.add_secret(self._key)
         self.roles = {
@@ -532,9 +839,11 @@ class LLMClient:
             api_key=self._key,
             roles=roles,
             trace=self.trace,
+            cancel_event=self.cancel_event,
             _coordinator=self._coordinator,
         )
         borrowed._opencode_session = self._opencode_session
+        borrowed._tier = self._tier
         return borrowed
 
     def with_role_model(
@@ -581,10 +890,14 @@ class LLMClient:
         roles[role] = replace(roles[role], model=model, **overrides)
         return self._borrow(config, roles)
 
-    def with_config(self, config: ModelConfig, *, role: Role | None = None) -> "LLMClient":
+    def with_config(
+        self, config: ModelConfig, *, role: Role | None = None, tier: ResearchTier | None = None
+    ) -> "LLMClient":
         """Use the complete tier configuration, retaining only role sampling settings."""
         if role is not None and role not in self.roles:
             raise ValueError("Unknown agent role")
+        if tier is not None and tier not in {"fast", "reader", "review", "writer"}:
+            raise ValueError("Unknown research tier")
         roles = dict(self.roles)
         for selected in self.roles if role is None else (role,):
             roles[selected] = replace(
@@ -596,10 +909,12 @@ class LLMClient:
                 fallback_model=None,
                 fallback_reasoning_effort=None,
             )
-        return self._borrow(config, roles)
+        borrowed = self._borrow(config, roles)
+        borrowed._tier = tier
+        return borrowed
 
-    def for_tier(self, config: ModelConfig) -> "LLMClient":
-        return self.with_config(config)
+    def for_tier(self, config: ModelConfig, *, tier: ResearchTier | None = None) -> "LLMClient":
+        return self.with_config(config, tier=tier)
 
     def __enter__(self):
         return self
@@ -623,9 +938,13 @@ class LLMClient:
         global_deadline: float | None = None,
         deadline_remaining: Callable[[], float] | None = None,
         min_fallback_seconds: float | None = None,
+        cancel_event: Event | None = None,
     ) -> LLMResponse:
         if role not in self.roles:
             raise ValueError("Unknown agent role")
+        budget.bind_cancel_event(self.cancel_event)
+        budget.bind_cancel_event(cancel_event)
+        budget.check_cancelled()
         if min_fallback_seconds is not None:
             if not math.isfinite(min_fallback_seconds) or min_fallback_seconds <= 0:
                 raise ValueError("min_fallback_seconds must be finite and positive")
@@ -708,7 +1027,9 @@ class LLMClient:
                         global_deadline=budget.global_deadline,
                         deadline_remaining=budget.deadline_remaining,
                         min_fallback_seconds=budget.min_fallback_seconds,
+                        cancel_event=budget.cancel_event,
                     )
+                    fallback_budget._cancel_events = budget._cancel_events
                 else:
                     budget.before_llm()
                     if budget.remaining_seconds <= 1:
@@ -734,6 +1055,7 @@ class LLMClient:
                 finally:
                     if fallback_budget is not budget:
                         budget.tokens += fallback_budget.tokens
+                        budget._wait_elapsed += fallback_budget.wait_seconds
                 if fallback_budget is not budget:
                     # Authorize the remaining fallback window, without weakening global/token guards.
                     budget._fallback_extended_seconds = max(
@@ -758,10 +1080,24 @@ class LLMClient:
                 not retry_rate_limit
                 or delay is None
                 or delay > 45
-                or delay + 1 >= budget.remaining_seconds
+                or delay + 1 >= budget.wait_remaining_seconds
             ):
                 raise
-            time.sleep(delay)
+            metadata = {}
+            try:
+                self._coordinator._wait(error._cooldown_epoch, delay, budget, metadata)
+            except HarnessCancelled:
+                metadata["status"] = "cancelled"
+                raise
+            except BudgetExceeded:
+                metadata["status"] = "budget_exceeded"
+                raise
+            finally:
+                if error._trace_index is not None:
+                    metadata["cooldown_waited_seconds"] = metadata.get(
+                        "cooldown_waited_seconds", 0.0
+                    ) + self.trace.records[error._trace_index].get("cooldown_waited_seconds", 0.0)
+                    self.trace.update(error._trace_index, **metadata)
             skip_cooldown_epoch = error._cooldown_epoch
         return self._complete(
             role,
@@ -781,6 +1117,8 @@ class LLMClient:
         global_remaining: float | None = None,
         min_fallback_seconds: float = 25.0,
     ) -> str | None:
+        if isinstance(error, HarnessCancelled):
+            return None
         # Transport/protocol failures and output truncation can use a configured fallback.
         # Safety, budget, tool capability and invalid final-JSON exceptions never qualify.
         # Truncation additionally requires enough global or local time headroom.
@@ -1049,9 +1387,16 @@ class LLMClient:
         if config.provider == "opencode-go" and self._opencode_session:
             headers["x-opencode-session"] = self._opencode_session
         invalid_json_error = None
+        rate_limit_error = None
         try:
             key = (config.provider, config.model)
-            with self._coordinator.request_slot(key, budget, opencode_usage, _skip_cooldown_epoch):
+            with self._coordinator.request_slot(
+                key,
+                budget,
+                opencode_usage,
+                _skip_cooldown_epoch,
+                pool=_pool_name(config, role, self._tier if fallback_from is None else None),
+            ):
                 response = self._client.post(
                     config.endpoint_url,
                     headers=headers,
@@ -1069,6 +1414,9 @@ class LLMClient:
                         delay = None
                     # Publish before releasing the slot, including when this call will not retry.
                     cooldown_epoch = self._coordinator.rate_limited(key, delay)
+                elif response.status_code == 200:
+                    self._coordinator.succeeded(key)
+            budget.check_cancelled()
             if response.status_code != 200:
                 if config.provider == "opencode-go":
                     opencode_usage["http_status"] = response.status_code
@@ -1278,11 +1626,20 @@ class LLMClient:
         except BudgetExceeded:
             status = "budget_exceeded"
             raise
+        except HarnessCancelled:
+            status = "cancelled"
+            raise
+        except ModelRateLimited as error:
+            rate_limit_error = error
+            raise
         except httpx.TimeoutException:
             try:
                 budget.check(ignore_local_seconds=allow_timeout_fallback)
             except BudgetExceeded:
                 status = "budget_exceeded"
+                raise
+            except HarnessCancelled:
+                status = "cancelled"
                 raise
             if allow_timeout_fallback:
                 status = "timeout"
@@ -1299,6 +1656,9 @@ class LLMClient:
                 )
             except BudgetExceeded:
                 status = "budget_exceeded"
+                raise
+            except HarnessCancelled:
+                status = "cancelled"
                 raise
             raise _TransportError(
                 "Model transport failed; retry the run after checking connectivity"
@@ -1329,6 +1689,8 @@ class LLMClient:
             )
             if invalid_json_error is not None:
                 invalid_json_error.trace_index = index
+            if rate_limit_error is not None:
+                rate_limit_error._trace_index = index
         return LLMResponse(
             message,
             index,
@@ -1399,8 +1761,18 @@ class AgentHarness:
             return None
 
     def run_structured(
-        self, role: Role, system: str, user: str, schema: type[Result], budget: Budget
+        self,
+        role: Role,
+        system: str,
+        user: str,
+        schema: type[Result],
+        budget: Budget,
+        *,
+        cancel_event: Event | None = None,
     ) -> Result:
+        budget.bind_cancel_event(self.client.cancel_event)
+        budget.bind_cancel_event(cancel_event)
+        budget.check_cancelled()
         messages = self._messages(system, user, schema, budget)
         for attempt in range(self.max_retries + 1):
             try:
@@ -1484,8 +1856,13 @@ class AgentHarness:
         schema: type[Result],
         budget: Budget,
         max_steps: int,
+        *,
+        cancel_event: Event | None = None,
     ) -> Result:
         """max_steps bounds all HTTP attempts, including capability fallback/retries."""
+        budget.bind_cancel_event(self.client.cancel_event)
+        budget.bind_cancel_event(cancel_event)
+        budget.check_cancelled()
         if type(max_steps) is not int or max_steps < 1:
             raise ValueError("max_steps must be positive")
         messages = self._messages(system, user, schema, budget)
@@ -1589,15 +1966,16 @@ def run_structured(
     *,
     client: LLMClient | None = None,
     max_retries: int = 1,
+    cancel_event: Event | None = None,
 ) -> Result:
     """Convenience entry point; inject a shared client to collect a run-wide trace."""
     if client is not None:
         return AgentHarness(client, max_retries=max_retries).run_structured(
-            role, system, user, schema, budget
+            role, system, user, schema, budget, cancel_event=cancel_event
         )
     with LLMClient(ModelConfig.from_env()) as owned:
         return AgentHarness(owned, max_retries=max_retries).run_structured(
-            role, system, user, schema, budget
+            role, system, user, schema, budget, cancel_event=cancel_event
         )
 
 
@@ -1612,12 +1990,13 @@ def run_tool_loop(
     *,
     client: LLMClient | None = None,
     max_retries: int = 1,
+    cancel_event: Event | None = None,
 ) -> Result:
     if client is not None:
         return AgentHarness(client, max_retries=max_retries).run_tool_loop(
-            role, system, user, tools, schema, budget, max_steps
+            role, system, user, tools, schema, budget, max_steps, cancel_event=cancel_event
         )
     with LLMClient(ModelConfig.from_env()) as owned:
         return AgentHarness(owned, max_retries=max_retries).run_tool_loop(
-            role, system, user, tools, schema, budget, max_steps
+            role, system, user, tools, schema, budget, max_steps, cancel_event=cancel_event
         )

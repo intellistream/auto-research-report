@@ -20,6 +20,13 @@ OPENCODE_GO_OPENAI_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 OPENCODE_GO_ANTHROPIC_BASE_URL = "https://opencode.ai/inference/go/anthropic/v1"
 ModelProtocol = Literal["chat-completions", "messages"]
 ResearchTier = Literal["fast", "reader", "writer", "review"]
+RESEARCH_MAX_DYNAMIC_SECONDS_DEFAULT = 5400
+RESEARCH_MAX_DYNAMIC_SECONDS_MIN = 3600
+RESEARCH_MAX_DYNAMIC_SECONDS_MAX = 5400
+RESEARCH_FAST_CONCURRENCY_DEFAULT = 4
+RESEARCH_READER_REVIEW_CONCURRENCY_DEFAULT = 5
+RESEARCH_WRITER_CONCURRENCY_DEFAULT = 2
+RESEARCH_MAX_INFLIGHT_DEFAULT = 8
 OPENCODE_GO_ANTHROPIC_MODELS = frozenset(
     {"qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "claude-haiku-5-5", "minimax-m3"}
 )
@@ -61,6 +68,63 @@ BACKEND_MODELS = {
     "a100": "Qwen/Qwen3.5-35B-A3B",
     "a6000": "Qwen/Qwen3.5-35B-A3B",
 }
+
+
+def _integer_environment(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    raw = raw.strip()
+    if not re.fullmatch(r"[0-9]+", raw):
+        raise ValueError(f"Invalid {name}")
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"Invalid {name}") from None
+    if not minimum <= value <= maximum:
+        raise ValueError(f"Invalid {name}")
+    return value
+
+
+def research_max_dynamic_seconds(override: int | None = None) -> int:
+    if override is not None:
+        if type(override) is not int or not (
+            RESEARCH_MAX_DYNAMIC_SECONDS_MIN <= override <= RESEARCH_MAX_DYNAMIC_SECONDS_MAX
+        ):
+            raise ValueError("Invalid RESEARCH_MAX_DYNAMIC_SECONDS")
+        return override
+    return _integer_environment(
+        "RESEARCH_MAX_DYNAMIC_SECONDS",
+        RESEARCH_MAX_DYNAMIC_SECONDS_DEFAULT,
+        RESEARCH_MAX_DYNAMIC_SECONDS_MIN,
+        RESEARCH_MAX_DYNAMIC_SECONDS_MAX,
+    )
+
+
+def openalex_api_key() -> str | None:
+    key = os.getenv("OPENALEX_API_KEY", "").strip()
+    if not key:
+        return None
+    if any(ord(character) < 33 or ord(character) > 126 for character in key):
+        raise ValueError("Invalid OPENALEX_API_KEY")
+    return key
+
+
+def research_concurrency_limits() -> dict[str, int]:
+    return {
+        pool: _integer_environment(name, default, 1, maximum)
+        for pool, name, default, maximum in (
+            ("fast", "RESEARCH_FAST_CONCURRENCY", RESEARCH_FAST_CONCURRENCY_DEFAULT, 8),
+            (
+                "reader_review",
+                "RESEARCH_READER_CONCURRENCY",
+                RESEARCH_READER_REVIEW_CONCURRENCY_DEFAULT,
+                8,
+            ),
+            ("writer", "RESEARCH_WRITER_CONCURRENCY", RESEARCH_WRITER_CONCURRENCY_DEFAULT, 4),
+            ("total_in_flight", "RESEARCH_MAX_INFLIGHT", RESEARCH_MAX_INFLIGHT_DEFAULT, 16),
+        )
+    }
 
 
 def _validate_model_name(model: str) -> None:
