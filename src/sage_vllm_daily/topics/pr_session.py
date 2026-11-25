@@ -4,6 +4,7 @@ from collections import deque
 from copy import deepcopy
 
 from . import query
+from .report_schema import PREffectsAndLimits, PRProgressCard, RetrievalCoverageSummary
 
 PR_ACTIONS = frozenset(
     {
@@ -47,6 +48,61 @@ class PRSession:
         self._aborted = False
         self._abort_reason = None
         self._finished = False
+        self.pr_cards: list[PRProgressCard] = []
+        self._v2_drafts: list[PRProgressCard] = []
+        self._v2_repair_ids = []
+        self._v2_repair_issues: list[dict] = []
+        if not isinstance(
+            getattr(workflow, "retrieval_coverage_summary", None), RetrievalCoverageSummary
+        ):
+            workflow.retrieval_coverage_summary = RetrievalCoverageSummary()
+
+    @property
+    def retrieval_coverage(self):
+        return self.workflow.retrieval_coverage_summary
+
+    @retrieval_coverage.setter
+    def retrieval_coverage(self, value):
+        self.workflow.retrieval_coverage_summary = value
+
+    @property
+    def retrieval_coverage_summary(self):
+        return self.retrieval_coverage
+
+    @retrieval_coverage_summary.setter
+    def retrieval_coverage_summary(self, value):
+        self.retrieval_coverage = value
+
+    @property
+    def _v2_mode(self):
+        return (
+            getattr(self.workflow, "v2_enabled", False)
+            or getattr(self.workflow, "query_plan", None) is not None
+        )
+
+    def _accept_v2_cards(self, extracted):
+        workflow = self.workflow
+        self.pr_cards = extracted["prCards"]
+        self._v2_drafts = extracted.get("_draftCards", [])
+        self._v2_repair_ids = extracted.get("repairPRIds", [])
+        self._v2_repair_issues = list(extracted.get("_repairIssues", []))
+        decisions = {row["sourceId"]: row for row in (self.candidate or {}).get("prDecisions", [])}
+        decisions.update({row["sourceId"]: row for row in extracted["prDecisions"]})
+        workflow.pr_decisions = list(decisions.values())
+        self.candidate = {
+            **query.Synthesis().model_dump(),
+            "prCards": [card.model_dump(mode="json", by_alias=True) for card in self.pr_cards],
+            "prProgress": [card.to_legacy_pr_progress() for card in self.pr_cards],
+            "prDecisions": workflow.pr_decisions,
+            "references": [
+                {key: row[key] for key in ("id", "title", "url", "evidenceLevel")}
+                for row in workflow.pull_requests
+                if row["id"] in {card.pr_id for card in self.pr_cards}
+            ],
+        }
+        workflow.pr_batches.extend(extracted.get("_batchReceipts", []))
+        # Retain nested numeric evidence and rejected drafts independently of repairs.
+        workflow.diagnostics.extend(deepcopy(extracted.get("_batchDiagnostics", [])))
 
     def step(self, action):
         if action not in PR_ACTIONS or action != self.next_action or self._finished:
@@ -186,15 +242,37 @@ class PRSession:
 
     def _draft_pr(self):
         workflow = self.workflow
+        if self._v2_mode:
+            workflow.pull_requests = query._prioritize_prs_v2(
+                workflow.pull_requests, workflow.coverage["searchTerms"]
+            )
         workflow.evidence = query._synthesis_sources(
-            workflow.coverage, workflow.papers, workflow.pull_requests
+            workflow.coverage,
+            workflow.papers,
+            workflow.pull_requests,
+            **({"v2_enabled": True} if self._v2_mode else {}),
         )
         workflow._notify("synthesizing")
+        if self._v2_mode:
+            self._accept_v2_cards(
+                query.extract_pr_cards_v2(
+                    workflow.query,
+                    workflow.pull_requests,
+                    workflow.model,
+                    workflow.deadline,
+                    routing=getattr(workflow, "model_routing", None),
+                )
+            )
+            self._revision_limit = query.MAX_PR_REVISIONS
+            return self._queue_field_repairs()
         self.candidate = workflow._draft(repair_fields=False)
         self._revision_limit = query.MAX_PR_REVISIONS if self.candidate.get("prDecisions") else 1
         return self._queue_field_repairs()
 
     def _queue_field_repairs(self):
+        if self._v2_mode:
+            self._field_repairs = deque([self._v2_repair_ids] if self._v2_repair_ids else [])
+            return "repair_pr_fields" if self._field_repairs else "review_pr"
         failed = [
             row["sourceId"]
             for row in self.candidate.get("prProgress", [])
@@ -209,6 +287,23 @@ class PRSession:
     def _repair_pr_fields(self):
         """Repair one batch once; SAGE owns any qualitative follow-up call."""
         workflow = self.workflow
+        if self._v2_mode:
+            source_ids = self._field_repairs.popleft()
+            cards = list({card.pr_id: card for card in [*self._v2_drafts, *self.pr_cards]}.values())
+            self._accept_v2_cards(
+                query.repair_pr_cards_v2(
+                    workflow.query,
+                    cards,
+                    workflow.pull_requests,
+                    workflow.model,
+                    workflow.deadline,
+                    routing=getattr(workflow, "model_routing", None),
+                    source_ids=source_ids,
+                    issues=self._v2_repair_issues,
+                    decisions=workflow.pr_decisions,
+                )
+            )
+            return "review_pr"
         source_ids, qualitative_only = self._field_repairs.popleft()
         selected = set(source_ids)
         part = {
@@ -247,7 +342,17 @@ class PRSession:
         return "repair_pr_fields" if self._field_repairs else "review_pr"
 
     def _review_pr(self):
-        self.review = self.workflow._review(self.candidate)
+        candidate = (
+            query._direct_pr_review_v2(
+                self.candidate, self.workflow.pull_requests, self.workflow.coverage["searchTerms"]
+            )
+            if self._v2_mode
+            else self.candidate
+        )
+        self.review = self.workflow._review(candidate)
+        if self._v2_mode:
+            self.workflow.pr_assessments = self.review.get("prAssessments", [])
+            self.workflow.last_reviewed = self.candidate, self.review, list(self.workflow.evidence)
         return "route_pr"
 
     def _route_pr(self):
@@ -273,6 +378,7 @@ class PRSession:
             workflow.papers,
             workflow.pull_requests,
             workflow.rounds[-1]["addedSourceIds"] if workflow.rounds else (),
+            **({"v2_enabled": True} if self._v2_mode else {}),
         )
         # Re-ranking must preserve evidence cited by unchanged statements.
         retained_ids = {
@@ -316,6 +422,29 @@ class PRSession:
         return "revise_pr"
 
     def _revise_pr(self):
+        if self._v2_mode:
+            workflow = self.workflow
+            known = {row["sourceId"] for row in self.candidate["prDecisions"]}
+            targets = {
+                row["sourceId"]
+                for row in self.review.get("prAssessments", [])
+                if row["verdict"] != "supported" or row["relevanceSupported"] is not True
+            }
+            targets.update(row["id"] for row in workflow.pull_requests if row["id"] not in known)
+            self._accept_v2_cards(
+                query.repair_pr_cards_v2(
+                    workflow.query,
+                    self.pr_cards,
+                    workflow.pull_requests,
+                    workflow.model,
+                    workflow.deadline,
+                    routing=getattr(workflow, "model_routing", None),
+                    issues=self.revision_issues,
+                    source_ids=targets,
+                    decisions=workflow.pr_decisions,
+                )
+            )
+            return "review_pr"
         self.candidate = self.workflow._revise(
             self.candidate, self.review, self.revision_issues, repair_fields=False
         )
@@ -340,5 +469,105 @@ class PRSession:
             self.result = None
         if self._aborted:
             workflow.stop_reason = self._abort_reason
+        self._sync_pr_cards()
         self._finished = True
         return "prepare_research"
+
+    def _sync_pr_cards(self):
+        """Only publish cards whose prose survived the existing review boundary."""
+        workflow = self.workflow
+        published = (self.result or {}).get("prProgress", [])
+        signed = {row["sourceId"] for row in published}
+        cards = []
+        if self._v2_mode:
+            for value in (self.result or {}).get("prCards", []):
+                try:
+                    card = PRProgressCard.model_validate(value)
+                    if (
+                        card.pr_id in signed
+                        and not card.is_placeholder
+                        and not query.is_placeholder_pr_text(
+                            card.problem, card.optimization, card.effects_and_limits_text
+                        )
+                        and not query.validate_card_prose(card)
+                    ):
+                        cards.append(card)
+                except ValueError:
+                    continue
+        else:
+            sources = {row["id"]: row for row in workflow.pull_requests}
+            for row in published:
+                source = sources.get(row["sourceId"])
+                if source is None:
+                    continue
+                try:
+                    signals = source.get("ascendSignals") or query.infer_ascend_signals(
+                        source, ascend_prs=workflow.pull_requests
+                    )
+                    card = PRProgressCard(
+                        pr_id=source["id"],
+                        repository=source["repository"],
+                        number=source["number"],
+                        title=source["title"],
+                        url=source["url"],
+                        state=source.get("state", "open"),
+                        merged_at=source.get("mergedAt"),
+                        evidence_level=source.get("evidenceLevel", "pr_description"),
+                        problem=row["problem"],
+                        optimization=row["optimization"],
+                        effects_and_limits=PREffectsAndLimits(
+                            result_summary=row["effects_and_limits"],
+                            experimental_conditions="实验条件保留在上方已审阅的原摘要中；旧版未单独拆分条件字段。",
+                            limitations="适用边界以已审阅摘要为限，旧版投影不增加性能或硬件结论。",
+                        ),
+                        route_id=row.get("routeId", "legacy-engineering"),
+                        evidence_refs=query._pr_card_evidence(source),
+                        **signals,
+                    )
+                    # Legacy summaries were reviewed before V2 separated prose from quotes.
+                    if not card.is_placeholder:
+                        cards.append(card)
+                except (ValueError, KeyError, TypeError):
+                    continue
+        if self._v2_mode:
+            surviving = {card.pr_id for card in cards}
+            ranked = query._prioritize_prs_v2(
+                [row for row in workflow.pull_requests if row["id"] in surviving],
+                workflow.coverage["searchTerms"],
+                target_pool=query.MAX_PR_CARDS_V2,
+            )
+            order = {row["id"]: index for index, row in enumerate(ranked)}
+            cards = sorted(cards, key=lambda card: order.get(card.pr_id, len(order)))[
+                : query.MAX_PR_CARDS_V2
+            ]
+            signed = {card.pr_id for card in cards}
+            deferred = surviving - signed
+            for decision in workflow.pr_decisions:
+                if decision["sourceId"] in signed:
+                    decision["cardStatus"] = "ok"
+                    decision.pop("cardReason", None)
+                elif decision["sourceId"] in deferred:
+                    decision.update(
+                        cardStatus="deferred",
+                        cardReason=f"已生成卡片，超出本轮 {query.MAX_PR_CARDS_V2} 条核心卡片预算。",
+                    )
+                elif decision.get("cardStatus") == "ok":
+                    decision.update(cardStatus="unreviewed", cardReason="卡片尚未通过独立审阅。")
+            if self.result is not None:
+                self.result["prDecisions"] = workflow.pr_decisions
+                self.result["prProgress"] = [card.to_legacy_pr_progress() for card in cards]
+        direct_ids = {
+            row["sourceId"]
+            for row in getattr(workflow, "pr_decisions", [])
+            if row.get("relevance") == "direct" and row.get("cardStatus") != "deferred"
+        }
+        if not direct_ids:
+            direct_ids.update(card.pr_id for card in cards)
+        if self._v2_mode or direct_ids:
+            self.retrieval_coverage.direct_pr_total = len(direct_ids)
+            self.retrieval_coverage.dropped_shell_pr_count = len(
+                direct_ids - {card.pr_id for card in cards}
+            )
+        self.pr_cards = workflow.pr_cards = cards
+        if self.result is not None:
+            self.result["prCards"] = [card.model_dump(mode="json", by_alias=True) for card in cards]

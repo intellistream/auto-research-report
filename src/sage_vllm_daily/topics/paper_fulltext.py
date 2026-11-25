@@ -4,14 +4,21 @@
 that an agent has read it. Figures and layout are never visually interpreted.
 """
 
+import base64
 import hashlib
 import io
+import ipaddress
+import json
 import math
-import multiprocessing
 import re
+import subprocess
+import sys
 import time
 import unicodedata
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -116,10 +123,18 @@ def _verified(expected_title, actual_titles, document_ids, pinned):
         not expected_title or any(_title(value) != _title(expected_title) for value in titles)
     ):
         raise _Problem("title_mismatch", fatal=True, documentTitles=titles)
-    base = IDENTITY.fullmatch(pinned)["base"]
+    expected = IDENTITY.fullmatch(pinned) if pinned else None
+    base = expected["base"] if expected else None
     for value in document_ids:
         match = IDENTITY.fullmatch(value)
-        if match and (match["base"] != base or (match["version"] and value != pinned)):
+        if (
+            match
+            and expected
+            and (
+                match["base"] != base
+                or (expected["version"] and match["version"] and value != pinned)
+            )
+        ):
             raise _Problem("document_identity_mismatch", fatal=True)
     if titles:
         return {"method": "title", "documentTitle": titles[0], "documentIds": document_ids}
@@ -129,6 +144,15 @@ def _verified(expected_title, actual_titles, document_ids, pinned):
             "documentTitle": None,
             "documentIds": document_ids,
         }
+    if (
+        expected
+        and not expected["version"]
+        and any(
+            IDENTITY.fullmatch(value) and IDENTITY.fullmatch(value)["base"] == base
+            for value in document_ids
+        )
+    ):
+        return {"method": "arxiv_base_id", "documentTitle": None, "documentIds": document_ids}
     raise _Problem("identity_unverified")
 
 
@@ -531,21 +555,38 @@ def _pdf_worker(connection, raw, paper, pinned, limits):
 
 
 def _parse_pdf(raw, paper, pinned, budget):
-    # A compressed or malformed PDF must not block the API beyond its budget.
-    # Pipe avoids shared-memory/semaphore requirements in the isolated service.
-    context = multiprocessing.get_context("spawn")
-    receive, send = context.Pipe(duplex=False)
-    process = context.Process(
-        target=_pdf_worker, args=(send, raw, paper, pinned, _limits()), daemon=True
-    )
+    # Anonymous stdio works in restricted Windows services where named Pipe()
+    # is denied. Parsing remains isolated, resource-bounded and forcibly timed out.
+    payload = json.dumps(
+        {
+            "raw": base64.b64encode(raw).decode("ascii"),
+            "paper": {"title": paper.get("title", "")},
+            "pinned": pinned,
+            "limits": _limits(),
+        }
+    ).encode("utf-8")
     try:
         budget.check()
-        process.start()
-        send.close()
-        if not receive.poll(budget.remaining):
-            raise _Problem("pdf_parse_time_limit", fatal=True, coverage="partial")
-        result = receive.recv()
+        process = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from sage_vllm_daily.topics.paper_fulltext import _pdf_stdio_worker; _pdf_stdio_worker()",
+                str(Path(__file__).resolve().parents[2]),
+            ],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=budget.remaining,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         budget.check()
+        if process.returncode or len(process.stdout) > MAX_TEXT_CHARS * 12 + 1000000:
+            raise _Problem("pdf_parser_unavailable")
+        result = json.loads(process.stdout)
         if not result["ok"]:
             raise _Problem(
                 result["code"],
@@ -554,19 +595,29 @@ def _parse_pdf(raw, paper, pinned, budget):
                 **result.get("details", {}),
             )
         return result["value"]
-    except (EOFError, OSError, RuntimeError):
+    except subprocess.TimeoutExpired:
+        raise _Problem("pdf_parse_time_limit", fatal=True, coverage="partial") from None
+    except (OSError, RuntimeError, ValueError, KeyError):
         raise _Problem("pdf_parser_unavailable") from None
-    finally:
-        receive.close()
-        send.close()
-        if process.pid is not None:
-            if process.is_alive():
-                process.terminate()
-            process.join(timeout=1)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=1)
-            process.close()
+
+
+def _pdf_stdio_worker():
+    class Output:
+        def send(self, value):
+            sys.stdout.buffer.write(json.dumps(value, ensure_ascii=True).encode("ascii"))
+            sys.stdout.buffer.flush()
+
+        def close(self):
+            pass
+
+    data = json.loads(sys.stdin.buffer.read())
+    _pdf_worker(
+        Output(),
+        base64.b64decode(data["raw"], validate=True),
+        data["paper"],
+        data["pinned"],
+        data["limits"],
+    )
 
 
 def _safe_url(url, kind, pinned):
@@ -590,11 +641,12 @@ def _safe_url(url, kind, pinned):
     )
 
 
-def _download(client, canonical, kind, pinned, budget):
+def _download(client, canonical, kind, pinned, budget, *, url_validator=None):
+    safe = url_validator or (lambda url: _safe_url(url, kind, pinned))
     current = canonical
     for _ in range(MAX_REDIRECTS + 1):
         budget.check()
-        if not _safe_url(current, kind, pinned):
+        if not safe(current):
             raise _Problem("unsafe_redirect", fatal=True)
         seconds = min(12.0, budget.remaining)
         request = httpx.Request(
@@ -624,7 +676,7 @@ def _download(client, canonical, kind, pinned, budget):
         try:
             if response.status_code in {301, 302, 303, 307, 308}:
                 current = urljoin(current, response.headers.get("location", ""))
-                if not _safe_url(current, kind, pinned):
+                if not safe(current):
                     raise _Problem("unsafe_redirect", fatal=True)
                 continue
             if response.status_code != 200:
@@ -771,3 +823,275 @@ def fetch_full_text(client, paper, deadline):
         result.update(best)
     result["status"] = "unavailable"
     return result
+
+
+def _unavailable_v2(reason):
+    return {
+        "status": "unavailable",
+        "coverage": "none",
+        "identityVerified": False,
+        "blocks": [],
+        "rawSha256": None,
+        "sha256": None,
+        "rawBytes": 0,
+        "rawComplete": False,
+        "textSha256": None,
+        "format": None,
+        "canonicalUrl": None,
+        "url": None,
+        "resolvedUrl": None,
+        "visualLimitations": list(VISUAL_LIMITATIONS),
+        "limits": _limits(),
+        "attempts": [],
+        "failureReason": reason,
+        "readStatus": "not_read",
+        "textComplete": False,
+    }
+
+
+def _safe_unversioned_url(url, kind, base):
+    try:
+        parsed = urlsplit(url)
+        path = parsed.path.rstrip("/")
+        if kind == "pdf":
+            path = path.removesuffix(".pdf")
+        prefix = f"/{kind}/"
+        identity = IDENTITY.fullmatch(path[len(prefix) :]) if path.startswith(prefix) else None
+        return bool(
+            parsed.scheme == "https"
+            and parsed.hostname == "arxiv.org"
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.query
+            and not parsed.fragment
+            and identity
+            and identity["base"] == base
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _safe_public_pdf_url(url):
+    """Reject local destinations and credentials before every external redirect."""
+    if not isinstance(url, str) or re.search(r"[\x00-\x20\x7f\\]", url):
+        return False
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".").casefold()
+        if (
+            parsed.scheme != "https"
+            or not host
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or parsed.fragment
+            or "%" in host
+        ):
+            return False
+        if host in {"localhost", "local", "invalid"} or host.endswith(
+            (".localhost", ".local", ".invalid", ".internal", ".lan", ".home")
+        ):
+            return False
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            # Reject integer/octal/hex IPv4 spellings and single-label hosts.
+            if "." not in host or re.fullmatch(
+                r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", host
+            ):
+                return False
+            ascii_host = host.encode("idna").decode("ascii")
+            return all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in ascii_host.split(".")
+            )
+        return address.is_global and not (address.is_reserved or address.is_multicast)
+    except (ValueError, UnicodeError):
+        return False
+
+
+def fetch_paper_full_text_v2(client: httpx.Client, paper: dict, deadline) -> dict:
+    """Read pinned arXiv first; allow unpinned identity or title-verified public OA."""
+    budget = _Budget(deadline)
+    result = _unavailable_v2("no_fulltext_location")
+    value = paper.get("arxivId")
+    match = IDENTITY.fullmatch(value) if isinstance(value, str) else None
+    if value and match is None:
+        return _unavailable_v2("invalid_arxiv_identity")
+    base = match["base"] if match else None
+    pinned = None
+    if match and (paper.get("version") is not None or match["version"]):
+        # Keep the legacy first request, strict version checks, and fatal failures.
+        result = fetch_full_text(client, paper, budget)
+        if result["status"] == "available":
+            return result
+        if result.get("failureReason") in {
+            "invalid_arxiv_identity",
+            "invalid_arxiv_version",
+            "conflicting_arxiv_version",
+            "conflicting_arxiv_identity",
+            "title_mismatch",
+            "document_identity_mismatch",
+            "unsafe_redirect",
+            "redirect_limit",
+            "byte_limit",
+            "http_401",
+            "http_403",
+            "http_429",
+        }:
+            return result
+        pinned = base + (match["version"] or str(paper.get("version")))
+        if type(paper.get("version")) is int:
+            pinned = base + f"v{paper['version']}"
+        budget.downloaded = sum(a.get("rawBytes", 0) for a in result.get("attempts", []))
+    elif paper.get("baseId") and paper["baseId"] != base:
+        return _unavailable_v2("conflicting_arxiv_identity")
+
+    attempts = []
+    if match and not pinned:
+        result.update(arxivId=base, baseId=base, version=None)
+        for kind in ("html", "pdf"):
+            canonical = f"https://arxiv.org/{kind}/{base}" + (".pdf" if kind == "pdf" else "")
+            attempts.append((kind, canonical, False))
+    for url in dict.fromkeys(
+        paper.get(key)
+        for key in ("pdfUrl", "oaUrl")
+        if isinstance(paper.get(key), str) and paper[key]
+    ):
+        # Untrusted arXiv URLs cannot bypass canonical identity/redirect validation.
+        if _safe_public_pdf_url(url) and urlsplit(url).hostname != "arxiv.org":
+            attempts.append(("pdf", url, True))
+
+    best = result
+    records = list(result["attempts"])
+    for kind, canonical, external in attempts:
+        record = {"format": kind, "url": canonical, "status": "unavailable"}
+        records.append(record)
+        captured = _unavailable_v2(None)
+        captured.update(
+            format=kind, url=canonical, canonicalUrl=canonical, baseId=base, arxivId=pinned or base
+        )
+        captured["version"] = IDENTITY.fullmatch(pinned)["version"] if pinned else None
+        try:
+            validator = (
+                _safe_public_pdf_url
+                if external
+                else lambda url: _safe_unversioned_url(url, kind, base)
+            )
+            raw, resolved = _download(
+                client, canonical, kind, pinned or base, budget, url_validator=validator
+            )
+            checksum = hashlib.sha256(raw).hexdigest()
+            captured.update(
+                rawSha256=checksum,
+                sha256=checksum,
+                rawBytes=len(raw),
+                rawComplete=True,
+                resolvedUrl=resolved,
+            )
+            record.update(rawBytes=len(raw), rawSha256=checksum)
+            parsed = (
+                _parse_html(raw, paper, base, budget)
+                if kind == "html"
+                else _parse_pdf(raw, paper, pinned or base, budget)
+            )
+            if external and parsed.get("identity", {}).get("method") != "title":
+                raise _Problem("identity_unverified", fatal=True)
+            if external:
+                for index, block in enumerate(parsed["blocks"], 1):
+                    block["id"] = f"{paper.get('id', 'paper')}:oa:pdf:b{index:03}"
+            budget.check()
+            text = "\n\n".join(block["text"] for block in parsed["blocks"])
+            captured.update(
+                parsed,
+                status="available",
+                coverage="complete",
+                textComplete=True,
+                characters=len(text),
+                textSha256=hashlib.sha256(text.encode()).hexdigest(),
+            )
+            record["status"] = "available"
+            captured["attempts"] = records
+            return captured
+        except _Problem as problem:
+            captured.update(problem.details, coverage=problem.coverage, failureReason=problem.code)
+            record["reason"] = problem.code
+            if captured.get("blocks"):
+                text = "\n\n".join(block["text"] for block in captured["blocks"])
+                captured.update(
+                    textSha256=hashlib.sha256(text.encode()).hexdigest(), characters=len(text)
+                )
+            if problem.fatal:
+                best = captured
+                break
+        except (httpx.HTTPError, ValueError) as error:
+            captured["failureReason"] = (
+                "network_error" if isinstance(error, httpx.HTTPError) else "invalid_response"
+            )
+            record.update(reason=captured["failureReason"], errorType=type(error).__name__)
+        if best.get("coverage") != "partial" or captured.get("coverage") == "partial":
+            best = captured
+    best.update(status="unavailable", textComplete=False, readStatus="not_read", attempts=records)
+    return best
+
+
+def fetch_full_texts_parallel(
+    client: httpx.Client,
+    selected_papers: Sequence[dict],
+    deadline,
+    *,
+    reserve_papers: Sequence[dict] = (),
+    target_count: int = 6,
+    max_count: int = 8,
+    max_workers: int = 4,
+) -> dict[str, dict]:
+    """Attach every attempted result, including failures, with bounded reserve backfill."""
+    results = {}
+    cap = max(0, min(8, max_count))
+    selected = list({p["id"]: p for p in selected_papers}.values())[:cap]
+    reserve = list(
+        {p["id"]: p for p in reserve_papers if p["id"] not in {s["id"] for s in selected}}.values()
+    )
+    target = max(0, min(target_count, cap, len(selected) + len(reserve)))
+    attempt_limit = cap * 2
+
+    def fetch_batch(batch):
+        pool = ThreadPoolExecutor(max_workers=max(1, min(8, max_workers)))
+        pending = {
+            pool.submit(fetch_paper_full_text_v2, client, paper, deadline): paper for paper in batch
+        }
+        try:
+            for future in as_completed(pending, timeout=max(0.001, deadline.remaining)):
+                paper = pending[future]
+                try:
+                    result = future.result()
+                except Exception as error:
+                    # Isolate a failed downloader/parser; never lose the candidate.
+                    result = _unavailable_v2("fetch_failed")
+                    result["errorType"] = type(error).__name__
+                results[paper["id"]] = result
+                paper["fullText"] = result
+        except TimeoutError:
+            pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        for paper in batch:
+            if paper["id"] not in results:
+                results[paper["id"]] = _unavailable_v2("time_limit")
+                paper["fullText"] = results[paper["id"]]
+
+    fetch_batch(selected)
+    while reserve and len(results) < attempt_limit and deadline.remaining > 15:
+        successes = sum(
+            r.get("status") == "available"
+            and r.get("coverage") == "complete"
+            and bool(r.get("identityVerified"))
+            for r in results.values()
+        )
+        shortfall = min(target - successes, attempt_limit - len(results))
+        if shortfall <= 0:
+            break
+        batch, reserve = reserve[:shortfall], reserve[shortfall:]
+        fetch_batch(batch)
+    return results

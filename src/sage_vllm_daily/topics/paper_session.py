@@ -1,40 +1,128 @@
-"""Independent literature search, full-text reading and review, stepped by SAGE."""
+"""Bounded V2.5 literature work, exposed as fifteen native SAGE actions."""
 
-import json
-from collections import deque
-from copy import deepcopy
-from hashlib import sha256
+import math
+import re
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import httpx
 
-from sage_vllm_daily.agents.harness import HarnessError, run_structured
-from sage_vllm_daily.config import research_review_model
+from sage_vllm_daily.agents.harness import HarnessError
 
-from .paper_fulltext import fetch_full_text
+from .paper_fulltext import fetch_full_texts_parallel
 from .paper_reading import (
-    CARD_PROMPT,
-    CHUNK_PROMPT,
-    FINDING_PROMPT,
-    PAPER_REVIEW_PROMPT,
-    PAPER_REVISION_PROMPT,
-    FocusedChunkNotes,
-    PaperCardDraft,
-    PaperCardReview,
-    PaperFindingText,
-    evidence_catalog,
-    make_reading_chunks,
-    normalize_focused_notes,
-    reading_evidence,
-    resolve_card_draft,
-    validate_finding_text,
+    _audit_card_arithmetic,
+    _paper_reading_diagnostic,
+    build_unread_paper_index,
+    paper_card_to_legacy_reading_card,
+    read_paper_card_v2,
+    read_paper_cards_parallel,
+    strip_prose_artifacts,
+    validate_card_prose,
 )
-from .paper_search import PaperTriageError, plan_paper_search, search_papers, triage_papers
-from .verification import CitationError, Deadline, ResearchDeadline, failure_diagnostic
+from .paper_search import (
+    _dedupe_papers,
+    _v2_specs,
+    enrich_paper_venue_from_fulltext,
+    enrich_papers_with_arxiv_atom_venues,
+    enrich_papers_with_crossref_venue,
+    enrich_papers_with_venue_metadata,
+    get_plan_fallback_reason,
+    plan_research_query,
+    search_accepted_venue_papers,
+    search_classic_papers,
+    search_openalex_recent_papers,
+    search_papers,
+    search_recent_papers_v2,
+    triage_papers_v2,
+)
+from .report_schema import (
+    MAX_ENGINEERING_APPLICABILITY_CHARS,
+    PaperReadingCard,
+    QueryPlan,
+    RetrievalCoverageSummary,
+    UnreadPaperIndexItem,
+    audit_paper_design_abstraction,
+)
+from .verification import Deadline, ResearchDeadline, failure_diagnostic
+
+_GENERIC_SYSTEM_WORDS = frozenset(
+    "serve serving infer inference attention cache prefill decode batch graph model system engine "
+    "runtime framework parallel schedule scheduling memory context token layer stage phase cloud "
+    "scale bench eval hybrid hetero dynamic elastic async multi chunk split flash fast smart super "
+    "hyper ultra micro macro cross efficient large language disaggregated disaggregation "
+    "high low performance learning deep neural network networks architecture hardware scalable "
+    "aware accelerated acceleration distributed execution replay replaying optimization optimized "
+    "llm llms gpu gpus npu npus cpu cpus dram hbm fp16 bf16 int8 int4 moe slo ttft tpot itl cuda "
+    "rocm cann mla gqa ffn rag rlhf pim cxl rdma tcp api".split()
+)
+
+
+def _paper_author_surnames(paper):
+    surnames = []
+    for author in paper.get("authors") or []:
+        name = author.get("name", "") if isinstance(author, dict) else str(author)
+        parts = name.strip().split()
+        surname = name.split(",", 1)[0] if "," in name else parts[-1] if parts else ""
+        surname = "".join(
+            char for char in unicodedata.normalize("NFKD", surname).casefold() if char.isalnum()
+        )
+        surnames.append(surname if surname != "author" else "")
+    return {surname for surname in surnames if surname}, surnames[0] if surnames else ""
+
+
+def _paper_system_stems(paper):
+    """Find named systems without treating shared domain vocabulary as a family."""
+    title = str(paper.get("title") or "")
+    token_pattern = r"[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*"
+    names = set()
+    prefix, separator, _ = title.partition(":")
+    if separator and re.fullmatch(rf"{token_pattern}(?:\s+{token_pattern})?", prefix.strip()):
+        names.add(re.sub(r"\s+", "-", prefix.strip()))
+    names.update(
+        match.group(1)
+        for match in re.finditer(rf"\b(?:with|in|via|using)\s+({token_pattern})", title, re.I)
+        if match.group(1)[0].isupper()
+    )
+    for token in re.findall(token_pattern, title):
+        if (
+            (token.isupper() and len(token) >= 4)
+            or re.search(r"[a-z][A-Z]", token)
+            or (re.search(r"[-_]", token) and token[0].isupper())
+        ):
+            names.add(token)
+    stems = set()
+    for name in names:
+        full = re.sub(r"(?:[-_]v?\d+)+$", "", name.casefold())
+        parts = re.split(r"[-_]", full)
+        if not any(part not in _GENERIC_SYSTEM_WORDS for part in parts):
+            continue
+        stems.add(full)
+        stems.update(part for part in parts if len(part) >= 5 and part not in _GENERIC_SYSTEM_WORDS)
+    return stems
+
+
+def _same_paper_family(a, b):
+    def normalized_title(paper):
+        return "".join(char for char in str(paper.get("title") or "").casefold() if char.isalnum())
+
+    title = normalized_title(a)
+    if title and title == normalized_title(b):
+        return True
+    surnames_a, first_a = _paper_author_surnames(a)
+    surnames_b, first_b = _paper_author_surnames(b)
+    author_overlap = len(surnames_a & surnames_b) >= 2 or bool(first_a and first_a == first_b)
+    return bool(
+        (author_overlap or not surnames_a or not surnames_b)
+        and _paper_system_stems(a) & _paper_system_stems(b)
+    )
+
 
 PAPER_ACTIONS = frozenset(
     {
         "plan_paper_search",
         "search_recent_papers",
+        "search_accepted_venue_papers",
         "search_background_papers",
         "triage_papers",
         "assess_paper_coverage",
@@ -42,22 +130,54 @@ PAPER_ACTIONS = frozenset(
         "fetch_paper_supplement",
         "select_paper_full_texts",
         "fetch_paper_full_text",
-        "read_paper_chunk",
         "assemble_paper_card",
-        "draft_paper_finding",
         "review_paper_card",
         "route_paper_card",
         "revise_paper_card",
         "finish_papers",
     }
 )
-PAPER_SECONDS = 480
-MAX_PAPER_SUPPLEMENTS = 2
-MAX_FULL_TEXTS = 2
+TARGET_FULL_TEXTS = 6
+MAX_FULL_TEXTS = 8
+MAX_PAPER_SUPPLEMENTS = 1
+PAPER_SECONDS = 360
+_NON_CS_JOURNAL = re.compile(
+    r"chem|biolog|medic|clinic|mater|pharm|agric|geolog|ecolog|botan|zoolog|"
+    r"nursing|dentist|surgery|oncolog|cardiol|neurosci",
+    re.I,
+)
+
+
+def _compact_chinese_prose(text: str, limit: int) -> str:
+    """Keep a complete sentence/clause when possible, reserving its final stop."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    prefix = text[: limit - 1]
+    pairs = {"（": "）", "(": ")", "【": "】", "[": "]"}
+    stack, boundaries = [], []
+    for index, char in enumerate(prefix):
+        if char in pairs:
+            stack.append((index, pairs[char]))
+        elif stack and char == stack[-1][1]:
+            stack.pop()
+        elif char in "。；，" and not stack:
+            boundaries.append(index)
+    if boundaries:
+        prefix = prefix[: boundaries[-1]]
+    elif stack:
+        before = prefix[: stack[0][0]].rstrip()
+        if any(char.isalnum() for char in before):
+            prefix = before
+        else:
+            # An oversized outer parenthetical still contains useful prose.
+            unclosed = {index for index, _ in stack}
+            prefix = "".join(char for index, char in enumerate(prefix) if index not in unclosed)
+    return prefix.rstrip(" 。；，,;:：") + "。"
 
 
 class PaperSession:
-    """No action calls another action; the native graph owns every re-entry."""
+    """Each action returns a transition; SAGE owns the next action invocation."""
 
     enabled = True
 
@@ -66,48 +186,137 @@ class PaperSession:
         self.deadline = Deadline(max(0.001, min(PAPER_SECONDS, deadline.remaining)))
         self.deadline.expires = min(self.deadline.expires, deadline.expires)
         self.next_action = "plan_paper_search"
+        prior_plan = getattr(workflow, "query_plan", None)
+        self.query_plan: QueryPlan | None = (
+            QueryPlan.model_validate(prior_plan) if prior_plan is not None else None
+        )
+        self.paper_cards: list[PaperReadingCard] = []
+        self.unread_paper_index: list[UnreadPaperIndexItem] = []
+        self.retrieval_coverage: RetrievalCoverageSummary = RetrievalCoverageSummary()
         self.papers = []
         self.coverage = {
             "status": "unavailable",
-            "recentWindow": {
-                "start": workflow.start.isoformat(),
-                "end": workflow.end.isoformat(),
-            },
             "queries": [],
             "supplementRounds": [],
             "decisions": [],
             "diagnostics": [],
             "maxFullTexts": MAX_FULL_TEXTS,
+            "recentWindow": {"start": workflow.start.isoformat(), "end": workflow.end.isoformat()},
         }
-        self.review_receipt = {"status": "unavailable", "checks": [], "readChunks": []}
+        self.review_receipt = {
+            "status": "unavailable",
+            "checks": [],
+            "readChunks": [],
+            "jsonValidCount": 0,
+            "cardsAcceptedCount": 0,
+        }
+        self.coverage["readingStats"] = {"jsonValidCount": 0, "cardsAcceptedCount": 0}
         self.plan = {}
-        self._queues = {"recent": deque(), "background": deque()}
-        self._supplements = deque()
-        self._seen_queries = set()
+        self._queues = {"recent": [], "background": []}
+        self._selected, self._reserve, self._read_targets = [], [], []
         self._triaged_ids = set()
-        self._triage_key = ()
-        self._triage_tries = 0
-        self._triage_deadline = None
-        self._missing = []
-        self._supplement_stopped = False
-        self._selected = deque()
-        self.current = None
-        self._chunks = []
-        self._chunk_index = 0
-        self._chunk_notes = []
-        self._chunk_tries = 0
-        self._chunk_error = None
-        self._card = self._review = None
-        self._finding_queue = deque()
-        self._finding_tries = 0
-        self._finding_error = None
-        self._issues = []
-        self._revisions = self._assembly_tries = 0
-        self._budgets = {}
-        self._paper_fatal = False
+        self._classic_ids, self._recent_ids = set(), set()
+        self._fetched = {"classic": [], "recent": []}
+        self._supplements = []
+        self._supplement_mode = "coverage"
+        self._failed_cards = {}
+        self._failed_drafts = {}
+        self._reading_failures = {}
+        self._retained_soft_ids = set()
+        self._revisions = 0
         self._aborted = False
-        self._aliases = {}
-        self._last_request_hash = None
+        self.current = None  # Legacy observers may inspect the active paper.
+        self._sync()
+
+    @property
+    def unread_papers(self):
+        return self.unread_paper_index
+
+    @property
+    def retrieval_coverage_summary(self):
+        return self.retrieval_coverage
+
+    @property
+    def _routing(self):
+        return getattr(self.workflow, "model_routing", None)
+
+    def _notify(self, status):
+        notify = getattr(self.workflow, "_notify", None)
+        if notify:
+            notify(status)
+
+    def _sync(self):
+        self._sync_coverage()
+        # Other lanes may update these counters between actions. Never reset them.
+        data = self.retrieval_coverage.model_dump()
+        for attr in ("retrieval_coverage_summary", "retrieval_coverage"):
+            existing = getattr(self.workflow, attr, None)
+            if existing is None:
+                continue
+            try:
+                previous = RetrievalCoverageSummary.model_validate(existing)
+            except ValueError:
+                continue
+            for field in (
+                "vllm_historical_fetched",
+                "vllm_recent_fetched",
+                "ascend_fetched",
+                "daily_corpus_hits",
+            ):
+                data[field] = max(data[field], getattr(previous, field))
+            data["notes"] = list(dict.fromkeys([*data["notes"], *previous.notes]))
+        data["notes"] = list(
+            dict.fromkeys(filter(None, (strip_prose_artifacts(n) for n in data["notes"])))
+        )
+        self.retrieval_coverage = RetrievalCoverageSummary.model_validate(data)
+        for name, value in (
+            ("query_plan", self.query_plan),
+            ("paper_cards", self.paper_cards),
+            ("unread_paper_index", self.unread_paper_index),
+            ("unread_papers", self.unread_paper_index),
+            ("retrieval_coverage_summary", self.retrieval_coverage),
+            ("retrieval_coverage", self.retrieval_coverage),
+        ):
+            setattr(self.workflow, name, value)
+
+    def _sync_coverage(self):
+        excluded_ids = {
+            paper["id"]
+            for paper in self.papers
+            if paper.get("triage", {}).get("relevance") == "excluded"
+        }
+        accepted = [
+            paper
+            for paper in _dedupe_papers(self.papers)
+            if paper.get("publicationStatus") == "accepted"
+            and paper.get("venueTier") in {"ccf_a", "top_venue", "peer_reviewed"}
+            and paper["id"] not in excluded_ids
+            and not (
+                paper.get("venueTier") == "peer_reviewed"
+                and _NON_CS_JOURNAL.search(
+                    paper.get("venueName") or paper.get("venue") or paper.get("venueOrYear") or ""
+                )
+            )
+        ]
+        self.retrieval_coverage.accepted_venue_papers = len(accepted)
+        self.retrieval_coverage.ccf_a_papers_read = len(
+            {
+                card.paper_id
+                for card in self.paper_cards
+                if card.venue_tier == "ccf_a"
+                and card.paper_id not in excluded_ids
+                and card.publication_status == "accepted"
+                and card.read_depth == "fulltext"
+                and self._card_accepted(card)
+            }
+        )
+        self.coverage["acceptedVenue"] = {
+            "fetched": len(accepted),
+            "ccfA": sum(p.get("venueTier") == "ccf_a" for p in accepted),
+            "topVenue": sum(p.get("venueTier") == "top_venue" for p in accepted),
+            "peerReviewed": sum(p.get("venueTier") == "peer_reviewed" for p in accepted),
+            "ccfAPapersRead": self.retrieval_coverage.ccf_a_papers_read,
+        }
 
     def abort(self, reason):
         self.coverage["stopReason"] = str(reason)[:80]
@@ -122,621 +331,751 @@ class PaperSession:
             if action not in {"finish_papers", "route_paper_card"}:
                 self.deadline.check()
             following = getattr(self, "_" + action)()
-        except (
-            HarnessError,
-            CitationError,
-            PaperTriageError,
-            ResearchDeadline,
-            ValueError,
-            httpx.HTTPError,
-        ) as error:
+        except (HarnessError, ResearchDeadline, ValueError, httpx.HTTPError) as error:
             self.coverage["diagnostics"].append(failure_diagnostic(error, action))
-            if action == "read_paper_chunk":
-                message = (
-                    str(error)
-                    + " "
-                    + json.dumps(getattr(error, "details", []), ensure_ascii=False)
-                    + " Each finding needs a valid raw anchor; coveredBlockIds must cover every supplied block."
-                )[:900]
-                self._chunk_error = (
-                    self.workflow.model.trace.clean(message) if self.workflow.model else message
-                )
-                self.review_receipt.setdefault("chunkFailures", []).append(
-                    {
-                        "sourceId": self.current["id"],
-                        "chunk": self._chunk_index,
-                        "errorType": type(error).__name__,
-                    }
-                )
-            if action == "draft_paper_finding":
-                message = (
-                    str(error) + " " + json.dumps(getattr(error, "details", []), ensure_ascii=False)
-                )[:900]
-                self._finding_error = (
-                    self.workflow.model.trace.clean(message) if self.workflow.model else message
-                )
-            if isinstance(error, ResearchDeadline) or not self.deadline.remaining:
-                following = self.abort("deadline")
-            elif action == "triage_papers" and self._triage_tries < 2:
-                following = "triage_papers"
-            elif action == "read_paper_chunk" and self._chunk_tries < 2:
-                following = "read_paper_chunk"
-            elif action == "draft_paper_finding" and self._finding_tries < 3:
-                following = "draft_paper_finding"
-            elif action == "draft_paper_finding":
-                self._issues = ["结果句未通过原文绑定：" + self._finding_error]
-                self._review = None
-                self._paper_fatal = True
-                following = "route_paper_card"
-            elif action in {"assemble_paper_card", "review_paper_card", "revise_paper_card"}:
-                message = (
-                    str(error) + " " + json.dumps(getattr(error, "details", []), ensure_ascii=False)
-                )[:900]
-                if self.workflow.model is not None:
-                    message = self.workflow.model.trace.clean(message)
-                self._issues = ["本轮结构或证据绑定未通过：" + message]
-                self._review = None
-                self._paper_fatal |= action in {"review_paper_card", "revise_paper_card"}
-                following = "route_paper_card"
-            elif self.current is not None:
-                self._paper_fatal = True
-                following = "route_paper_card"
-            else:
-                following = self.abort("paper_stage_unavailable")
+            following = self.abort(
+                "deadline" if isinstance(error, ResearchDeadline) else "paper_stage_unavailable"
+            )
         self.next_action = following
+        self._sync()
         return following
 
-    def _model(self, prompt, payload, schema, label, seconds, *, review=False):
-        import json
-
-        from sage_vllm_daily.agents.tools import untrusted_source
-
-        model = self.workflow.model
-        if model is None:
-            raise HarnessError("Literature reading requires a configured model")
-        if review:
-            model = model.with_role_model("review", research_review_model(model.config))
-        budget = self._budgets.setdefault(label, self.deadline.budget(label, seconds, 100000))
-        result = run_structured(
-            "review" if review else "research",
-            prompt,
-            untrusted_source(json.dumps(self._alias_input(payload), ensure_ascii=False), label),
-            schema,
-            budget,
-            client=model,
-            max_retries=0,
-        ).model_dump()
-        self._last_request_hash = next(
-            (
-                record.get("request_hash")
-                for record in reversed(model.trace.records)
-                if record.get("kind") == "llm"
-            ),
-            None,
-        )
-        return self._restore_ids(result)
-
-    def _alias_input(self, value):
-        """Short local labels reduce identifier copying errors without changing text."""
-        reverse = {original: alias for alias, original in self._aliases.items()}
-        if isinstance(value, list):
-            return [self._alias_input(item) for item in value]
-        if not isinstance(value, dict):
-            return value
-        return {
-            key: reverse.get(item, item)
-            if key in {"id", "blockId"} and isinstance(item, str)
-            else [reverse.get(block_id, block_id) for block_id in item]
-            if key == "coveredBlockIds"
-            else self._alias_input(item)
-            for key, item in value.items()
-        }
-
-    def _restore_ids(self, value):
-        if isinstance(value, list):
-            return [self._restore_ids(item) for item in value]
-        if not isinstance(value, dict):
-            return value
-        return {
-            key: self._aliases.get(item, item)
-            if key == "blockId"
-            else [self._aliases.get(block_id, block_id) for block_id in item]
-            if key == "coveredBlockIds"
-            else self._restore_ids(item)
-            for key, item in value.items()
-        }
-
     def _plan_paper_search(self):
-        self.workflow._notify("searching")
-        self.plan = plan_paper_search(self.workflow.query, self.workflow.model, self.deadline)
-        self.coverage["planningStatus"] = self.plan.get("status", "complete")
-        self.coverage["diagnostics"].extend(self.plan.get("diagnostics", []))
-        for period in self._queues:
-            key = "recentQueries" if period == "recent" else "backgroundQueries"
-            self._queues[period].extend(self.plan.get(key, []))
+        self._notify("searching")
+        previous = getattr(self.workflow, "query_plan", None)
+        if self.query_plan is None and previous is not None:
+            self.query_plan = QueryPlan.model_validate(previous)
+        diagnostics = {}
+        if self.query_plan is None:
+            self.query_plan = plan_research_query(
+                self.workflow.query,
+                self.workflow.model,
+                self.deadline,
+                routing=self._routing,
+                diagnostics=diagnostics,
+            )
+        reason = diagnostics.get("plannerFallbackReason", get_plan_fallback_reason(self.query_plan))
+        self.coverage["plannerFallbackReason"] = reason
+        if reason is not None:
+            self.retrieval_coverage.notes.append(f"研究检索规划使用本地补填：{reason}")
+        self.workflow.query_plan = self.query_plan
+        self.plan = self.query_plan.model_dump(mode="json", by_alias=True)
+        self._queues = {
+            "recent": list(self.query_plan.academic_recent_queries),
+            "background": list(self.query_plan.academic_classic_queries),
+        }
         return "search_recent_papers"
 
-    def _search_one(self, spec, period):
-        papers, receipt = search_papers(
-            self.workflow.client,
-            spec,
-            self.workflow.start,
-            self.workflow.end,
-            period,
-            self.deadline,
-        )
-        self.coverage["queries"].append(receipt)
-        self._seen_queries.add((period, repr(spec.get("groups"))))
-        known = {paper["id"] for paper in self.papers}
-        self.papers.extend(paper for paper in papers if paper["id"] not in known)
+    def _record_search(self, papers, receipts, period):
+        self.coverage["queries"].extend(receipts)
+        channel = "recent" if period == "recent" else "classic"
+        self._fetched[channel] = _dedupe_papers([*self._fetched[channel], *papers])
+        self._classic_ids = {p["id"] for p in self._fetched["classic"]}
+        self._recent_ids = {p["id"] for p in self._fetched["recent"]}
+        self.papers = _dedupe_papers([*self.papers, *papers])
+        self.retrieval_coverage.academic_classic_fetched = len(self._classic_ids)
+        self.retrieval_coverage.academic_recent_fetched = len(self._recent_ids)
+        self._sync_coverage()
 
     def _search_recent_papers(self):
-        queue = self._queues["recent"]
-        if queue:
-            self._search_one(queue.popleft(), "recent")
-        return "search_recent_papers" if queue else "search_background_papers"
+        papers, receipts = search_recent_papers_v2(
+            self.workflow.client,
+            self.query_plan,
+            self.workflow.start,
+            self.workflow.end,
+            self.deadline,
+        )
+        self._record_search(papers, receipts, "recent")
+        return "search_accepted_venue_papers"
+
+    def _search_accepted_venue_papers(self):
+        papers, receipts = search_accepted_venue_papers(
+            self.workflow.client,
+            self.query_plan,
+            self.workflow.start,
+            self.workflow.end,
+            self.deadline,
+        )
+        self._record_search(papers, receipts, "classic")
+        return "search_background_papers"
 
     def _search_background_papers(self):
-        queue = self._queues["background"]
-        if queue:
-            self._search_one(queue.popleft(), "background")
-        return "search_background_papers" if queue else "triage_papers"
+        papers, receipts = search_classic_papers(
+            self.workflow.client,
+            self.query_plan,
+            self.workflow.start,
+            self.workflow.end,
+            self.deadline,
+        )
+        self._record_search(papers, receipts, "classic")
+        candidates = sorted(
+            (
+                p
+                for p in self.papers
+                if p.get("publicationStatus") != "accepted"
+                and (p.get("period") in {"classic", "background"} or p.get("arxivId"))
+            ),
+            key=lambda p: (p.get("period") in {"classic", "background"}, self._rank(p)),
+            reverse=True,
+        )
+        _, records = enrich_papers_with_arxiv_atom_venues(
+            self.workflow.client, candidates, self.deadline
+        )
+        self.coverage["queries"].extend(records)
+        if self.deadline.remaining > 15:
+            _, records = enrich_papers_with_crossref_venue(
+                self.workflow.client, candidates, self.deadline, max_lookups=6
+            )
+            self.coverage["queries"].extend(records)
+        if self.deadline.remaining > 5:
+            _, records = enrich_papers_with_venue_metadata(
+                self.workflow.client, candidates, self.deadline, max_lookups=6
+            )
+            self.coverage["queries"].extend(records)
+        self._sync_coverage()
+        return "triage_papers"
 
     def _triage_papers(self):
-        pending = [paper for paper in self.papers if paper["id"] not in self._triaged_ids][:6]
-        if pending:
-            key = tuple(paper["id"] for paper in pending)
-            if key != self._triage_key:
-                self._triage_key, self._triage_tries = key, 0
-                self._triage_deadline = Deadline(max(0.001, min(50, self.deadline.remaining)))
-                self._triage_deadline.expires = min(
-                    self._triage_deadline.expires, self.deadline.expires
-                )
-            self._triage_tries += 1
-            decisions = triage_papers(
-                self.workflow.query, pending, self.workflow.model, self._triage_deadline
-            )
-            by_id = {row["sourceId"]: row for row in decisions}
-            if len(by_id) != len(pending) or set(by_id) != {p["id"] for p in pending}:
-                raise CitationError("Literature triage must cover every real candidate once")
-            for paper in pending:
-                paper["triage"] = by_id[paper["id"]]
-                self._triaged_ids.add(paper["id"])
-            self.coverage["decisions"].extend(decisions)
-        return (
-            "triage_papers"
-            if any(p["id"] not in self._triaged_ids for p in self.papers)
-            else "assess_paper_coverage"
+        pending = [p for p in self.papers if p["id"] not in self._triaged_ids]
+        decisions = triage_papers_v2(
+            self.workflow.query,
+            self.query_plan,
+            pending,
+            self.workflow.model,
+            self.deadline,
+            routing=self._routing,
         )
+        by_id = {decision["sourceId"]: decision for decision in decisions}
+        for paper in pending:
+            paper["triage"] = by_id[paper["id"]]
+            self._triaged_ids.add(paper["id"])
+        self.coverage["decisions"].extend(decisions)
+        return "assess_paper_coverage"
 
     def _accepted(self, period=None):
         return [
-            paper
-            for paper in self.papers
-            if paper.get("triage", {}).get("relevance") in {"direct", "related"}
-            and (period is None or paper["period"] == period)
+            p
+            for p in self.papers
+            if p.get("triage", {}).get("relevance") in {"direct", "related"}
+            and (
+                period is None
+                or p.get("period") == period
+                or period == "background"
+                and p.get("period") == "classic"
+            )
         ]
 
     def _assess_paper_coverage(self):
-        self._missing = [period for period in self._queues if not self._accepted(period)]
-        if (
-            self._missing
-            and not self._supplement_stopped
-            and len(self.coverage["supplementRounds"]) < MAX_PAPER_SUPPLEMENTS
-        ):
+        recent_failed = not self._accepted("recent") and any(
+            record.get("period") == "recent"
+            and (record.get("returned") == 0 or record.get("status") == "unavailable")
+            for record in self.coverage["queries"]
+        )
+        if (len(self._accepted()) < 3 or recent_failed) and len(
+            self.coverage["supplementRounds"]
+        ) < MAX_PAPER_SUPPLEMENTS:
+            self._supplement_mode = "recent_recovery" if recent_failed else "coverage"
             return "plan_paper_supplement"
         return "select_paper_full_texts"
 
     def _plan_paper_supplement(self):
-        plan = plan_paper_search(
-            self.workflow.query,
-            self.workflow.model,
-            self.deadline,
-            previous_queries=self.coverage["queries"],
-            issues=["独立论文覆盖不足：" + period for period in self._missing],
-        )
-        self.coverage["diagnostics"].extend(plan.get("diagnostics", []))
-        for period in self._missing:
-            key = "recentQueries" if period == "recent" else "backgroundQueries"
-            for spec in plan.get(key, [])[:2]:
-                if (period, repr(spec.get("groups"))) not in self._seen_queries:
-                    self._supplements.append((period, spec))
+        seen = {
+            repr(record.get("querySpec", {}).get("groups"))
+            for record in self.coverage["queries"]
+            if self._supplement_mode != "recent_recovery" or record.get("period") == "recent"
+        }
+        candidates = [
+            *self.query_plan.academic_recent_queries,
+            *(
+                self.query_plan.academic_classic_queries[:2]
+                if self._supplement_mode == "recent_recovery"
+                else self.query_plan.academic_classic_queries
+            ),
+        ]
+        candidates.extend(" ".join(q.split()[:2]) for q in list(candidates) if len(q.split()) > 2)
+        self._supplements = []
+        for spec in _v2_specs(candidates, 20):
+            if repr(spec.groups) not in seen:
+                self._supplements.append(spec)
+                seen.add(repr(spec.groups))
+            if len(self._supplements) >= 2:
+                break
+        if self._supplement_mode == "recent_recovery" and not self._supplements:
+            # One bounded retry is useful after a transport failure even with no new phrase.
+            self._supplements = _v2_specs(candidates, 2)
         self.coverage["supplementRounds"].append(
             {
-                "round": len(self.coverage["supplementRounds"]) + 1,
-                "missingPeriods": list(self._missing),
-                "planningStatus": plan.get("status", "complete"),
-                "diagnostics": list(plan.get("diagnostics", [])),
+                "round": 1,
                 "queries": [],
+                "mode": self._supplement_mode,
+                "reason": "近期文献通道未返回可用文献，补充一次近期检索。"
+                if self._supplement_mode == "recent_recovery"
+                else "已接纳文献不足三篇，补充一次机制检索。",
             }
         )
-        if not self._supplements:
-            self._supplement_stopped = True
-            return "select_paper_full_texts"
-        return "fetch_paper_supplement"
+        return "fetch_paper_supplement" if self._supplements else "select_paper_full_texts"
 
     def _fetch_paper_supplement(self):
-        self.workflow._notify("supplementing_" + str(len(self.coverage["supplementRounds"])))
-        period, spec = self._supplements.popleft()
-        self._search_one(spec, period)
-        self.coverage["supplementRounds"][-1]["queries"].append(
-            deepcopy(self.coverage["queries"][-1])
+        self._notify("supplementing_1")
+        recent_hits = 0
+        for index, spec in enumerate(self._supplements):
+            if self.deadline.remaining <= 10:
+                break
+            period = (
+                "recent"
+                if self._supplement_mode == "recent_recovery" or index == 0
+                else "background"
+            )
+            papers, receipt = search_papers(
+                self.workflow.client,
+                spec.model_dump(),
+                self.workflow.start,
+                self.workflow.end,
+                period,
+                self.deadline,
+            )
+            self._record_search(papers, [receipt], period)
+            if period == "recent":
+                recent_hits += len(papers)
+            self.coverage["supplementRounds"][-1]["queries"].append(receipt)
+        openalex_complete = any(
+            record.get("source") == "OpenAlex"
+            and record.get("period") == "recent"
+            and record.get("track") == "recent_fallback"
+            and record.get("status") == "complete"
+            for record in self.coverage["queries"]
         )
-        return "fetch_paper_supplement" if self._supplements else "triage_papers"
+        if (
+            self._supplement_mode == "recent_recovery"
+            and not recent_hits
+            and self.deadline.remaining > 5
+            and not openalex_complete
+        ):
+            queries = list(
+                dict.fromkeys(
+                    [
+                        *self.query_plan.academic_recent_queries,
+                        *self.query_plan.academic_classic_queries[:2],
+                    ]
+                )
+            )[:2]
+            papers, receipts = search_openalex_recent_papers(
+                self.workflow.client, queries, self.workflow.start, self.workflow.end, self.deadline
+            )
+            self._record_search(papers, receipts, "recent")
+            self.coverage["supplementRounds"][-1]["queries"].extend(receipts)
+        self._supplements = []
+        return "triage_papers"
+
+    @staticmethod
+    def _rank(paper):
+        triage = paper.get("triage", {})
+        count = paper.get("citationCount")
+        count = max(0, count) if type(count) is int else 0
+        return (
+            (5 - triage.get("priority", 5)) * 2
+            + (3 if triage.get("relevance") == "direct" else 0)
+            + math.log1p(count)
+            + {"ccf_a": 2.5, "top_venue": 1.2}.get(paper.get("venueTier"), 0)
+        )
 
     def _select_paper_full_texts(self):
-        chosen = []
-        ranked = sorted(self._accepted(), key=lambda p: p["triage"].get("priority", 5))
-        for period in ("recent", "background"):
-            selected = next((paper for paper in ranked if paper["period"] == period), None)
-            if selected:
-                chosen.append(selected)
-        chosen.extend(paper for paper in ranked if paper not in chosen)
-        self._selected = deque(chosen[:MAX_FULL_TEXTS])
-        self.coverage["selectedFullTextIds"] = [p["id"] for p in self._selected]
-        return "fetch_paper_full_text" if self._selected else "finish_papers"
+        ranked = sorted(self._accepted(), key=self._rank, reverse=True)
+        chosen, routes = [], set()
+        target = min(TARGET_FULL_TEXTS, MAX_FULL_TEXTS, len(ranked))
+
+        def route(paper):
+            return paper.get("triage", {}).get("routeHint") or paper.get("routeHint") or paper["id"]
+
+        def take(candidates, *, foundational=False, prioritize_relevance=False):
+            candidates = [p for p in candidates if p not in chosen]
+            if not candidates or len(chosen) >= target:
+                return
+            # Keep a distinct family even when a protected pool only has duplicates left.
+            if not any(distinct(p, chosen) for p in candidates):
+                candidates = [
+                    p for p in ranked if p not in chosen and distinct(p, chosen)
+                ] or candidates
+            paper = max(
+                candidates,
+                key=lambda p: (
+                    distinct(p, chosen),
+                    p.get("triage", {}).get("relevance") == "direct"
+                    if prioritize_relevance
+                    else True,
+                    -p.get("triage", {}).get("priority", 5) if prioritize_relevance else 0,
+                    bool(p.get("citationCount")) if foundational else True,
+                    self._rank(p) + (4 if route(p) not in routes else 0),
+                ),
+            )
+            chosen.append(paper)
+            routes.add(route(paper))
+
+        def distinct(paper, seen):
+            return not any(_same_paper_family(paper, other) for other in seen)
+
+        classics = [p for p in ranked if p.get("period") in {"classic", "background"}]
+        recent = [p for p in ranked if p.get("period") == "recent"]
+        ccf_a = [
+            p
+            for p in ranked
+            if p.get("venueTier") == "ccf_a" and p.get("publicationStatus") == "accepted"
+        ]
+        top = [
+            p
+            for p in ranked
+            if p.get("venueTier") == "top_venue" and p.get("publicationStatus") == "accepted"
+        ]
+        # Three protected foundations, followed by up to two frontier slots.
+        for _ in range(min(3, target)):
+            if any(p not in chosen for p in ccf_a):
+                take(ccf_a, prioritize_relevance=True)
+            elif any(p not in chosen for p in top):
+                take(top)
+            else:
+                take(classics, foundational=True)
+        recent_needed = max(0, 2 - sum(p in recent for p in chosen))
+        for _ in range(min(recent_needed, max(0, target - len(chosen)))):
+            take(recent)
+        while len(chosen) < target:
+            if any(p not in chosen and distinct(p, chosen) for p in ccf_a):
+                take(ccf_a, prioritize_relevance=True)
+            else:
+                take(ranked)
+        self._selected = chosen
+        remaining = [p for p in ranked if p not in chosen]
+        seen_papers, seen_routes = list(chosen), set(routes)
+
+        def reserve_priority(paper):
+            triage = paper.get("triage", {})
+            direct = triage.get("relevance") == "direct"
+            accepted = paper.get("publicationStatus") == "accepted"
+            tier = paper.get("venueTier")
+            if accepted and direct and tier == "ccf_a":
+                band = 4
+            elif accepted and direct and tier == "top_venue":
+                band = 3
+            elif paper.get("period") in {"classic", "background"} and (
+                direct or bool(paper.get("citationCount"))
+            ):
+                band = 2
+            elif accepted and tier in {"ccf_a", "top_venue"}:
+                band = 1
+            else:
+                band = 0
+            return (
+                distinct(paper, seen_papers),
+                band,
+                bool(paper.get("citationCount")) if band == 2 else True,
+                -triage.get("priority", 5) if band >= 3 else 0,
+                self._rank(paper) + (2.5 if route(paper) not in seen_routes else 0.0),
+            )
+
+        self._reserve = []
+        while remaining:
+            paper = max(remaining, key=reserve_priority)
+            remaining.remove(paper)
+            self._reserve.append(paper)
+            seen_papers.append(paper)
+            seen_routes.add(route(paper))
+        self.coverage["selectedFullTextIds"] = [p["id"] for p in chosen]
+        return "fetch_paper_full_text" if chosen else "finish_papers"
 
     def _fetch_paper_full_text(self):
-        self.current = self._selected.popleft()
-        self._chunks, self._chunk_notes = [], []
-        self._chunk_index = self._chunk_tries = 0
-        self._chunk_error = None
-        self._card = self._review = None
-        self._finding_queue = deque()
-        self._finding_tries = 0
-        self._finding_error = None
-        self._issues = []
-        self._revisions = self._assembly_tries = 0
-        self._budgets = {}
-        self._paper_fatal = False
-        self.workflow._notify("synthesizing")
-        fulltext = fetch_full_text(self.workflow.client, self.current, self.deadline)
-        self.current["fullText"] = fulltext
-        if (
-            fulltext.get("status") != "available"
-            or fulltext.get("coverage") != "complete"
-            or not fulltext.get("identityVerified")
-        ):
-            self._paper_fatal = True
-            return "route_paper_card"
-        self._chunks = make_reading_chunks(fulltext)
-        if not self._chunks:
-            self._paper_fatal = True
-            return "route_paper_card"
-        self._aliases = {
-            f"B{index + 1:03}": block["id"]
-            for index, block in enumerate(
-                block for chunk in self._chunks for block in chunk["blocks"]
-            )
-        }
-        self.current["fullText"]["readingBlockAliases"] = dict(self._aliases)
-        return "read_paper_chunk"
-
-    def _read_paper_chunk(self):
-        chunk = self._chunks[self._chunk_index]
-        self._chunk_tries += 1
-        notes = self._model(
-            CHUNK_PROMPT,
-            {
-                "query": self.workflow.query,
-                "paper": self._metadata(),
-                "chunk": chunk,
-                "validationCorrection": self._chunk_error,
-            },
-            FocusedChunkNotes,
-            f"paper-chunk-{self._chunk_index}",
-            55,
+        self._notify("synthesizing")
+        results = fetch_full_texts_parallel(
+            self.workflow.client,
+            self._selected,
+            self.deadline,
+            reserve_papers=self._reserve,
+            target_count=TARGET_FULL_TEXTS,
+            max_count=MAX_FULL_TEXTS,
         )
-        notes_format = "legacy-findings" if "findings" in notes else "focused-six-categories-v1"
-        notes = normalize_focused_notes(notes, chunk)
-        self._chunk_notes.append(notes)
-        self.review_receipt["readChunks"].append(
-            {
-                "sourceId": self.current["id"],
-                "chunk": self._chunk_index,
-                "characters": chunk["characters"],
-                "sha256": chunk["sha256"],
-                "requestHash": self._last_request_hash,
-                "blockIds": list(notes["coveredBlockIds"]),
-                "notesFormat": notes_format,
-                "noteCount": len(notes["findings"]),
-            }
-        )
-        self._chunk_index += 1
-        self._chunk_tries = 0
-        self._chunk_error = None
-        return (
-            "read_paper_chunk" if self._chunk_index < len(self._chunks) else "assemble_paper_card"
-        )
-
-    def _metadata(self):
-        return {
-            key: self.current[key]
-            for key in ("id", "title", "authors", "publishedAt", "period", "url")
-            if key in self.current
-        }
-
-    def _card_payload(self):
-        return {
-            "query": self.workflow.query,
-            "paper": self._metadata(),
-            "readingScope": self._reading_scope(),
-            "evidenceCatalog": evidence_catalog(self._chunk_notes, self._chunks),
-            "previousCard": self._card,
-            "issues": self._issues,
-        }
-
-    def _reading_scope(self):
-        """Keep full-source access separate from the concise notes in this call."""
-        fulltext = self.current.get("fullText", {})
-        complete = (
-            bool(self._chunks)
-            and self._chunk_index == len(self._chunks)
-            and len(self._chunk_notes) == len(self._chunks)
-            and all(
-                set(notes["coveredBlockIds"]) == {b["id"] for b in chunk["blocks"]}
-                for notes, chunk in zip(self._chunk_notes, self._chunks, strict=True)
-            )
-        )
-        return {
-            "fullTextAcquisition": fulltext.get("status", "unavailable"),
-            "identityVerified": bool(fulltext.get("identityVerified")),
-            "sourceRawSha256": fulltext.get("rawSha256", fulltext.get("sha256")),
-            "textCoverage": "complete"
-            if complete
-            else "partial"
-            if self._chunk_notes
-            else "not_read",
-            "coverageBasis": "all_extracted_text_blocks",
-            "readChunkCount": len(self._chunk_notes),
-            "totalChunkCount": len(self._chunks),
-            "readCharacters": sum(c["characters"] for c in self._chunks[: len(self._chunk_notes)]),
-            "sourceCharacters": sum(c["characters"] for c in self._chunks),
-            "readBlockCount": sum(len(n["coveredBlockIds"]) for n in self._chunk_notes),
-            "totalBlockCount": sum(len(c["blocks"]) for c in self._chunks),
-            "sections": list(
-                dict.fromkeys(
-                    b["section"]
-                    for chunk in self._chunks
-                    for b in chunk["blocks"]
-                    if b.get("section")
-                )
-            ),
-            "notesRepresentation": "representative_findings_after_chunk_reading",
-            "visualReview": "not_performed",
-        }
+        attempted = [p for p in [*self._selected, *self._reserve] if p["id"] in results]
+        succeeded = [
+            p
+            for p in attempted
+            if results[p["id"]].get("status") == "available"
+            and results[p["id"]].get("coverage") == "complete"
+            and results[p["id"]].get("identityVerified")
+        ]
+        for paper in succeeded:
+            paper["fullText"] = results[paper["id"]]
+            enrich_paper_venue_from_fulltext(paper)
+        self._sync_coverage()
+        self._read_targets = succeeded[:MAX_FULL_TEXTS]
+        if len(succeeded) < 3:
+            foundations = [
+                p
+                for p in attempted
+                if p not in succeeded
+                and p.get("period") in {"classic", "background"}
+                and (p.get("summary") or p.get("abstract"))
+            ]
+            foundations.sort(key=self._rank, reverse=True)
+            self._read_targets.extend(foundations[:2])
+        self.coverage["attemptedFullTextIds"] = list(results)
+        return "assemble_paper_card" if self._read_targets else "finish_papers"
 
     def _assemble_paper_card(self):
-        self._assembly_tries += 1
-        draft = self._model(CARD_PROMPT, self._card_payload(), PaperCardDraft, "paper-card", 55)
-        return self._bind_card_selection(draft)
+        self.paper_cards, diagnostics = read_paper_cards_parallel(
+            self._read_targets,
+            self.workflow.query,
+            self.query_plan,
+            self.workflow.model,
+            self.deadline,
+            routing=self._routing,
+        )
+        self.coverage["diagnostics"].extend(diagnostics)
+        self._reading_failures = {d["paper_id"]: d["issues"] for d in diagnostics}
+        self._failed_drafts = {
+            d["paper_id"]: d["failed_draft"]
+            for d in diagnostics
+            if d.get("failed_draft") is not None
+        }
+        self._update_reading_stats(
+            sum(
+                getattr(card, "_json_valid", self.workflow.model is not None)
+                for card in self.paper_cards
+            )
+            + sum(bool(d.get("json_valid")) for d in diagnostics)
+        )
+        self.workflow.paper_cards = self.paper_cards
+        return "review_paper_card"
 
-    def _bind_card_selection(self, draft):
-        catalog = evidence_catalog(self._chunk_notes, self._chunks)
-        self._card = resolve_card_draft(draft, catalog, self._chunks)
-        by_id = {entry["id"]: entry for entry in catalog}
-        self._finding_queue = deque(
-            (index, by_id[entry_id]) for index, entry_id in enumerate(draft["findingIds"])
+    def _update_reading_stats(self, json_valid_count=0):
+        # JSON successes count attempts (initial + revision); accepted cards count papers.
+        self.review_receipt["jsonValidCount"] += json_valid_count
+        self.review_receipt["cardsAcceptedCount"] = sum(
+            self._card_accepted(card) for card in self.paper_cards
         )
-        self._finding_tries = 0
-        self._finding_error = None
-        self._review = None
-        return "draft_paper_finding"
+        self.coverage["readingStats"].update(
+            jsonValidCount=self.review_receipt["jsonValidCount"],
+            cardsAcceptedCount=self.review_receipt["cardsAcceptedCount"],
+        )
 
-    def _draft_paper_finding(self):
-        index, entry = self._finding_queue[0]
-        self._finding_tries += 1
-        block = next(
-            block
-            for chunk in self._chunks
-            for block in chunk["blocks"]
-            if block["id"] == entry["blockId"]
+    @staticmethod
+    def _card_hard_issues(card):
+        issues = list(validate_card_prose(card))
+        if not card.paper_id.strip() or not any(c.isalnum() for c in card.title):
+            issues.append("缺少论文标识或有效题名。")
+        issues.extend(
+            note
+            for note in _audit_card_arithmetic(card)
+            if note not in card.effects_and_limits.limitations
         )
-        quote_start = (
-            (entry["span"] - 1) * 400
-            if entry.get("span") is not None
-            else block["text"].index(entry["quote"])
+        for group in ("problem", "effects_and_limits"):
+            if any(
+                not any(c.isalnum() for c in value)
+                for key, value in getattr(card, group).model_dump().items()
+                if key != "engineering_applicability"
+            ):
+                issues.append(f"{group} 存在空字段，需要根据已提供原文补全。")
+        points = card.method.design_points
+        valid_points = bool(points) and all(
+            any(c.isalnum() for c in value)
+            for point in points
+            for value in point.model_dump().values()
         )
-        context_start = max(0, quote_start - 400)
-        context_end = min(len(block["text"]), quote_start + len(entry["quote"]) + 400)
-        result = self._model(
-            FINDING_PROMPT,
-            {
-                "evidence": entry,
-                "sourceContext": {
-                    "blockId": block["id"],
-                    "start": context_start,
-                    "end": context_end,
-                    "text": block["text"][context_start:context_end],
-                },
-                "validationCorrection": self._finding_error,
-            },
-            PaperFindingText,
-            f"paper-finding-{self._revisions}-{index}",
-            55,
+        if (
+            not any(c.isalnum() for c in card.method.key_idea)
+            or not (any(c.isalnum() for c in card.method.concrete_design) or valid_points)
+            or (points and not valid_points)
+        ):
+            issues.append("method 存在空字段，需要补全 key_idea 与具体设计或有效 design_points。")
+        if not card.route_id.strip() or not (
+            any(c.isalnum() for c in card.effects_and_limits.engineering_applicability)
+            or (
+                any(c.isalnum() for c in card.vllm_relation)
+                and any(c.isalnum() for c in card.ascend_relevance)
+            )
+        ):
+            issues.append("缺少机制路线、vLLM 关系或昇腾适用性分析。")
+        if not card.evidence_refs:
+            issues.append("缺少可回溯的原文证据。")
+        return issues
+
+    @staticmethod
+    def _card_issues(card):
+        issues = PaperSession._card_hard_issues(card)
+        issues.extend(
+            issue
+            for issue in audit_paper_design_abstraction(
+                card.method.key_idea, card.method.concrete_design, card.method.design_points
+            )
+            if not issue.startswith("key_idea:")
         )
-        claim = validate_finding_text(result["claim"], entry)
-        self._card["findings"][index]["claim"] = claim
-        self.review_receipt.setdefault("draftedFindings", []).append(
-            {
-                "sourceId": self.current["id"],
-                "revision": self._revisions,
-                "finding": index,
-                "evidenceId": entry["id"],
-                "blockId": entry["blockId"],
-                "quoteSha256": sha256(entry["quote"].encode("utf-8")).hexdigest(),
-                "claimSha256": sha256(claim.encode("utf-8")).hexdigest(),
-                "requestHash": self._last_request_hash,
-            }
+        if len(card.method.key_idea.strip()) > 100:
+            issues.append("key_idea 过长，请压缩为 1–2 句（≤100 字），仅保留核心洞察。")
+        if len(card.method.design_points) == 1:
+            issues.append("design_points 请按 2–3 个核心挑战组织抽象机制。")
+        for index, point in enumerate(card.method.design_points):
+            if not re.search(r"[\u4e00-\u9fff]", point.title):
+                issues.append(
+                    f"design_points[{index}].title 请改为流畅中文标题，技术英文可放在括号内。"
+                )
+        design_fields = [("concrete_design", card.method.concrete_design)]
+        design_fields.extend(
+            (f"design_points[{index}].{key}", value)
+            for index, point in enumerate(card.method.design_points)
+            for key, value in point.model_dump().items()
         )
-        self._finding_queue.popleft()
-        self._finding_tries = 0
-        self._finding_error = None
-        return "draft_paper_finding" if self._finding_queue else "review_paper_card"
+        for field, text in design_fields:
+            if match := re.search(r"\b\d{2,}\s*/\s*\d{2,}\b", text):
+                issues.append(
+                    f"{field}: 将实验配置 {match[0]} 移至 experimental_conditions，保留抽象机制。"
+                )
+        if re.search(
+            r"\d+(?:\.\d+)?\s*[Kk万]?\s*行\s*(?:Python|C\+\+|CUDA|代码)|"
+            r"\d+(?:\.\d+)?\s*[Kk]?\s+lines?\s+of\s+(?:Python|C\+\+|CUDA|code)",
+            card.effects_and_limits.experimental_conditions,
+            re.I,
+        ):
+            issues.append(
+                "experimental_conditions 请删除代码行数和无关实现栈，仅保留硬件、模型、"
+                "数据集/轨迹、对比基线与负载/SLO 参数。"
+            )
+        if (
+            len(card.effects_and_limits.engineering_applicability.strip())
+            > MAX_ENGINEERING_APPLICABILITY_CHARS
+        ):
+            issues.append(
+                "engineering_applicability 过长，请压缩为 1–2 句"
+                f"（≤{MAX_ENGINEERING_APPLICABILITY_CHARS} 字）。"
+            )
+        return issues
+
+    def _card_accepted(self, card):
+        if self._card_hard_issues(card):
+            return False
+        if card.paper_id in self._retained_soft_ids:
+            return True
+        return card.paper_id not in self._reading_failures and not self._card_issues(card)
 
     def _review_paper_card(self):
-        self.workflow._notify("reviewing")
-        by_id = {block["id"]: block for chunk in self._chunks for block in chunk["blocks"]}
-        ids = {row["blockId"] for row in [*self._card["findings"], *self._card["support"]]}
-        review = self._model(
-            PAPER_REVIEW_PROMPT,
-            {
-                "query": self.workflow.query,
-                "paper": self._metadata(),
-                "readingScope": self._reading_scope(),
-                "card": self._card,
-                "evidence": [by_id[block_id] for block_id in sorted(ids)],
-                "visualLimitations": self.current["fullText"].get("visualLimitations", []),
-            },
-            PaperCardReview,
-            "paper-review-" + str(self._revisions),
-            35,
-            review=True,
-        )
-        review["approved"] &= all(
-            review[key]
-            for key in (
-                "evidenceSupported",
-                "mechanismExplained",
-                "conditionsPreserved",
-                "limitationsPreserved",
+        self._notify("reviewing")
+        self._failed_cards = dict(self._reading_failures)
+        for card in self.paper_cards:
+            issues = self._card_issues(card)
+            if issues:
+                self._failed_cards[card.paper_id] = issues
+                self._failed_drafts[card.paper_id] = card.model_dump(mode="json")
+            self.review_receipt["checks"].append(
+                {
+                    "sourceId": card.paper_id,
+                    "revision": self._revisions,
+                    "approved": not issues,
+                    "issues": issues,
+                    "reviewType": "deterministic",
+                    "arithmeticWarnings": _audit_card_arithmetic(card),
+                }
             )
-        )
-        review["approved"] &= not review["issues"]
-        self._review = review
-        self._issues = list(review["issues"])
-        self.review_receipt["checks"].append(
-            {"sourceId": self.current["id"], "revision": self._revisions, **deepcopy(review)}
-        )
+        self._update_reading_stats()
         return "route_paper_card"
 
     def _route_paper_card(self):
-        if self.current is None:
-            return "finish_papers"
-        approved = bool(self._review and self._review["approved"])
-        if approved:
-            self.current["fullText"]["readStatus"] = "full_text_read"
-            self.current["readingCard"] = {
-                **self._card,
-                "status": "approved",
-                "accessLevel": "full_text_read",
-                "readChunkCount": len(self._chunk_notes),
-                "totalChunkCount": len(self._chunks),
-                "visualLimitations": self.current["fullText"].get("visualLimitations", []),
-            }
-            self.current.update(reading_evidence(self.current["id"], self._card, self._chunks))
-            self.current["evidenceLevel"] = "论文全文文字精读（图像未作视觉复核）"
-        elif not self._paper_fatal and self.deadline.remaining > 12:
-            if self._card is not None and self._revisions < 1:
-                return "revise_paper_card"
-            if self._card is None and self._assembly_tries < 2:
-                return "assemble_paper_card"
-        if not approved:
-            self.current.setdefault("fullText", {})["readStatus"] = (
-                "partial" if self._chunk_notes else "not_read"
-            )
-            self.current["readingCard"] = {
-                "status": "needs_review" if self._card else "unavailable",
-                "accessLevel": "full_text_partial" if self._chunk_notes else "abstract_only",
-                "readChunkCount": len(self._chunk_notes),
-                "totalChunkCount": len(self._chunks),
-                "issues": self._issues,
-            }
-        self.current = None
-        return "fetch_paper_full_text" if self._selected else "finish_papers"
+        for card in self.paper_cards:
+            if (
+                len(card.method.key_idea) > 100
+                or len(card.effects_and_limits.engineering_applicability)
+                > MAX_ENGINEERING_APPLICABILITY_CHARS
+            ):
+                self._failed_cards[card.paper_id] = self._card_issues(card)
+                self._failed_drafts[card.paper_id] = card.model_dump(mode="json")
+        if self._failed_cards and self._revisions < 1 and self.deadline.remaining > 20:
+            return "revise_paper_card"
+        # A bounded repair may fail; keep the best source-bound card if only style remains.
+        for card in self.paper_cards:
+            if card.paper_id in self._failed_cards and not self._card_hard_issues(card):
+                card.method.key_idea = _compact_chinese_prose(card.method.key_idea, 100)
+                card.effects_and_limits.engineering_applicability = _compact_chinese_prose(
+                    card.effects_and_limits.engineering_applicability,
+                    MAX_ENGINEERING_APPLICABILITY_CHARS,
+                )
+                self._retained_soft_ids.add(card.paper_id)
+                self._failed_cards.pop(card.paper_id, None)
+                self._reading_failures.pop(card.paper_id, None)
+                self.review_receipt["checks"].append(
+                    {
+                        "sourceId": card.paper_id,
+                        "revision": self._revisions,
+                        "approved": True,
+                        "reviewType": "deterministic",
+                        "issues": self._card_issues(card),
+                        "retainedWithWarnings": True,
+                    }
+                )
+        self.paper_cards = [
+            card
+            for card in self.paper_cards
+            if card.paper_id not in self._failed_cards and self._card_accepted(card)
+        ]
+        return "finish_papers"
 
     def _revise_paper_card(self):
         self._revisions += 1
-        self.workflow._notify("revising")
-        draft = self._model(
-            PAPER_REVISION_PROMPT, self._card_payload(), PaperCardDraft, "paper-revision", 55
-        )
-        return self._bind_card_selection(draft)
+        self._notify("revising")
+        pool = ThreadPoolExecutor(max_workers=4)
+        pending = {
+            pool.submit(
+                read_paper_card_v2,
+                paper,
+                self.workflow.query,
+                self.query_plan,
+                self.workflow.model,
+                self.deadline,
+                routing=self._routing,
+                card_index=index + 1,
+                issues=self._failed_cards[paper["id"]],
+                previous_card=self._failed_drafts.get(paper["id"]),
+            ): paper
+            for index, paper in enumerate(self._read_targets)
+            if paper["id"] in self._failed_cards
+        }
+        by_id = {card.paper_id: card for card in self.paper_cards}
+        self._reading_failures = dict(self._failed_cards)
+        completed, json_valid_count = set(), 0
+
+        def record_failure(error, paper):
+            diagnostic = _paper_reading_diagnostic(error, paper["id"], stage="revision")
+            self.coverage["diagnostics"].append(diagnostic)
+            self._reading_failures[paper["id"]] = diagnostic["issues"]
+            if diagnostic.get("failed_draft") is not None:
+                self._failed_drafts[paper["id"]] = diagnostic["failed_draft"]
+            return int(diagnostic["json_valid"])
+
+        try:
+            for future in as_completed(pending, timeout=max(0.001, self.deadline.remaining)):
+                paper = pending[future]
+                completed.add(paper["id"])
+                try:
+                    card = future.result()
+                    previous = by_id.get(paper["id"])
+                    if (
+                        previous is None
+                        or self._card_hard_issues(previous)
+                        or not self._card_hard_issues(card)
+                    ):
+                        by_id[paper["id"]] = card
+                    json_valid_count += bool(
+                        getattr(card, "_json_valid", self.workflow.model is not None)
+                    )
+                    self._reading_failures.pop(paper["id"], None)
+                    self._failed_drafts.pop(paper["id"], None)
+                except Exception as error:
+                    json_valid_count += record_failure(error, paper)
+        except TimeoutError:
+            pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        for paper in pending.values():
+            if paper["id"] not in completed:
+                record_failure(TimeoutError("Paper revision deadline exhausted"), paper)
+        self.paper_cards = [by_id[p["id"]] for p in self._read_targets if p["id"] in by_id]
+        self._update_reading_stats(json_valid_count)
+        return "review_paper_card"
 
     def _finish_papers(self):
-        if self.current is not None and "readingCard" not in self.current:
-            self.current.setdefault("fullText", {})["readStatus"] = (
-                "partial" if self._chunk_notes else "not_read"
+        self.paper_cards = [
+            card
+            for card in self.paper_cards
+            if card.paper_id not in self._failed_cards and self._card_accepted(card)
+        ]
+        cards = {card.paper_id: card for card in self.paper_cards}
+        self.unread_paper_index = build_unread_paper_index(self.papers, set(cards))
+        for paper in self.papers:
+            card = cards.get(paper["id"])
+            if card is None:
+                continue
+            legacy = paper_card_to_legacy_reading_card(card)
+            paper["readingCardV2"] = legacy.pop("readingCardV2")
+            paper["readingCard"] = legacy
+            paper["evidenceSegments"] = [
+                {
+                    "id": ref.ref_id,
+                    "blockId": ref.block_id,
+                    "section": ref.section,
+                    "text": ref.quote_excerpt,
+                }
+                for ref in card.evidence_refs
+            ]
+            paper["evidenceText"] = "\n\n".join(ref.quote_excerpt for ref in card.evidence_refs)
+            paper["evidenceLevel"] = (
+                "论文全文阅读（图表未视觉核验）"
+                if card.read_depth == "fulltext"
+                else "论文摘要级阅读"
             )
-            self.current["readingCard"] = {
-                "status": "unavailable",
-                "accessLevel": "full_text_partial" if self._chunk_notes else "abstract_only",
-                "readChunkCount": len(self._chunk_notes),
-                "totalChunkCount": len(self._chunks),
-            }
-        for period in self._queues:
-            queried = [q for q in self.coverage["queries"] if q.get("period") == period]
-            papers = [p for p in self.papers if p["period"] == period]
+            paper.setdefault("fullText", {})["readStatus"] = (
+                "full_text_read" if card.read_depth == "fulltext" else "abstract_only"
+            )
+        read_count = sum(c.read_depth == "fulltext" for c in self.paper_cards)
+        self.retrieval_coverage.academic_classic_fetched = len(self._classic_ids)
+        self.retrieval_coverage.academic_recent_fetched = len(self._recent_ids)
+        self.retrieval_coverage.fulltext_read_count = read_count
+        self._sync_coverage()
+        notes = [
+            "经典文献以 OpenAlex 为主检索；近期优先按 arXiv 首次提交日期检索，失败时按 OpenAlex 发表日期补查，实际窗口见回执；引文数不代表相关性。",
+            "全文不可达的候选文献保留在摘要卡或未读索引中；未进行图表视觉核验。",
+        ]
+        self.retrieval_coverage.notes = list(
+            dict.fromkeys([*self.retrieval_coverage.notes, *notes])
+        )
+        self.workflow.papers = self._accepted()
+        for period in ("recent", "background"):
+            papers = [
+                p for p in self.papers if (p.get("period") == "recent") == (period == "recent")
+            ]
             accepted = self._accepted(period)
-            read = [p for p in accepted if p.get("readingCard", {}).get("status") == "approved"]
             self.coverage[period] = {
                 "fetched": len(papers),
                 "accepted": len(accepted),
-                "fullTextRead": len(read),
-                "status": "available"
-                if accepted
-                else "pending_triage"
-                if any(p["id"] not in self._triaged_ids for p in papers)
-                else "empty_after_supplement"
-                if queried and any(q["status"] != "unavailable" for q in queried)
-                else "unavailable",
+                "fullTextRead": sum(
+                    p["id"] in cards and cards[p["id"]].read_depth == "fulltext" for p in accepted
+                ),
+                "status": "available" if accepted else "unavailable",
             }
-        self.workflow.papers = self._accepted()
         self.coverage["candidates"] = [
             {
-                key: paper[key]
+                key: p[key]
                 for key in (
                     "id",
+                    "arxivId",
                     "title",
                     "authors",
                     "url",
-                    "publishedAt",
-                    "arxivId",
-                    "version",
-                    "updatedAt",
-                    "pdfUrl",
-                    "metadataVerified",
                     "period",
-                    "summary",
+                    "venueOrYear",
+                    "venueName",
+                    "venueTier",
+                    "publicationStatus",
+                    "citationCount",
                     "triage",
                 )
-                if key in paper
+                if key in p
             }
-            for paper in self.papers
+            for p in self.papers
         ]
-        read_count = sum(
-            p.get("readingCard", {}).get("status") == "approved" for p in self.workflow.papers
-        )
-        selected = self.coverage.get("selectedFullTextIds", [])
-        self.review_receipt["status"] = (
-            "approved"
-            if read_count and read_count == len(selected)
-            else "needs_review"
-            if read_count
-            else "unavailable"
-        )
         self.coverage["status"] = (
             "complete"
-            if all(self.coverage[p]["accepted"] for p in self._queues)
-            and all(q["status"] == "complete" for q in self.coverage["queries"])
-            and not self._aborted
+            if self._accepted("recent") and self._accepted("background") and not self._aborted
             else "limited"
         )
-        self.workflow.coverage["sources"].append(
-            {
-                "source": "arXiv",
-                "status": self.coverage["status"],
-                "returned": len(self.workflow.papers),
-                "note": "近期论文与早于窗口的背景文献分开检索；全文阅读状态独立验收。",
-                "queries": [
-                    {
-                        "query": q.get("expression", ""),
-                        "returned": q.get("returned", 0),
-                        "status": q["status"],
-                        "period": q.get("period"),
-                    }
-                    for q in self.coverage["queries"]
-                ],
-            }
-        )
+        self.review_receipt["status"] = "approved" if self.paper_cards else "unavailable"
+        self.review_receipt["fullTextReadCount"] = read_count
+        self.review_receipt["abstractOnlyCount"] = len(self.paper_cards) - read_count
+        self._update_reading_stats()
+        self._sync()
+        sources = self.workflow.coverage.setdefault("sources", [])
+        for source in ("OpenAlex", "Crossref", "arXiv"):
+            receipts = [r for r in self.coverage["queries"] if r.get("source") == source]
+            sources.append(
+                {
+                    "source": source,
+                    "status": "available"
+                    if any(r.get("status") in {"complete", "limited"} for r in receipts)
+                    else "unavailable",
+                    "returned": sum(r.get("returned", 0) for r in receipts),
+                    "note": "按技术相关性检索；全文阅读数量与未读候选分别记录。",
+                }
+            )
         return "collect_evidence"
