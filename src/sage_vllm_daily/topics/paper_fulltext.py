@@ -17,9 +17,12 @@ import time
 import unicodedata
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from html.parser import HTMLParser
 from pathlib import Path
+from threading import BoundedSemaphore, Lock
 from urllib.parse import urljoin, urlsplit
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -28,7 +31,8 @@ MAX_PAGES = 48
 MAX_TEXT_CHARS = 180000
 MAX_BLOCK_CHARS = 4000
 MAX_BLOCKS = 96
-MAX_FETCH_SECONDS = 20
+MAX_FETCH_SECONDS = 45
+ARXIV_FULLTEXT_INTERVAL_SECONDS = 3.0
 MAX_REDIRECTS = 2
 MIN_TEXT_CHARS = 300
 PDF_MEMORY_BYTES = 512 * 1024 * 1024
@@ -47,8 +51,14 @@ class _Problem(Exception):
 
 
 class _Budget:
-    def __init__(self, deadline):
+    def __init__(self, deadline, *, cancel_event=None, on_progress=None):
         self.deadline = deadline
+        self.cancel_event = (
+            cancel_event if cancel_event is not None else getattr(deadline, "cancel_event", None)
+        )
+        self.on_progress = (
+            on_progress if on_progress is not None else getattr(deadline, "on_progress", None)
+        )
         self.expires = time.monotonic() + min(MAX_FETCH_SECONDS, max(0, deadline.remaining))
         self.downloaded = 0
 
@@ -57,6 +67,8 @@ class _Budget:
         return max(0, min(self.expires - time.monotonic(), self.deadline.remaining))
 
     def check(self):
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise _Problem("cancelled", fatal=True)
         if self.remaining <= 0:
             raise _Problem("time_limit", fatal=True)
 
@@ -641,83 +653,198 @@ def _safe_url(url, kind, pinned):
     )
 
 
+_HOST_LOCK = Lock()
+_HOSTS = {}
+_MOCK_HOSTS = WeakKeyDictionary()
+
+
+def _host_state(client, url):
+    hostname = urlsplit(url).hostname or ""
+    arxiv = hostname == "arxiv.org" or hostname.endswith(".arxiv.org")
+    with _HOST_LOCK:
+        hosts = (
+            _MOCK_HOSTS.setdefault(client, {})
+            if isinstance(getattr(client, "_transport", None), httpx.MockTransport)
+            else _HOSTS
+        )
+        return hosts.setdefault(
+            hostname,
+            {
+                "semaphore": BoundedSemaphore(1 if arxiv else 2),
+                "lock": Lock(),
+                "last": None,
+                "retry_at": 0.0,
+                "arxiv": arxiv,
+            },
+        )
+
+
+def _fetch_wait(seconds, budget, waiting_for):
+    from .paper_search import _wait_with_heartbeat
+    from .verification import ResearchDeadline
+
+    try:
+        _wait_with_heartbeat(
+            seconds,
+            budget,
+            cancel_event=budget.cancel_event,
+            on_progress=budget.on_progress,
+            waiting_for=waiting_for,
+        )
+    except ResearchDeadline:
+        budget.check()
+        raise _Problem("time_limit", fatal=True) from None
+
+
+@contextmanager
+def _host_slot(client, url, budget):
+    host = _host_state(client, url)
+    last_heartbeat = time.monotonic()
+    while True:
+        budget.check()
+        if host["semaphore"].acquire(timeout=min(0.25, budget.remaining)):
+            break
+        if budget.on_progress is not None and time.monotonic() - last_heartbeat >= 10:
+            budget.on_progress({"stage": "fetching_fulltext", "waitingFor": "host_slot"})
+            last_heartbeat = time.monotonic()
+    try:
+        mock = isinstance(getattr(client, "_transport", None), httpx.MockTransport)
+        interval = ARXIV_FULLTEXT_INTERVAL_SECONDS if host["arxiv"] and not mock else 0.0
+        while True:
+            with host["lock"]:
+                pacing = (host["last"] + interval) if host["last"] is not None else 0.0
+                wait_until = max(pacing, host["retry_at"])
+            delay = wait_until - time.monotonic()
+            if delay > 0:
+                _fetch_wait(delay, budget, "fulltext_host")
+            with host["lock"]:
+                if host["retry_at"] <= wait_until:
+                    break
+        budget.check()
+        with host["lock"]:
+            host["last"] = time.monotonic()
+        yield
+    finally:
+        host["semaphore"].release()
+
+
 def _download(client, canonical, kind, pinned, budget, *, url_validator=None):
+    for attempt in range(2):
+        try:
+            return _download_once(
+                client, canonical, kind, pinned, budget, url_validator=url_validator
+            )
+        except _Problem as problem:
+            if problem.code != "http_429" or attempt:
+                raise
+            delay = problem.details["retryAfter"]
+            if budget.remaining <= delay + 2.0 or (
+                budget.cancel_event is not None and budget.cancel_event.is_set()
+            ):
+                raise
+            _fetch_wait(delay, budget, "fulltext_rate_limit")
+            # Clear only the cooldown paid by this attempt, never a later 429.
+            host = problem.retry_host
+            with host["lock"]:
+                if host["retry_at"] <= problem.retry_at:
+                    host["retry_at"] = 0.0
+
+
+def _download_once(client, canonical, kind, pinned, budget, *, url_validator=None):
     safe = url_validator or (lambda url: _safe_url(url, kind, pinned))
     current = canonical
     for _ in range(MAX_REDIRECTS + 1):
         budget.check()
         if not safe(current):
             raise _Problem("unsafe_redirect", fatal=True)
-        seconds = min(12.0, budget.remaining)
-        request = httpx.Request(
-            "GET",
-            current,
-            headers={
-                "Accept": "text/html,application/xhtml+xml"
-                if kind == "html"
-                else "application/pdf",
-                "Accept-Encoding": "identity",
-                "User-Agent": "auto-research-report/2.0 (paper full-text)",
-            },
-            extensions={
-                "timeout": {"connect": seconds, "read": seconds, "write": seconds, "pool": seconds}
-            },
-        )
-        try:
-            response = client.send(request, stream=True, follow_redirects=False, auth=None)
-        except httpx.InvalidURL:
-            # httpx validates a redirect's next request even when automatic
-            # following is disabled; malformed Location values remain fatal.
-            raise _Problem("unsafe_redirect", fatal=True) from None
-        except httpx.RemoteProtocolError as error:
-            if "location" in str(error).casefold():
+        with _host_slot(client, current, budget):
+            seconds = min(12.0, budget.remaining)
+            request = httpx.Request(
+                "GET",
+                current,
+                headers={
+                    "Accept": "text/html,application/xhtml+xml"
+                    if kind == "html"
+                    else "application/pdf",
+                    "Accept-Encoding": "identity",
+                    "User-Agent": "auto-research-report/2.0 (paper full-text)",
+                },
+                extensions={
+                    "timeout": {
+                        "connect": seconds,
+                        "read": seconds,
+                        "write": seconds,
+                        "pool": seconds,
+                    }
+                },
+            )
+            try:
+                response = client.send(request, stream=True, follow_redirects=False, auth=None)
+            except httpx.InvalidURL:
+                # httpx validates a redirect's next request even when automatic
+                # following is disabled; malformed Location values remain fatal.
                 raise _Problem("unsafe_redirect", fatal=True) from None
-            raise
-        try:
-            if response.status_code in {301, 302, 303, 307, 308}:
-                current = urljoin(current, response.headers.get("location", ""))
-                if not safe(current):
-                    raise _Problem("unsafe_redirect", fatal=True)
-                continue
-            if response.status_code != 200:
-                raise _Problem(
-                    f"http_{response.status_code}", fatal=response.status_code in {401, 403, 429}
-                )
-            length = response.headers.get("content-length")
-            if length and length.isdigit() and int(length) > MAX_BYTES - budget.downloaded:
-                raise _Problem("byte_limit", coverage="partial", rawBytes=0, rawComplete=False)
-            parts, total = [], 0
-            for part in response.iter_bytes(chunk_size=65536):
-                budget.check()
-                total += len(part)
-                budget.downloaded += len(part)
-                if budget.downloaded > MAX_BYTES:
+            except httpx.RemoteProtocolError as error:
+                if "location" in str(error).casefold():
+                    raise _Problem("unsafe_redirect", fatal=True) from None
+                raise
+            try:
+                if response.status_code in {301, 302, 303, 307, 308}:
+                    current = urljoin(current, response.headers.get("location", ""))
+                    if not safe(current):
+                        raise _Problem("unsafe_redirect", fatal=True)
+                    continue
+                if response.status_code == 429:
+                    from .paper_search import _retry_after_seconds
+
+                    delay = _retry_after_seconds(response.headers.get("Retry-After"), 2.0)
+                    host = _host_state(client, current)
+                    with host["lock"]:
+                        host["retry_at"] = max(host["retry_at"], time.monotonic() + delay)
+                        retry_at = host["retry_at"]
+                    problem = _Problem("http_429", fatal=True, retryAfter=delay)
+                    problem.retry_host, problem.retry_at = host, retry_at
+                    raise problem
+                if response.status_code != 200:
                     raise _Problem(
-                        "byte_limit", coverage="partial", rawBytes=total, rawComplete=False
+                        f"http_{response.status_code}",
+                        fatal=response.status_code in {401, 403, 429},
                     )
-                parts.append(part)
-            raw = b"".join(parts)
-            if not raw:
-                raise _Problem("empty_response")
-            if (
-                length
-                and length.isdigit()
-                and not response.headers.get("content-encoding")
-                and int(length) != total
-            ):
-                raise _Problem(
-                    "truncated_response", coverage="partial", rawBytes=total, rawComplete=False
-                )
-            budget.check()
-            return raw, current
-        finally:
-            response.close()
+                length = response.headers.get("content-length")
+                if length and length.isdigit() and int(length) > MAX_BYTES - budget.downloaded:
+                    raise _Problem("byte_limit", coverage="partial", rawBytes=0, rawComplete=False)
+                parts, total = [], 0
+                for part in response.iter_bytes(chunk_size=65536):
+                    budget.check()
+                    total += len(part)
+                    budget.downloaded += len(part)
+                    if budget.downloaded > MAX_BYTES:
+                        raise _Problem(
+                            "byte_limit", coverage="partial", rawBytes=total, rawComplete=False
+                        )
+                    parts.append(part)
+                raw = b"".join(parts)
+                if not raw:
+                    raise _Problem("empty_response")
+                if (
+                    length
+                    and length.isdigit()
+                    and not response.headers.get("content-encoding")
+                    and int(length) != total
+                ):
+                    raise _Problem(
+                        "truncated_response", coverage="partial", rawBytes=total, rawComplete=False
+                    )
+                budget.check()
+                return raw, current
+            finally:
+                response.close()
     raise _Problem("redirect_limit", fatal=True)
 
 
-def fetch_full_text(client, paper, deadline):
+def fetch_full_text(client, paper, deadline, *, cancel_event=None, on_progress=None):
     """Fetch one canonical version; return bounded, auditable extraction data."""
-    budget = _Budget(deadline)
+    budget = _Budget(deadline, cancel_event=cancel_event, on_progress=on_progress)
     result = {
         "status": "unavailable",
         "coverage": "none",
@@ -911,9 +1038,11 @@ def _safe_public_pdf_url(url):
         return False
 
 
-def fetch_paper_full_text_v2(client: httpx.Client, paper: dict, deadline) -> dict:
+def fetch_paper_full_text_v2(
+    client: httpx.Client, paper: dict, deadline, *, cancel_event=None, on_progress=None
+) -> dict:
     """Read pinned arXiv first; allow unpinned identity or title-verified public OA."""
-    budget = _Budget(deadline)
+    budget = _Budget(deadline, cancel_event=cancel_event, on_progress=on_progress)
     result = _unavailable_v2("no_fulltext_location")
     value = paper.get("arxivId")
     match = IDENTITY.fullmatch(value) if isinstance(value, str) else None
@@ -939,6 +1068,8 @@ def fetch_paper_full_text_v2(client: httpx.Client, paper: dict, deadline) -> dic
             "http_401",
             "http_403",
             "http_429",
+            "cancelled",
+            "time_limit",
         }:
             return result
         pinned = base + (match["version"] or str(paper.get("version")))
@@ -1042,54 +1173,117 @@ def fetch_full_texts_parallel(
     deadline,
     *,
     reserve_papers: Sequence[dict] = (),
-    target_count: int = 6,
-    max_count: int = 8,
+    target_count: int | None = None,
+    max_count: int | None = None,
     max_workers: int = 4,
+    cancel_event=None,
+    on_progress=None,
 ) -> dict[str, dict]:
-    """Attach every attempted result, including failures, with bounded reserve backfill."""
+    """Fetch all selections by default; explicit limits retain legacy backfill."""
     results = {}
-    cap = max(0, min(8, max_count))
+    uncapped = target_count is None and max_count is None
+    cap = None if uncapped else max(0, min(8, 8 if max_count is None else max_count))
     selected = list({p["id"]: p for p in selected_papers}.values())[:cap]
     reserve = list(
         {p["id"]: p for p in reserve_papers if p["id"] not in {s["id"] for s in selected}}.values()
     )
-    target = max(0, min(target_count, cap, len(selected) + len(reserve)))
-    attempt_limit = cap * 2
+    target = (
+        len(selected)
+        if uncapped
+        else max(
+            0, min(6 if target_count is None else target_count, cap, len(selected) + len(reserve))
+        )
+    )
+    attempt_limit = len(selected) if uncapped else cap * 2
+    workers = max(1, min(8, max_workers))
+    fetched = failed = 0
+
+    def stopped():
+        return deadline.remaining <= 0 or (cancel_event is not None and cancel_event.is_set())
+
+    def attach(paper, result):
+        nonlocal fetched, failed
+        results[paper["id"]] = result
+        paper["fullText"] = result
+        success = (
+            result.get("status") == "available"
+            and result.get("coverage") == "complete"
+            and bool(result.get("identityVerified"))
+        )
+        fetched += int(success)
+        failed += int(not success)
+        if on_progress is not None:
+            on_progress(
+                {
+                    "stage": "fetching_fulltext",
+                    "papersFulltextFetched": fetched,
+                    "papersFulltextFailed": failed,
+                }
+            )
 
     def fetch_batch(batch):
-        pool = ThreadPoolExecutor(max_workers=max(1, min(8, max_workers)))
-        pending = {
-            pool.submit(fetch_paper_full_text_v2, client, paper, deadline): paper for paper in batch
-        }
+        pool = ThreadPoolExecutor(max_workers=workers)
+        pending, remaining = {}, iter(batch)
+        heartbeat = time.monotonic()
         try:
-            for future in as_completed(pending, timeout=max(0.001, deadline.remaining)):
-                paper = pending[future]
+            while not stopped():
+                while len(pending) < 2 * workers and not stopped():
+                    paper = next(remaining, None)
+                    if paper is None:
+                        break
+                    kwargs = {}
+                    if cancel_event is not None:
+                        kwargs["cancel_event"] = cancel_event
+                    if on_progress is not None:
+                        kwargs["on_progress"] = on_progress
+                    pending[
+                        pool.submit(fetch_paper_full_text_v2, client, paper, deadline, **kwargs)
+                    ] = paper
+                if not pending:
+                    break
+                try:
+                    future = next(as_completed(pending, timeout=min(0.25, deadline.remaining)))
+                except TimeoutError:
+                    if on_progress is not None and time.monotonic() - heartbeat >= 10:
+                        on_progress(
+                            {
+                                "stage": "fetching_fulltext",
+                                "papersFulltextFetched": fetched,
+                                "papersFulltextFailed": failed,
+                                "waitingFor": "fulltext_workers",
+                            }
+                        )
+                        heartbeat = time.monotonic()
+                    continue
+                paper = pending.pop(future)
                 try:
                     result = future.result()
                 except Exception as error:
-                    # Isolate a failed downloader/parser; never lose the candidate.
                     result = _unavailable_v2("fetch_failed")
                     result["errorType"] = type(error).__name__
-                results[paper["id"]] = result
-                paper["fullText"] = result
-        except TimeoutError:
-            pass
+                attach(paper, result)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
         for paper in batch:
             if paper["id"] not in results:
-                results[paper["id"]] = _unavailable_v2("time_limit")
-                paper["fullText"] = results[paper["id"]]
+                attach(
+                    paper,
+                    _unavailable_v2(
+                        "cancelled"
+                        if cancel_event is not None and cancel_event.is_set()
+                        else "time_limit"
+                    ),
+                )
 
     fetch_batch(selected)
-    while reserve and len(results) < attempt_limit and deadline.remaining > 15:
-        successes = sum(
-            r.get("status") == "available"
-            and r.get("coverage") == "complete"
-            and bool(r.get("identityVerified"))
-            for r in results.values()
-        )
-        shortfall = min(target - successes, attempt_limit - len(results))
+    while (
+        not uncapped
+        and reserve
+        and len(results) < attempt_limit
+        and deadline.remaining > 15
+        and not stopped()
+    ):
+        shortfall = min(target - fetched, attempt_limit - len(results))
         if shortfall <= 0:
             break
         batch, reserve = reserve[:shortfall], reserve[shortfall:]

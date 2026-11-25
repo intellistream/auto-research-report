@@ -463,11 +463,32 @@ def test_background_is_strictly_before_start_even_when_revised_recently():
 
 
 def test_one_page_and_twelve_candidate_limit_are_explicit_not_exhaustive():
-    raw = atom([entry(f"2611.{index:05}v1") for index in range(24)], total=70)
-    papers, receipt, requests = fetch(raw)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        offset = int(request.url.params.get("start", 0))
+        return httpx.Response(
+            200,
+            content=atom(
+                [entry(f"2611.{index:05}v1") for index in range(offset, min(70, offset + 24))],
+                total=70,
+                start=offset,
+            ),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        papers, receipt = search_papers(
+            client, SPEC, START, END, "recent", Deadline(20), limit=12, max_pages=1
+        )
     assert len(requests) == 1 and len(papers) == 12
     assert receipt["status"] == "limited"
     assert (receipt["total"], receipt["candidateCount"], receipt["returned"]) == (70, 24, 12)
+    requests.clear()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        papers, receipt = search_papers(client, SPEC, START, END, "recent", Deadline(20))
+    assert len(requests) == 3 and len(papers) == 70
+    assert receipt["recallComplete"] is True
 
 
 @pytest.mark.parametrize(

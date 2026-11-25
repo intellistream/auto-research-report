@@ -275,7 +275,7 @@ def simple_search(monkeypatch, papers=None, *, document=None, failed_ids=(), pat
         return [
             {
                 "sourceId": p["id"],
-                "relevance": "excluded" if p.get("excluded") else "related",
+                "relevance": "excluded" if p.get("excluded") else "direct",
                 "reason": "同名缩写实际指语言标注，应排除。"
                 if p.get("excluded")
                 else "执行图重放机制相关。",
@@ -296,7 +296,7 @@ def simple_search(monkeypatch, papers=None, *, document=None, failed_ids=(), pat
             "querySpec": spec,
         }
 
-    def fetch(client, paper, deadline):
+    def fetch(client, paper, deadline, **kwargs):
         observed.fetches.append(paper["id"])
         if paper["id"] in failed_ids:
             return fulltext(paper, status="unavailable", coverage="none", blocks=[])
@@ -443,7 +443,7 @@ def test_abort_defers_finalization_and_never_approves_invalid_partial_cards(monk
 def test_expired_session_step_records_deadline_and_finalizes_without_reading(monkeypatch, pending):
     observed = simple_search(monkeypatch)
     with model_client(card_response) as (model, calls):
-        session = PaperSession(state(model), Deadline(100))
+        session = PaperSession(state(model), Deadline(100), uncapped=False)
         drive(session, until=pending)
         session.deadline.expires = 0
         assert session.step(pending) == "finish_papers"
@@ -541,7 +541,7 @@ def test_failed_selected_fulltexts_backfill_from_reserves_to_six(monkeypatch):
     failed = set()
     observed = simple_search(monkeypatch, papers, failed_ids=failed)
     with model_client(card_response) as (model, _):
-        session = PaperSession(state(model), Deadline(120))
+        session = PaperSession(state(model), Deadline(120), uncapped=False)
         drive(session, until="fetch_paper_full_text")
         selected = set(session.coverage["selectedFullTextIds"])
         failed.update(p["id"] for p in session._selected[:2])
@@ -562,7 +562,7 @@ def test_foundational_classics_fall_back_to_abstracts_when_fewer_than_three_full
     failed = {p["id"] for p in papers[:2]}
     simple_search(monkeypatch, papers, failed_ids=failed)
     with model_client(card_response) as (model, _):
-        session = PaperSession(state(model), Deadline(100))
+        session = PaperSession(state(model), Deadline(100), uncapped=False)
         drive(session)
     depths = {c.paper_id: c.read_depth for c in session.paper_cards}
     assert depths == {**dict.fromkeys(failed, "abstract_only"), papers[2]["id"]: "fulltext"}
@@ -583,7 +583,7 @@ def test_excluded_candidates_keep_metadata_and_reason_but_never_enter_read_or_un
     excluded = {**metadata(99), "excluded": True, "title": "Language annotation at ACL"}
     observed = simple_search(monkeypatch, [*papers, excluded])
     with model_client(card_response) as (model, _):
-        session = PaperSession(state(model), Deadline(120))
+        session = PaperSession(state(model), Deadline(120), uncapped=False)
         drive(session)
     assert excluded["id"] not in observed.fetches
     assert excluded["id"] not in session.coverage["selectedFullTextIds"]
@@ -619,7 +619,7 @@ def test_excluded_candidates_keep_metadata_and_reason_but_never_enter_read_or_un
 @pytest.mark.parametrize("accepted", [0, 1, 2])
 def test_insufficient_accepted_papers_trigger_exactly_one_bounded_supplement(monkeypatch, accepted):
     observed = simple_search(monkeypatch, [metadata(n) for n in range(accepted)])
-    session = PaperSession(state(), Deadline(100))
+    session = PaperSession(state(), Deadline(100), uncapped=False)
     counts = Counter(drive(session))
     assert counts["plan_paper_supplement"] == counts["fetch_paper_supplement"] == 1
     assert counts["triage_papers"] == counts["assess_paper_coverage"] == 2
@@ -911,6 +911,8 @@ def native_controller(monkeypatch, model, *, expire=None):
     rows = [pr_source(301)]
     workflow = pr_workflow(rows)
     workflow.query, workflow.start, workflow.end, workflow.model = "ACL Graph", START, END, model
+    # This graph fixture exercises the legacy paper-only deadline and direct PR reader.
+    workflow.uncapped_mode = False
     workflow.coverage["searchTerms"] = ["ACL Graph"]
     deadline, calls = Deadline(200), Counter()
     if expire == "root_before_construction":

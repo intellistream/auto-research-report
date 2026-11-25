@@ -3,22 +3,27 @@
 import math
 import re
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import httpx
 
-from sage_vllm_daily.agents.harness import HarnessError
+from sage_vllm_daily.agents.harness import HarnessCancelled, HarnessError
 
 from .paper_fulltext import fetch_full_texts_parallel
 from .paper_reading import (
     _audit_card_arithmetic,
+    _bounded_completed,
+    _check_work,
     _paper_reading_diagnostic,
+    _progress,
+    _supported_kwargs,
+    _work_stop_reason,
     build_unread_paper_index,
     paper_card_to_legacy_reading_card,
     read_paper_card_v2,
     read_paper_cards_parallel,
     strip_prose_artifacts,
     validate_card_prose,
+    verify_secondary_papers_parallel,
 )
 from .paper_search import (
     _dedupe_papers,
@@ -38,10 +43,13 @@ from .paper_search import (
 )
 from .report_schema import (
     MAX_ENGINEERING_APPLICABILITY_CHARS,
+    ExcludedEvidenceItem,
     PaperReadingCard,
     QueryPlan,
     RetrievalCoverageSummary,
+    SecondaryPaperItem,
     UnreadPaperIndexItem,
+    VerificationIssueItem,
     audit_paper_design_abstraction,
 )
 from .verification import Deadline, ResearchDeadline, failure_diagnostic
@@ -118,6 +126,45 @@ def _same_paper_family(a, b):
     )
 
 
+def _canonical_work_groups(papers):
+    """Join exact DOI/arXiv/title identities, including transitive duplicate records."""
+    parents, keys = list(range(len(papers))), {}
+
+    def root(index):
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    for index, paper in enumerate(papers):
+        doi = re.sub(
+            r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)",
+            "",
+            str(paper.get("doi") or paper.get("DOI") or "").strip().casefold(),
+        )
+        arxiv = re.sub(
+            r"^(?:https?://(?:export\.)?arxiv\.org/(?:abs|pdf)/|arxiv:)",
+            "",
+            str(paper.get("arxivId") or "").strip().casefold(),
+        )
+        arxiv = re.sub(r"v\d+(?:\.pdf)?$", "", arxiv)
+        title = "".join(
+            c
+            for c in unicodedata.normalize("NFKC", str(paper.get("title") or "")).casefold()
+            if c.isalnum()
+        )
+        for key in (("doi", doi), ("arxiv", arxiv), ("title", title)):
+            if not key[1]:
+                continue
+            if key in keys:
+                parents[root(index)] = root(keys[key])
+            keys[key] = index
+    groups = {}
+    for index, paper in enumerate(papers):
+        groups.setdefault(root(index), []).append(paper)
+    return list(groups.values())
+
+
 PAPER_ACTIONS = frozenset(
     {
         "plan_paper_search",
@@ -181,10 +228,28 @@ class PaperSession:
 
     enabled = True
 
-    def __init__(self, workflow, deadline):
+    def __init__(
+        self, workflow, deadline, *, uncapped: bool | None = None, max_full_texts: int | None = None
+    ):
         self.workflow = workflow
-        self.deadline = Deadline(max(0.001, min(PAPER_SECONDS, deadline.remaining)))
+        self._uncapped = (
+            bool(uncapped)
+            if uncapped is not None
+            else (max_full_texts is None and getattr(workflow, "uncapped_mode", True))
+        )
+        self._cap = max_full_texts or MAX_FULL_TEXTS
+        self.deadline = (
+            deadline
+            if self._uncapped
+            else Deadline(max(0.001, min(PAPER_SECONDS, deadline.remaining)))
+        )
         self.deadline.expires = min(self.deadline.expires, deadline.expires)
+        self.cancel_event = getattr(workflow, "cancel_event", None)
+        self.on_progress = getattr(workflow, "on_progress", None)
+        self.secondary_papers: list[SecondaryPaperItem] = []
+        self.excluded_papers: list[ExcludedEvidenceItem] = []
+        self.verification_issues: list[VerificationIssueItem] = []
+        self.stop_reason: str | None = None
         self.next_action = "plan_paper_search"
         prior_plan = getattr(workflow, "query_plan", None)
         self.query_plan: QueryPlan | None = (
@@ -200,7 +265,7 @@ class PaperSession:
             "supplementRounds": [],
             "decisions": [],
             "diagnostics": [],
-            "maxFullTexts": MAX_FULL_TEXTS,
+            "maxFullTexts": None if self._uncapped else self._cap,
             "recentWindow": {"start": workflow.start.isoformat(), "end": workflow.end.isoformat()},
         }
         self.review_receipt = {
@@ -214,6 +279,9 @@ class PaperSession:
         self.plan = {}
         self._queues = {"recent": [], "background": []}
         self._selected, self._reserve, self._read_targets = [], [], []
+        self._secondary_targets = []
+        self._selection_done = False
+        self._venue_enriched_ids = set()
         self._triaged_ids = set()
         self._classic_ids, self._recent_ids = set(), set()
         self._fetched = {"classic": [], "recent": []}
@@ -245,6 +313,34 @@ class PaperSession:
         if notify:
             notify(status)
 
+    def _emit(self, event=None, **counts):
+        event = {**(event or {}), **counts}
+        emit = getattr(self.workflow, "_emit_progress", None)
+        if emit:
+            emit(**event)
+        else:
+            _progress(self.on_progress, **event)
+
+    def _options(self, function, **kwargs):
+        return _supported_kwargs(
+            function, cancel_event=self.cancel_event, on_progress=self._emit, **kwargs
+        )
+
+    def _issue(self, paper, stage, reason):
+        if not any(
+            item.source_id == paper["id"] and item.stage == stage
+            for item in self.verification_issues
+        ):
+            self.verification_issues.append(
+                VerificationIssueItem(
+                    source_id=paper["id"],
+                    source_type="paper",
+                    stage=stage,
+                    reason=reason,
+                    retryable=True,
+                )
+            )
+
     def _sync(self):
         self._sync_coverage()
         # Other lanes may update these counters between actions. Never reset them.
@@ -265,6 +361,13 @@ class PaperSession:
             ):
                 data[field] = max(data[field], getattr(previous, field))
             data["notes"] = list(dict.fromkeys([*data["notes"], *previous.notes]))
+            for field in RetrievalCoverageSummary.model_fields:
+                if field.startswith(
+                    ("pr_", "core_prs_", "secondary_prs_", "excluded_prs_")
+                ) or field in {"direct_pr_total", "dropped_shell_pr_count"}:
+                    data[field] = getattr(previous, field)
+            if previous.pr_candidates_total is not None and previous.verification_complete is False:
+                data["verification_complete"] = False
         data["notes"] = list(
             dict.fromkeys(filter(None, (strip_prose_artifacts(n) for n in data["notes"])))
         )
@@ -276,8 +379,18 @@ class PaperSession:
             ("unread_papers", self.unread_paper_index),
             ("retrieval_coverage_summary", self.retrieval_coverage),
             ("retrieval_coverage", self.retrieval_coverage),
+            ("secondary_papers", self.secondary_papers),
+            ("excluded_papers", self.excluded_papers),
         ):
             setattr(self.workflow, name, value)
+        other_issues = [
+            item
+            for item in getattr(self.workflow, "verification_issues", [])
+            if item.source_type != "paper"
+        ]
+        self.workflow.verification_issues = [*other_issues, *self.verification_issues]
+        if self.stop_reason:
+            self.workflow.stop_reason = self.stop_reason
 
     def _sync_coverage(self):
         excluded_ids = {
@@ -285,6 +398,7 @@ class PaperSession:
             for paper in self.papers
             if paper.get("triage", {}).get("relevance") == "excluded"
         }
+        excluded_ids.update(item.source_id for item in self.excluded_papers)
         accepted = [
             paper
             for paper in _dedupe_papers(self.papers)
@@ -319,7 +433,18 @@ class PaperSession:
         }
 
     def abort(self, reason):
-        self.coverage["stopReason"] = str(reason)[:80]
+        self.stop_reason = (
+            "hard_time_limit"
+            if reason == "deadline"
+            and self._uncapped
+            and _work_stop_reason(self.deadline, self.cancel_event) == "hard_time_limit"
+            else str(reason)
+        )
+        if (self.cancel_event is not None and self.cancel_event.is_set()) or getattr(
+            self.deadline, "is_cancelled", False
+        ):
+            self.stop_reason = "cancelled"
+        self.coverage["stopReason"] = self.stop_reason
         self._aborted = True
         self.next_action = "finish_papers"
         return self.next_action
@@ -329,8 +454,11 @@ class PaperSession:
             raise ValueError("Paper action must match the pending SAGE action")
         try:
             if action not in {"finish_papers", "route_paper_card"}:
-                self.deadline.check()
+                _check_work(self.deadline, self.cancel_event)
+            self._emit(stage=action)
             following = getattr(self, "_" + action)()
+        except HarnessCancelled:
+            following = self.abort("cancelled")
         except (HarnessError, ResearchDeadline, ValueError, httpx.HTTPError) as error:
             self.coverage["diagnostics"].append(failure_diagnostic(error, action))
             following = self.abort(
@@ -384,6 +512,7 @@ class PaperSession:
             self.workflow.start,
             self.workflow.end,
             self.deadline,
+            **self._options(search_recent_papers_v2, limit=None if self._uncapped else 16),
         )
         self._record_search(papers, receipts, "recent")
         return "search_accepted_venue_papers"
@@ -395,6 +524,7 @@ class PaperSession:
             self.workflow.start,
             self.workflow.end,
             self.deadline,
+            **self._options(search_accepted_venue_papers, limit=None if self._uncapped else 20),
         )
         self._record_search(papers, receipts, "classic")
         return "search_background_papers"
@@ -406,8 +536,11 @@ class PaperSession:
             self.workflow.start,
             self.workflow.end,
             self.deadline,
+            **self._options(search_classic_papers, limit=None if self._uncapped else 24),
         )
         self._record_search(papers, receipts, "classic")
+        if self._uncapped:
+            return "triage_papers"
         candidates = sorted(
             (
                 p
@@ -444,19 +577,66 @@ class PaperSession:
             self.workflow.model,
             self.deadline,
             routing=self._routing,
+            **self._options(triage_papers_v2),
         )
         by_id = {decision["sourceId"]: decision for decision in decisions}
         for paper in pending:
-            paper["triage"] = by_id[paper["id"]]
-            self._triaged_ids.add(paper["id"])
+            paper["triage"] = by_id.get(
+                paper["id"], {"sourceId": paper["id"], "relevance": "pending"}
+            )
+            if paper["triage"].get("relevance") in {"direct", "related", "excluded"}:
+                self._triaged_ids.add(paper["id"])
         self.coverage["decisions"].extend(decisions)
+        if self._uncapped:
+            self.excluded_papers = [
+                ExcludedEvidenceItem(
+                    source_id=p["id"],
+                    source_type="paper",
+                    title=p["title"],
+                    url=p.get("url"),
+                    reason_code="triage_excluded",
+                    reason=strip_prose_artifacts(
+                        p.get("triage", {}).get("note")
+                        or p.get("triage", {}).get("reason")
+                        or p.get("triage", {}).get("oneLineNote")
+                        or "初筛判定与研究问题不直接相关。"
+                    ),
+                )
+                for p in self.papers
+                if p.get("triage", {}).get("relevance") == "excluded"
+            ]
+            candidates = [p for p in self._accepted() if p["id"] not in self._venue_enriched_ids]
+            for enrich, key in (
+                (enrich_papers_with_arxiv_atom_venues, "max_ids"),
+                (enrich_papers_with_crossref_venue, "max_lookups"),
+                (enrich_papers_with_venue_metadata, "max_lookups"),
+            ):
+                _check_work(self.deadline, self.cancel_event)
+                targets = [p for p in candidates if p.get("publicationStatus") != "accepted"]
+                if targets:
+                    _, records = enrich(
+                        self.workflow.client,
+                        targets,
+                        self.deadline,
+                        **self._options(enrich, **{key: None}),
+                    )
+                    self.coverage["queries"].extend(records)
+            self._venue_enriched_ids.update(p["id"] for p in candidates)
+            self._emit(
+                stage="triage_papers",
+                papersFetched=len(self.papers),
+                papersTriaged=len(self._triaged_ids),
+                papersExcluded=len(self.excluded_papers),
+            )
         return "assess_paper_coverage"
 
     def _accepted(self, period=None):
+        excluded_ids = {item.source_id for item in self.excluded_papers}
         return [
             p
             for p in self.papers
             if p.get("triage", {}).get("relevance") in {"direct", "related"}
+            and p["id"] not in excluded_ids
             and (
                 period is None
                 or p.get("period") == period
@@ -471,9 +651,14 @@ class PaperSession:
             and (record.get("returned") == 0 or record.get("status") == "unavailable")
             for record in self.coverage["queries"]
         )
-        if (len(self._accepted()) < 3 or recent_failed) and len(
-            self.coverage["supplementRounds"]
-        ) < MAX_PAPER_SUPPLEMENTS:
+        background_failed = not self._accepted("background") and any(
+            record.get("period") in {"background", "classic"}
+            and (record.get("returned") == 0 or record.get("status") == "unavailable")
+            for record in self.coverage["queries"]
+        )
+        if (
+            len(self._accepted()) < 3 or recent_failed or (self._uncapped and background_failed)
+        ) and len(self.coverage["supplementRounds"]) < MAX_PAPER_SUPPLEMENTS:
             self._supplement_mode = "recent_recovery" if recent_failed else "coverage"
             return "plan_paper_supplement"
         return "select_paper_full_texts"
@@ -488,21 +673,21 @@ class PaperSession:
             *self.query_plan.academic_recent_queries,
             *(
                 self.query_plan.academic_classic_queries[:2]
-                if self._supplement_mode == "recent_recovery"
+                if self._supplement_mode == "recent_recovery" and not self._uncapped
                 else self.query_plan.academic_classic_queries
             ),
         ]
         candidates.extend(" ".join(q.split()[:2]) for q in list(candidates) if len(q.split()) > 2)
         self._supplements = []
-        for spec in _v2_specs(candidates, 20):
+        for spec in _v2_specs(candidates, None if self._uncapped else 20):
             if repr(spec.groups) not in seen:
                 self._supplements.append(spec)
                 seen.add(repr(spec.groups))
-            if len(self._supplements) >= 2:
+            if not self._uncapped and len(self._supplements) >= 2:
                 break
         if self._supplement_mode == "recent_recovery" and not self._supplements:
             # One bounded retry is useful after a transport failure even with no new phrase.
-            self._supplements = _v2_specs(candidates, 2)
+            self._supplements = _v2_specs(candidates, None if self._uncapped else 2)
         self.coverage["supplementRounds"].append(
             {
                 "round": 1,
@@ -519,6 +704,7 @@ class PaperSession:
         self._notify("supplementing_1")
         recent_hits = 0
         for index, spec in enumerate(self._supplements):
+            _check_work(self.deadline, self.cancel_event)
             if self.deadline.remaining <= 10:
                 break
             period = (
@@ -533,6 +719,7 @@ class PaperSession:
                 self.workflow.end,
                 period,
                 self.deadline,
+                **self._options(search_papers, limit=None if self._uncapped else 12),
             )
             self._record_search(papers, [receipt], period)
             if period == "recent":
@@ -555,12 +742,23 @@ class PaperSession:
                 dict.fromkeys(
                     [
                         *self.query_plan.academic_recent_queries,
-                        *self.query_plan.academic_classic_queries[:2],
+                        *(
+                            self.query_plan.academic_classic_queries
+                            if self._uncapped
+                            else self.query_plan.academic_classic_queries[:2]
+                        ),
                     ]
                 )
-            )[:2]
+            )[: None if self._uncapped else 2]
             papers, receipts = search_openalex_recent_papers(
-                self.workflow.client, queries, self.workflow.start, self.workflow.end, self.deadline
+                self.workflow.client,
+                queries,
+                self.workflow.start,
+                self.workflow.end,
+                self.deadline,
+                **self._options(
+                    search_openalex_recent_papers, limit=None if self._uncapped else 16
+                ),
             )
             self._record_search(papers, receipts, "recent")
             self.coverage["supplementRounds"][-1]["queries"].extend(receipts)
@@ -580,9 +778,72 @@ class PaperSession:
         )
 
     def _select_paper_full_texts(self):
+        self._selection_done = True
+        if self._uncapped:
+            # Only exact work identities collapse records. A shared system family
+            # is a ranking hint, never a reason to discard a different study.
+            ranked = sorted(
+                self._accepted(),
+                key=lambda p: (
+                    p.get("publicationStatus") == "accepted",
+                    self._rank(p),
+                ),
+                reverse=True,
+            )
+            canonical = []
+            for group in _canonical_work_groups(ranked):
+                chosen = group[0]
+                if any(p.get("triage", {}).get("relevance") == "direct" for p in group):
+                    chosen["triage"]["relevance"] = "direct"
+                canonical.append(chosen)
+                for paper in group[1:]:
+                    self.excluded_papers.append(
+                        ExcludedEvidenceItem(
+                            source_id=paper["id"],
+                            source_type="paper",
+                            title=paper["title"],
+                            url=paper.get("url"),
+                            reason_code="duplicate_work",
+                            reason=f"同一作品的重复记录，已保留 {chosen['id']}。",
+                        )
+                    )
+            self._selected = sorted(
+                (p for p in canonical if p["triage"]["relevance"] == "direct"),
+                key=lambda p: (
+                    -p["triage"].get("priority", 5),
+                    p.get("publicationStatus") == "accepted",
+                    self._rank(p),
+                ),
+                reverse=True,
+            )
+            self._secondary_targets = [
+                p for p in canonical if p["triage"]["relevance"] == "related"
+            ]
+            self._reserve = []
+            estimate = min(
+                120 + 35 * len(self._selected) + 5 * len(self._secondary_targets),
+                getattr(self.workflow, "max_dynamic_seconds", 5400),
+                5400,
+                self.deadline.remaining,
+            )
+            self.coverage["budgetSeconds"] = max(0, estimate)
+            self.coverage["selectedFullTextIds"] = [p["id"] for p in self._selected]
+            self._emit(
+                stage="select_paper_full_texts",
+                papersCoreTotal=len(self._selected),
+                papersSecondaryTotal=len(self._secondary_targets),
+                budgetSeconds=estimate,
+            )
+            return (
+                "fetch_paper_full_text"
+                if self._selected
+                else "assemble_paper_card"
+                if self._secondary_targets
+                else "finish_papers"
+            )
         ranked = sorted(self._accepted(), key=self._rank, reverse=True)
         chosen, routes = [], set()
-        target = min(TARGET_FULL_TEXTS, MAX_FULL_TEXTS, len(ranked))
+        target = min(TARGET_FULL_TEXTS, self._cap, len(ranked))
 
         def route(paper):
             return paper.get("triage", {}).get("routeHint") or paper.get("routeHint") or paper["id"]
@@ -683,13 +944,55 @@ class PaperSession:
 
     def _fetch_paper_full_text(self):
         self._notify("synthesizing")
+        if self._uncapped:
+            results = fetch_full_texts_parallel(
+                self.workflow.client,
+                self._selected,
+                self.deadline,
+                target_count=None,
+                max_count=None,
+                **self._options(fetch_full_texts_parallel),
+            )
+            self._read_targets = []
+            for paper in self._selected:
+                result = results.get(paper["id"], {})
+                complete = (
+                    result.get("status") == "available"
+                    and result.get("coverage") == "complete"
+                    and result.get("identityVerified")
+                    and result.get("blocks")
+                )
+                paper["fullText"] = result
+                if complete:
+                    enrich_paper_venue_from_fulltext(paper)
+                    self._read_targets.append(paper)
+                else:
+                    reason = "全文未取得完整且身份已核实的正文。"
+                    self.coverage["diagnostics"].append(
+                        {
+                            "sourceId": paper["id"],
+                            "stage": "fulltext_fetch",
+                            "reason": reason,
+                        }
+                    )
+                    if str(paper.get("summary") or paper.get("abstract") or "").strip():
+                        self._read_targets.append(paper)
+                    else:
+                        self._issue(paper, "fulltext_fetch", reason + "也未提供摘要。")
+            self.coverage["attemptedFullTextIds"] = list(results)
+            self._sync_coverage()
+            return (
+                "assemble_paper_card"
+                if self._read_targets or self._secondary_targets
+                else "finish_papers"
+            )
         results = fetch_full_texts_parallel(
             self.workflow.client,
             self._selected,
             self.deadline,
             reserve_papers=self._reserve,
             target_count=TARGET_FULL_TEXTS,
-            max_count=MAX_FULL_TEXTS,
+            max_count=self._cap,
         )
         attempted = [p for p in [*self._selected, *self._reserve] if p["id"] in results]
         succeeded = [
@@ -703,7 +1006,7 @@ class PaperSession:
             paper["fullText"] = results[paper["id"]]
             enrich_paper_venue_from_fulltext(paper)
         self._sync_coverage()
-        self._read_targets = succeeded[:MAX_FULL_TEXTS]
+        self._read_targets = succeeded[: self._cap]
         if len(succeeded) < 3:
             foundations = [
                 p
@@ -725,7 +1028,41 @@ class PaperSession:
             self.workflow.model,
             self.deadline,
             routing=self._routing,
+            **self._options(read_paper_cards_parallel),
         )
+        stopped = next(
+            (
+                d["code"]
+                for d in diagnostics
+                if d.get("code") in {"cancelled", "hard_time_limit", "deadline"}
+            ),
+            None,
+        )
+        if stopped:
+            self.coverage["diagnostics"].extend(diagnostics)
+            return self.abort(stopped)
+        if self._uncapped:
+            self.secondary_papers, issues, secondary_diagnostics = verify_secondary_papers_parallel(
+                self._secondary_targets,
+                self.workflow.query,
+                self.query_plan,
+                self.workflow.model,
+                self.deadline,
+                routing=self._routing,
+                **self._options(verify_secondary_papers_parallel),
+            )
+            self.verification_issues.extend(issues)
+            self.coverage["diagnostics"].extend(secondary_diagnostics)
+            stopped = next(
+                (
+                    item.reason
+                    for item in issues
+                    if item.reason in {"cancelled", "hard_time_limit", "deadline"}
+                ),
+                None,
+            )
+            if stopped:
+                return self.abort(stopped)
         self.coverage["diagnostics"].extend(diagnostics)
         self._reading_failures = {d["paper_id"]: d["issues"] for d in diagnostics}
         self._failed_drafts = {
@@ -915,10 +1252,15 @@ class PaperSession:
     def _revise_paper_card(self):
         self._revisions += 1
         self._notify("revising")
-        pool = ThreadPoolExecutor(max_workers=4)
-        pending = {
-            pool.submit(
-                read_paper_card_v2,
+        targets = [
+            (index, paper)
+            for index, paper in enumerate(self._read_targets)
+            if paper["id"] in self._failed_cards
+        ]
+
+        def read(item):
+            index, paper = item
+            return read_paper_card_v2(
                 paper,
                 self.workflow.query,
                 self.query_plan,
@@ -928,61 +1270,140 @@ class PaperSession:
                 card_index=index + 1,
                 issues=self._failed_cards[paper["id"]],
                 previous_card=self._failed_drafts.get(paper["id"]),
-            ): paper
-            for index, paper in enumerate(self._read_targets)
-            if paper["id"] in self._failed_cards
-        }
+                **self._options(read_paper_card_v2),
+            )
+
         by_id = {card.paper_id: card for card in self.paper_cards}
         self._reading_failures = dict(self._failed_cards)
         completed, json_valid_count = set(), 0
 
         def record_failure(error, paper):
-            diagnostic = _paper_reading_diagnostic(error, paper["id"], stage="revision")
+            diagnostic = _paper_reading_diagnostic(
+                error,
+                paper["id"],
+                stage="revision",
+                deadline=self.deadline,
+                cancel_event=self.cancel_event,
+            )
             self.coverage["diagnostics"].append(diagnostic)
             self._reading_failures[paper["id"]] = diagnostic["issues"]
             if diagnostic.get("failed_draft") is not None:
                 self._failed_drafts[paper["id"]] = diagnostic["failed_draft"]
             return int(diagnostic["json_valid"])
 
-        try:
-            for future in as_completed(pending, timeout=max(0.001, self.deadline.remaining)):
-                paper = pending[future]
-                completed.add(paper["id"])
-                try:
-                    card = future.result()
-                    previous = by_id.get(paper["id"])
-                    if (
-                        previous is None
-                        or self._card_hard_issues(previous)
-                        or not self._card_hard_issues(card)
-                    ):
-                        by_id[paper["id"]] = card
-                    json_valid_count += bool(
-                        getattr(card, "_json_valid", self.workflow.model is not None)
-                    )
-                    self._reading_failures.pop(paper["id"], None)
-                    self._failed_drafts.pop(paper["id"], None)
-                except Exception as error:
-                    json_valid_count += record_failure(error, paper)
-        except TimeoutError:
-            pass
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
-        for paper in pending.values():
+        for _, (_, paper), card, error in _bounded_completed(
+            targets,
+            read,
+            self.deadline,
+            cancel_event=self.cancel_event,
+            on_progress=self._emit,
+            stage="revise_paper_card",
+        ):
+            completed.add(paper["id"])
+            if error is None:
+                previous = by_id.get(paper["id"])
+                if (
+                    previous is None
+                    or self._card_hard_issues(previous)
+                    or not self._card_hard_issues(card)
+                ):
+                    by_id[paper["id"]] = card
+                json_valid_count += bool(
+                    getattr(card, "_json_valid", self.workflow.model is not None)
+                )
+                self._reading_failures.pop(paper["id"], None)
+                self._failed_drafts.pop(paper["id"], None)
+            else:
+                json_valid_count += record_failure(error, paper)
+                if isinstance(error, (HarnessCancelled, ResearchDeadline)):
+                    self.abort("cancelled" if isinstance(error, HarnessCancelled) else "deadline")
+            self._emit(stage="revise_paper_card", waitingFor=None)
+        for _, paper in targets:
             if paper["id"] not in completed:
                 record_failure(TimeoutError("Paper revision deadline exhausted"), paper)
         self.paper_cards = [by_id[p["id"]] for p in self._read_targets if p["id"] in by_id]
         self._update_reading_stats(json_valid_count)
-        return "review_paper_card"
+        return "finish_papers" if self._aborted else "review_paper_card"
 
     def _finish_papers(self):
+        if self._uncapped and not self._selection_done:
+            self._select_paper_full_texts()
         self.paper_cards = [
             card
             for card in self.paper_cards
             if card.paper_id not in self._failed_cards and self._card_accepted(card)
         ]
         cards = {card.paper_id: card for card in self.paper_cards}
-        self.unread_paper_index = build_unread_paper_index(self.papers, set(cards))
+        self.unread_paper_index = (
+            [] if self._uncapped else build_unread_paper_index(self.papers, set(cards))
+        )
+        if self._uncapped:
+            if self.deadline.remaining <= 0 or (
+                self.cancel_event is not None and self.cancel_event.is_set()
+            ):
+                self.stop_reason = _work_stop_reason(self.deadline, self.cancel_event)
+                self._aborted = True
+            for paper in self._selected:
+                if paper["id"] not in cards:
+                    self._issue(
+                        paper,
+                        "paper_card_reading",
+                        self.stop_reason or "核心论文未通过卡片阅读与验收。",
+                    )
+            # Even an interrupted stage accounts for every fetched, unclassified source.
+            classified = (
+                set(cards)
+                | {p["id"] for p in self._selected}
+                | {p["id"] for p in self._secondary_targets}
+                | {item.source_id for item in self.excluded_papers}
+            )
+            for paper in self.papers:
+                if paper["id"] not in classified:
+                    self._issue(paper, "paper_triage", self.stop_reason or "初筛未完成。")
+            secondary_ids = {item.paper_id for item in self.secondary_papers}
+            remaining = [p for p in self._secondary_targets if p["id"] not in secondary_ids]
+            if remaining:
+                # A stopped lane still publishes honest unchecked entries.
+                from threading import Event
+
+                stopped = Event()
+                stopped.set()
+                items, issues, _ = verify_secondary_papers_parallel(
+                    remaining,
+                    self.workflow.query,
+                    self.query_plan,
+                    None,
+                    self.deadline,
+                    cancel_event=stopped,
+                )
+                self.secondary_papers.extend(items)
+                self.verification_issues.extend(issues)
+            excluded_ids = {item.source_id for item in self.excluded_papers}
+            self.secondary_papers = [
+                item
+                for item in self.secondary_papers
+                if item.paper_id not in set(cards) | excluded_ids
+            ]
+            self.excluded_papers = [
+                item for item in self.excluded_papers if item.source_id not in cards
+            ]
+            coverage = self.retrieval_coverage
+            coverage.checking_mode, coverage.uncapped_mode = "tiered_full", True
+            coverage.paper_candidates_total = len(self.papers)
+            coverage.core_papers_total, coverage.core_papers_read = len(self._selected), len(cards)
+            coverage.secondary_papers_total = len(self._secondary_targets)
+            coverage.secondary_papers_verified = sum(
+                item.check_status == "verified" for item in self.secondary_papers
+            )
+            coverage.excluded_papers_count = len(self.excluded_papers)
+            coverage.verification_complete = (
+                not self._aborted
+                and self.stop_reason not in {"hard_time_limit", "deadline", "cancelled"}
+                and coverage.secondary_papers_verified == len(self._secondary_targets)
+                and len(self.secondary_papers) == len(self._secondary_targets)
+                and len(self._triaged_ids) == len(self.papers)
+            )
+            coverage.stop_reason = self.stop_reason
         for paper in self.papers:
             card = cards.get(paper["id"])
             if card is None:
@@ -1015,7 +1436,9 @@ class PaperSession:
         self._sync_coverage()
         notes = [
             "经典文献以 OpenAlex 为主检索；近期优先按 arXiv 首次提交日期检索，失败时按 OpenAlex 发表日期补查，实际窗口见回执；引文数不代表相关性。",
-            "全文不可达的候选文献保留在摘要卡或未读索引中；未进行图表视觉核验。",
+            "全文不可达的核心文献保留摘要卡或核验问题，相关文献另做摘要核验；未进行图表视觉核验。"
+            if self._uncapped
+            else "全文不可达的候选文献保留在摘要卡或未读索引中；未进行图表视觉核验。",
         ]
         self.retrieval_coverage.notes = list(
             dict.fromkeys([*self.retrieval_coverage.notes, *notes])

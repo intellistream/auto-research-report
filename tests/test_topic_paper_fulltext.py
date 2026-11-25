@@ -393,15 +393,17 @@ def test_pdf_parse_budget_is_enforced_without_waiting_for_a_worker(monkeypatch):
 
 
 def test_rate_limit_or_denied_access_does_not_attempt_to_bypass_with_pdf():
-    calls = []
+    for status in (429, 403, 401):
+        calls = []
 
-    def handler(request):
-        calls.append(request)
-        return httpx.Response(429)
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(status, headers={"Retry-After": "0"})
 
-    result = fetch(handler)
-    assert result["status"] == "unavailable" and result["failureReason"] == "http_429"
-    assert len(calls) == 1
+        result = fetch(handler)
+        assert result["status"] == "unavailable" and result["failureReason"] == f"http_{status}"
+        assert len(calls) == (2 if status == 429 else 1)
+        assert all("/pdf/" not in request.url.path for request in calls)
 
 
 def test_expired_deadline_and_network_failures_are_explicit():

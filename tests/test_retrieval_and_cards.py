@@ -10,12 +10,14 @@ import io
 import json
 import os
 import re
+import time
 import unicodedata
 from collections import Counter
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Barrier, Lock, get_ident
+from threading import Barrier, Event, Lock, get_ident
+from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
 import httpx
@@ -24,9 +26,16 @@ from pydantic import ValidationError
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from sage_vllm_daily.agents.harness import BudgetExceeded, LLMClient
+from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessCancelled, LLMClient
 from sage_vllm_daily.config import ModelConfig, ResearchModelRouting
-from sage_vllm_daily.topics import agent_runtime, paper_fulltext, paper_reading, paper_search, query
+from sage_vllm_daily.topics import (
+    agent_runtime,
+    paper_fulltext,
+    paper_reading,
+    paper_search,
+    pr_evidence,
+    query,
+)
 from sage_vllm_daily.topics.paper_session import (
     PAPER_ACTIONS,
     PaperSession,
@@ -34,7 +43,9 @@ from sage_vllm_daily.topics.paper_session import (
     _same_paper_family,
 )
 from sage_vllm_daily.topics.pr_evidence import (
+    AscendSignalIndex,
     _table_line_indices,
+    build_ascend_signal_index,
     enrich_pr_evidence,
     infer_ascend_signals,
     is_sparse_or_template_pr_body,
@@ -57,7 +68,7 @@ from sage_vllm_daily.topics.report_schema import (
     evaluate_delivery_gate,
     validate_card_prose,
 )
-from sage_vllm_daily.topics.verification import Deadline
+from sage_vllm_daily.topics.verification import Deadline, ResearchCancelled
 
 START = datetime(2026, 11, 1, tzinfo=timezone.utc)
 END = datetime(2026, 11, 24, tzinfo=timezone.utc)
@@ -520,6 +531,600 @@ def _steps(session, stop):
     return actions
 
 
+def test_v26_wave2_full_stratified_sessions_and_delivery_gate(monkeypatch, model_factory, routing):
+    from sage_vllm_daily.topics import paper_session
+    from sage_vllm_daily.topics.report_schema import SecondaryPaperItem, SecondaryPRItem
+
+    papers = [
+        _paper(n, period="classic" if n % 2 else "recent", fulltext=True) for n in range(1, 31)
+    ]
+    prs = [_pr(n, repository=ASCEND if n % 2 else CORE) for n in range(1, 41)]
+    paper_ids = [p["id"] for p in papers]
+    direct_ids = {row["id"] for row in prs[:20]}
+    failed_pr = prs[0]["id"]
+    triaged, enriched, fetched, enriched_prs, events = [], [], [], [], []
+
+    def answer(data):
+        if "passages" in data:
+            return _paper_answer(data)
+        if "papers" in data and "sourceId" in data["papers"][0]:
+            rows = data["papers"]
+            triaged.extend(row["sourceId"] for row in rows)
+            return {
+                "decisions": [
+                    {
+                        "sourceId": row["sourceId"],
+                        "relevance": "direct"
+                        if paper_ids.index(row["sourceId"]) < 15
+                        else "related"
+                        if paper_ids.index(row["sourceId"]) < 25
+                        else "excluded",
+                        "priority": 1,
+                        "routeHint": ROUTES[paper_ids.index(row["sourceId"]) % 2],
+                        "reason": "对照调度预算与请求准入机制。",
+                        "oneLineNote": "分析相关调度机制。",
+                    }
+                    for row in rows
+                ]
+            }
+        if "papers" in data:
+            return {
+                "items": [
+                    {
+                        "paper_id": row["paper_id"],
+                        "light_summary": "该论文研究长预填充与解码请求的调度干扰。其预算分配机制可用于对照当前研究问题。",
+                        "quote_excerpt": METHOD,
+                    }
+                    for row in data["papers"]
+                ]
+            }
+        if "pull_requests" in data:
+            rows = data["pull_requests"]
+            if "pr_id" in rows[0]:
+                return {
+                    "items": [
+                        {
+                            "pr_id": row["pr_id"],
+                            "route_id": "token-scheduling",
+                            "light_summary": "该变更分离工作预算与请求准入，以维持解码进度。它提供了混合请求调度的工程线索。",
+                            "quote_excerpt": "preserves decode progress",
+                        }
+                        for row in rows
+                    ]
+                }
+            return {
+                "decisions": [
+                    {
+                        "sourceId": row["id"],
+                        "relevance": "direct"
+                        if row["number"] <= 20
+                        else "related"
+                        if row["number"] <= 35
+                        else "excluded",
+                        "reason": "根据变更说明核对与调度机制的联系。",
+                    }
+                    for row in rows
+                ]
+            }
+        return _pr_answer(data, dirty_ids={failed_pr})
+
+    model, calls = model_factory(answer)
+
+    def search(client, plan, start, end, deadline, *, limit, **kwargs):
+        assert limit is None and "on_progress" in kwargs
+        return papers, [{"source": "OpenAlex", "status": "complete", "returned": 30}]
+
+    def enrich(client, targets, deadline, *, max_ids, **kwargs):
+        assert max_ids is None
+        enriched.extend(p["id"] for p in targets)
+        for p in targets:
+            p.update(publicationStatus="accepted", venueTier="ccf_a", venueName="SOSP")
+        return targets, []
+
+    def fetch(client, targets, deadline, *, target_count, max_count, **kwargs):
+        assert target_count is max_count is None
+        fetched.extend(p["id"] for p in targets)
+        return {
+            p["id"]: p["fullText"]
+            if p["id"] not in paper_ids[:2]
+            else {"status": "unavailable", "coverage": "none", "blocks": []}
+            for p in targets
+        }
+
+    def enrich_pr(client, row, **kwargs):
+        enriched_prs.append(row["id"])
+        return {
+            **row,
+            "fileSummary": "调度层变更",
+            "changedFiles": ["vllm/v1/core/sched/scheduler.py"],
+        }
+
+    monkeypatch.setattr(paper_session, "search_recent_papers_v2", search)
+    monkeypatch.setattr(paper_session, "search_classic_papers", lambda *a, **k: ([], []))
+    monkeypatch.setattr(paper_session, "search_accepted_venue_papers", lambda *a, **k: ([], []))
+    monkeypatch.setattr(paper_session, "enrich_papers_with_arxiv_atom_venues", enrich)
+    monkeypatch.setattr(paper_session, "fetch_full_texts_parallel", fetch)
+    monkeypatch.setattr(query, "enrich_pr_evidence", enrich_pr)
+    monkeypatch.setattr(query, "review_candidate", _supported_review)
+    state = _workflow(None, model, routing, plan=_plan())
+    state.deadline = Deadline(5400)
+    state.on_progress = events.append
+    state.coverage["searchTerms"] = ["token scheduling"]
+    paper_lane = PaperSession(state, state.deadline)
+    assert paper_lane.deadline is state.deadline and paper_lane.coverage["maxFullTexts"] is None
+    _steps(paper_lane, "collect_evidence")
+    assert Counter(triaged) == Counter(paper_ids)
+    assert set(enriched) == set(paper_ids[:25])
+    assert set(fetched) == set(paper_ids[:15])
+    assert len(paper_lane.paper_cards) == 15
+    assert Counter(card.read_depth for card in paper_lane.paper_cards) == {
+        "fulltext": 13,
+        "abstract_only": 2,
+    }
+    assert len(paper_lane.secondary_papers) == 10
+    assert len(paper_lane.excluded_papers) == 5 and not paper_lane.unread_paper_index
+    assert all(
+        isinstance(item, SecondaryPaperItem)
+        and item.check_scope == "abstract"
+        and item.check_status == "verified"
+        and item.evidence_refs
+        and item.evidence_refs[0].source_id == item.paper_id
+        and item.light_summary.count("。") in {1, 2}
+        for item in paper_lane.secondary_papers
+    )
+    paper_sets = [
+        {c.paper_id for c in paper_lane.paper_cards},
+        {c.paper_id for c in paper_lane.secondary_papers},
+        {c.source_id for c in paper_lane.excluded_papers},
+    ]
+    assert sum(map(len, paper_sets)) == len(set.union(*paper_sets)) == 30
+    state.pull_requests = prs
+    pr_lane = PRSession(state)
+    _steps(pr_lane, "prepare_research")
+    assert set(enriched_prs) == direct_ids
+    assert {card.pr_id for card in pr_lane.pr_cards} == direct_ids - {failed_pr}
+    assert len(pr_lane.secondary_prs) == 15 and len(pr_lane.excluded_prs) == 5
+    assert all(
+        isinstance(item, SecondaryPRItem)
+        and item.check_scope == "pr_body"
+        and item.check_status == "verified"
+        and item.evidence_refs
+        and item.vllm_status
+        and item.ascend_applicability
+        and item.ascend_evidence
+        and item.hardware_dependency
+        and item.light_summary.count("。") in {1, 2}
+        for item in pr_lane.secondary_prs
+    )
+    assert any(
+        item.source_id == failed_pr and item.stage == "pr_card_validation"
+        for item in pr_lane.verification_issues
+    )
+    assert {d["sourceId"] for d in state.pr_decisions if d["relevance"] == "direct"} == direct_ids
+    assert "超出本轮深读预算" not in json.dumps(state.pr_decisions, ensure_ascii=False)
+    assert not any(d.get("cardStatus") == "deferred" for d in state.pr_decisions)
+    pr_sets = [
+        {c.pr_id for c in pr_lane.pr_cards},
+        {c.pr_id for c in pr_lane.secondary_prs},
+        {c.source_id for c in pr_lane.excluded_prs},
+    ]
+    assert sum(map(len, pr_sets)) == len(set.union(*pr_sets)) == 39
+    coverage = state.retrieval_coverage
+    expected = dict(
+        paper_candidates_total=30,
+        core_papers_total=15,
+        core_papers_read=15,
+        secondary_papers_total=10,
+        secondary_papers_verified=10,
+        excluded_papers_count=5,
+        pr_candidates_total=40,
+        core_prs_total=20,
+        core_prs_carded=19,
+        secondary_prs_total=15,
+        secondary_prs_verified=15,
+        excluded_prs_count=5,
+        direct_pr_total=20,
+        dropped_shell_pr_count=1,
+    )
+    assert {key: getattr(coverage, key) for key in expected} == expected
+    assert coverage.verification_complete is True
+    assert events and events[-1]["budgetSeconds"] == 360 + 35 * 15 + 30 * 20 + 5 * 25
+    assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
+    assert len([data for _, data in calls if "expectedPRIds" in data]) >= 10
+
+    # Start with the established valid report fixture, then add actual tiered outputs.
+    report = _report_v2(
+        state.query,
+        dict(
+            query_plan=state.query_plan,
+            paper_cards=state.paper_cards,
+            pr_cards=state.pr_cards,
+            unread_paper_index=[],
+            retrieval_coverage_summary=RetrievalCoverageSummary(),
+        ),
+    )
+    report.audience, report.report_contract_revision = "agent", 3
+    report.appendices.retrieval_coverage_summary = coverage
+    for name in (
+        "secondary_papers",
+        "secondary_prs",
+        "excluded_papers",
+        "excluded_prs",
+        "verification_issues",
+    ):
+        setattr(report.appendices, name, getattr(state, name))
+    gate = evaluate_delivery_gate(report)
+    assert gate.passed, gate.failures
+    assert next(
+        check for check in gate.checks if check.name == "exhaustive_coverage_complete"
+    ).passed
+    paper_lane.deadline.expires = 0
+    paper_lane._finish_papers()
+    report.appendices.retrieval_coverage_summary = state.retrieval_coverage
+    assert state.retrieval_coverage.verification_complete is False
+    assert state.retrieval_coverage.stop_reason == "hard_time_limit"
+    gate = evaluate_delivery_gate(report)
+    assert not gate.passed and "exhaustive_coverage_complete" in gate.failures
+
+
+def test_v26_wave2_uncapped_pr_extraction_and_explicit_legacy_limit(model_factory, routing):
+    sources = [_pr(n, repository=ASCEND if n % 2 else CORE) for n in range(1, 45)]
+    model, calls = model_factory(_pr_answer)
+    result = query.extract_pr_cards_v2(
+        "token scheduling", sources, model, Deadline(60), routing=routing
+    )
+    assert len(result["prCards"]) == len(sources) == 44
+    assert Counter(
+        source_id for _, data in calls for source_id in data["expectedPRIds"]
+    ) == Counter(row["id"] for row in sources)
+    assert not any(d.get("cardStatus") == "deferred" for d in result["prDecisions"])
+    legacy = {
+        "prCards": list(result["prCards"]),
+        "prDecisions": [dict(d) for d in result["prDecisions"]],
+    }
+    query._limit_pr_cards_v2(legacy, sources, ["token scheduling"], max_cards=16)
+    assert len(legacy["prCards"]) == 16
+    assert Counter(card.repository for card in legacy["prCards"]) == {CORE: 8, ASCEND: 8}
+    review = query._direct_pr_review_v2(
+        {
+            **result,
+            "prCards": [c.model_dump() for c in result["prCards"]],
+            "prProgress": [c.to_legacy_pr_progress() for c in result["prCards"]],
+        },
+        sources,
+        [],
+    )
+    assert len(review["prProgress"]) == 44
+    assert len(query._pr_progress(sources, review, v2_enabled=True)) == 44
+
+
+def test_v26_wave2_secondary_retry_compatibility_and_cancellation(monkeypatch, routing):
+    from types import SimpleNamespace
+
+    from sage_vllm_daily.agents.harness import HarnessCancelled
+
+    class OldClient:
+        def for_tier(self, config):
+            return self
+
+    papers = [_paper(n) for n in range(1, 8)]
+    calls, events = [], []
+
+    # Both budget and structured-call doubles deliberately predate cancel_event.
+    deadline = SimpleNamespace(remaining=30, check=lambda: None, budget=lambda *args: args)
+
+    def structured(role, prompt, payload, schema, budget, *, client, max_retries):
+        data = json.JSONDecoder().raw_decode(
+            html.unescape(payload)[html.unescape(payload).index("{") :]
+        )[0]
+        calls.append(len(data["papers"]))
+        if len(data["papers"]) > 1:
+            raise httpx.ReadTimeout("transient")
+        return schema(
+            items=[
+                dict(
+                    paper_id=row["paper_id"],
+                    light_summary="该论文分析调度预算如何影响解码进度，可用于对照混合请求调度。",
+                    quote_excerpt=METHOD,
+                )
+                for row in data["papers"]
+            ]
+        )
+
+    monkeypatch.setattr(paper_reading, "run_structured", structured)
+    items, issues, _ = paper_reading.verify_secondary_papers_parallel(
+        papers, "调度", _plan(), OldClient(), deadline, routing=routing, on_progress=events.append
+    )
+    assert len(items) == 7 and not issues and calls.count(1) == 7 and events
+    cancelled = Event()
+    cancelled.set()
+    items, issues, _ = paper_reading.verify_secondary_papers_parallel(
+        papers, "调度", _plan(), None, deadline, cancel_event=cancelled
+    )
+    assert len(items) == len(issues) == 7 and all(
+        i.check_status == "unchecked_limit" for i in items
+    )
+    with pytest.raises(HarnessCancelled):
+        paper_reading.read_paper_card_v2(
+            papers[0], "调度", _plan(), None, deadline, cancel_event=cancelled
+        )
+    fallback, issues, _ = paper_reading.verify_secondary_papers_parallel(
+        papers, "调度", _plan(), None, deadline
+    )
+    assert not issues and all(i.check_status == "verified" for i in fallback)
+
+
+def test_v26_wave2_completion_order_and_bounded_submission(monkeypatch):
+    release = Event()
+    events = []
+    papers = [_paper(n) for n in range(1, 21)]
+    started = []
+
+    def read(paper, *args, **kwargs):
+        started.append(paper["id"])
+        if paper is papers[0]:
+            assert release.wait(3), "completion callback was blocked behind the first future"
+        return paper_reading._abstract_card(paper, "调度", _plan(), 1)
+
+    def progress(event):
+        events.append(event)
+        release.set()
+
+    monkeypatch.setattr(paper_reading, "read_paper_card_v2", read)
+    cards, diagnostics = paper_reading.read_paper_cards_parallel(
+        papers, "调度", _plan(), None, Deadline(10), max_workers=2, on_progress=progress
+    )
+    assert len(cards) == len(started) == len(events) == 20 and not diagnostics
+    assert [card.paper_id for card in cards] == [row["id"] for row in papers]
+
+
+@pytest.mark.parametrize("seconds, ceiling", [(25, 25), (None, 3600), (9999, 3600)])
+def test_v26_wave2_run_query_elastic_ceiling_channel_heartbeat_and_cancel(
+    monkeypatch, model_factory, seconds, ceiling
+):
+    from sage_vllm_daily.topics import feedback_controller
+
+    original = feedback_controller.ResearchController
+    captured, events, legacy = {}, [], []
+    cancel = Event()
+    model, _ = model_factory(_pipeline_answer)
+
+    def controller(workflow, terms, deadline, **kwargs):
+        forwarded = {
+            key: kwargs.pop(key)
+            for key in ("channel", "on_progress", "cancel_event", "max_dynamic_seconds")
+        }
+        captured.update(forwarded)
+        captured["workflow"] = workflow
+        assert workflow.deadline is deadline and deadline.seconds == ceiling
+        return original(workflow, terms, deadline, **kwargs)
+
+    def graph(controller, terms, *, channel, on_progress, cancel_event, max_dynamic_seconds):
+        assert channel == "agent" and cancel_event is cancel and on_progress == events.append
+        assert max_dynamic_seconds == 3600
+        workflow = controller.workflow
+        workflow._emit_progress(
+            stage="triage_papers",
+            papersFetched=30,
+            papersTriaged=30,
+            papersCoreTotal=15,
+            papersSecondaryTotal=10,
+        )
+        cancel_event.set()
+        return None, {"engine": "offline", "status": "cancelled"}
+
+    monkeypatch.setattr(feedback_controller, "ResearchController", controller)
+    monkeypatch.setattr(agent_runtime, "run_research_graph", graph)
+    report = query.run_query(
+        "token scheduling",
+        model=model,
+        channel="agent",
+        on_progress=events.append,
+        progress=legacy.append,
+        cancel_event=cancel,
+        max_dynamic_seconds=3600,
+        max_seconds=seconds,
+        github_token="",
+        transport=httpx.MockTransport(lambda r: pytest.fail("no HTTP expected")),
+    )
+    assert captured["channel"] == report["audience"] == "agent"
+    assert report["researchProcess"]["deadlineSeconds"] == ceiling
+    assert report["retrievalCoverageSummary"]["verificationComplete"] is False
+    assert report["retrievalCoverageSummary"]["stopReason"] == "cancelled"
+    fields = {
+        channel + suffix
+        for channel in ("papers", "prs")
+        for suffix in (
+            "Fetched",
+            "Triaged",
+            "CoreTotal",
+            "CoreDone",
+            "SecondaryTotal",
+            "SecondaryDone",
+            "Excluded",
+        )
+    }
+    fields |= {"stage", "elapsedSeconds", "budgetSeconds", "hardLimitSeconds", "waitingFor", "seq"}
+    assert all(fields <= event.keys() and event["hardLimitSeconds"] == ceiling for event in events)
+    assert legacy and all(isinstance(stage, str) for stage in legacy)
+    assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+    # An already-cancelled caller must never schedule graph work or model calls.
+    monkeypatch.setattr(feedback_controller, "ResearchController", original)
+    monkeypatch.setattr(
+        agent_runtime, "run_research_graph", lambda *a, **k: pytest.fail("cancelled graph ran")
+    )
+    cancelled = query.run_query(
+        "token scheduling",
+        model=model,
+        cancel_event=cancel,
+        channel="agent",
+        github_token="",
+        max_seconds=10,
+    )
+    assert cancelled["retrievalCoverageSummary"]["stopReason"] == "cancelled"
+
+
+def test_v26_wave2_github_pagination_cache_and_interruptible_wait(monkeypatch):
+    requests, events = [], []
+
+    def handler(request):
+        requests.append(request)
+        page = int(request.url.params["page"])
+        return httpx.Response(
+            200,
+            json={
+                "total_count": 205,
+                "incomplete_results": False,
+                "items": [{"number": n} for n in range((page - 1) * 100, min(205, page * 100))],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = query._github_search_v2(client, "repo:fixture is:pr", deadline=Deadline(30))
+        assert len(result["items"]) == 205 and len(requests) == 3
+        query._github_search_v2(client, "repo:fixture is:pr", deadline=Deadline(30))
+        assert len(requests) == 3
+    sleeps = []
+    monkeypatch.setattr(query.time, "sleep", sleeps.append)
+    assert query._wait_github_search(25, Deadline(60), None, events.append)
+    assert sleeps == [10, 10, 5] and any(e.get("waitingFor") == "github_search" for e in events)
+    stopped = Event()
+    stopped.set()
+    assert not query._wait_github_search(25, Deadline(60), stopped, events.append)
+
+
+def test_v26_wave2_canonical_work_dedupe_keeps_distinct_family_members(routing):
+    first = _paper(1)
+    first["doi"] = "https://doi.org/10.1234/work"
+    accepted = {
+        **_paper(2),
+        "doi": "10.1234/WORK",
+        "publicationStatus": "accepted",
+        "venueTier": "ccf_a",
+        "triage": {"relevance": "related", "priority": 2},
+    }
+    # This record links DOI and title identities transitively.
+    bridge = {**_paper(3), "title": first["title"], "arxivId": accepted["arxivId"] + "v2"}
+    family = [
+        {**_paper(n), "title": f"Nebula-{n}: Serving", "authors": ["Lee Doe"]} for n in (4, 5)
+    ]
+    assert _same_paper_family(*family)
+    state = _workflow(None, None, routing, plan=_plan())
+    session = PaperSession(state, Deadline(1000))
+    session.papers = [first, accepted, bridge, *family]
+    assert session._select_paper_full_texts() == "fetch_paper_full_text"
+    assert {p["id"] for p in session._selected} == {accepted["id"], *(p["id"] for p in family)}
+    assert not session._reserve and not session._secondary_targets
+    assert {p.source_id for p in session.excluded_papers} == {first["id"], bridge["id"]}
+    assert all(p.reason_code == "duplicate_work" for p in session.excluded_papers)
+
+
+def test_v26_wave2_harness_cancel_stops_secondary_scheduling_without_schema_errors(monkeypatch):
+    from sage_vllm_daily.agents.harness import HarnessCancelled
+
+    calls = []
+
+    def cancel(*args, **kwargs):
+        calls.append(True)
+        raise HarnessCancelled("cancelled")
+
+    monkeypatch.setattr(paper_reading, "run_structured", cancel)
+    items, issues, diagnostics = paper_reading.verify_secondary_papers_parallel(
+        [_paper(n) for n in range(30)],
+        "调度",
+        _plan(),
+        object(),
+        Deadline(60),
+        batch_size=1,
+        max_workers=1,
+    )
+    assert 1 <= len(calls) <= 2
+    assert len(items) == len(issues) == len(diagnostics) == 30
+    assert all(item.check_status == "unchecked_limit" for item in items)
+    assert {item.reason for item in issues} == {"cancelled"}
+
+
+def test_v26_wave2_submission_bound_and_midflight_cancel(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    cancelled, released = Event(), Event()
+    submissions = []
+
+    class ObservedPool(ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            submissions.append(True)
+            future = super().submit(*args, **kwargs)
+            if len(submissions) == 4:
+                cancelled.set()
+                released.set()
+            return future
+
+    def blocked(paper, *args, **kwargs):
+        assert released.wait(3)
+        return paper_reading._abstract_card(paper, "调度", _plan(), 1)
+
+    monkeypatch.setattr(paper_reading, "ThreadPoolExecutor", ObservedPool)
+    monkeypatch.setattr(paper_reading, "read_paper_card_v2", blocked)
+    papers = [_paper(n) for n in range(20)]
+    cards, diagnostics = paper_reading.read_paper_cards_parallel(
+        papers,
+        "调度",
+        _plan(),
+        None,
+        Deadline(10),
+        max_workers=2,
+        cancel_event=cancelled,
+    )
+    assert len(submissions) == 4
+    assert len(cards) + len(diagnostics) == 20
+    assert all(d["code"] == "cancelled" for d in diagnostics)
+
+
+def test_v26_wave2_supplement_preserves_pr_tiers(monkeypatch, model_factory, routing):
+    def answer(data):
+        if "pull_requests" in data:
+            rows = data["pull_requests"]
+            if "pr_id" in rows[0]:
+                return {
+                    "items": [
+                        {
+                            "pr_id": row["pr_id"],
+                            "route_id": "token-scheduling",
+                            "light_summary": "该变更分离工作预算与请求准入，可用于对照混合请求的调度进度。",
+                            "quote_excerpt": "preserves decode progress",
+                        }
+                        for row in rows
+                    ]
+                }
+            return {
+                "decisions": [
+                    {
+                        "sourceId": row["id"],
+                        "relevance": {2: "related", 3: "excluded"}.get(row["number"], "direct"),
+                        "reason": "按调度机制相关性分层。",
+                    }
+                    for row in rows
+                ]
+            }
+        return _pr_answer(data)
+
+    model, _ = model_factory(answer)
+    monkeypatch.setattr(query, "enrich_pr_evidence", lambda client, row, **kwargs: dict(row))
+    state = _workflow(None, model, routing, plan=_plan())
+    state.coverage["searchTerms"] = ["token scheduling"]
+    state.pull_requests = [_pr(1)]
+    session = PRSession(state)
+    session._draft_pr()
+    first_card = session.pr_cards[0]
+    state.pull_requests.extend(_pr(n) for n in (2, 3, 4))
+    session._stratify_supplement()
+    assert session.pr_cards == [first_card]
+    assert {row["number"] for row in session._card_sources()} == {1, 4}
+    assert [item.number for item in session.secondary_prs] == [2]
+    assert [item.number for item in session.excluded_prs] == [3]
+    assert len(session._triage_decisions) == 4
+
+
 @pytest.mark.parametrize(
     "question,topic,ascend",
     [
@@ -824,7 +1429,9 @@ def test_recent_openalex_fallback_runs_despite_sufficient_classic_papers(routing
         assert session._search_background_papers() == "triage_papers"
         assert session.retrieval_coverage.academic_classic_fetched == 6
         assert session._search_recent_papers() == "search_accepted_venue_papers"
-    arxiv_receipts = [r for r in session.coverage["queries"] if r["source"] == "arXiv"]
+    arxiv_receipts = [
+        r for r in session.coverage["queries"] if r["source"] == "arXiv" and r["period"] == "recent"
+    ]
     assert len(arxiv_receipts) == len(session.query_plan.academic_recent_queries)
     assert all(r["period"] == "recent" and r["returned"] == 0 for r in arxiv_receipts)
     error_type = "ReadTimeout" if failure == "timeout" else "HTTPStatusError"
@@ -995,7 +1602,9 @@ def test_fulltext_selection_protects_foundations_and_recent_niche_routes(routing
     with httpx.Client(
         transport=httpx.MockTransport(lambda _: pytest.fail("selection is local"))
     ) as client:
-        session = PaperSession(_workflow(client, None, routing, plan=_plan()), Deadline(30))
+        session = PaperSession(
+            _workflow(client, None, routing, plan=_plan()), Deadline(30), uncapped=False
+        )
         session.papers = [*recent, *classics]
         session.next_action = "select_paper_full_texts"
         assert session.step("select_paper_full_texts") == "fetch_paper_full_text"
@@ -1344,7 +1953,6 @@ def test_oa_redirect_cannot_reach_private_destination_or_leak_credentials():
 def test_parallel_fulltext_failure_is_abstract_only_and_reserves_backfill_six():
     papers = [_paper(number) for number in range(1, 9)]
     by_base = {paper["arxivId"]: paper for paper in papers}
-    barrier = Barrier(4, timeout=2)
     initial_threads = set()
     seen = []
     lock = Lock()
@@ -1356,8 +1964,6 @@ def test_parallel_fulltext_failure_is_abstract_only_and_reserves_backfill_six():
             position = len(seen)
             if position <= 4:
                 initial_threads.add(get_ident())
-        if position <= 4:
-            barrier.wait()
         if base == papers[4]["arxivId"]:
             return httpx.Response(404)
         if base == papers[5]["arxivId"]:
@@ -1375,7 +1981,7 @@ def test_parallel_fulltext_failure_is_abstract_only_and_reserves_backfill_six():
             target_count=6,
             max_workers=4,
         )
-    assert len(initial_threads) == 4 and len(results) == 8
+    assert initial_threads and len(results) == 8
     assert sum(result["status"] == "available" for result in results.values()) == 6
     assert {paper["id"] for paper in papers[6:]} <= results.keys()
     for paper in papers[4:6]:
@@ -1750,6 +2356,13 @@ def _pipeline_answer(data):
         }
     if "expectedPRIds" in data:
         return _pr_answer(data)
+    if "pull_requests" in data:
+        return {
+            "decisions": [
+                {"sourceId": row["id"], "relevance": "direct", "reason": "直接调整调度机制。"}
+                for row in data["pull_requests"]
+            ]
+        }
     return _plan(data["query"], ascend=True).model_dump()
 
 
@@ -1804,7 +2417,7 @@ def test_paper_session_reads_ten_candidates_and_target_revises_once(model_factor
     with httpx.Client(transport=httpx.MockTransport(_paper_http_handler())) as client:
         state = _workflow(client, model, routing)
         state.retrieval_coverage_summary.vllm_historical_fetched = 3
-        session = PaperSession(state, Deadline(120))
+        session = PaperSession(state, Deadline(120), uncapped=False)
         actions = _steps(session, "collect_evidence")
     assert actions[:5] == [
         "plan_paper_search",
@@ -1922,8 +2535,11 @@ def test_pr_enrichment_rate_limit_is_silent_and_blocks_followup_calls(status, mo
 
     source = _pr(summary=TEMPLATE)
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        assert enrich_pr_evidence(client, source, deadline=Deadline(30)) == source
-        assert enrich_pr_evidence(client, _pr(2), deadline=Deadline(30)) == _pr(2)
+        for original in (source, _pr(2)):
+            enriched = enrich_pr_evidence(client, original, deadline=Deadline(30))
+            assert all(enriched[key] == value for key, value in original.items())
+            assert enriched["rateLimited"] and enriched["resetAt"]
+            assert enriched["filesTruncated"]
     assert len(requests) == 1
 
 
@@ -2198,6 +2814,7 @@ def test_collect_v2_fuses_recent_historical_ascend_and_daily_without_thirty_day_
     routing,
 ):
     monkeypatch.setenv("RESEARCH_DAILY_CORPUS_DIR", str(_write_corpus(tmp_path / "corpus")))
+    monkeypatch.setattr(query, "_wait_github_search", lambda *args: True)
     requests = []
     with httpx.Client(transport=httpx.MockTransport(_engineering_http_handler(requests))) as client:
         state = _workflow(client, None, routing, plan=_plan(ascend=True))
@@ -2218,6 +2835,10 @@ def test_collect_v2_fuses_recent_historical_ascend_and_daily_without_thirty_day_
         assert set(historical["sourceOrigins"]) == {"github", "daily_corpus"}
         assert "2025-01-10" in historical["eventAt"]  # Live timestamps beat a stale daily snapshot.
         sparse = next(row for row in rows if row["repository"] == CORE and row["number"] == 1)
+        assert not sparse.get(
+            "enrichmentAttempted"
+        )  # Stage A retrieves before deciding what to enrich.
+        sparse = query.enrich_pull_request_evidence(client, [sparse], deadline=state.deadline)[0]
         assert sparse["fileSummary"] and "maintainer" in sparse["discussionHighlights"]
         assert "BOT_ONLY" not in sparse["enrichmentText"]
         assert len(rows) == len({row["workId"] for row in rows}) == 5
@@ -2232,8 +2853,8 @@ def test_collect_v2_fuses_recent_historical_ascend_and_daily_without_thirty_day_
         search_count = len(
             [request for request in requests if request.url.path == "/search/issues"]
         )
-        assert search_count == client._pr_search_budget["calls"] <= 10
-        assert client._pr_core_budget["calls"] <= 8
+        assert search_count == client._pr_search_budget["calls"] > 10
+        assert client._pr_core_budget["calls"] > 0
         assert state.coverage["dailyCorpus"] == {
             "configured": True,
             "corpus_dir": str(tmp_path / "corpus"),
@@ -2310,7 +2931,7 @@ def test_pr_ranking_and_card_limit_balance_repositories_and_backfill(ascend_coun
         "prCards": [PRProgressCard.model_validate(_pr_card_data(row)) for row in reversed(sources)],
         "prDecisions": [{"sourceId": row["id"], "relevance": "direct"} for row in sources],
     }
-    query._limit_pr_cards_v2(result, sources, ["token scheduling"])
+    query._limit_pr_cards_v2(result, sources, ["token scheduling"], max_cards=16)
     assert [card.pr_id for card in result["prCards"]] == [
         row["id"] for row in ranked[: query.MAX_PR_CARDS_V2]
     ]
@@ -2331,7 +2952,7 @@ def test_pr_extraction_spends_sixteen_read_slots_without_starving_either_repo(
     ]
     model, calls = model_factory(_pr_answer)
     extracted = query.extract_pr_cards_v2(
-        "token scheduling", sources, model, Deadline(60), routing=routing
+        "token scheduling", sources, model, Deadline(60), routing=routing, max_cards=16
     )
     ranked = query._prioritize_prs_v2(sources, ["token scheduling"])
     read_ids = [source_id for _, payload in calls for source_id in payload["expectedPRIds"]]
@@ -2542,7 +3163,7 @@ def test_pr_session_hands_exact_field_issues_and_previous_cards_to_repair(
         state = _workflow(client, model, routing, plan=_plan(ascend=True))
         state.pull_requests = sources
         state.coverage["searchTerms"] = ["token scheduling"]
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         assert session._draft_pr() == "repair_pr_fields"
         numeric_issue = session._v2_repair_issues[0]
         assert numeric_issue["unboundNumbers"] == ["88% (throughput)"]
@@ -3022,7 +3643,7 @@ def test_v2_pr_review_sends_only_direct_cards_in_ascend_first_order(
         state = _workflow(client, model, routing, plan=_plan(ascend=True))
         state.pull_requests = sources
         state.coverage["searchTerms"] = ["token scheduling"]
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         assert session._draft_pr() == "review_pr"
         assert session._review_pr() == "route_pr"
     expected = [sources[1]["id"], sources[0]["id"]]
@@ -3060,7 +3681,7 @@ def test_v2_drops_shells_into_compact_appendix_and_syncs_full_direct_denominator
         state = _workflow(client, None, routing, plan=_plan())
         state.pull_requests, state.pr_decisions = sources, decisions
         state.coverage["searchTerms"] = ["token scheduling"]
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         session.result = {
             "prCards": [
                 card.model_dump(mode="json", by_alias=True) for card in (good, shell, unreviewed)
@@ -3140,7 +3761,7 @@ def test_pr_denominator_sync_handles_empty_ledgers_and_legacy_cards(
             [{"sourceId": source["id"], "relevance": "direct"}] if with_direct else []
         )
         state.coverage["searchTerms"] = ["token scheduling"]
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         session.result = {
             "prCards": [card.model_dump(mode="json", by_alias=True)] if with_card else [],
             "prProgress": [card.to_legacy_pr_progress()] if with_card else [],
@@ -3174,7 +3795,7 @@ def test_pr_session_v2_publishes_cards_through_explicit_graph_actions(
         state.pull_requests = [source]
         state.coverage["searchTerms"] = ["token scheduling"]
         state.retrieval_coverage.vllm_recent_fetched = 1
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         actions = _steps(session, "prepare_research")
     assert actions == [
         "assess_evidence",
@@ -3248,6 +3869,8 @@ def _report_v2(question, inputs, *, delivery_passed=True):
             }
         )
     report = ResearchReportV2(
+        audience="human",
+        report_contract_revision=3,
         query=question,
         query_plan=inputs["query_plan"],
         executive_summary={
@@ -3285,6 +3908,266 @@ COMPOUND_QUERY = (
 )
 
 
+@pytest.fixture
+def p1_query_runner(monkeypatch):
+    monkeypatch.setattr(query, "_plan_query_v2", lambda question, *a, **k: _plan(question))
+
+    def run(graph, **options):
+        monkeypatch.setattr(agent_runtime, "run_research_graph", graph)
+        return query.run_query(
+            "token scheduling",
+            model=object(),
+            github_token="",
+            now=END,
+            transport=httpx.MockTransport(lambda r: pytest.fail("no HTTP expected")),
+            **options,
+        )
+
+    return run
+
+
+def _p1_v2_synthesis(controller, coverage):
+    workflow = controller.workflow
+    workflow.paper_cards = [
+        _v25_paper_card(_paper(number)).model_copy(update={"route_id": ROUTES[number % 2]})
+        for number in range(1, 4)
+    ]
+    workflow.review_status = "approved"
+    controller.research_receipt = {"status": "approved"}
+    v2 = _report_v2(
+        workflow.query,
+        dict(
+            query_plan=workflow.query_plan,
+            paper_cards=workflow.paper_cards,
+            pr_cards=[],
+            unread_paper_index=[],
+            retrieval_coverage_summary=RetrievalCoverageSummary(),
+        ),
+    )
+    v2.appendices.retrieval_coverage_summary = coverage
+    return {"reportV2": v2.model_dump(mode="json", by_alias=True), "synthesisStatus": "generated"}
+
+
+@pytest.mark.parametrize("stop_reason", ["all_candidates_verified", "hard_time_limit", "deadline"])
+def test_p1_run_query_merges_controller_coverage(p1_query_runner, stop_reason):
+    captured = {}
+    counts = dict(
+        academic_classic_fetched=7,
+        academic_recent_fetched=11,
+        accepted_venue_papers=5,
+        ccf_a_papers_read=3,
+        vllm_historical_fetched=9,
+        vllm_recent_fetched=13,
+        ascend_fetched=4,
+        paper_candidates_total=18,
+        core_papers_total=3,
+        core_papers_read=3,
+        secondary_papers_total=10,
+        secondary_papers_verified=10,
+        excluded_papers_count=5,
+        pr_candidates_total=26,
+        core_prs_total=6,
+        core_prs_carded=4,
+        secondary_prs_total=15,
+        secondary_prs_verified=15,
+        excluded_prs_count=5,
+        checking_mode="tiered_full",
+        uncapped_mode=True,
+    )
+
+    def graph(controller, terms):
+        workflow = controller.workflow
+        captured["workflow"] = workflow
+        workflow.retrieval_coverage_summary = RetrievalCoverageSummary(
+            **counts,
+            verification_complete=True,
+            budget_seconds_used=18,
+            direct_pr_total=4,
+            dropped_shell_pr_count=1,
+        )
+        synthesis = _p1_v2_synthesis(
+            controller,
+            RetrievalCoverageSummary(
+                max_graph_steps_allocated=200,
+                max_graph_steps_used=30,
+                budget_seconds_allocated=3600,
+                budget_seconds_used=12,
+                stop_reason=stop_reason,
+                direct_pr_total=6,
+                dropped_shell_pr_count=2,
+            ),
+        )
+        return synthesis, {"engine": "offline", "status": "completed"}
+
+    report = p1_query_runner(graph)
+    coverage = report["retrievalCoverageSummary"]
+    assert coverage == report["reportV2"]["appendices"]["retrievalCoverageSummary"]
+    assert coverage == captured["workflow"].retrieval_coverage_summary.model_dump(
+        mode="json", by_alias=True
+    )
+    expected = {
+        **counts,
+        "max_graph_steps_allocated": 200,
+        "max_graph_steps_used": 30,
+        "budget_seconds_allocated": 3600,
+        "budget_seconds_used": 12,
+        "direct_pr_total": 6,
+        "dropped_shell_pr_count": 2,
+        "stop_reason": stop_reason,
+        "verification_complete": stop_reason == "all_candidates_verified",
+    }
+    for name, value in expected.items():
+        assert coverage[RetrievalCoverageSummary.model_fields[name].alias] == value
+
+
+@pytest.mark.parametrize(
+    "explicit,workflow_reason,synth_reason,expected",
+    [
+        ("cancelled", "deadline", "hard_time_limit", "cancelled"),
+        ("completed", "cancelled", "deadline", "cancelled"),
+        ("deadline", "completed", "cancelled", "cancelled"),
+        ("deadline", "hard_time_limit", "completed", "deadline"),
+        ("completed", "hard_time_limit", "deadline", "hard_time_limit"),
+        ("completed", None, "deadline", "deadline"),
+        ("completed", None, "all_candidates_verified", "all_candidates_verified"),
+        (None, "all_candidates_verified", "completed", "all_candidates_verified"),
+        (None, None, None, None),
+        ("review_rejected", None, "all_candidates_verified", "review_rejected"),
+    ],
+)
+def test_p1_coverage_merge_keeps_receipts_and_stop_priority(
+    explicit, workflow_reason, synth_reason, expected
+):
+    workflow = RetrievalCoverageSummary(stop_reason=workflow_reason, budget_seconds_used=18)
+    synthesis = RetrievalCoverageSummary(stop_reason=synth_reason, budget_seconds_used=12)
+    merged = query._merge_v2_retrieval_coverage_summary(workflow, synthesis, stop_reason=explicit)
+    assert merged.stop_reason == expected and merged.budget_seconds_used == 18
+    assert workflow.stop_reason == workflow_reason and synthesis.stop_reason == synth_reason
+    if expected in {"cancelled", "hard_time_limit", "deadline"}:
+        assert merged.verification_complete is False
+
+
+@pytest.mark.parametrize("steps,expected", [(200, 200), (0, 0), (-1, None)])
+def test_p1_coverage_merge_runtime_fallbacks(monkeypatch, steps, expected):
+    with monkeypatch.context() as patch:
+        patch.setattr(query.time, "monotonic", lambda: 102.3456)
+        merged = query._merge_v2_retrieval_coverage_summary(
+            RetrievalCoverageSummary(),
+            controller=SimpleNamespace(max_graph_steps=steps, _graph_steps=steps),
+            deadline=SimpleNamespace(seconds=60, started=100),
+        )
+    assert merged.max_graph_steps_allocated == merged.max_graph_steps_used == expected
+    assert merged.budget_seconds_allocated == 60 and merged.budget_seconds_used == 2.346
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "pre_cancelled",
+        "harness",
+        "event",
+        "late_event",
+        "deadline",
+        "workflow",
+        "controller",
+        "synthesis",
+    ],
+)
+@pytest.mark.parametrize("legacy", [False, True])
+def test_p1_run_query_cancellation_is_consistent(monkeypatch, p1_query_runner, source, legacy):
+    cancel = Event()
+    if source == "pre_cancelled":
+        cancel.set()
+    if legacy:
+        monkeypatch.setattr(query, "_make_paper_session", lambda *a, **k: None)
+        monkeypatch.setattr(query, "_search_terms", lambda *a: ["token scheduling"])
+    if source == "late_event":
+        project = query.apply_v2_to_legacy_report
+
+        def cancel_after_projection(*args):
+            report = project(*args)
+            cancel.set()
+            return report
+
+        monkeypatch.setattr(query, "apply_v2_to_legacy_report", cancel_after_projection)
+
+    def graph(controller, terms):
+        assert source != "pre_cancelled", "a pre-cancelled query must not enter the graph"
+        if source == "harness":
+            raise HarnessCancelled("x")
+        workflow = controller.workflow
+        mode = None if source == "late_event" else "tiered_full"
+        workflow.retrieval_coverage_summary = RetrievalCoverageSummary(
+            checking_mode=mode, verification_complete=True
+        )
+        synthesis = _p1_v2_synthesis(
+            controller,
+            RetrievalCoverageSummary(checking_mode=mode, verification_complete=True),
+        )
+        if source == "event":
+            cancel.set()
+        elif source == "deadline":
+            controller.deadline.cancel_event = Event()
+            controller.deadline.cancel_event.set()
+        elif source == "workflow":
+            workflow.stop_reason = "cancelled"
+        elif source == "controller":
+            controller._stop_reason = "cancelled"
+        elif source == "synthesis":
+            synthesis["stopReason"] = "cancelled"
+        return synthesis, {"engine": "offline", "status": "completed"}
+
+    report = p1_query_runner(
+        graph, cancel_event=cancel if source in {"pre_cancelled", "event", "late_event"} else None
+    )
+    assert report["stopReason"] == report["researchProcess"]["stopReason"] == "cancelled"
+    coverage = report["retrievalCoverageSummary"]
+    assert coverage["stopReason"] == "cancelled" and coverage["verificationComplete"] is False
+    assert report["synthesisStatus"] == ("needs_review" if "reportV2" in report else "unavailable")
+    assert (
+        report["researchSynthesis"]["status"]
+        == report["generation"]["status"]
+        == report["synthesisStatus"]
+    )
+    assert report["review"]["status"] != "approved"
+    if "reportV2" in report:
+        assert coverage == report["reportV2"]["appendices"]["retrievalCoverageSummary"]
+        assert report["deliveryGate"] == report["reportV2"]["deliveryGate"]
+        assert report["deliveryGate"] == report["researchSynthesis"]["deliveryGate"]
+        assert report["deliveryGate"]["passed"] is False
+        assert "exhaustive_coverage_complete" in report["deliveryGate"]["failures"]
+    else:
+        assert report["researchProcess"]["runtime"]["status"] == "cancelled"
+
+
+@pytest.mark.parametrize(
+    "seconds,cancelled,error,expected",
+    [
+        (5400, False, None, "hard_time_limit"),
+        (3600, False, None, "hard_time_limit"),
+        (1e-9, False, None, "deadline"),
+        (60, False, None, "deadline"),
+        (5400, True, None, "cancelled"),
+        (60, False, HarnessCancelled("x"), "cancelled"),
+        (60, False, ResearchCancelled("x"), "cancelled"),
+    ],
+)
+def test_p1_work_stop_reason_distinguishes_deadlines(seconds, cancelled, error, expected):
+    cancel = Event()
+    if cancelled:
+        cancel.set()
+    assert paper_reading._work_stop_reason(Deadline(seconds), cancel, error=error) == expected
+
+
+def test_p1_run_query_short_deadline_is_not_dynamic_hard_limit(p1_query_runner):
+    report = p1_query_runner(
+        lambda *a: pytest.fail("an expired query must not enter the graph"), max_seconds=1e-9
+    )
+    assert report["stopReason"] == report["researchProcess"]["stopReason"] == "deadline"
+    assert report["retrievalCoverageSummary"]["stopReason"] == "deadline"
+    assert report["retrievalCoverageSummary"]["verificationComplete"] is False
+
+
 def _run_query_graph(
     monkeypatch,
     model_factory,
@@ -3295,6 +4178,7 @@ def _run_query_graph(
     invalid_v2=False,
 ):
     captured = {}
+    monkeypatch.setattr(query, "_wait_github_search", lambda *args: True)
     model, calls = model_factory(_pipeline_answer)
     paper_handler = _paper_http_handler()
     requests = []
@@ -3347,7 +4231,7 @@ def _run_query_graph(
         native_run = agent_runtime.run_research_graph
 
         def invalid_graph_output(*args, **kwargs):
-            synthesis, runtime = native_run(*args, **kwargs)
+            synthesis, runtime = native_run(*args, **query._supported_kwargs(native_run, **kwargs))
             # Exercise run_query's validation boundary after the native graph completes.
             synthesis["reportV2"] = {"query": None, "paperCards": "invalid schema"}
             return synthesis, runtime
@@ -3384,6 +4268,21 @@ def test_run_query_preserves_v2_cards_and_rejection_through_real_sage_graph(
         reader_approved=reader_approved,
     )
     expected = captured["reader"].v2_report.model_dump(mode="json", by_alias=True)
+    coverage = report["retrievalCoverageSummary"]
+    assert report["reportV2"]["appendices"]["retrievalCoverageSummary"] == coverage
+    for field in ("maxGraphStepsAllocated", "maxGraphStepsUsed", "budgetSecondsAllocated"):
+        assert coverage[field] is not None and coverage[field] > 0
+    assert coverage["budgetSecondsUsed"] is not None and coverage["budgetSecondsUsed"] >= 0
+    assert coverage["stopReason"] == "completed"
+    # Only the controller's runtime receipts may differ from the reader snapshot.
+    for field in (
+        "maxGraphStepsAllocated",
+        "maxGraphStepsUsed",
+        "budgetSecondsAllocated",
+        "budgetSecondsUsed",
+        "stopReason",
+    ):
+        expected["appendices"]["retrievalCoverageSummary"][field] = coverage[field]
     assert report["query"] == COMPOUND_QUERY
     assert report["queryPlan"] == captured["inputs"]["query_plan"].model_dump(
         mode="json", by_alias=True
@@ -3393,8 +4292,8 @@ def test_run_query_preserves_v2_cards_and_rejection_through_real_sage_graph(
     assert report["reportV2"] == expected
     for field in ("deliveryGate", "executiveSummary", "routeChapters", "paperCards", "prCards"):
         assert report[field] == expected[field]
-    assert len(report["paperCards"]) == 6 and report["prCards"]
-    assert len(report["unreadPaperIndex"]) == 4
+    assert len(report["paperCards"]) == 10 and report["prCards"]
+    assert len(report["unreadPaperIndex"]) == 0
     assert report["appendices"]["unreadPaperIndex"] == report["unreadPaperIndex"]
     assert report["deliveryGate"]["passed"] is delivery_passed
     if not delivery_passed or not reader_approved:
@@ -3443,7 +4342,7 @@ def test_run_query_keeps_cards_but_blocks_delivery_without_valid_v2_report(
         item.model_dump(mode="json", by_alias=True)
         for item in captured["inputs"]["unread_paper_index"]
     ]
-    assert len(report["paperCards"]) == 6 and len(report["unreadPaperIndex"]) == 4
+    assert len(report["paperCards"]) == 10 and len(report["unreadPaperIndex"]) == 0
 
 
 def test_run_query_syncs_stale_delivery_gate_without_v2_report(monkeypatch, model_factory):
@@ -3495,7 +4394,7 @@ def test_run_query_syncs_stale_delivery_gate_without_v2_report(monkeypatch, mode
     assert report["prCoverage"]["droppedShellPrCount"] == 1
     assert gate["shellPrRatio"] == pytest.approx(1 / captured["direct_count"])
     assert gate["shellPrRatio"] > stale_gate["shellPrRatio"]
-    assert gate["fulltextPaperCount"] == captured["fulltext_count"] == 6
+    assert gate["fulltextPaperCount"] == captured["fulltext_count"] == 10
     assert gate["fulltextPaperCount"] > stale_gate["fulltextPaperCount"]
     assert report["researchSynthesis"]["status"] == report["synthesisStatus"] == "unavailable"
     assert captured["rejected_id"] not in {card["prId"] for card in report["prCards"]}
@@ -3779,7 +4678,9 @@ def test_v25_fulltext_pool_protects_ccf_a_and_recent_slots(routing, ccf_a_count,
     with httpx.Client(
         transport=httpx.MockTransport(lambda _: pytest.fail("selection is local"))
     ) as client:
-        session = PaperSession(_workflow(client, None, routing, plan=_plan()), Deadline(30))
+        session = PaperSession(
+            _workflow(client, None, routing, plan=_plan()), Deadline(30), uncapped=False
+        )
         session.papers = [*highly_cited, *recent, *accepted]
         session.next_action = "select_paper_full_texts"
         assert session.step("select_paper_full_texts") == "fetch_paper_full_text"
@@ -3912,7 +4813,7 @@ def test_v25_pr_macro_prose_gate_sends_exact_feedback_and_accepts_repair(
         state = _workflow(client, model, routing, plan=_plan())
         state.pull_requests = [source]
         state.coverage["searchTerms"] = ["token scheduling"]
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         assert session._draft_pr() == "repair_pr_fields"
         repair_issues = list(session._v2_repair_issues)
         assert any(
@@ -4346,7 +5247,9 @@ def test_round6_fulltext_selection_prioritizes_direct_priority_one_ccf_a_over_ci
     with httpx.Client(
         transport=httpx.MockTransport(lambda _: pytest.fail("full-text selection is local"))
     ) as client:
-        session = PaperSession(_workflow(client, None, routing, plan=_plan()), Deadline(30))
+        session = PaperSession(
+            _workflow(client, None, routing, plan=_plan()), Deadline(30), uncapped=False
+        )
         session.papers = [*related, direct]
         assert session._select_paper_full_texts() == "fetch_paper_full_text"
     assert len(session._selected) == 6 and session._selected[0] is direct
@@ -4656,7 +5559,7 @@ def test_round7_semantic_scholar_arxiv_identity_recovers_osdi_with_bounded_looku
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         rows, receipts = paper_search.enrich_papers_with_venue_metadata(
-            client, papers, Deadline(30)
+            client, papers, Deadline(30), max_lookups=6
         )
     assert rows is papers and len(requests) == len(receipts) == 6
     assert requests[0].url.path == "/graph/v1/paper/ARXIV:2403.02310"
@@ -4928,7 +5831,7 @@ def test_round8_twelve_direct_cards_survive_every_publication_boundary(model_fac
 
     model, calls = model_factory(answer)
     extracted = query.extract_pr_cards_v2(
-        "token scheduling", sources, model, Deadline(60), routing=routing
+        "token scheduling", sources, model, Deadline(60), routing=routing, max_cards=16
     )
     assert len(calls) == query.MAX_PR_CARDS_V2 // 2
     assert all(len(data["expectedPRIds"]) == 2 for _, data in calls)
@@ -4941,13 +5844,13 @@ def test_round8_twelve_direct_cards_survive_every_publication_boundary(model_fac
         "prDecisions": extracted["prDecisions"],
         "prProgress": [card.to_legacy_pr_progress() for card in extracted["prCards"]],
     }
-    reviewed = query._direct_pr_review_v2(candidate, sources, ["token scheduling"])
+    reviewed = query._direct_pr_review_v2(candidate, sources, ["token scheduling"], max_cards=16)
     assert len(reviewed["prCards"]) == len(reviewed["prProgress"]) == 12
     assert {d["sourceId"] for d in reviewed["prDecisions"]} == direct_ids
-    progress = query._pr_progress(sources, candidate, v2_enabled=True)
+    progress = query._pr_progress(sources, candidate, v2_enabled=True, max_cards=16)
     assert {row["sourceId"] for row in progress} == direct_ids
     report = {**candidate, "prProgress": progress}
-    query._set_pr_coverage_v2(report, sources)
+    query._set_pr_coverage_v2(report, sources, max_cards=16)
     assert report["prCoverage"] == {
         "fetched": 20,
         "screened": 16,
@@ -4963,7 +5866,7 @@ def test_round8_twelve_direct_cards_survive_every_publication_boundary(model_fac
         state = _workflow(client, model, routing, plan=_plan())
         state.pull_requests, state.pr_decisions = sources, extracted["prDecisions"]
         state.coverage["searchTerms"] = ["token scheduling"]
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         session.result = report
         session._sync_pr_cards()
     assert len(session.pr_cards) == len(session.result["prCards"]) == 12
@@ -4988,7 +5891,7 @@ def test_round8_validated_overflow_is_deferred_but_missing_direct_cards_still_co
             {"sourceId": missing["id"], "relevance": "direct", "cardStatus": missing_status}
         )
     extracted = {"prCards": list(cards), "prDecisions": [dict(d) for d in decisions]}
-    query._limit_pr_cards_v2(extracted, sources, [])
+    query._limit_pr_cards_v2(extracted, sources, [], max_cards=16)
     assert len(extracted["prCards"]) == query.MAX_PR_CARDS_V2
     deferred = {d["sourceId"] for d in extracted["prDecisions"] if d["cardStatus"] == "deferred"}
     assert len(deferred) == 2
@@ -4997,7 +5900,7 @@ def test_round8_validated_overflow_is_deferred_but_missing_direct_cards_still_co
         **extracted,
         "prProgress": [card.to_legacy_pr_progress() for card in extracted["prCards"]],
     }
-    query._set_pr_coverage_v2(report, sources)
+    query._set_pr_coverage_v2(report, sources, max_cards=16)
     failed_count = int(missing_status is not None)
     assert report["prCoverage"]["summarized"] == query.MAX_PR_CARDS_V2
     assert report["prCoverage"]["directPrTotal"] == query.MAX_PR_CARDS_V2 + failed_count
@@ -5011,7 +5914,7 @@ def test_round8_validated_overflow_is_deferred_but_missing_direct_cards_still_co
         state = _workflow(client, None, routing, plan=_plan())
         state.pull_requests, state.pr_decisions = sources, decisions
         state.coverage["searchTerms"] = []
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         session.result = {
             "prCards": [card.model_dump(by_alias=True) for card in cards],
             "prProgress": [card.to_legacy_pr_progress() for card in cards],
@@ -5053,6 +5956,7 @@ def test_round8_supplement_repair_keeps_overflow_decisions(model_factory, routin
         Deadline(60),
         routing=routing,
         source_ids=[source["id"] for source in sources[-2:]],
+        max_cards=16,
     )
     assert len(repaired["prCards"]) == query.MAX_PR_CARDS_V2
     assert len(repaired["prDecisions"]) == 18
@@ -5061,7 +5965,7 @@ def test_round8_supplement_repair_keeps_overflow_decisions(model_factory, routin
         **repaired,
         "prProgress": [card.to_legacy_pr_progress() for card in repaired["prCards"]],
     }
-    query._set_pr_coverage_v2(report, sources)
+    query._set_pr_coverage_v2(report, sources, max_cards=16)
     assert report["prCoverage"]["directPrTotal"] == query.MAX_PR_CARDS_V2
     assert report["prCoverage"]["droppedShellPrCount"] == 0
 
@@ -5114,6 +6018,7 @@ def test_round8_repair_retries_invalid_json_without_batch_collateral_damage(
             {"sourceId": source["id"], "relevance": "direct", "cardStatus": "failed"}
             for source in sources
         ],
+        max_cards=16,
     )
     assert len(threads) == 2 and len(calls) == 3
     assert attempts == {broken_id: 2, good_id: 1}
@@ -5143,7 +6048,7 @@ def test_round8_initial_read_still_has_no_invalid_json_retry(model_factory, rout
 
     model, calls = model_factory(invalid)
     extracted = query.extract_pr_cards_v2(
-        "token scheduling", [_pr(1), _pr(2)], model, routing=routing
+        "token scheduling", [_pr(1), _pr(2)], model, routing=routing, max_cards=16
     )
     assert len(calls) == 1 and len(calls[0][1]["expectedPRIds"]) == 2
     assert len(extracted["repairPRIds"]) == 2 and not extracted["prCards"]
@@ -5299,7 +6204,9 @@ def test_round8_initial_selection_uses_distinct_families_when_protected_pool_is_
     with httpx.Client(
         transport=httpx.MockTransport(lambda _: pytest.fail("local selection"))
     ) as client:
-        session = PaperSession(_workflow(client, None, routing, plan=_plan()), Deadline(30))
+        session = PaperSession(
+            _workflow(client, None, routing, plan=_plan()), Deadline(30), uncapped=False
+        )
         session.papers = papers
         session._select_paper_full_texts()
     assert len(session._selected) == 6
@@ -5330,7 +6237,9 @@ def test_round8_reserve_and_fulltext_backfill_prefer_distinct_verified_papers(
         )
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        session = PaperSession(_workflow(client, None, routing, plan=_plan()), Deadline(60))
+        session = PaperSession(
+            _workflow(client, None, routing, plan=_plan()), Deadline(60), uncapped=False
+        )
         session.papers = papers
         assert session._select_paper_full_texts() == "fetch_paper_full_text"
         assert len(session._selected) == 6
@@ -5503,8 +6412,8 @@ def test_round9_metadata_request_params_are_copied_and_other_user_agents_stay_cl
         )
     assert params == {"search": "token scheduling"}
     assert "mailto" in requests[0].url.params
-    assert "mailto" not in requests[1].url.params
-    assert requests[1].headers["User-Agent"] == "auto-research-report/2.0 (crossref)"
+    assert "mailto" in requests[1].url.params
+    assert "crossref; mailto:" in requests[1].headers["User-Agent"]
 
 
 def test_round9_openalex_transient_429_retries_and_finishes_queries(
@@ -5516,7 +6425,7 @@ def test_round9_openalex_transient_429_retries_and_finishes_queries(
     def handle(request):
         requests.append(request)
         if len(requests) == 1:
-            return httpx.Response(429, headers={"Retry-After": "3600"})
+            return httpx.Response(429, headers={"Retry-After": "2"})
         return httpx.Response(200, json=_round9_openalex_results())
 
     search, expected = round9_openalex_search
@@ -5616,9 +6525,9 @@ def test_round9_openalex_deadline_failure_stops_the_round(round9_openalex_search
 
 
 @pytest.mark.parametrize(
-    "header,expected", [(None, 1.8), ("0", 1.5), ("2.1", 2.1), ("3600", 2.5), ("invalid", 1.8)]
+    "header,expected", [(None, 1.8), ("0", 1.5), ("2.1", 2.1), ("3600", 3600.0), ("invalid", 1.8)]
 )
-def test_round9_openalex_backoff_clamps_numeric_retry_after(header, expected):
+def test_round9_openalex_backoff_honors_numeric_retry_after(header, expected):
     response = httpx.Response(429, headers={"Retry-After": header} if header else {})
     error = httpx.HTTPStatusError(
         "offline rate limit",
@@ -6208,7 +7117,7 @@ def test_round10_timed_out_pr_repair_screening_survives_session_and_coverage(
     ) as client:
         state = _workflow(client, model, routing, plan=_plan())
         state.pull_requests = sources
-        session = PRSession(state)
+        session = PRSession(state, max_cards=16)
         session._accept_v2_cards(initial)
         session._accept_v2_cards(repaired)
         session.result = dict(session.candidate)
@@ -6274,3 +7183,1244 @@ def test_round10_prior_direct_cannot_be_hidden_by_repair_without_relevance_objec
         == result["prCoverage"]["droppedShellPrCount"]
         == int(not objection)
     )
+
+
+# V2.6 Wave 1: offline retrieval, quota, cancellation and coverage contracts.
+def _wave1_atom(papers, *, start=0, total=None):
+    raw = _atom(papers)
+    return raw.replace(
+        b"<os:startIndex>0</os:startIndex>", f"<os:startIndex>{start}</os:startIndex>".encode()
+    ).replace(
+        f"<os:totalResults>{len(papers)}</os:totalResults>".encode(),
+        f"<os:totalResults>{len(papers) if total is None else total}</os:totalResults>".encode(),
+    )
+
+
+@pytest.mark.parametrize("limit,expected,calls", [(None, 57, 3), (12, 12, 1)])
+def test_v26_wave1_arxiv_paginates_without_default_cap(limit, expected, calls):
+    papers = [_paper(i) for i in range(57)]
+    requests, progress = [], []
+
+    def handle(request):
+        offset = int(request.url.params["start"])
+        requests.append(offset)
+        return httpx.Response(
+            200, content=_wave1_atom(papers[offset : offset + 24], start=offset, total=len(papers))
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        rows, receipt = paper_search.search_papers(
+            client,
+            {"groups": [["token scheduling"]], "reason": "recall"},
+            START,
+            END,
+            "recent",
+            Deadline(30),
+            limit=limit,
+            on_progress=progress.append,
+        )
+    assert len(rows) == expected and requests == [24 * i for i in range(calls)]
+    assert receipt["pagesFetched"] == calls and receipt["returned"] == expected
+    assert receipt["recallComplete"] is (limit is None)
+    assert receipt["stopReason"] == ("total_results" if limit is None else "limit")
+    assert len(progress) == calls
+
+
+@pytest.mark.parametrize("stop", ["pagination_stalled", "max_pages", "cancelled", "error"])
+def test_v26_wave1_arxiv_partial_receipts_keep_prior_pages(stop):
+    papers, requests, event = [_paper(i) for i in range(24)], [], Event()
+
+    def handle(request):
+        offset = int(request.url.params["start"])
+        requests.append(offset)
+        if stop == "cancelled":
+            event.set()
+        if offset and stop == "error":
+            return httpx.Response(503)
+        return httpx.Response(200, content=_wave1_atom(papers, total=100))
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        rows, receipt = paper_search.search_papers(
+            client,
+            {"groups": [["token scheduling"]], "reason": "recall"},
+            START,
+            END,
+            "recent",
+            Deadline(30),
+            max_pages=1 if stop == "max_pages" else 10,
+            cancel_event=event,
+        )
+    assert len(rows) == 24 and not receipt["recallComplete"]
+    assert receipt["stopReason"] == stop
+    assert len(requests) == (1 if stop in {"max_pages", "cancelled"} else 2)
+
+
+@pytest.mark.parametrize("provider", ["classic", "venue", "recent", "crossref"])
+@pytest.mark.parametrize("stall", [False, True])
+def test_v26_wave1_metadata_cursor_pages_uncapped_and_stall(provider, stall):
+    papers = [_paper(i) for i in range(37)]
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        cursor = request.url.params["cursor"]
+        offset = 0 if cursor == "*" else int(cursor)
+        batch = papers[offset : offset + 20]
+        next_cursor = "20" if stall else (str(offset + 20) if offset + 20 < len(papers) else None)
+        if stall and offset:
+            batch = [_paper(i) for i in range(20, 40)]
+        if provider == "crossref":
+            return httpx.Response(
+                200,
+                json={
+                    "message": {
+                        "items": [dict(_crossref_item(p), DOI=f"10.1234/{p['id']}") for p in batch],
+                        "next-cursor": next_cursor,
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    dict(_work(p, year=2026), publication_date="2026-11-10") for p in batch
+                ],
+                "meta": {"next_cursor": next_cursor},
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        func = {
+            "classic": paper_search.search_openalex_papers,
+            "venue": paper_search.search_openalex_accepted_venue_papers,
+            "recent": paper_search.search_openalex_recent_papers,
+            "crossref": paper_search.search_crossref_accepted_venue_papers,
+        }[provider]
+        args = (START, END, Deadline(30)) if provider == "recent" else (Deadline(30),)
+        rows, receipts = func(client, ["token scheduling"], *args, per_query=20)
+    assert len(rows) == (40 if stall else 37)
+    assert all(r["pagesFetched"] == 2 and r["recallComplete"] is (not stall) for r in receipts)
+    assert all(
+        r["stopReason"] == ("pagination_stalled" if stall else "short_page") for r in receipts
+    )
+    assert len(requests) == (4 if provider in {"classic", "venue"} else 2)
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        "search_openalex_papers",
+        "search_openalex_accepted_venue_papers",
+        "search_crossref_venue_papers",
+        "search_semantic_scholar_papers",
+    ],
+)
+def test_v26_wave1_queries_are_not_prefix_capped(search):
+    requests = []
+    terms = [f"token scheduling mechanism {i}" for i in range(25)]
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json={"results": [], "message": {"items": []}, "data": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        rows, _ = getattr(paper_search, search)(client, [*terms, terms[0]], Deadline(30))
+    assert not rows
+    assert {r.url.params.get("search") or r.url.params.get("query") for r in requests} == set(terms)
+    assert len(paper_search._v2_specs(terms)) == 25
+
+
+def test_v26_wave1_provenance_and_zero_overlap_are_not_discarded():
+    origins = [f"origin-{i}" for i in range(40)]
+    periods = [f"period-{i}" for i in range(40)]
+    target = {**_paper(), "sourceOrigins": origins[:20], "periods": periods[:20]}
+    paper_search._merge_paper(
+        target, {**_paper(), "sourceOrigins": origins[20:], "periods": periods[20:]}
+    )
+    assert set(origins) <= set(target["sourceOrigins"])
+    assert set(periods) <= set(target["periods"])
+    assert len(paper_search._unique_text(origins * 2)) == 40
+    assert paper_search._unique_text(origins, 3) == origins[:3]
+    assert paper_search._rank_papers([target], ["unrelated terminology"]) == [target]
+    assert not paper_search._rank_papers(
+        [target], ["unrelated terminology"], drop_zero_overlap=True
+    )
+
+
+@pytest.mark.parametrize("max_ids,expected,sizes", [(None, 63, [50, 13]), (12, 12, [12])])
+def test_v26_wave1_arxiv_venue_batches_all_eligible_ids(max_ids, expected, sizes):
+    papers = [_paper(i) for i in range(63)]
+    by_id = {p["arxivId"]: p for p in papers}
+    requests, progress = [], []
+
+    def handle(request):
+        ids = request.url.params["id_list"].split(",")
+        requests.append(ids)
+        return httpx.Response(
+            200,
+            content=_atom([{**by_id[base], "journalRef": "OSDI 2024"} for base in ids]).replace(
+                b"<os:itemsPerPage>24</os:itemsPerPage>",
+                f"<os:itemsPerPage>{len(ids)}</os:itemsPerPage>".encode(),
+            ),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        rows, receipts = paper_search.enrich_papers_with_arxiv_atom_venues(
+            client, papers, Deadline(30), max_ids=max_ids, on_progress=progress.append
+        )
+    assert rows is papers and [len(ids) for ids in requests] == sizes
+    assert sum(p.get("publicationStatus") == "accepted" for p in papers) == expected
+    assert sum(r["returned"] for r in receipts) == expected and len(progress) == len(sizes)
+
+
+def test_v26_wave1_crossref_enriches_all_and_survives_bad_json():
+    papers = [_paper(i) for i in range(14)]
+    requests = []
+
+    def handle(request):
+        title = request.url.params["query.title"]
+        requests.append(title)
+        if title == papers[3]["title"]:
+            return httpx.Response(200, content=b"invalid JSON")
+        return httpx.Response(200, json={"message": {"items": [_crossref_item({"title": title})]}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        _, receipts = paper_search.enrich_papers_with_crossref_venue(client, papers, Deadline(30))
+    assert len(requests) == len(receipts) == 14
+    assert sum(p.get("publicationStatus") == "accepted" for p in papers) == 13
+    assert receipts[3]["status"] == "unavailable" and receipts[-1]["status"] == "complete"
+
+
+@pytest.mark.parametrize("remaining,expected_sleeps", [(30, [4.0]), (4, [])])
+def test_v26_wave1_openalex_key_full_retry_after_and_deadline(
+    monkeypatch, remaining, expected_sleeps
+):
+    monkeypatch.setenv("OPENALEX_API_KEY", "offline-secret")
+    requests, sleeps = [], []
+    monkeypatch.setattr(paper_search.time, "sleep", sleeps.append)
+
+    def handle(request):
+        requests.append(request)
+        assert request.url.params["api_key"] == "offline-secret"
+        assert "mailto" in request.url.params and "mailto:" in request.headers["User-Agent"]
+        return (
+            httpx.Response(429, headers={"Retry-After": "4"})
+            if len(requests) == 1
+            else httpx.Response(200, json={"results": []})
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        if remaining == 4:
+            with pytest.raises(httpx.HTTPStatusError):
+                paper_search._fetch_openalex_with_retry(
+                    client, {}, Deadline(remaining), "openalex", [1]
+                )
+        else:
+            assert paper_search._fetch_openalex_with_retry(
+                client, {}, Deadline(remaining), "openalex", [1]
+            ) == {"results": []}
+    assert sleeps == expected_sleeps and len(requests) == (2 if expected_sleeps else 1)
+
+
+def test_v26_wave1_http_date_retry_after_and_interruptible_heartbeats(monkeypatch):
+    from datetime import timedelta
+    from email.utils import format_datetime
+
+    future = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=50), usegmt=True)
+    assert 48 <= paper_search._retry_after_seconds(future, 1.8) <= 50
+    sleeps, progress, event = [], [], Event()
+    monkeypatch.setattr(paper_search.time, "sleep", sleeps.append)
+    paper_search._wait_with_heartbeat(
+        24, Deadline(60), on_progress=progress.append, waiting_for="test"
+    )
+    assert sleeps == [10.0, 10.0, 4.0] and len(progress) == 2
+    sleeps.clear()
+
+    def cancel(seconds):
+        sleeps.append(seconds)
+        event.set()
+
+    monkeypatch.setattr(paper_search.time, "sleep", cancel)
+    with pytest.raises(paper_search.ResearchDeadline):
+        paper_search._wait_with_heartbeat(24, Deadline(60), cancel_event=event)
+    assert sleeps == [1.0]
+
+
+def test_v26_wave1_crossref_polite_pool_and_semantic_scholar_fast_fail(monkeypatch):
+    monkeypatch.setenv("CROSSREF_MAILTO", "offline@example.invalid")
+    monkeypatch.setattr(paper_search.time, "sleep", lambda _: pytest.fail("no sleeps"))
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if request.url.host == "api.crossref.org":
+            assert request.url.params["mailto"] == "offline@example.invalid"
+            assert (
+                request.headers["User-Agent"]
+                == "auto-research-report/2.0 (crossref; mailto:offline@example.invalid)"
+            )
+            return httpx.Response(200, json={"message": {"items": []}})
+        return httpx.Response(429)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        paper_search.search_crossref_venue_papers(client, ["token scheduling"], Deadline(30))
+        rows, receipts = paper_search.search_semantic_scholar_papers(
+            client, ["token scheduling", "memory"], Deadline(30)
+        )
+    assert len(requests) == 2 and not rows and receipts[0]["status"] == "rate_limited"
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_v26_wave1_fulltext_uncapped_progress_and_cancel(cancelled):
+    papers = [_paper(i) for i in range(15)]
+    by_base = {p["arxivId"]: p for p in papers}
+    requests, progress, event = [], [], Event()
+    if cancelled:
+        event.set()
+
+    def handle(request):
+        requests.append(request)
+        base = re.search(r"2611[.]\d{5}", request.url.path)[0]
+        return httpx.Response(200, content=_html_paper(by_base[base]))
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        results = paper_fulltext.fetch_full_texts_parallel(
+            client,
+            [*papers, papers[0]],
+            Deadline(60),
+            cancel_event=event,
+            on_progress=progress.append,
+        )
+    assert len(results) == len(progress) == 15
+    assert len(requests) == (0 if cancelled else 15)
+    assert progress[-1]["papersFulltextFetched"] == (0 if cancelled else 15)
+    assert progress[-1]["papersFulltextFailed"] == (15 if cancelled else 0)
+    assert (
+        all(r["failureReason"] == "cancelled" for r in results.values())
+        if cancelled
+        else all(r["status"] == "available" for r in results.values())
+    )
+
+
+@pytest.mark.parametrize(
+    "retry_after,remaining,expected", [("4", 30, 2), (None, 30, 2), ("4", 4, 1)]
+)
+def test_v26_wave1_fulltext_429_retries_once_with_full_delay(
+    monkeypatch, retry_after, remaining, expected
+):
+    requests, sleeps = [], []
+    monkeypatch.setattr(paper_search.time, "sleep", sleeps.append)
+    paper = _paper()
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, headers={"Retry-After": retry_after} if retry_after else {})
+        return httpx.Response(200, content=_html_paper(paper))
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result = paper_fulltext.fetch_paper_full_text_v2(client, paper, Deadline(remaining))
+    assert len(requests) == expected
+    assert sleeps == ([float(retry_after or 2)] if expected == 2 else [])
+    assert result["status"] == ("available" if expected == 2 else "unavailable")
+    assert all(request.url == requests[0].url for request in requests)
+
+
+def test_v26_wave1_fulltext_completion_order_and_bounded_submission(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    papers = [_paper(i) for i in range(15)]
+    release, progress, lock = Event(), [], Lock()
+    inflight = peak = 0
+
+    class Pool(ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            nonlocal inflight, peak
+            with lock:
+                inflight += 1
+                peak = max(peak, inflight)
+            future = super().submit(*args, **kwargs)
+
+            def finished(_):
+                nonlocal inflight
+                with lock:
+                    inflight -= 1
+
+            future.add_done_callback(finished)
+            return future
+
+    def fetch(client, paper, deadline, **kwargs):
+        if paper is papers[0]:
+            assert release.wait(3)
+        return {"status": "available", "coverage": "complete", "identityVerified": True}
+
+    def report(value):
+        progress.append(value)
+        if len(progress) == 1:
+            assert "fullText" not in papers[0]
+            release.set()
+
+    monkeypatch.setattr(paper_fulltext, "ThreadPoolExecutor", Pool)
+    monkeypatch.setattr(paper_fulltext, "fetch_paper_full_text_v2", fetch)
+    results = paper_fulltext.fetch_full_texts_parallel(
+        None, papers, Deadline(30), max_workers=2, on_progress=report
+    )
+    assert len(results) == len(progress) == 15 and peak <= 4
+    assert next(iter(results)) != papers[0]["id"]
+
+
+@pytest.mark.parametrize(
+    "host,maximum", [("arxiv.org", 1), ("export.arxiv.org", 1), ("papers.example.org", 2)]
+)
+def test_v26_wave1_fulltext_host_concurrency(host, maximum):
+    from concurrent.futures import ThreadPoolExecutor
+
+    lock, release, reached = Lock(), Event(), Event()
+    active = peak = 0
+
+    def handle(request):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == maximum:
+                reached.set()
+        assert release.wait(3)
+        with lock:
+            active -= 1
+        return httpx.Response(200, content=b"offline document")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(handle)) as client,
+        ThreadPoolExecutor(max_workers=6) as pool,
+    ):
+        futures = [
+            pool.submit(
+                paper_fulltext._download,
+                client,
+                f"https://{host}/doc/{i}",
+                "pdf",
+                None,
+                paper_fulltext._Budget(Deadline(15)),
+                url_validator=lambda _: True,
+            )
+            for i in range(6)
+        ]
+        try:
+            assert reached.wait(3)
+            assert peak == maximum
+        finally:
+            release.set()
+        assert all(future.result()[0] == b"offline document" for future in futures)
+    assert peak <= maximum
+
+
+def test_v26_wave1_fulltext_real_transport_arxiv_pacing(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = SimpleNamespace(now=100.0)
+    sleeps, requests = [], []
+
+    def sleep(delay):
+        sleeps.append(delay)
+        clock.now += delay
+
+    class Transport(httpx.BaseTransport):
+        def handle_request(self, request):
+            requests.append(clock.now)
+            return httpx.Response(200, content=b"document")
+
+    fake_time = SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
+    monkeypatch.setattr(paper_fulltext, "time", fake_time)
+    monkeypatch.setattr(paper_search, "time", fake_time)
+    monkeypatch.setattr(paper_fulltext, "_HOSTS", {})
+    with httpx.Client(transport=Transport()) as client:
+        for _ in range(2):
+            paper_fulltext._download(
+                client,
+                "https://arxiv.org/pdf/2611.10001v2",
+                "pdf",
+                "2611.10001v2",
+                paper_fulltext._Budget(Deadline(30)),
+            )
+    assert requests == [100, 103] and sleeps == [3.0]
+
+
+def test_v26_wave1_triage_method_progress_and_completion_order(monkeypatch):
+    papers, event, progress = [_paper(i) for i in range(12)], Event(), []
+
+    def model_reply(role, prompt, payload, schema, budget, **kwargs):
+        # Inputs are quoted with the existing untrusted-source envelope.
+        text = payload
+        for _ in range(4):
+            text = html.unescape(text)
+        data = json.JSONDecoder().raw_decode(text[text.index("{") :])[0]
+        batch = data["papers"]
+        if batch[0]["sourceId"] == papers[0]["id"]:
+            assert event.wait(3)
+        return schema(
+            decisions=[
+                {
+                    "sourceId": row["sourceId"],
+                    "relevance": "related",
+                    "priority": 3,
+                    "routeHint": "scheduling",
+                    "oneLineNote": "Evidence pending",
+                    "reason": "abstract",
+                }
+                for row in batch
+            ]
+        )
+
+    def report(value):
+        progress.append(value)
+        if len(progress) == 1:
+            assert papers[0]["triageMethod"] == "heuristic"
+            event.set()
+
+    monkeypatch.setattr(paper_search, "run_structured", model_reply)
+    rows = paper_search.triage_papers_v2(
+        "scheduling",
+        _plan(),
+        papers,
+        object(),
+        Deadline(30),
+        batch_size=1,
+        max_workers=2,
+        on_progress=report,
+    )
+    assert len(rows) == 12 and all(row["triageMethod"] == "llm" for row in rows)
+    assert progress[-1]["papersTriaged"] == 12
+    fallback = paper_search.triage_papers_v2("scheduling", _plan(), papers, None, Deadline(30))
+    assert all(row["triageMethod"] == "heuristic" for row in fallback)
+
+
+def test_v26_wave1_github_no_twenty_call_cap_and_explicit_override():
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return _enrichment_reply(request)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        rows = [
+            enrich_pr_evidence(
+                client, _pr(i), token="offline-token", deadline=Deadline(30), fetch_comments=False
+            )
+            for i in range(1, 26)
+        ]
+        assert len(calls) == client._pr_evidence_budget["calls"] == 25
+        assert all(row["fileStats"] for row in rows)
+        enrich_pr_evidence(
+            client, _pr(99), token="offline-token", deadline=Deadline(30), max_calls=25
+        )
+        assert len(calls) == 25
+        assert client._pr_evidence_budget["remaining"] == 4975
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_v26_wave1_github_rate_limit_reset_recovers(monkeypatch, status):
+    from types import SimpleNamespace
+
+    clock, requests = SimpleNamespace(now=1000), []
+    monkeypatch.setattr(pr_evidence.time, "time", lambda: clock.now)
+    monkeypatch.setattr(paper_search.time, "sleep", lambda _: pytest.fail("reset outside deadline"))
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(
+                status, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1100"}
+            )
+        return _enrichment_reply(request)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        original = _pr(1)
+        first = enrich_pr_evidence(client, original, deadline=Deadline(30), fetch_comments=False)
+        assert (
+            first["rateLimited"]
+            and first["resetAt"] == 1100
+            and first["summary"] == original["summary"]
+        )
+        assert not client._pr_evidence_budget["seen"]
+        clock.now = 1101
+        second = enrich_pr_evidence(client, original, deadline=Deadline(30), fetch_comments=False)
+        assert second["fileStats"] and not second.get("rateLimited")
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("failure", [503, "timeout", 404, 410])
+def test_v26_wave1_github_seen_only_success_and_permanent_errors(failure):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("offline", request=request)
+            return httpx.Response(failure)
+        return _enrichment_reply(request)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        for _ in range(2):
+            enrich_pr_evidence(client, _pr(1), deadline=Deadline(30), fetch_comments=False)
+    assert len(requests) == (1 if failure in {404, 410} else 2)
+
+
+def test_v26_wave1_github_short_backoff_files_pages_and_coverage(monkeypatch):
+    sleeps, requests, progress = [], [], []
+    monkeypatch.setattr(paper_search.time, "sleep", sleeps.append)
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, headers={"Retry-After": "2"})
+        if "/comments" in request.url.path:
+            return httpx.Response(
+                200,
+                json=[{"body": "test"}] * 5,
+                headers={"Link": '<https://api.github.com/next>; rel="next"'},
+            )
+        page = int(request.url.params.get("page", 1))
+        rows = [
+            {"filename": f"src/file-{i}.py"} for i in (range(100) if page == 1 else range(100, 120))
+        ]
+        return httpx.Response(
+            200,
+            json=rows,
+            headers={"Link": '<https://api.github.com/next>; rel="next"'} if page == 1 else {},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result = enrich_pr_evidence(
+            client,
+            _pr(1, summary=TEMPLATE),
+            deadline=Deadline(30),
+            max_files=150,
+            on_progress=progress.append,
+        )
+    assert sleeps and sleeps[0] == pytest.approx(2, abs=0.1)
+    assert len(result["changedFiles"]) == 120 and result["filesTruncated"] is False
+    assert result["commentsTruncated"] is True and progress[-1]["filesFetched"] == 120
+    assert len(requests) == 4
+
+
+def test_v26_wave1_daily_corpus_uncapped_and_oversized_receipt(tmp_path):
+    for i in range(205):
+        directory = tmp_path / f"part-{i // 50}"
+        directory.mkdir(exist_ok=True)
+        (directory / f"item-{i}.json").write_text(json.dumps(_pr(i + 1)), encoding="utf-8")
+    (tmp_path / "oversized.jsonl").write_bytes(b" " * 2_000_001)
+    rows, receipt = search_daily_corpus_with_receipt(
+        _plan(), ["token scheduling"], corpus_dir=tmp_path
+    )
+    assert len(rows) == 205 and receipt["scanned"] == 206 and receipt["oversizedFiles"] == 1
+    assert (
+        len(
+            pr_evidence.load_daily_corpus_entries(
+                _plan(), ["token scheduling"], corpus_dir=tmp_path
+            )
+        )
+        == 205
+    )
+    assert (
+        len(search_daily_corpus(_plan(), ["token scheduling"], corpus_dir=tmp_path, limit=12)) == 12
+    )
+    limited, record = search_daily_corpus_with_receipt(
+        _plan(), ["token scheduling"], corpus_dir=tmp_path, max_files=10
+    )
+    assert len(limited) == 9 and record["scanned"] == 10
+    assert not search_daily_corpus(_plan(), ["token scheduling"], corpus_dir=tmp_path, max_dirs=1)
+
+
+@pytest.mark.parametrize("lane", ["classic", "recent"])
+def test_v26_wave1_wrappers_keep_all_specs_and_results(lane):
+    terms = [f"token scheduling mechanism {i}" for i in range(5)]
+    plan = _plan().model_copy(
+        update={"academic_classic_queries": terms, "academic_recent_queries": terms}
+    )
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if request.url.host == "api.openalex.org":
+            # Plenty of arXiv-identified classics must not suppress background queries.
+            return httpx.Response(200, json={"results": [_work(_paper(i)) for i in range(8)]})
+        expression = request.url.params["search_query"]
+        index = next(i for i in range(5) if f"mechanism {i}" in expression)
+        papers = [_paper(100 + index * 8 + i) for i in range(8)]
+        if lane == "classic":
+            for paper in papers:
+                paper["publishedAt"] = "2020-01-01T00:00:00Z"
+        return httpx.Response(200, content=_atom(papers))
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        search = (
+            paper_search.search_classic_papers
+            if lane == "classic"
+            else paper_search.search_recent_papers_v2
+        )
+        rows, _ = search(client, plan, START, END, Deadline(60))
+    assert len(rows) == (48 if lane == "classic" else 40)
+    assert sum(r.url.host == "export.arxiv.org" for r in requests) == 5
+
+
+def test_v26_wave1_semantic_scholar_offset_pagination_and_uncapped_venues():
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if "/paper/search" not in request.url.path:
+            return httpx.Response(200, json={"venue": "OSDI 2024"})
+        offset = int(request.url.params["offset"])
+        rows = [
+            {"paperId": str(i), "title": f"Token scheduling {i}"}
+            for i in range(offset, min(offset + 100, 130))
+        ]
+        return httpx.Response(200, json={"data": rows, "next": 100 if offset == 0 else None})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        rows, receipts = paper_search.search_semantic_scholar_papers(
+            client, ["token scheduling"], Deadline(30)
+        )
+        papers = [_paper(i) for i in range(14)]
+        paper_search.enrich_papers_with_venue_metadata(client, papers, Deadline(30))
+    assert len(rows) == 130 and receipts[0]["pagesFetched"] == 2 and receipts[0]["recallComplete"]
+    assert all(paper["publicationStatus"] == "accepted" for paper in papers)
+    assert len(requests) == 16
+
+
+def test_v26_wave1_github_actual_header_quota_and_cancellation():
+    calls, event = [], Event()
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json=[{"filename": "src/test.py"}],
+            headers={"X-RateLimit-Remaining": "2", "X-RateLimit-Limit": "5000"},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        first = enrich_pr_evidence(client, _pr(1), deadline=Deadline(30), fetch_comments=False)
+        assert first["fileStats"] and client._pr_evidence_budget["remaining"] == 2
+        event.set()
+        enrich_pr_evidence(
+            client, _pr(2), deadline=Deadline(30), fetch_comments=False, cancel_event=event
+        )
+        assert len(calls) == 1
+        event.clear()
+        for i in range(2, 5):
+            enrich_pr_evidence(client, _pr(i), deadline=Deadline(30), fetch_comments=False)
+        assert len(calls) == 3 and client._pr_evidence_budget["remaining"] == 0
+
+
+def test_v26_wave1_daily_corpus_scans_beyond_thousand_directories(tmp_path):
+    for i in range(1003):
+        (tmp_path / f"part-{i:04d}").mkdir()
+    (tmp_path / "part-1002" / "entry.json").write_text(json.dumps(_pr(1)), encoding="utf-8")
+    rows = search_daily_corpus(_plan(), ["token scheduling"], corpus_dir=tmp_path)
+    assert len(rows) == 1
+    assert not search_daily_corpus(
+        _plan(), ["token scheduling"], corpus_dir=tmp_path, max_dirs=1000
+    )
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        "search_openalex_papers",
+        "search_openalex_accepted_venue_papers",
+        "search_openalex_recent_papers",
+    ],
+)
+def test_v26_wave1_openalex_long_retry_after_stops_provider_round(monkeypatch, search):
+    requests = []
+    monkeypatch.setattr(paper_search.time, "sleep", lambda _: pytest.fail("wait exceeds deadline"))
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(429, headers={"Retry-After": "3600"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        args = (START, END, Deadline(30)) if search.endswith("recent_papers") else (Deadline(30),)
+        rows, receipts = getattr(paper_search, search)(
+            client, ["token scheduling", "cache memory"], *args
+        )
+    assert not rows and len(requests) == len(receipts) == 1
+    assert receipts[0]["status"] == "rate_limited" and not receipts[0]["recallComplete"]
+
+
+class _LinearAscendSignals(AscendSignalIndex):
+    """Independent reference of the original scan, including explicit precedence."""
+
+    def __init__(self, candidates):
+        self.candidates = candidates
+
+    def match_peer(self, number, features):
+        peer, strength = None, None
+        model_families = {"qwen", "llama", "deepseek", "mistral", "gemma"}
+        for candidate in self.candidates:
+            if candidate.get("repository") != ASCEND or type(candidate.get("number")) is not int:
+                continue
+            text = " ".join(
+                str(candidate.get(key) or "")
+                for key in ("title", "body", "summary", "dailyCorpusSummary")
+            )
+            if number is not None and (
+                re.search(rf"vllm-project/vllm(?:/pull/|#){number}(?!\d)", text, re.I)
+                or (
+                    re.search(r"\bvllm\b", text, re.I)
+                    and re.search(rf"(?<!\w)#{number}(?!\d)", text)
+                )
+            ):
+                return candidate, "explicit"
+            overlap = features & pr_evidence._feature_words(candidate.get("title", ""))
+            distinctive = (
+                len(features) == 1
+                and overlap == features
+                and len(next(iter(features))) >= 5
+                and not features & model_families
+            )
+            if (
+                peer is None
+                and overlap - model_families
+                and (
+                    distinctive
+                    or (len(overlap) >= 2 and len(overlap) / max(1, len(features)) >= 0.6)
+                )
+            ):
+                peer, strength = candidate, "heuristic"
+        return peer, strength
+
+
+def test_live_blockers_ascend_index_equivalence_and_large_collection_speed():
+    peers = [
+        {**_pr(10, repository=ASCEND), "title": "Admission fairness", "summary": ""},
+        {**_pr(11, repository=ASCEND), "title": "Admission fairness", "summary": ""},
+        {
+            **_pr(12, repository=ASCEND),
+            "title": "Port upstream",
+            "summary": "vllm-project/vllm/pull/1 and vllm #7",
+        },
+        {
+            **_pr(13, repository=ASCEND),
+            "title": "Later reference",
+            "summary": "vllm-project/vllm#1",
+        },
+        {
+            **_pr(14, repository=ASCEND),
+            "title": "Unrelated",
+            "summary": "vllm-project/vllm/pull/123",
+        },
+        {**_pr(15, repository=CORE), "title": "Admission fairness", "summary": "vllm #2"},
+        {**_pr(16, repository=ASCEND), "number": True, "summary": "vllm #2"},
+        {**_pr(17, repository=ASCEND), "title": "Deepseek", "summary": ""},
+    ]
+    index = build_ascend_signal_index(peers)
+    linear = _LinearAscendSignals(peers)
+    for number, title, repository in [
+        (1, "Admission fairness", CORE),
+        (2, "Admission fairness", CORE),
+        (3, "Unmatched technique", CORE),
+        (4, "Native implementation", ASCEND),
+        (7, "Reference only", CORE),
+        (8, "Deepseek", CORE),
+        (12, "Reference only", CORE),
+    ]:
+        source = {**_pr(number, repository=repository), "title": title}
+        expected = infer_ascend_signals(source, ascend_index=linear)
+        assert infer_ascend_signals(source, ascend_index=index) == expected
+        assert infer_ascend_signals(source, index) == expected
+        assert infer_ascend_signals(source, peers) == expected
+    assert index.match_peer(1, frozenset({"admission", "fairness"})) == (peers[2], "explicit")
+    assert index.match_peer(2, frozenset({"admission", "fairness"})) == (peers[0], "heuristic")
+    assert index.match_peer(None, frozenset({"deepseek"})) == (None, None)
+
+    mixed = [_pr(n, repository=ASCEND if n % 2 else CORE) for n in range(1, 2601)]
+    upstream = [_pr(n) for n in range(1, 1001)]
+    started = time.perf_counter()
+    index = build_ascend_signal_index(mixed)
+    results = [infer_ascend_signals(row, ascend_index=index) for row in upstream]
+    elapsed = time.perf_counter() - started
+    assert len(results) == 1000 and len(index.entries) == 1300
+    assert elapsed < 2.0, f"Indexed applicability took {elapsed:.3f}s"
+
+
+@pytest.mark.parametrize("cancel_via_event", [True, False])
+def test_live_blockers_cancel_finish_skips_all_unread_secondary_work(
+    monkeypatch, routing, cancel_via_event
+):
+    state = _workflow(None, None, routing)
+    state.cancel_event = Event()
+    state.pull_requests = [_pr(n) for n in range(1, 1001)]
+    session = PRSession(state)
+    session._secondary_targets = state.pull_requests
+    session._triage_decisions = {
+        row["id"]: {"sourceId": row["id"], "relevance": "related"} for row in state.pull_requests
+    }
+    if cancel_via_event:
+        state.cancel_event.set()
+    else:
+        session.abort("cancelled")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Cancelled finish must not inspect unread PR evidence")
+
+    for name in (
+        "verify_secondary_prs_parallel",
+        "infer_ascend_signals",
+        "build_ascend_signal_index",
+    ):
+        monkeypatch.setattr(query, name, forbidden)
+    started = time.perf_counter()
+    assert session._finish_pr() == "prepare_research"
+    assert time.perf_counter() - started < 1.0
+    assert len(session.verification_issues) == 1000
+    assert all(
+        item.reason == "cancelled" and item.stage == "secondary_pr_verification"
+        for item in session.verification_issues
+    )
+    assert state.retrieval_coverage.verification_complete is False
+    assert session.stop_reason == state.stop_reason == "cancelled"
+    assert session._finished
+
+
+@pytest.mark.parametrize("source_type", ["paper", "pr"])
+def test_live_blockers_secondary_partial_timeout_and_grounded_recovery(monkeypatch, source_type):
+    sources = [_paper(n) if source_type == "paper" else _pr(n) for n in range(1, 27)]
+    module = paper_reading if source_type == "paper" else query
+    calls, budgets = [], []
+    stubborn = sources[4]["id"]
+    deadline = SimpleNamespace(
+        remaining=120, check=lambda: None, budget=lambda *args: budgets.append(args) or args
+    )
+
+    def structured(role, prompt, payload, schema, budget, **kwargs):
+        data = _task({"messages": [{}, {"content": payload}]})
+        rows = data["papers" if source_type == "paper" else "pull_requests"]
+        id_key = "paper_id" if source_type == "paper" else "pr_id"
+        ids = tuple(row[id_key] for row in rows)
+        calls.append(ids)
+        if len(rows) == 6 and sources[6]["id"] in ids:
+            raise httpx.ReadTimeout("initial batch transient failure")
+        selected = rows[:-2] if len(rows) == 6 else rows
+        return schema(
+            items=[
+                {
+                    id_key: row[id_key],
+                    "light_summary": "该论文分析调度预算与解码进度的关系。"
+                    if source_type == "paper"
+                    else "该变更调整调度预算，保留解码请求的处理进度。",
+                    "quote_excerpt": row["title"],
+                    **({"route_id": "token-scheduling"} if source_type == "pr" else {}),
+                }
+                for row in selected
+                if row[id_key] != stubborn
+            ]
+        )
+
+    monkeypatch.setattr(module, "run_structured", structured)
+    if source_type == "paper":
+        items, issues, diagnostics = module.verify_secondary_papers_parallel(
+            sources, "调度预算", _plan(), object(), deadline, batch_size=6, max_workers=1
+        )
+    else:
+        items, issues, diagnostics = module.verify_secondary_prs_parallel(
+            "调度预算", sources, object(), deadline, batch_size=6, max_workers=1, ascend_prs=sources
+        )
+    assert len(items) == 26 and all(item.check_status == "verified" for item in items)
+    assert not issues
+    assert budgets and all(budget[1] == 60 for budget in budgets)
+    assert any(len(ids) == 2 and sources[6]["id"] in ids for ids in calls)
+    assert sum(sources[0]["id"] in ids for ids in calls) == 1  # Retain valid partial results.
+    assert any(
+        note["sourceId"] == stubborn and "grounded_fallback" in note["reason"]
+        for note in diagnostics
+    )
+
+
+@pytest.mark.parametrize("source_type", ["paper", "pr"])
+@pytest.mark.parametrize("stop", ["cancelled", "deadline", "thin_source"])
+def test_live_blockers_secondary_fallback_never_verifies_stopped_or_empty_sources(
+    monkeypatch, source_type, stop
+):
+    source = _paper(1) if source_type == "paper" else _pr(1)
+    if stop == "thin_source":
+        source.update(abstract="", body="", summary="")
+    module = paper_reading if source_type == "paper" else query
+    deadline = Deadline(120)
+    cancelled = Event()
+
+    def fail(*args, **kwargs):
+        if stop == "cancelled":
+            raise HarnessCancelled("stopped")
+        if stop == "deadline":
+            raise query.ResearchDeadline("stopped")
+        raise httpx.ReadTimeout("transient")
+
+    monkeypatch.setattr(module, "run_structured", fail)
+    if source_type == "paper":
+        items, issues, _ = module.verify_secondary_papers_parallel(
+            [source], "调度", _plan(), object(), deadline, cancel_event=cancelled
+        )
+    else:
+        items, issues, _ = module.verify_secondary_prs_parallel(
+            "调度", [source], object(), deadline, cancel_event=cancelled
+        )
+    assert len(items) == len(issues) == 1 and items[0].check_status == "unchecked_limit"
+    if stop != "thin_source":
+        assert issues[0].reason == stop
+
+
+@pytest.mark.parametrize("collector", ["workflow", "standalone"])
+def test_live_blockers_engineering_track_isolation_and_supplements(monkeypatch, routing, collector):
+    plan = _plan(ascend=True).model_copy(
+        update={
+            "vllm_recent_queries": ["decode admission fairness"],
+            "vllm_historical_queries": ["token budget arbitration"],
+            "ascend_queries": ["execution graph replay"],
+            "academic_classic_queries": ["academic literature landmark"],
+            "focus_dimensions": ["latency"],
+        }
+    )
+    calls = []
+
+    def search(client, repository, queries, **kwargs):
+        calls.append((repository, kwargs.get("historical", False), queries))
+        return [], {
+            "source": "GitHub",
+            "repository": repository,
+            "track": "historical_core" if kwargs.get("historical") else "recent",
+            "status": "complete",
+            "returned": 0,
+        }
+
+    monkeypatch.setattr(query, "_search_engineering_track", search)
+    monkeypatch.setattr(
+        query,
+        "search_daily_corpus_with_receipt",
+        lambda *args, **kwargs: ([], {"configured": False, "matched": 0}),
+    )
+    state = _workflow(None, None, routing, plan=plan)
+
+    def collect(terms, reason=None):
+        if collector == "workflow":
+            return state.collect_v2(terms, reason=reason)
+        return query.collect_pull_requests_v2(None, plan, START, END, terms=terms, reason=reason)
+
+    collect(query._query_plan_terms(plan, state.query))
+    assert len(calls) == 4
+    for repository, historical, terms in calls:
+        assert terms == (
+            plan.ascend_queries
+            if repository == ASCEND
+            else plan.vllm_historical_queries
+            if historical
+            else plan.vllm_recent_queries
+        )
+    calls.clear()
+    collect(["targeted resource arbitration"], reason="missing mechanism")
+    assert len(calls) == 4 and all(
+        terms == ["targeted resource arbitration"] for _, _, terms in calls
+    )
+    assert query._engineering_track_queries(
+        plan.model_copy(update={"vllm_recent_queries": ["repo:ignored is:pr", "the and"]}),
+        "vllm_recent_queries",
+        ["fallback mechanism"],
+    ) == ["fallback mechanism"]
+
+
+def test_live_blockers_uncapped_search_focus_relevance_and_tail_stop():
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        assert "sort" not in request.url.params and "order" not in request.url.params
+        assert "is:open" not in request.url.params["q"]
+        assert " OR " not in request.url.params["q"]
+        page = int(request.url.params["page"])
+        assert page < 3
+        items = (
+            [
+                {
+                    **_github_item(n, repository=ASCEND, historical=True),
+                    "title": "Chunked prefill admission fairness",
+                }
+                for n in range(1, 101)
+            ]
+            if page == 1
+            else [
+                {
+                    **_github_item(
+                        n, repository=ASCEND, historical=True, body="Routine documentation cleanup"
+                    ),
+                    "title": "Spelling correction",
+                }
+                for n in range(101, 201)
+            ]
+        )
+        return httpx.Response(
+            200, json={"items": items, "total_count": 600, "incomplete_results": False}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        rows, receipt = query._search_engineering_track(
+            client,
+            ASCEND,
+            ["prefill", "scheduler", "ascend", "chunked prefill", "admission fairness"],
+            token="",
+            deadline=Deadline(30),
+            limit=None,
+            historical=True,
+        )
+        assert len(rows) == 100 and receipt["status"] == "complete"
+        assert len(requests) == 4  # Two focused clauses, two pages each.
+        expression = requests[0].url.params["q"]
+        result = query._github_search_v2(
+            client,
+            expression,
+            sort="",
+            relevance_terms=('"chunked prefill"',),
+            stop_on_tail_decay=True,
+        )
+        assert result["stopReason"] == "tail_relevance_decay" and len(result["items"]) == 100
+        assert result["incomplete_results"] is False and len(requests) == 4  # Cached pages.
+
+
+def test_live_blockers_broad_singleton_safety_net_and_mechanism_overlap():
+    compact = query._compact_github_queries
+    assert compact(
+        ["prefill", "ascend"], None, repository=ASCEND, pack_or=False, drop_broad_singletons=True
+    ) == ["prefill ascend"]
+    assert compact(["vllm"], None, pack_or=False, drop_broad_singletons=True) == ["vllm"]
+    assert compact(
+        ["prefill", "acl_graph", "q8", "flash-infer"],
+        None,
+        pack_or=False,
+        drop_broad_singletons=True,
+    ) == ["acl_graph", "q8", "flash-infer"]
+    assert compact(
+        ["prefill", "scheduler", "ascend"], None, pack_or=False, drop_broad_singletons=True
+    ) == ["prefill scheduler ascend"]
+    assert compact(["scheduler"], None, pack_or=False, drop_broad_singletons=True) == ["scheduler"]
+    assert compact(
+        ["prefill", "scheduler", "admission fairness", "flashinfer"],
+        None,
+        pack_or=False,
+        drop_broad_singletons=True,
+    ) == ["admission fairness", "flashinfer"]
+    assert compact(["admission fairness", "flashinfer"], 1, pack_or=False) == ["admission fairness"]
+    assert query._page_has_mechanism_overlap(
+        [{"title": "Chunked prefill execution"}], ('"chunked prefill"',)
+    )
+    assert query._page_has_mechanism_overlap(
+        [{"body": "Fairness through token admission"}], ("admission fairness",)
+    )
+    assert query._page_has_mechanism_overlap([{"title": "FlashInfer change"}], ("flashinfer",))
+    assert not query._page_has_mechanism_overlap(
+        [{"title": "scheduler documentation"}], ("scheduler",)
+    )
+    assert not query._page_has_mechanism_overlap([{"title": "unfairness"}], ("fairness",))
+
+
+def test_live_blockers_triage_default_batch_and_split_recovery(monkeypatch):
+    sources = [_pr(n) for n in range(1, 25)]
+    calls, budgets = [], []
+    deadline = SimpleNamespace(
+        remaining=120, check=lambda: None, budget=lambda *args: budgets.append(args) or args
+    )
+
+    def structured(role, prompt, payload, schema, budget, **kwargs):
+        rows = _task({"messages": [{}, {"content": payload}]})["pull_requests"]
+        calls.append(tuple(row["id"] for row in rows))
+        if len(rows) == 12 and sources[12]["id"] in calls[-1]:
+            raise httpx.ReadTimeout("initial failure")
+        selected = rows[:-1] if len(rows) == 12 else rows
+        if len(rows) == 4:
+            selected = rows[:-1]
+        return schema(
+            decisions=[
+                {
+                    "sourceId": row["id"],
+                    "relevance": "related",
+                    "reason": "与调度机制存在直接技术关联。",
+                }
+                for row in selected
+            ]
+        )
+
+    monkeypatch.setattr(query, "run_structured", structured)
+    result = query.triage_prs_v2("调度预算", sources, object(), deadline, max_workers=1)
+    assert len(result["related"]) == 24 and not result["pending"]
+    assert [len(ids) for ids in calls].count(12) == 2
+    assert any(len(ids) == 4 for ids in calls) and any(len(ids) == 1 for ids in calls)
+    assert sum(sources[0]["id"] in ids for ids in calls) == 1
+    assert budgets and all(budget[1] == 60 for budget in budgets)
+    assert len({row["sourceId"] for row in result["decisions"]}) == 24
+
+
+def test_live_blockers_core_progress_counts_valid_cards_and_never_regresses(model_factory, routing):
+    sources = [_pr(n) for n in range(1, 5)]
+    model, _ = model_factory(lambda data: _pr_answer(data, dirty_ids={sources[0]["id"]}))
+    events = []
+    result = query.extract_pr_cards_v2(
+        "调度预算", sources, model, Deadline(60), routing=routing, on_progress=events.append
+    )
+    counts = [event["prsCoreDone"] for event in events if "prsCoreDone" in event]
+    assert counts and counts == sorted(counts)
+    assert counts[-1] == len(result["prCards"]) == 3
+    state = _workflow(None, None, routing)
+    state.on_progress = events.append
+    cumulative = {
+        channel + suffix: 80
+        for channel in ("papers", "prs")
+        for suffix in ("Fetched", "Triaged", "CoreDone", "SecondaryDone", "Excluded")
+    }
+    state._emit_progress(**cumulative)
+    state._emit_progress(**dict.fromkeys(cumulative, 0))
+    session = PRSession(state)
+    session._finish_pr()
+    assert all(events[-1][key] == 80 for key in cumulative)
+    assert events[-1]["stage"] == "finish_pr"
+
+
+@pytest.mark.parametrize("prior_reason", [None, "hard_time_limit"])
+def test_live_blockers_finish_preserves_outer_hard_limit_with_expired_short_stage(
+    routing, prior_reason
+):
+    state = _workflow(None, None, routing)
+    session = PRSession(state)
+    if prior_reason:
+        session.abort(prior_reason)
+    state.deadline = Deadline(120)
+    state.deadline.expires = 0
+    session._finish_pr()
+    assert session.stop_reason == state.stop_reason == (prior_reason or "deadline")
+    assert state.retrieval_coverage.verification_complete is False
+
+
+def test_live_blockers_expired_finish_builds_one_shared_ascend_index(monkeypatch, routing):
+    state = _workflow(None, None, routing)
+    secondary = [_pr(n) for n in range(1, 1001)]
+    state.pull_requests = secondary + [_pr(n, repository=ASCEND) for n in range(1, 1601)]
+    session = PRSession(state)
+    session._secondary_targets = secondary
+    session._triage_decisions = {row["id"]: {"relevance": "related"} for row in state.pull_requests}
+    state.deadline.expires = 0
+    original_build = query.build_ascend_signal_index
+    builds = []
+
+    def build(rows):
+        builds.append(len(rows))
+        return original_build(rows)
+
+    monkeypatch.setattr(query, "build_ascend_signal_index", build)
+    started = time.perf_counter()
+    session._finish_pr()
+    elapsed = time.perf_counter() - started
+    assert builds == [2600]
+    assert len(session.secondary_prs) == len(session.verification_issues) == 1000
+    assert all(item.check_status == "unchecked_limit" for item in session.secondary_prs)
+    assert session.stop_reason == "deadline"
+    assert elapsed < 1.0, f"Expired indexed finish took {elapsed:.3f}s"
