@@ -1,423 +1,822 @@
-"""Single-action research reading; the caller owns every feedback edge.
-
-No method drives a model/tool loop. Each HTTP attempt and each tool execution
-returns control to the SAGE graph, sharing the existing evidence guards.
-"""
+"""Two-stage V2 writing with every retry, review and revision owned by SAGE."""
 
 import json
+import re
 from copy import deepcopy
+from dataclasses import replace
+from hashlib import sha256
 from time import monotonic, sleep
 from typing import Literal
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel
 
-from sage_vllm_daily.agents.harness import (
-    AgentHarness,
-    BudgetExceeded,
-    HarnessError,
-    ModelRateLimited,
-    StepLimitExceeded,
-    _hash,
-    _json,
-    _ToolsUnsupported,
-    safe_validation_details,
+from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError, ModelRateLimited
+from sage_vllm_daily.config import ResearchModelRouting
+
+from .report_schema import (
+    DeliveryGate,
+    DeliveryGateCheck,
+    EvidenceRef,
+    PaperReadingCard,
+    PRProgressCard,
+    RetrievalCoverageSummary,
+    UnreadPaperIndexItem,
+    _is_shell_pr_progress,
+    apply_v2_to_legacy_report,
+    evaluate_delivery_gate,
+    serialize_report_v2,
 )
-from sage_vllm_daily.agents.tools import ToolError, untrusted_source
-from sage_vllm_daily.config import research_review_model
-
 from .research_agent import (
     AGENT_VERSION,
-    MAX_READER_ATTEMPTS,
-    READER_PROMPT,
-    READER_REVIEW_PROMPT,
-    READER_REVISION_PROMPT,
-    EvidenceReader,
-    ReaderReview,
-    ResearchRevision,
-    ResearchSynthesis,
+    V2_POLISH_PROMPT,
+    V2_REVISION_PROMPT,
+    V2_WRITER_PROMPT,
+    V2EditorialPolish,
+    V2SynthesisDraft,
+    assemble_report_v2,
+    compute_evidence_scope,
     evidence_text,
+    make_query_plan,
+    merge_editorial_patch,
+    validate_v2_synthesis,
 )
-from .verification import CitationError, ResearchDeadline, failure_diagnostic
+from .verification import (
+    CitationError,
+    ResearchDeadline,
+    complete_v2,
+    failure_diagnostic,
+    review_v2_synthesis,
+)
 
 ReaderAction = Literal[
-    "prepare_reader_attempt",
     "draft_research",
-    "read_evidence",
-    "validate_research",
+    "polish_research",
     "review_research",
     "route_research",
     "revise_research",
     "wait_model",
     "finish_research",
 ]
-MAX_DRAFT_STEPS = 5
 MAX_RATE_LIMIT_RETRIES = 2
-_JSON_TOOLS = (
-    '\nTo request a tool return only {"tool": "registered_name", "args": {...}}. '
-    'Otherwise return the final JSON. If final JSON has a "tool" field, wrap it '
-    'as {"final": {...}}. Available tools: '
-)
-_ERRORS = (HarnessError, CitationError, ValueError, httpx.HTTPError, ResearchDeadline, ToolError)
+MAX_SCHEMA_REPAIRS = 1
+_ERRORS = (HarnessError, ValueError, httpx.HTTPError, ResearchDeadline)
+
+
+def missing_v2_delivery_gate(
+    detail="No valid V2 synthesis report was produced.",
+    *,
+    shell_pr_ratio=0.0,
+    fulltext_paper_count=0,
+    route_count=0,
+):
+    return DeliveryGate(
+        passed=False,
+        checks=[DeliveryGateCheck(name="missing_v2_report", passed=False, detail=detail)],
+        failures=["missing_v2_report"],
+        shell_pr_ratio=max(0.0, min(1.0, shell_pr_ratio)),
+        fulltext_paper_count=max(0, int(fulltext_paper_count)),
+        route_count=max(0, int(route_count)),
+    )
+
+
+def _mapping(value):
+    return value.model_dump() if isinstance(value, BaseModel) else dict(value)
+
+
+def _get(row, snake, camel=None, default=None):
+    return row.get(snake, row.get(camel, default)) if camel else row.get(snake, default)
+
+
+def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=None):
+    """One card/ledger denominator, including shells dropped before synthesis."""
+    candidate = candidate or {}
+    counts = _mapping(retrieval) if retrieval is not None else {}
+    ledger = _get(candidate, "pr_coverage", "prCoverage", {}) or {}
+    progress = _get(candidate, "pr_progress", "prProgress", []) or []
+    papers = [_mapping(card) for card in paper_cards]
+    prs = [PRProgressCard.model_validate(card) for card in pr_cards]
+    ids = {card.pr_id for card in prs}
+    surviving_shells = sum(_is_shell_pr_progress(card.to_legacy_pr_progress()) for card in prs)
+    unseen = {
+        row.get("sourceId") or row.get("prId") or row.get("pr_id") or row.get("id"): row
+        for row in progress
+        if row.get("relevance") == "direct"
+    }
+    unseen = {key: row for key, row in unseen.items() if key and key not in ids}
+    total = max(
+        len(ids) + len(unseen),
+        _get(candidate, "direct_pr_total", "directPrTotal", 0) or 0,
+        _get(counts, "direct_pr_total", "directPrTotal", 0) or 0,
+        ledger.get("directPrTotal", 0) or 0,
+        ledger.get("direct", 0) or 0,
+    )
+    reported_dropped = [
+        value
+        for value in (
+            _get(candidate, "dropped_shell_pr_count", "droppedShellPrCount"),
+            _get(counts, "dropped_shell_pr_count", "droppedShellPrCount"),
+            ledger.get("droppedShellPrCount"),
+        )
+        if value is not None
+    ]
+    unseen_shells = sum(_is_shell_pr_progress(row) for row in unseen.values())
+    summarized = max(
+        len(ids) + len(unseen) - unseen_shells,
+        ledger.get("summarized", 0) or 0,
+        total - max(reported_dropped) if reported_dropped else 0,
+    )
+    dropped = max(
+        0,
+        *reported_dropped,
+        (ledger.get("pending", 0) or 0) - surviving_shells,
+        total - summarized,
+        unseen_shells,
+    )
+    total = max(total, len(ids) + dropped)
+    return {
+        "direct_pr_total": total,
+        "dropped_shell_pr_count": dropped,
+        "shell_pr_ratio": min(1.0, (surviving_shells + dropped) / total) if total else 0.0,
+        "fulltext_paper_count": len(
+            {
+                _get(card, "paper_id", "paperId")
+                for card in papers
+                if _get(card, "read_depth", "readDepth") == "fulltext"
+            }
+        ),
+    }
+
+
+def _legacy_text(value, fallback):
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if isinstance(value, list):
+        parts = [_legacy_text(item, "") for item in value]
+        return "；".join(part for part in parts if part) or fallback
+    if isinstance(value, dict):
+        return _legacy_text(value.get("claim") or value.get("paragraphs"), fallback)
+    return fallback
+
+
+def _legacy_refs(row, source_id):
+    refs = _get(row, "evidence_refs", "evidenceRefs")
+    if refs is not None:
+        return [EvidenceRef.model_validate(ref) for ref in refs]
+    segments = row.get("evidenceSegments") or []
+    if not segments and row.get("summary"):
+        segments = [
+            {
+                "id": source_id + ":description",
+                "text": row["summary"],
+                "section": "Captured description or abstract",
+            }
+        ]
+    return [
+        EvidenceRef(
+            ref_id=segment.get("id", f"{source_id}:evidence-{index}"),
+            source_id=source_id,
+            section=segment.get("section") or "Captured evidence",
+            quote_excerpt=segment["text"],
+            source_url=row.get("url"),
+        )
+        for index, segment in enumerate(segments, 1)
+        if segment.get("text")
+    ]
+
+
+def _legacy_paper(row):
+    source_id = str(row.get("id") or row.get("sourceId") or row.get("arxivId") or "")
+    if not source_id:
+        raise ValueError("Legacy paper is missing its source identity")
+    reading = row.get("readingCard") or {}
+    full = reading.get("status") == "approved" and (
+        reading.get("accessLevel") == "full_text_read"
+        or row.get("fullText", {}).get("readStatus") == "full_text_read"
+    )
+    return PaperReadingCard(
+        paper_id=source_id,
+        arxiv_id=row.get("arxivId"),
+        title=row.get("title", source_id),
+        venue_or_year=str(row.get("venueOrYear") or row.get("publishedAt", "")[:4] or "未注明"),
+        citation_count=row.get("citationCount"),
+        read_depth="fulltext" if full else "abstract_only",
+        route_id="",
+        url=row.get("url"),
+        authors=row.get("authors") or [],
+        vllm_relation="需根据本次论文与 vLLM 工程证据比较。",
+        ascend_relevance="现有材料未建立 Ascend 硬件适用性，需独立验证。",
+        problem={
+            "scenario": row.get("title", source_id),
+            "existing_gap": _legacy_text(reading.get("problem"), "摘要尚未拆解问题边界。"),
+            "impact": "实际影响需结合来源中的实验条件判断。",
+        },
+        method={
+            "key_idea": _legacy_text(reading.get("method"), "机制以现有摘要证据为限。"),
+            "concrete_design": "实现细节仅限本次实际取得的材料。",
+        },
+        effects_and_limits={
+            "performance_summary": _legacy_text(
+                reading.get("effects"), "尚未整理可比较的量化结论。"
+            ),
+            "experimental_conditions": _legacy_text(
+                reading.get("conditions"), "未独立确认实验配置与基线。"
+            ),
+            "limitations": _legacy_text(reading.get("limitations"), "未进行独立复现实验。"),
+        },
+        evidence_refs=_legacy_refs(row, source_id),
+    )
+
+
+def _legacy_pr(row):
+    source_id = str(row.get("id") or row.get("sourceId") or "")
+    number = row.get("number")
+    if not number:
+        match = re.search(r"(?:-|#|/)([1-9][0-9]*)$", source_id or row.get("url", ""))
+        number = int(match[1]) if match else None
+    if not source_id or type(number) is not int or number < 1:
+        raise ValueError("Legacy PR requires an actual source ID and PR number")
+    effects = _get(row, "effects_and_limits", "effectsAndLimits")
+    if isinstance(effects, str):
+        effects = {
+            "result_summary": effects,
+            "experimental_conditions": "以作者说明中的配置与基线为限。",
+            "limitations": "尚未独立复现，不能推断其他硬件收益。",
+        }
+    complete = bool(row.get("problem") and row.get("optimization") and effects)
+    merged = _get(row, "merged_at", "mergedAt")
+    return PRProgressCard(
+        pr_id=source_id,
+        repository=row.get("repository") or "unknown",
+        number=number,
+        title=row.get("title", source_id),
+        url=row.get("url"),
+        state=row.get("state", "open"),
+        merged_at=merged,
+        evidence_level=_get(row, "evidence_level", "evidenceLevel", "pr_description"),
+        problem=row.get("problem") or "当前保留PR原始标题与作者说明，原有问题待核查。",
+        optimization=row.get("optimization") or "具体优化机制尚未完成独立核查。",
+        effects_and_limits=effects
+        or {
+            "result_summary": "尚未完成独立核查。",
+            "experimental_conditions": "作者实验条件待核查。",
+            "limitations": "不能据此推断性能收益。",
+        },
+        vllm_status=_get(
+            row, "vllm_status", "vllmStatus", "merged_recent" if merged else "open_pr"
+        ),
+        ascend_applicability=_get(row, "ascend_applicability", "ascendApplicability", "unverified"),
+        ascend_evidence=_get(
+            row, "ascend_evidence", "ascendEvidence", "未取得 Ascend 适用性证据。"
+        ),
+        hardware_dependency=_get(
+            row, "hardware_dependency", "hardwareDependency", "硬件依赖尚未独立核验。"
+        ),
+        route_id=_get(row, "route_id", "routeId", ""),
+        is_placeholder=bool(row.get("isPlaceholder")) or not complete,
+        evidence_refs=_legacy_refs(row, source_id),
+    )
+
+
+def adapt_reader_inputs(
+    query,
+    sources,
+    *,
+    query_plan=None,
+    paper_cards=None,
+    pr_cards=None,
+    unread_paper_index=None,
+    retrieval_coverage_summary=None,
+):
+    """Deterministic migration: unknown access/status never becomes verified evidence."""
+    plan = make_query_plan(query, query_plan)
+    papers, prs, unread = [], [], []
+    for value in unread_paper_index or []:
+        row = _mapping(value)
+        if "paper_id" in row or "paperId" in row:
+            unread.append(UnreadPaperIndexItem.model_validate(value))
+        else:
+            source_id = str(row.get("id") or row.get("arxivId") or "")
+            if not source_id:
+                raise ValueError("Unread paper is missing its source identity")
+            unread.append(
+                UnreadPaperIndexItem(
+                    paper_id=source_id,
+                    arxiv_id=row.get("arxivId"),
+                    title=row.get("title", source_id),
+                    venue_or_year=str(row.get("publishedAt", "")[:4] or "未注明"),
+                    citation_count=row.get("citationCount"),
+                    period=row.get("period", "unknown"),
+                    one_line_note=row.get("oneLineNote") or "未完成全文精读，不作为已读性能证据。",
+                    url=row.get("url"),
+                )
+            )
+
+    def is_pr(row):
+        return bool(
+            row.get("repository") or row.get("workId") or str(row.get("id", "")).startswith("pr-")
+        )
+
+    paper_inputs = (
+        paper_cards if paper_cards is not None else [row for row in sources if not is_pr(row)]
+    )
+    pr_inputs = pr_cards if pr_cards is not None else [row for row in sources if is_pr(row)]
+    for value in paper_inputs:
+        row = _mapping(value)
+        if "paper_id" in row or "paperId" in row:
+            papers.append(PaperReadingCard.model_validate(value))
+        elif row.get("summary") or row.get("readingCard", {}).get("status") == "approved":
+            papers.append(_legacy_paper(row))
+        else:
+            unread.extend(
+                adapt_reader_inputs(query, [], unread_paper_index=[row])["unread_paper_index"]
+            )
+    for value in pr_inputs:
+        row = _mapping(value)
+        prs.append(
+            PRProgressCard.model_validate(value)
+            if "pr_id" in row or "prId" in row
+            else _legacy_pr(row)
+        )
+    if retrieval_coverage_summary is None:
+        coverage = RetrievalCoverageSummary(
+            fulltext_read_count=sum(card.read_depth == "fulltext" for card in papers)
+        )
+    else:
+        values = _mapping(retrieval_coverage_summary)
+        fields = RetrievalCoverageSummary.model_fields
+        supported = {
+            key: value
+            for key, value in values.items()
+            if key in fields or key in {field.alias for field in fields.values()}
+        }
+        coverage = RetrievalCoverageSummary.model_validate(supported)
+    return {
+        "query_plan": plan,
+        "paper_cards": papers,
+        "pr_cards": prs,
+        "unread_paper_index": list({row.paper_id: row for row in unread}.values()),
+        "retrieval_coverage_summary": coverage,
+    }
+
+
+class _ReviewDeadline:
+    """Keep the same review wall budget across SAGE's rate-limit retries."""
+
+    def __init__(self, session):
+        self.session = session
+
+    @property
+    def remaining(self):
+        return self.session.deadline.remaining
+
+    def budget(self, name, seconds, tokens):
+        return self.session._stage_budget("review_research", seconds, tokens)
 
 
 class ReaderSession:
-    """One bounded reader session, advanced only by ``step(action)``.
+    initial_action = "draft_research"
 
-    ``finish_research`` is the terminal action. It publishes an accepted draft
-    and sets ``done``; repeated finish calls are harmless. A rejected draft
-    stays private. The caller must not close the borrowed model transport.
-    """
-
-    def __init__(self, query, coverage, sources, model, deadline, progress=None):
-        self.query, self.coverage = query, coverage
-        self.sources = list(sources)
+    def __init__(
+        self,
+        query,
+        coverage,
+        sources,
+        model,
+        deadline,
+        progress=None,
+        *,
+        query_plan=None,
+        paper_cards=None,
+        pr_cards=None,
+        unread_paper_index=None,
+        retrieval_coverage_summary=None,
+        routing=None,
+        enable_polish=True,
+        polish_mode="auto",
+    ):
+        self.query, self.coverage, self.sources = query, coverage, list(sources)
         self.model, self.deadline, self.progress = model, deadline, progress
-        self.next_action: ReaderAction = "prepare_reader_attempt"
-        self.done = False
-        self.result = {}
+        self.enable_polish = enable_polish
+        if polish_mode not in {"auto", "always"}:
+            raise ValueError("polish_mode must be auto or always")
+        self.polish_mode = polish_mode
+        self.inputs = adapt_reader_inputs(
+            query,
+            self.sources,
+            query_plan=query_plan,
+            paper_cards=paper_cards,
+            pr_cards=pr_cards,
+            unread_paper_index=unread_paper_index,
+            retrieval_coverage_summary=retrieval_coverage_summary,
+        )
+        for key, value in self.inputs.items():
+            setattr(self, key, value)
+        self.raw_sources_by_id = {
+            row["id"]: evidence_text(row)
+            for row in self.sources
+            if row.get("id") and evidence_text(row)
+        }
+        self._writer = self._reviewer = model
+        if model is not None:
+            provider = getattr(getattr(model, "config", None), "provider", None)
+            if (
+                routing is None
+                and provider == "opencode-go"
+                and callable(getattr(model, "for_tier", None))
+            ):
+                routing = ResearchModelRouting.from_env("opencode-go")
+            if routing is not None and callable(getattr(model, "for_tier", None)):
+                self._writer, self._reviewer = (
+                    model.for_tier(routing.writer),
+                    model.for_tier(routing.review),
+                )
+            elif routing is not None and callable(getattr(model, "with_config", None)):
+                self._writer, self._reviewer = (
+                    model.with_config(routing.writer),
+                    model.with_config(routing.review),
+                )
+        self.next_action: ReaderAction = self.initial_action
+        self.done, self.result, self.v2_report = False, {}, None
+        self.status = "unavailable"
         self.receipt = {
             "version": AGENT_VERSION,
-            "status": "unavailable",
+            "status": self.status,
             "attempts": [],
+            "stages": [],
             "readSourceIds": [],
             "reads": [],
-            "evidenceScope": "captured-author-descriptions-and-abstracts",
+            "deliveryGate": missing_v2_delivery_gate().model_dump(by_alias=True),
+            "evidenceScope": compute_evidence_scope(
+                self.paper_cards, self.pr_cards, self.unread_paper_index
+            ),
+            "writerModel": self._model_name(self._writer),
+            "reviewModel": self._model_name(self._reviewer),
         }
-        self._payload = {
-            "query": query,
-            "coverage": coverage,
-            "sourceCatalog": [
-                {key: source[key] for key in ("id", "title", "evidenceLevel")}
-                | {"preview": source["summary"][:400]}
-                | {
-                    "period": source.get("period"),
-                    "publishedAt": source.get("publishedAt"),
-                    "accessLevel": source.get("readingCard", {}).get(
-                        "accessLevel", "abstract_or_author_description"
-                    ),
-                }
-                for source in self.sources
-            ],
-        }
-        self._harness = AgentHarness(model, max_retries=0) if model is not None else None
-        self._reviewer = self._review_harness = None
-        self._reader = None
-        self._reads, self._read_ids = [], set()
-        self._reader_read_offset = 0
-        self._record = None
-        self._draft = self._response = self._review = None
-        self._validated = self._approved = self._fatal = False
-        self._continuation = None
-        self._budget = None
-        self._messages = []
-        self._pending_calls = []
-        self._response_kind = "draft"
-        self._draft_steps = 0
-        self._native = False
-        self._review_budget = self._review_messages = None
-        self._revision_active = False
+        self._draft = self._review = None
+        self._validation_issues = []
+        self._budgets, self._records = {}, {}
+        self._revised = self._fatal = False
+        self._schema_repairs = 0
+        self._last_schema_error = False
+        self._schema_repair_pending = False
+        self._last_truncated = False
         self._rate_limit_retries = 0
-        self._retry_action = self._wait_budget = self._rate_limit_record = None
+        self._retry_action = self._rate_limit_record = None
         self._wait_until = 0.0
 
+    @staticmethod
+    def _model_name(model):
+        return getattr(getattr(model, "config", None), "model", None)
+
     def step(self, action: ReaderAction) -> ReaderAction:
-        if action != self.next_action:
+        if action != self.next_action or action not in ReaderAction.__args__:
             raise ValueError("Reader action does not match the pending action")
-        method = getattr(self, "_" + action, None)
-        if action not in ReaderAction.__args__ or method is None:
-            raise ValueError("Unknown reader action")
         try:
             if action not in {"route_research", "finish_research"}:
                 self.deadline.check()
-            following = method()
+            following = getattr(self, "_" + action)()
         except ModelRateLimited as error:
             following = self._rate_limited(error, action)
         except _ERRORS as error:
             self._fail(error, action)
-            following = "route_research"
-        finally:
-            self._sync_reads()
+            # An optional editorial failure must not invalidate a sound Step A.
+            following = (
+                "review_research"
+                if action == "polish_research" and self.v2_report is not None
+                else "route_research"
+            )
         self.next_action = following
         return following
 
-    def abort(self, reason):
-        """Stop without publishing; keep already completed evidence receipts."""
-        self._fatal, self._approved = True, False
-        self.result = {}
-        safe_reason = str(reason)[:120]
-        if self.model is not None:
-            safe_reason = self.model.trace.clean(safe_reason)
-        self.receipt["stopReason"] = safe_reason
-        if self._retry_action is not None:
-            self._rate_limit_record["status"] = "aborted"
-        if self.receipt["status"] == "approved":
-            self.receipt["status"] = "unavailable"
-        self._sync_reads()
-        self.next_action = "finish_research"
-        return self.next_action
+    def _stage_budget(self, action, seconds, tokens=200000):
+        if action not in self._budgets:
+            self._budgets[action] = self.deadline.budget("research-v2-" + action, seconds, tokens)
+        return self._budgets[action]
 
-    def _begin_attempt(self):
-        self._record = {"attempt": len(self.receipt["attempts"]) + 1, "status": "unavailable"}
-        self.receipt["attempts"].append(self._record)
+    def _record(self, action):
+        if action not in self._records:
+            record = {"attempt": 2 if self._revised else 1, "action": action, "status": "pending"}
+            self._records[action] = record
+            self.receipt["stages"].append(record)
+            if action in {"draft_research", "revise_research"}:
+                self.receipt["attempts"].append(record)
+        return self._records[action]
+
+    def _payload(self):
+        return {
+            "query": self.query,
+            "coverage": self.coverage,
+            **{
+                key: [item.model_dump(by_alias=True) for item in value]
+                if isinstance(value, list)
+                else value.model_dump(by_alias=True)
+                for key, value in self.inputs.items()
+            },
+        }
+
+    def _compact_payload(self):
+        payload = self._payload()
+        preserved = {
+            "paperId",
+            "prId",
+            "title",
+            "readDepth",
+            "venueName",
+            "venueTier",
+            "publicationStatus",
+            "designPoints",
+            "engineeringApplicability",
+            "vllmStatus",
+            "ascendApplicability",
+            "evidenceRefs",
+            "routeId",
+        }
+
+        def compact(value):
+            if isinstance(value, str):
+                return value if len(value) <= 400 else value[:400] + "…[节略]"
+            if isinstance(value, dict):
+                return {
+                    key: child if key in preserved else compact(child)
+                    for key, child in value.items()
+                }
+            if isinstance(value, list):
+                return [compact(child) for child in value]
+            return value
+
+        # Coverage is already compact: keep all counts, including accepted venues
+        # and CCF-A reads, unchanged when recovering from a truncated response.
+        for key in ("paper_cards", "pr_cards", "unread_paper_index"):
+            payload[key] = compact(payload[key])
+        payload["outputBudgetHint"] = (
+            "截断恢复精简模式：总输出控制在 4,000 tokens 内，仅输出四个综合字段；"
+            "严禁复述卡片明细，只引用真实 paperIds/prIds，保持有效 JSON 完整闭合。"
+        )
+        return payload
+
+    def _write(self, action, prompt, schema, payload, seconds):
+        record = self._record(action)
+        record.update(
+            writerModel=self._model_name(self._writer),
+            compactMode="outputBudgetHint" in payload,
+        )
+        parsed, actual_model = complete_v2(
+            self._writer, "research", prompt, payload, schema, self._stage_budget(action, seconds)
+        )
+        if actual_model:
+            self.receipt["writerModel"] = actual_model
+            record["model"] = actual_model
+            record["writerModel"] = actual_model
+        record.update(getattr(parsed, "_fallback_metadata", {}))
+        record["status"] = "complete"
+        return parsed
+
+    def _assemble(self, draft):
+        return assemble_report_v2(self.query, draft, **self.inputs)
+
+    def _adopt(self, draft):
+        report = self._assemble(draft)
+        self._draft, self.v2_report = draft, report
         self._review = None
-        self._validated = False
-        self._continuation = None
-        self._review_budget = self._review_messages = None
-        self._revision_active = False
-        if self.progress:
-            self.progress("synthesizing")
-
-    def _prepare_reader_attempt(self):
-        if not self.sources or self.model is None:
-            if not self.sources:
-                self.receipt["status"] = "insufficient_evidence"
-            return "finish_research"
-        if len(self.receipt["attempts"]) >= MAX_READER_ATTEMPTS:
-            return "finish_research"
-        if self._reviewer is None:
-            reviewer_model = research_review_model(self.model.config)
-            self._reviewer = self.model.with_role_model("review", reviewer_model)
-            self._review_harness = AgentHarness(self._reviewer, max_retries=0)
-            self.receipt["reviewModel"] = reviewer_model
-        self._begin_attempt()
-        self._reader = EvidenceReader(self.sources)
-        self._reader_read_offset = 0
-        self._draft_steps = 0
-        self._pending_calls = []
-        self._budget = self.deadline.budget("research-reader", 85, 100000)
-        self._messages = self._harness._messages(
-            READER_PROMPT,
-            untrusted_source(json.dumps(self._payload, ensure_ascii=False), "research-task"),
-            ResearchSynthesis,
-            self._budget,
-        )
-        self._native = self.model.config.supports_native_tools
-        if not self._native:
-            self._json_tools()
-        return "draft_research"
-
-    def _json_tools(self):
-        self._messages[0]["content"] += _JSON_TOOLS + json.dumps(
-            self._reader.tools.definitions(), ensure_ascii=False
-        )
+        self._validation_issues = validate_v2_synthesis(report, self.raw_sources_by_id)
+        self.status = self.receipt["status"] = "needs_review"
+        self.receipt["deliveryGate"] = report.delivery_gate.model_dump(by_alias=True)
+        self.receipt["validationIssues"] = list(self._validation_issues)
+        return report
 
     def _draft_research(self):
-        if self._draft_steps >= MAX_DRAFT_STEPS:
-            self.model.trace.record(
-                kind="guard",
-                role="research",
-                card_id=self._budget.card_id,
-                round=self._budget.round,
-                request_hash=_hash(self._messages),
-                tool=None,
-                args=None,
-                tokens=0,
-                elapsed_seconds=0,
-                model=None,
-                status="step_limit",
-            )
-            raise StepLimitExceeded("Research reader exhausted its model steps")
-        self._draft_steps += 1
-        try:
-            response = self.model.complete(
-                "research",
-                self._messages,
-                self._budget,
-                tools=self._reader.tools.definitions() if self._native else None,
-                retry_rate_limit=False,
-            )
-        except _ToolsUnsupported:
-            self._native = False
-            self._json_tools()
-            self._record["capabilityFallback"] = True
-            self._continuation = "draft_research"
-            return "route_research"
-        message = response.message
-        calls = message.get("tool_calls")
-        if calls:
-            pending = [
-                {
-                    "id": call["id"],
-                    "name": call["function"]["name"],
-                    "args": _json(call["function"]["arguments"]),
-                    "native": True,
-                }
-                for call in calls
-            ]
-        else:
-            content = _json(message["content"])
-            if isinstance(content, dict) and "tool" in content:
-                if (
-                    set(content) != {"tool", "args"}
-                    or not isinstance(content["tool"], str)
-                    or not isinstance(content["args"], dict)
-                ):
-                    raise HarnessError("Invalid JSON tool request")
-                pending = [
-                    {"id": None, "name": content["tool"], "args": content["args"], "native": False}
-                ]
-            else:
-                if isinstance(content, dict) and set(content) == {"final"}:
-                    response.message["content"] = json.dumps(content["final"], ensure_ascii=False)
-                self._response, self._response_kind = response, "draft"
-                return "validate_research"
-        # Refuse the whole batch before reading any part of an invalid batch.
-        for call in pending:
-            try:
-                self._reader.tools.validate(call["name"], call["args"])
-            except ToolError:
-                self.model.trace.status(response.trace_index, "tool_rejected")
-                raise
-        self._messages.append(message)
-        self._pending_calls = pending
-        return "read_evidence"
-
-    def _read_evidence(self):
-        call = self._pending_calls.pop(0)
-        output = self._harness._tool(
-            "research", call["name"], call["args"], self._reader.tools, self._budget
+        if not self.paper_cards and not self.pr_cards:
+            self.status = "insufficient_evidence"
+            return "finish_research"
+        if self._writer is None:
+            self.status = "unavailable"
+            return "finish_research"
+        if self.progress:
+            self.progress("synthesizing")
+        payload = self._payload()
+        self.receipt["readSourceIds"] = sorted(
+            [card.paper_id for card in self.paper_cards] + [card.pr_id for card in self.pr_cards]
         )
-        if call["native"]:
-            self._messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
-        else:
-            self._messages.append({"role": "user", "content": output})
-        return "read_evidence" if self._pending_calls else "draft_research"
+        self.receipt["reads"] = [
+            {
+                "sourceId": source_id,
+                "characters": len(text),
+                "sha256": sha256(text.encode()).hexdigest(),
+            }
+            for source_id in self.receipt["readSourceIds"]
+            for text in [
+                self.raw_sources_by_id.get(source_id)
+                or json.dumps(
+                    next(
+                        card.model_dump(by_alias=True)
+                        for card in [*self.paper_cards, *self.pr_cards]
+                        if getattr(card, "paper_id", getattr(card, "pr_id", None)) == source_id
+                    ),
+                    ensure_ascii=False,
+                )
+            ]
+        ]
+        draft = self._write(
+            "draft_research",
+            V2_WRITER_PROMPT,
+            V2SynthesisDraft,
+            payload,
+            min(160, max(1, self.deadline.remaining * 0.60)),
+        )
+        self._adopt(draft)
+        if self._validation_issues:
+            return "route_research"
+        return (
+            "polish_research"
+            if self.enable_polish and self.polish_mode == "always" and self.deadline.remaining >= 30
+            else "review_research"
+        )
 
-    def _validate_research(self):
-        schema = ResearchRevision if self._response_kind == "revision" else ResearchSynthesis
-        parsed = self._harness._validate(self._response, schema, self._messages, 0)
-        if self._response_kind == "revision":
-            try:
-                self._draft = ResearchSynthesis.model_validate(
-                    {**self._draft, **parsed.model_dump(exclude_none=True)}
-                ).model_dump()
-            except ValidationError as error:
-                raise HarnessError(
-                    "Research revision failed schema validation",
-                    details=self.model.trace.clean(safe_validation_details(error)),
-                ) from None
+    def _polish_research(self):
+        patch = self._write(
+            "polish_research",
+            V2_POLISH_PROMPT,
+            V2EditorialPolish,
+            {**self._payload(), "previousDraft": self._draft.model_dump(by_alias=True)},
+            min(75, max(1, self.deadline.remaining * 0.30)),
+        )
+        draft = merge_editorial_patch(self._draft, patch)
+        report = self._assemble(draft)
+        issues = validate_v2_synthesis(report, self.raw_sources_by_id)
+        previous_failures = set(self.v2_report.delivery_gate.failures)
+        if issues or set(report.delivery_gate.failures) - previous_failures:
+            self._records["polish_research"].update(
+                status="discarded",
+                validationIssues=issues,
+                deliveryGate=report.delivery_gate.model_dump(by_alias=True),
+            )
         else:
-            self._draft = parsed.model_dump()
-        self._reader.validate(self._draft)
-        self._budget.check()
-        self._validated = True
+            self._draft, self.v2_report = draft, report
+            self._validation_issues = []
+            self.receipt["deliveryGate"] = report.delivery_gate.model_dump(by_alias=True)
         return "review_research"
 
-    def _evidence(self):
-        return [
-            source
-            if not source.get("readingCard")
-            else {
-                "id": source_id,
-                "title": source["title"],
-                "summary": evidence_text(source),
-                "period": source.get("period"),
-                "evidenceLevel": source["evidenceLevel"],
-                "accessLevel": source.get("readingCard", {}).get("accessLevel"),
-                "visualLimitations": source.get("fullText", {}).get("visualLimitations", []),
-            }
-            for source_id in sorted(self._reader.read_ids)
-            for source in [self._reader.sources[source_id]]
-        ]
-
     def _review_research(self):
-        if not self._validated:
-            raise HarnessError("Unvalidated research cannot enter independent review")
-        if self._review_budget is None:
-            if self.progress:
-                self.progress("reviewing")
-            self._review_budget = self.deadline.budget("research-reader-review", 35, 100000)
-            self._review_messages = self._review_harness._messages(
-                READER_REVIEW_PROMPT,
-                untrusted_source(
-                    json.dumps(
-                        {
-                            "query": self.query,
-                            "candidate": self._draft,
-                            "evidence": self._evidence(),
-                        },
-                        ensure_ascii=False,
-                    ),
-                    "reader-review",
-                ),
-                ReaderReview,
-                self._review_budget,
-            )
-        budget, messages = self._review_budget, self._review_messages
-        response = self._reviewer.complete("review", messages, budget, retry_rate_limit=False)
-        self._review = self._review_harness._validate(
-            response, ReaderReview, messages, 0
-        ).model_dump()
-        budget.check()
-        self._record["review"] = self._review
+        if self.v2_report is None:
+            raise CitationError("No structured V2 draft is available for review")
+        if self.progress:
+            self.progress("reviewing")
+        review_action = (
+            "review_revised_research"
+            if self._revised
+            else "review_polished_research"
+            if "review_research" in self._records and "polish_research" in self._records
+            else "review_research"
+        )
+        record = self._record(review_action)
+        self.v2_report.delivery_gate = evaluate_delivery_gate(self.v2_report)
+        self._review = review_v2_synthesis(
+            self.query,
+            self.v2_report,
+            query_plan=self.query_plan,
+            raw_sources_by_id=self.raw_sources_by_id,
+            model=self._reviewer,
+            deadline=_ReviewDeadline(self),
+        )
+        record.update(status="complete", review=deepcopy(self._review))
+        self.receipt["review"] = deepcopy(self._review)
+        self.receipt["deliveryGate"] = self.v2_report.delivery_gate.model_dump(by_alias=True)
+        if self._review.get("reviewModel"):
+            self.receipt["reviewModel"] = self._review["reviewModel"]
         return "route_research"
 
     def _route_research(self):
-        if self._fatal:
+        if (
+            not self._fatal
+            and self._last_schema_error
+            and self._schema_repairs < MAX_SCHEMA_REPAIRS
+            and self._writer is not None
+            and self.deadline.remaining >= 20
+        ):
+            self._schema_repair_pending = True
+            self._last_schema_error = False
+            self._budgets.pop("revise_research", None)
+            self._records.pop("revise_research", None)
+            return "revise_research"
+        if self._draft is None and self._schema_repairs >= MAX_SCHEMA_REPAIRS:
+            self.status = "unavailable"
+            self.receipt.setdefault("stopReason", "schema_repair_limit")
             return "finish_research"
-        if self._continuation:
-            following, self._continuation = self._continuation, None
-            return following
-        if self._review is not None and self._validated:
-            gates = (
-                "evidenceSupported",
-                "mechanismExplained",
-                "transferActionable",
-                "readingPrioritized",
-            )
-            self._approved = (
-                self._review["approved"]
-                and all(self._review[key] for key in gates)
-                and not self._review["issues"]
-            )
-            status = "approved" if self._approved else "needs_review"
-            self._record["status"] = self.receipt["status"] = status
-            if self._approved:
-                return "finish_research"
-            self._payload["reviewIssues"] = self._review
-        self._payload["previousDraft"] = self._draft
-        if len(self.receipt["attempts"]) >= MAX_READER_ATTEMPTS or self.deadline.remaining < 12:
-            self.receipt["stopReason"] = (
-                "attempt_limit"
-                if len(self.receipt["attempts"]) >= MAX_READER_ATTEMPTS
-                else "deadline"
-            )
+        approved = bool(
+            self.v2_report is not None
+            and self._review
+            and self._review["approved"]
+            and self.v2_report.delivery_gate.passed
+            and not self._validation_issues
+        )
+        if approved and not self._fatal:
+            if self.enable_polish and "polish_research" not in self._records:
+                self._record("polish_research").update(
+                    status="skipped",
+                    reason="step_a_approved_and_gate_passed"
+                    if not self._revised
+                    else "revision_approved_and_gate_passed",
+                )
+            self.status = "approved"
             return "finish_research"
-        return "revise_research" if self._draft is not None else "prepare_reader_attempt"
+        # An editorial-only rejection can use the real SAGE polish node after
+        # review. Factual, numeric and delivery defects still take revision.
+        review_issues = (self._review or {}).get("issues", [])
+        if (
+            self.enable_polish
+            and self.polish_mode == "auto"
+            and "polish_research" not in self._records
+            and not self._fatal
+            and not self._validation_issues
+            and self.v2_report is not None
+            and self.v2_report.delivery_gate.passed
+            and review_issues
+            and all(issue.get("kind") == "prose_quality" for issue in review_issues)
+            and self.deadline.remaining >= 30
+        ):
+            self._budgets.pop("review_research", None)
+            return "polish_research"
+        if (
+            not self._fatal
+            and not self._revised
+            and self._writer is not None
+            and self.deadline.remaining >= 20
+        ):
+            self._budgets.pop("revise_research", None)
+            self._records.pop("revise_research", None)
+            return "revise_research"
+        self.status = "needs_review" if self.v2_report is not None else "unavailable"
+        self.receipt.setdefault("stopReason", "revision_limit" if self._revised else "deadline")
+        return "finish_research"
 
     def _revise_research(self):
-        if not self._revision_active:
-            self._begin_attempt()
-            self._budget = self.deadline.budget("research-reader-revision", 65, 100000)
-            payload = {
-                **self._payload,
-                "previousDraft": self._draft,
-                "evidence": self._evidence(),
-                "evidenceSpans": [
-                    {"id": span_id, "sourceId": source_id, "startsWith": text[:80]}
-                    for span_id, (source_id, text) in self._reader.spans.items()
-                ],
-            }
-            self._messages = self._harness._messages(
-                READER_REVISION_PROMPT,
-                untrusted_source(json.dumps(payload, ensure_ascii=False), "research-revision"),
-                ResearchRevision,
-                self._budget,
-            )
-            self._revision_active = True
-        self._response = self.model.complete(
-            "research", self._messages, self._budget, retry_rate_limit=False
+        if self._schema_repair_pending:
+            self._schema_repair_pending = False
+            self._schema_repairs += 1
+            self._record("revise_research")["schemaCorrection"] = True
+            self._budgets.pop("review_research", None)
+        schema_correction = self._records.get("revise_research", {}).get("schemaCorrection", False)
+        if not schema_correction and not self._revised:
+            self._revised = True
+            if self._last_truncated:
+                config = getattr(self._writer, "config", None)
+                fallback_config = getattr(self._writer, "fallback_config", None)
+                if not callable(fallback_config):
+                    fallback_config = getattr(config, "fallback_config", None)
+                if callable(fallback_config) and callable(
+                    getattr(self._writer, "with_config", None)
+                ):
+                    fallback = fallback_config()
+                    if fallback is not None:
+                        previous_model = self._model_name(self._writer)
+                        fallback = replace(fallback, max_tokens=max(16384, fallback.max_tokens))
+                        self._writer = self._writer.with_config(fallback)
+                        self._record("revise_research").update(
+                            fallbackUsed=True,
+                            fallbackFrom=previous_model,
+                            fallbackReason="output_truncated",
+                        )
+            # The second independent review gets a new budget; retries of either
+            # review keep that review's original budget through _ReviewDeadline.
+            self._budgets.pop("review_research", None)
+        checks = (
+            [
+                check.model_dump(by_alias=True)
+                for check in self.v2_report.delivery_gate.checks
+                if not check.passed
+            ]
+            if self.v2_report is not None
+            else []
         )
-        self._revision_active = False
-        self._response_kind = "revision"
-        return "validate_research"
+        has_draft = self._draft is not None
+        written = self._write(
+            "revise_research",
+            V2_REVISION_PROMPT if has_draft else V2_WRITER_PROMPT,
+            V2EditorialPolish if has_draft else V2SynthesisDraft,
+            {
+                **(self._compact_payload() if self._last_truncated else self._payload()),
+                "previousDraft": self._draft.model_dump(by_alias=True) if self._draft else None,
+                "failedDeliveryGateChecks": checks,
+                "reviewIssues": (self._review or {}).get("issues", []),
+                "validationIssues": self._validation_issues,
+                "schemaCorrection": schema_correction,
+                "diagnostics": [
+                    record.get("diagnostic")
+                    for record in self.receipt["stages"]
+                    if record.get("diagnostic")
+                ],
+            },
+            min(130, max(1, self.deadline.remaining * 0.45)),
+        )
+        draft = merge_editorial_patch(self._draft, written) if has_draft else written
+        self._adopt(draft)
+        return "review_research"
 
     def _rate_limited(self, error, action):
-        """Route an HTTP retry without creating another semantic attempt."""
-        delay = error.retry_after
-        if type(delay) is not int or delay < 0:
-            delay = 2
+        delay = (
+            error.retry_after if type(error.retry_after) is int and error.retry_after >= 0 else 2
+        )
         record = {
             "action": action,
             "retryAfterSeconds": delay,
@@ -425,111 +824,146 @@ class ReaderSession:
             "status": "waiting",
         }
         self.receipt.setdefault("modelRateLimits", []).append(record)
-        self.receipt["waitReason"] = "model_rate_limited"
-        self._rate_limit_record = record
-        budget = self._review_budget if action == "review_research" else self._budget
-        reason = None
-        if self._rate_limit_retries >= MAX_RATE_LIMIT_RETRIES:
-            reason = "rate_limit_exhausted"
-        elif action == "draft_research" and self._draft_steps >= MAX_DRAFT_STEPS:
-            reason = "step_limit"
-        elif delay >= self.deadline.remaining:
-            reason = "rate_limit_deadline"
-        elif budget is None or delay >= budget.remaining_seconds:
-            reason = "rate_limit_budget"
+        budget = self._budgets.get(action)
+        reason = (
+            "rate_limit_exhausted"
+            if self._rate_limit_retries >= MAX_RATE_LIMIT_RETRIES
+            else "rate_limit_deadline"
+            if delay + 1 >= self.deadline.remaining
+            else "rate_limit_budget"
+            if budget is None or delay + 1 >= budget.remaining_seconds
+            else None
+        )
         if reason:
             record["status"] = reason
             self.receipt["stopReason"] = reason
+            if action == "polish_research" and self.v2_report is not None:
+                return "review_research"
             self._fatal = True
-            self._continuation = None
-        else:
-            self._rate_limit_retries += 1
-            self._retry_action = action
-            self._wait_budget = budget
-            self._wait_until = monotonic() + delay
-            self._continuation = "wait_model"
-            self.receipt["waitRemainingSeconds"] = float(delay)
-        self.receipt["rateLimitRetries"] = self._rate_limit_retries
-        if self._record is not None:
-            self._record["diagnostic"] = {
-                **failure_diagnostic(error, "research_synthesis", attempt=self._record["attempt"]),
-                "code": "model_rate_limited",
-                "action": action,
-            }
-        return "route_research"
+            return "route_research"
+        self._rate_limit_retries += 1
+        self._retry_action, self._rate_limit_record = action, record
+        self._wait_until = monotonic() + delay
+        self.receipt.update(
+            waitReason="model_rate_limited",
+            waitRemainingSeconds=float(delay),
+            rateLimitRetries=self._rate_limit_retries,
+        )
+        return "wait_model"
 
     def _wait_model(self):
-        """Wait at most five seconds, then yield the remaining wait to SAGE."""
-        self._wait_budget.check()
+        budget = self._budgets[self._retry_action]
+        budget.check()
         remaining = max(0.0, self._wait_until - monotonic())
         if remaining:
             sleep(min(5.0, remaining))
         self.deadline.check()
-        self._wait_budget.check()
+        budget.check()
         remaining = max(0.0, self._wait_until - monotonic())
         self.receipt["waitRemainingSeconds"] = round(remaining, 3)
         if remaining:
             return "wait_model"
         action, self._retry_action = self._retry_action, None
         self._rate_limit_record["status"] = "retrying"
+        self.receipt.pop("waitReason", None)
         return action
+
+    def abort(self, reason):
+        self._fatal = True
+        self.status = "needs_review" if self.v2_report is not None else "unavailable"
+        trace = getattr(self.model, "trace", None)
+        self.receipt["stopReason"] = trace.clean(str(reason)[:120]) if trace else str(reason)[:120]
+        if self._rate_limit_record is not None:
+            self._rate_limit_record["status"] = "aborted"
+        self.next_action = "finish_research"
+        return self.next_action
+
+    def _fail(self, error, action):
+        diagnostic = failure_diagnostic(error, action)
+        self._last_schema_error = (
+            action in {"draft_research", "revise_research"}
+            and diagnostic.get("code") == "model_schema_error"
+        )
+        if (
+            type(error).__name__ == "_OutputTruncated"
+            or diagnostic.get("code") == "model_output_truncated"
+        ):
+            self._last_truncated = True
+        self._record(action).update(status="failed", diagnostic=diagnostic)
+        if isinstance(error, CitationError):
+            self._validation_issues.append(str(error))
+        if action != "polish_research":
+            self._review = None
+        if isinstance(error, ResearchDeadline):
+            self._fatal = True
+            self.receipt["stopReason"] = "deadline"
+        elif isinstance(error, BudgetExceeded) and self.deadline.remaining < 20:
+            self._fatal = True
+            self.receipt["stopReason"] = "budget_exceeded"
+        if action == "wait_model" and self._rate_limit_record is not None:
+            self._rate_limit_record["status"] = "expired"
+            self._retry_action = None
 
     def _finish_research(self):
         if self.done:
             return "finish_research"
-        if self._approved and not self._fatal:
-            self.result = deepcopy(self._draft)
-            for index, section in enumerate(self.result["sections"], 1):
-                section["id"] = f"research-finding-{index}"
-            self.receipt["evidenceUses"] = self.result.pop("evidenceUses")
-            self.receipt["readSourceIds"] = sorted(self._reader.read_ids)
+        if self.v2_report is not None:
+            self.v2_report.delivery_gate = evaluate_delivery_gate(self.v2_report)
+            self._validation_issues = validate_v2_synthesis(self.v2_report, self.raw_sources_by_id)
+            approved = bool(
+                not self._fatal
+                and self._review
+                and self._review["approved"]
+                and self.v2_report.delivery_gate.passed
+                and not self._validation_issues
+            )
+            self.status = "approved" if approved else "needs_review"
+            self.receipt["deliveryGate"] = self.v2_report.delivery_gate.model_dump(by_alias=True)
+            self.receipt["review"] = deepcopy(self._review or {"approved": False, "issues": []})
+            self.receipt["validationIssues"] = list(self._validation_issues)
+            self.result = apply_v2_to_legacy_report({}, self.v2_report)
+            self.result["reportV2"] = serialize_report_v2(self.v2_report)
+            self.result["synthesisStatus"] = "generated" if approved else "needs_review"
+            references = {
+                source_id: {
+                    "id": source_id,
+                    "title": card.title,
+                    "url": card.url,
+                    "evidenceLevel": getattr(
+                        card, "read_depth", getattr(card, "evidence_level", "unread")
+                    ),
+                }
+                for card in [
+                    *self.v2_report.paper_cards,
+                    *self.v2_report.pr_cards,
+                    *self.v2_report.appendices.unread_paper_index,
+                ]
+                for source_id in [getattr(card, "paper_id", getattr(card, "pr_id", None))]
+            }
+            for ref in self.v2_report.appendices.evidence_catalog:
+                references.setdefault(
+                    ref.ref_id,
+                    {
+                        "id": ref.ref_id,
+                        "sourceId": ref.source_id,
+                        "title": ref.section,
+                        "url": ref.source_url or references.get(ref.source_id, {}).get("url"),
+                        "evidenceLevel": "evidence_excerpt",
+                    },
+                )
+            self.result["references"] = list(references.values())
+        else:
+            if self.status != "insufficient_evidence":
+                self.status = "unavailable"
+            statistics = _delivery_gate_statistics(
+                self.paper_cards, self.pr_cards, self.retrieval_coverage_summary
+            )
+            self.receipt["deliveryGate"] = missing_v2_delivery_gate(
+                shell_pr_ratio=statistics["shell_pr_ratio"],
+                fulltext_paper_count=statistics["fulltext_paper_count"],
+            ).model_dump(by_alias=True)
+        self.receipt["status"] = self.status
+        if self.result:
+            self.result["researchSynthesis"] = deepcopy(self.receipt)
         self.done = True
         return "finish_research"
-
-    def _sync_reads(self):
-        if self._reader is None:
-            return
-        added = self._reader.reads[self._reader_read_offset :]
-        self._reads.extend(added)
-        self._read_ids.update(row["sourceId"] for row in added)
-        self._reader_read_offset = len(self._reader.reads)
-        self.receipt["reads"] = deepcopy(self._reads)
-        if not self.done:
-            self.receipt["readSourceIds"] = sorted(self._read_ids)
-
-    def _fail(self, error, action):
-        self._revision_active = False
-        if action == "wait_model" and self._rate_limit_record is not None:
-            self._rate_limit_record["status"] = "expired"
-        if self._record is not None:
-            self._record["diagnostic"] = failure_diagnostic(
-                error, "research_synthesis", attempt=self._record["attempt"]
-            )
-            self._record["diagnostic"]["action"] = action
-            self._payload["validationCorrectionDetails"] = self._record["diagnostic"].get(
-                "validation", []
-            )
-        self._continuation = None
-        self._review = None
-        self._validated = False
-        self._payload["validationCorrection"] = (
-            "返回完整且符合给定结构的JSON；只引用工具实际读到的材料，使用真实spanId。"
-            "按具体审查反馈修订正文字段，保留有据内容。"
-        )
-        if isinstance(error, CitationError):
-            binding_error = self.model.trace.clean(str(error))
-            self._payload["bindingError"] = binding_error
-            if self._record is not None:
-                self._record["bindingError"] = binding_error
-        if isinstance(error, (BudgetExceeded, ResearchDeadline, StepLimitExceeded)):
-            self._fatal = True
-            self.receipt["stopReason"] = (
-                "step_limit"
-                if isinstance(error, StepLimitExceeded)
-                else "deadline"
-                if isinstance(error, ResearchDeadline)
-                else "budget_exceeded"
-            )
-        if self._record is None:
-            self._fatal = True
-            self.receipt["diagnostic"] = failure_diagnostic(error, "prepare_reader_attempt")

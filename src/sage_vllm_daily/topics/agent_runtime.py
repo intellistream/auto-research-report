@@ -4,7 +4,9 @@ Every action is a separate map instance. Only SAGE routes a returned action to
 the next node; this module never drives a business loop in Python.
 """
 
+import re
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from time import monotonic
@@ -13,7 +15,7 @@ from uuid import uuid4
 from sage.foundation import BatchFunction, FilterFunction, MapFunction, SinkFunction
 from sage.runtime import LocalEnvironment, StopSignal
 
-GRAPH_VERSION = "sage-research-paper-feedback-v3"
+GRAPH_VERSION = "sage-research-report-v2.5-venue-feedback-v5"
 MAX_GRAPH_STEPS = 160
 COMPLETE = "complete"
 
@@ -38,6 +40,7 @@ class GraphAudit:
     transitions: list[dict] = field(default_factory=list)
     filter_visits: Counter = field(default_factory=Counter)
     steps: int = 0
+    known_actions: frozenset[str] = field(default_factory=lambda: KNOWN_ACTIONS)
 
     def visit(self, node):
         self.nodes.append(node)
@@ -59,14 +62,16 @@ class GraphAudit:
                         "readSourceIds",
                         "paperSupplementRounds",
                         "paperReadChunks",
+                        "deliveryGatePassed",
+                        "routeCount",
                     )
                     if key in state
                 }
         self.transitions.append(record)
 
 
-def _require_action(action):
-    if not isinstance(action, str) or action not in KNOWN_ACTIONS:
+def _require_action(action, known_actions=None):
+    if not isinstance(action, str) or action not in (known_actions or KNOWN_ACTIONS):
         raise UnknownResearchAction("Research controller returned an unknown graph action")
     return action
 
@@ -74,7 +79,9 @@ def _require_action(action):
 class QueryTermsSource(BatchFunction):
     def __init__(self, terms, audit, initial_action="collect_evidence"):
         super().__init__()
-        self.envelope = ActionEnvelope(_require_action(initial_action), tuple(terms))
+        self.envelope = ActionEnvelope(
+            _require_action(initial_action, audit.known_actions), tuple(terms)
+        )
         self.audit = audit
         self.emitted = False
 
@@ -93,8 +100,8 @@ class GuardAction(MapFunction):
 
     def execute(self, envelope):
         self.audit.visit(type(self).__name__)
-        original = _require_action(envelope.action)
-        action = _require_action(self.controller.guard(original))
+        original = _require_action(envelope.action, self.audit.known_actions)
+        action = _require_action(self.controller.guard(original), self.audit.known_actions)
         if action != original:
             self.audit.transition(self.controller, original, action, type(self).__name__)
         if action != COMPLETE and self.audit.steps >= self.max_steps:
@@ -124,7 +131,7 @@ class ResearchAction(MapFunction):
     def execute(self, envelope):
         self.audit.visit(type(self).__name__)
         self.audit.steps += 1
-        next_action = _require_action(self.controller.step(self.action))
+        next_action = _require_action(self.controller.step(self.action), self.audit.known_actions)
         self.audit.transition(self.controller, self.action, next_action, type(self).__name__)
         return replace(envelope, action=next_action)
 
@@ -177,20 +184,12 @@ class PrepareResearch(ResearchAction):
     action = "prepare_research"
 
 
-class PrepareReaderAttempt(ResearchAction):
-    action = "prepare_reader_attempt"
-
-
 class DraftResearch(ResearchAction):
     action = "draft_research"
 
 
-class ReadEvidence(ResearchAction):
-    action = "read_evidence"
-
-
-class ValidateResearch(ResearchAction):
-    action = "validate_research"
+class PolishResearch(ResearchAction):
+    action = "polish_research"
 
 
 class ReviewResearch(ResearchAction):
@@ -221,6 +220,10 @@ class SearchRecentPapers(ResearchAction):
     action = "search_recent_papers"
 
 
+class SearchAcceptedVenuePapers(ResearchAction):
+    action = "search_accepted_venue_papers"
+
+
 class SearchBackgroundPapers(ResearchAction):
     action = "search_background_papers"
 
@@ -249,16 +252,8 @@ class FetchPaperFullText(ResearchAction):
     action = "fetch_paper_full_text"
 
 
-class ReadPaperChunk(ResearchAction):
-    action = "read_paper_chunk"
-
-
 class AssemblePaperCard(ResearchAction):
     action = "assemble_paper_card"
-
-
-class DraftPaperFinding(ResearchAction):
-    action = "draft_paper_finding"
 
 
 class ReviewPaperCard(ResearchAction):
@@ -290,10 +285,8 @@ ACTION_NODES = (
     RevisePR,
     FinishPR,
     PrepareResearch,
-    PrepareReaderAttempt,
     DraftResearch,
-    ReadEvidence,
-    ValidateResearch,
+    PolishResearch,
     ReviewResearch,
     RouteResearch,
     ReviseResearch,
@@ -301,6 +294,7 @@ ACTION_NODES = (
     WaitModel,
     PlanPaperSearch,
     SearchRecentPapers,
+    SearchAcceptedVenuePapers,
     SearchBackgroundPapers,
     TriagePapers,
     AssessPaperCoverage,
@@ -308,15 +302,53 @@ ACTION_NODES = (
     FetchPaperSupplement,
     SelectPaperFullTexts,
     FetchPaperFullText,
-    ReadPaperChunk,
     AssemblePaperCard,
-    DraftPaperFinding,
     ReviewPaperCard,
     RoutePaperCard,
     RevisePaperCard,
     FinishPapers,
 )
 KNOWN_ACTIONS = frozenset(node.action for node in ACTION_NODES) | {COMPLETE}
+
+
+def _action_nodes(controller):
+    """Opt-in compatibility branches are local to this run, never global state."""
+    nodes = list(ACTION_NODES)
+    seen = {node.action for node in nodes} | {COMPLETE}
+    extras = getattr(controller, "extra_actions", ()) or ()
+    if isinstance(extras, (str, bytes)):
+        raise UnknownResearchAction("Compatibility actions must be a collection of nodes or names")
+    if isinstance(extras, Mapping):
+        entries = extras.items()
+    else:
+        entries = (
+            (item if isinstance(item, str) else getattr(item, "action", None), item)
+            for item in extras
+        )
+    for action, node in entries:
+        if (
+            not isinstance(action, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]*", action)
+            or action in seen
+        ):
+            raise UnknownResearchAction("Invalid or duplicate compatibility action")
+        if isinstance(node, str) and node == action:
+            node = type(
+                "Compat" + "".join(part.title() for part in action.split("_")),
+                (ResearchAction,),
+                {"action": action},
+            )
+        if (
+            not isinstance(node, type)
+            or not issubclass(node, ResearchAction)
+            or node.action != action
+        ):
+            raise UnknownResearchAction("Compatibility action must bind a ResearchAction node")
+        if any(existing.__name__ == node.__name__ for existing in nodes):
+            raise UnknownResearchAction("Duplicate compatibility node name")
+        seen.add(action)
+        nodes.append(node)
+    return tuple(nodes)
 
 
 class FeedbackTransition(MapFunction):
@@ -398,6 +430,8 @@ def run_research_graph(controller, terms):
         }
 
     try:
+        action_nodes = _action_nodes(controller)
+        audit.known_actions = frozenset(node.action for node in action_nodes) | {COMPLETE}
         future = env.from_future("research_feedback")
         dispatch = (
             env.from_batch(
@@ -416,7 +450,7 @@ def run_research_graph(controller, terms):
             dispatch.filter(SelectAction, node.action, audit, name="Select_" + node.action).map(
                 node, controller, audit
             )
-            for node in ACTION_NODES
+            for node in action_nodes
         ]
         merged = branches[0]
         for branch in branches[1:]:
