@@ -15,7 +15,7 @@ BACKENDS = {
 DEFAULT_BACKEND = "longcat"
 DEFAULT_MODEL = "LongCat-2.5"
 REPORT_BACKENDS = ("longcat", "opencode-go")
-OPENCODE_GO_MODEL = "deepseek-v4.1-flash"
+OPENCODE_GO_MODEL = "glm-5.3-flash"
 OPENCODE_GO_OPENAI_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 OPENCODE_GO_ANTHROPIC_BASE_URL = "https://opencode.ai/inference/go/anthropic/v1"
 ModelProtocol = Literal["chat-completions", "messages"]
@@ -291,8 +291,8 @@ class ModelConfig:
         defaults = {
             "fast": ("glm-5.3-flash", "none", 3072, 60),
             "reader": ("glm-5.3", "low", 6144, 120),
-            "writer": ("qwen4-max", "low", 16384, 180),
-            "review": ("glm-5.3", "low", 4096, 120),
+            "writer": ("glm-5.3", "low", 16384, 180),
+            "review": ("glm-5.3-flash", "none", 4096, 120),
         }
         model, effort, max_tokens, timeout = defaults[tier]
         if config.provider != "opencode-go":
@@ -315,7 +315,7 @@ class ModelConfig:
             fallback = (
                 os.getenv(
                     "RESEARCH_WRITER_FALLBACK_MODEL",
-                    "glm-5.3" if config.provider == "opencode-go" else "",
+                    "glm-5.3-flash" if config.provider == "opencode-go" else "",
                 ).strip()
                 or None
             )
@@ -330,7 +330,11 @@ class ModelConfig:
                 max_tokens=max_tokens,
                 timeout_seconds=timeout,
                 fallback_model=fallback,
-                fallback_reasoning_effort="low" if fallback else None,
+                fallback_reasoning_effort=(
+                    ("none" if fallback.lower().endswith(("-flash", "-flash-free")) else "low")
+                    if fallback
+                    else None
+                ),
             ),
             fallback_max_tokens=max(16384, max_tokens) if fallback else None,
             fallback_timeout_seconds=150 if fallback else None,
@@ -464,7 +468,7 @@ def _model_proxy() -> str | None:
 
 
 def research_review_model(config: ModelConfig) -> str:
-    default = "deepseek-v4-pro" if config.provider == "opencode-go" else config.model
+    default = "glm-5.3-flash" if config.provider == "opencode-go" else config.model
     model = os.getenv("RESEARCH_REVIEW_MODEL", default).strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", model):
         raise ValueError("Invalid research review model name")

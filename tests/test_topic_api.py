@@ -435,12 +435,12 @@ def test_model_identity_uses_resolved_v2_routing(monkeypatch, isolated_model_rou
         ] == [
             "glm-5.3-flash",
             "glm-5.3",
-            "qwen4-max",
             "glm-5.3",
+            "glm-5.3-flash",
         ]
-        assert identity["model"] == "qwen4-max"
-        assert identity["reviewModel"] == "glm-5.3"
-        assert identity["baseUrl"] == "https://opencode.ai/inference/go/anthropic/v1"
+        assert identity["model"] == "glm-5.3"
+        assert identity["reviewModel"] == "glm-5.3-flash"
+        assert identity["baseUrl"] == "https://opencode.ai/inference/go/openai/v1"
 
 
 @pytest.mark.parametrize("key,value", V2_ROUTING_SETTINGS.items())

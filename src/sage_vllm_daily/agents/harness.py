@@ -464,12 +464,13 @@ def _json(text: str) -> Any:
 
 
 def _pool_name(config: ModelConfig, role: Role, explicit_tier: ResearchTier | None = None) -> str:
+    """Explicit tiers own their pool; otherwise infer it from model speed and research size."""
     if explicit_tier is not None:
         return "reader_review" if explicit_tier in {"reader", "review"} else explicit_tier
     model = config.model.lower()
     if model.endswith(("-flash", "-flash-free")) or "haiku" in model:
         return "fast"
-    if role == "research" and model == "qwen4-max":
+    if role == "research" and (model == "qwen4-max" or config.max_tokens >= 16384):
         return "writer"
     return "reader_review" if role in {"research", "review"} else "default"
 

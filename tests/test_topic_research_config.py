@@ -89,8 +89,8 @@ def test_api_model_identity_matches_the_model_used_for_live_queries(monkeypatch,
         "routing": routing.identity(),
     }
     if backend is None and model is None:
-        assert routing.writer.model == "qwen4-max"
-        assert routing.review.model == "glm-5.3"
+        assert routing.writer.model == "glm-5.3"
+        assert routing.review.model == "glm-5.3-flash"
     if model is not None:
         assert api._model_identity()["model"] == model == routing.writer.model
 

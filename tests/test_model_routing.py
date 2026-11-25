@@ -35,6 +35,7 @@ from sage_vllm_daily.agents.harness import (
 )
 from sage_vllm_daily.agents.tools import ToolRegistry
 from sage_vllm_daily.config import (
+    OPENCODE_GO_MODEL,
     ModelConfig,
     ResearchModelRouting,
     model_protocol,
@@ -53,8 +54,8 @@ MESSAGES = [{"role": "user", "content": "Return the answer as JSON."}]
 TIER_DEFAULTS = [
     ("fast", "glm-5.3-flash", "chat-completions", "none", 3072, 60),
     ("reader", "glm-5.3", "chat-completions", "low", 6144, 120),
-    ("writer", "qwen4-max", "messages", "low", 16384, 180),
-    ("review", "glm-5.3", "chat-completions", "low", 4096, 120),
+    ("writer", "glm-5.3", "chat-completions", "low", 16384, 180),
+    ("review", "glm-5.3-flash", "chat-completions", "none", 4096, 120),
 ]
 ANTHROPIC_MODELS = [
     "qwen4-max",
@@ -85,6 +86,14 @@ def isolated_model_environment(monkeypatch):
     reset_account_coordinators()
     yield
     reset_account_coordinators()
+
+
+@pytest.fixture
+def anthropic_writer(monkeypatch):
+    """Keep Messages and cross-protocol fallback tests independent of default routing."""
+    monkeypatch.setenv("RESEARCH_WRITER_MODEL", "qwen4-max")
+    monkeypatch.setenv("RESEARCH_WRITER_FALLBACK_MODEL", "glm-5.3")
+    return ModelConfig.for_research_tier("writer")
 
 
 class Answer(BaseModel):
@@ -145,10 +154,10 @@ def messages_reply(
     )
 
 
-def truncated_reply(protocol):
+def truncated_reply(protocol, model="qwen4-max"):
     if protocol == "messages":
-        return messages_reply('{"answer":', stop="max_tokens")
-    return chat_reply('{"answer":', model="qwen4-max", finish="length")
+        return messages_reply('{"answer":', model=model, stop="max_tokens")
+    return chat_reply('{"answer":', model=model, finish="length")
 
 
 def model_client(handler, config=None, **kwargs):
@@ -200,7 +209,7 @@ def test_research_tier_defaults(tier, model, protocol, effort, tokens, timeout):
         config.fallback_reasoning_effort,
         config.fallback_max_tokens,
         config.fallback_timeout_seconds,
-    ) == (("glm-5.3", "low", 16384, 150) if tier == "writer" else (None,) * 4)
+    ) == (("glm-5.3-flash", "none", 16384, 150) if tier == "writer" else (None,) * 4)
 
 
 def test_routing_factories_lookup_and_identity():
@@ -218,8 +227,8 @@ def test_routing_factories_lookup_and_identity():
             "thinking": False,
             "max_tokens": tokens,
             "timeout_seconds": timeout,
-            "fallback_model": "glm-5.3" if tier == "writer" else None,
-            "fallback_reasoning_effort": "low" if tier == "writer" else None,
+            "fallback_model": "glm-5.3-flash" if tier == "writer" else None,
+            "fallback_reasoning_effort": "none" if tier == "writer" else None,
             "fallback_max_tokens": 16384 if tier == "writer" else None,
             "fallback_timeout_seconds": 150 if tier == "writer" else None,
         }
@@ -250,11 +259,11 @@ def test_tier_environment_overrides_model_effort_and_legacy_precedence(monkeypat
         "deepseek-v4-pro"
     ] * 3
     # The OpenCode review tier deliberately keeps its independent default.
-    assert legacy.review.model == "glm-5.3"
+    assert legacy.review.model == "glm-5.3-flash"
     overrides = {
         "fast": ("kimi-k3.1-pro", "none"),
         "reader": ("qwen3.8-max", "high"),
-        "writer": ("glm-5.3", "max"),
+        "writer": ("glm-5.3-flash", "max"),
         "review": ("qwen4-max", "low"),
     }
     for tier, (model, effort) in overrides.items():
@@ -306,10 +315,20 @@ def test_other_tiers_ignore_writer_max_tokens_environment_override(monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "override,expected",
-    [(" deepseek-v4-pro ", "deepseek-v4-pro"), ("", None), ("  ", None), ("qwen4-max", None)],
+    "override,expected,effort",
+    [
+        (" deepseek-v4-pro ", "deepseek-v4-pro", "low"),
+        ("", None, None),
+        ("  ", None, None),
+        ("glm-5.3", None, None),
+        ("qwen4-max", "qwen4-max", "low"),
+        ("glm-5.3-flash", "glm-5.3-flash", "none"),
+        ("GLM-5.3-FLASH", "GLM-5.3-FLASH", "none"),
+        ("hy4-flash-free", "hy4-flash-free", "none"),
+        ("HY4-FLASH-FREE", "HY4-FLASH-FREE", "none"),
+    ],
 )
-def test_writer_fallback_environment_override(monkeypatch, override, expected):
+def test_writer_fallback_environment_override(monkeypatch, override, expected, effort):
     monkeypatch.setenv("RESEARCH_WRITER_FALLBACK_MODEL", override)
     config = ModelConfig.for_research_tier("writer")
     assert config.fallback_model == expected
@@ -321,19 +340,25 @@ def test_writer_fallback_environment_override(monkeypatch, override, expected):
         assert config.fallback_timeout_seconds is None
     else:
         assert fallback.model == expected
-        assert fallback.reasoning_effort == "low"
+        assert config.fallback_reasoning_effort == fallback.reasoning_effort == effort
+        assert fallback.resolved_protocol == model_protocol(expected)
+        assert fallback.resolved_base_url == opencode_go_base_url(expected)
         assert fallback.max_tokens == 16384
         assert fallback.timeout_seconds == 150
     assert ModelConfig.for_research_tier("reader").fallback_model is None
 
 
-def test_writer_fallback_config_resolves_protocol_and_cannot_chain():
+@pytest.mark.parametrize("override", [False, True])
+def test_writer_fallback_config_resolves_protocol_and_cannot_chain(monkeypatch, override):
+    if override:
+        monkeypatch.setenv("RESEARCH_WRITER_MODEL", "qwen4-max")
+        monkeypatch.setenv("RESEARCH_WRITER_FALLBACK_MODEL", "glm-5.3")
     writer = ModelConfig.for_research_tier("writer")
     fallback = writer.fallback_config()
-    assert fallback.model == "glm-5.3"
+    assert fallback.model == ("glm-5.3" if override else "glm-5.3-flash")
     assert fallback.endpoint_url == OPENAI_BASE + "/chat/completions"
     assert fallback.resolved_protocol == "chat-completions"
-    assert fallback.reasoning_effort == "low"
+    assert fallback.reasoning_effort == ("low" if override else "none")
     assert (fallback.max_tokens, fallback.timeout_seconds) == (16384, 150)
     assert fallback.fallback_config() is None
     assert (
@@ -342,7 +367,8 @@ def test_writer_fallback_config_resolves_protocol_and_cannot_chain():
         fallback.fallback_max_tokens,
         fallback.fallback_timeout_seconds,
     ) == (None,) * 4
-    assert writer.model == "qwen4-max" and writer.fallback_model == "glm-5.3"
+    assert writer.model == ("qwen4-max" if override else "glm-5.3")
+    assert writer.fallback_model == fallback.model
     assert replace(writer, fallback_model=writer.model).fallback_config() is None
 
 
@@ -447,13 +473,14 @@ def test_legacy_research_report_and_review_entry_points_remain_independent(monke
     monkeypatch.setenv("RESEARCH_WRITER_MAX_TOKENS", "invalid")
     report = ModelConfig.for_report("opencode-go")
     assert ModelConfig.for_research() == report
-    assert report.model == "deepseek-v4.1-flash"
+    assert OPENCODE_GO_MODEL == report.model == "glm-5.3-flash"
+    assert ModelConfig.for_research("opencode-go") == report
     assert report.base_url == OPENAI_BASE
     assert report.resolved_protocol == "chat-completions"
     assert report.reasoning_effort is None
     assert (report.max_tokens, report.timeout_seconds) == (1536, 60)
     assert report.fallback_model is None
-    assert research_review_model(report) == "deepseek-v4-pro"
+    assert research_review_model(report) == "glm-5.3-flash"
     assert research_review_model(ModelConfig.for_report("longcat")) == "LongCat-2.5"
     monkeypatch.setenv("RESEARCH_FAST_MODEL", "kimi-k3.1-pro")
     monkeypatch.setenv("RESEARCH_WRITER_MODEL", "qwen4-max")
@@ -525,6 +552,88 @@ def test_glm_payload_adapts_disabled_thinking_and_effort(model, effort, expected
         response = client.complete("research", MESSAGES, Budget("glm"))
         assert response.model == model and response.protocol == "chat-completions"
         assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize("tier,role,tokens", [("fast", "search", 3072), ("review", "review", 4096)])
+def test_default_flash_tiers_disable_thinking(tier, role, tokens):
+    config = ModelConfig.for_research_tier(tier)
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert str(request.url) == OPENAI_BASE + "/chat/completions"
+        assert payload["model"] == "glm-5.3-flash"
+        assert payload["max_tokens"] == tokens
+        assert payload["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in payload
+        return chat_reply(model="glm-5.3-flash")
+
+    with model_client(handler, config) as client:
+        response = client.complete(role, MESSAGES, Budget(tier))
+        assert response.model == "glm-5.3-flash"
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "http_503", "output_truncated"])
+@pytest.mark.parametrize("native_tools", [False, True])
+def test_default_writer_falls_back_to_flash_without_thinking(failure, native_tools):
+    requests = []
+    config = ModelConfig.for_research_tier("writer")
+    tools = tool_registry([]).definitions() if native_tools else None
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        assert str(request.url) == OPENAI_BASE + "/chat/completions"
+        assert request.headers["Authorization"] == "Bearer " + KEY
+        assert "x-api-key" not in request.headers
+        assert payload["max_tokens"] == 16384
+        assert payload["messages"] == MESSAGES
+        if native_tools:
+            assert payload["tools"] == tools and payload["tool_choice"] == "auto"
+        if len(requests) == 1:
+            assert payload["model"] == "glm-5.3"
+            assert payload["reasoning_effort"] == "low"
+            assert "thinking" not in payload
+            assert request.extensions["timeout"]["read"] == 180
+            if failure == "timeout":
+                raise httpx.ReadTimeout("offline writer timeout", request=request)
+            if failure == "output_truncated":
+                return truncated_reply("chat-completions", model="glm-5.3")
+            return httpx.Response(503)
+        assert len(requests) == 2
+        assert payload["model"] == "glm-5.3-flash"
+        assert payload["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in payload
+        assert request.extensions["timeout"]["read"] == 150
+        return chat_reply(model="glm-5.3-flash")
+
+    with model_client(handler, config) as client:
+        budget = Budget("plan-a-fallback", max_tokens=100000, max_seconds=300, clock=lambda: 0)
+        response = client.complete("research", MESSAGES, budget, tools=tools)
+        assert response.model == "glm-5.3-flash" and response.protocol == "chat-completions"
+        assert response.fallback_used is True
+        assert response.fallback_from == "glm-5.3" and response.fallback_reason == failure
+        primary, fallback = client.trace.records
+        assert primary["model"] == "glm-5.3"
+        assert_no_fallback([primary])
+        assert fallback["model"] == "glm-5.3-flash"
+        assert fallback["fallback_used"] is True and fallback["fallback_from"] == "glm-5.3"
+        assert fallback["fallback_reason"] == failure
+        assert client.config is config
+    assert len(requests) == 2
+
+
+def test_writer_flash_model_override_disables_self_fallback(monkeypatch):
+    monkeypatch.setenv("RESEARCH_WRITER_MODEL", "glm-5.3-flash")
+    config = ModelConfig.for_research_tier("writer")
+    assert config.model == "glm-5.3-flash"
+    assert (
+        config.fallback_model,
+        config.fallback_reasoning_effort,
+        config.fallback_max_tokens,
+        config.fallback_timeout_seconds,
+    ) == (None,) * 4
+    assert config.fallback_config() is None
 
 
 @pytest.mark.parametrize(
@@ -714,7 +823,7 @@ def test_budget_only_anthropic_models_do_not_send_adaptive_effort(
 
 @pytest.mark.parametrize("stop", ["end_turn", "stop_sequence"])
 @pytest.mark.parametrize("text", ['{"answer": 7}', '```json\n{"answer": 7}\n```'])
-def test_anthropic_text_json_thinking_and_cached_usage_parsing(stop, text):
+def test_anthropic_text_json_thinking_and_cached_usage_parsing(anthropic_writer, stop, text):
     usage = {
         "input_tokens": 11,
         "cache_creation_input_tokens": 13,
@@ -730,7 +839,7 @@ def test_anthropic_text_json_thinking_and_cached_usage_parsing(stop, text):
     budget = Budget("usage", round=2)
     with model_client(
         lambda _: messages_reply(blocks=blocks, stop=stop, usage=usage),
-        ModelConfig.for_research_tier("writer"),
+        anthropic_writer,
     ) as client:
         response = client.complete("research", MESSAGES, budget)
         assert isinstance(response, LLMResponse)
@@ -749,7 +858,7 @@ def test_anthropic_text_json_thinking_and_cached_usage_parsing(stop, text):
 
 
 @pytest.mark.parametrize("billing_source", ["go", "go-plus", "go-teams", "free", "balance", "byok"])
-def test_anthropic_go_billing_guard_never_falls_back(billing_source):
+def test_anthropic_go_billing_guard_never_falls_back(anthropic_writer, billing_source):
     requests = []
 
     def handler(request):
@@ -762,7 +871,7 @@ def test_anthropic_go_billing_guard_never_falls_back(billing_source):
             }
         )
 
-    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+    with model_client(handler, anthropic_writer) as client:
         if billing_source.startswith("go"):
             client.complete("research", MESSAGES, Budget("billing"))
         else:
@@ -786,7 +895,7 @@ def test_anthropic_go_billing_guard_never_falls_back(billing_source):
     ],
 )
 def test_anthropic_harness_retry_merges_user_turns_without_echoing_bad_output(
-    tool_loop, outputs, statuses
+    anthropic_writer, tool_loop, outputs, statuses
 ):
     requests = []
 
@@ -806,7 +915,7 @@ def test_anthropic_harness_retry_merges_user_turns_without_echoing_bad_output(
         return messages_reply(outputs[len(requests) - 1])
 
     budget = Budget("retry")
-    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+    with model_client(handler, anthropic_writer) as client:
         agent = AgentHarness(client, max_retries=2)
         if tool_loop:
             result = agent.run_tool_loop(
@@ -829,7 +938,7 @@ def test_anthropic_harness_retry_merges_user_turns_without_echoing_bad_output(
 
 
 @pytest.mark.parametrize("retry_kind", [None, "invalid_json", "schema"])
-def test_anthropic_tools_round_trip_through_agent_harness(retry_kind):
+def test_anthropic_tools_round_trip_through_agent_harness(anthropic_writer, retry_kind):
     executed, requests = [], []
     tools = tool_registry(executed)
     tool_blocks = [
@@ -871,7 +980,7 @@ def test_anthropic_tools_round_trip_through_agent_harness(retry_kind):
         return messages_reply()
 
     budget = Budget("tool-round-trip")
-    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+    with model_client(handler, anthropic_writer) as client:
         result = AgentHarness(client).run_tool_loop(
             "research", "Use evidence.", "Find the answer.", tools, Answer, budget, max_steps=3
         )
@@ -886,11 +995,11 @@ def test_anthropic_tools_round_trip_through_agent_harness(retry_kind):
     assert len(requests) == (3 if retry_kind else 2)
 
 
-def test_anthropic_tool_use_is_exposed_in_openai_message_schema():
+def test_anthropic_tool_use_is_exposed_in_openai_message_schema(anthropic_writer):
     blocks = [{"type": "tool_use", "id": "call-1", "name": "lookup", "input": {"value": 7}}]
     with model_client(
         lambda _: messages_reply(blocks=blocks, stop="tool_use"),
-        ModelConfig.for_research_tier("writer"),
+        anthropic_writer,
     ) as client:
         response = client.complete(
             "search", MESSAGES, Budget("tool-schema"), tools=tool_registry([]).definitions()
@@ -926,7 +1035,7 @@ def test_trace_redacts_x_api_key_in_nested_metadata_and_jsonl():
     "malformation", ["unknown_stop", "invalid_usage", "non_object_tool_input", "missing_content"]
 )
 def test_malformed_anthropic_responses_raise_protocol_errors_without_configured_fallback(
-    malformation,
+    anthropic_writer, malformation
 ):
     data = messages_reply().json()
     if malformation == "unknown_stop":
@@ -938,7 +1047,7 @@ def test_malformed_anthropic_responses_raise_protocol_errors_without_configured_
         data["stop_reason"] = "tool_use"
     else:
         del data["content"]
-    config = replace(ModelConfig.for_research_tier("writer"), fallback_model=None)
+    config = replace(anthropic_writer, fallback_model=None)
     with model_client(lambda _: httpx.Response(200, json=data), config) as client:
         with pytest.raises(_ProtocolError):
             client.complete(
@@ -949,7 +1058,7 @@ def test_malformed_anthropic_responses_raise_protocol_errors_without_configured_
 
 
 @pytest.mark.parametrize("location", ["request", "text", "thinking", "escaped_json", "http_error"])
-def test_anthropic_credential_leaks_are_rejected_without_fallback(location):
+def test_anthropic_credential_leaks_are_rejected_without_fallback(anthropic_writer, location):
     requests = []
 
     def handler(request):
@@ -970,7 +1079,7 @@ def test_anthropic_credential_leaks_are_rejected_without_fallback(location):
         return messages_reply(KEY)
 
     messages = [{"role": "user", "content": KEY}] if location == "request" else MESSAGES
-    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+    with model_client(handler, anthropic_writer) as client:
         with pytest.raises(HarnessError, match="credential") as error:
             client.complete("research", messages, Budget("leak"))
         assert len(requests) == (0 if location == "request" else 1)
@@ -1000,7 +1109,7 @@ def test_anthropic_credential_leaks_are_rejected_without_fallback(location):
 )
 @pytest.mark.parametrize("native_tools", [False, True])
 def test_writer_safely_falls_back_across_protocols_with_response_and_trace_metadata(
-    monkeypatch, failure, reason, native_tools
+    monkeypatch, anthropic_writer, failure, reason, native_tools
 ):
     requests = []
     tools = tool_registry([]).definitions() if native_tools else None
@@ -1050,7 +1159,7 @@ def test_writer_safely_falls_back_across_protocols_with_response_and_trace_metad
             assert requests[0][1]["tools"][0]["input_schema"] == TOOL_SCHEMA
         return chat_reply()
 
-    config = ModelConfig.for_research_tier("writer")
+    config = anthropic_writer
     with model_client(handler, config) as client:
         response = client.complete(
             "research",
@@ -1080,11 +1189,11 @@ def test_writer_safely_falls_back_across_protocols_with_response_and_trace_metad
 @pytest.mark.parametrize("fallback_tokens", [8192, 20480])
 @pytest.mark.parametrize("global_deadline", [None, 300])
 def test_writer_output_truncation_uses_safe_fallback_with_token_floor(
-    protocol, fallback_tokens, global_deadline
+    anthropic_writer, protocol, fallback_tokens, global_deadline
 ):
     requests = []
     config = replace(
-        ModelConfig.for_research_tier("writer"),
+        anthropic_writer,
         protocol=protocol,
         fallback_max_tokens=fallback_tokens,
     )
@@ -1141,7 +1250,7 @@ def test_writer_output_truncation_uses_safe_fallback_with_token_floor(
 @pytest.mark.parametrize("timing", ["wall", "active"])
 @pytest.mark.parametrize("remaining", [25, 104.5, 300])
 def test_truncated_primary_after_stage_deadline_runs_structured_fallback(
-    protocol, timing, remaining
+    anthropic_writer, protocol, timing, remaining
 ):
     now, requests = [0.0], []
     budget = Budget(
@@ -1155,9 +1264,7 @@ def test_truncated_primary_after_stage_deadline_runs_structured_fallback(
         timing=timing,
     )
     budget.tokens, budget.tool_calls = 7, 1
-    config = replace(
-        ModelConfig.for_research_tier("writer"), protocol=protocol, fallback_max_tokens=8192
-    )
+    config = replace(anthropic_writer, protocol=protocol, fallback_max_tokens=8192)
 
     def handler(request):
         requests.append(request)
@@ -1202,7 +1309,7 @@ def test_truncated_primary_after_stage_deadline_runs_structured_fallback(
     [(None, 1), (None, 0), (0, 100), (10, 100), (24.9, 100), (24.9, -0.5)],
 )
 def test_output_truncation_without_time_headroom_never_falls_back(
-    protocol, global_remaining, local_remaining
+    anthropic_writer, protocol, global_remaining, local_remaining
 ):
     now, requests = [0.0], []
     budget = Budget(
@@ -1217,7 +1324,7 @@ def test_output_truncation_without_time_headroom_never_falls_back(
         now[0] = 85.5
         return truncated_reply(protocol)
 
-    config = replace(ModelConfig.for_research_tier("writer"), protocol=protocol)
+    config = replace(anthropic_writer, protocol=protocol)
     with model_client(handler, config) as client:
         expected = BudgetExceeded if global_remaining == 0 else _OutputTruncated
         with pytest.raises(expected) as error:
@@ -1256,11 +1363,11 @@ def test_output_truncation_exception_is_preserved_without_global_headroom(monkey
 
 @pytest.mark.parametrize("protocol", ["messages", "chat-completions"])
 @pytest.mark.parametrize("retry_truncated", [False, True])
-def test_writer_without_fallback_preserves_truncation_and_harness_retry(protocol, retry_truncated):
+def test_writer_without_fallback_preserves_truncation_and_harness_retry(
+    anthropic_writer, protocol, retry_truncated
+):
     requests = []
-    config = replace(
-        ModelConfig.for_research_tier("writer"), protocol=protocol, fallback_model=None
-    )
+    config = replace(anthropic_writer, protocol=protocol, fallback_model=None)
 
     def handler(request):
         requests.append(json.loads(request.content))
@@ -1287,7 +1394,9 @@ def test_writer_without_fallback_preserves_truncation_and_harness_retry(protocol
 
 @pytest.mark.parametrize("protocol", ["messages", "chat-completions"])
 @pytest.mark.parametrize("max_tokens", [4, 5])
-def test_output_truncation_never_bypasses_exhausted_token_budget(protocol, max_tokens):
+def test_output_truncation_never_bypasses_exhausted_token_budget(
+    anthropic_writer, protocol, max_tokens
+):
     now, requests = [0.0], []
     budget = Budget(
         "truncated-tokens",
@@ -1302,7 +1411,7 @@ def test_output_truncation_never_bypasses_exhausted_token_budget(protocol, max_t
         now[0] = 85.5
         return truncated_reply(protocol)
 
-    config = replace(ModelConfig.for_research_tier("writer"), protocol=protocol)
+    config = replace(anthropic_writer, protocol=protocol)
     with model_client(handler, config) as client:
         with pytest.raises(BudgetExceeded) as error:
             client.complete("research", MESSAGES, budget)
@@ -1333,7 +1442,9 @@ def test_writer_does_not_fall_back_on_budget_tool_or_final_json_guards(failure, 
             now[0] = 10
         if failure == "tools":
             return httpx.Response(400, text="tools are unsupported")
-        return messages_reply("not JSON" if failure == "invalid_json" else '{"answer": 7}')
+        return chat_reply(
+            "not JSON" if failure == "invalid_json" else '{"answer": 7}', model="glm-5.3"
+        )
 
     with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
         with pytest.raises(exception) as error:
@@ -1428,7 +1539,7 @@ def test_clients_without_fallback_keep_exactly_one_rate_limit_retry(
         requests.append(request)
         if len(requests) == 1 or second_status == 429:
             return httpx.Response(429, headers={"Retry-After": "2"})
-        return messages_reply() if tier == "writer" else chat_reply()
+        return chat_reply(model=config.model)
 
     with model_client(handler, config) as client:
         if retry_enabled and second_status == 200:
@@ -1511,11 +1622,11 @@ def test_tier_borrowing_resets_stale_role_overrides_and_keeps_sampling(method, r
 
     def handler(request):
         payload = json.loads(request.content)
-        assert payload["model"] == "qwen4-max"
+        assert payload["model"] == "glm-5.3"
         assert payload["max_tokens"] == 16384
-        assert payload["output_config"] == {"effort": "low"}
+        assert payload["reasoning_effort"] == "low"
         assert request.extensions["timeout"]["read"] == 180
-        return messages_reply()
+        return chat_reply()
 
     with model_client(handler, roles=roles) as client:
         borrowed = (
@@ -1528,7 +1639,7 @@ def test_tier_borrowing_resets_stale_role_overrides_and_keeps_sampling(method, r
         for selected in client.roles:
             settings = borrowed.roles[selected]
             if role is None or selected == role:
-                assert settings.model == "qwen4-max"
+                assert settings.model == "glm-5.3"
                 assert (
                     settings.temperature == 0.25
                     and settings.top_p == 0.6
@@ -1562,11 +1673,12 @@ def test_per_call_limits_override_role_then_config_without_persisting(tier, effo
         first = len(requests) == 1
         assert payload["max_tokens"] == (77 if first else 200)
         assert request.extensions["timeout"]["read"] == (4 if first else 15)
-        if tier == "reader":
+        if tier == "reader" or not first:
             assert payload["reasoning_effort"] == (effort if first else "low")
         else:
-            assert payload["thinking"] == {"type": "disabled" if first else "adaptive"}
-        return messages_reply() if tier == "writer" else chat_reply()
+            assert payload["thinking"] == {"type": "disabled"}
+            assert "reasoning_effort" not in payload
+        return chat_reply(model=config.model)
 
     with model_client(handler, config, roles={"research": role}) as client:
         client.complete(
@@ -1606,12 +1718,13 @@ def test_primary_call_overrides_do_not_replace_configured_fallback_limits():
         payload = json.loads(request.content)
         requests.append(payload)
         if len(requests) == 1:
-            assert payload["max_tokens"] == 99 and payload["output_config"] == {"effort": "high"}
+            assert payload["max_tokens"] == 99 and payload["reasoning_effort"] == "high"
             assert request.extensions["timeout"]["read"] == 7
             return httpx.Response(503)
-        assert payload["max_tokens"] == 16384 and payload["reasoning_effort"] == "low"
+        assert payload["max_tokens"] == 16384 and payload["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in payload
         assert request.extensions["timeout"]["read"] == 150
-        return chat_reply()
+        return chat_reply(model="glm-5.3-flash")
 
     with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
         response = client.complete(
@@ -1657,7 +1770,12 @@ def test_invalid_call_overrides_are_rejected_before_network(overrides):
         assert client.trace.records == []
 
 
-def test_concurrent_tiers_share_transport_and_trace_without_cross_call_configuration():
+@pytest.mark.parametrize("writer_model", [None, "qwen4-max"])
+def test_concurrent_tiers_share_transport_and_trace_without_cross_call_configuration(
+    monkeypatch, writer_model
+):
+    if writer_model is not None:
+        monkeypatch.setenv("RESEARCH_WRITER_MODEL", writer_model)
     routing = research_model_routing()
     barrier, lock = Barrier(4), Lock()
     requests = []
@@ -1676,7 +1794,7 @@ def test_concurrent_tiers_share_transport_and_trace_without_cross_call_configura
         assert str(request.url) == expected.endpoint_url
         assert payload["max_tokens"] == 100 + number
         assert request.extensions["timeout"]["read"] == 5 + number
-        if tier == "writer":
+        if expected.resolved_protocol == "messages":
             assert payload["output_config"] == {"effort": "high"}
             assert "Authorization" not in request.headers
         else:
@@ -1689,7 +1807,7 @@ def test_concurrent_tiers_share_transport_and_trace_without_cross_call_configura
         content = json.dumps({"answer": number})
         return (
             messages_reply(content, model=expected.model)
-            if tier == "writer"
+            if expected.resolved_protocol == "messages"
             else chat_reply(content, model=expected.model)
         )
 
@@ -1758,13 +1876,17 @@ def test_same_llm_client_accepts_concurrent_call_overrides_and_trace_updates(tie
         effort = efforts[number]
         if effort == "none":
             assert payload["thinking"] == {"type": "disabled"}
-        elif tier == "writer":
+        elif config.resolved_protocol == "messages":
             assert payload["output_config"] == {"effort": "xhigh" if effort == "max" else effort}
         else:
             assert payload["reasoning_effort"] == effort
         barrier.wait(timeout=10)
         content = json.dumps({"answer": number})
-        return messages_reply(content) if tier == "writer" else chat_reply(content)
+        return (
+            messages_reply(content, model=config.model)
+            if config.resolved_protocol == "messages"
+            else chat_reply(content, model=config.model)
+        )
 
     with model_client(handler, config, max_concurrent_per_model=4) as client:
         original_roles = dict(client.roles)
@@ -1819,22 +1941,22 @@ def test_stage_timeout_uses_independent_fallback_and_survives_validation(failure
         requests.append(request)
         payload = json.loads(request.content)
         if len(requests) == 1:
-            assert payload["model"] == "qwen4-max"
+            assert payload["model"] == "glm-5.3"
             assert request.extensions["timeout"]["read"] == 85
             now[0] = 85.9
             raise failure("offline timeout", request=request)
-        assert payload["model"] == "glm-5.3"
+        assert payload["model"] == "glm-5.3-flash"
         assert payload["max_tokens"] == 23
         assert request.url.path.endswith("/chat/completions")
         assert request.extensions["timeout"]["read"] == pytest.approx(104.1)
         now[0] += 10
-        return chat_reply()
+        return chat_reply(model="glm-5.3-flash")
 
     with model_client(handler, config) as client, budget.processing():
         if entry == "complete":
             response = client.complete("research", MESSAGES, budget)
             assert response.fallback_used is True
-            assert response.fallback_from == "qwen4-max"
+            assert response.fallback_from == "glm-5.3"
             assert response.fallback_reason == "timeout"
         elif entry == "structured":
             result = AgentHarness(client).run_structured("research", "Task", "data", Answer, budget)
@@ -1846,12 +1968,12 @@ def test_stage_timeout_uses_independent_fallback_and_survives_validation(failure
             assert result.answer == 7
         assert len(requests) == 2
         primary, fallback = client.trace.records
-        assert primary["status"] == "timeout" and primary["model"] == "qwen4-max"
+        assert primary["status"] == "timeout" and primary["model"] == "glm-5.3"
         assert_no_fallback([primary])
         assert fallback["status"] == ("ok" if entry == "complete" else "validated")
-        assert fallback["model"] == "glm-5.3"
+        assert fallback["model"] == "glm-5.3-flash"
         assert fallback["fallback_used"] is True
-        assert fallback["fallback_from"] == "qwen4-max"
+        assert fallback["fallback_from"] == "glm-5.3"
         assert fallback["fallback_reason"] == "timeout"
         assert fallback["card_id"] == "draft_research" and fallback["round"] == 2
         assert budget.tokens == 12 and budget.tool_calls == 1
@@ -2437,6 +2559,8 @@ def test_pool_limit_overrides_and_large_explicit_model_limit(monkeypatch):
     "model,role,tier,pool",
     [
         ("glm-5.3-flash", "research", None, "fast"),
+        ("glm-5.3-flash", "review", None, "fast"),
+        ("glm-5.3-flash", "review", "review", "reader_review"),
         ("hy4-flash-free", "search", None, "fast"),
         ("claude-haiku-5-5", "review", None, "fast"),
         ("qwen4-max", "research", None, "writer"),
@@ -2455,6 +2579,34 @@ def test_pool_limit_overrides_and_large_explicit_model_limit(monkeypatch):
 def test_pool_resolution(model, role, tier, pool):
     config = ModelConfig.for_research_tier("reader").with_model(model)
     assert harness._pool_name(config, role, tier) == pool
+
+
+@pytest.mark.parametrize(
+    "tier,role,inferred,explicit",
+    [
+        ("fast", "research", "fast", "fast"),
+        ("reader", "research", "reader_review", "reader_review"),
+        ("writer", "research", "writer", "writer"),
+        ("review", "review", "fast", "reader_review"),
+    ],
+)
+def test_default_tier_pool_resolution(tier, role, inferred, explicit):
+    config = ModelConfig.for_research_tier(tier)
+    assert harness._pool_name(config, role) == inferred
+    assert harness._pool_name(config, role, tier) == explicit
+    if tier == "writer":
+        assert harness._pool_name(config.fallback_config(), role) == "fast"
+
+
+@pytest.mark.parametrize(
+    "tokens,pool",
+    [(6144, "reader_review"), (16383, "reader_review"), (16384, "writer"), (20480, "writer")],
+)
+def test_glm_research_pool_inference_uses_writer_token_threshold(tokens, pool):
+    config = ModelConfig.for_research_tier("reader").with_model("glm-5.3", max_tokens=tokens)
+    assert harness._pool_name(config, "research") == pool
+    assert harness._pool_name(config, "review") == "reader_review"
+    assert harness._pool_name(config, "research", "reader") == "reader_review"
 
 
 @pytest.mark.parametrize(
@@ -2486,8 +2638,6 @@ def test_account_pool_caps_across_tiers_and_models(pool, cap):
         for number in range(count):
             tier = tiers[number % len(tiers)]
             config = ModelConfig.for_research_tier(tier)
-            if tier == "review":
-                config = config.with_model("deepseek-v4-pro")
             clients.append(client.for_tier(config, tier=tier))
 
         def work(number):
@@ -3108,7 +3258,7 @@ def test_independent_fallback_inherits_all_cancellation_events(failure):
         now[0] = 85
         if failure == "timeout":
             raise httpx.ReadTimeout("primary", request=request)
-        return truncated_reply("messages")
+        return truncated_reply(config.resolved_protocol, model=config.model)
 
     budget = Budget(
         "fallback-cancel",

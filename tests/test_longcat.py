@@ -89,11 +89,12 @@ def test_report_go_trial_uses_paid_model_and_stable_session(monkeypatch):
         assert request.headers["User-Agent"].startswith("sage-vllm-daily/")
         sessions.append(request.headers["x-opencode-session"])
         payload = json.loads(request.content)
-        assert payload["model"] == "deepseek-v4.1-flash"
-        assert payload["reasoning_effort"] == "none"
+        assert payload["model"] == "glm-5.3-flash"
+        assert payload["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in payload
         assert "chat_template_kwargs" not in payload
         data = reply('{"answer": 7}').json()
-        data["model"] = "deepseek-v4.1-flash"
+        data["model"] = "glm-5.3-flash"
         data["usage"]["opencode"] = {
             "billing_source": "go" if len(sessions) == 1 else "free",
             "allowance": 0.001,
