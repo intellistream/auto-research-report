@@ -483,6 +483,11 @@
       "default": true,
       "title": "Pending In Body",
       "type": "boolean"
+    },
+    "pending_papers_in_body": {
+      "default": true,
+      "title": "Pending Papers In Body",
+      "type": "boolean"
     }
   },
   "required": [

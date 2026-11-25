@@ -37,7 +37,7 @@ DEFAULT_WANT = ("method", "experiment", "evaluation", "limitation")
 _ID = re.compile(r"(?P<base>(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7}))(?P<v>v[1-9]\d*)?\Z")
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _ALIASES = {
-    "method": r"\b(method\w*|approach\w*|algorithm\w*|design)\b",
+    "method": r"\b(method\w*|approach\w*|algorithm\w*|design|architecture|formulation)\b",
     "experiment": r"\b(experiment\w*|empirical|benchmark\w*)\b",
     "evaluation": r"\b(evaluat\w*|validation|results|performance|ablation\w*|end[ -]to[ -]end)\b",
     "limitation": r"\blimitation\w*\b",

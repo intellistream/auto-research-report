@@ -44,6 +44,48 @@ Card = EvidenceCard | EvidenceCardV2
 SYSTEM_PROMPT = (Path(__file__).with_name("prompts") / "search_system.md").read_text("utf-8")
 _PR_TOOLS = ("pr_body", "pr_files", "pr_review_comments", "pr_issue_comments", "linked_issues")
 _PAPER_TOOLS = ("paper_meta", "paper_tables", "paper_sections", "search_in_paper")
+_TABLE_NUMBER = re.compile(r"\btable\s*(\d+)\b|第\s*(\d+)\s*(?:张)?表", re.I)
+_PAPER_GENERAL_READ_CHARACTERS = 16000
+
+
+def _table_numbers(hint: str) -> list[int]:
+    return list(dict.fromkeys(n for a, b in _TABLE_NUMBER.findall(hint) if (n := int(a or b)) > 0))
+
+
+def _paper_table_priority(item: EvidenceItem) -> int:
+    summary = " ".join(item.text.splitlines()[:2])
+    if re.search(
+        r"\b(?:ablation|hyper[ -]?parameters?|dataset|specifications?|notations?)\b", summary, re.I
+    ):
+        return 3
+    if re.search(
+        r"\b(?:inference|end[- ]to[- ]end|run[ -]?time)\b.*\b(?:speed\w*|time|latenc\w*|throughput)\b"
+        r"|\b(?:speed\w*|time|latenc\w*|throughput)\b.*\binference\b",
+        summary,
+        re.I,
+    ):
+        return 0
+    if re.search(
+        r"\b(?:performance|results?|latenc\w*|throughput|speed\w*|accuracy|quality)\b",
+        summary,
+        re.I,
+    ):
+        return 1
+    return 2
+
+
+def _paper_section_priority(item: EvidenceItem) -> int:
+    title = item.text[:75]
+    if re.match(
+        r"^[\d.]+\s+(?:end[- ]to[- ]end|experimental setup|"
+        r"(?:training and )?inference overhead|latency analysis)",
+        title,
+        re.I,
+    ):
+        return 0
+    if re.match(r"^[\d.]+\s+(?:\w+ )?(?:architecture|formulation)\b", title, re.I):
+        return 1
+    return 2
 
 
 class _Finished(Contract):
@@ -238,14 +280,9 @@ class SearchAgent:
         if name == "search_in_paper":
             args["query"] = query
         if name in {"paper_tables", "paper_sections"} and query:
-            numbers = [
-                english or chinese
-                for english, chinese in re.findall(
-                    r"\btable\s*(\d+)\b|第\s*(\d+)\s*(?:张)?表", query, re.I
-                )
-            ]
+            numbers = _table_numbers(query)
             if numbers:
-                args["table_numbers"] = list(dict.fromkeys(int(n) for n in numbers))
+                args["table_numbers"] = numbers
         items = getattr(arxiv, name)(**args, client=self.arxiv_client, retrieved_round=round)
         if name == "paper_meta" and as_of is not None:
             valid = bool(items)
@@ -296,10 +333,12 @@ class SearchAgent:
         round_sizes = self._round_material_chars.setdefault(round, {})
 
         def invoke(name, issue_ids, query=None):
-            if name == "paper_tables" and query is None:
-                query = (
-                    " ".join(i.search_hint or "" for i in issues if i.issue_id in issue_ids) or None
+            if name in {"paper_tables", "paper_sections"}:
+                hint = query or " ".join(
+                    i.search_hint or "" for i in issues if i.issue_id in issue_ids
                 )
+                numbers = _table_numbers(hint)
+                query = " ".join(f"Table {n}" for n in sorted(numbers)) or None
             self._round_calls[round] = self._round_calls.get(round, 0) + 1
             if (name, query) in cache:
                 accepted = cache[name, query]
@@ -343,6 +382,19 @@ class SearchAgent:
             )
             accepted = []
             omitted = 0
+            char_limit = self.max_evidence_chars_per_round
+            if kind == "paper" and query is None:
+                # The same material goes through analysis and independent review.
+                # Broad reads share a smaller pool so those two calls fit the
+                # existing card token budget. Named table reads use the full cap.
+                char_limit = min(char_limit, _PAPER_GENERAL_READ_CHARACTERS)
+            if name == "paper_tables" and query is None:
+                # Leave room for the experiment prose and setup when doing a
+                # general read. A named table can use the whole remaining budget.
+                char_limit = max(1, char_limit // 2)
+                items = sorted(items, key=_paper_table_priority)
+            if name == "paper_sections" and query is None:
+                items = sorted(items, key=_paper_section_priority)
             for item in items:
                 item = EvidenceItem.model_validate(item.model_dump())
                 if arxiv.is_unavailable(item):
@@ -360,7 +412,7 @@ class SearchAgent:
                     continue
                 used_chars = sum(round_sizes.values())
                 previous_chars = round_sizes.get(item.locator, 0)
-                if used_chars - previous_chars + len(item.text) > self.max_evidence_chars_per_round:
+                if used_chars - previous_chars + len(item.text) > char_limit:
                     omitted += 1
                     continue  # Keep whole tables/notes; never create a misleading cut row.
                 if current is not None:
@@ -493,13 +545,19 @@ class SearchAgent:
                 key = (identity["arxiv_id"], identity["version"], self.as_of)
                 if key not in self._paper_dates:
                     deterministic("paper_meta", [])
+            routes = {}
             for issue in issues:
-                for name in _route(kind, issue.search_hint or ""):
-                    deterministic(
-                        name,
-                        [issue.issue_id],
-                        issue.search_hint if name in {"paper_tables", "paper_sections"} else None,
-                    )
+                hint = issue.search_hint or ""
+                numbers = sorted(_table_numbers(hint)) if kind == "paper" else []
+                query = " ".join(f"Table {n}" for n in numbers) or None
+                for name in _route(kind, hint):
+                    key = (name, query if name in {"paper_tables", "paper_sections"} else None)
+                    routes.setdefault(key, []).append(issue.issue_id)
+            # Reading the same section list for "find model" and "find baseline"
+            # consumes a bounded tool slot and leaves the second issue with no new
+            # locator. Share the single read, then let review check both conditions.
+            for (name, query), issue_ids in sorted(routes.items(), key=lambda x: x[0][1] is None):
+                deterministic(name, issue_ids, query)
             # A nonempty file list/comment is not an answer to an experiment gap.
             # Let the planner inspect what was returned before deciding to stop.
             # A verified prefix->full-body upgrade completes an explicit body-read

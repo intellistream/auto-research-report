@@ -28,6 +28,8 @@ sage-daily collect --source arxiv --date 2024-01-19 --query 'cat:cs.DC OR cat:cs
 
 每项完成后原子更新analysis.json与results.json。续跑默认校验并复用原采集目录，已完成分析只有在来源、版本、模型、Prompt及分析实现哈希一致时复用；失败和未处理项继续分析。改标签只重新评分，不把参考标签传给分析模型。模型或分析实现发生变化时重新分析，不能沿用旧判定。正文、表格补查与最终成稿不属于这个摘要主题评估。
 
+`model.trace.jsonl` 保存实际模型请求的安全运行信息，包括耗时、返回的 token 用量及重试。它可用来区分论文分析尝试与实际模型调用。真实预设评估和可重放的 Atom 归档见[验收记录](arxiv-topic-acceptance.md)。
+
 | 结果 | 含义 |
 | --- | --- |
 | missed_by_query | 采集完整，参考正例没有被发现 |

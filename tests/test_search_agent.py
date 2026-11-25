@@ -549,6 +549,56 @@ def test_section_context_only_uses_explicit_table_numbers(paper, monkeypatch, hi
     assert calls[0].get("table_numbers") == numbers
 
 
+def test_broad_paper_conditions_share_reads_and_keep_figure_text(paper, monkeypatch):
+    requests = []
+    host = "https://arxiv.org/html/2407.08608v2"
+
+    def tables(**kwargs):
+        requests.append("tables")
+        return [
+            item(
+                "configs",
+                source_type="arxiv_table",
+                locator=host + "#T1",
+                text="Table 1\nTable 1: Specifications\n" + "x" * 300,
+            ),
+            item(
+                "results",
+                source_type="arxiv_table",
+                locator=host + "#T6",
+                text="Table 6\nTable 6: Inference speed\nMethod | tokens/s\nNew | 450",
+            ),
+        ]
+
+    def sections(**kwargs):
+        requests.append("sections")
+        return [
+            item(
+                "result-figure",
+                source_type="arxiv_section",
+                locator=host + "#S5",
+                text="Figure 9 compares Mixtral against Megatron-LM and shows lower wall-clock latency.",
+            )
+        ]
+
+    monkeypatch.setattr(arxiv, "paper_tables", tables)
+    monkeypatch.setattr(arxiv, "paper_sections", sections)
+    search = agent(
+        paper, arxiv_client=object(), max_tool_calls_per_round=2, max_evidence_chars_per_round=300
+    )
+    issues = [
+        issue(paper, "Experiment tables and sections: identify the tested model", "model"),
+        issue(
+            paper, "Experiment tables and sections: identify the comparison baseline", "baseline"
+        ),
+    ]
+    items, outcomes = search.search(paper, issues, 3)
+    assert requests == ["tables", "sections"]
+    assert {i.item_id for i in items} == {"results", "result-figure"}
+    assert all(o.found and set(o.new_item_ids) == {"results", "result-figure"} for o in outcomes)
+    assert search.budget.tool_calls == 2
+
+
 def test_arxiv_cutoff_blocks_later_version_before_html(paper):
     requests = []
 

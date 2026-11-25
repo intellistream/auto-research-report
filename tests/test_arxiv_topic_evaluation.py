@@ -1,13 +1,61 @@
 """Use the real collection/normalization path; only HTTP and analysis are offline fakes."""
 
+import argparse
 import json
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from test_arxiv_adapter import collect, entry, feed, request
 
+from sage_vllm_daily.agents.research import _PaperExtraction
 from sage_vllm_daily.devtools.arxiv_audit import run_topic_audit
 from sage_vllm_daily.eval.arxiv_relevance import TopicReference, evaluate_topic, paper_candidates
+from sage_vllm_daily.retrieval.arxiv_topics import INFERENCE_CATEGORIES, INFERENCE_QUERIES
+from sage_vllm_daily.retrieval.cli import add_commands, collection_request
+
+
+def test_inference_query_preset_uses_same_parameters_for_collect_and_run():
+    from sage_vllm_daily.cli import collection_request_for_run
+
+    parser = argparse.ArgumentParser()
+    add_commands(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["collect", "--arxiv-inference", "--date", "2025-02-11"])
+    source = collection_request(args).sources
+    assert len(source) == 1
+    assert source[0].queries == list(INFERENCE_QUERIES)
+    assert source[0].categories == list(INFERENCE_CATEGORIES)
+
+    args.collect = True
+    assert collection_request_for_run(args).sources == source
+    args.category = ["cs.AI"]
+    assert collection_request_for_run(args).sources[0].categories == ["cs.AI"]
+    args.query = ['ti:"custom"']
+    with pytest.raises(ValueError, match="cannot be combined"):
+        collection_request_for_run(args)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        collection_request(args)
+
+
+def test_excluded_paper_keeps_relevance_reason_and_drops_unneeded_numbers():
+    payload = {
+        "relevant": False,
+        "relevance_reason": "这是通用回归求解器，论文未研究生成。",
+        "category": "memory",
+        "problem": "为什么需要 1000 个变量？",
+        "mechanism": "单个更新步报告 999 倍加速。",
+        "evidence_level": "end_to_end",
+        "performance_summary": "提高 90%。",
+        "limitations": [],
+        "evidence_quotes": [],
+    }
+    excluded = _PaperExtraction.model_validate(payload)
+    assert excluded.relevance_reason == payload["relevance_reason"]
+    assert excluded.problem == excluded.mechanism == ""
+    assert excluded.evidence_level == "none"
+    assert excluded.performance_summary is None
+    with pytest.raises(ValidationError, match="paper mechanism requires"):
+        _PaperExtraction.model_validate({**payload, "relevant": True})
 
 
 def reference(bundle, labels):

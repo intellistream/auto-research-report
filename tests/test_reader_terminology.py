@@ -3,6 +3,18 @@ import pytest
 from sage_vllm_daily.daily_report.reader import paragraph, reader_field_issue
 
 
+def test_paper_table_labels_keep_source_metric_and_baseline_names():
+    sources = (
+        "Table 2\nTable 2: Audio quality\n | FADclap ↓ | ViSQOL ↑\n"
+        "Musika | 0.103 | 3.80\nLatMusic | 0.050 | 3.95\nMusic2Latent | 0.036 | 3.84",
+    )
+    draft = (
+        "音频分布距离 FADclap 越低越好，Music2Latent 为 0.036，Musika 为 0.103，LatMusic 为 0.050。"
+    )
+    assert reader_field_issue("effects_and_limits", draft, sources) is None
+    assert reader_field_issue("effects_and_limits", draft.replace("FADclap", "FakeScore"), sources)
+
+
 @pytest.mark.parametrize(
     ("field", "draft", "expected"),
     [

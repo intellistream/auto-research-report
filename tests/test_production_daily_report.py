@@ -102,7 +102,11 @@ def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp
     archive.mkdir()
     (archive / "manifest.json").write_text("{}", encoding="utf-8")
     collection = SimpleNamespace(
-        request=SimpleNamespace(window=Window.for_day(DAY)), records=[], materials=[]
+        request=SimpleNamespace(
+            window=Window.for_day(DAY), sources=[SimpleNamespace(source_type="github")]
+        ),
+        records=[],
+        materials=[],
     )
     monkeypatch.setattr("sage_vllm_daily.retrieval.storage.replay_collection", lambda _: collection)
     fields = {

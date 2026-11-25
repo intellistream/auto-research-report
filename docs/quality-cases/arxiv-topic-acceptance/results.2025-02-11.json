@@ -1,0 +1,3953 @@
+{
+  "day": "2025-02-11",
+  "model": {
+    "provider": "opencode-go",
+    "model": "deepseek-v4.1-flash",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "prompt_sha256": "d793562934fb90fcf15392fd40ea25d36bcb1896856e814aeca01b2b95647a27",
+    "research_sha256": "cc1184bb801bb57f8b06b079ab131a4bb88f68177df52e682496d791a87f47ae",
+    "schemas_sha256": "4abbd22d810528a5f99a6c933cb604a171f68fad7e23ffc89ae7fcfb503b092f",
+    "policy": "abstract-relevance/1"
+  },
+  "http_model_requests": 59,
+  "tokens": 148869,
+  "elapsed_seconds": 246.286,
+  "go_allowance_usd": 0.01207288,
+  "status": "evaluated",
+  "scope": "observed current-version abstracts; no historical cutoff certification",
+  "collection_status": "complete",
+  "label_status": "development",
+  "reference_exhaustive": true,
+  "general_quality_certified": false,
+  "candidate_count": 58,
+  "unlabelled_candidates": [],
+  "unconfirmed_analysis": [],
+  "reference_positive_count": 21,
+  "reference_discovery_recall": 1.0,
+  "reference_inclusion_recall": 0.7619047619047619,
+  "candidate_precision": 1.0,
+  "labelled_observed_confusion": {
+    "tp": 16,
+    "fp": 0,
+    "tn": 37,
+    "fn": 5
+  },
+  "false_positives": [],
+  "false_negatives": [
+    "2502.06663",
+    "2502.06982",
+    "2502.07373",
+    "2502.07503",
+    "2502.07608"
+  ],
+  "unresolved_scopes": [],
+  "rows": [
+    {
+      "identifier": "2502.06601",
+      "title": "Amortized In-Context Bayesian Posterior Estimation",
+      "expected": false,
+      "label_reason": "研究贝叶斯后验估计；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06601v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06632",
+      "title": "Few-Shot Classification and Anatomical Localization of Tissues in SPECT Imaging",
+      "expected": false,
+      "label_reason": "研究医学影像组织定位；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06632v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06634",
+      "title": "Automatic Annotation Augmentation Boosts Translation between Molecules and Natural Language",
+      "expected": false,
+      "label_reason": "研究领域翻译数据增强；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06634v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06643",
+      "title": "MoETuner: Optimized Mixture of Expert Serving with Balanced Expert Placement and Token Routing",
+      "expected": true,
+      "label_reason": "利用路由统计优化推理时的专家放置，测单机和跨机的端到端速度。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06643v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文针对 MoE 模型推理时的专家并行部署，优化专家到 GPU 的放置与跨 GPU 词元路由，直接改变推理执行中的通信和负载分配。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.06645",
+      "title": "Koopman-Equivariant Gaussian Processes",
+      "expected": false,
+      "label_reason": "研究等变高斯过程；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06645v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06649",
+      "title": "Estimation of Food Intake Quantity Using Inertial Signals from Smartwatches",
+      "expected": false,
+      "label_reason": "研究饮食量识别；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06649v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06658",
+      "title": "Guided Data Generation for Understanding Model Behavior",
+      "expected": false,
+      "label_reason": "研究理解模型行为的数据生成；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06658v4"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06661",
+      "title": "iLOCO: Distribution-Free Inference for Feature Interactions",
+      "expected": false,
+      "label_reason": "研究特征交互的统计推断；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06661v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06663",
+      "title": "EfficientLLM: Scalable Pruning-Aware Pretraining for Architecture-Agnostic Edge Language Models",
+      "expected": true,
+      "label_reason": "为边缘部署压缩语言模型，直接改变推理所需的参数规模。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06663v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是面向边缘小模型的剪枝感知预训练与自动架构设计，实际测量和修改的是训练阶段的结构剪枝与预训练流程，未涉及推理时的执行改动。",
+      "outcome": "rejected_relevant"
+    },
+    {
+      "identifier": "2502.06664",
+      "title": "Evaluation of Deep Audio Representations for Hearables",
+      "expected": false,
+      "label_reason": "研究听觉设备表征；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06664v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06674",
+      "title": "RAILS: Risk-Aware Iterated Local Search for Joint SLA Decomposition and Service Provider Management in Multi-Domain Networks",
+      "expected": false,
+      "label_reason": "研究通信网络服务协议；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06674v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究多域网络中的SLA分解与服务提供商选择，属于网络切片管理和组合优化问题，未涉及生成模型或语言模型的推理执行、注意力、缓存、解码、量化或调度。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06678",
+      "title": "Quantile Multi-Armed Bandits with 1-bit Feedback",
+      "expected": false,
+      "label_reason": "研究多臂赌博机；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06678v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06681",
+      "title": "CHIRLA: Comprehensive High-resolution Identification and Re-identification for Large-scale Analysis",
+      "expected": false,
+      "label_reason": "研究个体识别；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06681v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06684",
+      "title": "EquiTabPFN: A Target-Permutation Equivariant Prior Fitted Networks",
+      "expected": false,
+      "label_reason": "研究表格模型的对称性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06684v4"
+      ],
+      "found": true,
+      "version": "v4",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究表格数据基础模型的目标维度置换等变性架构与分类预测稳定性，未涉及生成模型推理时的注意力、缓存、解码、量化、调度或硬件执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06685",
+      "title": "No Trick, No Treat: Pursuits and Challenges Towards Simulation-free Training of Neural Samplers",
+      "expected": false,
+      "label_reason": "节省的是神经采样器训练期间的轨迹模拟。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06685v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究的是神经采样器的无模拟训练目标与模式坍塌问题，实际测量或修改的是训练过程及采样质量，并未改变生成模型推理时的执行步骤、资源或服务行为。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06689",
+      "title": "Neumann eigenmaps for landmark embedding",
+      "expected": false,
+      "label_reason": "研究地标嵌入；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06689v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06693",
+      "title": "Recent Advances, Applications and Open Challenges in Machine Learning for Health: Reflections from Research Roundtables at ML4H 2024 Symposium",
+      "expected": false,
+      "label_reason": "研究医疗机器学习研讨综述；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06693v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06695",
+      "title": "FairDropout: Using Example-Tied Dropout to Enhance Generalization of Minority Groups",
+      "expected": false,
+      "label_reason": "研究小群体泛化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06695v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06705",
+      "title": "RSAttAE: An Information-Aware Attention-based Autoencoder Recommender System",
+      "expected": false,
+      "label_reason": "研究推荐系统；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06705v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究电影评分预测的推荐系统，使用注意力自编码器生成表示并用 XGBoost 预测评分，未涉及生成模型推理的执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06719",
+      "title": "Gaussian Approximation and Multiplier Bootstrap for Stochastic Gradient Descent",
+      "expected": false,
+      "label_reason": "研究随机梯度统计估计；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06719v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06728",
+      "title": "DeToNATION: Decoupled Torch Network-Aware Training on Interlinked Online Nodes",
+      "expected": false,
+      "label_reason": "研究分布式训练网络；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06728v4"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06733",
+      "title": "Dynamic Loss-Based Sample Reweighting for Improved Large Language Model Pretraining",
+      "expected": false,
+      "label_reason": "研究预训练样本加权；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06733v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06737",
+      "title": "VersaPRM: Multi-Domain Process Reward Model via Synthetic Reasoning Data",
+      "expected": false,
+      "label_reason": "合成数据训练过程奖励模型，核心是评估推理步骤的质量。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06737v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是多领域过程奖励模型（PRM）的训练数据生成与标注，并用加权多数投票提升推理时的答案选择；实际测量和修改的是奖励模型训练与投票策略，而非生成模型推理执行中的注意力、缓存、解码、量化、调度或通信。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06738",
+      "title": "Resurrecting saturated LLM benchmarks with adversarial encoding",
+      "expected": false,
+      "label_reason": "研究答题基准改造；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06738v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06739",
+      "title": "A note on the physical interpretation of neural PDE's",
+      "expected": false,
+      "label_reason": "研究物理方程解释；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06739v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06742",
+      "title": "Gradient Multi-Normalization for Stateless and Scalable LLM Training",
+      "expected": false,
+      "label_reason": "大语言模型训练时的优化器。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06742v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究的是无状态优化器与梯度多范数归一化，用于降低 LLM 预训练的内存开销并加速收敛，属于训练优化；摘要未涉及推理时的注意力、缓存、解码、调度或服务行为改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06749",
+      "title": "Incentivizing Desirable Effort Profiles in Strategic Classification: The Role of Causality and Uncertainty",
+      "expected": false,
+      "label_reason": "研究策略性分类；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06749v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06751",
+      "title": "What makes a good feedforward computational graph?",
+      "expected": false,
+      "label_reason": "研究前馈计算图分析；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06751v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06753",
+      "title": "SMRS: advocating a unified reporting standard for surrogate models in the artificial intelligence era",
+      "expected": false,
+      "label_reason": "研究替代模型报告规范；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06753v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06761",
+      "title": "When, Where and Why to Average Weights?",
+      "expected": false,
+      "label_reason": "研究模型权重平均；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06761v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文评估训练轨迹上的权重平均对训练时间、泛化和学习率衰减的影响，属于训练优化与泛化评估，未修改或测量生成模型推理时的执行步骤、资源或服务行为。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06763",
+      "title": "Distributed Constraint-Coupled Optimization: Harnessing ADMM-consensus for robustness",
+      "expected": false,
+      "label_reason": "研究分布式约束优化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06763v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06764",
+      "title": "History-Guided Video Diffusion",
+      "expected": false,
+      "label_reason": "视频生成的历史引导改善可控性与画面一致性，未以执行成本为贡献。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06764v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06765",
+      "title": "Are all models wrong? Fundamental limits in distribution-free empirical model falsification",
+      "expected": false,
+      "label_reason": "研究模型可证伪性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06765v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06768",
+      "title": "Train for the Worst, Plan for the Best: Understanding Token Ordering in Masked Diffusions",
+      "expected": true,
+      "label_reason": "针对离散扩散，推理时按难度改变 token 解码顺序；收益指标为解题率。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06768v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究掩码扩散模型推理时自适应选择词元解码顺序，属于改变生成模型的解码执行顺序。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.06771",
+      "title": "Unsupervised Particle Tracking with Neuromorphic Computing",
+      "expected": false,
+      "label_reason": "研究粒子轨迹跟踪；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06771v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06772",
+      "title": "ReasonFlux: Hierarchical LLM Reasoning via Scaling Thought Templates",
+      "expected": true,
+      "label_reason": "用分层模板自适应分配推理时的搜索工作。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06772v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文提出推理时自适应扩展思维模板的推理缩放系统，按模板轨迹分配搜索/采样预算，属于推理执行调度改动。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.06773",
+      "title": "On the Emergence of Thinking in LLMs I: Searching for the Right Intuition",
+      "expected": false,
+      "label_reason": "强化学习后训练促发数学推理能力，主要改变训练奖励。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06773v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是通过自博弈强化学习（RLSP）训练大推理模型的后训练框架，实际修改的是训练目标与奖励信号，并未改变推理时的注意力、缓存、解码、调度或硬件执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06774",
+      "title": "ENFORCE: Nonlinear Constrained Learning with Adaptive-depth Neural Projection",
+      "expected": false,
+      "label_reason": "研究非线性约束训练；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06774v5"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06775",
+      "title": "Enhancing Performance of Explainable AI Models with Constrained Concept Refinement",
+      "expected": false,
+      "label_reason": "研究概念解释；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06775v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06776",
+      "title": "InSTA: Towards Internet-Scale Training For Agents",
+      "expected": false,
+      "label_reason": "研究智能体训练环境；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06776v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06777",
+      "title": "Learning an Optimal Assortment Policy under Observational Data",
+      "expected": false,
+      "label_reason": "研究商品选择策略；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06777v4"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06781",
+      "title": "Exploring the Limit of Outcome Reward for Learning Mathematical Reasoning",
+      "expected": false,
+      "label_reason": "研究结果奖励训练；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06781v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06784",
+      "title": "RelGNN: Composite Message Passing for Relational Deep Learning",
+      "expected": false,
+      "label_reason": "研究关系图消息传递；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06784v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究关系数据库中图神经网络的消息传递与图注意力机制，用于提升预测任务的建模效率和准确率，未涉及生成模型推理阶段的执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06785",
+      "title": "DeepCrossAttention: Supercharging Transformer Residual Connections",
+      "expected": false,
+      "label_reason": "深度交叉注意力改写残差连接，核心速度比较为同质量下的训练时间。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06785v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文提出 DeepCrossAttention，用可学习权重和深度交叉注意力改进 Transformer 的残差连接，属于训练期架构与训练目标改动；摘要只报告训练时间下的困惑度和模型质量，未涉及推理时的注意力、缓存、解码、量化、调度或硬件执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06786",
+      "title": "Matryoshka Quantization",
+      "expected": true,
+      "label_reason": "同一份量化权重按部署要求以不同位宽运行。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06786v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文提出多尺度权重量化 MatQuant，使单个量化模型可按部署需求以不同位宽服务，直接改变推理时的权重精度与内存/通信开销。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.06919",
+      "title": "Select before Act: Spatially Decoupled Action Repetition for Continuous Control",
+      "expected": false,
+      "label_reason": "研究连续控制动作重复；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06919v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06920",
+      "title": "Direct Estimation of Pediatric Heart Rate Variability from BOLD-fMRI: A Machine Learning Approach Using Dynamic Connectivity",
+      "expected": false,
+      "label_reason": "研究心率变异测量；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06920v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06921",
+      "title": "GraNNite: Enabling High-Performance Execution of Graph Neural Networks on Resource-Constrained Neural Processing Units",
+      "expected": false,
+      "label_reason": "优化的是图神经网络在 NPU 上的执行。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06921v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是图神经网络（GNN）在边缘 NPU 上的执行优化，包括图分割、稀疏性利用和 INT8 量化等，实际测量和修改的是 GNN 推理负载；虽然摘要提到 GNN 可辅助 LLM 的 RAG，但没有对语言模型或生成模型推理执行本身做出改动或测量。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06922",
+      "title": "Synthetic Audio Helps for Cognitive State Tasks",
+      "expected": false,
+      "label_reason": "研究声音用于认知识别；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06922v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06923",
+      "title": "Do Attention Heads Compete or Cooperate during Counting?",
+      "expected": false,
+      "label_reason": "解释计数任务中各注意力头的分工，未提出推理资源分配方法。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06923v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文对小型 Transformer 在计数任务上的训练进行机制可解释性分析，研究注意力头之间是竞争还是协作，未修改或测量生成模型推理时的执行步骤、资源或服务行为。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06924",
+      "title": "XAMBA: Enabling Efficient State Space Models on Resource-Constrained Neural Processing Units",
+      "expected": true,
+      "label_reason": "为端侧 NPU 重写 Mamba 状态空间算子并测执行加速。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06924v4"
+      ],
+      "found": true,
+      "version": "v4",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文针对 SSM 在商用 NPU 上的推理执行，替换 CumSum/ReduceSum 为矩阵计算并近似激活函数，直接改变推理算子与内存行为。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.06925",
+      "title": "Occam's model: Selecting simpler representations for better transferability estimation",
+      "expected": false,
+      "label_reason": "研究迁移表征选择；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06925v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06927",
+      "title": "Neighborhood-Order Learning Graph Attention Network for Fake News Detection",
+      "expected": false,
+      "label_reason": "研究假新闻检测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06927v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是虚假新闻检测中的图注意力网络，通过为每个节点学习邻域阶数来提升分类准确率，并未涉及生成模型推理时的注意力、缓存、解码、量化、调度或硬件执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.06939",
+      "title": "Generalizable automated ischaemic stroke lesion segmentation with vision transformers",
+      "expected": false,
+      "label_reason": "研究医学分割；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06939v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06963",
+      "title": "Intelligent Offloading in Vehicular Edge Computing: A Comprehensive Review of Deep Reinforcement Learning Approaches and Architectures",
+      "expected": false,
+      "label_reason": "研究车联网通用卸载；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06963v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06970",
+      "title": "Weight Space Learning for Certifiable Few-shot Transfer Learning",
+      "expected": false,
+      "label_reason": "研究少样本迁移；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06970v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06971",
+      "title": "User Preference Meets Pareto-Optimality in Multi-Objective Bayesian Optimization",
+      "expected": false,
+      "label_reason": "研究多目标贝叶斯优化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06971v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06978",
+      "title": "Dual Conic Proxy for Semidefinite Relaxation of AC Optimal Power Flow",
+      "expected": false,
+      "label_reason": "研究电力潮流优化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06978v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06982",
+      "title": "Machine Learning Fleet Efficiency: Analyzing and Optimizing Large-Scale Google TPU Systems with ML Productivity Goodput",
+      "expected": true,
+      "label_reason": "原文图14单独测量实时服务和批量推理，正文分析大模型跨芯片分片和专家模型等待对推理效率的影响。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06982v2",
+        "https://arxiv.org/html/2502.06982v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文分析并优化 Google TPU 机器学习集群的整体效率，提出 MPG 指标用于刻画模型、数据、框架、编译和调度等层面的集群性能，但未针对生成模型推理的注意力、缓存、解码、量化或服务调度等执行步骤给出具体改动。",
+      "outcome": "rejected_relevant"
+    },
+    {
+      "identifier": "2502.06995",
+      "title": "Epistemic Uncertainty in Conformal Scores: A Unified Approach",
+      "expected": false,
+      "label_reason": "研究保形不确定性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06995v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.06999",
+      "title": "Outsourced diffusion sampling: Efficient posterior inference in latent spaces of generative models",
+      "expected": true,
+      "label_reason": "用生成模型摊销条件采样的重复推断成本。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.06999v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文在生成模型的噪声空间训练扩散采样器做后验推断，改变的是生成模型推理时的采样过程（用摊销扩散采样替代逐样本后验采样），属于生成模型推理执行改动。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.07001",
+      "title": "From Image to Video: An Empirical Study of Diffusion Representations",
+      "expected": false,
+      "label_reason": "研究视频扩散表征；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07001v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07005",
+      "title": "Geometry-aware RL for Manipulation of Varying Shapes and Deformable Objects",
+      "expected": false,
+      "label_reason": "研究机器人运动控制；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07005v6"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07011",
+      "title": "DROP: Poison Dilution via Knowledge Distillation for Federated Learning",
+      "expected": false,
+      "label_reason": "研究联邦训练鲁棒性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07011v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07016",
+      "title": "Confidence Intervals for Evaluation of Data Mining",
+      "expected": false,
+      "label_reason": "研究数据挖掘置信区间；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07016v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07021",
+      "title": "Federated Sinkhorn",
+      "expected": false,
+      "label_reason": "研究联邦最优传输；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07021v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07022",
+      "title": "AIMS.au: A Dataset for the Analysis of Modern Slavery Countermeasures in Corporate Statements",
+      "expected": false,
+      "label_reason": "研究公司声明语料；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07022v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07025",
+      "title": "Detecting Neurodegenerative Diseases using Frame-Level Handwriting Embeddings",
+      "expected": false,
+      "label_reason": "研究手写疾病检测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07025v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07026",
+      "title": "Machine Learning for Everyone: Simplifying Healthcare Analytics with BigQuery ML",
+      "expected": false,
+      "label_reason": "研究云端健康分析；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07026v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07029",
+      "title": "Leveraging Allophony in Self-Supervised Speech Models for Atypical Pronunciation Assessment",
+      "expected": false,
+      "label_reason": "研究语音评估；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07029v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07030",
+      "title": "PrismAvatar: Real-time animated 3D neural head avatars on edge devices",
+      "expected": false,
+      "label_reason": "用图形渲染器实时绘制头像，不能据此认定有生成模型解码优化。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07030v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07036",
+      "title": "Automated Consistency Analysis of LLMs",
+      "expected": false,
+      "label_reason": "研究语言模型输出一致性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07036v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07039",
+      "title": "Boosting of Classification Models with Human-in-the-Loop Computational Visual Knowledge Discovery",
+      "expected": false,
+      "label_reason": "研究交互式分类；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07039v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07046",
+      "title": "SnipGen: A Mining Repository Framework for Evaluating LLMs for Code",
+      "expected": false,
+      "label_reason": "研究代码数据集；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07046v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07056",
+      "title": "Autonomous Deep Agent",
+      "expected": false,
+      "label_reason": "自主代理分解任务和复用工具，未分离语言模型推理执行的贡献。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07056v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07059",
+      "title": "Federated Continual Learning: Concepts, Challenges, and Solutions",
+      "expected": false,
+      "label_reason": "研究联邦持续学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07059v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07064",
+      "title": "Contextual Thompson Sampling via Generation of Missing Data",
+      "expected": false,
+      "label_reason": "研究多臂赌博机；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07064v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07081",
+      "title": "Fast Clustering of Categorical Big Data",
+      "expected": false,
+      "label_reason": "研究分类数据聚类；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07081v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07087",
+      "title": "Evaluating the Systematic Reasoning Abilities of Large Language Models through Graph Coloring",
+      "expected": false,
+      "label_reason": "研究图着色推理能力测评；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07087v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07090",
+      "title": "Generative Distribution Prediction: A Unified Approach to Multimodal Learning",
+      "expected": false,
+      "label_reason": "研究多模态预测任务；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07090v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07109",
+      "title": "Game of Coding With an Unknown Adversary",
+      "expected": false,
+      "label_reason": "研究编码理论；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07109v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07111",
+      "title": "Likelihood-Free Estimation for Spatiotemporal Hawkes processes with missing data and application to predictive policing",
+      "expected": false,
+      "label_reason": "研究统计点过程；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07111v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07114",
+      "title": "Online Covariance Matrix Estimation in Sketched Newton Methods",
+      "expected": false,
+      "label_reason": "研究协方差估计；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07114v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07115",
+      "title": "Online Scheduling for LLM Inference with KV Cache Constraints",
+      "expected": true,
+      "label_reason": "专门设计受 KV 缓存容量约束的大模型推理调度。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07115v5"
+      ],
+      "found": true,
+      "version": "v5",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文针对 LLM 推理中的 KV cache 内存约束，提出在线批处理与调度算法以降低推理时延，直接改变推理调度与缓存资源管理。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.07117",
+      "title": "Choroidal image analysis for OCT image sequences with applications in systemic health",
+      "expected": false,
+      "label_reason": "研究眼科影像分析；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07117v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07119",
+      "title": "SAFE: Self-Supervised Anomaly Detection Framework for Intrusion Detection",
+      "expected": false,
+      "label_reason": "研究网络异常检测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07119v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07129",
+      "title": "Fourier-enhanced Neural Networks For Systems Biology Applications",
+      "expected": false,
+      "label_reason": "研究科学领域数据建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07129v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07130",
+      "title": "Unconstrained Body Recognition at Altitude and Range: Comparing Four Approaches",
+      "expected": false,
+      "label_reason": "研究人体识别；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07130v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07135",
+      "title": "One-Shot Learning for k-SAT",
+      "expected": false,
+      "label_reason": "研究可满足性求解；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07135v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07138",
+      "title": "Towards a Robust Framework for Multimodal Hate Detection: A Study on Video vs. Image-based Content",
+      "expected": false,
+      "label_reason": "研究多模态内容识别；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07138v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07139",
+      "title": "Byte-token Enhanced Language Models for Temporal Point Processes Analysis",
+      "expected": false,
+      "label_reason": "研究点过程建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07139v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07141",
+      "title": "Small steps no more: Global convergence of stochastic gradient bandits for arbitrary learning rates",
+      "expected": false,
+      "label_reason": "研究梯度赌博机收敛；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07141v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07151",
+      "title": "Conditional Distribution Quantization in Machine Learning",
+      "expected": false,
+      "label_reason": "研究条件分布量化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07151v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07153",
+      "title": "Feature Importance Depends on Properties of the Data: Towards Choosing the Correct Explanations for Your Data and Decision Trees based Models",
+      "expected": false,
+      "label_reason": "研究决策树解释；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07153v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07154",
+      "title": "Rethinking Fine-Tuning when Scaling Test-Time Compute: Limiting Confidence Improves Mathematical Reasoning",
+      "expected": false,
+      "label_reason": "修改的是训练损失，使测试时多次采样的答题准确率更好。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07154v4"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07158",
+      "title": "Early Risk Prediction of Pediatric Cardiac Arrest from Electronic Health Records via Multimodal Fused Transformer",
+      "expected": false,
+      "label_reason": "研究临床预警；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07158v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07164",
+      "title": "Does Training on Synthetic Data Make Models Less Robust?",
+      "expected": false,
+      "label_reason": "研究合成数据训练鲁棒性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07164v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究用合成数据微调 LLM 对 NLI 任务盲点的影响，实际测量的是训练数据来源与模型鲁棒性，未修改或测试推理时的注意力、缓存、解码、调度、量化或硬件执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07166",
+      "title": "Bayesian Optimization for Building Social-Influence-Free Consensus",
+      "expected": false,
+      "label_reason": "研究群体共识建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07166v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07169",
+      "title": "Advancing Geological Carbon Storage Monitoring With 3d Digital Shadow Technology",
+      "expected": false,
+      "label_reason": "研究地下储碳监测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07169v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07171",
+      "title": "Enhancing Robustness Of Digital Shadow For CO2 Storage Monitoring With Augmented Rock Physics Modeling",
+      "expected": false,
+      "label_reason": "研究岩石物理建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07171v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07176",
+      "title": "MatrixKAN: Parallelized Kolmogorov-Arnold Network",
+      "expected": false,
+      "label_reason": "研究通用 KAN 并行化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07176v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07181",
+      "title": "Tab2Visual: Overcoming Limited Data in Tabular Data Classification Using Deep Learning with Visual Representations",
+      "expected": false,
+      "label_reason": "研究表格分类；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07181v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07186",
+      "title": "PCS: Perceived Confidence Scoring of Black Box LLMs with Metamorphic Relations",
+      "expected": false,
+      "label_reason": "研究模型置信度估计；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07186v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07187",
+      "title": "Local Regularizers Are Not Transductive Learners",
+      "expected": false,
+      "label_reason": "研究统计学习理论；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07187v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07189",
+      "title": "Exploring Vision Neural Network Pruning via Screening Methodology",
+      "expected": false,
+      "label_reason": "研究视觉剪枝；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07189v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07193",
+      "title": "Provably Efficient Online RLHF with One-Pass Reward Modeling",
+      "expected": false,
+      "label_reason": "研究强化学习奖励建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07193v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07199",
+      "title": "Fixed-Confidence Best Arm Identification with Decreasing Variance",
+      "expected": false,
+      "label_reason": "研究最优臂识别；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07199v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07202",
+      "title": "Monte Carlo Tree Diffusion for System 2 Planning",
+      "expected": true,
+      "label_reason": "把扩散规划改成树搜索，推理时按分支分配去噪计算。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07202v7"
+      ],
+      "found": true,
+      "version": "v7",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文把扩散去噪重构为树状搜索过程，在推理时对部分去噪的计划进行扩展、剪枝和回访，属于改变生成模型的采样与搜索执行方式。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.07205",
+      "title": "VINP: Variational Bayesian Inference with Neural Speech Prior for Joint ASR-Effective Speech Dereverberation and Blind RIR Identification",
+      "expected": false,
+      "label_reason": "以神经先验做去混响的贝叶斯估计。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07205v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07207",
+      "title": "A Study on the Importance of Features in Detecting Advanced Persistent Threats Using Machine Learning",
+      "expected": false,
+      "label_reason": "研究入侵检测特征；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07207v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07209",
+      "title": "Enhancing Physics-Informed Neural Networks Through Feature Engineering",
+      "expected": false,
+      "label_reason": "研究物理建模特征；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07209v4"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07211",
+      "title": "Improve the Training Efficiency of DRL for Wireless Communication Resource Allocation: The Role of Generative Diffusion Models",
+      "expected": false,
+      "label_reason": "提升强化学习训练效率。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07211v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究用生成扩散模型改进无线通信资源分配中DRL策略的训练效率（状态采样、动作探索、奖励设计），实际测量和修改的是DRL训练过程，未涉及生成模型推理时的执行、缓存、调度或硬件行为。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07213",
+      "title": "Evaluation for Regression Analyses on Evolving Data Streams",
+      "expected": false,
+      "label_reason": "研究数据流回归评估；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07213v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07214",
+      "title": "Pareto Optimal Algorithmic Recourse in Multi-cost Function",
+      "expected": false,
+      "label_reason": "研究算法追索；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07214v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07218",
+      "title": "LLM Unlearning via Neural Activation Redirection",
+      "expected": false,
+      "label_reason": "研究模型遗忘；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07218v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是 LLM 遗忘（unlearning）方法，通过重定向激活表示来移除知识，属于训练/权重修改与模型行为控制，未改变推理时的注意力、缓存、解码、调度、通信或硬件执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07222",
+      "title": "A Memory Efficient Randomized Subspace Optimization Method for Training Large Language Models",
+      "expected": false,
+      "label_reason": "研究语言模型训练内存；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07222v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07232",
+      "title": "Simplifying Adversarially Robust PAC Learning with Tolerance",
+      "expected": false,
+      "label_reason": "研究鲁棒统计学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07232v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07237",
+      "title": "DrugImproverGPT: A Large Language Model for Drug Optimization with Fine-Tuning via Structured Policy Optimization",
+      "expected": false,
+      "label_reason": "研究领域模型微调；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07237v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07244",
+      "title": "Linear Transformers as VAR Models: Aligning Autoregressive Attention Mechanisms with Autoregressive Forecasting",
+      "expected": false,
+      "label_reason": "重新组织注意力以拟合时间序列的向量自回归预测。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07244v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是时间序列预测中线性注意力 Transformer 的结构对齐与可解释性，实际修改的是预测模型架构和训练目标，并未改变生成模型推理时的注意力、缓存、解码、调度或资源执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07250",
+      "title": "Scaling Online Complex Event Detection with Synthetic Supervision and Mamba-Based Neural Algorithmic Reasoning",
+      "expected": false,
+      "label_reason": "研究复杂事件检测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07250v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07255",
+      "title": "Beyond Confidence: Adaptive Abstention in Dual-Threshold Conformal Prediction for Autonomous System Perception",
+      "expected": false,
+      "label_reason": "研究校准与弃判；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07255v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07258",
+      "title": "Closing a Source Complexity Gap between Chapel and HPX",
+      "expected": false,
+      "label_reason": "研究并行语言比较；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07258v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07259",
+      "title": "Flat U-Net: An Efficient Ultralightweight Model for Solar Filament Segmentation in Full-disk H$α$ Images",
+      "expected": false,
+      "label_reason": "研究太阳影像分割；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07259v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究太阳暗条分割的轻量级分割网络，属于普通视觉分割任务，未涉及生成模型或语言模型的推理执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07265",
+      "title": "Riemannian Proximal Sampler for High-accuracy Sampling on Manifolds",
+      "expected": false,
+      "label_reason": "研究流形上的通用统计采样；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07265v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07266",
+      "title": "When More is Less: Understanding Chain-of-Thought Length in LLMs",
+      "expected": true,
+      "label_reason": "测试时按长度筛选推理链，研究如何分配生成步骤。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07266v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究推理时 CoT 长度对准确率的影响，并提出在推理阶段按任务难度和模型能力进行长度感知过滤，改变实际送入模型的解码步数。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.07273",
+      "title": "Variational Learning Induces Adaptive Label Smoothing",
+      "expected": false,
+      "label_reason": "研究标签平滑；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07273v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07274",
+      "title": "Forget Forgetting: Continual Learning in a World of Abundant Memory",
+      "expected": false,
+      "label_reason": "研究持续学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07274v5"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07276",
+      "title": "Dataset Ownership Verification in Contrastive Pre-trained Models",
+      "expected": false,
+      "label_reason": "研究训练集权属验证；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07276v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07279",
+      "title": "Exploratory Diffusion Model for Unsupervised Reinforcement Learning",
+      "expected": false,
+      "label_reason": "研究无监督强化学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07279v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07280",
+      "title": "MIGT: Memory Instance Gated Transformer Framework for Financial Portfolio Management",
+      "expected": false,
+      "label_reason": "研究投资组合；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07280v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是用强化学习做金融投资组合管理，实际测量的是投资回报与风险收益比，并未修改或测试生成模型推理时的注意力、缓存、解码、调度或硬件执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07281",
+      "title": "Supervised Contrastive Learning of Environment-Invariant Representations",
+      "expected": false,
+      "label_reason": "研究对比训练；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07281v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07285",
+      "title": "Negative Dependence as a toolbox for machine learning : review and new developments",
+      "expected": false,
+      "label_reason": "研究负相关统计工具；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07285v4"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07293",
+      "title": "Global Universal Scaling and Ultra-Small Parameterization in Machine Learning Interatomic Potentials with Super-Linearity",
+      "expected": false,
+      "label_reason": "研究原子势参数化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07293v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07295",
+      "title": "Targeted Regularization for Causal Effect Estimation with Exponential Dispersion Family Outcomes",
+      "expected": false,
+      "label_reason": "研究因果效应估计；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07295v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07297",
+      "title": "MM-DADM: Multimodal Drug-Aware Diffusion Model for Virtual Clinical Trials",
+      "expected": false,
+      "label_reason": "专项临床预测，扩散模型是应用组件。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07297v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文面向虚拟临床试验，用扩散模型生成药物诱导的心电图，研究实际测量的是生成质量、召回率和下游分类增强效果，并未改动或测量生成模型推理时的执行步骤、缓存、调度或硬件行为。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07299",
+      "title": "Life-Code: Central Dogma Modeling with Multi-Omics Sequence Unification",
+      "expected": false,
+      "label_reason": "研究领域序列表征；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07299v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07306",
+      "title": "TRAVEL: Training-Free Retrieval and Alignment for Vision-and-Language Navigation",
+      "expected": false,
+      "label_reason": "研究机器人导航；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07306v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07312",
+      "title": "OpenGrok: Enhancing SNS Data Processing with Distilled Knowledge and Mask-like Mechanisms",
+      "expected": false,
+      "label_reason": "研究社交数据处理；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07312v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07319",
+      "title": "Learnable Residual-Based Latent Denoising in Semantic Communication",
+      "expected": false,
+      "label_reason": "研究语义通信去噪；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07319v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07322",
+      "title": "MEMIT-Merge: Addressing MEMIT's Key-Value Conflicts in Same-Subject Batch Editing for LLMs",
+      "expected": false,
+      "label_reason": "模型知识编辑中的键值冲突，处理的不是解码缓存。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07322v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是用 MEMIT 对 LLM 内部知识进行批量编辑，属于训练后的知识修改方法，并未改变推理时的注意力、缓存、解码、调度、通信或硬件执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07325",
+      "title": "Long-term simulation of physical and mechanical behaviors using curriculum-transfer-learning based physics-informed neural networks",
+      "expected": false,
+      "label_reason": "研究物理模拟；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07325v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07326",
+      "title": "PICTS: A Novel Deep Reinforcement Learning Approach for Dynamic P-I Control in Scanning Probe Microscopy",
+      "expected": false,
+      "label_reason": "研究扫描探针控制；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07326v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07328",
+      "title": "Music for All: Representational Bias and Cross-Cultural Adaptability of Music Generation Models",
+      "expected": false,
+      "label_reason": "研究音乐生成文化偏差；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07328v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07337",
+      "title": "Neural Flow Samplers with Shortcut Models",
+      "expected": true,
+      "label_reason": "用捷径一致性模型减少流模型采样器的实际采样步数。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07337v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文提出 shortcut consistency model 以减少 flow-based neural sampler 的采样步数，直接改变生成式采样执行过程。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.07344",
+      "title": "Integrating Physics and Data-Driven Approaches: An Explainable and Uncertainty-Aware Hybrid Model for Wind Turbine Power Prediction",
+      "expected": false,
+      "label_reason": "研究风机功率预测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07344v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07364",
+      "title": "Effects of Dropout on Performance in Long-range Graph Learning Tasks",
+      "expected": false,
+      "label_reason": "研究图网络训练正则化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07364v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07365",
+      "title": "LongReD: Mitigating Short-Text Degradation of Long-Context Large Language Models via Restoration Distillation",
+      "expected": false,
+      "label_reason": "训练蒸馏改善模型在短文本上的质量。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07365v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究长上下文预训练中的短文本性能退化，通过蒸馏训练目标与持续预训练来保持短文本能力，实际修改的是训练过程而非推理执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07369",
+      "title": "Uniform Kernel Prober",
+      "expected": false,
+      "label_reason": "研究核函数检验；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07369v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07373",
+      "title": "EvoFlow: Evolving Diverse Agentic Workflows On The Fly",
+      "expected": true,
+      "label_reason": "针对难度选择语言模型调用工作流，并直接比较整套流程的推理费用。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07373v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是多智能体工作流的自动搜索与进化（提示工程、通信拓扑、工作流组合），实际测量的是任务级工作流性能与推理成本，未修改或测量生成模型推理时的注意力、缓存、解码、量化、调度或硬件执行。",
+      "outcome": "rejected_relevant"
+    },
+    {
+      "identifier": "2502.07394",
+      "title": "Interpretable Rules for Online Failure Prediction: A Case Study on the Metro do Porto dataset",
+      "expected": false,
+      "label_reason": "研究轨交故障预测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07394v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07397",
+      "title": "Linear Bandits beyond Inner Product Spaces, the case of Bandit Optimal Transport",
+      "expected": false,
+      "label_reason": "研究赌博机理论；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07397v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07400",
+      "title": "Explainable Multimodal Machine Learning for Revealing Structure-Property Relationships in Carbon Nanotube Fibers",
+      "expected": false,
+      "label_reason": "研究材料物性分析；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07400v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07408",
+      "title": "Maximal Brain Damage Without Data or Optimization: Disrupting Neural Networks via Sign-Bit Flips",
+      "expected": false,
+      "label_reason": "研究模型鲁棒性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07408v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07409",
+      "title": "MGPATH: Vision-Language Model with Multi-Granular Prompt Learning for Few-Shot WSI Classification",
+      "expected": false,
+      "label_reason": "研究病理影像分类；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07409v5"
+      ],
+      "found": true,
+      "version": "v5",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文面向病理全切片图像的少样本分类，实际修改的是视觉-语言模型的提示学习与图文对齐训练目标，并用最优传输距离提升分类鲁棒性，未涉及生成模型推理阶段的执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07414",
+      "title": "Sample Weight Averaging for Stable Prediction",
+      "expected": false,
+      "label_reason": "研究样本权重平均；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07414v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07415",
+      "title": "The Illusion of Fit: Spatially Resolved Assessment of Constitutive Model Validity in Elastography and Physics-Based Inverse Problems",
+      "expected": false,
+      "label_reason": "研究物性模型验证；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07415v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07416",
+      "title": "Quantum Communication Advantage for Leader Election and Agreement",
+      "expected": false,
+      "label_reason": "研究量子通信；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07416v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07422",
+      "title": "MoENAS: Mixture-of-Expert based Neural Architecture Search for jointly Accurate, Fair, and Robust Edge Deep Neural Networks",
+      "expected": false,
+      "label_reason": "研究公平边缘网络架构搜索；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07422v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07425",
+      "title": "Towards a Foundation Model for Physics-Informed Neural Networks: Multi-PDE Learning with Active Sampling",
+      "expected": false,
+      "label_reason": "研究物理约束建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07425v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07432",
+      "title": "CapyMOA: Efficient Machine Learning for Data Streams and Online Continual Learning in Python",
+      "expected": false,
+      "label_reason": "研究在线数据流学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07432v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07445",
+      "title": "Forget What You Know about LLMs Evaluations -- LLMs are Like a Chameleon",
+      "expected": false,
+      "label_reason": "研究测评题目敏感性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07445v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07456",
+      "title": "FedAPA: Server-side Gradient-Based Adaptive Personalized Aggregation for Federated Learning on Heterogeneous Data",
+      "expected": false,
+      "label_reason": "研究联邦模型个性化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07456v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07460",
+      "title": "Logarithmic Regret for Online KL-Regularized Reinforcement Learning",
+      "expected": false,
+      "label_reason": "研究正则化强化学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07460v6"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07465",
+      "title": "Crime Forecasting: A Spatio-temporal Analysis with Deep Learning Models",
+      "expected": false,
+      "label_reason": "研究犯罪统计预测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07465v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07469",
+      "title": "5D Neural Surrogates for Nonlinear Gyrokinetic Simulations of Plasma Turbulence",
+      "expected": false,
+      "label_reason": "研究等离子体模拟；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07469v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究的是用 5D 视觉 Transformer 代理非线性回旋动理学等离子体湍流数值模拟，实际测量或修改的是科学仿真中的分布函数演化与下游物理量推断，不涉及生成模型推理时的注意力、缓存、解码、调度或硬件执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07480",
+      "title": "Beyond Benign Overfitting in Nadaraya-Watson Interpolators",
+      "expected": false,
+      "label_reason": "研究统计回归；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07480v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07488",
+      "title": "Improving Adaptive Moment Optimization via Preconditioner Diagonalization",
+      "expected": false,
+      "label_reason": "研究训练优化器；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07488v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07489",
+      "title": "Physiome-ODE: A Benchmark for Irregularly Sampled Multivariate Time Series Forecasting Based on Biological ODEs",
+      "expected": false,
+      "label_reason": "研究时序预测基准；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07489v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07490",
+      "title": "Mask-Enhanced Autoregressive Prediction: Pay Less Attention to Learn More",
+      "expected": false,
+      "label_reason": "遮掩词元是预训练目标，未改动推理工作量。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07490v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文提出 MEAP 训练范式，将 MLM 融入下一词元预测以提升上下文检索能力，实际修改的是预训练目标和训练方式，未改变推理时的执行步骤、资源或服务行为。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07491",
+      "title": "Exploring Patterns Behind Sports",
+      "expected": false,
+      "label_reason": "研究体育分析；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07491v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07495",
+      "title": "LLM-Sketch: Enhancing Network Sketches with LLM",
+      "expected": false,
+      "label_reason": "优化网络流量摘要的估计。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07495v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究网络流挖掘中的 sketch 数据结构，用微调 LLM 估计流大小，属于网络测量任务，未修改或测试生成模型推理时的注意力、缓存、解码、调度或硬件执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07497",
+      "title": "On Training-Conditional Conformal Prediction and Binomial Proportion Confidence Intervals",
+      "expected": false,
+      "label_reason": "研究保形预测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07497v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文讨论的是训练条件共形预测与二项比例置信区间在控制系统统计安全认证中的适用性，属于统计不确定性量化方法分析，未涉及生成模型推理的执行、缓存、调度、量化或硬件行为。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07500",
+      "title": "Unified Graph Networks (UGN): A Deep Neural Framework for Solving Graph Problems",
+      "expected": false,
+      "label_reason": "研究图问题求解；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07500v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07503",
+      "title": "Recursive Inference Scaling: A Winning Path to Scalable Inference in Language and Multimodal Systems",
+      "expected": true,
+      "label_reason": "在推理时重复执行部分网络层，比较不同推理计算预算。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07503v4"
+      ],
+      "found": true,
+      "version": "v4",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究的是预训练阶段的递归深度与推理时递归缩放配方，主要比较训练计算匹配下的语言建模和多模态分类性能，并未修改或测量生成模型推理时的注意力、缓存、解码、调度或通信执行。",
+      "outcome": "rejected_relevant"
+    },
+    {
+      "identifier": "2502.07510",
+      "title": "Joint Metric Space Embedding by Unbalanced OT with Gromov-Wasserstein Marginal Penalization",
+      "expected": false,
+      "label_reason": "研究度量嵌入；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07510v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07514",
+      "title": "A Near-optimal, Scalable and Parallelizable Framework for Stochastic Bandits Robust to Adversarial Corruptions and Beyond",
+      "expected": false,
+      "label_reason": "研究赌博机理论；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07514v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07516",
+      "title": "The Devil is in the Prompts: De-Identification Traces Enhance Memorization Risks in Synthetic Chest X-Ray Generation",
+      "expected": false,
+      "label_reason": "研究影像生成的训练数据记忆；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07516v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究的是文本到图像扩散模型在医学图像生成中的训练数据记忆与隐私风险，分析 MIMIC-CXR 中哪些提示词和文本词元最易被记忆，并评估现有推理期缓解策略；它并未修改或测量推理执行中的注意力、缓存、解码、量化、调度或通信等环节。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07523",
+      "title": "Scaling Off-Policy Reinforcement Learning with Batch and Weight Normalization",
+      "expected": false,
+      "label_reason": "研究离线强化学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07523v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07527",
+      "title": "Nature Language Model: Deciphering the Language of Nature for Scientific Discovery",
+      "expected": false,
+      "label_reason": "研究科学发现语言模型；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07527v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07528",
+      "title": "Forecasting the future development in quality and value of professional football players",
+      "expected": false,
+      "label_reason": "研究球员表现预测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07528v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07529",
+      "title": "Training Deep Learning Models with Norm-Constrained LMOs",
+      "expected": false,
+      "label_reason": "研究深度网络训练；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07529v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07531",
+      "title": "VidCRAFT3: Camera, Object, and Lighting Control for Image-to-Video Generation",
+      "expected": false,
+      "label_reason": "图像到视频的相机、物体与灯光控制。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07531v5"
+      ],
+      "found": true,
+      "version": "v5",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究图像到视频生成中的相机、物体和光照控制，通过新增几何先验、运动编码和光照交叉注意力来提升控制精度与视觉一致性，属于改变生成内容与条件控制，未涉及推理执行阶段的注意力、缓存、解码、量化、调度或通信优化。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07532",
+      "title": "Diffusion-LAM: Probabilistic Limited Area Weather Forecasting with Diffusion",
+      "expected": false,
+      "label_reason": "有限区域天气预报质量。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07532v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07547",
+      "title": "Instance-dependent Early Stopping",
+      "expected": false,
+      "label_reason": "研究学习提前停止；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07547v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07549",
+      "title": "HGTUL: A Hypergraph-based Model For Trajectory User Linking",
+      "expected": false,
+      "label_reason": "研究轨迹用户关联；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07549v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究轨迹用户链接任务，用超图注意力与序列编码器学习轨迹表示并处理用户类别不平衡，属于用模型完成领域任务，未涉及生成模型推理时的执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07551",
+      "title": "Early Stopping Against Label Noise Without Validation Data",
+      "expected": false,
+      "label_reason": "研究抗标签噪声训练；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07551v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07553",
+      "title": "Transformers Provably Learn Sparse XOR with Polylogarithmic Parameters",
+      "expected": false,
+      "label_reason": "研究语言模型的学习理论；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07553v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究单层双头 Transformer 学习稀疏 XOR 的训练动力学与参数复杂度理论，未修改或测量推理时的注意力、缓存、解码、调度、通信或硬件执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07563",
+      "title": "LASP-2: Rethinking Sequence Parallelism for Linear Attention and Its Hybrid",
+      "expected": false,
+      "label_reason": "优化超长序列注意力的分布式训练；文中所报加速明确是训练速度。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07563v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究的是线性注意力 Transformer 在训练阶段的序列并行与通信重组，实测对象是训练速度，未涉及推理时的执行、缓存、调度或量化改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07577",
+      "title": "Automated Capability Discovery via Foundation Model Self-Exploration",
+      "expected": false,
+      "label_reason": "研究能力测评；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07577v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07579",
+      "title": "Single-Step Consistent Diffusion Samplers",
+      "expected": true,
+      "label_reason": "把多步扩散采样改为单步，直接测所需的网络求值次数。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07579v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文针对扩散采样推理，将多步迭代采样蒸馏为单步一致扩散采样器，直接减少网络评估次数，属于生成模型推理执行改动。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.07580",
+      "title": "Generative Modeling with Bayesian Sample Inference",
+      "expected": false,
+      "label_reason": "重新表述生成的后验更新，核心实验为样本质量和似然。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07580v4"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07584",
+      "title": "Generalization Bounds for Markov Algorithms through Entropy Flow Computations",
+      "expected": false,
+      "label_reason": "研究统计泛化界；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07584v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07587",
+      "title": "SEMU: Singular Value Decomposition for Efficient Machine Unlearning",
+      "expected": false,
+      "label_reason": "研究模型遗忘；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07587v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07590",
+      "title": "DSV: Exploiting Dynamic Sparsity to Accelerate Large-Scale Video DiT Training",
+      "expected": false,
+      "label_reason": "大规模视频扩散模型训练加速。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07590v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究视频 DiT 的训练加速，通过动态注意力稀疏、定制 kernel 和上下文并行提升训练吞吐，未涉及推理阶段的执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07591",
+      "title": "DMWM: Dual-Mind World Model with Long-Term Imagination",
+      "expected": false,
+      "label_reason": "研究强化学习世界模型；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07591v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07594",
+      "title": "Distributed Non-Interactive Zero-Knowledge Proofs",
+      "expected": false,
+      "label_reason": "研究分布式零知识证明；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07594v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07606",
+      "title": "Algorithmic Aspects of Strategic Trading",
+      "expected": false,
+      "label_reason": "研究交易策略；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07606v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07608",
+      "title": "Time2Lang: Bridging Time-Series Foundation Models and Large Language Models for Health Sensing Beyond Prompting",
+      "expected": true,
+      "label_reason": "改变时间序列进入语言模型的表达，实测输入变长时的推理时间。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07608v3"
+      ],
+      "found": true,
+      "version": "v3",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究将时间序列基础模型输出映射到 LLM 表示以完成健康分类任务，实际测量的是抑郁预测和 flourishing 分类等下游任务，并未修改或测试生成模型推理时的注意力、缓存、解码、调度或硬件执行。",
+      "outcome": "rejected_relevant"
+    },
+    {
+      "identifier": "2502.07616",
+      "title": "Tractable Transformers for Flexible Conditional Generation",
+      "expected": false,
+      "label_reason": "稀疏编码器提升条件生成的泛化质量，未给出推理执行效率贡献。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07616v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07620",
+      "title": "Resilient Contrastive Pre-training under Non-Stationary Drift",
+      "expected": false,
+      "label_reason": "研究对比预训练；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07620v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07630",
+      "title": "Rethinking Timing Residuals: Advancing PET Detectors with Explicit TOF Corrections",
+      "expected": false,
+      "label_reason": "研究医学探测器校准；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07630v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究PET探测器符合事件的时间校准，用机器学习修正TOF时间残差以提升CTR，属于医学成像探测器信号校准，未涉及生成模型或语言模型的推理执行。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07635",
+      "title": "Distributed Value Decomposition Networks with Networked Agents",
+      "expected": false,
+      "label_reason": "研究多智能体价值分解；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07635v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07636",
+      "title": "Consistency Training with Physical Constraints",
+      "expected": true,
+      "label_reason": "以单步一致性采样加速有物理约束的扩散模型。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07636v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文提出物理感知的一致性训练，把扩散模型的多步采样改为单步生成，属于生成模型推理采样步数的执行改动。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.07640",
+      "title": "Goedel-Prover: A Frontier Model for Open-Source Automated Theorem Proving",
+      "expected": false,
+      "label_reason": "研究定理证明能力；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07640v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07642",
+      "title": "FoQA: A Faroese Question-Answering Dataset",
+      "expected": false,
+      "label_reason": "研究问答数据集；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07642v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07646",
+      "title": "Causal Additive Models with Unobserved Causal Paths and Backdoor Paths",
+      "expected": false,
+      "label_reason": "研究因果模型；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07646v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07650",
+      "title": "Guiding Time-Varying Generative Models with Natural Gradients on Exponential Family Manifold",
+      "expected": false,
+      "label_reason": "提高训练时自然梯度的估计效率。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07650v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07656",
+      "title": "Causal Imitation Learning under Expert-Observable and Expert-Unobservable Confounding",
+      "expected": false,
+      "label_reason": "研究因果模仿学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07656v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07657",
+      "title": "Private Low-Rank Approximation for Covariance Matrices, Dyson Brownian Motion, and Eigenvalue-Gap Bounds for Gaussian Perturbations",
+      "expected": false,
+      "label_reason": "研究协方差估计隐私；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07657v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07661",
+      "title": "Partial-Label Learning with Conformal Candidate Cleaning",
+      "expected": false,
+      "label_reason": "研究部分标签学习；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07661v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07827",
+      "title": "Implicit Language Models are RNNs: Balancing Parallelization and Expressivity",
+      "expected": false,
+      "label_reason": "主要贡献为保留训练并行性和改善状态跟踪能力。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07827v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07829",
+      "title": "Preference Alignment on Diffusion Model: A Comprehensive Survey for Image Generation and Editing",
+      "expected": false,
+      "label_reason": "研究图像生成偏好对齐综述；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07829v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07830",
+      "title": "Captured by Captions: On Memorization and its Mitigation in CLIP Models",
+      "expected": false,
+      "label_reason": "研究视觉语言模型记忆；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07830v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07832",
+      "title": "SHARP: Accelerating Language Model Inference by SHaring Adjacent layers with Recovery Parameters",
+      "expected": true,
+      "label_reason": "相邻层共享权重，实测移动端大模型加载和推理耗时。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07832v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文通过共享相邻层参数并加入低秩恢复参数来压缩LLM，直接改变推理时的内存加载和存储占用，并在移动设备上实测推理时间。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.07834",
+      "title": "MEMHD: Memory-Efficient Multi-Centroid Hyperdimensional Computing for Fully-Utilized In-Memory Computing Architectures",
+      "expected": false,
+      "label_reason": "研究超维计算架构；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07834v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07836",
+      "title": "Advancing Precision Oncology Through Modeling of Longitudinal and Multimodal Data",
+      "expected": false,
+      "label_reason": "研究肿瘤数据建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07836v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07837",
+      "title": "RoboBERT: An End-to-end Multimodal Robotic Manipulation Model",
+      "expected": false,
+      "label_reason": "研究机器人操作策略；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07837v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07839",
+      "title": "Optimal Actuator Attacks on Autonomous Vehicles Using Reinforcement Learning",
+      "expected": false,
+      "label_reason": "研究车辆控制鲁棒性；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07839v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07842",
+      "title": "Column-wise Quantization of Weights and Partial Sums for Accurate and Efficient Compute-In-Memory Accelerators",
+      "expected": false,
+      "label_reason": "在 ResNet 上评估模拟存内卷积计算。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07842v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07843",
+      "title": "Emotional EEG Classification using Upscaled Connectivity Matrices",
+      "expected": false,
+      "label_reason": "研究脑电情绪分类；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07843v3"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07846",
+      "title": "Memory Analysis on the Training Course of DeepSeek Models",
+      "expected": false,
+      "label_reason": "研究训练期间内存；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07846v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07847",
+      "title": "Confidence-calibrated covariate shift correction for few-shot classification in Vision-Language Models",
+      "expected": false,
+      "label_reason": "研究少样本分类校准；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07847v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07849",
+      "title": "Classifier-Free Guidance: From High-Dimensional Analysis to Generalized Guidance Forms",
+      "expected": false,
+      "label_reason": "分析引导后的分布与生成质量，未研究推理工作量变化。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07849v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.07854",
+      "title": "Advancing Heat Demand Forecasting with Attention Mechanisms: Opportunities and Challenges",
+      "expected": false,
+      "label_reason": "研究供热需求预测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07854v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究区域供热系统的热需求多步时间序列预测，使用注意力机制提升预测精度，属于用已有深度学习模型完成领域预测任务，未修改或测量任何生成模型推理执行环节。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.07856",
+      "title": "MaRS: A Fast Sampler for Mean Reverting Diffusion based on ODE and SDE Solvers",
+      "expected": true,
+      "label_reason": "专门减少生成图像时扩散求解器调用网络的次数。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.07856v4"
+      ],
+      "found": true,
+      "version": "v4",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文针对 Mean Reverting Diffusion 的推理采样过程，求解反向 SDE 与 PF-ODE 的半解析解以减少采样 NFEs，属于生成模型扩散采样执行改动。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.09647",
+      "title": "Unveiling Simplicities of Attention: Adaptive Long-Context Head Identification",
+      "expected": true,
+      "label_reason": "用本地键预测哪些头需要读长上下文，直接研究注意力计算范围；速度收益仍为潜力。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.09647v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究长上下文推理中注意力头对局部与长上下文信息的依赖差异，并提出仅用局部 key 预测哪些头需要长上下文信息，属于推理时注意力执行与计算分配的改动。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.09649",
+      "title": "ImitDiff: Transferring Foundation-Model Priors for Distraction Robust Visuomotor Policy",
+      "expected": true,
+      "label_reason": "改动作生成的扩散头，并实测推理加速。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.09649v2"
+      ],
+      "found": true,
+      "version": "v2",
+      "relevant": true,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文面向机器人视觉运动扩散策略的推理执行，提出一致性驱动的扩散 transformer 动作头，改变动作生成采样过程，并报告推理速度提升。",
+      "outcome": "included_relevant"
+    },
+    {
+      "identifier": "2502.10442",
+      "title": "Analysis of Overparameterization in Continual Learning under a Linear Model",
+      "expected": false,
+      "label_reason": "研究持续学习参数化；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.10442v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.10443",
+      "title": "One Class Restricted Kernel Machines",
+      "expected": false,
+      "label_reason": "研究核分类器；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.10443v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.10446",
+      "title": "Evaluating and Explaining Earthquake-Induced Liquefaction Potential through Multi-Modal Transformers",
+      "expected": false,
+      "label_reason": "研究地震液化预测；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.10446v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.10447",
+      "title": "MoHAVE: Mixture of Hierarchical Audio-Visual Experts for Robust Speech Recognition",
+      "expected": false,
+      "label_reason": "研究音视频语音识别；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.10447v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.12161",
+      "title": "Integrating Artificial Intelligence and Geophysical Insights for Earthquake Forecasting: A Cross-Disciplinary Review",
+      "expected": false,
+      "label_reason": "研究地震预测综述；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.12161v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.12164",
+      "title": "Scalable and Robust Physics-Informed Graph Neural Networks for Water Distribution Systems",
+      "expected": false,
+      "label_reason": "研究配水系统建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.12164v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.15754",
+      "title": "Text2Net: Transforming Plain-text To A Dynamic Interactive Network Simulation Environment",
+      "expected": false,
+      "label_reason": "研究网络仿真环境；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.15754v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.15755",
+      "title": "Physics-consistent machine learning: output projection onto physical manifolds",
+      "expected": false,
+      "label_reason": "研究物理输出投影；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.15755v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.15756",
+      "title": "Causal Covariate Shift Correction using Fisher information penalty",
+      "expected": false,
+      "label_reason": "研究因果分布漂移；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.15756v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.17463",
+      "title": "SincPD: An Explainable Method based on Sinc Filters to Diagnose Parkinson's Disease Severity by Gait Cycle Analysis",
+      "expected": false,
+      "label_reason": "研究步态诊断；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.17463v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.17464",
+      "title": "Large Cognition Model: Towards Pretrained EEG Foundation Model",
+      "expected": false,
+      "label_reason": "研究脑电预训练；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.17464v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "该论文研究EEG基础模型的预训练与下游脑电任务泛化，实际测量的是认知状态解码、疾病分类等EEG表示学习效果，未涉及生成模型推理时的注意力、缓存、解码、量化、调度或硬件执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.17465",
+      "title": "Bridging Brain Signals and Language: A Deep Learning Approach to EEG-to-Text Decoding",
+      "expected": false,
+      "label_reason": "研究脑电文本解码；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.17465v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.19391",
+      "title": "Towards More Accurate Full-Atom Antibody Co-Design",
+      "expected": false,
+      "label_reason": "研究专项设计质量；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.19391v1"
+      ],
+      "found": true,
+      "version": "v1",
+      "relevant": false,
+      "analysis_status": "complete",
+      "error_type": null,
+      "program_reason": "论文研究抗体CDR序列与结构协同设计，属于蛋白质设计任务，未涉及生成模型推理时的注意力、缓存、解码、调度或硬件执行改动。",
+      "outcome": "rejected_irrelevant"
+    },
+    {
+      "identifier": "2502.19395",
+      "title": "Fast and Accurate Antibody Sequence Design via Structure Retrieval",
+      "expected": false,
+      "label_reason": "专项领域的检索与设计任务，未分离通用推理执行贡献。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.19395v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2502.19397",
+      "title": "Modelling Chemical Reaction Networks using Neural Ordinary Differential Equations",
+      "expected": false,
+      "label_reason": "研究反应网络建模；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2502.19397v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2503.04761",
+      "title": "Which Economic Tasks are Performed with AI? Evidence from Millions of Claude Conversations",
+      "expected": false,
+      "label_reason": "研究AI 使用行为分析；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2503.04761v1"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    },
+    {
+      "identifier": "2503.04763",
+      "title": "MiniF2F in Rocq: Automatic Translation Between Proof Assistants -- A Case Study",
+      "expected": false,
+      "label_reason": "研究证明助手间翻译；题名与摘要未提出生成模型推理的执行或资源改进。",
+      "label_provenance": [
+        "https://arxiv.org/abs/2503.04763v2"
+      ],
+      "found": false,
+      "version": null,
+      "relevant": null,
+      "analysis_status": "not_run",
+      "error_type": null,
+      "program_reason": null,
+      "outcome": "excluded_by_query"
+    }
+  ],
+  "analysis_attempts": 58,
+  "reused_analyses": 0
+}

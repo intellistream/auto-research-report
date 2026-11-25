@@ -47,11 +47,8 @@ def project_events(bundle: CollectionBundle, *, include_merged_activity: bool = 
             )
         )
     arxiv_requested = any(source.source_type == "arxiv" for source in bundle.request.sources)
-    complete = bundle.status == "complete" or (
-        bundle.complete_merge_discovery and not arxiv_requested
-    )
     return Snapshot(
-        collection_complete=complete,
+        collection_complete=bundle.status == "complete" or bundle.complete_merge_discovery,
         collection_notes=[
             *(note for note in github.collection_notes if note != _GITHUB_ONLY_NOTE),
             *(

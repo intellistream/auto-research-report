@@ -15,7 +15,7 @@ from decimal import Decimal
 from urllib.parse import urldefrag
 
 from sage_vllm_daily.review.profile import ReportProfile
-from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue
+from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue, card_paper
 
 _VALUE = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _LATEX_MULTIPLIER = r"(?:\$[ \t]*)?\\+times(?:[ \t]*\$)?"
@@ -26,7 +26,7 @@ _UNIT = (
     rf"[kmgt]i?b|bytes?|%|％|倍|{_LATEX_MULTIPLIER}|[x×]|qps|rps"
 )
 _NUMBER = re.compile(
-    rf"(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})\s*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
+    rf"(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})[\s\u200b\u2060]*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
     rf"|(?<![a-zA-Z0-9_.])(?P<bare>{_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
 )
@@ -244,6 +244,11 @@ _STATISTIC_LIST = re.compile(
     re.I,
 )
 _CELL_DELTA = re.compile(r"\s+\([+-]?\d+(?:\.\d+)?\s*[%％]\)\s*$")
+_RATE_WITH_RATIO = re.compile(
+    rf"(?P<rate>{_VALUE})\s+[×x]\s*\d+(?:\.\d+)?\s*%(?:\s*/\s*\d+(?:\.\d+)?\s*%)?",
+    re.I,
+)
+_SCALED_RATE_HEADER = re.compile(r"(?<![\w.])[KMG]\s*(?:tokens?|toks?|requests?)\s*/\s*s\b", re.I)
 _HEADER_SPAN = re.compile(r"\s*\[((?:rowspan|colspan)=\d+(?:,\s*(?:rowspan|colspan)=\d+)*)\]\s*$")
 
 
@@ -418,9 +423,21 @@ def _table_cells(text: str, profile: ReportProfile):
                 and re.fullmatch(r"main|this pr|before|after|baseline", header[column], re.I)
             ):
                 cell_metric, units = "throughput", {throughput_unit}
+            # Some original HTML result tables print a through­put reading and
+            # its relative comparison in one cell. Only the former follows the
+            # explicit rate unit in the header. A scaled header (K tokens/s)
+            # cannot supply the unscaled rate unit to a bare data cell.
+            rate_column = units in ({"tok/s"}, {"req/s"})
+            if rate_column and _SCALED_RATE_HEADER.search(header[column]):
+                units = set()
+                rate_column = False
+            if rate_column and (rate := _RATE_WITH_RATIO.fullmatch(cell)):
+                cell = rate["rate"]
             values = (
                 [part.strip() for part in cell.split("/")]
-                if (import_table and column) or (labelled_row and statistics)
+                if (import_table and column)
+                or (labelled_row and statistics)
+                or (rate_column and re.fullmatch(rf"{_VALUE}(?:\s*/\s*{_VALUE})+", cell))
                 else [cell.strip()]
             )
             if labelled_row and statistics and len(values) != statistics[0].count("/") + 1:
@@ -617,6 +634,25 @@ _CONDITIONS = {
         r"|默认[（(][^）)]+[）)]\s*(?:时|下)"
     ),
 }
+_PAPER_QUALITY = re.compile(
+    r"准确率|正确率|困惑度|音质|重建质量|验证损失|accuracy|perplexity|validation loss|"
+    r"\bfad(?:clap)?\b|\bvisqol\b|\bsi-sdr\b",
+    re.I,
+)
+_PAPER_RUNTIME = re.compile(
+    r"吞吐|时延|延迟|加速|提速|速度|耗时|每秒|显存|运行时间|"
+    r"latency|throughput|speed|runtime|memory|tokens/s",
+    re.I,
+)
+_PAPER_WORKLOAD = re.compile(
+    r"数据集|评测集|评估集|评价集|基准测试集|词元|样本|推理步|\bdatasets?\b|\binference steps?\b",
+    re.I,
+)
+_TESTED_ARCHITECTURES = re.compile(
+    r"\b(?:untrained |pretrained )?models? with (?P<models>[A-Za-z][A-Za-z0-9+.-]*"
+    r"(?:/[A-Za-z][A-Za-z0-9+.-]*)?) architecture",
+    re.I,
+)
 
 
 def _has_condition(text: str, name: str) -> bool:
@@ -1245,7 +1281,65 @@ def rule_review(
             if import_time
             else []
         )
+        paper = card_paper(card) is not None
+        quality_only = paper and _PAPER_QUALITY.search(label) and not _PAPER_RUNTIME.search(label)
+        quality_models = {
+            model
+            for item in card.evidence_items
+            if quality_only
+            and item.source_type == "arxiv_table"
+            and _PAPER_QUALITY.search(item.text)
+            for line in item.text.splitlines()
+            if "|" in line
+            and (model := line.split("|", 1)[0].strip())
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]+", model)
+            and model.casefold()
+            not in {"model", "method", "name", "algorithm", "codec", "baseline"}
+        }
+        tested_architectures = (
+            {
+                model
+                for source in items.values()
+                for match in _TESTED_ARCHITECTURES.finditer(source)
+                for model in match["models"].split("/")
+            }
+            if paper
+            else set()
+        )
+
+        def has_condition(text, name):
+            if (
+                paper
+                and name == "workload"
+                and any(_PAPER_WORKLOAD.search(s) and not _negated(s) for s in _sentences(text))
+            ):
+                return True
+            if name == "baseline" and len(quality_models) > 1:
+                present_models = {
+                    model
+                    for model in quality_models
+                    if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(model)}(?![A-Za-z0-9_-])", text)
+                }
+                if len(present_models) > 1 and any(
+                    re.search(
+                        rf"(?:优于|低于|高于|落后于)\s*[（(“「]?{re.escape(model)}(?![A-Za-z0-9_-])",
+                        text,
+                    )
+                    for model in present_models
+                ):
+                    return True
+            if name == "model" and any(
+                re.search(rf"(?<![A-Za-z0-9_-]){re.escape(model)}(?![A-Za-z0-9_-])", text)
+                for model in quality_models | tested_architectures
+            ):
+                return True
+            return _has_condition(text, name)
+
         for name in _CONDITIONS:
+            if name == "hardware" and quality_only:
+                # Score comparisons need the same models/data and metric. A
+                # missing GPU SKU does not invalidate an accuracy comparison.
+                continue
             if import_commands and (
                 name == "model"
                 or (name == "workload" and any(command in written for command in import_commands))
@@ -1311,11 +1405,11 @@ def rule_review(
                 present = _present(value) and any(
                     part.strip() and not _negated(part) for part in parts
                 )
-            if not present and not not_applicable and _has_condition(written, name):
+            if not present and not not_applicable and has_condition(written, name):
                 present = True
             if present:
                 continue
-            in_evidence = any(_has_condition(text, name) for text in items.values())
+            in_evidence = any(has_condition(text, name) for text in items.values())
             if condition_absence_confirmed(card, name):
                 disclosed = any(condition_is_undisclosed(t, name) for t in limitations)
                 add(
@@ -1336,7 +1430,11 @@ def rule_review(
                 "research" if in_evidence else "search",
                 None
                 if in_evidence
-                else f"PR diff 中 benchmark 脚本参数或论文实验设置：补查 {name}",
+                else (
+                    f"paper_tables paper_sections 主实验 benchmark 结果与实验设置：补查 {name}"
+                    if paper
+                    else f"PR diff 中 benchmark 脚本参数或论文实验设置：补查 {name}"
+                ),
             )
 
     for field, text, ids in claims:

@@ -593,6 +593,7 @@ class CollectionBundle(Contract):
     def complete_merge_discovery(self) -> bool:
         """A full merge cohort can survive failures fetching individual details."""
         source = next((s for s in self.request.sources if s.source_type == "github"), None)
+        complete_sources = {o.source_type for o in self.source_outcomes if o.status == "complete"}
         return (
             source is not None
             and source.discovery_scope == "merged"
@@ -601,9 +602,7 @@ class CollectionBundle(Contract):
                 and o.completed_scopes == o.planned_scopes == len(source.repositories)
                 for o in self.source_outcomes
             )
-            and all(
-                o.status == "complete" for o in self.source_outcomes if o.source_type != "github"
-            )
+            and all(s.source_type in complete_sources for s in self.request.sources if s != source)
         )
 
     @model_validator(mode="before")

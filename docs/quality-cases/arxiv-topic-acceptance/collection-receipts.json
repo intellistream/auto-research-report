@@ -1,0 +1,237 @@
+{
+  "archives": {
+    "2024-06-24/new/collect-f9560216f909": {
+      "manifest_sha256": "bcd895d746967d9f51e3f91a8721f91a0a2c8cf8ad10293ad71347a4ed12cec6",
+      "window": {
+        "start": "2024-06-23T16:00:00Z",
+        "end_exclusive": "2024-06-24T16:00:00Z",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "complete",
+      "records": 14,
+      "query_counts": [
+        2,
+        1,
+        8,
+        5,
+        4,
+        0
+      ],
+      "failures": [],
+      "seconds": 16.094,
+      "responses": 6,
+      "cache_hits": 0,
+      "query_matches": 20
+    },
+    "2024-06-24/v2/collect-aaaa810fd5a3": {
+      "manifest_sha256": "1279c578788e63bdc8a412a2a750c5dbe6971c9a1fb9319f720a2e009ae1b7aa",
+      "window": {
+        "start": "2024-06-23T16:00:00Z",
+        "end_exclusive": "2024-06-24T16:00:00Z",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "complete",
+      "records": 14,
+      "query_counts": [
+        2,
+        1,
+        8,
+        5,
+        4,
+        0,
+        0
+      ],
+      "failures": [],
+      "seconds": 3.022,
+      "responses": 7,
+      "cache_hits": 6,
+      "query_matches": 20
+    },
+    "2024-05-26/new/collect-f61f994dcee0": {
+      "manifest_sha256": "c6bb8d281ffedf063db36b6a9f7b299a8111be0c155b5708c7cb82f0b4317674",
+      "window": {
+        "start": "2024-05-25T16:00:00Z",
+        "end_exclusive": "2024-05-26T16:00:00Z",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "complete",
+      "records": 17,
+      "query_counts": [
+        2,
+        0,
+        9,
+        4,
+        6,
+        1
+      ],
+      "failures": [],
+      "seconds": 16.278,
+      "responses": 6,
+      "cache_hits": 0,
+      "query_matches": 22
+    },
+    "2024-05-26/v2/collect-a96dd5ed694a": {
+      "manifest_sha256": "cb1f2429dbd1d6f587114030a643b3f2766de4700a58382e73d42fc4db08d4b2",
+      "window": {
+        "start": "2024-05-25T16:00:00Z",
+        "end_exclusive": "2024-05-26T16:00:00Z",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "complete",
+      "records": 17,
+      "query_counts": [
+        2,
+        0,
+        9,
+        4,
+        6,
+        1,
+        2
+      ],
+      "failures": [],
+      "seconds": 3.039,
+      "responses": 7,
+      "cache_hits": 6,
+      "query_matches": 24
+    },
+    "2026-10-15/negative/collect-524a97513b83": {
+      "manifest_sha256": "f7a78aeb88440b1ace37ef8ffab2e65a2acf16e44f84a1372f71eab05c847e4b",
+      "window": {
+        "start": "2026-10-14T16:00:00Z",
+        "end_exclusive": "2026-10-15T16:00:00Z",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "complete",
+      "records": 11,
+      "query_counts": [
+        11
+      ],
+      "failures": [],
+      "seconds": 3.452,
+      "responses": 1,
+      "cache_hits": 0,
+      "query_matches": 11
+    },
+    "2024-04-16/pool/collect-85e6ca3fddc8": {
+      "manifest_sha256": "992c8a4563603061dc72c91f2585849846c0bfc84b86a3b7469131c321ae9799",
+      "window": {
+        "start": "2024-04-15T16:00:00Z",
+        "end_exclusive": "2024-04-16T16:00:00Z",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "complete",
+      "records": 131,
+      "query_counts": [
+        131
+      ],
+      "failures": [],
+      "seconds": 4.772,
+      "responses": 2,
+      "cache_hits": 0,
+      "query_matches": 131
+    },
+    "2024-04-16/base/collect-38c76da4cd69": {
+      "manifest_sha256": "3ac9e910c91a84c6824747b51520ba21b8105572ae900df7bd97bb6a321a0d60",
+      "window": {
+        "start": "2024-04-15T16:00:00Z",
+        "end_exclusive": "2024-04-16T16:00:00Z",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "complete",
+      "records": 20,
+      "query_counts": [
+        0,
+        0,
+        12,
+        5,
+        6
+      ],
+      "failures": [],
+      "seconds": 13.308,
+      "responses": 5,
+      "cache_hits": 0,
+      "query_matches": 23
+    },
+    "2024-04-16/v2/collect-3eae651e1b85": {
+      "manifest_sha256": "1e30b06c4235371d111c4db025b395738494278d8b43e764d076b8f67640aa50",
+      "window": {
+        "start": "2024-04-15T16:00:00Z",
+        "end_exclusive": "2024-04-16T16:00:00Z",
+        "timezone": "Asia/Shanghai"
+      },
+      "status": "complete",
+      "records": 22,
+      "query_counts": [
+        0,
+        0,
+        12,
+        5,
+        6,
+        3,
+        1
+      ],
+      "failures": [],
+      "seconds": 4.442,
+      "responses": 7,
+      "cache_hits": 5,
+      "query_matches": 27
+    },
+    "2024-04-16/bounded-budget/collect-92656ee3e5ae": {
+      "manifest_sha256": "d18bbbd06bfdd114429f13a33887ae92c7f0e219a2c52e4c4b69970656393ede",
+      "status": "failed",
+      "records": 0,
+      "failures": [
+        "request_budget"
+      ],
+      "query_status": [
+        "partial",
+        "pending",
+        "pending",
+        "pending",
+        "pending",
+        "pending",
+        "pending"
+      ],
+      "responses": 1
+    }
+  },
+  "seeds": {
+    "model": "deepseek-v4.1-flash",
+    "prompt_sha256": "746cd78cc7658f9147b9b8ce20d53366303eaa0858b318e82a7a5c0dc003ae5b",
+    "rows": {
+      "2407.00079": {
+        "title": "Mooncake",
+        "label": true,
+        "manifest_sha256": "1279c578788e63bdc8a412a2a750c5dbe6971c9a1fb9319f720a2e009ae1b7aa",
+        "status": "complete",
+        "found": true,
+        "candidates": 14,
+        "version": "v5",
+        "verdict": true,
+        "reason": "论文面向 LLM 在线服务，将 prefill 与 decoding 集群分离，并用 CPU/DRAM/SSD 构建 KVCache 分离缓存，同时由 KVCache 中心调度器在 SLO 约束下调度请求，直接改变推理执行与缓存资源管理。"
+      },
+      "2405.16444": {
+        "title": "CacheBlend",
+        "label": true,
+        "manifest_sha256": "cb1f2429dbd1d6f587114030a643b3f2766de4700a58382e73d42fc4db08d4b2",
+        "status": "complete",
+        "found": true,
+        "candidates": 17,
+        "version": "v3",
+        "verdict": true,
+        "reason": "论文针对 RAG 场景下 LLM 推理的 prefill 阶段，复用非前缀文本块的预计算 KV cache，并选择性重算少量 token 的 KV 值，直接改变推理时的缓存复用与注意力计算。"
+      },
+      "2610.21035": {
+        "title": "Caching Policies based on Object Sizes",
+        "label": false,
+        "manifest_sha256": "f7a78aeb88440b1ace37ef8ffab2e65a2acf16e44f84a1372f71eab05c847e4b",
+        "status": "complete",
+        "found": true,
+        "candidates": 11,
+        "version": "v1",
+        "verdict": false,
+        "reason": "该论文研究通用对象缓存中基于对象长度的淘汰策略与分段缓存混合策略，并给出 SIEVE 的工作集近似，未涉及生成模型推理的注意力、缓存、解码、调度或硬件执行。"
+      }
+    }
+  }
+}

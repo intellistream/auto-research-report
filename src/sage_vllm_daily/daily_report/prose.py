@@ -57,14 +57,41 @@ def unexplained_english(text):
     )
 
 
+def paper_result_names(text, sources):
+    # A numbered original paper table carries method names and metric labels.
+    # Keep those labels verbatim so the reader can identify the reported values.
+    # Generic English prose and names absent from the evidence still count.
+    table_labels = set()
+    tables = [source for source in sources if re.match(r"Table [1-9]\d*\r?\n", source)]
+    for source in tables:
+        for index, line in enumerate(line for line in source.splitlines() if "|" in line):
+            cells = line.split("|")
+            for cell in cells if index == 0 else cells[:1]:
+                label = re.sub(r"\s*(?:[↑↓]|\[colspan=[^\]]+\]).*$", "", cell).strip()
+                if _LATIN_TERM.fullmatch(label) and not label.islower():
+                    table_labels.add(label)
+    if tables:
+        # Mixed-case, acronyms and model identifier spellings can also occur in
+        # the prose around figures. Match complete literal tokens in the source.
+        declared = {name for source in sources for name in _LATIN_TERM.findall(source)}
+        table_labels.update(
+            name
+            for name in unexplained_english(text)
+            if name in declared
+            and name[0].isupper()
+            and (any(char.isupper() or char.isdecimal() for char in name[1:]) or "-" in name)
+        )
+    return table_labels
+
+
 def source_terms_readable(text, sources):
     """Allow a short list of literal source names in otherwise Chinese pending prose."""
     terms = unexplained_english(text)
     architectures = {term for term in terms if _ARCHITECTURE_NAME.fullmatch(term)}
-    other = set(terms) - architectures
     if not terms:
         return True
     sources = tuple(sources)
+    other = set(terms) - architectures - paper_result_names(text, sources)
     return (
         len(other) <= 2
         and re.search(r"[\u4e00-\u9fff]", text) is not None

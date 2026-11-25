@@ -20,6 +20,7 @@ from sage_vllm_daily.daily_report.observed_comparisons import (
 )
 from sage_vllm_daily.daily_report.prose import (
     PROSE_FIELDS,
+    paper_result_names,
     source_terms_readable,
     unexplained_english,
 )
@@ -480,7 +481,17 @@ def reader_field_issue(key, text, sources):
     ):
         return "写一个自然段。标题只用一个短语，去掉引号、标点和代码格式。"
     chinese = len(re.findall(r"[\u3400-\u9fff]", text))
-    latin = len(re.findall(r"[A-Za-z]", text))
+    labels = paper_result_names(text, sources)
+    remaining = (
+        re.sub(
+            r"(?<![A-Za-z0-9_.-])[A-Za-z][A-Za-z0-9_.-]*(?![A-Za-z0-9_.-])",
+            lambda match: "" if match[0] in labels else match[0],
+            text,
+        )
+        if labels
+        else text
+    )
+    latin = len(re.findall(r"[A-Za-z]", remaining))
     if (
         chinese < (5 if key == "title_zh" else 8)
         or latin > max(12, chinese)
@@ -1151,7 +1162,15 @@ def reader_placement_chapter(receipt, sources):
 
 
 def apply_reader_projection(
-    batch, originals, archived, writer, *, protect_benchmarks=True, audit=None
+    batch,
+    originals,
+    archived,
+    writer,
+    *,
+    protect_benchmarks=True,
+    audit=None,
+    isolate_paper_failures=False,
+    replayed_paper_failures=None,
 ):
     """Keep the upstream status and placement while replacing display prose only."""
     blockers = {}
@@ -1159,6 +1178,25 @@ def apply_reader_projection(
     def checked(content, card_id, record_id):
         card = originals.get(card_id)
         sources = reader_sources(card, archived.get(record_id, {}))
+        if isolate_paper_failures and content.chapter == "papers":
+            previous = (replayed_paper_failures or {}).get(card_id)
+            if previous is not None:
+                if previous["source_sha256"] != reader_source_hash(sources):
+                    raise ValueError("Deferred paper replay uses different evidence")
+                blockers[card_id] = previous
+                return None
+            try:
+                return check_fields(content, card_id, sources)
+            except (ReaderReviewProtocol, RelationAuditError) as error:
+                code = str(error)
+                blockers[card_id] = {
+                    "source_sha256": reader_source_hash(sources),
+                    "error_code": code if re.fullmatch(r"[a-z_]+", code) else type(error).__name__,
+                }
+                return None
+        return check_fields(content, card_id, sources)
+
+    def check_fields(content, card_id, sources):
         fields = {key: getattr(content, key) for key in FIELDS}
         benchmark = protected_benchmark(sources) if protect_benchmarks else None
         if benchmark and (
@@ -1200,6 +1238,8 @@ def apply_reader_projection(
         )
 
     from sage_vllm_daily.contracts.daily_report import ReportContent
+    from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
+    from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
 
     for raw in batch.cards:
         content = ReportContent.model_validate(raw["display_content"])
@@ -1209,6 +1249,8 @@ def apply_reader_projection(
             raw["display_content"] = updated.model_dump(mode="json")
     if batch.pending_in_body:
         for item in batch.pending_cards:
+            if item.source_type == "paper" and not batch.pending_papers_in_body:
+                continue
             record_id = item.work_id.replace("github:", "github:pull:", 1).replace("#", ":", 1)
             sources = reader_sources(originals.get(item.card_id), archived.get(record_id, {}))
             item.content = recover(item.content, item.card_id, sources)

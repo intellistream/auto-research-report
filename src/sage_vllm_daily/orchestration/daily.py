@@ -180,6 +180,7 @@ def run_pipeline(
         collection_path = run_collection(collection_request, collection_root, collector=collector)
     collection = None
     pr_candidates = None
+    paper_only = False
     if collection_path is not None:
         collection = replay_collection(collection_path)
         if collection.status != "complete" and not (
@@ -193,6 +194,11 @@ def run_pipeline(
                 f"Inspect the archive at {collection_path}"
             )
         snapshot = project_events(collection)
+        paper_only = all(source.source_type == "arxiv" for source in collection.request.sources)
+        if daily_report and direct_reader_writing and paper_only:
+            if collection.request.window != type(collection.request.window).for_day(day):
+                raise ValueError("Paper archive must match the full report day")
+            one_event_per_work = True
         if daily_report and any(
             source.source_type == "github" and source.discovery_scope == "merged"
             for source in collection.request.sources
@@ -229,8 +235,8 @@ def run_pipeline(
         source_digest = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
     if not snapshot.collection_complete:
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
-    if direct_reader_writing and pr_candidates is None:
-        raise ValueError("Direct reader writing requires a merged inventory")
+    if direct_reader_writing and pr_candidates is None and not paper_only:
+        raise ValueError("Direct reader writing requires a paper archive or a merged PR inventory")
     if synthetic:
         if any(event.provenance != "synthetic" for event in snapshot.events):
             raise ValueError("Snapshot provenance does not match demo/run mode")

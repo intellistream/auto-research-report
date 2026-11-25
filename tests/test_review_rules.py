@@ -12,6 +12,8 @@ from sage_vllm_daily.review import ReportProfile, extract_numbers, rule_review
 from sage_vllm_daily.review.loop import CompositeReviewer
 from sage_vllm_daily.review.rules import (
     _CONDITIONS,
+    _number_supported,
+    _table_cells,
     condition_absence_confirmed,
     condition_is_undisclosed,
 )
@@ -40,6 +42,32 @@ def missing_condition(card, name, *, full=True):
     )
     card.sources[0].scope = "full_text" if full else "selected_excerpt"
     return card
+
+
+def test_explicit_paper_rate_headers_keep_units_and_split_dual_references():
+    table = (
+        "Table 6\nTable 6: Training and inference rates.\n"
+        "Size | Training (K tokens/s) [colspan=2] | Inference (tokens/s) [colspan=2]\n"
+        "Size | Baseline | Proposed | Baseline/window | Proposed\n"
+        "2.8B | 396 | 295 ×74.5% | 151/164 | 133 ×87.9%/81.1%\n"
+    )
+    matched = {
+        (cell.value, cell.unit)
+        for row in _table_cells(table, ReportProfile())
+        for _, cell, _ in row
+        if cell.unit == "tok/s"
+    }
+    assert matched == {(151, "tok/s"), (164, "tok/s"), (133, "tok/s")}
+
+
+def test_latexml_zero_width_separator_preserves_original_compression_unit():
+    source = "The two codecs share a compression ratio of 64\u200bx."
+    original = extract_numbers(source)[0]
+    assert original.raw == "64\u200bx" and original.unit == "x"
+    claim = "两个方法都以 64x 压缩比运行。"
+    number = extract_numbers(claim)[0]
+    assert _number_supported(number, claim, [source], ReportProfile())
+    assert not _number_supported(number, claim, [source.replace("64", "32")], ReportProfile())
 
 
 @pytest.mark.parametrize("name", list(_CONDITIONS))

@@ -42,7 +42,7 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
                     paper.subject_id if isinstance(paper, PaperSubject) else paper.event_id
                 )
                 source_type = "paper"
-                work_id = "paper:" + paper.arxiv_id
+                work_id = "paper:" + paper.arxiv_id + (paper.version or "")
             else:
                 card_id = raw["card_id"] if "card_id" in raw else event["event_id"]
                 repository, number = event["repository"], event["pr_number"]
@@ -109,5 +109,13 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
         if displayed != expected:
             raise ValueError("Displayed PRs do not match the candidate outcomes")
     return sorted(
-        (c for c in result if batch.pending_in_body or not c.needs_review), key=lambda c: c.work_id
+        (
+            c
+            for c in result
+            if not c.needs_review
+            or (
+                batch.pending_in_body and (c.source_type != "paper" or batch.pending_papers_in_body)
+            )
+        ),
+        key=lambda c: c.work_id,
     )

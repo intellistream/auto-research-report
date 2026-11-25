@@ -1,0 +1,1211 @@
+{
+  "schema_version": "arxiv-topic-reference/1",
+  "window": {
+    "start": "2024-04-15T16:00:00Z",
+    "end_exclusive": "2024-04-16T16:00:00Z",
+    "timezone": "Asia/Shanghai"
+  },
+  "queries": [
+    "all:\"KV cache\"",
+    "all:\"LLM serving\"",
+    "all:\"attention\"",
+    "((ti:\"large language model\" OR ti:\"large language models\" OR abs:\"large models\" OR abs:\"LLM\" OR abs:\"LLMs\") AND (abs:\"inference\" OR abs:\"serving\" OR abs:\"accelerators\"))",
+    "((abs:\"inference\" OR abs:\"generation\" OR abs:\"synthesis\" OR abs:\"synthesize\") AND (abs:\"memory\" OR abs:\"throughput\" OR abs:\"real-time\" OR abs:\"real time\"))",
+    "(((abs:diffusion OR abs:diffusions OR abs:generative OR abs:autoencoder OR abs:sampler) AND (abs:\"sampling steps\" OR abs:\"single step\" OR abs:\"fast sampler\" OR abs:\"inference time\" OR abs:\"runtime efficiency\" OR abs:\"conditional sampling\" OR abs:\"decoding order\" OR abs:\"function evaluations\")) OR ((abs:\"state space models\" OR abs:Mamba) AND (abs:NPU OR abs:NPUs)) OR abs:\"edge language models\" OR ti:\"speculative decoding\" OR abs:\"speculative decoding\" OR abs:vLLM)",
+    "(((ti:compression OR ti:quantization OR ti:pruning) AND (ti:LLM OR ti:\"language model\" OR ti:\"language models\" OR abs:\"large language models\" OR abs:Transformer)) OR (ti:inference AND (ti:\"low precision\" OR ti:\"low bit widths\")) OR ((ti:MoE OR ti:\"mixture of experts\" OR abs:\"mixture of experts\") AND (ti:routing OR abs:\"inference\" OR abs:\"conditional computation\")) OR ti:\"conditional computation\")"
+  ],
+  "categories": [
+    "cs.DC",
+    "cs.LG",
+    "cs.PF"
+  ],
+  "inclusion_rule": "Directly studies LLM or generative-model inference, serving, attention computation or KV management; exclude application-only use of LLMs or Transformers and general object cache policies without a direct inference contribution.",
+  "provenance": [
+    "Independent category-only pool; titles, abstracts and originals labelled before opening topic IDs/model outputs.",
+    "Category-only capture manifest SHA256 992c8a4563603061dc72c91f2585849846c0bfc84b86a3b7469131c321ae9799"
+  ],
+  "label_status": "development",
+  "reviewed_by": "Codex Developer assessment; not human-reviewed",
+  "exhaustive": true,
+  "papers": [
+    {
+      "identifier": "2404.09896",
+      "title": "Accelerating Ensemble Error Bar Prediction with Single Models Fits",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09896v1"
+      ]
+    },
+    {
+      "identifier": "2404.09897",
+      "title": "Progressive Knowledge Graph Completion",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09897v1"
+      ]
+    },
+    {
+      "identifier": "2404.09916",
+      "title": "Comprehensive Library of Variational LSE Solvers",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09916v2"
+      ]
+    },
+    {
+      "identifier": "2404.09927",
+      "title": "Autonomous Path Planning for Intercostal Robotic Ultrasound Imaging Using Reinforcement Learning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09927v1"
+      ]
+    },
+    {
+      "identifier": "2404.09932",
+      "title": "Foundational Challenges in Assuring Alignment and Safety of Large Language Models",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09932v2"
+      ]
+    },
+    {
+      "identifier": "2404.09937",
+      "title": "Compression Represents Intelligence Linearly",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09937v2"
+      ]
+    },
+    {
+      "identifier": "2404.09946",
+      "title": "A Note on Loss Functions and Error Compounding in Model-based Reinforcement Learning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09946v1"
+      ]
+    },
+    {
+      "identifier": "2404.09953",
+      "title": "Classification Tree-based Active Learning: A Wrapper Approach",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09953v1"
+      ]
+    },
+    {
+      "identifier": "2404.09957",
+      "title": "How to build the best medical image segmentation algorithm using foundation models: a comprehensive empirical study with Segment Anything Model",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09957v3"
+      ]
+    },
+    {
+      "identifier": "2404.09962",
+      "title": "Invariant Subspace Decomposition",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09962v2"
+      ]
+    },
+    {
+      "identifier": "2404.09964",
+      "title": "Design and Analysis of Efficient Attention in Transformers for Social Group Activity Recognition",
+      "include": false,
+      "reason": "视觉识别模型的查询和注意力设计，主要为群体活动识别。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09964v1"
+      ]
+    },
+    {
+      "identifier": "2404.09967",
+      "title": "Ctrl-Adapter: An Efficient and Versatile Framework for Adapting Diverse Controls to Any Diffusion Model",
+      "include": false,
+      "reason": "正文图 2 将 GPU 小时明确归为训练时间；贡献是适配生成控制。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09967v2"
+      ]
+    },
+    {
+      "identifier": "2404.09995",
+      "title": "Taming Latent Diffusion Model for Neural Radiance Field Inpainting",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.09995v2"
+      ]
+    },
+    {
+      "identifier": "2404.10032",
+      "title": "Detecting AI Generated Text Based on NLP and Machine Learning Approaches",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10032v1"
+      ]
+    },
+    {
+      "identifier": "2404.10034",
+      "title": "A Realistic Protocol for Evaluation of Weakly Supervised Object Localization",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10034v3"
+      ]
+    },
+    {
+      "identifier": "2404.10044",
+      "title": "Variational quantum simulation: a case study for understanding warm starts",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10044v4"
+      ]
+    },
+    {
+      "identifier": "2404.10087",
+      "title": "cuFastTuckerPlus: A Stochastic Parallel Sparse FastTucker Decomposition Using GPU Tensor Cores",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10087v2"
+      ]
+    },
+    {
+      "identifier": "2404.10091",
+      "title": "Empowering Federated Learning with Implicit Gossiping: Mitigating Connection Unreliability Amidst Unknown and Arbitrary Dynamics",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10091v1"
+      ]
+    },
+    {
+      "identifier": "2404.10094",
+      "title": "Towards DNA-Encoded Library Generation with GFlowNets",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10094v1"
+      ]
+    },
+    {
+      "identifier": "2404.10097",
+      "title": "LegalPro-BERT: Classification of Legal Provisions by fine-tuning BERT Large Language Model",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10097v1"
+      ]
+    },
+    {
+      "identifier": "2404.10099",
+      "title": "Feature selection in linear SVMs via a hard cardinality constraint: a scalable SDP decomposition approach",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10099v2"
+      ]
+    },
+    {
+      "identifier": "2404.10107",
+      "title": "Design and Implementation of a Java-Based Client-Server Application",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10107v1"
+      ]
+    },
+    {
+      "identifier": "2404.10108",
+      "title": "GeoAI Reproducibility and Replicability: a computational and spatial perspective",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10108v2"
+      ]
+    },
+    {
+      "identifier": "2404.10110",
+      "title": "Communication-Efficient Hybrid Federated Learning for E-health with Horizontal and Vertical Data Partitioning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10110v1"
+      ]
+    },
+    {
+      "identifier": "2404.10115",
+      "title": "Multiple-Input Fourier Neural Operator (MIFNO) for source-dependent 3D elastodynamics",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10115v2"
+      ]
+    },
+    {
+      "identifier": "2404.10122",
+      "title": "Online Estimation via Offline Estimation: An Information-Theoretic Framework",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10122v1"
+      ]
+    },
+    {
+      "identifier": "2404.10124",
+      "title": "Epistemic Uncertainty Quantification For Pre-trained Neural Network",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10124v1"
+      ]
+    },
+    {
+      "identifier": "2404.10135",
+      "title": "Using Long Short-term Memory (LSTM) to merge precipitation data over mountainous area in Sierra Nevada",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10135v2"
+      ]
+    },
+    {
+      "identifier": "2404.10136",
+      "title": "Language Model Cascades: Token-level uncertainty and beyond",
+      "include": true,
+      "reason": "按 token 的不确定性判断是否切换到更大的语言模型，实验比较调用成本和正确率。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10136v1"
+      ]
+    },
+    {
+      "identifier": "2404.10148",
+      "title": "Node Similarities under Random Projections: Limits and Pathological Cases",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10148v2"
+      ]
+    },
+    {
+      "identifier": "2404.10151",
+      "title": "Distributing Context-Aware Shared Memory Data Structures: A Case Study on Singly-Linked Lists",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10151v3"
+      ]
+    },
+    {
+      "identifier": "2404.10155",
+      "title": "The Fault in our Stars: Quality Assessment of Code Generation Benchmarks",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10155v3"
+      ]
+    },
+    {
+      "identifier": "2404.10157",
+      "title": "Salient Object-Aware Background Generation using Text-Guided Diffusion Models",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10157v1"
+      ]
+    },
+    {
+      "identifier": "2404.10162",
+      "title": "Optimal Kernel Tuning Parameter Prediction using Deep Sequence Models",
+      "include": false,
+      "reason": "为 MIOpen 卷积内核搜索调参，未给出生成推理负载。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10162v1"
+      ]
+    },
+    {
+      "identifier": "2404.10163",
+      "title": "EyeFormer: Predicting Personalized Scanpaths with Transformer-Guided Reinforcement Learning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10163v2"
+      ]
+    },
+    {
+      "identifier": "2404.10166",
+      "title": "Self-Supervised Learning Featuring Small-Scale Image Dataset for Treatable Retinal Diseases Classification",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10166v1"
+      ]
+    },
+    {
+      "identifier": "2404.10176",
+      "title": "Multi-objective evolutionary GAN for tabular data synthesis",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10176v1"
+      ]
+    },
+    {
+      "identifier": "2404.10180",
+      "title": "Deferred NAM: Low-latency Top-K Context Injection via Deferred Context Encoding for Non-Streaming ASR",
+      "include": true,
+      "reason": "自动回归语音转写中把候选词筛选移到编码前，测量解码前的等待时间。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10180v2"
+      ]
+    },
+    {
+      "identifier": "2404.10188",
+      "title": "Smart Pilot Assignment for IoT in Massive MIMO Systems: A Path Towards Scalable IoT Infrastructure",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10188v1"
+      ]
+    },
+    {
+      "identifier": "2404.10201",
+      "title": "Private Vector Mean Estimation in the Shuffle Model: Optimal Rates Require Many Messages",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10201v2"
+      ]
+    },
+    {
+      "identifier": "2404.10202",
+      "title": "Towards a Novel Perspective on Adversarial Examples Driven by Frequency",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10202v1"
+      ]
+    },
+    {
+      "identifier": "2404.10204",
+      "title": "The Impact of Machine Learning on Society: An Analysis of Current Trends and Future Implications",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10204v1"
+      ]
+    },
+    {
+      "identifier": "2404.10207",
+      "title": "HELLINGER-UCB: A novel algorithm for stochastic multi-armed bandit problem and cold start problem in recommender system",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10207v1"
+      ]
+    },
+    {
+      "identifier": "2404.10209",
+      "title": "Demonstration of DB-GPT: Next Generation Data Interaction System Empowered by Large Language Models",
+      "include": false,
+      "reason": "数据交互工具使用现有 LLM，贡献为应用和隐私。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10209v3"
+      ]
+    },
+    {
+      "identifier": "2404.10211",
+      "title": "Anomaly Correction of Business Processes Using Transformer Autoencoder",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10211v1"
+      ]
+    },
+    {
+      "identifier": "2404.10220",
+      "title": "Closed-Loop Open-Vocabulary Mobile Manipulation with GPT-4V",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10220v2"
+      ]
+    },
+    {
+      "identifier": "2404.10226",
+      "title": "Find The Gap: Knowledge Base Reasoning For Visual Question Answering",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10226v1"
+      ]
+    },
+    {
+      "identifier": "2404.10228",
+      "title": "Two-Stage Stance Labeling: User-Hashtag Heuristics with Graph Neural Networks",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10228v2"
+      ]
+    },
+    {
+      "identifier": "2404.10242",
+      "title": "Masked Autoencoders for Microscopy are Scalable Learners of Cellular Biology",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10242v1"
+      ]
+    },
+    {
+      "identifier": "2404.10253",
+      "title": "Kilometer-Level Coupled Modeling Using 40 Million Cores: An Eight-Year Journey of Model Development",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10253v1"
+      ]
+    },
+    {
+      "identifier": "2404.10255",
+      "title": "Privacy-Enhanced Training-as-a-Service for On-Device Intelligence: Concept, Architectural Scheme, and Open Problems",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10255v3"
+      ]
+    },
+    {
+      "identifier": "2404.10259",
+      "title": "Uncovering Latent Arguments in Social Media Messaging by Employing LLMs-in-the-Loop Strategy",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10259v4"
+      ]
+    },
+    {
+      "identifier": "2404.10261",
+      "title": "Lighter, Better, Faster Multi-Source Domain Adaptation with Gaussian Mixture Models and Optimal Transport",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10261v3"
+      ]
+    },
+    {
+      "identifier": "2404.10270",
+      "title": "Accelerating Particle-in-Cell Monte Carlo Simulations with MPI, OpenMP/OpenACC and Asynchronous Multi-GPU Programming",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10270v4"
+      ]
+    },
+    {
+      "identifier": "2404.10271",
+      "title": "Social Choice Should Guide AI Alignment in Dealing with Diverse Human Feedback",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10271v2"
+      ]
+    },
+    {
+      "identifier": "2404.10274",
+      "title": "Sparse Attention Regression Network Based Soil Fertility Prediction With Ummaso",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10274v2"
+      ]
+    },
+    {
+      "identifier": "2404.10275",
+      "title": "OptiGrad: A Fair and more Efficient Price Elasticity Optimization via a Gradient Based Learning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10275v1"
+      ]
+    },
+    {
+      "identifier": "2404.10282",
+      "title": "Tripod: Three Complementary Inductive Biases for Disentangled Representation Learning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10282v2"
+      ]
+    },
+    {
+      "identifier": "2404.10296",
+      "title": "Interpolating neural network: A novel unification of machine learning and interpolation theory",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10296v5"
+      ]
+    },
+    {
+      "identifier": "2404.10299",
+      "title": "Clustering and Data Augmentation to Improve Accuracy of Sleep Assessment and Sleep Individuality Analysis",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10299v2"
+      ]
+    },
+    {
+      "identifier": "2404.10301",
+      "title": "Long-form music generation with latent diffusion",
+      "include": true,
+      "reason": "把扩散模型输入改用时间上显著下采样的音频 latent，直接减小模型处理的时间步数并支持更长音频。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10301v2"
+      ]
+    },
+    {
+      "identifier": "2404.10304",
+      "title": "LLM-Powered Test Case Generation for Detecting Bugs in Plausible Programs",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10304v2"
+      ]
+    },
+    {
+      "identifier": "2404.10308",
+      "title": "Hierarchical Context Merging: Better Long Context Understanding for Pre-trained LLMs",
+      "include": true,
+      "reason": "长上下文 LLM 将相邻上下文块逐层合并并减少 token，改执行次序降低内存需求。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10308v1"
+      ]
+    },
+    {
+      "identifier": "2404.10310",
+      "title": "Wireless Earphone-based Real-Time Monitoring of Breathing Exercises: A Deep Learning Approach",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10310v1"
+      ]
+    },
+    {
+      "identifier": "2404.10314",
+      "title": "Awareness of uncertainty in classification using a multivariate model and multi-views",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10314v1"
+      ]
+    },
+    {
+      "identifier": "2404.10319",
+      "title": "Application of Deep Learning Methods to Processing of Noisy Medical Video Data",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10319v1"
+      ]
+    },
+    {
+      "identifier": "2404.10320",
+      "title": "CARE to Compare: A real-world dataset for anomaly detection in wind turbine data",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10320v2"
+      ]
+    },
+    {
+      "identifier": "2404.10324",
+      "title": "Graph neural network-based surrogate modelling for real-time hydraulic prediction of urban drainage networks",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10324v2"
+      ]
+    },
+    {
+      "identifier": "2404.10341",
+      "title": "Asset management, condition monitoring and Digital Twins: damage detection and virtual inspection on a reinforced concrete bridge",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10341v1"
+      ]
+    },
+    {
+      "identifier": "2404.10351",
+      "title": "On the Use of Relative Validity Indices for Comparing Clustering Approaches",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10351v2"
+      ]
+    },
+    {
+      "identifier": "2404.10353",
+      "title": "Rethinking the Graph Polynomial Filter via Positive and Negative Coupling Analysis",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10353v1"
+      ]
+    },
+    {
+      "identifier": "2404.10354",
+      "title": "Physical formula enhanced multi-task learning for pharmacokinetics prediction",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10354v1"
+      ]
+    },
+    {
+      "identifier": "2404.10356",
+      "title": "Generating Counterfactual Trajectories with Latent Diffusion Models for Concept Discovery",
+      "include": true,
+      "reason": "原文明示资源变化在生成反事实的步骤，报告与先前方法的质量和计算资源对照。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10356v2"
+      ]
+    },
+    {
+      "identifier": "2404.10363",
+      "title": "A Survey on Data-Driven Fault Diagnostic Techniques for Marine Diesel Engines",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10363v1"
+      ]
+    },
+    {
+      "identifier": "2404.10365",
+      "title": "Learning Wireless Data Knowledge Graph for Green Intelligent Communications: Methodology and Experiments",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10365v1"
+      ]
+    },
+    {
+      "identifier": "2404.10370",
+      "title": "Know Yourself Better: Diverse Object-Related Features Improve Open Set Recognition",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10370v4"
+      ]
+    },
+    {
+      "identifier": "2404.10378",
+      "title": "Second Edition FRCSyn Challenge at CVPR 2024: Face Recognition Challenge in the Era of Synthetic Data",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10378v1"
+      ]
+    },
+    {
+      "identifier": "2404.10386",
+      "title": "I/O in Machine Learning Applications on HPC Systems: A 360-degree Survey",
+      "include": false,
+      "reason": "HPC 存储通用综述，摘要未列出生成推理专门贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10386v3"
+      ]
+    },
+    {
+      "identifier": "2404.10389",
+      "title": "Paving the Way to Hybrid Quantum-Classical Scientific Workflows",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10389v1"
+      ]
+    },
+    {
+      "identifier": "2404.10393",
+      "title": "Offline Trajectory Optimization for Offline Reinforcement Learning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10393v2"
+      ]
+    },
+    {
+      "identifier": "2404.10401",
+      "title": "A Phone-based Distributed Ambient Temperature Measurement System with An Efficient Label-free Automated Training Strategy",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10401v2"
+      ]
+    },
+    {
+      "identifier": "2404.10405",
+      "title": "Integration of Self-Supervised BYOL in Semi-Supervised Medical Image Recognition",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10405v1"
+      ]
+    },
+    {
+      "identifier": "2404.10413",
+      "title": "VDTuner: Automated Performance Tuning for Vector Data Management Systems",
+      "include": false,
+      "reason": "优化的是向量数据库索引调参，不是生成服务。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10413v1"
+      ]
+    },
+    {
+      "identifier": "2404.10420",
+      "title": "AudioProtoPNet: An interpretable deep learning model for bird sound classification",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10420v3"
+      ]
+    },
+    {
+      "identifier": "2404.10433",
+      "title": "Explainable concept mappings of MRI: Revealing the mechanisms underlying deep learning-based brain disease classification",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10433v1"
+      ]
+    },
+    {
+      "identifier": "2404.10436",
+      "title": "Tree Bandits for Generative Bayes",
+      "include": false,
+      "reason": "改进贝叶斯后验近似的模拟采样，并应用到分类。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10436v1"
+      ]
+    },
+    {
+      "identifier": "2404.10443",
+      "title": "AGHINT: Attribute-Guided Representation Learning on Heterogeneous Information Networks with Transformer",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10443v1"
+      ]
+    },
+    {
+      "identifier": "2404.10444",
+      "title": "Semi-supervised Fréchet Regression",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10444v1"
+      ]
+    },
+    {
+      "identifier": "2404.10445",
+      "title": "SparseDM: Toward Sparse Efficient Diffusion Models",
+      "include": true,
+      "reason": "在扩散模型推理时开启稀疏掩码，报告 MAC 和 GPU 加速数据。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10445v4"
+      ]
+    },
+    {
+      "identifier": "2404.10450",
+      "title": "Graph Neural Networks for Protein-Protein Interactions -- A Short Survey",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10450v1"
+      ]
+    },
+    {
+      "identifier": "2404.10457",
+      "title": "Revealing data leakage in protein interaction benchmarks",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10457v1"
+      ]
+    },
+    {
+      "identifier": "2404.10458",
+      "title": "Advancing Long-Term Multi-Energy Load Forecasting with Patchformer: A Patch and Transformer-Based Approach",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10458v1"
+      ]
+    },
+    {
+      "identifier": "2404.10472",
+      "title": "Machine Learning Based Optimization Workflow for Tuning Numerical Settings of Differential Equation Solvers for Boundary Value Problems",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10472v1"
+      ]
+    },
+    {
+      "identifier": "2404.10474",
+      "title": "Toward a Realistic Benchmark for Out-of-Distribution Detection",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10474v1"
+      ]
+    },
+    {
+      "identifier": "2404.10481",
+      "title": "BayesJudge: Bayesian Kernel Language Modelling with Confidence Uncertainty in Legal Judgment Prediction",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10481v1"
+      ]
+    },
+    {
+      "identifier": "2404.10483",
+      "title": "From Uncertainty to Trust: Kernel Dropout for AI-Powered Medical Predictions",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10483v2"
+      ]
+    },
+    {
+      "identifier": "2404.10491",
+      "title": "BoLD: Fast and Cheap Dispute Resolution",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10491v1"
+      ]
+    },
+    {
+      "identifier": "2404.10494",
+      "title": "BDAN: Mitigating Temporal Difference Across Electrodes in Cross-Subject Motor Imagery Classification via Generative Bridging Domain",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10494v1"
+      ]
+    },
+    {
+      "identifier": "2404.10498",
+      "title": "LAECIPS: Large Vision Model Assisted Adaptive Edge-Cloud Collaboration for IoT-based Embodied Intelligence System",
+      "include": false,
+      "reason": "测视觉分割系统的端云协作，未改变生成或语言模型执行。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10498v2"
+      ]
+    },
+    {
+      "identifier": "2404.10501",
+      "title": "Self-Supervised Visual Preference Alignment",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10501v2"
+      ]
+    },
+    {
+      "identifier": "2404.10512",
+      "title": "Four-hour thunderstorm nowcasting using a deep diffusion model of satellite data",
+      "include": false,
+      "reason": "用扩散模型做天气临近预报，实验比较预报质量。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10512v5"
+      ]
+    },
+    {
+      "identifier": "2404.10513",
+      "title": "CoTAR: Chain-of-Thought Attribution Reasoning with Multi-level Granularity",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10513v2"
+      ]
+    },
+    {
+      "identifier": "2404.10536",
+      "title": "Benchmarking Machine Learning Applications on Heterogeneous Architecture using Reframe",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10536v2"
+      ]
+    },
+    {
+      "identifier": "2404.10546",
+      "title": "Warm-Start Variational Quantum Policy Iteration",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10546v2"
+      ]
+    },
+    {
+      "identifier": "2404.10547",
+      "title": "A/B testing under Interference with Partial Network Information",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10547v1"
+      ]
+    },
+    {
+      "identifier": "2404.10548",
+      "title": "Classification of Prostate Cancer in 3D Magnetic Resonance Imaging Data based on Convolutional Neural Networks",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10548v1"
+      ]
+    },
+    {
+      "identifier": "2404.10550",
+      "title": "Analytical Approximation of the ELBO Gradient in the Context of the Clutter Problem",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10550v3"
+      ]
+    },
+    {
+      "identifier": "2404.10561",
+      "title": "HiGraphDTI: Hierarchical Graph Representation Learning for Drug-Target Interaction Prediction",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10561v1"
+      ]
+    },
+    {
+      "identifier": "2404.10574",
+      "title": "Uncertainty-guided Open-Set Source-Free Unsupervised Domain Adaptation with Target-private Class Segregation",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10574v1"
+      ]
+    },
+    {
+      "identifier": "2404.10575",
+      "title": "EMC$^2$: Efficient MCMC Negative Sampling for Contrastive Learning with Global Convergence",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10575v1"
+      ]
+    },
+    {
+      "identifier": "2404.10580",
+      "title": "Data-driven subgrouping of patient trajectories with chronic diseases: Evidence from low back pain",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10580v1"
+      ]
+    },
+    {
+      "identifier": "2404.10588",
+      "title": "Do Counterfactual Examples Complicate Adversarial Training?",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10588v2"
+      ]
+    },
+    {
+      "identifier": "2404.10600",
+      "title": "Intra-operative tumour margin evaluation in breast-conserving surgery with deep learning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10600v1"
+      ]
+    },
+    {
+      "identifier": "2404.10618",
+      "title": "Private Attribute Inference from Images with Vision-Language Models",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10618v2"
+      ]
+    },
+    {
+      "identifier": "2404.10620",
+      "title": "PyTorchGeoNodes: Enabling Differentiable Shape Programs for 3D Shape Reconstruction",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10620v2"
+      ]
+    },
+    {
+      "identifier": "2404.10630",
+      "title": "HLAT: High-quality Large Language Model Pre-trained on AWS Trainium",
+      "include": false,
+      "reason": "AWS Trainium 上的模型训练性能与训练成本。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10630v2"
+      ]
+    },
+    {
+      "identifier": "2404.10641",
+      "title": "A Cloud Resources Portfolio Optimization Business Model -- From Theory to Practice",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10641v1"
+      ]
+    },
+    {
+      "identifier": "2404.10642",
+      "title": "Self-playing Adversarial Language Game Enhances LLM Reasoning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10642v3"
+      ]
+    },
+    {
+      "identifier": "2404.10645",
+      "title": "Continuous Control Reinforcement Learning: Distributed Distributional DrQ Algorithms",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10645v1"
+      ]
+    },
+    {
+      "identifier": "2404.10662",
+      "title": "Continual Offline Reinforcement Learning via Diffusion-based Dual Generative Replay",
+      "include": false,
+      "reason": "用扩散模型生成强化学习的回放样本。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10662v2"
+      ]
+    },
+    {
+      "identifier": "2404.10664",
+      "title": "Assessing The Impact of CNN Auto Encoder-Based Image Denoising on Image Classification Tasks",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10664v2"
+      ]
+    },
+    {
+      "identifier": "2404.10678",
+      "title": "Automating REST API Postman Test Cases Using LLM",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10678v1"
+      ]
+    },
+    {
+      "identifier": "2404.10800",
+      "title": "Integrating Graph Neural Networks with Scattering Transform for Anomaly Detection",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.10800v3"
+      ]
+    },
+    {
+      "identifier": "2404.12404",
+      "title": "EPIC: Effective Prompting for Imbalanced-Class Data Synthesis in Tabular Data Classification via Large Language Models",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.12404v4"
+      ]
+    },
+    {
+      "identifier": "2404.12406",
+      "title": "Lowering PyTorch's Memory Consumption for Selective Differentiation",
+      "include": false,
+      "reason": "减少自动微分存储，作用于梯度与训练环节。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.12406v2"
+      ]
+    },
+    {
+      "identifier": "2404.13077",
+      "title": "Improving the Capabilities of Large Language Model Based Marketing Analytics Copilots With Semantic Search And Fine-Tuning",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.13077v1"
+      ]
+    },
+    {
+      "identifier": "2404.13078",
+      "title": "Empowering Interdisciplinary Research with BERT-Based Models: An Approach Through SciBERT-CNN with Topic Modeling",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.13078v2"
+      ]
+    },
+    {
+      "identifier": "2404.13079",
+      "title": "Relational Graph Convolutional Networks for Sentiment Analysis",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.13079v1"
+      ]
+    },
+    {
+      "identifier": "2404.15834",
+      "title": "FEDSTR: Money-In AI-Out | A Decentralized Marketplace for Federated Learning and LLM Training on the NOSTR Protocol",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2404.15834v2"
+      ]
+    },
+    {
+      "identifier": "2405.05145",
+      "title": "Conformal Semantic Image Segmentation: Post-hoc Quantification of Predictive Uncertainty",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2405.05145v1"
+      ]
+    },
+    {
+      "identifier": "2407.00004",
+      "title": "Multi-objective generative AI for designing novel brain-targeting small molecules",
+      "include": false,
+      "reason": "题名及摘要未给出 LLM 或生成模型推理执行、资源或服务贡献。",
+      "provenance": [
+        "https://arxiv.org/abs/2407.00004v1"
+      ]
+    }
+  ]
+}

@@ -468,12 +468,19 @@ class EvidenceCard(ReviewState):
         if not isinstance(self.event, (PaperEvent, PaperSubject)):
             return self
         problem = self.analysis.problem.strip()
+        mechanism = self.analysis.mechanism.strip()
+        if (
+            not self.analysis.relevant
+            and not problem
+            and not mechanism
+            and self.analysis.performance_summary is None
+        ):
+            return self
         if re.search(r"[?？]", problem) or re.search(
             r"(?:^|[，。；、\s])(?:如何|怎样|怎么|是否|为何|为什么|能否|何种|哪些)",
             problem,
         ):
             raise ValueError("Paper problem must be a declarative statement, not a question")
-        mechanism = self.analysis.mechanism.strip()
         if not re.match(r"^Key idea：\S", mechanism):
             raise ValueError("Paper mechanism must start with 'Key idea：'")
         if not re.search(r"\nDesign：\s*\n1[.、]\s*\S", mechanism):

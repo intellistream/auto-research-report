@@ -86,15 +86,19 @@ def main():
         "schemas_sha256": hashlib.sha256(Path(schemas.__file__).read_bytes()).hexdigest(),
         "policy": "abstract-relevance/1",
     }
-    report = run_topic_audit(
-        reference,
-        args.output,
-        collect=collect,
-        analyze=analyze,
-        model_identity=model_identity,
-        max_papers=args.max_papers,
-        resume=args.resume_from,
-    )
+    try:
+        report = run_topic_audit(
+            reference,
+            args.output,
+            collect=collect,
+            analyze=analyze,
+            model_identity=model_identity,
+            max_papers=args.max_papers,
+            resume=args.resume_from,
+        )
+    finally:
+        if agent.trace.records and args.output.is_dir():
+            agent.trace.write_jsonl(args.output / "model.trace.jsonl")
     print(
         {
             key: report[key]

@@ -4,6 +4,7 @@ from sage_vllm_daily.review.loop import (
     _search_round,
 )
 from sage_vllm_daily.runtime.card import _AgentNode, _finish_round
+from sage_vllm_daily.schemas import card_paper
 
 
 class SearchAgentNode(_AgentNode):
@@ -35,8 +36,17 @@ class SearchAgentNode(_AgentNode):
                 message.empty_searches,
                 message.record,
             )
-            if self.targeted_rework and any(
-                not row["found"] for row in message.record["search_outcomes"]
+            new_paper_text = card_paper(message.card) is not None and any(
+                row["source_type"] in {"arxiv_table", "arxiv_section"}
+                for row in message.record["added_evidence"]
+            )
+            # One new experiment passage can answer several issues. Only the
+            # re-analysis and the subsequent independent review can establish
+            # whether a missing setup or comparison is supported.
+            if (
+                self.targeted_rework
+                and not new_paper_text
+                and any(not row["found"] for row in message.record["search_outcomes"])
             ):
                 reason = "no_new_evidence: targeted search did not resolve every blocking gap"
             if reason is not None:

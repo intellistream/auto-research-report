@@ -12,6 +12,73 @@ def paper_relation_findings(fields, sources):
     method = fields["optimization"]
     effect = fields["effects_and_limits"]
     issues = {}
+    for text in sources.values():
+        paired_hardware = re.search(
+            r"single[- ]node experiments were (?:conducted|performed).*?\bNVIDIA\s+"
+            r"(?P<single>[A-Z]+\d+[A-Z]*)\b.*?"
+            r"multi[- ]node experiments were (?:conducted|performed).*?\bNVIDIA\s+"
+            r"(?P<multi>[A-Z]+\d+[A-Z]*)\b",
+            text,
+            re.I | re.S,
+        )
+        if (
+            paired_hardware
+            and paired_hardware["single"] != paired_hardware["multi"]
+            and re.search(r"单节点|单机", effect)
+            and re.search(r"双节点|多节点|双机|多机|跨机", effect)
+            and re.search(r"加速|提速|吞吐|时延|耗时", effect)
+        ):
+            comparisons = (
+                (r"单节点|单机", paired_hardware["single"]),
+                (r"双节点|多节点|双机|多机|跨机", paired_hardware["multi"]),
+            )
+            if any(
+                not re.search(
+                    rf"(?:{name})[^，。；]{{0,24}}(?:\b|\dx){device}\b",
+                    effect,
+                    re.I | re.ASCII,
+                )
+                for name, device in comparisons
+            ):
+                issues["comparison"] = (
+                    f"论文分别在 {paired_hardware['single']} 和 {paired_hardware['multi']} 上测量，"
+                    "请将不同设备配置与单机、跨机读数分别配对。"
+                )
+        if not re.search(r"(?im)^Table \d+: .*inference speed comparison between .* and ", text):
+            continue
+        # A complete model comparison cannot by itself measure the effect of
+        # reusing one part of the computation. A component-level ablation may.
+        local_cache = r"缓存|复用|\bcach\w*\b|\breus\w*\b"
+        if (
+            re.search(local_cache, fields.get("title_zh", ""), re.I)
+            and re.search(local_cache, method, re.I)
+            and re.search(
+                r"(?:缓存|复用)[^。；，]{0,20}(?:后|使|让|带来|减少)|"
+                r"(?:benefit|improvement|speedup)\s+(?:of|from)\s+(?:reus|cach)",
+                effect,
+                re.I,
+            )
+            and not re.search(
+                r"\b(?:with(?:out)? cach(?:e|ing)|cach(?:e|ing) ablation|reus(?:e|ing) ablation)\b",
+                source,
+                re.I,
+            )
+        ):
+            issues["attribution"] = (
+                "引用表比较的是两个完整模型的推理速度；没有单独测量缓存或复用的收益。"
+            )
+        ratios = [
+            float(match[1])
+            for line in text.splitlines()
+            if re.match(r"^\s*\d+(?:\.\d+)?\s*[BM]\s*\|", line, re.I)
+            and (match := re.search(r"[×x]\s*(\d+(?:\.\d+)?)%", line.split("|")[-1]))
+        ]
+        if (
+            len(ratios) >= 3
+            and any(later < earlier for earlier, later in zip(ratios, ratios[1:]))
+            and re.search(r"(?:规模|模型)越大[^。；]{0,14}(?:差距|开销|损失)越小", effect)
+        ):
+            issues["comparison"] = "原表中至少有相邻两档的相对差距扩大。可写总体趋势，并保留例外。"
     if re.search(
         r"second WGMMA operation of iteration j.*overlapped with softmax.*iteration j\s*\+\s*1",
         source,

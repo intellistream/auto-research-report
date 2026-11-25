@@ -48,9 +48,10 @@ def collection_request_for_run(args):
             "--performance-candidates requires --collect --repository and a positive limit"
         )
     query = getattr(args, "query", None)
+    arxiv_inference = getattr(args, "arxiv_inference", False)
     if not getattr(args, "collect", False):
-        if args.repository or args.keyword or query or args.category:
-            raise ValueError("--repository, --keyword, --query and --category require --collect")
+        if args.repository or args.keyword or query or args.category or arxiv_inference:
+            raise ValueError("Source options require --collect")
         return None
     sources = []
     if args.repository:
@@ -68,12 +69,14 @@ def collection_request_for_run(args):
                 ),
             )
         )
-    if args.category and not (args.keyword or query):
-        raise ValueError("--category requires --keyword or --query")
-    if args.keyword or query:
-        sources.append(arxiv_source_from_options(args.keyword, query, args.category))
+    if args.category and not (args.keyword or query or arxiv_inference):
+        raise ValueError("--category requires --keyword, --query or --arxiv-inference")
+    if args.keyword or query or arxiv_inference:
+        sources.append(
+            arxiv_source_from_options(args.keyword, query, args.category, inference=arxiv_inference)
+        )
     if not sources:
-        raise ValueError("--collect requires --repository, --keyword or --query")
+        raise ValueError("--collect requires --repository, --keyword, --query or --arxiv-inference")
     return RetrievalRequest(
         window=Window.for_day(args.date),
         sources=sources,
@@ -122,6 +125,9 @@ def main() -> int:
     )
     live.add_argument("--keyword", action="append", help='arXiv phrase; encoded as all:"..."')
     live.add_argument("--query", action="append", help="arXiv API query expression, repeatable")
+    live.add_argument(
+        "--arxiv-inference", action="store_true", help="Collect daily inference-performance papers"
+    )
     live.add_argument("--category", action="append", help="arXiv category, repeatable")
     live.add_argument(
         "--performance-candidates",
@@ -350,12 +356,13 @@ def main() -> int:
     if args.daily_report:
         import json
 
-        status = json.loads((report_path.parent / "manifest.json").read_text(encoding="utf-8"))[
-            "status"
-        ]
+        manifest = json.loads((report_path.parent / "manifest.json").read_text(encoding="utf-8"))
+        status = manifest["status"]
         if status == "no_cards":
             print(f"No eligible cards; coverage and pending diagnostics: {report_path.parent}")
             return 0
+        if status in {"partial_draft", "complete_with_pending"}:
+            print(f"Partial draft; unresolved items and coverage: {report_path.parent}")
     print(f"Draft ready for review: {report_path}")
     if args.daily_report:
         print(f"Word draft: {report_path.with_suffix('.docx')}")

@@ -17,6 +17,7 @@ from sage_vllm_daily.reporting import ReportProfile, compose_report, is_relevant
 from sage_vllm_daily.retrieval.contracts import ReportSelection
 from sage_vllm_daily.schemas import (
     EvidenceCard,
+    PaperEvent,
     PullRequestSubject,
     card_paper,
     card_pull_request,
@@ -45,7 +46,7 @@ _TITLE_CHAPTERS = (
 _EFFECTS_REVIEW_PENDING = "现有结果与适用条件仍待核对。"
 
 
-def pending_display_card(*, card=None, candidate=None, failure=None):
+def pending_display_card(*, card=None, candidate=None, failure=None, paper_event=None):
     """Display available facts without turning a draft into a review receipt."""
     assignment = (
         card.report_section if card is not None else getattr(failure, "report_section", None)
@@ -76,19 +77,28 @@ def pending_display_card(*, card=None, candidate=None, failure=None):
     else:
         source_type, chapter = "paper", "papers"
         location_basis = "delivered_chapter"
-        paper = card_paper(card)
+        paper = (paper_event.arxiv_id, paper_event.version) if paper_event else card_paper(card)
         if paper is None:
             raise ValueError("Pending non-PR card has no paper identity")
         identifier, version = paper
-        if isinstance(card, EvidenceCard):
+        if paper_event:
+            title = paper_event.title
+            url = str(paper_event.url)
+        elif isinstance(card, EvidenceCard):
             title = card.event.title
             url = str(card.event.url)
         else:
             title = card.title
             url = str(card.origin.url)
-        work_id = "paper:" + identifier + version
+        work_id = "paper:" + identifier + (version or "")
         source = {"label": "论文原文", "url": url}
-    card_id = card.card_id if card is not None else candidate.event_id or work_id
+    card_id = (
+        card.card_id
+        if card is not None
+        else failure.event_id
+        if paper_event
+        else candidate.event_id or work_id
+    )
     problem, method, effect, limits = "", "", "", []
     if isinstance(card, EvidenceCard):
         problem, method = card.analysis.problem, card.analysis.mechanism
@@ -761,6 +771,9 @@ def production_input(
     # Raw collection notes remain in the selection and diagnostics artifacts.
     outcomes = None
     drafts = []
+    paper_failures = {
+        failure_id for failure_id, event in failed_events if isinstance(event, PaperEvent)
+    }
     if pr_candidates is not None:
         if allow_legacy_analysis:
             raise ValueError("Merged inventory requires the strict writing handoff")
@@ -769,7 +782,7 @@ def production_input(
             cards,
             selected,
             delivered,
-            analysis_failures,
+            [failure for failure in analysis_failures if failure.event_id not in paper_failures],
             body_decisions if select_body else None,
         )
         failed = {failure.event_id: failure for failure in analysis_failures}
@@ -782,37 +795,42 @@ def production_input(
             for row in outcomes
             if row.status == "pending"
         ]
-    elif not allow_legacy_analysis:
+    if not allow_legacy_analysis:
         # The structured report keeps each rejected event for diagnosis. A readable
         # daily report prints each PR once, preferring the selected event of its chain.
         by_work = {}
         for entry in selected.pending_entries:
+            if pr_candidates is not None and card_pull_request(by_id[entry.card_id]):
+                continue  # Already represented by its merged inventory row.
             draft = pending_display_card(card=by_id[entry.card_id])
             if draft.work_id not in by_work or entry.card_id in selected.event_chains:
                 by_work[draft.work_id] = draft
         failed = {failure.event_id: failure for failure in analysis_failures}
-        for event in failed_events:
-            draft = pending_display_card(
-                candidate=PRCandidate(
-                    repository=event.repository,
-                    pr_number=event.pr_number,
-                    title=event.title,
-                    event_id=event.event_id,
-                ),
-                failure=failed[event.event_id],
-            )
+        for failure_id, event in failed_events:
+            if isinstance(event, PaperEvent):
+                draft = pending_display_card(paper_event=event, failure=failed[failure_id])
+            else:
+                draft = pending_display_card(
+                    candidate=PRCandidate(
+                        repository=event.repository,
+                        pr_number=event.pr_number,
+                        title=event.title,
+                        event_id=event.event_id,
+                    ),
+                    failure=failed[failure_id],
+                )
             by_work.setdefault(draft.work_id, draft)
         # An independently rejected non-relevant event can refer to a work that
         # already has a selected, verified entry. Its issue stays in diagnostics.
         delivered_prs = {card_pull_request(by_id[item["card_id"]]) for item in delivered}
         delivered_papers = {
-            item["origin"]["identifier"]
-            for item in delivered
-            if item.get("origin", {}).get("kind") == "paper"
+            paper for item in delivered if (paper := card_paper(by_id[item["card_id"]]))
         }
         delivered_work = {f"github:{repo}#{number}" for repo, number in delivered_prs - {None}}
-        delivered_work.update("paper:" + identifier for identifier in delivered_papers)
-        drafts = [draft for work_id, draft in by_work.items() if work_id not in delivered_work]
+        delivered_work.update(
+            "paper:" + identifier + version for identifier, version in delivered_papers
+        )
+        drafts.extend(draft for work_id, draft in by_work.items() if work_id not in delivered_work)
     if reader_view and polish_entry and edit_pending:
         from sage_vllm_daily.daily_report.prose import (
             PLAIN_FIELDS,
@@ -897,6 +915,8 @@ def production_input(
             cards=delivered,
             pr_outcomes=outcomes,
             pending_cards=drafts,
+            pending_papers_in_body=not direct_reader_writing
+            or not any(draft.source_type == "paper" for draft in drafts),
         ),
         polish_title,
     ), selected
