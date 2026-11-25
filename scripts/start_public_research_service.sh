@@ -15,6 +15,8 @@ publisher_root="$service_root/publisher"
 tunnel_logs="$service_root/logs/tunnel"
 tunnel_home="$service_root/tunnel-home"
 tunnel_binary="$service_root/bin/cloudflared-2026.11.1"
+tunnel_config="$service_root/config/tunnel.json"
+publish_endpoint=true
 
 if [[ "$(id -u)" != 0 ]]; then
     printf '%s\n' 'Run this service bootstrap as root.' >&2
@@ -72,7 +74,7 @@ print(data)
 
 mkdir -p "$service_data"
 setfacl -m u:researchquerypublic:--x /root "$service_root" "$service_root/config"
-setfacl -m u:researchquerytunnel:--x /root "$service_root" "$service_root/bin"
+setfacl -m u:researchquerytunnel:--x /root "$service_root" "$service_root/bin" "$service_root/config"
 setfacl -m u:researchquerypublisher:--x /root "$service_root" "$service_root/config" \
     "$service_root/logs" "$tunnel_logs"
 setfacl -d -m u:researchquerypublisher:r-- "$tunnel_logs"
@@ -97,27 +99,89 @@ chown researchquerytunnel:researchquerytunnel "$tunnel_home"
 chmod 700 "$tunnel_home"
 chown -R researchquerypublisher:researchquerypublisher "$publisher_root"
 chmod 700 "$publisher_root"
-for publisher_file in "$publisher_credentials" "$publisher_key" "$publisher_known_hosts"; do
-    if [[ ! -f "$publisher_file" || -L "$publisher_file" ]]; then
-        printf '%s\n' 'Provision the dedicated runtime publisher configuration, key and known hosts.' >&2
+
+runuser -u researchquerytunnel -- test -x "$service_python"
+runuser -u researchquerytunnel -- test -r "$service_root/current/scripts/run_research_tunnel.py"
+if [[ -e "$tunnel_config" || -L "$tunnel_config" ]]; then
+    if [[ ! -f "$tunnel_config" || -L "$tunnel_config" ]]; then
+        printf '%s\n' 'Tunnel configuration must be a regular non-symlink file.' >&2
         exit 1
     fi
-    chown researchquerypublisher:researchquerypublisher "$publisher_file"
-    chmod 600 "$publisher_file"
-    runuser -u researchquerypublisher -- test -r "$publisher_file"
-done
+    chown root:root "$tunnel_config"
+    chmod 644 "$tunnel_config"
+    # Validate schema and containment before changing the secret's ownership.
+    # This metadata-only step deliberately permits permissions to be repaired.
+    tunnel_summary="$("$service_python" -I - "$service_root" "$tunnel_config" <<'PY'
+import runpy
+import sys
+from pathlib import Path
+
+helper = runpy.run_path(str(Path(sys.argv[1]) / "current/scripts/run_research_tunnel.py"))
+try:
+    config = helper["read_config"](Path(sys.argv[2]))
+    if config.mode == "named":
+        helper["validate_token_file"](config.token_file, Path(sys.argv[2]).parent, private=False)
+except (OSError, ValueError):
+    raise SystemExit("Invalid tunnel configuration or token file.") from None
+print(config.mode)
+print(str(config.publish_endpoint).lower())
+print(config.token_file or "")
+PY
+)"
+    mapfile -t tunnel_fields <<< "$tunnel_summary"
+    publish_endpoint="${tunnel_fields[1]}"
+    if [[ "${tunnel_fields[0]}" == named ]]; then
+        token_file="${tunnel_fields[2]}"
+        if [[ ! -f "$token_file" || -L "$token_file" || "$token_file" != "$service_root/config/"* ]]; then
+            printf '%s\n' 'Tunnel token must be a regular file inside the service config directory.' >&2
+            exit 1
+        fi
+        chown researchquerytunnel:researchquerytunnel "$token_file"
+        chmod 600 "$token_file"
+    fi
+    "$service_python" -I "$service_root/current/scripts/run_research_tunnel.py" \
+        --config "$tunnel_config" --validate >/dev/null
+    runuser -u researchquerytunnel -- "$service_python" -I \
+        "$service_root/current/scripts/run_research_tunnel.py" --config "$tunnel_config" --validate >/dev/null
+fi
+
+if [[ "$publish_endpoint" == true ]]; then
+    for publisher_file in "$publisher_credentials" "$publisher_key" "$publisher_known_hosts"; do
+        if [[ ! -f "$publisher_file" || -L "$publisher_file" ]]; then
+            printf '%s\n' 'Provision the dedicated runtime publisher configuration, key and known hosts.' >&2
+            exit 1
+        fi
+        chown researchquerypublisher:researchquerypublisher "$publisher_file"
+        chmod 600 "$publisher_file"
+        runuser -u researchquerypublisher -- test -r "$publisher_file"
+    done
+    runuser -u researchquerypublisher -- test -x "$service_python"
+    runuser -u researchquerypublisher -- test -r "$service_root/current/scripts/publish_research_endpoint.py"
+fi
 
 runuser -u researchquerypublic -- test -x "$service_python"
 runuser -u researchquerypublic -- test -r "$service_root/current/scripts/run_research_server.py"
 runuser -u researchquerypublic -- "$service_python" -I -B -c \
     'from sage.foundation import BatchFunction, MapFunction, SinkFunction; from sage.runtime import LocalEnvironment, StopSignal'
 runuser -u researchquerytunnel -- test -x "$tunnel_binary"
-runuser -u researchquerypublisher -- test -x "$service_python"
-runuser -u researchquerypublisher -- test -r "$service_root/current/scripts/publish_research_endpoint.py"
 
 install -m 600 "$service_root/current/deploy/research/public-supervisord.conf" "$service_config"
 install -m 600 "$service_root/current/deploy/research/public-inner-supervisord.conf" \
     "$service_root/config/inner-supervisord.conf"
+if [[ "$publish_endpoint" == false ]]; then
+    "$service_python" -I - "$service_root/config/inner-supervisord.conf" <<'PY'
+import configparser
+import sys
+
+config = configparser.ConfigParser(interpolation=None)
+config.read(sys.argv[1])
+publisher = config["program:research-public-endpoint-publisher"]
+publisher["autostart"] = "false"
+publisher["autorestart"] = "false"
+with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as stream:
+    config.write(stream)
+PY
+fi
 chown researchquerysandbox:researchquerysandbox "$service_root/config/inner-supervisord.conf"
 
 if env -u PYTHONPATH "$service_control" -c "$service_config" pid >/dev/null 2>&1; then

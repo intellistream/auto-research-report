@@ -8,6 +8,7 @@ capabilities and set no_new_privs before handling any untrusted requests.
 import json
 import os
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -111,6 +112,9 @@ def public_paths(service_root):
         or not data.is_dir()
     ):
         raise ValueError("public data must stay in its dedicated directory")
+    # Validate before any mount, without reading the tunnel account's secret.
+    helper = runpy.run_path(str(Path(__file__).resolve().with_name("run_research_tunnel.py")))
+    helper["load_config"](root / "config/tunnel.json", read_token=False)
     return release, data
 
 
