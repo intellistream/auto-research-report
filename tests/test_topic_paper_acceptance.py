@@ -3,34 +3,43 @@
 import html
 import json
 from copy import deepcopy
-from datetime import datetime, timezone
-from hashlib import sha256
-from types import SimpleNamespace
 
 import httpx
 import pytest
+from test_topic_paper_session import (
+    PAPER,
+    assert_native_runtime,
+    card_response,
+    fulltext,
+    model_client,
+    run_paper_graph,
+    simple_search,
+    state,
+)
 from test_topic_verification import with_verification, workflow_report
 
 from sage_vllm_daily.agents.harness import LLMClient
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.topics.paper_reading import (
-    CARD_PROMPT,
-    CHUNK_PROMPT,
-    FINDING_PROMPT,
-    PAPER_REVIEW_PROMPT,
-    FocusedChunkNotes,
-    normalize_focused_notes,
-    validate_notes,
+    CARD_V2_PROMPT,
+    build_paper_reading_context,
+    read_paper_card_v2,
 )
 from sage_vllm_daily.topics.paper_session import PaperSession
 from sage_vllm_daily.topics.query import _evidence_excerpts
+from sage_vllm_daily.topics.report_schema import ResearchReportV2, validate_card_prose
 from sage_vllm_daily.topics.research_agent import (
-    READER_REVIEW_PROMPT,
+    V2_POLISH_PROMPT,
+    V2_WRITER_PROMPT,
     EvidenceReader,
     synthesize_research,
 )
 from sage_vllm_daily.topics.storage import ResearchStore
-from sage_vllm_daily.topics.verification import CitationError, Deadline
+from sage_vllm_daily.topics.verification import (
+    V2_SYNTHESIS_REVIEW_PROMPT,
+    CitationError,
+    Deadline,
+)
 
 ORIGINAL_METHOD = (
     "The replay path uses explicit source layouts instead of restoring them from shapes."
@@ -39,6 +48,8 @@ ORIGINAL_LIMIT = "The reported evaluation only covers one device and fixed input
 AI_PROSE = "MODEL_AUTHORED_CARD_PROSE_IS_NOT_AN_ORIGINAL_QUOTATION"
 PR = {
     "id": "pr-graph-source",
+    "repository": "vllm-project/vllm",
+    "number": 701,
     "title": "Explicit replay metadata",
     "summary": "The PR stores explicit layout metadata for replay. Hardware validation is pending.",
     "evidenceLevel": "GitHub PR 作者说明",
@@ -224,45 +235,156 @@ def _reply(value=None, read_ids=None):
     )
 
 
+def _v2_synthesis_draft(recent_id, background_id, pr_id):
+    routes = [
+        ("layout-replay", "显式布局重放", [recent_id], [pr_id]),
+        ("shape-validation", "形状约束验证", [background_id], []),
+    ]
+    chapters, taxonomy, matrix, roadmap = [], [], [], []
+    for route_id, name, papers, prs in routes:
+        ids = [*papers, *prs]
+        chapters.append(
+            {
+                "routeId": route_id,
+                "title": name,
+                "bottleneckSolved": "执行计划复用需要明确布局与形状前提。",
+                "comparativeNarrative": "论文给出机制边界，工程描述提供实现线索；设备泛化仍需验证。",
+                "tradeoffSummary": "复用执行状态可减少派发工作，但要求输入布局稳定。",
+                "paperIds": papers,
+                "prIds": prs,
+                "vllmAscendSummary": "需核对图接口和设备支持，现有材料不能确认跨设备可用性。",
+            }
+        )
+        taxonomy.append(
+            {
+                "routeId": route_id,
+                "name": name,
+                "coreMechanism": "显式保存可重用状态，并核对输入形状约束。",
+                "problemAddressed": "重复派发与状态恢复的正确性。",
+                "tradeoff": "增加状态管理与条件检查。",
+                "sourceIds": ids,
+            }
+        )
+        matrix.append(
+            {
+                "routeId": route_id,
+                "routeName": name,
+                "methodName": "显式状态与条件核对",
+                "sourceType": "paper_and_pr" if prs else "paper",
+                "vllmStatus": "open_pr",
+                "ascendApplicability": "unverified",
+                "keyGain": "支持执行计划复用的机制分析。",
+                "limitation": "尚缺不同设备与动态形状的对照验证。",
+                "sourceIds": ids,
+            }
+        )
+        roadmap.append(
+            {
+                "title": "核对图接口和布局前提",
+                "routeId": route_id,
+                "sourceIds": ids,
+                "rationale": "设备支持和输入稳定性决定机制适用范围。",
+                "actionOrBlocker": "固定输入布局，核对目标设备接口后再开展一致性测试。",
+            }
+        )
+    return {
+        "executiveSummary": {
+            "directAnswer": "显式布局支持重放分析；形状约束和目标设备支持必须分别核对。",
+            "keyTakeaways": ["近期论文、背景论文与工程描述各自保留证据边界。"],
+            "decisionMatrix": matrix,
+        },
+        "backgroundAndTaxonomy": {
+            "problemFraming": "执行图复用依赖布局状态和输入形状。",
+            "bottleneckAnalysis": "重复派发与隐式恢复状态增加实现复杂度。",
+            "taxonomyOverview": taxonomy,
+        },
+        "routeChapters": chapters,
+        "engineeringRoadmap": {"needsPortingOrValidation": roadmap},
+    }
+
+
 def test_real_sage_reader_preserves_paper_periods_and_reviews_original_passages():
     recent, background = paper("recent"), paper("background")
-    sources = [recent, background, deepcopy(PR)]
+    engineering = {
+        **deepcopy(PR),
+        "url": "https://github.com/vllm-project/vllm/pull/701",
+        "state": "open",
+        "problem": "重放不能依赖从输入形状隐式恢复布局。",
+        "optimization": "显式保存布局元数据供重放读取。",
+        "effects_and_limits": {
+            "result_summary": "作者描述支持显式布局重放，尚未独立验证。",
+            "experimental_conditions": "仅依据 PR 描述，硬件验证尚未完成。",
+            "limitations": "不能推定其他设备或动态输入也已通过验证。",
+        },
+    }
+    sources = [recent, background, engineering]
+    originals = deepcopy(sources)
     ids = [source["id"] for source in sources]
     requests = []
+
+    # V2 cards encode the publication year; the raw reader retains the exact period.
+    reader = EvidenceReader(sources)
+    original_reads = {row["sourceId"]: row for row in reader.read_sources(ids)}
+    for source in (recent, background):
+        read = original_reads[source["id"]]
+        assert read["period"] == source["period"]
+        assert read["readingCard"]["problem"] == AI_PROSE
+        assert AI_PROSE not in read["text"]
+        assert ORIGINAL_METHOD in read["text"] and ORIGINAL_LIMIT in read["text"]
+
+    def assert_paper_evidence(cards):
+        by_id = {card["paperId"]: card for card in cards}
+        assert set(by_id) == {recent["id"], background["id"]}
+        for source in (recent, background):
+            card = by_id[source["id"]]
+            assert card["readDepth"] == "fulltext"
+            assert card["venueOrYear"] == source["publishedAt"][:4]
+            assert card["problem"]["existingGap"] == AI_PROSE
+            assert [ref["quoteExcerpt"] for ref in card["evidenceRefs"]] == [
+                ORIGINAL_METHOD,
+                ORIGINAL_LIMIT,
+            ]
+            assert all(AI_PROSE not in ref["quoteExcerpt"] for ref in card["evidenceRefs"])
 
     def handler(request):
         payload = json.loads(request.content)
         requests.append(payload)
-        if READER_REVIEW_PROMPT in payload["messages"][0]["content"]:
-            task = _task(payload)
-            by_id = {source["id"]: source for source in task["evidence"]}
-            for source in [recent, background]:
-                evidence = by_id[source["id"]]
-                assert evidence["period"] == source["period"]
-                assert AI_PROSE not in evidence["summary"]
-                assert ORIGINAL_METHOD in evidence["summary"]
-            assert task["candidate"]["evidenceUses"][0]["quote"] == ORIGINAL_METHOD
-            return _reply(
-                {
-                    "approved": True,
-                    "evidenceSupported": True,
-                    "mechanismExplained": True,
-                    "transferActionable": True,
-                    "readingPrioritized": True,
-                    "issues": [],
-                }
-            )
-        if not any(message["role"] == "tool" for message in payload["messages"]):
-            catalog = {row["id"]: row for row in _task(payload)["sourceCatalog"]}
-            assert catalog[recent["id"]]["period"] == "recent"
-            assert catalog[background["id"]]["period"] == "background"
-            assert catalog[recent["id"]]["accessLevel"] == "full_text_read"
-            return _reply(read_ids=ids)
+        prompt, data = payload["messages"][0]["content"], _task(payload)
+        if V2_WRITER_PROMPT in prompt:
+            assert_paper_evidence(data["paper_cards"])
+            assert data["pr_cards"][0]["repository"] == "vllm-project/vllm"
+            assert data["pr_cards"][0]["number"] == 701
+            return _reply(_v2_synthesis_draft(*ids))
+        if V2_POLISH_PROMPT in prompt:
+            assert_paper_evidence(data["paper_cards"])
+            assert len(data["previousDraft"]["routeChapters"]) == 2
+            return _reply({})
+        assert V2_SYNTHESIS_REVIEW_PROMPT in prompt
+        candidate = data["candidate"]
+        report = ResearchReportV2.model_validate(candidate)
+        assert report.delivery_gate.passed
+        assert_paper_evidence(candidate["paperCards"])
+        assert candidate["prCards"][0]["prId"] == engineering["id"]
+        assert data["deterministicIssues"] == data["failedDeliveryGateChecks"] == []
+        assert set(data["rawSourcesById"]) == set(ids)
+        for source in (recent, background):
+            raw = data["rawSourcesById"][source["id"]]
+            assert ORIGINAL_METHOD in raw and ORIGINAL_LIMIT in raw and AI_PROSE not in raw
+        raw_pr = data["rawSourcesById"][engineering["id"]]
+        assert (
+            engineering["summary"] in raw_pr
+            and engineering["title"] in raw_pr
+            and AI_PROSE not in raw_pr
+        )
         return _reply(
-            synthesis(
-                recent["id"],
-                {"sourceId": recent["id"], "spanId": recent["id"] + ":reading-1", "quote": None},
-            )
+            {
+                "approved": True,
+                "factualAndNumericGrounded": True,
+                "userQuestionAnswered": True,
+                "taxonomyAndComparisonClear": True,
+                "ascendAnalysisAdequate": True,
+                "issues": [],
+            }
         )
 
     with LLMClient(
@@ -270,14 +392,20 @@ def test_real_sage_reader_preserves_paper_periods_and_reviews_original_passages(
         api_key="offline-test-key",
         transport=httpx.MockTransport(handler),
     ) as model:
-        result, receipt = synthesize_research("graph replay", {}, sources, model, Deadline(60))
-    assert result["sections"]
-    assert len(requests) == 3
+        result, receipt = synthesize_research("graph replay", {}, sources, model, Deadline(120))
+    assert len(requests) in {2, 3} and sources == originals
+    assert V2_WRITER_PROMPT in requests[0]["messages"][0]["content"]
+    assert V2_SYNTHESIS_REVIEW_PROMPT in requests[-1]["messages"][0]["content"]
     assert receipt["status"] == "approved" and set(receipt["readSourceIds"]) == set(ids)
-    assert receipt["evidenceUses"][0]["quote"] == ORIGINAL_METHOD
+    assert receipt["review"]["approved"] is True
     assert receipt["runtime"]["engine"] == "sage-local"
     assert receipt["runtime"]["nativeFeedback"] is True
-    assert receipt["runtime"]["visits"]["ReadEvidence"] == 1
+    assert receipt["runtime"]["visits"]["CaptureResearch"] == 1
+    assert receipt["runtime"]["visits"]["DraftResearch"] == 1
+    assert receipt["runtime"]["visits"].get("PolishResearch", 0) == len(requests) - 2
+    assert receipt["runtime"]["visits"]["ReviewResearch"] == 1
+    assert result["reportV2"] and result["deliveryGate"]["passed"] is True
+    assert_paper_evidence(result["reportV2"]["paperCards"])
 
 
 @pytest.mark.parametrize(
@@ -324,156 +452,115 @@ def test_persisted_completed_query_cache_requires_independent_paper_approval(
 
 def test_actual_paper_model_alias_roundtrip_changes_ids_but_never_source_quotes():
     block_id = "page-3-method:chars-12000-24000"
-    quote = "The literal source mentions " + block_id + " and must remain unchanged."
-    chunk = {
-        "index": 0,
-        "characters": len(quote),
-        "sha256": sha256(quote.encode()).hexdigest(),
-        "blocks": [{"id": block_id, "page": 3, "section": "Method", "text": quote}],
-    }
-    seen = []
+    quote = "The literal source mentions " + block_id + " and B003 on the B200 GPU, unchanged."
+    document = fulltext()
+    document["blocks"][1].update(id=block_id, page=3, text=quote)
+    original = deepcopy(document)
+    context, passages = build_paper_reading_context(document)
+    passage = next(p for p in passages if p["block_id"] == block_id)
+    assert passage["text"] == quote and quote in context
+    assert passage["passage_tag"] == "2" and passage["page"] == 3
 
-    def handler(request):
-        payload = json.loads(request.content)
-        seen.append(payload)
-        task = _task(payload)
-        assert task["chunk"]["blocks"][0]["id"] == "b1"
-        assert task["chunk"]["blocks"][0]["text"] == quote
-        assert task["paper"]["period"] == "background"
-        return _reply(
-            {
-                "coveredBlockIds": ["b1"],
-                "problem": None,
-                "method": {"claim": "原文保留其字面标识。", "blockId": "b1", "quote": quote},
-                "result": None,
-                "conditions": None,
-                "limitations": None,
-                "relatedWork": None,
-                "caveats": [],
-            }
-        )
-
-    with LLMClient(
-        ModelConfig(base_url="https://offline.invalid/v1", model="fixture"),
-        api_key="offline-test-key",
-        transport=httpx.MockTransport(handler),
-    ) as model:
-        now = datetime(2026, 11, 24, tzinfo=timezone.utc)
-        workflow = SimpleNamespace(start=now, end=now, query="graph replay", model=model)
-        session = PaperSession(workflow, Deadline(60))
-        session._aliases = {"b1": block_id}
-        notes = session._model(
-            CHUNK_PROMPT,
-            {"paper": {"id": "real-paper-id", "period": "background"}, "chunk": chunk},
-            FocusedChunkNotes,
-            "alias-acceptance",
-            30,
-        )
-        assert session._last_request_hash
-    assert len(seen) == 1
-    notes = normalize_focused_notes(notes, chunk)
-    assert notes["coveredBlockIds"] == [block_id]
-    assert notes["findings"][0]["blockId"] == block_id
-    assert notes["findings"][0]["quote"] == quote
-    assert validate_notes(notes, chunk) == notes
-
-
-@pytest.mark.parametrize("legacy_card_response", [False, True])
-def test_public_paper_flow_uses_raw_catalog_and_isolated_finding_writer_without_legacy_bypass(
-    monkeypatch, legacy_card_response
-):
-    from test_topic_paper_session import (
-        card,
-        card_draft,
-        finding_text,
-        focused_notes,
-        paper_review,
-        run_paper_graph,
-        simple_search,
-        state,
-    )
-
-    simple_search(monkeypatch)
-    calls = {"card": 0, "finding": 0, "review": 0}
-    selected_ids = []
-
-    def handler(request):
-        payload = json.loads(request.content)
-        system, data = payload["messages"][0]["content"], _task(payload)
-        if CHUNK_PROMPT in system:
-            notes = focused_notes(data["chunk"])
-            # Note claims/caveats are deliberately untrustworthy; original anchors remain valid.
-            notes["method"]["claim"] = AI_PROSE + " 999999"
-            notes["caveats"] = [AI_PROSE + "_CAVEAT"]
-            return _reply(notes)
-        if CARD_PROMPT in system:
-            calls["card"] += 1
-            assert set(data) == {
-                "query",
-                "paper",
-                "readingScope",
-                "evidenceCatalog",
-                "previousCard",
-                "issues",
-            }
-            assert AI_PROSE not in json.dumps(data)
-            assert "chunkNotes" not in data
-            assert data["readingScope"]["textCoverage"] == "complete"
-            assert all(
-                "claim" not in entry and "caveats" not in entry for entry in data["evidenceCatalog"]
-            )
-            if legacy_card_response:
-                return _reply(card())
-            draft = card_draft(data, count=2)
-            selected_ids.extend(draft["findingIds"])
-            assert "findings" not in draft
-            return _reply(draft)
-        if FINDING_PROMPT in system:
-            calls["finding"] += 1
-            assert set(data) == {"evidence", "sourceContext", "validationCorrection"}
-            assert data["evidence"]["id"] in selected_ids
-            assert AI_PROSE not in json.dumps(data) and "999999" not in json.dumps(data)
-            assert "paper" not in data and "query" not in data and "card" not in data
-            assert payload["model"] == "deepseek-v4.1-flash"
-            return _reply(finding_text(data))
-        assert PAPER_REVIEW_PROMPT in system
-        calls["review"] += 1
-        assert payload["model"] == "deepseek-v4-pro"
-        assert all(
-            AI_PROSE not in finding["claim"] and "999999" not in finding["claim"]
-            for finding in data["card"]["findings"]
-        )
+    def answer(data):
+        assert data["readingScope"]["fulltextVerified"] is True
         assert data["readingScope"]["visualReview"] == "not_performed"
-        return _reply(paper_review())
+        assert quote in data["passages"]
+        result = card_response(data)
+        result["method"]["key_idea"] += " B003 |---|---|"
+        # All model-authored identities are rebound to the captured paper and block.
+        for ref in result["evidence_refs"]:
+            assert ref["block_id"].isdigit()
+            ref.update(source_id="invented-paper", source_url="https://invented.invalid")
+        return result
 
-    with LLMClient(
-        ModelConfig(
-            base_url="https://offline.invalid/v1",
-            model="deepseek-v4.1-flash",
-            provider="opencode-go",
-        ),
-        api_key="source-only-acceptance-730ea",
-        transport=httpx.MockTransport(handler),
-    ) as model:
+    with model_client(answer) as (model, calls):
+        card = read_paper_card_v2(
+            {**deepcopy(PAPER), "fullText": document},
+            "graph replay",
+            None,
+            model,
+            Deadline(60),
+            card_index=7,
+        )
+    assert len(calls) == 1 and CARD_V2_PROMPT in calls[0]["prompt"]
+    assert document == original and card.read_depth == "fulltext"
+    ref = next(ref for ref in card.evidence_refs if ref.block_id == block_id)
+    assert ref.quote_excerpt == quote and ref.ref_id == "P7-E2"
+    assert all(
+        ref.source_id == PAPER["id"] and ref.source_url == PAPER["url"]
+        for ref in card.evidence_refs
+    )
+    prose = json.dumps(
+        {key: value for key, value in card.model_dump().items() if key != "evidence_refs"}
+    )
+    assert "B003" not in prose and "|---|" not in prose and quote not in prose
+    assert "B200 GPU" in card.effects_and_limits.experimental_conditions
+    assert validate_card_prose(card) == []
+
+
+@pytest.mark.parametrize("valid_card_response", [True, False])
+def test_public_paper_flow_uses_raw_catalog_and_isolated_finding_writer_without_legacy_bypass(
+    monkeypatch, valid_card_response
+):
+    document = fulltext()
+    document["blocks"][1]["text"] = ORIGINAL_METHOD
+    document["blocks"][3]["text"] = ORIGINAL_LIMIT
+    simple_search(monkeypatch, document=document)
+
+    def answer(data):
+        assert set(data) == {
+            "query",
+            "queryPlan",
+            "paper",
+            "routeHint",
+            "read_depth",
+            "issues",
+            "readingScope",
+            "passages",
+        }
+        assert data["readingScope"]["fulltextVerified"] is True
+        assert data["readingScope"]["visualReview"] == "not_performed"
+        assert ORIGINAL_METHOD in data["passages"] and ORIGINAL_LIMIT in data["passages"]
+        assert AI_PROSE not in json.dumps(data)
+        result = card_response(data)
+        result["method"]["key_idea"] += AI_PROSE
+        if not valid_card_response:
+            # Remains invalid after the one allowed revision.
+            result["evidence_refs"] = []
+        return result
+
+    with model_client(answer) as (model, calls):
         session = PaperSession(state(model=model), Deadline(180))
         _, runtime = run_paper_graph(session)
 
-    assert runtime["nativeFeedback"] is True
-    assert sum("action" in node for node in runtime["topology"]["nodes"]) == 37
-    assert runtime["visits"]["CaptureResearch"] == 1
+    assert_native_runtime(runtime)
+    assert runtime["visits"]["SearchAcceptedVenuePapers"] == 1
+    venue_receipts = [
+        receipt
+        for receipt in session.coverage["queries"]
+        if receipt.get("channel") == "accepted_venue" or receipt.get("track") == "title_enrichment"
+    ]
+    assert {receipt["source"] for receipt in venue_receipts} == {"OpenAlex", "Crossref"}
+    assert all(receipt["status"] == "complete" for receipt in venue_receipts)
+    assert all(CARD_V2_PROMPT in call["prompt"] for call in calls)
     result = session.workflow.papers[0]
-    if legacy_card_response:
-        assert calls == {"card": 2, "finding": 0, "review": 0}
-        assert runtime["visits"].get("DraftPaperFinding", 0) == 0
-        assert result["readingCard"]["accessLevel"] == "full_text_partial"
-        assert session.review_receipt["checks"] == []
-    else:
-        assert calls == {"card": 1, "finding": 2, "review": 1}
-        assert runtime["visits"]["DraftPaperFinding"] == 2
+    if valid_card_response:
+        assert len(calls) == 1 and session._revisions == 0
+        assert len(session.paper_cards) == 1
+        card = session.paper_cards[0]
+        assert card.read_depth == "fulltext" and validate_card_prose(card) == []
         assert result["readingCard"]["status"] == "approved"
-        assert len(result["readingCard"]["findings"]) == 2
+        assert result["readingCard"]["accessLevel"] == "full_text_read"
+        assert AI_PROSE in result["readingCard"]["method"]
         assert AI_PROSE not in result["evidenceText"]
-        assert all(
-            len(row["quoteSha256"]) == len(row["claimSha256"]) == len(row["requestHash"]) == 64
-            for row in session.review_receipt["draftedFindings"]
+        assert (
+            ORIGINAL_METHOD in result["evidenceText"] and ORIGINAL_LIMIT in result["evidenceText"]
         )
+        assert session.review_receipt["status"] == "approved"
+    else:
+        assert len(calls) == 2 and session._revisions == 1
+        assert calls[0]["data"]["issues"] == [] and calls[1]["data"]["issues"]
+        assert runtime["visits"]["RevisePaperCard"] == 1
+        assert session.paper_cards == [] and session.review_receipt["status"] == "unavailable"
+        assert "readingCard" not in result and "evidenceText" not in result
+        assert {item.paper_id for item in session.unread_paper_index} == {result["id"]}

@@ -1,61 +1,17 @@
-"""Full query feedback with real SAGE branches and mocked model HTTP only."""
+"""Real V2 SAGE feedback: supplement, repair, independent review and bounded retry."""
 
 import html
 import json
 from collections import Counter
-from copy import deepcopy
-from datetime import datetime, timezone
-from threading import Lock
 
 import httpx
 import pytest
+from test_topic_agent_integration import OfflineQuery, assert_native_runtime
+from test_topic_agent_integration import offline_environment as offline_environment
 
-from sage_vllm_daily.agents.harness import LLMClient
-from sage_vllm_daily.config import ModelConfig
-from sage_vllm_daily.topics import query, research_agent, verification
+from sage_vllm_daily.topics import query, reader_session, research_agent
+from sage_vllm_daily.topics.feedback_controller import READER_ACTIONS
 from sage_vllm_daily.topics.reports import html_report
-from sage_vllm_daily.topics.research_agent import (
-    READER_PROMPT,
-    READER_REVIEW_PROMPT,
-    READER_REVISION_PROMPT,
-)
-
-NOW = datetime(2026, 11, 24, 1, tzinfo=timezone.utc)
-CONFIG = ModelConfig(base_url="https://model.example.invalid/v1", model="fixture")
-
-
-@pytest.fixture(autouse=True)
-def keep_pr_reader_test_scope(monkeypatch):
-    """Exercise the original PR/reader feedback contract without paper search."""
-    monkeypatch.setattr(query, "_make_paper_session", lambda *args, **kwargs: None)
-
-
-def sources():
-    bodies = [
-        "The old path reallocates workspace on each decode call. "
-        "Keep workspace until request completion and release it when the request ends. "
-        "No paired performance measurement is reported.",
-        "Metadata is saved before capture and restored before replay. "
-        "Requests reuse the shared buffer without changing its lifetime. "
-        "No paired performance measurement is reported.",
-    ]
-    return [
-        {
-            "id": f"pr-vllm-{index}",
-            "workId": f"github:vllm-project/vllm#{index}",
-            "repository": "vllm-project/vllm",
-            "number": index,
-            "title": "KV cache workspace reuse" if index == 1 else "KV cache metadata replay",
-            "url": f"https://github.com/vllm-project/vllm/pull/{index}",
-            "summary": body,
-            "evidenceLevel": "PR author description",
-            "state": "open",
-            "event": "updated",
-            "eventAt": "2026-11-23T17:00:00Z",
-            "createdAt": "2026-11-23T17:00:00Z",
-        }
-        for index, body in enumerate(bodies, 1)
-    ]
 
 
 def coverage(kind, rows, terms, repository=None):
@@ -105,438 +61,249 @@ def reply(content=None, *, read_ids=None):
     )
 
 
-def overview(rows):
-    ids = [row["id"] for row in rows]
-    return {
-        "abstract": "可借鉴的是分别约束工作区生命周期和元数据恢复顺序；前者减少重复分配，后者保持回放所需状态。作者说明没有提供配对性能测量。",
-        "researchQuestions": [
-            "建议固定输入与缓冲容量，对照请求内复用和逐次分配，检查分配次数及参考输出一致性。"
-        ],
-        "sections": [
-            {
-                "title": "分别核查寿命和状态",
-                "paragraphs": [
-                    "工作区保留到请求结束再释放，元数据则在捕获前保存、回放前恢复。借鉴时应分别检查缓冲容量、释放时机和恢复顺序。"
-                ],
-                "sourceIds": ids,
-            },
-            {
-                "title": "优先阅读顺序",
-                "paragraphs": [
-                    "先读工作区说明中的请求结束释放约束，再读元数据说明中的保存与恢复顺序，核对共享缓冲是否满足相同生命周期。"
-                ],
-                "sourceIds": ids,
-            },
-        ],
-        "taxonomy": [
-            {
-                "problem": "重复分配与回放状态交接。",
-                "approach": "请求内复用工作区，捕获与回放之间保存并恢复元数据。",
-                "tradeoff": "缓冲存活更久，需独立验证释放和恢复边界；性能收益还须配对测量。",
-                "sourceIds": ids,
-            }
-        ],
-        "evidenceUses": [
-            {"sourceId": source_id, "spanId": f"{source_id}:span-1"} for source_id in ids
-        ],
-    }
+@pytest.fixture
+def offline_query(monkeypatch):
+    return OfflineQuery(monkeypatch)
 
 
-def test_query_native_feedback_supplements_revises_pr_reads_more_and_revises_research(monkeypatch):
-    rows = sources()
-    first, second = [row["id"] for row in rows]
-    retrievals, model_events, requested_reads = [], [], []
-    pr_reviews = Counter()
-    reader_reviews = 0
-    concurrency = Lock()
-    feedback = "请加入独立参考输出，并明确复用开关的单因素对照与重复顺序。"
-    revised_questions = [
-        "建议固定输入和缓冲容量，用独立参考输出核对正确性，交叉重复复用开关的单因素对照，记录分配次数、尾时延和离散度。"
-    ]
-
-    def papers(client, terms, *args):
-        return [], coverage("arXiv", [], terms)
-
-    def prs(client, repository, terms, *args):
-        selected = [] if terms == ["KV cache"] else deepcopy(rows)
-        retrievals.append({"terms": list(terms), "sourceIds": [row["id"] for row in selected]})
-        return selected, coverage("GitHub", selected, terms, repository)
-
+@pytest.fixture(autouse=True)
+def prohibit_wrapped_business_loops(monkeypatch):
     def forbidden(*args, **kwargs):
-        pytest.fail("Native query feedback must not call a wrapped legacy business loop")
+        pytest.fail("Feedback must be dispatched by real SAGE nodes, never a wrapped Python loop")
 
-    monkeypatch.setattr(query, "_search_papers", papers)
-    monkeypatch.setattr(query, "_search_prs", prs)
     monkeypatch.setattr(query._ResearchWorkflow, "run", forbidden)
     monkeypatch.setattr(query._ResearchWorkflow, "run_collected", forbidden)
     monkeypatch.setattr(research_agent, "synthesize_research", forbidden)
     monkeypatch.setattr(query, "synthesize_research", forbidden, raising=False)
-    monkeypatch.delenv("RESEARCH_REVIEW_MODEL", raising=False)
 
-    def model_response(request):
-        nonlocal reader_reviews
-        payload = json.loads(request.content)
-        system = payload["messages"][0]["content"]
-        data = task(payload)
-        if verification.SUPPLEMENT_PROMPT in system:
-            model_events.append("plan_supplement")
-            assert data["searchedTerms"] == ["KV cache"]
-            return reply({"queries": ["workspace reuse"]})
-        if query.SYNTHESIS_PROMPT in system:
-            revised = "previousDraft" in data
-            model_events.append("revise_pr" if revised else "draft_pr")
-            if revised:
-                assert data["expectedPRIds"] == [first]
-                assert any(first in issue["sourceIds"] for issue in data["issues"])
-            decisions = []
-            for source_id in data["expectedPRIds"]:
-                decisions.append(
-                    {
-                        "sourceId": source_id,
-                        "relevance": "direct",
-                        "reason": "直接调整缓存缓冲的交接路径。",
-                        "problem": "本次目标是约束工作区复用与状态交接。",
-                        "optimization": (
-                            "工作区保留至请求结束并在结束时释放。"
-                            if revised
-                            else "请求结束后仍永久保留工作区。"
-                        )
-                        if source_id == first
-                        else "捕获前保存元数据，回放前恢复到共享缓冲。",
-                        "effects_and_limits": "作者未报告配对性能测量，性能收益仍待验证。",
-                    }
-                )
-            return reply({"prDecisions": decisions, "gaps": []})
-        if verification.REVIEW_PROMPT in system:
-            assert len(data["requiredPRIds"]) == 1
-            source_id = data["requiredPRIds"][0]
-            with concurrency:
-                pr_reviews[source_id] += 1
-                reject = source_id == first and pr_reviews[source_id] == 1
-                model_events.append("review_pr:" + source_id)
-            if reject:
-                assert "永久保留" in data["candidate"]["prProgress"][0]["optimization"]
-            else:
-                assert "永久保留" not in data["candidate"]["prProgress"][0]["optimization"]
-            return reply(
-                {
-                    "approved": not reject,
-                    "issues": [
-                        {
-                            "kind": "unsupported_claim",
-                            "claim": "请求结束后永久保留工作区。",
-                            "reason": "作者要求请求结束时释放，请纠正释放时机。",
-                            "sourceIds": [source_id],
-                        }
-                    ]
-                    if reject
-                    else [],
-                    "supplementQueries": [],
-                    "gapAssessments": [],
-                    "prAssessments": [
-                        {
-                            "sourceId": source_id,
-                            "verdict": "unsupported" if reject else "supported",
-                            "relevanceSupported": True,
-                            "reason": "释放时机与作者说明不一致。"
-                            if reject
-                            else "三段与作者说明一致。",
-                            "sourceIds": [source_id],
-                        }
-                    ],
-                }
-            )
-        if READER_REVIEW_PROMPT in system:
-            reader_reviews += 1
-            model_events.append("review_research")
-            assert {row["id"] for row in data["evidence"]} == {first, second}
-            if reader_reviews > 1:
-                assert data["candidate"]["researchQuestions"] == revised_questions
-            return reply(
-                {
-                    "approved": reader_reviews > 1,
-                    "evidenceSupported": True,
-                    "mechanismExplained": True,
-                    "transferActionable": reader_reviews > 1,
-                    "readingPrioritized": True,
-                    "issues": [feedback] if reader_reviews == 1 else [],
-                }
-            )
-        if READER_REVISION_PROMPT in system:
-            model_events.append("revise_research")
-            assert "tools" not in payload
-            assert data["reviewIssues"]["issues"] == [feedback]
-            assert {row["id"] for row in data["evidence"]} == {first, second}
-            return reply({"researchQuestions": revised_questions})
-        assert READER_PROMPT in system
-        tool_outputs = [message for message in payload["messages"] if message["role"] == "tool"]
-        if not tool_outputs:
-            assert {row["id"] for row in data["sourceCatalog"]} == {first, second}
-            requested_reads.append([first])
-            model_events.append("request_read:" + first)
-            return reply(read_ids=[first])
-        if len(tool_outputs) == 1:
-            assert rows[0]["summary"] in html.unescape(tool_outputs[0]["content"])
-            requested_reads.append([second])
-            model_events.append("request_read:" + second)
-            return reply(read_ids=[second])
-        assert rows[1]["summary"] in html.unescape(tool_outputs[1]["content"])
-        model_events.append("draft_research")
-        return reply(overview(rows))
 
-    with LLMClient(
-        CONFIG, api_key="offline-feedback-test", transport=httpx.MockTransport(model_response)
-    ) as model:
-        report = query.run_query(
-            "KV cache",
-            days=30,
-            now=NOW,
-            repositories=("vllm-project/vllm",),
-            github_token="",
-            model=model,
-            transport=httpx.MockTransport(
-                lambda request: pytest.fail("Unexpected real source request")
-            ),
-        )
-        tool_calls = [record for record in model.trace.records if record["kind"] == "tool"]
-
-    assert retrievals == [
-        {"terms": ["KV cache"], "sourceIds": []},
-        {"terms": ["workspace reuse"], "sourceIds": [first, second]},
+def test_query_native_feedback_supplements_and_revises_paper_pr_and_research(
+    offline_query, monkeypatch
+):
+    monkeypatch.setattr(query._ResearchWorkflow, "polish_mode", "always", raising=False)
+    case = offline_query
+    case.supplement_prs = case.supplement_papers = True
+    case.reject_pr_once = case.reject_paper_once = case.reject_synthesis_once = True
+    report = case.run()
+    runtime = assert_native_runtime(report)
+    visits = runtime["visits"]
+    for node in (
+        "PlanSupplement",
+        "FetchSupplement",
+        "PlanPaperSupplement",
+        "FetchPaperSupplement",
+    ):
+        assert visits[node] == 1
+    assert visits["TriagePapers"] == visits["AssessPaperCoverage"] == 2
+    assert visits["AssemblePaperCard"] == visits["RevisePaperCard"] == 1
+    assert visits["ReviewPaperCard"] == visits["RoutePaperCard"] == 2
+    assert visits["ReviewPR"] == visits["RoutePR"] == 2
+    assert visits["PreparePRRevision"] == visits["RevisePR"] == 1
+    assert visits["DraftResearch"] == visits["PolishResearch"] == 1
+    assert visits["ReviewResearch"] == visits["RouteResearch"] == 2
+    assert visits["ReviseResearch"] == visits["FinishResearch"] == 1
+    transitions = {(row["from"], row["to"], row["node"]) for row in runtime["transitions"]}
+    assert {
+        ("assess_evidence", "plan_supplement", "AssessEvidence"),
+        ("plan_supplement", "fetch_supplement", "PlanSupplement"),
+        ("fetch_supplement", "assess_evidence", "FetchSupplement"),
+        ("route_pr", "prepare_pr_revision", "RoutePR"),
+        ("prepare_pr_revision", "revise_pr", "PreparePRRevision"),
+        ("revise_pr", "review_pr", "RevisePR"),
+        ("assess_paper_coverage", "plan_paper_supplement", "AssessPaperCoverage"),
+        ("plan_paper_supplement", "fetch_paper_supplement", "PlanPaperSupplement"),
+        ("fetch_paper_supplement", "triage_papers", "FetchPaperSupplement"),
+        ("assemble_paper_card", "review_paper_card", "AssemblePaperCard"),
+        ("route_paper_card", "revise_paper_card", "RoutePaperCard"),
+        ("revise_paper_card", "review_paper_card", "RevisePaperCard"),
+    } <= transitions
+    research_path = [
+        row["from"]
+        for row in runtime["transitions"]
+        if row["from"] in READER_ACTIONS - {"prepare_research"}
     ]
-    assert report["researchProcess"]["supplementRounds"][0]["addedSourceIds"] == [first, second]
-    assert report["review"]["status"] == "approved"
+    assert research_path == [
+        "draft_research",
+        "polish_research",
+        "review_research",
+        "route_research",
+        "revise_research",
+        "review_research",
+        "route_research",
+        "finish_research",
+    ]
+    assert runtime["transitions"][-1]["to"] == "complete"
+    assert not {"DraftPaperFinding", "ReadPaperChunk", "ReadEvidence"} & set(runtime["nodes"])
+
+    assert report["researchProcess"]["supplementRounds"][0]["addedSourceIds"] == [
+        "pr-vllm-1",
+        "pr-vllm-2",
+    ]
+    assert len(report["researchProcess"]["supplementRounds"]) == 1
     assert report["review"]["revisionRounds"] == 1
-    assert pr_reviews == {first: 2, second: 1}
-    assert report["prCoverage"]["summarized"] == 2
-    assert all(row["status"] == "reviewed" for row in report["prProgress"])
+    assert case.pr_reviews == {"pr-vllm-1": 2, "pr-vllm-2": 1}
+    assert report["review"]["checks"][1]["reusedPRIds"] == ["pr-vllm-2"]
+    pr_revision = next(call["data"] for call in case.model_calls if call["stage"] == "revise_pr")
+    assert pr_revision["expectedPRIds"] == ["pr-vllm-1"]
+    assert any("pr-vllm-1" in issue["sourceIds"] for issue in pr_revision["reviewIssues"])
+    assert "永久保留" in pr_revision["previousCards"][0]["optimization"]
     assert all("永久保留" not in row["optimization"] for row in report["prProgress"])
-    assert requested_reads == [[first], [second]]
-    assert [record["args"]["sourceIds"] for record in tool_calls] == [[first], [second]]
-    assert report["researchSynthesis"]["status"] == "approved"
-    assert [row["sourceId"] for row in report["researchSynthesis"]["reads"]] == [first, second]
+    assert all(row["status"] == "reviewed" for row in report["prProgress"])
+    assert report["prCoverage"]["summarized"] == 2
+    searches = [
+        request.url.params["q"]
+        for request in case.source_calls
+        if request.url.path == "/search/issues"
+    ]
+    assert len(searches) == 6  # Empty initial groups broaden; supplements succeed immediately.
+    assert all("workspace reuse" not in expression for expression in searches[:4])
+    assert all("workspace reuse" in expression for expression in searches[4:])
+
+    checks = report["paperReview"]["checks"]
+    assert len(checks) == 5 and {row["reviewType"] for row in checks} == {"deterministic"}
+    # The reader now rejects an empty card before the separate review action.
+    rejected = [
+        row for row in report["paperCoverage"]["diagnostics"] if row["code"] == "empty_section"
+    ]
+    assert len(rejected) == 1 and rejected[0]["sourceId"] == case.papers[0]["id"]
+    assert rejected[0]["field"] == "ascend_relevance" and rejected[0]["issues"]
+    assert all(row["approved"] for row in checks)
+    assert {row["sourceId"] for row in checks if row["revision"] == 1} == {
+        p["id"] for p in case.papers
+    }
+    assert report["paperReview"]["jsonValidCount"] == 4
+    assert report["paperReview"]["cardsAcceptedCount"] == 3
+    assert case.paper_reads == {
+        case.papers[0]["id"]: 2,
+        case.papers[1]["id"]: 1,
+        case.papers[2]["id"]: 1,
+    }
+    revised_papers = [
+        call["data"]
+        for call in case.model_calls
+        if call["stage"] == "paper_card" and call["data"]["issues"]
+    ]
+    assert len(revised_papers) == 1
+    assert revised_papers[0]["paper"]["paper_id"] == case.papers[0]["id"]
+    assert report["paperReview"]["status"] == "approved"
+    assert report["paperReview"]["fullTextReadCount"] == 3
+    supplement = report["paperCoverage"]["supplementRounds"][0]
+    assert supplement["mode"] == "recent_recovery"
+    assert len(supplement["queries"]) == 2
+    assert all(row["period"] == "recent" and row["returned"] == 2 for row in supplement["queries"])
+
+    revision = next(call["data"] for call in case.model_calls if call["stage"] == "revise_research")
+    assert any(issue["reason"] == case.feedback for issue in revision["reviewIssues"])
+    assert revision["failedDeliveryGateChecks"] == revision["validationIssues"] == []
+    assert report["abstract"] == case.revised_answer
+    assert report["review"]["status"] == report["researchSynthesis"]["status"] == "approved"
+    assert report["deliveryGate"]["passed"] is True and report["synthesisStatus"] == "generated"
     assert len(report["researchSynthesis"]["attempts"]) == 2
-    assert report["researchQuestions"] == revised_questions
-    assert report["taxonomy"] == overview(rows)["taxonomy"]
-    assert {row["id"] for row in report["references"]} == {first, second}
+    expected_ids = sorted([p["id"] for p in case.papers] + ["pr-vllm-1", "pr-vllm-2"])
+    assert report["researchSynthesis"]["readSourceIds"] == expected_ids
+    assert [row["sourceId"] for row in report["researchSynthesis"]["reads"]] == expected_ids
+    draft_transition = next(
+        row for row in runtime["transitions"] if row["from"] == "draft_research"
+    )
+    assert draft_transition["state"]["readSourceIds"] == expected_ids
+    assert draft_transition["state"]["readerAttempt"] == 1
+    assert runtime["transitions"][-1]["state"]["readerAttempt"] == 2
+    assert runtime["transitions"][-1]["state"]["deliveryGatePassed"] is True
+    assert case.requests["revise_pr"] == case.requests["revise_research"] == 1
+    assert not any(record["kind"] == "tool" for record in case.trace)
     document = html_report(report)
-    assert all(row["url"] in document for row in rows)
     assert report["abstract"] in document
-
-    runtime = report["researchProcess"]["runtime"]
-    assert runtime["status"] == "completed" and runtime["nativeFeedback"] is True
-    assert {"from": "FeedbackTransition", "to": "GuardAction"} in runtime["topology"]["edges"]
-    assert runtime["visits"]["PlanSupplement"] == runtime["visits"]["FetchSupplement"] == 1
-    assert runtime["visits"]["ReviewPR"] == 2 and runtime["visits"]["RevisePR"] == 1
-    assert runtime["visits"]["DraftResearch"] == 3 and runtime["visits"]["ReadEvidence"] == 2
-    assert runtime["visits"]["ReviewResearch"] == 2 and runtime["visits"]["ReviseResearch"] == 1
-    assert runtime["visits"]["CaptureResearch"] == runtime["visits"]["FinishResearch"] == 1
-    read_transitions = [row for row in runtime["transitions"] if row["from"] == "read_evidence"]
-    assert [row["state"]["readSourceIds"] for row in read_transitions] == [[first], [first, second]]
-    assert model_events.count("revise_pr") == model_events.count("revise_research") == 1
+    assert all(row["url"] in document for row in report["references"])
 
 
-def test_query_tiny_deadline_finishes_graph_once_without_starting_model_work(monkeypatch):
-    calls = []
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("An expired query must not start retrieval")
-
-    monkeypatch.setattr(query, "_search_papers", forbidden)
-    monkeypatch.setattr(query, "_search_prs", forbidden)
-    with LLMClient(
-        CONFIG,
-        api_key="offline-feedback-test",
-        transport=httpx.MockTransport(lambda request: calls.append(request)),
-    ) as model:
-        report = query.run_query(
-            "KV cache", days=30, now=NOW, github_token="", model=model, max_seconds=0.000001
-        )
-
-    assert calls == []
+def test_query_tiny_deadline_finishes_graph_once_without_starting_model_work(offline_query):
+    case = offline_query
+    report = case.run(max_seconds=0.000001)
+    runtime = assert_native_runtime(report)
+    assert case.source_calls == case.model_calls == case.trace == []
     assert report["researchSynthesis"]["status"] != "approved"
-    runtime = report["researchProcess"]["runtime"]
-    assert runtime["nativeFeedback"] is True and runtime["status"] == "completed"
-    assert runtime["visits"]["CaptureResearch"] == 1
-    assert "CollectEvidence" not in runtime["nodes"]
-    assert "DraftResearch" not in runtime["nodes"]
+    assert "CollectEvidence" not in runtime["nodes"] and "DraftResearch" not in runtime["nodes"]
+    assert runtime["visits"]["FinishPapers"] == runtime["visits"]["FinishPR"] == 1
+    assert runtime["visits"]["FinishResearch"] == 1
+    assert any(row["node"] == "GuardAction" for row in runtime["transitions"])
 
 
 @pytest.mark.parametrize("rate_action", ["draft_research", "review_research", "revise_research"])
-def test_field_repair_and_rate_limit_wait_are_real_sage_nodes(monkeypatch, rate_action):
-    rows = sources()
-    first = rows[0]["id"]
-    expected_ids = [row["id"] for row in rows]
-    requests = Counter()
-    repair_inputs = []
-    config = ModelConfig(
-        base_url="https://model.example.invalid/v1",
-        model="deepseek-v4.1-flash",
-        provider="opencode-go",
+def test_field_repair_and_rate_limit_wait_are_real_sage_nodes(
+    monkeypatch, offline_query, rate_action
+):
+    monkeypatch.setattr(query._ResearchWorkflow, "polish_mode", "always", raising=False)
+    case = offline_query
+    case.repair_pr, case.rate_action = True, rate_action
+    case.reject_synthesis_once = rate_action == "revise_research"
+    clock, sleeps = [0.0], []
+
+    def advance(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(reader_session, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(reader_session, "sleep", advance)
+    report = case.run()
+    runtime = assert_native_runtime(report)
+    visits = runtime["visits"]
+    assert visits["RepairPRFields"] == 1
+    assert case.requests["draft_pr"] == case.requests["repair_pr_fields"] == 1
+    repair = next(call["data"] for call in case.model_calls if call["stage"] == "repair_pr_fields")
+    assert repair["expectedPRIds"] == ["pr-vllm-1"]
+    assert repair["previousCards"][0]["optimization"] == ""
+    assert repair["previousCards"][0]["is_placeholder"] is True
+    assert repair["reviewIssues"]
+    assert all(
+        issue["stage"] == "pr_card_validation"
+        and issue["code"] == "placeholder_prose"
+        and issue["sourceIds"] == ["pr-vllm-1"]
+        for issue in repair["reviewIssues"]
     )
-    revised_questions = [
-        "建议保持输入和容量不变，交叉重复缓冲复用开关的对照，以独立参考输出核对正确性，同时记录分配次数和尾时延离散度。"
-    ]
-
-    monkeypatch.setattr(
-        query, "_search_papers", lambda client, terms, *args: ([], coverage("arXiv", [], terms))
-    )
-    monkeypatch.setattr(
-        query,
-        "_search_prs",
-        lambda client, repository, terms, *args: (
-            deepcopy(rows),
-            coverage("GitHub", rows, terms, repository),
-        ),
-    )
-    monkeypatch.delenv("RESEARCH_REVIEW_MODEL", raising=False)
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("Neither a business-loop callback nor hidden retry may execute")
-
-    monkeypatch.setattr(query._ResearchWorkflow, "run_collected", forbidden)
-    monkeypatch.setattr(research_agent, "synthesize_research", forbidden)
-
-    def model_response(request):
-        payload = json.loads(request.content)
-        system, data = payload["messages"][0]["content"], task(payload)
-        if query.SYNTHESIS_PROMPT in system:
-            requests["draft_pr"] += 1
-            return reply(
-                {
-                    "prDecisions": [
-                        {
-                            "sourceId": source_id,
-                            "relevance": "direct",
-                            "reason": "直接改变缓存状态交接。",
-                            "problem": "本次目标是支持缓存缓冲复用。",
-                            "optimization": None
-                            if source_id == first
-                            else "捕获前保存并在回放前恢复元数据。",
-                            "effects_and_limits": "作者未报告配对性能测量，收益仍需验证。",
-                        }
-                        for source_id in data["expectedPRIds"]
-                    ],
-                    "gaps": [],
-                }
-            )
-        if query.PR_FIELD_REPAIR_PROMPT in system:
-            requests["repair_pr_fields"] += 1
-            repair_inputs.append(data)
-            assert data["expectedPRIds"] == [first]
-            assert data["failedFields"][first] == ["optimization"]
-            return reply(
-                {
-                    "prProgress": [
-                        {
-                            "sourceId": first,
-                            "problem": "本次目标是支持缓存缓冲复用。",
-                            "optimization": "将工作区保留到请求结束，再在结束时释放。",
-                            "effects_and_limits": "作者未报告配对性能测量，收益仍需验证。",
-                        }
-                    ]
-                }
-            )
-        if verification.REVIEW_PROMPT in system:
-            requests["review_pr"] += 1
-            source_id = data["requiredPRIds"][0]
-            if source_id == first:
-                assert (
-                    data["candidate"]["prProgress"][0]["optimization"]
-                    == "将工作区保留到请求结束，再在结束时释放。"
-                )
-            return reply(
-                {
-                    "approved": True,
-                    "issues": [],
-                    "supplementQueries": [],
-                    "gapAssessments": [],
-                    "prAssessments": [
-                        {
-                            "sourceId": source_id,
-                            "verdict": "supported",
-                            "relevanceSupported": True,
-                            "reason": "三段与实际作者说明一致。",
-                            "sourceIds": [source_id],
-                        }
-                    ],
-                }
-            )
-
-        action = (
-            "review_research"
-            if READER_REVIEW_PROMPT in system
-            else "revise_research"
-            if READER_REVISION_PROMPT in system
-            else "draft_research"
-        )
-        requests[action] += 1
-        if action == rate_action and requests[action] == 1:
-            return httpx.Response(429, headers={"Retry-After": "1"}, json={"error": "rate limited"})
-        if action == "review_research":
-            reject = rate_action == "revise_research" and requests[action] == 1
-            return reply(
-                {
-                    "approved": not reject,
-                    "evidenceSupported": True,
-                    "mechanismExplained": True,
-                    "transferActionable": not reject,
-                    "readingPrioritized": True,
-                    "issues": ["请加入独立参考输出与交叉重复的对照条件。"] if reject else [],
-                }
-            )
-        if action == "revise_research":
-            assert "tools" not in payload
-            return reply({"researchQuestions": revised_questions})
-        assert READER_PROMPT in system
-        if not any(message["role"] == "tool" for message in payload["messages"]):
-            return reply(read_ids=expected_ids)
-        return reply(overview(rows))
-
-    with LLMClient(
-        config, api_key="offline-feedback-test", transport=httpx.MockTransport(model_response)
-    ) as model:
-        report = query.run_query(
-            "KV cache",
-            days=30,
-            now=NOW,
-            github_token="",
-            model=model,
-            repositories=("vllm-project/vllm",),
-        )
-        model_records = [record for record in model.trace.records if record["kind"] == "llm"]
-
-    runtime = report["researchProcess"]["runtime"]
-    assert runtime["nativeFeedback"] is True
-    assert report["review"]["status"] == report["researchSynthesis"]["status"] == "approved"
-    assert (
-        len(repair_inputs)
-        == requests["repair_pr_fields"]
-        == runtime["visits"]["RepairPRFields"]
-        == 1
-    )
-    assert runtime["visits"]["ReviewPR"] == 1
-    assert requests["draft_pr"] == 1 and requests["review_pr"] == 2
-    assert runtime["visits"]["WaitModel"] == 1
-    assert runtime["visits"]["CaptureResearch"] == 1
-    assert runtime["visits"]["DraftResearch"] == (3 if rate_action == "draft_research" else 2)
-    assert runtime["visits"]["ReviewResearch"] == (1 if rate_action == "draft_research" else 2)
-    assert runtime["visits"].get("ReviseResearch", 0) == (
-        2 if rate_action == "revise_research" else 0
-    )
-    assert runtime["visits"]["ReadEvidence"] == 1
+    assert case.requests["revise_pr"] == 0
+    assert visits["ReviewPR"] == 1 and case.requests["review_pr"] == 2
+    assert case.pr_reviews == {"pr-vllm-1": 1, "pr-vllm-2": 1}
+    assert all(not card["isPlaceholder"] and card["optimization"] for card in report["prCards"])
+    assert visits["WaitModel"] == 1 and sleeps == [1.0]
+    assert visits["DraftResearch"] == (2 if rate_action == "draft_research" else 1)
+    assert visits["PolishResearch"] == 1
+    assert visits["ReviewResearch"] == (1 if rate_action == "draft_research" else 2)
+    assert visits.get("ReviseResearch", 0) == (2 if rate_action == "revise_research" else 0)
     assert len(report["researchSynthesis"]["attempts"]) == (
         2 if rate_action == "revise_research" else 1
     )
-    assert report["researchSynthesis"]["rateLimitRetries"] == 1
-    assert report["researchSynthesis"]["modelRateLimits"][0]["action"] == rate_action
-    assert report["researchSynthesis"]["modelRateLimits"][0]["retryAfterSeconds"] == 1
-    assert any(record.get("http_status") == 429 for record in model_records)
+    assert case.requests[rate_action] == 2, "The retry must leave and re-enter its SAGE node"
+    limits = report["researchSynthesis"]["modelRateLimits"]
+    assert report["researchSynthesis"]["rateLimitRetries"] == len(limits) == 1
+    assert limits[0] == {
+        "action": rate_action,
+        "retryAfterSeconds": 1,
+        "retry": 1,
+        "status": "retrying",
+    }
+    assert "waitReason" not in report["researchSynthesis"]
+    assert report["researchSynthesis"]["waitRemainingSeconds"] == 0
+    records = [record for record in case.trace if record["kind"] == "llm"]
+    assert sum(record.get("http_status") == 429 for record in records) == 1
     transitions = [(row["from"], row["to"]) for row in runtime["transitions"]]
     assert ("draft_pr", "repair_pr_fields") in transitions
     assert ("repair_pr_fields", "review_pr") in transitions
-    assert (rate_action, "route_research") in transitions
-    assert ("route_research", "wait_model") in transitions
+    assert (rate_action, "wait_model") in transitions
     assert ("wait_model", rate_action) in transitions
-    assert [(row["sourceId"]) for row in report["researchSynthesis"]["reads"]] == expected_ids
-    assert {row["id"] for row in report["references"]} == set(expected_ids)
+    actions = [row["from"] for row in runtime["transitions"] if row["node"] != "GuardAction"]
+    waiting = actions.index("wait_model")
+    assert actions[waiting - 1 : waiting + 2] == [rate_action, "wait_model", rate_action]
+    by_action = Counter(call["stage"] for call in case.model_calls)
+    for action, node in (
+        ("draft_research", "DraftResearch"),
+        ("review_research", "ReviewResearch"),
+        ("revise_research", "ReviseResearch"),
+    ):
+        assert by_action[action] == visits.get(node, 0)
+    assert report["review"]["status"] == report["researchSynthesis"]["status"] == "approved"
+    assert report["deliveryGate"]["passed"] is True and report["synthesisStatus"] == "generated"
+    expected_ids = sorted([p["id"] for p in case.papers] + ["pr-vllm-1", "pr-vllm-2"])
+    assert [row["sourceId"] for row in report["researchSynthesis"]["reads"]] == expected_ids
+    assert {row["id"] for row in report["references"]} == set(expected_ids) | {
+        ref["refId"] for ref in report["reportV2"]["appendices"]["evidenceCatalog"]
+    }

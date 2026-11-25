@@ -2,7 +2,7 @@
 
 import pytest
 
-from sage_vllm_daily.config import OPENCODE_GO_MODEL, ModelConfig
+from sage_vllm_daily.config import OPENCODE_GO_MODEL, ModelConfig, ResearchModelRouting
 from sage_vllm_daily.topics import api
 from sage_vllm_daily.topics.storage import ResearchStore
 
@@ -12,6 +12,16 @@ def isolated_research_configuration(monkeypatch):
     for name in (
         "RESEARCH_MODEL_BACKEND",
         "RESEARCH_MODEL",
+        "RESEARCH_REVIEW_MODEL",
+        "RESEARCH_FAST_MODEL",
+        "RESEARCH_READER_MODEL",
+        "RESEARCH_WRITER_MODEL",
+        "RESEARCH_FAST_REASONING_EFFORT",
+        "RESEARCH_READER_REASONING_EFFORT",
+        "RESEARCH_WRITER_REASONING_EFFORT",
+        "RESEARCH_REVIEW_REASONING_EFFORT",
+        "RESEARCH_WRITER_FALLBACK_MODEL",
+        "RESEARCH_DAILY_CORPUS_DIR",
         "SAGE_DAILY_BACKEND",
         "SAGE_DAILY_MODEL",
         "SAGE_DAILY_BASE_URL",
@@ -61,20 +71,26 @@ def test_api_model_identity_matches_the_model_used_for_live_queries(monkeypatch,
     actual = []
 
     def capture_query(query, *, days, backend, progress):
-        config = ModelConfig.for_research(backend)
-        actual.append(config)
+        routing = ResearchModelRouting.from_env(backend)
+        actual.append(routing)
         return {"query": query, "days": days}
 
     monkeypatch.setattr(api, "run_query", capture_query)
     api._live_query("KV cache", days=30, progress=lambda stage: None)
-    config = actual[0]
+    routing = actual[0]
     assert api._model_identity() == {
         "backend": backend or "opencode-go",
-        "model": config.model,
-        "reviewModel": "deepseek-v4-pro" if config.provider == "opencode-go" else config.model,
-        "baseUrl": config.base_url,
-        "thinking": config.thinking,
+        "model": routing.writer.model,
+        "reviewModel": routing.review.model,
+        "baseUrl": routing.writer.resolved_base_url,
+        "thinking": routing.writer.thinking,
+        "routing": routing.identity(),
     }
+    if backend is None and model is None:
+        assert routing.writer.model == "qwen4-max"
+        assert routing.review.model == "glm-5.3"
+    if model is not None:
+        assert api._model_identity()["model"] == model == routing.writer.model
 
 
 @pytest.mark.parametrize(

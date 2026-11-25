@@ -17,30 +17,37 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from sage_vllm_daily.config import ModelConfig, research_review_model
+from sage_vllm_daily.config import ResearchModelRouting
 from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
 from sage_vllm_daily.topics.paper_reading import (
     CARD_PROMPT,
+    CARD_V2_PROMPT,
     CHUNK_PROMPT,
     FINDING_PROMPT,
     PAPER_REVIEW_PROMPT,
     PAPER_REVISION_PROMPT,
 )
 from sage_vllm_daily.topics.paper_search import PLAN_PROMPT as PAPER_PLAN_PROMPT
+from sage_vllm_daily.topics.paper_search import RESEARCH_PLAN_PROMPT, TRIAGE_PROMPT
 from sage_vllm_daily.topics.pdf import render_pdf
 from sage_vllm_daily.topics.query import (
     PLAN_PROMPT,
+    PR_CARD_PROMPT_V2,
     PR_FIELD_REPAIR_PROMPT,
     SYNTHESIS_PROMPT,
     normalize_query,
     run_query,
 )
+from sage_vllm_daily.topics.report_schema import REPORT_CONTRACT_REVISION, REPORT_SCHEMA_VERSION
 from sage_vllm_daily.topics.reports import digest
 from sage_vllm_daily.topics.research_agent import (
     AGENT_VERSION,
     READER_PROMPT,
     READER_REVIEW_PROMPT,
     READER_REVISION_PROMPT,
+    V2_POLISH_PROMPT,
+    V2_REVISION_PROMPT,
+    V2_WRITER_PROMPT,
 )
 from sage_vllm_daily.topics.storage import (
     IdempotencyConflict,
@@ -51,7 +58,12 @@ from sage_vllm_daily.topics.storage import (
     ResearchStore,
     request_fingerprint,
 )
-from sage_vllm_daily.topics.verification import REVIEW_PROMPT, REVISION_PROMPT, SUPPLEMENT_PROMPT
+from sage_vllm_daily.topics.verification import (
+    REVIEW_PROMPT,
+    REVISION_PROMPT,
+    SUPPLEMENT_PROMPT,
+    V2_SYNTHESIS_REVIEW_PROMPT,
+)
 
 LOG = logging.getLogger(__name__)
 JOBS_PATH = "/api/research/jobs"
@@ -61,6 +73,8 @@ MAX_REQUEST_BODY_SECONDS = 10
 CACHE_VERSION = digest(
     {
         "version": AGENT_VERSION,
+        "reportSchemaVersion": REPORT_SCHEMA_VERSION,
+        "reportContractRevision": REPORT_CONTRACT_REVISION,
         "reader": READER_PROMPT,
         "readerReview": READER_REVIEW_PROMPT,
         "readerRevision": READER_REVISION_PROMPT,
@@ -76,6 +90,14 @@ CACHE_VERSION = digest(
         "paperFinding": FINDING_PROMPT,
         "paperCardReview": PAPER_REVIEW_PROMPT,
         "paperCardRevision": PAPER_REVISION_PROMPT,
+        "v2Writer": V2_WRITER_PROMPT,
+        "v2Polish": V2_POLISH_PROMPT,
+        "v2Revision": V2_REVISION_PROMPT,
+        "v2SynthesisReview": V2_SYNTHESIS_REVIEW_PROMPT,
+        "researchPlanning": RESEARCH_PLAN_PROMPT,
+        "paperTriage": TRIAGE_PROMPT,
+        "paperCardV2": CARD_V2_PROMPT,
+        "prCardV2": PR_CARD_PROMPT_V2,
     }
 )
 
@@ -83,7 +105,7 @@ CACHE_VERSION = digest(
 class ResearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
-    query: str = Field(min_length=2, max_length=120)
+    query: str = Field(min_length=2, max_length=512)
     days: int = Field(default=30, ge=7, le=365)
     force_refresh: bool = False
 
@@ -111,6 +133,8 @@ def _payload(job):
         "reviewStatus",
         "prReviewStatus",
         "paperReviewStatus",
+        "synthesisReviewStatus",
+        "deliveryGatePassed",
     ):
         if job.get(field) is not None:
             payload[field] = job[field]
@@ -184,7 +208,7 @@ async def _parameters(request):
     try:
         return ResearchRequest.model_validate_json(body)
     except ValidationError:
-        raise HTTPException(422, "请输入 2–120 个字符的查询，时间范围为 7–365 天。") from None
+        raise HTTPException(422, "请输入 2–512 个字符的查询，时间范围为 7–365 天。") from None
 
 
 def _idempotency_key(request):
@@ -204,16 +228,37 @@ def _idempotency_key(request):
 def _model_identity():
     backend = os.getenv("RESEARCH_MODEL_BACKEND", "opencode-go")
     try:
-        config = ModelConfig.for_research(backend)
-        return {
+        routing = ResearchModelRouting.from_env(backend)
+        identity = {
             "backend": backend,
-            "model": config.model,
-            "reviewModel": research_review_model(config),
-            "baseUrl": config.base_url,
-            "thinking": config.thinking,
+            "model": routing.writer.model,
+            "reviewModel": routing.review.model,
+            "baseUrl": routing.writer.resolved_base_url,
+            "thinking": routing.writer.thinking,
+            "routing": routing.identity(),
         }
     except ValueError:
-        return {"backend": backend, "model": os.getenv("SAGE_DAILY_MODEL", ""), "invalid": True}
+        identity = {"backend": backend, "model": os.getenv("SAGE_DAILY_MODEL", ""), "invalid": True}
+    explicit_routing = {
+        key: value
+        for key in (
+            "RESEARCH_FAST_MODEL",
+            "RESEARCH_READER_MODEL",
+            "RESEARCH_WRITER_MODEL",
+            "RESEARCH_REVIEW_MODEL",
+            "RESEARCH_FAST_REASONING_EFFORT",
+            "RESEARCH_READER_REASONING_EFFORT",
+            "RESEARCH_WRITER_REASONING_EFFORT",
+            "RESEARCH_REVIEW_REASONING_EFFORT",
+            "RESEARCH_WRITER_FALLBACK_MODEL",
+            "RESEARCH_WRITER_MAX_TOKENS",
+            "RESEARCH_DAILY_CORPUS_DIR",
+        )
+        if (value := os.getenv(key, "").strip())
+    }
+    if explicit_routing:
+        identity["v2Routing"] = explicit_routing
+    return identity
 
 
 def _live_query(query, *, days, progress):

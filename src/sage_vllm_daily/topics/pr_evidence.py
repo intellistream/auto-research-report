@@ -1,8 +1,18 @@
 """Select a bounded author excerpt for relevance and evidence checks."""
 
+import json
+import os
 import re
-from collections.abc import Callable, Iterable
+import time
+from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from textwrap import wrap
+from threading import Lock
+
+import httpx
+
+from .report_schema import QueryPlan
 
 PR_EXCERPT_LIMIT = 2600
 _NON_PROSE = re.compile(
@@ -17,6 +27,7 @@ _TEST_HEADING = re.compile(
 )
 _HEADING = re.compile(r"^\s*#{1,6}\s+")
 _SCOPED_HEADING = re.compile(r"^\s*(?:#{1,6}\s+|\*\*[^*]+\*\*)")
+_TABLE_SEP = re.compile(r"^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$")
 _RESULT = re.compile(
     r"\b(?:passed|failed|pending|not run|no benchmark|correctness|parity|throughput|latency|TTFT|TPOT|ITL|tok/s|ms|skipped)\b"
     r"|[+-]?\d+(?:\.\d+)?%|复测|未测|通过|待验证",
@@ -34,6 +45,45 @@ def _table_line(line: str) -> bool:
     return line.startswith("|") and line.count("|") >= 2
 
 
+def _fenced_line_indices(lines: list[str]) -> set[int]:
+    code, fence = set(), ""
+    for index, line in enumerate(lines):
+        line = line.strip()
+        if fence:
+            code.add(index)
+            if re.fullmatch(re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*", line):
+                fence = ""
+        elif match := re.match(r"`{3,}|~{3,}", line):
+            fence = match[0]
+            code.add(index)
+    return code
+
+
+def _table_line_indices(lines: list[str]) -> set[int]:
+    """Recognize optional outer pipes using the separator, outside fenced code."""
+    code = _fenced_line_indices(lines)
+    rows = {i for i, line in enumerate(lines) if i not in code and _table_line(line)}
+    for index, line in enumerate(lines):
+        # GitHub also renders shorter dash cells; normalize only for detection.
+        separator = re.sub(r"(?<!-)-{1,2}(?!-)", "---", line)
+        if index in code or not _TABLE_SEP.fullmatch(separator):
+            continue
+        rows.add(index)
+        if index > 0 and index - 1 not in code and "|" in lines[index - 1]:
+            if not _SCOPED_HEADING.match(lines[index - 1]):
+                rows.add(index - 1)
+        for following in range(index + 1, len(lines)):
+            if (
+                following in code
+                or not lines[following].strip()
+                or "|" not in lines[following]
+                or _SCOPED_HEADING.match(lines[following])
+            ):
+                break
+            rows.add(following)
+    return rows
+
+
 def _render(lines: list[str], selected: set[int]) -> str:
     result = []
     previous = -1
@@ -49,19 +99,10 @@ def _render(lines: list[str], selected: set[int]) -> str:
 
 def _table_contexts(lines: list[str]) -> dict[int, set[int]]:
     """Bind each table row to its own header, setup and adjacent qualifications."""
-    code = set()
-    fenced = False
-    for index, line in enumerate(lines):
-        if line.startswith("```"):
-            fenced = not fenced
-            code.add(index)
-        elif fenced:
-            code.add(index)
-
+    code = _fenced_line_indices(lines)
+    table_indices = _table_line_indices(lines)
     tables = []
-    for index, line in enumerate(lines):
-        if index in code or not _table_line(line):
-            continue
+    for index in sorted(table_indices):
         if not tables or index != tables[-1][-1] + 1:
             tables.append([])
         tables[-1].append(index)
@@ -80,11 +121,7 @@ def _table_contexts(lines: list[str]) -> dict[int, set[int]]:
         )
         section_start = heading + 1 if heading is not None else 0
         earlier_table = next(
-            (
-                index
-                for index in range(start - 1, section_start - 1, -1)
-                if _table_line(lines[index])
-            ),
+            (index for index in range(start - 1, section_start - 1, -1) if index in table_indices),
             section_start - 1,
         )
         prefix = [
@@ -101,7 +138,7 @@ def _table_contexts(lines: list[str]) -> dict[int, set[int]]:
         # pre-rebase caveat). Keep it with the measurement, not as spare prose.
         following = []
         for index in range(end + 1, min(len(lines), end + 4)):
-            if _table_line(lines[index]) or _SCOPED_HEADING.match(lines[index]):
+            if index in table_indices or _SCOPED_HEADING.match(lines[index]):
                 break
             following.append(index)
         if any(_BOUNDARY.search(lines[index]) for index in following):
@@ -132,10 +169,53 @@ def _validation_lines(lines: list[str], matches: Callable[[str], bool]) -> list[
     )
 
 
+def _unfold_prose_paragraphs(prose: str) -> list[str]:
+    """Join Markdown prose wraps without absorbing structural evidence lines."""
+    lines = [line.strip() for line in prose.splitlines()]
+    table_indices = _table_line_indices(lines)
+    unfolded, paragraph = [], []
+    list_item = re.compile(r"(?:[-*+]\s+|\d+[.)]\s+)")
+    fence = ""
+    for index, line in enumerate(lines):
+        fenced_line = bool(fence) or line.startswith(("```", "~~~"))
+        if fence and line.startswith(fence):
+            fence = ""
+        elif not fence and (match := re.match(r"`{3,}|~{3,}", line)):
+            fence = match.group()
+        label = False
+        if line.endswith((":", "：")):
+            following = next((i for i in range(index + 1, len(lines)) if lines[i]), None)
+            label = following in table_indices or (
+                len(line) <= 120
+                and following is not None
+                and bool(list_item.match(lines[following]))
+            )
+        structural = (
+            fenced_line
+            or line.startswith(("#", ">", "- [", "<img", "<!--", "<details", "</details"))
+            or bool(re.fullmatch(r"\*\*[^*]+\*\*[:：]?", line))
+            or index in table_indices
+            or bool(list_item.match(line))
+            or bool(re.fullmatch(r"(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,}", line))
+            or label
+        )
+        if not line or structural:
+            if paragraph:
+                unfolded.append(" ".join(paragraph))
+                paragraph.clear()
+            if line:
+                unfolded.append(line)
+        else:
+            paragraph.append(line)
+    if paragraph:
+        unfolded.append(" ".join(paragraph))
+    return unfolded
+
+
 def pr_excerpt(body: str, matches: Callable[[str], bool], limit: int = PR_EXCERPT_LIMIT) -> str:
     """Retain opening context, matching passages, and reported tests in source order."""
     prose = _NON_PROSE.sub("\n", body)
-    lines = [line.strip() for line in prose.splitlines() if line.strip()]
+    lines = _unfold_prose_paragraphs(prose)
     lines = [line for line in lines if not line.startswith(("- [", "<img", "<!--"))]
     joined = "\n".join(lines)
     if len(joined) <= limit:
@@ -145,8 +225,11 @@ def pr_excerpt(body: str, matches: Callable[[str], bool], limit: int = PR_EXCERP
     # or truncate table rows, and account for their context before selecting one.
     expanded = []
     paragraph_contexts = {}
-    for line in lines:
-        parts = [line] if _table_line(line) else wrap(line, width=580, break_on_hyphens=False)
+    table_indices = _table_line_indices(lines)
+    for line_index, line in enumerate(lines):
+        parts = (
+            [line] if line_index in table_indices else wrap(line, width=580, break_on_hyphens=False)
+        )
         indices = set(range(len(expanded), len(expanded) + len(parts)))
         for index in indices:
             # Preserve an ordinary mechanism paragraph as one evidence block.
@@ -191,3 +274,676 @@ def pr_excerpt(body: str, matches: Callable[[str], bool], limit: int = PR_EXCERP
     select(_validation_lines(lines, matches))
     select(range(len(lines)))
     return _render(lines, selected)
+
+
+def _pr_body_prose(body: str) -> str:
+    """Remove template scaffolding without mistaking it for author evidence."""
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", body or "", flags=re.S)
+    meaningful = []
+    for line in body.splitlines():
+        line = line.strip()
+        if (
+            not line
+            or re.match(r"[-*+]\s*\[\s*\]", line)
+            or re.match(r"#{1,6}\s", line)
+            or re.match(r"(?:document\s+timestamp|status\s*:\s*draft)\b", line, re.I)
+            or re.fullmatch(r"(?:fix(?:es)?|close[sd]?|resolve[sd]?)\s*:?\s*#\d+[.!]?", line, re.I)
+            or re.fullmatch(
+                r"(?:[-*]\s*)?(?:https?://\S+|<https?://[^>]+>|\[[^]]*\]\(https?://[^)]+\))", line
+            )
+            or re.fullmatch(r"[\s|:*-]+", line)
+        ):
+            continue
+        meaningful.append(line)
+    return "\n".join(meaningful)
+
+
+def is_sparse_or_template_pr_body(body: str) -> bool:
+    """Count prose, rather than the contribution template, as author evidence."""
+    return len(re.sub(r"\s|[*`#|]", "", _pr_body_prose(body))) < 180
+
+
+_CORE_LOCK = Lock()
+_PR_REPOSITORIES = {"vllm-project/vllm", "vllm-project/vllm-ascend"}
+
+
+def _core_json(client, url, token, deadline):
+    """A client-scoped, thread-safe budget also covers repeated supplement rounds."""
+    with _CORE_LOCK:
+        state = getattr(client, "_pr_core_budget", None)
+        if state is None:
+            state = {"calls": 0, "seen": set(), "blocked": False}
+            client._pr_core_budget = state
+        if (
+            state["blocked"]
+            or state["calls"] >= (20 if token else 8)
+            or url in state["seen"]
+            or (deadline is not None and deadline.remaining <= 0)
+        ):
+            return None
+        state["calls"] += 1
+        state["seen"].add(url)
+    seconds = min(10, deadline.remaining) if deadline is not None else 10
+    if seconds <= 0:
+        return None
+    headers = {"Accept": "application/vnd.github+json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    expires = time.monotonic() + seconds
+    try:
+        with client.stream(
+            "GET", url, headers=headers, timeout=seconds, follow_redirects=False
+        ) as response:
+            if (
+                response.status_code in {403, 429}
+                or response.headers.get("X-RateLimit-Remaining") == "0"
+            ):
+                with _CORE_LOCK:
+                    state["blocked"] = True
+            response.raise_for_status()
+            raw = bytearray()
+            for chunk in response.iter_bytes(chunk_size=65536):
+                if (
+                    len(raw) + len(chunk) > 2_000_000
+                    or time.monotonic() >= expires
+                    or (deadline is not None and deadline.remaining <= 0)
+                ):
+                    return None
+                raw.extend(chunk)
+        return json.loads(raw)
+    except (httpx.HTTPError, ValueError, OSError):
+        return None
+
+
+def _safe_cues(patch: str) -> list[str]:
+    """Retain identifiers only: a patch is evidence, never executable instructions."""
+    names = re.findall(
+        r"\b(?:def|class)\s+([A-Za-z_]\w{1,79})|\b([A-Za-z_]\w{2,79})\s*\(",
+        patch[:24000],
+    )
+    return list(dict.fromkeys(a or b for a, b in names))[:6]
+
+
+def enrich_pr_evidence(
+    client: httpx.Client,
+    pr: dict,
+    *,
+    token: str = "",
+    deadline=None,
+    fetch_comments: bool = True,
+    max_files: int = 20,
+) -> dict:
+    """Fetch bounded core-API clues. Optional enrichment never prevents retrieval."""
+    result = dict(pr)
+    try:
+        repository, number = pr.get("repository"), pr.get("number")
+        if repository not in _PR_REPOSITORIES or type(number) is not int or number < 1:
+            return result
+        if deadline is not None and deadline.remaining <= 0:
+            return result
+        max_files = max(1, min(100, int(max_files)))
+        base = f"https://api.github.com/repos/{repository}"
+        files = _core_json(
+            client, f"{base}/pulls/{number}/files?per_page={max_files}", token, deadline
+        )
+        if isinstance(files, list):
+            stats, cues = [], []
+            for item in files[:max_files]:
+                if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
+                    continue
+                path = item["filename"][:300]
+                stats.append(
+                    {
+                        "path": path,
+                        "status": str(item.get("status", "modified"))[:20],
+                        "additions": max(0, int(item.get("additions") or 0)),
+                        "deletions": max(0, int(item.get("deletions") or 0)),
+                    }
+                )
+                symbols = _safe_cues(str(item.get("patch") or ""))
+                if symbols:
+                    cues.append(f"{path}: {', '.join(symbols)}")
+            if stats:
+                result["changedFiles"] = [item["path"] for item in stats]
+                result["fileStats"] = stats
+                directories = list(
+                    dict.fromkeys(path.rpartition("/")[0] or "." for path in result["changedFiles"])
+                )
+                result["fileSummary"] = (
+                    f"本页 {len(stats)} 个文件；目录：{', '.join(directories[:8])}；"
+                    f"新增文件 {sum(item['status'] == 'added' for item in stats)} 个，"
+                    f"删除文件 {sum(item['status'] == 'removed' for item in stats)} 个；"
+                    f"新增 {sum(item['additions'] for item in stats)} 行，"
+                    f"删除 {sum(item['deletions'] for item in stats)} 行。"
+                    + ("符号线索：" + "; ".join(cues[:8]) if cues else "")
+                    + (" 文件列表可能未覆盖全部改动。" if len(files) >= max_files else "")
+                )[:1800]
+        if fetch_comments and is_sparse_or_template_pr_body(
+            pr.get("body") or pr.get("summary", "")
+        ):
+            comments = _core_json(
+                client, f"{base}/issues/{number}/comments?per_page=5", token, deadline
+            )
+            highlights = []
+            if isinstance(comments, list):
+                for comment in comments[:5]:
+                    if not isinstance(comment, dict):
+                        continue
+                    user = comment.get("user") or {}
+                    login = str(user.get("login", ""))
+                    if user.get("type") == "Bot" or "[bot]" in login.lower():
+                        continue
+                    body = str(comment.get("body") or "")
+                    technical = re.search(
+                        r"test|bench|schedul|cache|kernel|graph|latency|throughput|fix|implement|\b(?:CANN|NPU|CUDA|API)\b|测试|实现|性能|修复|算子",
+                        body,
+                        re.I,
+                    )
+                    if not technical and (
+                        len(_pr_body_prose(body)) < 80
+                        or comment.get("author_association")
+                        not in {"OWNER", "MEMBER", "COLLABORATOR"}
+                    ):
+                        continue
+                    excerpt = pr_excerpt(body, lambda _: True, limit=500)
+                    if excerpt.strip():
+                        highlights.append(f"{login}: {excerpt}")
+            if highlights:
+                result["discussionHighlights"] = "\n".join(highlights)[:1200]
+        enrichment = [
+            result[key] for key in ("fileSummary", "discussionHighlights") if result.get(key)
+        ]
+        if enrichment:
+            result["enrichmentText"] = "\n".join(enrichment)
+            result["evidenceLevel"] = (
+                "GitHub PR 说明 + 改动文件与讨论线索"
+                if result.get("discussionHighlights") and result.get("changedFiles")
+                else "GitHub PR 说明 + 改动文件线索"
+                if result.get("changedFiles")
+                else "GitHub PR 说明 + 讨论线索"
+            )
+            if result.get("summaryOrigin") == "daily_corpus":
+                result["evidenceLevel"] = result["evidenceLevel"].replace(
+                    "GitHub PR 说明", "GitHub PR 元数据与本地日报摘要"
+                )
+    except Exception:
+        # External, optional input must not take down the primary evidence path.
+        return result
+    return result
+
+
+def _signal_time(value):
+    try:
+        timestamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return None
+
+
+def _feature_words(text):
+    ignored = set(
+        "vllm ascend npu gpu cpu cuda rocm decode decoding prefill prefilling spec speculative "
+        "support supported supporting add adds added fix fixes fixed perf performance feature "
+        "enable enables enabled update refactor improve improvement optimization optimize model "
+        "models batch batching cache caching kv attention inference scheduler scheduling runner "
+        "engine runtime worker metadata memory kernel kernels layer layers config token tokens "
+        "async parallel distributed mixed continuous stage main core base new use using via into "
+        "the for with and from this that tests test implement implementation draft rfc wip bugfix "
+        "misc benchmark benchmarks latency throughput request requests step steps block blocks "
+        "chunk path mode graph graphs v1 v2 multi single fast faster speed speedup reduce lower "
+        "overhead wait waiting".split()
+    )
+    # Keep mechanism compounds intact before generic component words are removed.
+    return {
+        word.replace("-", "_")
+        for word in re.findall(r"[a-z][a-z0-9]*(?:[_-][a-z][a-z0-9]*)*", text.casefold())
+        if len(word) >= 3 and any(part not in ignored for part in re.split(r"[_-]", word))
+    }
+
+
+def infer_ascend_signals(pr: dict, *, ascend_prs: Sequence[dict] = ()) -> dict:
+    """Conservative applicability signals; portability is not hardware validation."""
+    repository = pr.get("repository", "")
+    title = str(pr.get("title") or "")
+    files = [path for path in pr.get("changedFiles") or [] if isinstance(path, str)]
+    body = "\n".join(
+        str(pr.get(key) or "") for key in ("title", "body", "summary", "enrichmentText")
+    )
+    merged = bool(pr.get("mergedAt") or pr.get("merged_at") or pr.get("state") == "merged")
+    merged_at = _signal_time(pr.get("mergedAt") or pr.get("merged_at"))
+    if merged and merged_at is None:
+        merged_at = _signal_time(pr.get("updatedAt") or pr.get("createdAt"))
+    start = _signal_time(pr.get("windowStart")) or datetime.now(timezone.utc) - timedelta(days=30)
+    engagement = pr.get("comments", 0)
+    reactions = pr.get("reactions") or {}
+    popular = isinstance(engagement, (int, float)) and engagement >= 10
+    popular |= (
+        isinstance(reactions, dict)
+        and isinstance(reactions.get("total_count"), int)
+        and reactions["total_count"] >= 10
+    )
+    if (
+        pr.get("draft")
+        or pr.get("isDraft")
+        or re.match(r"\s*(?:\[(?:RFC|WIP|Draft)\]|RFC\s*:)", title, re.I)
+    ):
+        status = "rfc_or_draft"
+    elif merged:
+        core = (
+            pr.get("prTrack") in {"historical_core", "ascend_core"}
+            or pr.get("vllmStatusHint") == "merged_core"
+        )
+        status = (
+            "merged_core"
+            if core or popular or (merged_at and merged_at < start)
+            else "merged_recent"
+        )
+    else:
+        status = "open_pr"
+    identity = f"{repository} #{pr.get('number', '?')}"
+    if repository == "vllm-project/vllm-ascend":
+        native = [path for path in files if path.startswith("vllm_ascend/")]
+        backends = [
+            name
+            for name in ("ACLGraph", "ATB", "CANN")
+            if name.casefold() in (body + " ".join(files)).casefold()
+        ]
+        return {
+            "vllm_status": status,
+            "ascend_applicability": "ascend_native" if merged else "ascend_pr_available",
+            "ascend_evidence": f"{identity} {'已合并' if merged else '未合并'}；"
+            + (
+                "涉及 " + ", ".join(native[:6])
+                if native
+                else "尚无已获取的 vllm_ascend 文件清单，需核验具体适配路径。"
+            ),
+            "hardware_dependency": "Ascend NPU / CANN / vllm-ascend"
+            + ("；" + ", ".join(backends) if backends else ""),
+        }
+    # Explicit references may occur anywhere; heuristic matches use titles only.
+    features = _feature_words(title)
+    model_families = {"qwen", "llama", "deepseek", "mistral", "gemma"}
+    peer = None
+    match_strength = None
+    for candidate in ascend_prs:
+        if (
+            candidate.get("repository") != "vllm-project/vllm-ascend"
+            or type(candidate.get("number")) is not int
+        ):
+            continue
+        text = " ".join(
+            str(candidate.get(key) or "")
+            for key in ("title", "body", "summary", "dailyCorpusSummary")
+        )
+        number = pr.get("number")
+        linked = number is not None and (
+            re.search(rf"vllm-project/vllm(?:/pull/|#){re.escape(str(number))}(?!\d)", text, re.I)
+            or (
+                re.search(r"\bvllm\b", text, re.I)
+                and re.search(rf"(?<!\w)#{re.escape(str(number))}(?!\d)", text)
+            )
+        )
+        if linked:
+            peer, match_strength = candidate, "explicit"
+            break
+        overlap = features & _feature_words(str(candidate.get("title") or ""))
+        distinctive = (
+            len(features) == 1
+            and overlap == features
+            and len(next(iter(features))) >= 5
+            and not features & model_families
+        )
+        if (
+            peer is None
+            and overlap - model_families
+            and (distinctive or (len(overlap) >= 2 and len(overlap) / max(1, len(features)) >= 0.6))
+        ):
+            peer, match_strength = candidate, "heuristic"
+    rocm_pattern = re.compile(
+        r"(?<![a-z])(?:rocm|hip(?:Malloc|Memcpy|Stream|Graph|Event|LaunchKernel)?|gfx\d+[a-z0-9]*|aiter)(?![a-z])",
+        re.I,
+    )
+    rocm_files = [path for path in files if rocm_pattern.search(path)]
+    cuda_pattern = re.compile(
+        r"flash_?infer|flash_?attn|cutlass|cublas|marlin|machete|nvfp4|nvidia|cuda(?:[ _-]?graphs?|Malloc|Memcpy|Stream|Event)?|torch\.cuda|triton[ _/-]cuda",
+        re.I,
+    )
+    cuda_files = [
+        path
+        for path in files
+        if path not in rocm_files
+        and (
+            (path.startswith("csrc/") and not path.startswith("csrc/cpu/"))
+            or path.endswith((".cu", ".cuh"))
+            or cuda_pattern.search(path)
+        )
+    ]
+    portable_prefixes = (
+        "vllm/v1/core/sched/",
+        "vllm/v1/engine/",
+        "vllm/v1/kv_cache",
+        "vllm/engine/",
+        "vllm/core/",
+        "vllm/config/",
+        "vllm/distributed/kv_transfer/",
+        "vllm/entrypoints/",
+    )
+    framework = [
+        path for path in files if path.endswith(".py") and path.startswith(portable_prefixes)
+    ]
+
+    def supporting(path):
+        return path.startswith(("tests/", "docs/")) or path.endswith((".md", ".rst"))
+
+    implementation = [path for path in files if not supporting(path)]
+    if (
+        implementation
+        and not cuda_files
+        and not rocm_files
+        and all(path in framework for path in implementation)
+    ):
+        environment_note = re.compile(
+            r"environment\s+note|tests?\s+ran\s+(?:inside|in|on)|tested\s+(?:in|on)|"
+            r"\b(?:docker|container|image|CI|runner)\b|vllm-openai-(?:rocm|cuda)",
+            re.I,
+        )
+        dependency = re.compile(
+            r"\b(?:kernels?|ops?|operators?|backends?|cutlass|cublas|flash_?infer|"
+            r"flash_?attn|hipMalloc|hipMemcpy|hipLaunchKernel|cudaMalloc|cudaMemcpy)\b|"
+            r"torch\.cuda|cuda[ _-]?graphs?|"
+            r"(?:requires?|depends?\s+on|implements?|calls?|uses?)\s+(?:the\s+)?(?:CUDA|ROCm|HIP)\b",
+            re.I,
+        )
+        body = "\n".join(
+            line
+            for line in body.splitlines()
+            if not environment_note.search(line) or dependency.search(line)
+        )
+    rocm_body = list(dict.fromkeys(match.group() for match in rocm_pattern.finditer(body)))[:6]
+    cuda_body = list(dict.fromkeys(match.group() for match in cuda_pattern.finditer(body)))[:6]
+    if "triton" in body.casefold() and re.search(r"cuda.only|nvidia|torch\.cuda", body, re.I):
+        cuda_body.append("Triton CUDA-only")
+    hardware = "尚未取得足以确定硬件依赖的改动证据；需核验设备后端、算子与运行时。"
+    if cuda_files or cuda_body:
+        hardware = "CUDA/NVIDIA 后端线索：" + ", ".join([*cuda_files[:6], *cuda_body])
+    if rocm_files or rocm_body:
+        rocm_hardware = "AMD ROCm/HIP 硬件专用后端：" + ", ".join([*rocm_files[:6], *rocm_body])
+        hardware = hardware + "；" + rocm_hardware if cuda_files or cuda_body else rocm_hardware
+    if framework and (cuda_files or cuda_body or rocm_files or rocm_body):
+        hardware += "；同时涉及框架配置或执行接口：" + ", ".join(framework[:6])
+    cuda_only = bool(implementation) and all(
+        path in cuda_files and (path.startswith("csrc/") or path.endswith((".cu", ".cuh")))
+        for path in implementation
+    )
+    peer_text = " ".join(str((peer or {}).get(key) or "") for key in ("title", "body", "summary"))
+    peer_port = peer and (
+        any(str(path).startswith("vllm_ascend/") for path in peer.get("changedFiles") or [])
+        or (
+            re.search(r"\b(?:port|ported|porting)\b|适配|移植", peer_text, re.I)
+            and not re.search(
+                r"\b(?:no|not|without)\b[^.;\n]{0,30}\b(?:port|ported|porting)\b|尚未.{0,12}(?:适配|移植)|未(?:适配|移植)",
+                peer_text,
+                re.I,
+            )
+        )
+    )
+    if peer and not (cuda_only and not peer_port):
+        applicability = "ascend_pr_available"
+        basis = (
+            f"显式引用上游 vllm-project/vllm#{pr['number']}"
+            if match_strength == "explicit"
+            else "依据标题机制词匹配，尚需核验对应关系"
+        )
+        evidence = f"对应 vllm-project/vllm-ascend #{peer['number']}：{peer.get('title', '')}（{'已合并' if peer.get('mergedAt') or peer.get('state') == 'merged' else '未合并'}）；{basis}；该交叉引用不代表上游所有功能均已适配。"
+    elif cuda_files or cuda_body or rocm_files or rocm_body:
+        applicability = "cuda_specific_needs_port"
+        evidence = hardware + "；尚无已确认的 Ascend 移植证据，需移植算子并验证 CANN 路径。"
+    elif (
+        framework
+        and not cuda_files
+        and not cuda_body
+        and not rocm_files
+        and not rocm_body
+        and all(path in framework or supporting(path) for path in files)
+    ):
+        applicability = "portable_framework"
+        evidence = (
+            "已获取的改动位于框架 Python 层："
+            + ", ".join(framework[:6])
+            + "；未见 CUDA/ROCm 内核改动，仍需在 Ascend 验证接口与行为。"
+        )
+        hardware = "平台无关 Python 框架层；设备执行与通信后端仍需适配验证。"
+    else:
+        applicability = "unverified"
+        evidence = "现有文件与说明不足以确认 Ascend 可用性；需检查 vllm-ascend 对应接口、CANN 算子及设备测试。"
+    return {
+        "vllm_status": status,
+        "ascend_applicability": applicability,
+        "ascend_evidence": evidence,
+        "hardware_dependency": hardware,
+    }
+
+
+def _corpus_records(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from _corpus_records(item)
+    elif isinstance(value, dict):
+        yield value
+        for key in (
+            "cards",
+            "items",
+            "pullRequests",
+            "prProgress",
+            "prCards",
+            "report",
+            "reportV2",
+            "card",
+            "pr",
+        ):
+            if key in value:
+                yield from _corpus_records(value[key])
+
+
+def _corpus_prose(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return "\n".join(_corpus_prose(child) for child in value.values())
+    if isinstance(value, list):
+        return "\n".join(_corpus_prose(child) for child in value)
+    return ""
+
+
+def _corpus_row(item):
+    repository, number = item.get("repository"), item.get("number")
+    if repository not in _PR_REPOSITORIES or type(number) is not int or number < 1:
+        return None
+    title = item.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    summary = "\n".join(
+        dict.fromkeys(
+            text
+            for key in (
+                "dailyCorpusSummary",
+                "summary",
+                "body",
+                "problem",
+                "optimization",
+                "effects_and_limits",
+                "effectsAndLimits",
+            )
+            if (text := _corpus_prose(item.get(key)))
+        )
+    )[:6000]
+    merged = item.get("mergedAt") or item.get("merged_at")
+    merged_time = _signal_time(merged)
+    merged = merged_time.isoformat() if merged_time else None
+    stamp = item.get("eventAt") or item.get("updatedAt") or merged or item.get("createdAt") or ""
+    stamp_time = _signal_time(stamp)
+    stamp = stamp_time.isoformat() if stamp_time else ""
+    return {
+        **item,
+        "id": f"pr-{repository.split('/')[-1]}-{number}",
+        "workId": f"github:{repository}#{number}",
+        "url": f"https://github.com/{repository}/pull/{number}",
+        "title": title.strip(),
+        "summary": summary,
+        "dailyCorpusSummary": summary,
+        "sourceOrigin": "daily_corpus",
+        "summaryOrigin": "daily_corpus",
+        "prTrack": "daily_corpus",
+        "state": "merged"
+        if merged or item.get("state") == "merged"
+        else "closed"
+        if item.get("state") == "closed"
+        else "open",
+        "mergedAt": merged,
+        "createdAt": item.get("createdAt") or "",
+        "updatedAt": stamp,
+        "eventAt": stamp,
+        "event": item.get("event") or "updated",
+        "evidenceLevel": "本地日报归档（非实时 GitHub 状态）",
+    }
+
+
+def search_daily_corpus(
+    query_plan: QueryPlan | None,
+    terms: Sequence[str],
+    *,
+    corpus_dir: str | Path | None = None,
+    limit: int = 12,
+) -> list[dict]:
+    """Compatibility wrapper for callers that only need matching rows."""
+    return search_daily_corpus_with_receipt(query_plan, terms, corpus_dir=corpus_dir, limit=limit)[
+        0
+    ]
+
+
+def search_daily_corpus_with_receipt(
+    query_plan: QueryPlan | None,
+    terms: Sequence[str],
+    *,
+    corpus_dir: str | Path | None = None,
+    limit: int = 12,
+) -> tuple[list[dict], dict]:
+    """Reuse up to 200 bounded local documents; never write or require a corpus."""
+    location = (
+        corpus_dir if corpus_dir is not None else os.getenv("RESEARCH_DAILY_CORPUS_DIR", "").strip()
+    )
+    receipt = {
+        "configured": bool(location),
+        "corpus_dir": str(location) if location else None,
+        "scanned": 0,
+        "parsed": 0,
+        "matched": 0,
+        "error_count": 0,
+    }
+    if not location or limit <= 0:
+        return [], receipt
+    phrases = list(terms)
+    if query_plan is not None:
+        for group in (
+            "vllm_historical_queries",
+            "vllm_recent_queries",
+            "ascend_queries",
+            "focus_dimensions",
+        ):
+            phrases.extend(getattr(query_plan, group, []))
+    words = _feature_words(" ".join(phrases))
+    candidates = {}
+    try:
+        root = Path(location)
+        if not root.is_dir():
+            receipt["error_count"] += 1
+            return [], receipt
+
+        def scan_error(_error):
+            receipt["error_count"] += 1
+
+        for directory_index, (directory, subdirs, filenames) in enumerate(
+            os.walk(root, followlinks=False, onerror=scan_error)
+        ):
+            subdirs[:] = sorted(name for name in subdirs if not name.startswith("."))
+            if receipt["scanned"] >= 200 or directory_index >= 1000:
+                break
+            for filename in sorted(filenames):
+                path = Path(directory) / filename
+                if path.suffix.lower() not in {".json", ".jsonl", ".md"}:
+                    continue
+                if receipt["scanned"] >= 200:
+                    break
+                receipt["scanned"] += 1
+                try:
+                    if path.is_symlink() or path.stat().st_size > 2_000_000:
+                        continue
+                    with path.open("rb") as handle:
+                        raw = handle.read(2_000_001)
+                    if len(raw) > 2_000_000:
+                        continue
+                    content = raw.decode("utf-8-sig")
+                    objects = []
+                    if path.suffix.lower() == ".json":
+                        objects = [json.loads(content)]
+                    elif path.suffix.lower() == ".jsonl":
+                        for line in content.splitlines():
+                            if not line.strip():
+                                continue
+                            try:
+                                objects.append(json.loads(line))
+                            except ValueError:
+                                receipt["error_count"] += 1
+                                continue
+                    else:
+                        for block in re.findall(r"```(?:json|jsonl)\s*\n(.*?)```", content, re.S):
+                            try:
+                                objects.append(json.loads(block))
+                            except ValueError:
+                                receipt["error_count"] += 1
+                                continue
+                        for section in re.split(r"(?m)(?=^#{1,4}\s)", content):
+                            link = re.search(
+                                r"https://github\.com/(vllm-project/(?:vllm-ascend|vllm))/pull/(\d+)\b",
+                                section,
+                            )
+                            if link:
+                                heading = section.splitlines()[0].strip("# ")
+                                objects.append(
+                                    {
+                                        "repository": link[1],
+                                        "number": int(link[2]),
+                                        "title": heading,
+                                        "summary": section[:6000],
+                                    }
+                                )
+                    if objects or path.suffix.lower() == ".md":
+                        receipt["parsed"] += 1
+                    for obj in objects:
+                        for item in _corpus_records(obj):
+                            row = _corpus_row(item)
+                            if not row:
+                                continue
+                            text = row["title"] + "\n" + row["summary"]
+                            score = len(words & _feature_words(text)) + 3 * sum(
+                                phrase.casefold() in text.casefold()
+                                for phrase in phrases
+                                if phrase.strip()
+                            )
+                            if not score:
+                                continue
+                            ranked = (score, len(row["summary"]))
+                            prior = candidates.get(row["workId"])
+                            if prior is None or ranked > prior[0]:
+                                candidates[row["workId"]] = (ranked, row)
+                except (OSError, ValueError, TypeError, RecursionError):
+                    receipt["error_count"] += 1
+                    continue
+    except (OSError, ValueError, TypeError):
+        receipt["error_count"] += 1
+    receipt["matched"] = len(candidates)
+    rows = [
+        row
+        for _, row in sorted(candidates.values(), key=lambda pair: pair[0], reverse=True)[:limit]
+    ]
+    return rows, receipt

@@ -173,13 +173,19 @@ def test_all_fetched_prs_receive_explicit_classification_or_pending_status(
             "summarized": 12,
         }
         assert report["review"]["status"] == "approved"
-        assert len(reviews) == len(sources)
+        direct_ids = {
+            row["sourceId"] for row in report["prProgress"] if row["relevance"] == "direct"
+        }
+        assert len(reviews) == coverage["direct"] == 12
         assert all(
             len(review["requiredPRIds"]) <= verification.PR_REVIEW_BATCH_SIZE for review in reviews
         )
         assert {
             source_id for review in reviews for source_id in review["requiredPRIds"]
-        } == expected_ids
+        } == direct_ids
+        assessments = report["review"]["prAssessments"]
+        assert {row["sourceId"] for row in assessments} == expected_ids
+        assert all(row["verdict"] == "supported" for row in assessments)
     elif failure_mode == "omit_all":
         assert coverage["pending"] == 16 and coverage["screened"] == coverage["summarized"] == 0
         assert not reviews

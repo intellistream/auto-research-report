@@ -12,6 +12,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from functools import lru_cache
 from urllib.parse import urldefrag
 
 from sage_vllm_daily.review.profile import ReportProfile
@@ -19,14 +20,24 @@ from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue
 
 _VALUE = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _UNIT = (
-    r"tokens?\s*/\s*s|toks?\s*/\s*s|requests?\s*/\s*s|req\s*/\s*s|"
+    r"(?:tokens?|toks?)\s*/\s*s(?:\s*/\s*(?:GPU|user))?|requests?\s*/\s*s|req\s*/\s*s|"
     r"(?:词元|令牌|请求)\s*/\s*秒|"
-    r"[kmgt]i?b\s*/\s*s|[numμµ]?s|毫秒|微秒|纳秒|秒|"
-    r"[kmgt]i?b|bytes?|%|％|倍|[x×]|qps|rps"
+    r"[kmgt]i?b\s*/\s*s|seconds?|milliseconds?|microseconds?|nanoseconds?|"
+    r"[numμµ]?s|毫秒|微秒|纳秒|秒|"
+    r"[kmgt]i?b|bytes?|%|％|pp|percentage\s+points?|percent|"
+    r"(?<!data\s)(?<!grid\s)(?<!floating\s)points?|pts?|个百分点|百分点|倍|[x×]|qps|rps"
 )
 _NUMBER = re.compile(
     rf"(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})\s*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
     rf"|(?<![a-zA-Z0-9_.])(?P<bare>{_VALUE})(?![a-zA-Z0-9_.])",
+    re.I,
+)
+_HARDWARE_COUNT = re.compile(
+    r"\s*[x×]\s*(?:(?:Ascend(?:\d+[A-Z0-9]*)?|Atlas|NPU|GPU|CPU|TPU|NVIDIA|AMD|RTX|"
+    r"A100|A800|H100|H200|H800|H20|B100|B200|B300|GB200|GB300|V100|L40S?|"
+    r"MI\d+[A-Z]*|910[A-Z]?\d?|310[A-Z]?\d?|"
+    r"TP\d*|PP\d*|DP\d*|EP\d*|PCP\d*|DCP\d*|SP\d*|CP\d*|nodes?|ranks?)"
+    r"(?![A-Za-z0-9_])|张量|流水线|数据|专家|上下文|序列|并行|昇腾|卡|节点|机)",
     re.I,
 )
 _TIME_RUNS = re.compile(
@@ -35,7 +46,22 @@ _TIME_RUNS = re.compile(
     re.I,
 )
 _BYTE_COUNTER = re.compile(r"\bkv_offload_(?:load|store)_bytes_total\b", re.I)
+_COUNT_NOUN = re.compile(
+    r"\s*(?:(?:tokens?(?:\s*步)?|steps?|layers?|heads?|prompts?|questions?|requests?|"
+    r"ranks?|nodes?|batch(?:es)?|seqs?|runs?|seeds?|probes?|bits?|"
+    r"(?:data|grid)\s+points?)(?![A-Za-z0-9_])|"
+    r"步|层|头|提示|请求|并发|节点|探针|比特|条|题|卡|批|个|次|项|组|种)",
+    re.I,
+)
 _ALIASES = {
+    "second": "s",
+    "seconds": "s",
+    "millisecond": "ms",
+    "milliseconds": "ms",
+    "microsecond": "us",
+    "microseconds": "us",
+    "nanosecond": "ns",
+    "nanoseconds": "ns",
     "μs": "us",
     "µs": "us",
     "微秒": "us",
@@ -43,6 +69,7 @@ _ALIASES = {
     "纳秒": "ns",
     "秒": "s",
     "％": "%",
+    "percent": "%",
     "倍": "x",
     "×": "x",
     "token/s": "tok/s",
@@ -57,6 +84,35 @@ _ALIASES = {
     "rps": "req/s",
     "byte": "b",
     "bytes": "b",
+    "percentagepoint": "pp",
+    "percentagepoints": "pp",
+    "point": "pp",
+    "points": "pp",
+    "pt": "pp",
+    "pts": "pp",
+    "个百分点": "pp",
+    "百分点": "pp",
+}
+_METRIC_ALIASES = {
+    "tpot": ("itl", "inter-token latency", "inter token latency"),
+    "latency": (
+        "e2el",
+        "e2e latency",
+        "end-to-end latency",
+        "end to end latency",
+        "average e2e",
+        "e2e ratio",
+    ),
+    "throughput": (
+        "token/s",
+        "tokens/s",
+        "tok/s",
+        "toks/s",
+        "req/s",
+        "requests/s",
+        "interactivity",
+    ),
+    "memory": ("host available", "gpu kv"),
 }
 _SCALES = {
     "ns": ("time", Decimal("1e-9")),
@@ -92,6 +148,7 @@ class ExtractedNumber:
 
 def _unit_name(unit: str) -> str:
     unit = re.sub(r"\s+", "", unit).lower()
+    unit = re.sub(r"(?<=/s)/(?:gpu|user)$", "", unit)
     return _ALIASES.get(unit, unit)
 
 
@@ -100,15 +157,58 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
     result = []
     # Unicode minus is a sign, not punctuation to discard. Same width keeps offsets.
     for match in _NUMBER.finditer(text.replace("−", "-")):
+        # Literal x/× before a device is a count, never a speedup. Inspect
+        # after the value, including when × has fallen back to a bare number.
+        # Chinese 倍 remains a performance assertion even before a device name.
+        value_end = match.end("value") if match.group("value") else match.end("bare")
+        if _HARDWARE_COUNT.match(text, value_end):
+            continue
         literal = (match.group("value") or match.group("bare")).replace(",", "")
+        start = match.start()
+        unit = _unit_name(match.group("unit") or "")
+        # A tight hyphen after a measurement is a range delimiter. Unicode
+        # minus remains a sign; a spaced '-3%' remains a signed delta.
+        if (
+            literal.startswith("-")
+            and text[start] == "-"
+            and result
+            and (
+                result[-1].end == start
+                or (
+                    result[-1].unit
+                    and result[-1].unit == unit
+                    and re.fullmatch(r"[ \t]*", text[result[-1].end : start])
+                )
+            )
+        ):
+            start += 1
+            literal = literal[1:]
+        # Compact signed percentage ranges share the leading sign: -10-12%.
+        # The second bound was matched after the hyphen because it follows a digit.
+        if (
+            result
+            and result[-1].value < 0
+            and not result[-1].unit
+            and unit == "%"
+            and text[result[-1].end : start] == "-"
+            and not literal.startswith(("-", "+"))
+        ):
+            start -= 1
+            literal = "-" + literal
         value = Decimal(literal)
+        end = match.end()
+        if (match.group("unit") or "").lower() in {"point", "points", "pt", "pts"} and (
+            re.search(r"\b(?:data|grid|floating)[ -]*$", text[:start], re.I)
+            or re.match(r"\s+(?:data|grid|floating)(?:[ -]|$)", text[end:], re.I)
+        ):
+            unit, end = "", value_end
         result.append(
             ExtractedNumber(
                 value,
-                _unit_name(match.group("unit") or ""),
-                text[match.start() : match.end()].strip(),
-                match.start(),
-                match.end(),
+                unit,
+                text[start:end].strip(),
+                start,
+                end,
                 max(0, -value.as_tuple().exponent),
             )
         )
@@ -139,8 +239,16 @@ def _sentences(text: str) -> list[str]:
 def _negated(text: str) -> bool:
     return bool(
         re.search(
-            r"未(?:提供|给出|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
+            r"未(?:提供|给出|测量|测得|测试|验证|核验|实测|报告|证实|证明|知|取得)|未在昇腾|"
+            r"尚未(?:验证|核验|实测|测试|评估|确认|提供|证实)|尚无|"
+            r"无(?:数据|实验|测量|收益|证据|实测|可核验|法确认|法判定)|"
+            r"无\s*(?:PR|合并\s*PR|合并|相关|公开|直接|实测|可用)\s*证据|"
+            r"无(?!需)[^，,;；。！？\n]{0,18}(?:实测|验证|证据|测试数据|性能数据|基准|PR\s*卡)|"
             r"不(?:能|代表|意味着|保证|支持)|没有|待验证|待核实|未披露|未说明|"
+            r"需重写|需补充|(?<!已)(?<!已经)(?<!完成)在昇腾"
+            r"(?![^，,;；。！？\n]{0,12}(?:已|完成))[^，,;；。！？\n]{0,12}核验(?!通过|完成)|"
+            r"尚无[^，,;；。！？\n]{0,16}证据|"
+            r"无法(?:确认|判定|复现|在[^，,;；。！？\n]{0,12}复现)|"
             r"\b(?:not|never|without|unknown|unmeasured|unverified)\b|\bno\s+(?:data|measurable|measurement|evidence|benchmark|speedup)",
             text,
             re.I,
@@ -173,13 +281,60 @@ def _assertions(text: str, profile: ReportProfile) -> list[str]:
     return result
 
 
+def _compile_metric_pattern(aliases):
+    alternatives = []
+    for alias in sorted(dict.fromkeys(aliases), key=len, reverse=True):
+        pattern = re.escape(alias)
+        if alias.isascii():
+            pattern = rf"(?<![A-Za-z0-9_]){pattern}(?![A-Za-z0-9_])"
+        alternatives.append(pattern)
+    # Capture aliases independently: distinct aliases may overlap, while each
+    # alias must retain finditer's non-overlapping matches ("end to end to end").
+    combined = (
+        r"(?=(?:"
+        + "|".join(alternatives)
+        + r"))"
+        + "".join(rf"(?=({pattern}))?" for pattern in alternatives)
+        if alternatives
+        else r"(?!)"
+    )
+    return re.compile(combined, re.I)
+
+
+def _metric_pattern_spans(pattern, text):
+    ends = [0] * pattern.groups
+    for match in pattern.finditer(text):
+        for alias, (start, end) in enumerate(match.regs[1:]):
+            if start >= ends[alias]:
+                yield start, end
+                ends[alias] = end
+
+
+@lru_cache(maxsize=32)
+def _metric_patterns(glossary_key):
+    return tuple(
+        (kind, _compile_metric_pattern((*glossary, *_METRIC_ALIASES.get(kind, ()))))
+        for kind, glossary in glossary_key
+    )
+
+
 def _metric(text: str, profile: ReportProfile) -> str | None:
-    hits = [(match.start(), match[0].lower()) for match in _BYTE_COUNTER.finditer(text)]
-    for kind in ("latency", "throughput", "memory", "ttft", "tpot"):
-        for alias in profile.glossary.get(kind, ()):
-            for match in re.finditer(re.escape(alias), text, re.I):
-                hits.append((match.start(), kind))
-    return max(hits)[1] if hits else None
+    hits = [
+        (match.start(), match.end(), match[0].lower()) for match in _BYTE_COUNTER.finditer(text)
+    ]
+    glossary_key = tuple(
+        (kind, tuple(profile.glossary.get(kind, ())))
+        for kind in ("latency", "throughput", "memory", "ttft", "tpot")
+    )
+    for kind, pattern in _metric_patterns(glossary_key):
+        hits.extend((start, end, kind) for start, end in _metric_pattern_spans(pattern, text))
+    # A specific phrase such as inter-token latency owns the shorter 'latency'.
+    hits = [
+        h
+        for h in hits
+        if not any(a <= h[0] and h[1] <= b and b - a > h[1] - h[0] for a, b, _ in hits)
+    ]
+    return max(hits)[2] if hits else None
 
 
 def _metric_at(text: str, number: ExtractedNumber, profile: ReportProfile) -> str | None:
@@ -187,12 +342,32 @@ def _metric_at(text: str, number: ExtractedNumber, profile: ReportProfile) -> st
 
 
 def _direction(text: str, metric: str | None) -> int:
-    if re.search(r"降|减少|缩短|reduc|decreas|lower|less|drop", text, re.I):
+    # Quoting a timing Gain column says nothing about whether it improved.
+    # Removing only that literal label leaves all explicit directional verbs.
+    if metric in {"latency", "ttft", "tpot", "memory"} and not re.fullmatch(
+        r"\s*(?:TTFT|TPOT|E2EL|E2E|Latency|Memory)\s+Gain\s*", text, flags=re.I
+    ):
+        text = re.sub(r"\b(TTFT|TPOT|E2EL|E2E|Latency|Memory)\s+Gain\b", r"\1", text, flags=re.I)
+    if re.search(
+        r"降|减少|缩短|\b(?:reduc[a-z]*|decreas[a-z]*|lower|less|drop(?:s|ped|ping)?)\b",
+        text,
+        re.I,
+    ):
         return -1
-    if re.search(r"增加|增大|升高|上升|higher|increas|grow|rise", text, re.I):
+    if re.search(
+        r"增加|增大|升高|上升|升至|升到|\b(?:higher|increas[a-z]*|grow(?:s|n|ing|th)?|rise(?:s|n)?|rose|rising)\b",
+        text,
+        re.I,
+    ):
         return 1
-    if re.search(r"提升|提高|加速|改善|improv|speed.?up|faster|gain|boost", text, re.I):
+    if re.search(
+        r"提升|提高|加速|提速|改善|\b(?:improv[a-z]*|speed.?ups?|faster|gains?|boost(?:s|ed|ing)?)\b",
+        text,
+        re.I,
+    ):
         return -1 if metric in {"latency", "ttft", "tpot", "memory"} else 1
+    if re.search(r"恶化|退化|负收益|负增长|\b(?:regress[a-z]*|worsen[a-z]*|slower)\b", text, re.I):
+        return 1 if metric in {"latency", "ttft", "tpot", "memory"} else -1
     return 0
 
 
@@ -203,7 +378,9 @@ def _gain(text: str, profile: ReportProfile) -> bool:
     direction = _direction(text, metric)
     return bool(
         re.search(
-            r"收益|加速|性能.{0,8}(?:提升|提高|改善)|speed.?up|faster|improv|boost|gain", text, re.I
+            r"收益|加速|性能.{0,8}(?:提升|提高|改善)|\b(?:speed.?ups?|faster|improv[a-z]*|boost(?:s|ed|ing)?|gains?)\b",
+            text,
+            re.I,
         )
         or metric in {"latency", "ttft", "tpot", "memory"}
         and direction < 0
@@ -226,7 +403,69 @@ _STATISTIC_LIST = re.compile(
     r"(?<![A-Za-z])(?:mean|avg|median|p\d{1,3})(?:\s*/\s*(?:mean|avg|median|p\d{1,3}))+(?![A-Za-z])",
     re.I,
 )
-_CELL_DELTA = re.compile(r"\s+\([+-]?\d+(?:\.\d+)?\s*[%％]\)\s*$")
+_CELL_DELTA = re.compile(
+    r"\s*\(\s*(?:[~≈]\s*)?(?P<delta>[+−-]\s*\d+(?:\.\d+)?\s*(?:[%％]|pp))\s*\)\s*$", re.I
+)
+_CELL_COMPARISON = re.compile(r"\b(?:off\s*/\s*on|before\s*/\s*after)\b", re.I)
+_TABLE_COMPARISON_ARM = re.compile(
+    r"main|base|baseline|before|after|old|new|this pr|optimized|with both options", re.I
+)
+
+
+def _clean_cell(cell):
+    cell = cell.replace("**", "").replace("`", "").strip(" *")
+    return re.sub(r"(?:[¹²³⁴⁵⁶⁷⁸⁹⁰†‡]+|\[\^[^\]]+\])$", "", cell).strip()
+
+
+def _comparison_heading(header, column, profile):
+    """Only an explicit baseline label can qualify an otherwise unnamed arm."""
+    heading = header[column].strip(" `*")
+    if _TABLE_COMPARISON_ARM.fullmatch(heading):
+        labels = [
+            h
+            for h in header
+            if re.match(r"(?:base|baseline|before|old)\s+", h, re.I) and _metric(h, profile)
+        ]
+        if len(labels) == 1:
+            return labels[0]
+    return heading
+
+
+def _ratio_gain_columns(header, lines, profile):
+    """A sub-unit timing Gain proves this table uses after/before ratios."""
+    candidates = {
+        column
+        for column, heading in enumerate(header)
+        if re.search(r"\bgain\b", heading, re.I)
+        and _metric(heading, profile) in {"latency", "ttft", "tpot", "memory"}
+    }
+    if not candidates:
+        return set()
+    found = set()
+    for line in lines:
+        if "|" not in line:
+            break
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) != len(header):
+            break
+        for column in candidates:
+            cell = _clean_cell(cells[column])
+            numbers = extract_numbers(cell)
+            if (
+                len(numbers) == 1
+                and numbers[0].raw == cell
+                and numbers[0].unit == "x"
+                and 0 < numbers[0].value < 1
+            ):
+                found.add(column)
+    return found
+
+
+def _ratio_gain_heading(heading, number):
+    heading = re.sub(r"\bgain\b", "ratio", heading, flags=re.I)
+    if number.unit == "x" and number.value != 1:
+        heading += " decreased" if number.value < 1 else " increased"
+    return heading
 
 
 def _row_measurement(header, cells, profile):
@@ -256,7 +495,9 @@ def _table_cells(text: str, profile: ReportProfile):
     header = None
     caption = None
     throughput_unit = None
-    for line in text.replace("\r", "").splitlines():
+    ratio_columns = set()
+    lines = text.replace("\r", "").splitlines()
+    for index, line in enumerate(lines):
         if header is not None and "|" not in line:
             throughput_unit = None
             if line.strip():
@@ -269,6 +510,10 @@ def _table_cells(text: str, profile: ReportProfile):
         # Never inherit this hint into a later table or other metric column.
         if re.match(r"\s*\*\*[^*]+\*\*", line) and "|" not in line:
             throughput = re.match(r"\s*\*\*[^*]*\bthroughput\b[^*]*\*\*\s*\(([^)]*)\)", line, re.I)
+            if throughput is None:
+                throughput = re.match(
+                    r"\s*\*\*[^*]*\binteractivity\b[^*]*\(([^)]*)\)\s*\*\*", line, re.I
+                )
             rates = (
                 {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(throughput[1])}
                 & {"tok/s", "req/s"}
@@ -298,6 +543,7 @@ def _table_cells(text: str, profile: ReportProfile):
             continue
         if header is None:
             header = cells
+            ratio_columns = _ratio_gain_columns(header, lines[index + 1 :], profile)
             continue
         if len(cells) != len(header):
             header = None
@@ -312,9 +558,14 @@ def _table_cells(text: str, profile: ReportProfile):
             re.search(r"\bimport(?:\s+|-)time\b|\bimporttime\b|导入时间", header[0], re.I)
         )
         for column, cell in enumerate(cells):
-            cell = cell.strip("*")
+            cell = _clean_cell(cell)
+            delta = _CELL_DELTA.search(cell)
+            cell = _CELL_DELTA.sub("", cell).strip()
             units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(header[column])}
-            cell_metric = _metric(header[column], profile)
+            descriptor = _comparison_heading(header, column, profile)
+            cell_metric = _metric(descriptor, profile)
+            if not units:
+                units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(descriptor)}
             role = header[column].strip("`* ")
             comparison = bool(_TABLE_BASELINE.fullmatch(role) or _TABLE_PATCH.fullmatch(role))
             labelled_row = comparison and row_metric is not None and len(row_units) == 1
@@ -323,7 +574,6 @@ def _table_cells(text: str, profile: ReportProfile):
                     continue
                 units = row_units
                 cell_metric = row_metric
-                cell = _CELL_DELTA.sub("", cell)
             if byte_counter and column:
                 cell_metric = byte_counter[0].lower()
                 if not units and cell.strip() == "0":
@@ -344,15 +594,19 @@ def _table_cells(text: str, profile: ReportProfile):
             if (
                 not units
                 and throughput_unit
-                and re.fullmatch(r"main|this pr|before|after|baseline", header[column], re.I)
+                and (_TABLE_COMPARISON_ARM.fullmatch(role) or cell_metric == "throughput")
             ):
                 cell_metric, units = "throughput", {throughput_unit}
             values = (
-                [part.strip() for part in cell.split("/")]
-                if (import_table and column) or (labelled_row and statistics)
+                [_clean_cell(part) for part in re.split(r"(?<![A-Za-z])/(?![A-Za-z])", cell)]
+                if (import_table and column)
+                or (labelled_row and statistics)
+                or _CELL_COMPARISON.search(header[column])
                 else [cell.strip()]
             )
             if labelled_row and statistics and len(values) != statistics[0].count("/") + 1:
+                continue
+            if _CELL_COMPARISON.search(header[column]) and len(values) != 2:
                 continue
             parsed = [extract_numbers(value) for value in values]
             if any(
@@ -367,6 +621,12 @@ def _table_cells(text: str, profile: ReportProfile):
                     number = replace(number, unit=next(iter(units)))
                 elif units and units != {number.unit}:
                     continue
+                heading = header[column]
+                if column in ratio_columns and number.unit == "x":
+                    heading = _ratio_gain_heading(heading, number)
+                row.append((heading, number, cell_metric))
+            if delta:
+                number = extract_numbers(re.sub(r"\s+", "", delta["delta"]))[0]
                 row.append((header[column], number, cell_metric))
         yield row
 
@@ -395,10 +655,14 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
             ):
                 continue
             if not before.unit and after.unit:
+                if _COUNT_NOUN.match(sentence[before.end :]):
+                    continue
                 before = replace(before, unit=after.unit)
             if not after.unit and before.unit:
+                if _COUNT_NOUN.match(sentence[after.end :]):
+                    continue
                 after = replace(after, unit=before.unit)
-            if _canonical(before)[0] != _canonical(after)[0] or before.unit in {"%", "x"}:
+            if _canonical(before)[0] != _canonical(after)[0] or before.unit in {"%", "pp", "x"}:
                 continue
             if not before.unit and _metric(prefix, profile) is None:
                 continue
@@ -409,14 +673,20 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
         before = [
             (n, m)
             for h, n, m in row
-            if _TABLE_BASELINE.fullmatch(h.strip("`* "))
-            or re.search(r"\bbefore\b|\bbaseline\b", h, re.I)
+            if n.unit not in {"%", "pp", "x"}
+            and (
+                _TABLE_BASELINE.fullmatch(h.strip("`* "))
+                or re.search(r"\bbefore\b|\bbaseline\b", h, re.I)
+            )
         ]
         after = [
             (n, m)
             for h, n, m in row
-            if _TABLE_PATCH.fullmatch(h.strip("`* "))
-            or re.search(r"\bafter\b|\bpatched\b", h, re.I)
+            if n.unit not in {"%", "pp", "x"}
+            and (
+                _TABLE_PATCH.fullmatch(h.strip("`* "))
+                or re.search(r"\bafter\b|\bpatched\b", h, re.I)
+            )
         ]
         if len(before) == len(after) == 1:
             b, bm = before[0]
@@ -753,7 +1023,8 @@ def _denies_scope(text: str, metric: str | None, profile: ReportProfile) -> bool
     )
 
 
-_UNIT_LABEL = re.compile(rf"(?<![\w])({_UNIT})(?![\w])", re.I)
+# Singular "second" in headings is often ordinal ("second request/table").
+_UNIT_LABEL = re.compile(rf"(?<![\w])({_UNIT.replace('seconds?', 'seconds', 1)})(?![\w])", re.I)
 
 
 def _table_number_supported(number, metric, excerpts, profile) -> bool:
@@ -845,7 +1116,7 @@ def _table_number_supported(number, metric, excerpts, profile) -> bool:
 
 
 def _unit_matches(metric: str | None, unit: str) -> bool:
-    if unit in {"", "%", "x"}:
+    if unit in {"", "%", "pp", "x"}:
         return True
     dimension = _SCALES.get(unit, (unit, None))[0]
     expected = {"latency": "time", "ttft": "time", "tpot": "time", "memory": "bytes"}.get(metric)

@@ -8,10 +8,12 @@ from decimal import Decimal
 import pytest
 
 from sage_vllm_daily.eval.seeds import generate_cases, load_gold
-from sage_vllm_daily.review import ReportProfile, extract_numbers, rule_review
+from sage_vllm_daily.review import ReportProfile, extract_numbers, rule_review, rules
 from sage_vllm_daily.review.loop import CompositeReviewer
 from sage_vllm_daily.review.rules import (
     _CONDITIONS,
+    _metric,
+    _negated,
     condition_absence_confirmed,
     condition_is_undisclosed,
 )
@@ -746,6 +748,67 @@ def test_negation_does_not_hide_following_affirmative_clause(card):
     assert {"overclaim", "number_mismatch"} <= kinds
 
 
+@pytest.mark.parametrize(
+    "denial",
+    [
+        "未核验",
+        "均未核验",
+        "未实测",
+        "未提供",
+        "尚未验证",
+        "尚未核验",
+        "尚未实测",
+        "尚未测试",
+        "尚未评估",
+        "尚未确认",
+        "尚未提供",
+        "尚未证实",
+        "无证据",
+        "无可核验",
+        "无实测",
+        "无法确认",
+        "无法判定",
+        "本轮无 PR 证据",
+        "本轮无合并 PR 证据",
+        "本轮无合并证据",
+        "无相关证据",
+        "无公开证据",
+        "无直接证据",
+        "无实测证据",
+        "无可用证据",
+    ],
+)
+def test_unverified_platform_phrases_are_not_positive_claims(card, denial):
+    assert _negated(denial)
+    claim = f"Ascend 吞吐提升{denial}。"
+    assert _negated(claim)
+    effect(card, claim)
+    assert not issues_of(card, "overclaim")
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "在 Ascend 910B 上实测提速 2×",
+        "已在 Ascend 验证吞吐提升 20%",
+        "已在 FPGA 验证吞吐提升 20%",
+        "FPGA 加速 2×",
+        "已核验 Ascend 的吞吐改善",
+        "提供了 Ascend 测试结果",
+        "合并 PR 证据显示 Ascend 吞吐提升",
+    ],
+)
+def test_verified_platform_assertions_are_never_negated(claim):
+    assert not _negated(claim)
+
+
+@pytest.mark.parametrize("denial", ["尚未核验", "无实测", "本轮无合并 PR 证据"])
+def test_unverified_phrase_cannot_hide_an_adjacent_positive_claim(card, denial):
+    effect(card, f"Ascend {denial}，Ascend 时延降低 99%。")
+    kinds = {issue.issue_type for issue in review(card)}
+    assert {"overclaim", "number_mismatch"} <= kinds
+
+
 def test_hardware_setup_may_be_separate_sentence(card):
     evidence(card, "Hardware: Ascend 910B. Kernel latency from 100us to 80us.")
     effect(card, "NPU时延降低20%。")
@@ -844,8 +907,22 @@ def test_no_data_with_only_hardware_and_model_numbers(card):
 
 def test_profile_instances_do_not_share_glossary():
     first = ReportProfile()
+    second = ReportProfile()
+    assert _metric("custom", first) is None
     first.glossary["latency"] += ("custom",)
-    assert "custom" not in ReportProfile().glossary["latency"]
+    assert "custom" not in second.glossary["latency"]
+    assert _metric("custom", first) == "latency"
+    assert _metric("custom", second) is None
+    first.glossary["latency"] = ("replacement",)
+    assert _metric("custom", first) is None
+    assert _metric("replacement", first) == "latency"
+
+
+def test_metric_patterns_preserve_overlapping_custom_aliases_and_word_boundaries():
+    profile = ReportProfile(glossary={"latency": ("a a a", "a a"), "memory": ("a",)})
+    assert _metric("a a a a", profile) == "latency"
+    assert _metric("a_a", profile) is None
+    assert _metric("baab", profile) is None
 
 
 @pytest.mark.parametrize(
@@ -1183,3 +1260,380 @@ def test_table_rate_inherits_only_explicit_throughput_label_for_comparison_arms(
         sentence = "吞吐 " + literal
         (number,) = extract_numbers(sentence)
         assert _number_supported(number, sentence, [source], ReportProfile()) is expected
+
+
+@pytest.mark.parametrize(
+    "denial",
+    [
+        "均未取得",
+        "未取得昇腾实测证据",
+        "需重写",
+        "需补充",
+        "在昇腾集群上核验",
+        "待验证",
+        "未在昇腾上验证",
+        "尚无昇腾实测证据",
+        "无法确认",
+        "无法判定",
+        "无法复现",
+        "无法在昇腾设备上复现",
+    ],
+)
+def test_round7_unverified_ascend_phrases_keep_positive_clauses_visible(card, denial):
+    assert _negated(denial)
+    effect(card, f"{denial}，在昇腾上实测吞吐提升 99%。")
+    assert issues_of(card, "overclaim")
+    assert issues_of(card, "number_mismatch")
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "在昇腾 910B 上实测提速 2×",
+        "在昇腾 910B 上实测吞吐提升 20%",
+        "已在昇腾验证吞吐提升 20%",
+        "已在昇腾支持并验证",
+        "在 Ascend 910B 上加速 2×",
+        "已在昇腾集群上核验",
+        "已经在昇腾集群上核验",
+        "在昇腾集群上已核验",
+        "在昇腾集群上核验通过",
+    ],
+)
+def test_round7_verified_platform_claims_are_not_negated(claim):
+    assert not _negated(claim)
+
+
+@pytest.mark.parametrize("separator", ["，", ",", ";", "；", "。", "！", "？", "\n"])
+def test_round7_platform_verification_pattern_stays_sentence_local(separator):
+    assert not _negated(f"在昇腾集群上运行{separator}核验完成")
+    assert not _negated(f"无法在昇腾设备上运行{separator}复现成功")
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("79%-100%", [("79", "%"), ("100", "%")]),
+        ("65%-93%", [("65", "%"), ("93", "%")]),
+        ("79% -100%", [("79", "%"), ("100", "%")]),
+        ("79%–100%", [("79", "%"), ("100", "%")]),
+        ("135.2ms-138.1ms", [("135.2", "ms"), ("138.1", "ms")]),
+        ("1.30x-6.92x", [("1.30", "x"), ("6.92", "x")]),
+        ("(-2.4%)", [("-2.4", "%")]),
+        ("TPOT -3.0%", [("-3.0", "%")]),
+        ("−2.2%", [("-2.2", "%")]),
+        ("-10-12%", [("-10", ""), ("-12", "%")]),
+        ("−3.5 points", [("-3.5", "pp")]),
+        ("Accuracy difference -3.5 pts", [("-3.5", "pp")]),
+        ("difference 1 point", [("1", "pp")]),
+        ("difference 1 pt", [("1", "pp")]),
+        ("7 data points", [("7", "")]),
+        ("64 grid points", [("64", "")]),
+        ("32 floating point values", [("32", "")]),
+        ("grid 64 points", [("64", "")]),
+        ("floating 32 point values", [("32", "")]),
+    ],
+)
+def test_round7_range_signs_and_point_units_preserve_offsets(text, expected):
+    found = extract_numbers(text)
+    assert [(number.value, number.unit) for number in found] == [
+        (Decimal(value), unit) for value, unit in expected
+    ]
+    assert all(text[number.start : number.end].strip() == number.raw for number in found)
+
+
+@pytest.mark.parametrize(
+    "noun",
+    [
+        "token 步",
+        "tokens",
+        "step",
+        "questions",
+        "requests",
+        "layers",
+        "heads",
+        "次",
+        "层",
+        "条提示",
+    ],
+)
+def test_ordered_pairs_cannot_turn_counts_into_measurements(noun):
+    from sage_vllm_daily.review.rules import _pairs
+
+    for text in (f"from 1 {noun} to 4.23 µs", f"from 4.23 µs to 1 {noun}"):
+        assert not _pairs(text, ReportProfile()), text
+    assert _pairs("latency from 9.14 to 4.97 µs", ReportProfile())
+    assert _pairs("throughput from 100 to 120 tok/s", ReportProfile())
+
+
+@pytest.mark.parametrize("leading_pipe", [False, True])
+def test_no_leading_pipe_tables_bind_only_their_own_columns(leading_pipe):
+    from sage_vllm_daily.review.rules import _table_cells
+
+    lines = [
+        "Scenario | Request Throughput | TTFT (ms) | TPOT Gain |",
+        "-- | -- | -- | -- |",
+        "SSM | 0.916 req/s | 60502.7 | 0.97× |",
+        "SSM | 0.3281 req/s | 158872 | 1.18× |",
+    ]
+    source = "\n".join(("| " if leading_pipe else "") + line for line in lines)
+    rows = list(_table_cells(source, ReportProfile()))
+    assert len(rows) == 2 and all(len(row) == 3 for row in rows)
+    assert [(number.value, number.unit, metric) for _, number, metric in rows[0]] == [
+        (Decimal("0.916"), "req/s", "throughput"),
+        (Decimal("60502.7"), "ms", "ttft"),
+        (Decimal("0.97"), "x", "tpot"),
+    ]
+    from sage_vllm_daily.review.rules import _direction
+
+    assert _direction(rows[0][-1][0], "tpot") == -1
+    assert _direction(rows[1][-1][0], "tpot") == 1
+
+
+@pytest.mark.parametrize(
+    "text,value,unit",
+    [
+        ("4.782 seconds", "4.782", "s"),
+        ("1 second", "1", "s"),
+        ("2 milliseconds", "2", "ms"),
+        ("1 millisecond", "1", "ms"),
+        ("2 microseconds", "2", "us"),
+        ("1 microsecond", "1", "us"),
+        ("2 nanoseconds", "2", "ns"),
+        ("1 nanosecond", "1", "ns"),
+    ],
+)
+def test_round8_spelled_out_time_units_preserve_values_and_offsets(text, value, unit):
+    (number,) = extract_numbers(text)
+    assert (number.value, number.unit) == (Decimal(value), unit)
+    assert text[number.start : number.end].strip() == number.raw
+
+
+def test_round8_second_is_not_a_unit_label_in_ordinal_headings():
+    from sage_vllm_daily.review.rules import _UNIT_LABEL, _table_cells, _unit_name
+
+    for text in ("second request", "the second table"):
+        assert not list(_UNIT_LABEL.finditer(text))
+        assert extract_numbers(text) == []
+    assert {
+        _unit_name(m.group()) for m in _UNIT_LABEL.finditer("Server TTFT, seconds (B → O)")
+    } == {"s"}
+    assert not any(
+        _table_cells(
+            "| second request | before | after |\n|---|---|---|\n| one | 10 | 20 |", ReportProfile()
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "text,metric",
+    [
+        ("deepep_low_latency", None),
+        ("low_latency_mode", None),
+        ("my_throughput_counter", None),
+        ("ttft_ms", None),
+        ("mean latency", "latency"),
+        ("output-throughput", "throughput"),
+        ("TTFT (ms)", "ttft"),
+        ("toks/s", "throughput"),
+        ("tokens/s", "throughput"),
+        ("DBO on (toks/s)", "throughput"),
+        ("Server TTFT, seconds", "ttft"),
+        ("首 token 延迟", "ttft"),
+        ("首token延迟", "ttft"),
+        ("首token时延", "ttft"),
+        ("首字延迟", "ttft"),
+        ("每 token 输出延迟", "tpot"),
+        ("每 token 延迟", "tpot"),
+        ("每token延迟", "tpot"),
+        ("每token时延", "tpot"),
+        ("每token输出延迟", "tpot"),
+        ("每 token 输出时延", "tpot"),
+        ("每token输出时延", "tpot"),
+        ("每 token 生成时间", "tpot"),
+    ],
+)
+def test_round8_metric_aliases_respect_identifiers_and_longest_span(text, metric):
+    from sage_vllm_daily.review.rules import _metric
+    from sage_vllm_daily.topics.numeric_evidence import _metric as topic_metric
+
+    assert _metric(text, ReportProfile()) == metric
+    assert topic_metric(text) == metric
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "张量2×流水线4×数据1",
+        "张量2×流水线2×数据2",
+        "张量2×流水线1×数据4",
+        "TP2 x PP4 x DP1",
+        "TP2×PP4×DP1",
+        "TP 2 × PP 4 × DP 1",
+        "2 × PCP8",
+        "2 × DCP8",
+        "2 × SP4",
+        "2 × CP4",
+        "2×专家4",
+        "2×上下文4",
+        "2×序列4",
+        "2×并行4",
+        "2×节点",
+        "2×卡",
+    ],
+)
+def test_round8_parallelism_multiplication_is_never_a_speedup(text):
+    assert not [number for number in extract_numbers(text) if number.unit == "x"]
+
+
+@pytest.mark.parametrize(
+    "text,value", [("2× 吞吐加速", "2"), ("1.65×", "1.65"), ("2.5x speedup", "2.5")]
+)
+def test_round8_real_speedup_multipliers_remain_visible(text, value):
+    (number,) = extract_numbers(text)
+    assert (number.value, number.unit) == (Decimal(value), "x")
+
+
+@pytest.mark.parametrize(
+    "text,direction",
+    [
+        ("TPOT Gain 为 1.15×/1.18×", 0),
+        ("TTFT Gain is 1.18×", 0),
+        ("Latency Gain 为 1.18×", 0),
+        ("TPOT 降低 1.18×", -1),
+        ("TPOT 改善 1.18×", -1),
+        ("TPOT 提速 1.18×", -1),
+        ("TPOT 上升至 1.18×", 1),
+        ("TPOT Gain higher 1.18×", 1),
+        ("TPOT Gain lower 1.18×", -1),
+        ("TPOT Gain improved 1.18×", -1),
+        ("TPOT Gain slower 1.18×", 1),
+        ("TPOT Gain faster 1.18×", -1),
+    ],
+)
+def test_round8_gain_column_names_are_neutral_but_directional_verbs_are_not(text, direction):
+    from sage_vllm_daily.review.rules import _direction
+
+    assert _direction(text, "tpot") == direction
+
+
+@pytest.mark.parametrize("phrase", ["约 5% 的负收益", "约 5% 的负增长"])
+@pytest.mark.parametrize(
+    "metric,direction", [("throughput", -1), ("ttft", 1), ("tpot", 1), ("memory", 1)]
+)
+def test_round8_negative_return_keeps_the_metrics_regression_direction(phrase, metric, direction):
+    from sage_vllm_daily.review.rules import _direction
+
+    assert _direction(phrase, metric) == direction
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "但证据中无 Ascend 实测",
+        "Ascend 无确认适配证据",
+        "无 Ascend 适配证据",
+        "本轮无 Ascend 分离式调度 PR 卡可比较",
+        "无 Ascend 测试数据",
+        "无 Ascend 性能数据",
+        "无 Ascend 基准",
+        "无 Ascend 验证",
+    ],
+)
+def test_round9_platform_modifiers_do_not_hide_negation(text):
+    assert _negated(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "在 Ascend 910B 上实测提速 2×",
+        "已在 Ascend 合并并验证",
+        "Ascend 侧仅见其他 PR 使用 Mooncake 连接器",
+        "无需验证即提速 2×",
+        "无需验证已提速",
+        "无优化，Ascend 实测提速 2×",
+    ],
+)
+def test_round9_affirmative_platform_claims_and_wuxu_remain_affirmative(text):
+    assert not _negated(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "calibrated against msprof Task Duration within 0.06%",
+        "regain",
+        "dropout",
+        "enterprise",
+        "lowering",
+        "differ by up to 2.6 percent",
+        "down",
+        "cut",
+        "more than 2.6%",
+    ],
+)
+def test_round10_direction_words_do_not_match_substrings_or_bounds(text):
+    assert rules._direction(text, None) == 0
+    assert rules._gain(text, ReportProfile()) is False
+
+
+@pytest.mark.parametrize(
+    "word,direction",
+    [
+        ("gain", 1),
+        ("gains", 1),
+        ("improved", 1),
+        ("speedups", 1),
+        ("boosted", 1),
+        ("drop", -1),
+        ("dropped", -1),
+        ("dropping", -1),
+        ("rise", 1),
+        ("rose", 1),
+        ("rising", 1),
+        ("lower", -1),
+        ("slower", -1),
+        ("regressed", -1),
+        ("worsened", -1),
+    ],
+)
+def test_round10_real_direction_words_remain_active(word, direction):
+    assert rules._direction(word, "throughput") == direction
+    assert rules._gain("throughput " + word, ReportProfile()) is (direction > 0)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("2.5 to 4.5 percent", [("2.5", ""), ("4.5", "%")]),
+        ("1.4 percent", [("1.4", "%")]),
+        ("1 percent", [("1", "%")]),
+        ("7 percent", [("7", "%")]),
+        ("2.6 percent", [("2.6", "%")]),
+        ("95th percentile", []),
+        ("3 percentage points", [("3", "pp")]),
+        ("3 percentage", [("3", "")]),
+    ],
+)
+def test_round10_percent_literal_unit_and_word_boundaries(text, expected):
+    assert [(str(n.value), n.unit) for n in extract_numbers(text)] == expected
+    assert rules._unit_name("percent") == "%"
+    assert [m.group() for m in rules._UNIT_LABEL.finditer("Improvement (percent)")] == ["percent"]
+    assert not list(rules._UNIT_LABEL.finditer("95th percentile percentage"))
+
+
+@pytest.mark.parametrize(
+    "cell,delta",
+    [
+        ("479.8 → ~323 µs (~−33%)", "−33%"),
+        ("10 ms (≈ +2 pp)", "+2pp"),
+        ("10 ms (33%)", None),
+        ("10 ms (~33%)", None),
+        ("10 ms (~−33)", None),
+        ("89.1% (16 x 7,296)", None),
+    ],
+)
+def test_round10_cell_delta_requires_sign_and_relative_unit(cell, delta):
+    match = rules._CELL_DELTA.search(cell)
+    assert (match["delta"].replace(" ", "") if match else None) == delta

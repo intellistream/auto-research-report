@@ -1,0 +1,2293 @@
+"""Offline contracts for research tiers, provider protocols and safe model fallback."""
+
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from dataclasses import FrozenInstanceError, replace
+from threading import Barrier, Event, Lock
+
+import httpx
+import pytest
+from pydantic import BaseModel, ConfigDict, Field
+
+from sage_vllm_daily.agents import harness
+from sage_vllm_daily.agents.harness import (
+    AgentHarness,
+    Budget,
+    BudgetExceeded,
+    HarnessError,
+    LLMClient,
+    LLMResponse,
+    ModelRateLimited,
+    RoleConfig,
+    Trace,
+    _InvalidFinalJSON,
+    _ModelHTTPError,
+    _OutputTruncated,
+    _ProtocolError,
+    _ToolsUnsupported,
+    _TransportError,
+)
+from sage_vllm_daily.agents.tools import ToolRegistry
+from sage_vllm_daily.config import (
+    ModelConfig,
+    ResearchModelRouting,
+    model_protocol,
+    opencode_go_base_url,
+    research_model_routing,
+    research_review_model,
+)
+
+KEY = "offline-routing-credential-never-valid"
+OPENAI_BASE = "https://opencode.ai/inference/go/openai/v1"
+ANTHROPIC_BASE = "https://opencode.ai/inference/go/anthropic/v1"
+MESSAGES = [{"role": "user", "content": "Return the answer as JSON."}]
+TIER_DEFAULTS = [
+    ("fast", "glm-5.3-flash", "chat-completions", "none", 3072, 60),
+    ("reader", "glm-5.3", "chat-completions", "low", 6144, 120),
+    ("writer", "qwen4-max", "messages", "low", 16384, 180),
+    ("review", "glm-5.3", "chat-completions", "low", 4096, 120),
+]
+ANTHROPIC_MODELS = [
+    "qwen4-max",
+    "qwen3.8-max",
+    "qwen3.8-flash",
+    "claude-haiku-5-5",
+    "qwen3.7-plus",
+    "minimax-m3",
+]
+TOOL_SCHEMA = {
+    "type": "object",
+    "properties": {"value": {"type": "integer"}},
+    "required": ["value"],
+    "additionalProperties": False,
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated_model_environment(monkeypatch):
+    """Developer credentials and routing preferences must never affect these tests."""
+    for name in tuple(os.environ):
+        if name.startswith(("RESEARCH_", "SAGE_DAILY_", "LONGCAT_")) or name in {
+            "OPENCODE_GO_API_KEY",
+            "SAGE_CODEX_API_KEY",
+        }:
+            monkeypatch.delenv(name, raising=False)
+
+
+class Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    answer: int = Field(strict=True)
+
+
+def chat_reply(
+    content='{"answer": 7}',
+    *,
+    model="glm-5.3",
+    calls=None,
+    reasoning_content=None,
+    finish="stop",
+    usage=None,
+):
+    message = {"content": content}
+    if calls is not None:
+        message["tool_calls"] = calls
+    if reasoning_content is not None:
+        message["reasoning_content"] = reasoning_content
+    return httpx.Response(
+        200,
+        json={
+            "model": model,
+            "choices": [{"message": message, "finish_reason": finish}],
+            "usage": usage
+            if usage is not None
+            else {
+                "prompt_tokens": 2,
+                "completion_tokens": 3,
+                "total_tokens": 5,
+                "opencode": {"billing_source": "go"},
+            },
+        },
+    )
+
+
+def messages_reply(
+    content='{"answer": 7}', *, model="qwen4-max", blocks=None, stop="end_turn", usage=None
+):
+    return httpx.Response(
+        200,
+        json={
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": blocks if blocks is not None else [{"type": "text", "text": content}],
+            "stop_reason": stop,
+            "usage": usage
+            if usage is not None
+            else {
+                "input_tokens": 2,
+                "output_tokens": 3,
+                "opencode": {"billing_source": "go"},
+            },
+        },
+    )
+
+
+def truncated_reply(protocol):
+    if protocol == "messages":
+        return messages_reply('{"answer":', stop="max_tokens")
+    return chat_reply('{"answer":', model="qwen4-max", finish="length")
+
+
+def model_client(handler, config=None, **kwargs):
+    return LLMClient(
+        config if config is not None else ModelConfig.for_research_tier("reader"),
+        transport=httpx.MockTransport(handler),
+        api_key=KEY,
+        **kwargs,
+    )
+
+
+def tool_registry(executed):
+    tools = ToolRegistry()
+
+    def lookup(value):
+        executed.append(value)
+        return {"value": value}
+
+    tools.register("lookup", TOOL_SCHEMA, lookup, description="Look up a value")
+    return tools
+
+
+def assert_no_fallback(records):
+    for record in records:
+        assert record["fallback_used"] is False
+        assert record["fallback_from"] is None
+        assert record["fallback_reason"] is None
+
+
+@pytest.mark.parametrize("tier,model,protocol,effort,tokens,timeout", TIER_DEFAULTS)
+def test_research_tier_defaults(tier, model, protocol, effort, tokens, timeout):
+    config = ModelConfig.for_research_tier(tier)
+    base = ANTHROPIC_BASE if protocol == "messages" else OPENAI_BASE
+    suffix = "/messages" if protocol == "messages" else "/chat/completions"
+    assert config.provider == "opencode-go"
+    assert config.model == model
+    assert config.protocol == config.resolved_protocol == protocol
+    assert config.base_url == config.resolved_base_url == base
+    assert config.endpoint_url == base + suffix
+    assert config.reasoning_effort == effort
+    assert config.max_tokens == tokens
+    assert config.timeout_seconds == timeout
+    assert config.api_key_env == "OPENCODE_GO_API_KEY"
+    assert config.thinking is False
+    assert config.supports_native_tools is True
+    assert config.proxy is None
+    assert (
+        config.fallback_model,
+        config.fallback_reasoning_effort,
+        config.fallback_max_tokens,
+        config.fallback_timeout_seconds,
+    ) == (("glm-5.3", "low", 16384, 150) if tier == "writer" else (None,) * 4)
+
+
+def test_routing_factories_lookup_and_identity():
+    routing = ResearchModelRouting.from_env()
+    assert research_model_routing() == routing
+    expected = {}
+    for tier, model, protocol, effort, tokens, timeout in TIER_DEFAULTS:
+        assert routing.for_tier(tier) is getattr(routing, tier)
+        expected[tier] = {
+            "provider": "opencode-go",
+            "model": model,
+            "base_url": ANTHROPIC_BASE if protocol == "messages" else OPENAI_BASE,
+            "protocol": protocol,
+            "reasoning_effort": effort,
+            "thinking": False,
+            "max_tokens": tokens,
+            "timeout_seconds": timeout,
+            "fallback_model": "glm-5.3" if tier == "writer" else None,
+            "fallback_reasoning_effort": "low" if tier == "writer" else None,
+            "fallback_max_tokens": 16384 if tier == "writer" else None,
+            "fallback_timeout_seconds": 150 if tier == "writer" else None,
+        }
+    assert routing.identity() == expected
+    identity = routing.identity()
+    identity["writer"]["model"] = "changed"
+    assert routing.identity() == expected
+    with pytest.raises(FrozenInstanceError):
+        routing.writer = routing.reader
+
+
+@pytest.mark.parametrize("entry_point", ["config", "routing"])
+@pytest.mark.parametrize("tier", ["", "Writer", "unknown"])
+def test_unknown_research_tiers_are_rejected(entry_point, tier):
+    factory = (
+        ModelConfig.for_research_tier
+        if entry_point == "config"
+        else research_model_routing().for_tier
+    )
+    with pytest.raises(ValueError, match="Unknown research tier"):
+        factory(tier)
+
+
+def test_tier_environment_overrides_model_effort_and_legacy_precedence(monkeypatch):
+    monkeypatch.setenv("RESEARCH_MODEL", "deepseek-v4-pro")
+    legacy = ResearchModelRouting.from_env()
+    assert [legacy.for_tier(tier).model for tier in ("fast", "reader", "writer")] == [
+        "deepseek-v4-pro"
+    ] * 3
+    # The OpenCode review tier deliberately keeps its independent default.
+    assert legacy.review.model == "glm-5.3"
+    overrides = {
+        "fast": ("kimi-k3.1-pro", "none"),
+        "reader": ("qwen3.8-max", "high"),
+        "writer": ("glm-5.3", "max"),
+        "review": ("qwen4-max", "low"),
+    }
+    for tier, (model, effort) in overrides.items():
+        monkeypatch.setenv(f"RESEARCH_{tier.upper()}_MODEL", f" {model} ")
+        monkeypatch.setenv(f"RESEARCH_{tier.upper()}_REASONING_EFFORT", f" {effort} ")
+    routing = research_model_routing()
+    for tier, (model, effort) in overrides.items():
+        config = routing.for_tier(tier)
+        assert config.model == model
+        assert config.reasoning_effort == effort
+        assert config.resolved_protocol == model_protocol(model)
+        assert config.base_url == opencode_go_base_url(model)
+    assert routing.writer.fallback_model is None
+
+
+@pytest.mark.parametrize(
+    "raw,tokens,fallback_tokens",
+    [
+        ("20480", 20480, 20480),
+        ("12000", 12000, 16384),
+        (" 20480 ", 20480, 20480),
+        ("00001", 1, 16384),
+    ],
+)
+def test_writer_max_tokens_environment_override(monkeypatch, raw, tokens, fallback_tokens):
+    monkeypatch.setenv("RESEARCH_WRITER_MAX_TOKENS", raw)
+    config = ModelConfig.for_research_tier("writer")
+    assert config.max_tokens == tokens
+    assert config.fallback_max_tokens == fallback_tokens
+    assert config.timeout_seconds == 180
+    assert config.fallback_timeout_seconds == 150
+    assert config.fallback_config().max_tokens == fallback_tokens
+
+
+@pytest.mark.parametrize(
+    "raw", ["", " ", "0", "-100", "abc", "16384.5", "+16384", "1_000", "0x4000", "１６３８４"]
+)
+def test_invalid_writer_max_tokens_environment_override(monkeypatch, raw):
+    monkeypatch.setenv("RESEARCH_WRITER_MAX_TOKENS", raw)
+    with pytest.raises(ValueError, match="^Invalid research writer max tokens$"):
+        ModelConfig.for_research_tier("writer")
+
+
+@pytest.mark.parametrize("tier", ["fast", "reader", "review"])
+def test_other_tiers_ignore_writer_max_tokens_environment_override(monkeypatch, tier):
+    expected = ModelConfig.for_research_tier(tier)
+    monkeypatch.setenv("RESEARCH_WRITER_MAX_TOKENS", "invalid")
+    assert ModelConfig.for_research_tier(tier) == expected
+
+
+@pytest.mark.parametrize(
+    "override,expected",
+    [(" deepseek-v4-pro ", "deepseek-v4-pro"), ("", None), ("  ", None), ("qwen4-max", None)],
+)
+def test_writer_fallback_environment_override(monkeypatch, override, expected):
+    monkeypatch.setenv("RESEARCH_WRITER_FALLBACK_MODEL", override)
+    config = ModelConfig.for_research_tier("writer")
+    assert config.fallback_model == expected
+    fallback = config.fallback_config()
+    if expected is None:
+        assert fallback is None
+        assert config.fallback_reasoning_effort is None
+        assert config.fallback_max_tokens is None
+        assert config.fallback_timeout_seconds is None
+    else:
+        assert fallback.model == expected
+        assert fallback.reasoning_effort == "low"
+        assert fallback.max_tokens == 16384
+        assert fallback.timeout_seconds == 150
+    assert ModelConfig.for_research_tier("reader").fallback_model is None
+
+
+def test_writer_fallback_config_resolves_protocol_and_cannot_chain():
+    writer = ModelConfig.for_research_tier("writer")
+    fallback = writer.fallback_config()
+    assert fallback.model == "glm-5.3"
+    assert fallback.endpoint_url == OPENAI_BASE + "/chat/completions"
+    assert fallback.resolved_protocol == "chat-completions"
+    assert fallback.reasoning_effort == "low"
+    assert (fallback.max_tokens, fallback.timeout_seconds) == (16384, 150)
+    assert fallback.fallback_config() is None
+    assert (
+        fallback.fallback_model,
+        fallback.fallback_reasoning_effort,
+        fallback.fallback_max_tokens,
+        fallback.fallback_timeout_seconds,
+    ) == (None,) * 4
+    assert writer.model == "qwen4-max" and writer.fallback_model == "glm-5.3"
+    assert replace(writer, fallback_model=writer.model).fallback_config() is None
+
+
+@pytest.mark.parametrize("tier", ["fast", "reader", "writer", "review"])
+def test_longcat_tiers_keep_backend_defaults_and_accept_overrides(monkeypatch, tier):
+    monkeypatch.setenv("RESEARCH_MODEL_BACKEND", "longcat")
+    config = research_model_routing().for_tier(tier)
+    assert config == ModelConfig.for_report("longcat")
+    assert config.resolved_protocol == "chat-completions"
+    assert config.endpoint_url == "https://api.longcat.chat/openai/v1/chat/completions"
+    assert config.reasoning_effort is None
+    assert (config.max_tokens, config.timeout_seconds) == (1536, 60)
+    assert config.fallback_model is None
+    monkeypatch.setenv("RESEARCH_MODEL", "LongCat-legacy")
+    assert ModelConfig.for_research_tier(tier).model == "LongCat-legacy"
+    monkeypatch.setenv(f"RESEARCH_{tier.upper()}_MODEL", "LongCat-tier")
+    monkeypatch.setenv(f"RESEARCH_{tier.upper()}_REASONING_EFFORT", "high")
+    overridden = ModelConfig.for_research_tier(tier)
+    assert overridden.model == "LongCat-tier" and overridden.reasoning_effort == "high"
+    assert overridden.provider == "longcat"
+
+
+def test_explicit_backend_wins_over_environment(monkeypatch):
+    monkeypatch.setenv("RESEARCH_MODEL_BACKEND", "longcat")
+    assert ResearchModelRouting.from_env("opencode-go").writer.provider == "opencode-go"
+    monkeypatch.setenv("RESEARCH_MODEL_BACKEND", "opencode-go")
+    assert research_model_routing("longcat").writer.provider == "longcat"
+
+
+@pytest.mark.parametrize("tier", ["fast", "reader", "writer", "review"])
+@pytest.mark.parametrize("model", ["", "bad model", "../model", "model?key=x", "x" * 121])
+def test_invalid_tier_model_environment_is_rejected(monkeypatch, tier, model):
+    monkeypatch.setenv(f"RESEARCH_{tier.upper()}_MODEL", model)
+    with pytest.raises(ValueError, match="Invalid research model name"):
+        research_model_routing()
+
+
+@pytest.mark.parametrize("tier", ["fast", "reader", "writer", "review"])
+@pytest.mark.parametrize("effort", ["", "LOW", "turbo"])
+def test_invalid_tier_effort_environment_is_rejected(monkeypatch, tier, effort):
+    monkeypatch.setenv(f"RESEARCH_{tier.upper()}_REASONING_EFFORT", effort)
+    with pytest.raises(ValueError, match="Invalid reasoning effort"):
+        ResearchModelRouting.from_env()
+
+
+@pytest.mark.parametrize("model", ["bad model", "../model", "model?key=x", "x" * 121])
+def test_invalid_writer_fallback_is_rejected(monkeypatch, model):
+    monkeypatch.setenv("RESEARCH_WRITER_FALLBACK_MODEL", model)
+    with pytest.raises(ValueError, match="Invalid research model name"):
+        ModelConfig.for_research_tier("writer")
+
+
+@pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
+def test_all_supported_efforts_are_accepted_by_tier_environment(monkeypatch, effort):
+    for tier in ("fast", "reader", "writer", "review"):
+        monkeypatch.setenv(f"RESEARCH_{tier.upper()}_REASONING_EFFORT", effort)
+    routing = research_model_routing()
+    assert all(
+        routing.for_tier(tier).reasoning_effort == effort
+        for tier in ("fast", "reader", "writer", "review")
+    )
+
+
+@pytest.mark.parametrize("field", ["reasoning_effort", "fallback_reasoning_effort"])
+@pytest.mark.parametrize("effort", ["", "LOW", "turbo", True])
+def test_model_and_role_configs_reject_invalid_efforts(field, effort):
+    with pytest.raises(ValueError, match="Invalid reasoning effort"):
+        replace(ModelConfig.for_research_tier("reader"), **{field: effort})
+    with pytest.raises(ValueError, match="Invalid role sampling parameters"):
+        RoleConfig(**{field: effort})
+
+
+@pytest.mark.parametrize(
+    "overrides,match",
+    [
+        ({"max_tokens": 0}, "token limit"),
+        ({"max_tokens": True}, "token limit"),
+        ({"timeout_seconds": 0}, "timeout"),
+        ({"timeout_seconds": float("nan")}, "timeout"),
+        ({"timeout_seconds": float("inf")}, "timeout"),
+        ({"fallback_model": "bad model"}, "model name"),
+    ],
+)
+def test_with_model_validates_explicit_limits_and_fallback(overrides, match):
+    config = ModelConfig.for_research_tier("reader")
+    with pytest.raises(ValueError, match=match):
+        config.with_model("glm-5.3", **overrides)
+
+
+def test_protocol_override_and_trailing_slash_resolve_to_exact_endpoint():
+    config = ModelConfig(
+        base_url=OPENAI_BASE + "/", model="glm-5.3", provider="opencode-go", protocol="messages"
+    )
+    assert config.endpoint_url == ANTHROPIC_BASE + "/messages"
+    chat = replace(config, base_url=ANTHROPIC_BASE + "/", protocol="chat-completions")
+    assert chat.endpoint_url == OPENAI_BASE + "/chat/completions"
+    with pytest.raises(ValueError, match="Invalid model protocol"):
+        replace(config, protocol="responses")
+
+
+def test_legacy_research_report_and_review_entry_points_remain_independent(monkeypatch):
+    monkeypatch.setenv("RESEARCH_WRITER_MAX_TOKENS", "invalid")
+    report = ModelConfig.for_report("opencode-go")
+    assert ModelConfig.for_research() == report
+    assert report.model == "deepseek-v4.1-flash"
+    assert report.base_url == OPENAI_BASE
+    assert report.resolved_protocol == "chat-completions"
+    assert report.reasoning_effort is None
+    assert (report.max_tokens, report.timeout_seconds) == (1536, 60)
+    assert report.fallback_model is None
+    assert research_review_model(report) == "deepseek-v4-pro"
+    assert research_review_model(ModelConfig.for_report("longcat")) == "LongCat-2.5"
+    monkeypatch.setenv("RESEARCH_FAST_MODEL", "kimi-k3.1-pro")
+    monkeypatch.setenv("RESEARCH_WRITER_MODEL", "qwen4-max")
+    monkeypatch.setenv("RESEARCH_MODEL", " glm-5.3 ")
+    assert ModelConfig.for_research().model == "glm-5.3"
+    assert ModelConfig.for_report("opencode-go") == report
+    monkeypatch.setenv("RESEARCH_REVIEW_MODEL", " qwen3.8-max ")
+    assert research_review_model(report) == "qwen3.8-max"
+    monkeypatch.setenv("RESEARCH_REVIEW_MODEL", "bad model")
+    with pytest.raises(ValueError, match="Invalid research review model name"):
+        research_review_model(report)
+
+
+@pytest.mark.parametrize("model", ANTHROPIC_MODELS + ["glm-5.3", "kimi-k3.1-pro", "custom/model"])
+def test_protocol_inference_is_provider_specific(model):
+    protocol = "messages" if model in ANTHROPIC_MODELS else "chat-completions"
+    base = ANTHROPIC_BASE if protocol == "messages" else OPENAI_BASE
+    assert model_protocol(model) == protocol
+    assert opencode_go_base_url(model) == base
+    assert model_protocol(model, "longcat") == "chat-completions"
+
+
+@pytest.mark.parametrize("custom_endpoint", [False, True])
+def test_with_model_copies_options_and_updates_protocol_without_mutating_original(custom_endpoint):
+    original = ModelConfig.for_research_tier("reader")
+    if custom_endpoint:
+        original = replace(original, base_url="https://proxy.example.invalid/v1/")
+    switched = original.with_model("qwen4-max", max_tokens=2000, timeout_seconds=12)
+    assert switched.model == "qwen4-max"
+    assert switched.resolved_protocol == "messages"
+    assert switched.endpoint_url == (
+        "https://proxy.example.invalid/v1/messages"
+        if custom_endpoint
+        else ANTHROPIC_BASE + "/messages"
+    )
+    assert switched.reasoning_effort == "low"
+    assert (switched.max_tokens, switched.timeout_seconds) == (2000, 12)
+    assert switched.with_model("glm-5.3", reasoning_effort=None).reasoning_effort is None
+    assert original.model == "glm-5.3" and original.max_tokens == 6144
+    assert original.resolved_protocol == "chat-completions"
+
+
+@pytest.mark.parametrize(
+    "model,effort,expected",
+    [
+        ("glm-5.3-flash", "none", None),
+        ("glm-5.3", "low", "low"),
+        ("glm-5.3", "medium", "high"),
+        ("glm-5.3", "xhigh", "max"),
+    ],
+)
+def test_glm_payload_adapts_disabled_thinking_and_effort(model, effort, expected):
+    config = ModelConfig.for_report("opencode-go").with_model(model, reasoning_effort=effort)
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert str(request.url) == OPENAI_BASE + "/chat/completions"
+        assert payload["temperature"] == 0.7 and payload["top_p"] == 0.8
+        if expected is None:
+            assert payload["thinking"] == {"type": "disabled"}
+            assert "reasoning_effort" not in payload
+        else:
+            assert payload["reasoning_effort"] == expected
+            assert "thinking" not in payload
+        assert "chat_template_kwargs" not in payload
+        return chat_reply(model=model)
+
+    with model_client(handler, config) as client:
+        response = client.complete("research", MESSAGES, Budget("glm"))
+        assert response.model == model and response.protocol == "chat-completions"
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize(
+    "effort,expected",
+    [
+        (None, "low"),
+        ("none", "low"),
+        ("low", "low"),
+        ("medium", "high"),
+        ("high", "high"),
+        ("xhigh", "max"),
+        ("max", "max"),
+    ],
+)
+@pytest.mark.parametrize("native_tool", [False, True])
+def test_kimi_sampling_effort_and_reasoning_content_round_trip(effort, expected, native_tool):
+    config = ModelConfig.for_report("opencode-go").with_model(
+        "kimi-k3.1-pro", reasoning_effort=effort
+    )
+    tools = tool_registry([]).definitions() if native_tool else None
+    calls = (
+        [
+            {
+                "id": "kimi-call",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": '{"value": 7}'},
+            }
+        ]
+        if native_tool
+        else None
+    )
+    requests = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        assert "temperature" not in payload and "top_p" not in payload
+        assert payload["reasoning_effort"] == expected
+        assert payload["reasoning_effort"] in {"low", "high", "max"}
+        if len(requests) == 2:
+            assert payload["messages"][1]["reasoning_content"] == "Keep this provider reasoning."
+            return chat_reply(model=config.model)
+        return chat_reply(
+            model=config.model,
+            calls=calls,
+            finish="tool_calls" if native_tool else "stop",
+            reasoning_content="Keep this provider reasoning.",
+        )
+
+    with model_client(handler, config) as client:
+        response = client.complete("research", MESSAGES, Budget("kimi"), tools=tools)
+        assert response.message["reasoning_content"] == "Keep this provider reasoning."
+        client.complete("research", MESSAGES + [response.message], Budget("kimi-next"), tools=tools)
+        assert "Keep this provider reasoning." not in client.trace.to_jsonl()
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("model", ["deepseek-v4.1-flash", "deepseek-v4-pro"])
+@pytest.mark.parametrize("effort", [None, "none", "low", "medium", "high", "xhigh", "max"])
+def test_deepseek_reasoning_effort_is_preserved(model, effort):
+    config = ModelConfig.for_report("opencode-go").with_model(model, reasoning_effort=effort)
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert payload["reasoning_effort"] == (effort or "none")
+        assert payload["temperature"] == 0 and payload["top_p"] == 0.8
+        assert "thinking" not in payload
+        return chat_reply(model=model)
+
+    with model_client(handler, config) as client:
+        client.complete("review", MESSAGES, Budget("deepseek"))
+
+
+@pytest.mark.parametrize("model", ANTHROPIC_MODELS)
+def test_anthropic_endpoint_authentication_system_extraction_and_turn_merging(model):
+    config = ModelConfig.for_report("opencode-go").with_model(model, reasoning_effort="none")
+    messages = [
+        {"role": "system", "content": "First system instruction."},
+        {"role": "user", "content": "First question."},
+        {"role": "system", "content": "Second system instruction."},
+        {"role": "user", "content": [{"type": "text", "text": "More evidence."}]},
+        {"role": "assistant", "content": "First answer."},
+        {"role": "assistant", "content": "More answer."},
+        {"role": "user", "content": "Return JSON."},
+    ]
+    original = deepcopy(messages)
+    sessions = []
+
+    def handler(request):
+        assert str(request.url) == "https://opencode.ai/inference/go/anthropic/v1/messages"
+        assert request.headers["x-api-key"] == KEY
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        assert "Authorization" not in request.headers
+        assert request.headers["User-Agent"].startswith("sage-vllm-daily/")
+        sessions.append(request.headers["x-opencode-session"])
+        assert KEY.encode() not in request.content
+        payload = json.loads(request.content)
+        assert payload["model"] == model
+        assert payload["system"] == "First system instruction.\n\nSecond system instruction."
+        assert payload["messages"] == [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "First question."},
+                    {"type": "text", "text": "More evidence."},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "First answer."},
+                    {"type": "text", "text": "More answer."},
+                ],
+            },
+            {"role": "user", "content": [{"type": "text", "text": "Return JSON."}]},
+        ]
+        assert payload["thinking"] == {"type": "disabled"}
+        assert payload["temperature"] == 0
+        assert payload["stream"] is False
+        assert "top_p" not in payload and "output_config" not in payload
+        assert "reasoning_effort" not in payload and "response_format" not in payload
+        return messages_reply(model=model)
+
+    with model_client(
+        handler, config, roles={"review": RoleConfig(temperature=0, json_object=True)}
+    ) as client:
+        for index in range(2):
+            response = client.complete("review", messages, Budget(f"messages-{index}"))
+            assert response.protocol == "messages" and response.model == model
+        assert_no_fallback(client.trace.records)
+    assert messages == original
+    assert len(sessions) == 2 and sessions[0] == sessions[1] and len(sessions[0]) == 32
+
+
+@pytest.mark.parametrize(
+    "model,effort,wire_effort",
+    [
+        (model, effort, wire_effort)
+        for model, mapping in {
+            "qwen4-max": {"low": "low", "medium": "high", "high": "high", "max": "xhigh"},
+            "qwen3.8-max": {"low": "low", "medium": "medium", "high": "xhigh", "max": "xhigh"},
+            "qwen3.8-flash": {"low": "low", "medium": "medium", "high": "xhigh", "max": "xhigh"},
+            "claude-haiku-5-5": {"low": "low", "medium": "medium", "high": "high", "max": "xhigh"},
+        }.items()
+        for effort, wire_effort in mapping.items()
+    ],
+)
+def test_adaptive_anthropic_effort_mapping_omits_sampling(model, effort, wire_effort):
+    config = ModelConfig.for_report("opencode-go").with_model(model, reasoning_effort=effort)
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert payload["thinking"] == {"type": "adaptive"}
+        assert payload["output_config"] == {"effort": wire_effort}
+        assert "temperature" not in payload and "top_p" not in payload
+        assert "reasoning_effort" not in payload
+        assert "system" not in payload
+        return messages_reply(model=model)
+
+    with model_client(handler, config) as client:
+        client.complete("research", MESSAGES, Budget("adaptive"))
+
+
+@pytest.mark.parametrize("model", ["qwen3.7-plus", "minimax-m3"])
+@pytest.mark.parametrize("effort", ["low", "high", "max"])
+@pytest.mark.parametrize(
+    "max_tokens,thinking", [(1024, None), (4096, {"type": "enabled", "budget_tokens": 2048})]
+)
+def test_budget_only_anthropic_models_do_not_send_adaptive_effort(
+    model, effort, max_tokens, thinking
+):
+    config = ModelConfig.for_report("opencode-go").with_model(
+        model, reasoning_effort=effort, max_tokens=max_tokens
+    )
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert payload.get("thinking") == thinking
+        assert "output_config" not in payload
+        assert "temperature" not in payload and "top_p" not in payload
+        assert payload["max_tokens"] == max_tokens
+        return messages_reply(model=model)
+
+    with model_client(handler, config) as client:
+        client.complete("research", MESSAGES, Budget("budget-thinking"))
+
+
+@pytest.mark.parametrize("stop", ["end_turn", "stop_sequence"])
+@pytest.mark.parametrize("text", ['{"answer": 7}', '```json\n{"answer": 7}\n```'])
+def test_anthropic_text_json_thinking_and_cached_usage_parsing(stop, text):
+    usage = {
+        "input_tokens": 11,
+        "cache_creation_input_tokens": 13,
+        "cache_read_input_tokens": 17,
+        "output_tokens": 19,
+        "opencode": {"billing_source": "go", "allowance": 0.025, "tokens": {"reasoning": 7}},
+    }
+    blocks = [
+        {"type": "thinking", "thinking": "Private provider analysis."},
+        {"type": "text", "text": text[:8]},
+        {"type": "text", "text": text[8:]},
+    ]
+    budget = Budget("usage", round=2)
+    with model_client(
+        lambda _: messages_reply(blocks=blocks, stop=stop, usage=usage),
+        ModelConfig.for_research_tier("writer"),
+    ) as client:
+        response = client.complete("research", MESSAGES, budget)
+        assert isinstance(response, LLMResponse)
+        assert response.message == {"role": "assistant", "content": '{"answer": 7}'}
+        assert response.trace_index == 0
+        assert response.model == "qwen4-max" and response.protocol == "messages"
+        assert budget.tokens == 60
+        record = client.trace.records[response.trace_index]
+        assert record["prompt_tokens"] == 41
+        assert record["completion_tokens"] == 19
+        assert record["tokens"] == 60 and record["usage_estimated"] is False
+        assert record["billing_source"] == "go"
+        assert record["go_allowance_usd"] == 0.025 and record["reasoning_tokens"] == 7
+        assert record["round"] == 2 and record["card_id"] == "usage"
+        assert "Private provider analysis." not in client.trace.to_jsonl()
+
+
+@pytest.mark.parametrize("billing_source", ["go", "go-plus", "go-teams", "free", "balance", "byok"])
+def test_anthropic_go_billing_guard_never_falls_back(billing_source):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return messages_reply(
+            usage={
+                "input_tokens": 2,
+                "output_tokens": 3,
+                "opencode": {"billing_source": billing_source},
+            }
+        )
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        if billing_source.startswith("go"):
+            client.complete("research", MESSAGES, Budget("billing"))
+        else:
+            with pytest.raises(HarnessError, match="not billed to a Go plan"):
+                client.complete("research", MESSAGES, Budget("billing"))
+        assert len(requests) == 1
+        assert client.trace.records[0]["billing_source"] == billing_source
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize("tool_loop", [False, True])
+@pytest.mark.parametrize(
+    "outputs,statuses",
+    [
+        (["not JSON", '{"answer": 7}'], ["invalid_json_retry", "validated"]),
+        (['{"answer": "wrong"}', '{"answer": 7}'], ["validation_error", "validated"]),
+        (
+            ["not JSON", '{"answer": "wrong"}', '{"answer": 7}'],
+            ["invalid_json_retry", "validation_error", "validated"],
+        ),
+    ],
+)
+def test_anthropic_harness_retry_merges_user_turns_without_echoing_bad_output(
+    tool_loop, outputs, statuses
+):
+    requests = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        assert payload["system"].startswith("Extract the answer.")
+        assert "Final JSON schema:" in payload["system"]
+        # Retries append user corrections, which Messages must merge into one turn.
+        assert len(payload["messages"]) == 1
+        turn = payload["messages"][0]
+        assert turn["role"] == "user" and len(turn["content"]) == len(requests)
+        assert "original-evidence" in turn["content"][0]["text"]
+        if len(requests) > 1:
+            assert "not JSON" not in json.dumps(payload)
+            assert "wrong" not in json.dumps(payload)
+        return messages_reply(outputs[len(requests) - 1])
+
+    budget = Budget("retry")
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        agent = AgentHarness(client, max_retries=2)
+        if tool_loop:
+            result = agent.run_tool_loop(
+                "research",
+                "Extract the answer.",
+                "original-evidence",
+                ToolRegistry(),
+                Answer,
+                budget,
+                max_steps=3,
+            )
+        else:
+            result = agent.run_structured(
+                "research", "Extract the answer.", "original-evidence", Answer, budget
+            )
+        assert result.answer == 7
+        assert [record["status"] for record in client.trace.records] == statuses
+        assert_no_fallback(client.trace.records)
+    assert len(requests) == len(outputs) and budget.tokens == 5 * len(outputs)
+
+
+@pytest.mark.parametrize("retry_kind", [None, "invalid_json", "schema"])
+def test_anthropic_tools_round_trip_through_agent_harness(retry_kind):
+    executed, requests = [], []
+    tools = tool_registry(executed)
+    tool_blocks = [
+        {"type": "thinking", "thinking": "Planning two lookups."},
+        {"type": "text", "text": "Looking up evidence."},
+        {"type": "tool_use", "id": "call-1", "name": "lookup", "input": {"value": 3}},
+        {"type": "tool_use", "id": "call-2", "name": "lookup", "input": {"value": 7}},
+    ]
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if retry_kind == "invalid_json" and len(requests) == 3:
+            assert "tools" not in payload and "tool_choice" not in payload
+        else:
+            assert payload["tools"] == [
+                {
+                    "name": "lookup",
+                    "description": "Look up a value",
+                    "input_schema": TOOL_SCHEMA,
+                }
+            ]
+            assert payload["tool_choice"] == {"type": "auto"}
+        if len(requests) == 1:
+            return messages_reply(blocks=tool_blocks, stop="tool_use")
+        turns = payload["messages"]
+        assert [turn["role"] for turn in turns] == ["user", "assistant", "user"]
+        assert turns[1]["content"] == tool_blocks[1:]
+        results = turns[2]["content"][:2]
+        assert [block["type"] for block in results] == ["tool_result", "tool_result"]
+        assert [block["tool_use_id"] for block in results] == ["call-1", "call-2"]
+        assert all('<untrusted_source id="tool:lookup">' in block["content"] for block in results)
+        assert '"value": 3' in results[0]["content"] and '"value": 7' in results[1]["content"]
+        if len(requests) == 2 and retry_kind:
+            return messages_reply(
+                "not JSON" if retry_kind == "invalid_json" else '{"answer": "wrong"}'
+            )
+        assert len(turns[2]["content"]) == (3 if retry_kind else 2)
+        return messages_reply()
+
+    budget = Budget("tool-round-trip")
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        result = AgentHarness(client).run_tool_loop(
+            "research", "Use evidence.", "Find the answer.", tools, Answer, budget, max_steps=3
+        )
+        assert result.answer == 7
+        records = client.trace.records
+        assert [record["kind"] for record in records[:3]] == ["llm", "tool", "tool"]
+        assert records[-1]["status"] == "validated"
+        assert all(
+            record["protocol"] == "messages" for record in records if record["kind"] == "llm"
+        )
+    assert executed == [3, 7] and budget.tool_calls == 2
+    assert len(requests) == (3 if retry_kind else 2)
+
+
+def test_anthropic_tool_use_is_exposed_in_openai_message_schema():
+    blocks = [{"type": "tool_use", "id": "call-1", "name": "lookup", "input": {"value": 7}}]
+    with model_client(
+        lambda _: messages_reply(blocks=blocks, stop="tool_use"),
+        ModelConfig.for_research_tier("writer"),
+    ) as client:
+        response = client.complete(
+            "search", MESSAGES, Budget("tool-schema"), tools=tool_registry([]).definitions()
+        )
+        assert response.message == {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"value": 7}'},
+                }
+            ],
+        }
+
+
+def test_trace_redacts_x_api_key_in_nested_metadata_and_jsonl():
+    trace = Trace(secrets=(KEY,))
+    trace.record(
+        kind="test",
+        args={"x-api-key": "another-secret", "nested": [{"message": f"x-api-key: {KEY}"}]},
+        note=f"do not retain {KEY}",
+    )
+    record = trace.records[0]
+    assert record["args"]["x-api-key"] == "[redacted]"
+    assert record["args"]["nested"][0]["message"] == "[redacted]"
+    assert KEY not in trace.to_jsonl() and "another-secret" not in trace.to_jsonl()
+    assert record["note"] == "do not retain [redacted]"
+
+
+@pytest.mark.parametrize(
+    "malformation", ["unknown_stop", "invalid_usage", "non_object_tool_input", "missing_content"]
+)
+def test_malformed_anthropic_responses_raise_protocol_errors_without_configured_fallback(
+    malformation,
+):
+    data = messages_reply().json()
+    if malformation == "unknown_stop":
+        data["stop_reason"] = "refusal"
+    elif malformation == "invalid_usage":
+        data["usage"]["cache_read_input_tokens"] = True
+    elif malformation == "non_object_tool_input":
+        data["content"] = [{"type": "tool_use", "id": "call-1", "name": "lookup", "input": []}]
+        data["stop_reason"] = "tool_use"
+    else:
+        del data["content"]
+    config = replace(ModelConfig.for_research_tier("writer"), fallback_model=None)
+    with model_client(lambda _: httpx.Response(200, json=data), config) as client:
+        with pytest.raises(_ProtocolError):
+            client.complete(
+                "research", MESSAGES, Budget("malformed"), tools=tool_registry([]).definitions()
+            )
+        assert len(client.trace.records) == 1
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize("location", ["request", "text", "thinking", "escaped_json", "http_error"])
+def test_anthropic_credential_leaks_are_rejected_without_fallback(location):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if location == "http_error":
+            return httpx.Response(503, text=f"x-api-key: {KEY}")
+        if location == "thinking":
+            return messages_reply(
+                blocks=[
+                    {"type": "thinking", "thinking": KEY},
+                    {"type": "text", "text": '{"answer": 7}'},
+                ]
+            )
+        if location == "escaped_json":
+            # The secret only appears after decoding the JSON string returned as final text.
+            escaped = "".join(f"\\u{ord(char):04x}" for char in KEY)
+            return messages_reply('{"answer": "' + escaped + '"}')
+        return messages_reply(KEY)
+
+    messages = [{"role": "user", "content": KEY}] if location == "request" else MESSAGES
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        with pytest.raises(HarnessError, match="credential") as error:
+            client.complete("research", messages, Budget("leak"))
+        assert len(requests) == (0 if location == "request" else 1)
+        assert KEY not in str(error.value) and KEY not in client.trace.to_jsonl()
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize(
+    "failure,reason",
+    [
+        ("429", "http_429"),
+        ("402", "quota_exhausted"),
+        ("quota", "quota_exhausted"),
+        ("500", "http_500"),
+        ("503", "http_503"),
+        ("400", "protocol_error"),
+        ("404", "protocol_error"),
+        ("422", "protocol_error"),
+        ("malformed_json", "protocol_error"),
+        ("missing_content", "protocol_error"),
+        ("invalid_block", "protocol_error"),
+        ("invalid_usage", "protocol_error"),
+        ("connect_error", "transport_error"),
+        ("read_timeout", "timeout"),
+        ("remote_protocol_error", "transport_error"),
+    ],
+)
+@pytest.mark.parametrize("native_tools", [False, True])
+def test_writer_safely_falls_back_across_protocols_with_response_and_trace_metadata(
+    monkeypatch, failure, reason, native_tools
+):
+    requests = []
+    tools = tool_registry([]).definitions() if native_tools else None
+    monkeypatch.setattr(
+        harness.time, "sleep", lambda _: pytest.fail("Fallback must not wait for 429 retry")
+    )
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append((request, payload))
+        if len(requests) == 1:
+            assert payload["model"] == "qwen4-max"
+            assert str(request.url) == ANTHROPIC_BASE + "/messages"
+            assert request.headers["x-api-key"] == KEY
+            assert "Authorization" not in request.headers
+            if failure in {"connect_error", "read_timeout", "remote_protocol_error"}:
+                error = {
+                    "connect_error": httpx.ConnectError,
+                    "read_timeout": httpx.ReadTimeout,
+                    "remote_protocol_error": httpx.RemoteProtocolError,
+                }[failure]
+                raise error("offline transport failure", request=request)
+            if failure == "quota":
+                return httpx.Response(403, json={"error": "quota exhausted"})
+            if failure == "malformed_json":
+                return httpx.Response(200, text="{broken response")
+            if failure == "missing_content":
+                return httpx.Response(200, json={"stop_reason": "end_turn"})
+            if failure == "invalid_block":
+                return messages_reply(blocks=[{"type": "unsupported_block"}])
+            if failure == "invalid_usage":
+                return messages_reply(usage={"input_tokens": -1, "output_tokens": 3})
+            return httpx.Response(
+                int(failure), headers={"Retry-After": "20"}, text="service failure"
+            )
+        assert len(requests) == 2, "A fallback must make at most one additional attempt"
+        assert str(request.url) == OPENAI_BASE + "/chat/completions"
+        assert request.headers["Authorization"] == "Bearer " + KEY
+        assert "x-api-key" not in request.headers and "anthropic-version" not in request.headers
+        assert request.headers["x-opencode-session"] == requests[0][0].headers["x-opencode-session"]
+        assert payload["model"] == "glm-5.3" and payload["reasoning_effort"] == "low"
+        assert payload["max_tokens"] == 16384
+        assert request.extensions["timeout"]["read"] == 150
+        assert payload["messages"] == MESSAGES
+        if native_tools:
+            assert payload["tools"] == tools and payload["tool_choice"] == "auto"
+            assert requests[0][1]["tools"][0]["input_schema"] == TOOL_SCHEMA
+        return chat_reply()
+
+    config = ModelConfig.for_research_tier("writer")
+    with model_client(handler, config) as client:
+        response = client.complete(
+            "research",
+            MESSAGES,
+            Budget("fallback", max_tokens=100000, max_seconds=300, clock=lambda: 0),
+            tools=tools,
+        )
+        assert response.message == {"role": "assistant", "content": '{"answer": 7}'}
+        assert response.model == "glm-5.3" and response.protocol == "chat-completions"
+        assert response.trace_index == 1
+        assert response.fallback_used is True
+        assert response.fallback_from == "qwen4-max" and response.fallback_reason == reason
+        first, second = client.trace.records
+        assert_no_fallback([first])
+        assert first["model"] == "qwen4-max" and first["protocol"] == "messages"
+        assert second["fallback_used"] is True
+        assert second["fallback_from"] == response.fallback_from
+        assert second["fallback_reason"] == response.fallback_reason
+        assert second["model"] == response.model and second["protocol"] == response.protocol
+        assert second["status"] == "ok"
+        assert first["request_hash"] != second["request_hash"]
+        assert client.config is config and client.config.model == "qwen4-max"
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("protocol", ["messages", "chat-completions"])
+@pytest.mark.parametrize("fallback_tokens", [8192, 20480])
+@pytest.mark.parametrize("global_deadline", [None, 300])
+def test_writer_output_truncation_uses_safe_fallback_with_token_floor(
+    protocol, fallback_tokens, global_deadline
+):
+    requests = []
+    config = replace(
+        ModelConfig.for_research_tier("writer"),
+        protocol=protocol,
+        fallback_max_tokens=fallback_tokens,
+    )
+    budget = Budget(
+        "truncated",
+        max_tokens=100000,
+        max_seconds=300,
+        global_deadline=global_deadline,
+        clock=lambda: 0,
+    )
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append((request, payload))
+        if len(requests) == 1:
+            assert payload["model"] == "qwen4-max"
+            assert str(request.url) == config.endpoint_url
+            return truncated_reply(protocol)
+        assert len(requests) == 2
+        assert str(request.url) == OPENAI_BASE + "/chat/completions"
+        assert request.headers["Authorization"] == "Bearer " + KEY
+        assert "x-api-key" not in request.headers and "anthropic-version" not in request.headers
+        assert payload["model"] == "glm-5.3"
+        assert payload["max_tokens"] == max(16384, fallback_tokens)
+        assert payload["reasoning_effort"] == "low"
+        assert payload["messages"] == MESSAGES
+        assert request.extensions["timeout"]["read"] == 150
+        return chat_reply()
+
+    with model_client(handler, config) as client:
+        response = client.complete("research", MESSAGES, budget)
+        assert response.message == {"role": "assistant", "content": '{"answer": 7}'}
+        assert response.model == "glm-5.3" and response.protocol == "chat-completions"
+        assert response.trace_index == 1
+        assert response.fallback_used is True
+        assert response.fallback_from == "qwen4-max"
+        assert response.fallback_reason == "output_truncated"
+        primary, fallback = client.trace.records
+        assert primary["status"] == "output_truncated"
+        assert primary["model"] == "qwen4-max" and primary["protocol"] == protocol
+        assert_no_fallback([primary])
+        assert fallback["status"] == "ok"
+        assert fallback["model"] == "glm-5.3" and fallback["protocol"] == "chat-completions"
+        assert fallback["fallback_used"] is True
+        assert fallback["fallback_from"] == "qwen4-max"
+        assert fallback["fallback_reason"] == "output_truncated"
+        assert config.fallback_max_tokens == fallback_tokens
+        assert budget.tokens == 10
+        budget.check()
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("protocol", ["messages", "chat-completions"])
+@pytest.mark.parametrize("timing", ["wall", "active"])
+@pytest.mark.parametrize("remaining", [25, 104.5, 300])
+def test_truncated_primary_after_stage_deadline_runs_structured_fallback(
+    protocol, timing, remaining
+):
+    now, requests = [0.0], []
+    budget = Budget(
+        "draft_research",
+        max_seconds=85,
+        max_tokens=100000,
+        max_tool_calls=3,
+        round=2,
+        clock=lambda: now[0],
+        global_deadline=85.5 + remaining,
+        timing=timing,
+    )
+    budget.tokens, budget.tool_calls = 7, 1
+    config = replace(
+        ModelConfig.for_research_tier("writer"), protocol=protocol, fallback_max_tokens=8192
+    )
+
+    def handler(request):
+        requests.append(request)
+        payload = json.loads(request.content)
+        if len(requests) == 1:
+            assert payload["model"] == "qwen4-max"
+            assert request.extensions["timeout"]["read"] == 85
+            now[0] = 85.5
+            return truncated_reply(protocol)
+        assert len(requests) == 2
+        assert str(request.url) == OPENAI_BASE + "/chat/completions"
+        assert payload["model"] == "glm-5.3" and payload["max_tokens"] == 16384
+        assert request.extensions["timeout"]["read"] == pytest.approx(min(150, remaining))
+        now[0] += 10
+        return chat_reply()
+
+    with model_client(handler, config) as client, budget.processing():
+        result = AgentHarness(client, retry_truncated=True).run_structured(
+            "research", "Task", "data", Answer, budget
+        )
+        assert result.answer == 7
+        primary, fallback = client.trace.records
+        assert primary["status"] == "output_truncated"
+        assert primary["tokens"] == 5
+        assert_no_fallback([primary])
+        assert fallback["status"] == "validated"
+        assert fallback["model"] == "glm-5.3" and fallback["protocol"] == "chat-completions"
+        assert fallback["fallback_used"] is True
+        assert fallback["fallback_from"] == "qwen4-max"
+        assert fallback["fallback_reason"] == "output_truncated"
+        assert fallback["card_id"] == budget.card_id and fallback["round"] == 2
+        assert budget.tokens == 17 and budget.tool_calls == 1
+        assert budget.max_seconds == 85
+        assert budget.effective_max_seconds > 85.5
+        budget.check()
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("protocol", ["messages", "chat-completions"])
+@pytest.mark.parametrize(
+    "global_remaining,local_remaining",
+    [(None, 1), (None, 0), (0, 100), (10, 100), (24.9, 100), (24.9, -0.5)],
+)
+def test_output_truncation_without_time_headroom_never_falls_back(
+    protocol, global_remaining, local_remaining
+):
+    now, requests = [0.0], []
+    budget = Budget(
+        "truncated-deadline",
+        max_seconds=85.5 + local_remaining,
+        clock=lambda: now[0],
+        global_deadline=None if global_remaining is None else 85.5 + global_remaining,
+    )
+
+    def handler(request):
+        requests.append(request)
+        now[0] = 85.5
+        return truncated_reply(protocol)
+
+    config = replace(ModelConfig.for_research_tier("writer"), protocol=protocol)
+    with model_client(handler, config) as client:
+        expected = BudgetExceeded if global_remaining == 0 else _OutputTruncated
+        with pytest.raises(expected) as error:
+            client.complete("research", MESSAGES, budget)
+        assert type(error.value) is expected
+        assert budget.tokens == 5
+        assert client.trace.records[0]["status"] == (
+            "budget_exceeded" if global_remaining == 0 else "output_truncated"
+        )
+        assert_no_fallback(client.trace.records)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("remaining", [0, 10, 24.9])
+def test_output_truncation_exception_is_preserved_without_global_headroom(monkeypatch, remaining):
+    error = _OutputTruncated("generation limit reached")
+    attempts = []
+
+    def truncated(*args, **kwargs):
+        attempts.append(kwargs)
+        raise error
+
+    with model_client(
+        lambda _: pytest.fail("No HTTP request expected"), ModelConfig.for_research_tier("writer")
+    ) as client:
+        monkeypatch.setattr(client, "_complete", truncated)
+        with pytest.raises(_OutputTruncated) as raised:
+            client.complete(
+                "research",
+                MESSAGES,
+                Budget("truncated", global_deadline=remaining, clock=lambda: 0),
+            )
+        assert raised.value is error
+        assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("protocol", ["messages", "chat-completions"])
+@pytest.mark.parametrize("retry_truncated", [False, True])
+def test_writer_without_fallback_preserves_truncation_and_harness_retry(protocol, retry_truncated):
+    requests = []
+    config = replace(
+        ModelConfig.for_research_tier("writer"), protocol=protocol, fallback_model=None
+    )
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        assert requests[-1]["model"] == "qwen4-max"
+        if len(requests) == 1:
+            return truncated_reply(protocol)
+        return messages_reply() if protocol == "messages" else chat_reply(model="qwen4-max")
+
+    with model_client(handler, config) as client:
+        agent = AgentHarness(client, retry_truncated=retry_truncated)
+        budget = Budget("no-fallback", max_tokens=100000, clock=lambda: 0)
+        if retry_truncated:
+            assert agent.run_structured("research", "Task", "data", Answer, budget).answer == 7
+        else:
+            with pytest.raises(_OutputTruncated) as error:
+                agent.run_structured("research", "Task", "data", Answer, budget)
+            assert type(error.value) is _OutputTruncated
+        assert len(requests) == (2 if retry_truncated else 1)
+        assert client.trace.records[0]["status"] == "output_truncated"
+        if retry_truncated:
+            assert client.trace.records[1]["status"] == "validated"
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize("protocol", ["messages", "chat-completions"])
+@pytest.mark.parametrize("max_tokens", [4, 5])
+def test_output_truncation_never_bypasses_exhausted_token_budget(protocol, max_tokens):
+    now, requests = [0.0], []
+    budget = Budget(
+        "truncated-tokens",
+        max_tokens=max_tokens,
+        max_seconds=85,
+        global_deadline=190,
+        clock=lambda: now[0],
+    )
+
+    def handler(request):
+        requests.append(request)
+        now[0] = 85.5
+        return truncated_reply(protocol)
+
+    config = replace(ModelConfig.for_research_tier("writer"), protocol=protocol)
+    with model_client(handler, config) as client:
+        with pytest.raises(BudgetExceeded) as error:
+            client.complete("research", MESSAGES, budget)
+        assert error.value.resource == "tokens"
+        assert budget.tokens == 5
+        assert_no_fallback(client.trace.records)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    "failure,exception,status",
+    [
+        ("tokens", BudgetExceeded, "budget_exceeded"),
+        ("seconds", BudgetExceeded, "budget_exceeded"),
+        ("tools", _ToolsUnsupported, "tools_unsupported"),
+        ("invalid_json", _InvalidFinalJSON, "invalid_json"),
+    ],
+)
+def test_writer_does_not_fall_back_on_budget_tool_or_final_json_guards(failure, exception, status):
+    requests, now = [], [0.0]
+    budget = Budget(
+        "guard", max_tokens=4 if failure == "tokens" else 1000, max_seconds=10, clock=lambda: now[0]
+    )
+
+    def handler(request):
+        requests.append(request)
+        if failure == "seconds":
+            now[0] = 10
+        if failure == "tools":
+            return httpx.Response(400, text="tools are unsupported")
+        return messages_reply("not JSON" if failure == "invalid_json" else '{"answer": 7}')
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        with pytest.raises(exception) as error:
+            client.complete("search", MESSAGES, budget, tools=tool_registry([]).definitions())
+        assert type(error.value) is exception
+        assert len(requests) == 1
+        assert client.trace.records[0]["status"] == status
+        assert_no_fallback(client.trace.records)
+
+
+def test_exhausted_budget_prevents_even_the_primary_request():
+    budget = Budget("already-spent", max_tokens=5)
+    budget.tokens = 5
+    with model_client(
+        lambda _: pytest.fail("No request is allowed after exhausting the budget"),
+        ModelConfig.for_research_tier("writer"),
+    ) as client:
+        with pytest.raises(BudgetExceeded):
+            client.complete("research", MESSAGES, budget)
+        assert client.trace.records == []
+
+
+@pytest.mark.parametrize("remaining", [1.0, 0.5, 0.0])
+@pytest.mark.parametrize(
+    "error_type", [httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError]
+)
+def test_transport_fallback_requires_more_than_one_second_remaining(remaining, error_type):
+    requests, now = [], [0.0]
+    budget = Budget("transport-deadline", max_seconds=10, clock=lambda: now[0])
+
+    def handler(request):
+        requests.append(request)
+        now[0] = 10 - remaining
+        raise error_type("offline timeout", request=request)
+
+    expected = BudgetExceeded if remaining == 0 else _TransportError
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        with pytest.raises(expected):
+            client.complete("research", MESSAGES, budget)
+        assert len(requests) == 1
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize("status", [301, 401, 403])
+def test_unrelated_http_errors_do_not_trigger_writer_fallback(status):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(status, text="access denied", headers={"Location": OPENAI_BASE})
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        with pytest.raises(_ModelHTTPError) as error:
+            client.complete("research", MESSAGES, Budget("http-guard"))
+        assert error.value.status_code == status
+        assert len(requests) == 1
+        assert_no_fallback(client.trace.records)
+
+
+def test_failed_fallback_does_not_chain_or_retry():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(503, text="service unavailable")
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        with pytest.raises(_ModelHTTPError, match="HTTP 503"):
+            client.complete("research", MESSAGES, Budget("both-failed"))
+        assert len(requests) == 2
+        assert client.trace.records[1]["fallback_used"] is True
+        assert client.trace.records[1]["fallback_reason"] == "http_503"
+
+
+@pytest.mark.parametrize("tier", ["reader", "writer"])
+@pytest.mark.parametrize(
+    "retry_enabled,second_status,calls,sleeps",
+    [
+        (True, 200, 2, [2]),
+        (True, 429, 2, [2]),
+        (False, 200, 1, []),
+    ],
+)
+def test_clients_without_fallback_keep_exactly_one_rate_limit_retry(
+    monkeypatch, tier, retry_enabled, second_status, calls, sleeps
+):
+    requests, waited = [], []
+    monkeypatch.setattr(harness.time, "sleep", waited.append)
+    config = replace(ModelConfig.for_research_tier(tier), fallback_model=None)
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1 or second_status == 429:
+            return httpx.Response(429, headers={"Retry-After": "2"})
+        return messages_reply() if tier == "writer" else chat_reply()
+
+    with model_client(handler, config) as client:
+        if retry_enabled and second_status == 200:
+            response = client.complete(
+                "research", MESSAGES, Budget("rate-limit"), retry_rate_limit=retry_enabled
+            )
+            assert response.fallback_used is False
+        else:
+            with pytest.raises(ModelRateLimited):
+                client.complete(
+                    "research", MESSAGES, Budget("rate-limit"), retry_rate_limit=retry_enabled
+                )
+        assert len(requests) == calls and waited == sleeps
+        assert_no_fallback(client.trace.records)
+        assert all(record["model"] == config.model for record in client.trace.records)
+
+
+def test_with_role_model_borrows_transport_trace_and_session_with_independent_settings():
+    requests = []
+    roles = {"review": RoleConfig(temperature=0.13, top_p=0.6, json_object=True)}
+
+    def handler(request):
+        requests.append(request)
+        payload = json.loads(request.content)
+        assert payload["model"] == "qwen4-max" and payload["max_tokens"] == 2000
+        assert payload["thinking"] == {"type": "disabled"}
+        assert payload["temperature"] == 0.2
+        assert request.extensions["timeout"]["read"] == 12
+        return messages_reply()
+
+    with model_client(handler, roles=roles) as client:
+        original_roles = dict(client.roles)
+        with client.with_role_model(
+            "review",
+            "qwen4-max",
+            max_tokens=2000,
+            reasoning_effort="none",
+            timeout_seconds=12,
+            fallback_model="glm-5.3",
+            fallback_reasoning_effort="low",
+            temperature=0.2,
+            top_p=0.4,
+            json_object=False,
+        ) as borrowed:
+            assert borrowed._client is client._client and borrowed.trace is client.trace
+            assert borrowed._owns_client is False
+            assert borrowed._opencode_session == client._opencode_session
+            assert borrowed.roles is not client.roles
+            assert borrowed.roles["research"] is client.roles["research"]
+            assert borrowed.roles["review"].model == borrowed.config.model == "qwen4-max"
+            assert borrowed.roles["review"].top_p == 0.4
+            assert borrowed.roles["review"].json_object is False
+            assert borrowed.config.fallback_model == "glm-5.3"
+            borrowed.complete("review", MESSAGES, Budget("borrowed-role"))
+        assert client.roles == original_roles and client.config.model == "glm-5.3"
+        assert not client._client.is_closed
+        assert requests[0].headers["x-opencode-session"] == client._opencode_session
+    assert client._client.is_closed
+
+
+@pytest.mark.parametrize(
+    "method,role", [("with_config", None), ("with_config", "review"), ("for_tier", None)]
+)
+def test_tier_borrowing_resets_stale_role_overrides_and_keeps_sampling(method, role):
+    roles = {
+        name: RoleConfig(
+            model="deepseek-v4-pro",
+            temperature=0.25,
+            top_p=0.6,
+            json_object=True,
+            max_tokens=17,
+            reasoning_effort="max",
+            timeout_seconds=3,
+            fallback_model="kimi-k3.1-pro",
+            fallback_reasoning_effort="high",
+        )
+        for name in ("research", "review", "search")
+    }
+    tier_config = ModelConfig.for_research_tier("writer")
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == "qwen4-max"
+        assert payload["max_tokens"] == 16384
+        assert payload["output_config"] == {"effort": "low"}
+        assert request.extensions["timeout"]["read"] == 180
+        return messages_reply()
+
+    with model_client(handler, roles=roles) as client:
+        borrowed = (
+            client.with_config(tier_config, role=role)
+            if method == "with_config"
+            else client.for_tier(tier_config)
+        )
+        assert borrowed.config is tier_config
+        assert borrowed._client is client._client and borrowed.trace is client.trace
+        for selected in client.roles:
+            settings = borrowed.roles[selected]
+            if role is None or selected == role:
+                assert settings.model == "qwen4-max"
+                assert (
+                    settings.temperature == 0.25
+                    and settings.top_p == 0.6
+                    and settings.json_object is True
+                )
+                assert (
+                    settings.max_tokens,
+                    settings.reasoning_effort,
+                    settings.timeout_seconds,
+                    settings.fallback_model,
+                    settings.fallback_reasoning_effort,
+                ) == (None,) * 5
+            else:
+                assert settings is client.roles[selected]
+        borrowed.complete(
+            role or "research", MESSAGES, Budget("tier", max_seconds=300, clock=lambda: 0)
+        )
+        borrowed.close()
+        assert not client._client.is_closed and client.roles == roles
+
+
+@pytest.mark.parametrize("tier,effort", [("reader", "high"), ("writer", "none")])
+def test_per_call_limits_override_role_then_config_without_persisting(tier, effort):
+    requests = []
+    config = ModelConfig.for_research_tier(tier)
+    role = RoleConfig(max_tokens=200, reasoning_effort="low", timeout_seconds=15)
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        first = len(requests) == 1
+        assert payload["max_tokens"] == (77 if first else 200)
+        assert request.extensions["timeout"]["read"] == (4 if first else 15)
+        if tier == "reader":
+            assert payload["reasoning_effort"] == (effort if first else "low")
+        else:
+            assert payload["thinking"] == {"type": "disabled" if first else "adaptive"}
+        return messages_reply() if tier == "writer" else chat_reply()
+
+    with model_client(handler, config, roles={"research": role}) as client:
+        client.complete(
+            "research",
+            MESSAGES,
+            Budget("overridden"),
+            max_tokens=77,
+            reasoning_effort=effort,
+            timeout_seconds=4,
+        )
+        client.complete("research", MESSAGES, Budget("default"))
+        assert client.config is config and client.roles["research"] is role
+        assert config.max_tokens == (16384 if tier == "writer" else 6144)
+    assert len(requests) == 2
+
+
+def test_per_call_limits_are_capped_by_remaining_budget():
+    now = [0.0]
+    budget = Budget("capped", max_tokens=20, max_seconds=10, clock=lambda: now[0])
+    budget.tokens = 13
+    now[0] = 6
+
+    def handler(request):
+        assert json.loads(request.content)["max_tokens"] == 7
+        assert request.extensions["timeout"]["read"] == 4
+        return chat_reply()
+
+    with model_client(handler) as client:
+        client.complete("research", MESSAGES, budget, max_tokens=100, timeout_seconds=90)
+    assert budget.tokens == 18
+
+
+def test_primary_call_overrides_do_not_replace_configured_fallback_limits():
+    requests = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if len(requests) == 1:
+            assert payload["max_tokens"] == 99 and payload["output_config"] == {"effort": "high"}
+            assert request.extensions["timeout"]["read"] == 7
+            return httpx.Response(503)
+        assert payload["max_tokens"] == 16384 and payload["reasoning_effort"] == "low"
+        assert request.extensions["timeout"]["read"] == 150
+        return chat_reply()
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        response = client.complete(
+            "research",
+            MESSAGES,
+            Budget("fallback-limits", max_seconds=300, clock=lambda: 0),
+            max_tokens=99,
+            reasoning_effort="high",
+            timeout_seconds=7,
+        )
+        assert response.fallback_used is True
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("method", ["with_role_model", "with_config", "complete"])
+def test_unknown_client_roles_are_rejected_before_network(method):
+    with model_client(lambda _: pytest.fail("Invalid role must not send HTTP")) as client:
+        with pytest.raises(ValueError, match="Unknown agent role"):
+            if method == "with_role_model":
+                client.with_role_model("writer", "glm-5.3")
+            elif method == "with_config":
+                client.with_config(client.config, role="writer")
+            else:
+                client.complete("writer", MESSAGES, Budget("invalid-role"))
+        assert client.trace.records == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"max_tokens": 0},
+        {"max_tokens": True},
+        {"reasoning_effort": "turbo"},
+        {"timeout_seconds": 0},
+        {"timeout_seconds": float("inf")},
+        {"fallback_model": "bad model"},
+    ],
+)
+def test_invalid_call_overrides_are_rejected_before_network(overrides):
+    with model_client(lambda _: pytest.fail("Invalid override must not send HTTP")) as client:
+        with pytest.raises(ValueError, match="Invalid role sampling parameters"):
+            client.complete("research", MESSAGES, Budget("invalid-override"), **overrides)
+        assert client.trace.records == []
+
+
+def test_concurrent_tiers_share_transport_and_trace_without_cross_call_configuration():
+    routing = research_model_routing()
+    barrier, lock = Barrier(4), Lock()
+    requests = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        marker = (
+            payload["messages"][0]["content"][0]["text"]
+            if request.url.path.endswith("/messages")
+            else payload["messages"][0]["content"]
+        )
+        tier, number = marker.split(":")
+        number = int(number)
+        expected = routing.for_tier(tier)
+        assert payload["model"] == expected.model
+        assert str(request.url) == expected.endpoint_url
+        assert payload["max_tokens"] == 100 + number
+        assert request.extensions["timeout"]["read"] == 5 + number
+        if tier == "writer":
+            assert payload["output_config"] == {"effort": "high"}
+            assert "Authorization" not in request.headers
+        else:
+            assert payload["reasoning_effort"] == "high"
+            assert request.headers["Authorization"] == "Bearer " + KEY
+        with lock:
+            requests.append((marker, request.headers["x-opencode-session"]))
+        # Force all four workers to overlap, rather than relying on scheduler timing.
+        barrier.wait(timeout=10)
+        content = json.dumps({"answer": number})
+        return (
+            messages_reply(content, model=expected.model)
+            if tier == "writer"
+            else chat_reply(content, model=expected.model)
+        )
+
+    trace = Trace()
+    with model_client(handler, routing.reader, trace=trace) as client:
+        original_roles = dict(client.roles)
+
+        def work(item):
+            number, tier = item
+            budget = Budget(f"card-{number}", round=number, clock=lambda: 0)
+            with client.for_tier(routing.for_tier(tier)) as borrowed:
+                assert borrowed._client is client._client and borrowed.trace is trace
+                response = borrowed.complete(
+                    "research",
+                    [{"role": "user", "content": f"{tier}:{number}"}],
+                    budget,
+                    max_tokens=100 + number,
+                    reasoning_effort="high",
+                    timeout_seconds=5 + number,
+                )
+                assert json.loads(response.message["content"])["answer"] == number
+                assert budget.tokens == 5
+                assert borrowed.config == routing.for_tier(tier)
+                return number, tier, response
+
+        items = list(enumerate(["fast", "reader", "writer", "review"] * 3))
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(work, items))
+        assert not client._client.is_closed
+        assert client.roles == original_roles and client.config is routing.reader
+        records = trace.records
+        assert len(requests) == len(records) == len(results) == 12
+        assert [record["step"] for record in records] == list(range(1, 13))
+        assert len({response.trace_index for _, _, response in results}) == 12
+        assert len({session for _, session in requests}) == 1
+        assert len({record["request_hash"] for record in records}) == 12
+        for number, tier, response in results:
+            record = records[response.trace_index]
+            assert record["card_id"] == f"card-{number}" and record["round"] == number
+            assert record["model"] == routing.for_tier(tier).model == response.model
+            assert (
+                record["protocol"] == routing.for_tier(tier).resolved_protocol == response.protocol
+            )
+            assert record["status"] == "ok" and record["tokens"] == 5
+        assert_no_fallback(records)
+        assert KEY not in trace.to_jsonl()
+        # A caller may inspect or update one record without corrupting another worker's result.
+        snapshot = trace.records
+        snapshot[0]["model"] = "changed"
+        assert trace.records[0]["model"] != "changed"
+        for _, _, response in results:
+            trace.status(response.trace_index, "validated")
+        assert all(record["status"] == "validated" for record in trace.records)
+
+
+@pytest.mark.parametrize("tier", ["reader", "writer"])
+def test_same_llm_client_accepts_concurrent_call_overrides_and_trace_updates(tier):
+    barrier = Barrier(4)
+    efforts = ["none", "low", "high", "max"]
+    config = ModelConfig.for_research_tier(tier)
+
+    def handler(request):
+        payload = json.loads(request.content)
+        number = payload["max_tokens"] - 100
+        assert request.extensions["timeout"]["read"] == 10 + number
+        effort = efforts[number]
+        if effort == "none":
+            assert payload["thinking"] == {"type": "disabled"}
+        elif tier == "writer":
+            assert payload["output_config"] == {"effort": "xhigh" if effort == "max" else effort}
+        else:
+            assert payload["reasoning_effort"] == effort
+        barrier.wait(timeout=10)
+        content = json.dumps({"answer": number})
+        return messages_reply(content) if tier == "writer" else chat_reply(content)
+
+    with model_client(handler, config, max_concurrent_per_model=4) as client:
+        original_roles = dict(client.roles)
+
+        def work(number):
+            budget = Budget(f"shared-{number}", clock=lambda: 0)
+            response = client.complete(
+                "research",
+                MESSAGES,
+                budget,
+                max_tokens=100 + number,
+                reasoning_effort=efforts[number],
+                timeout_seconds=10 + number,
+            )
+            client.trace.status(response.trace_index, "validated")
+            record = client.trace.records[response.trace_index]
+            assert record["card_id"] == f"shared-{number}"
+            assert record["status"] == "validated" and budget.tokens == 5
+            assert json.loads(response.message["content"])["answer"] == number
+            return response.trace_index
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            indexes = list(executor.map(work, range(4)))
+        assert sorted(indexes) == list(range(4))
+        assert [record["step"] for record in client.trace.records] == [1, 2, 3, 4]
+        assert all(record["status"] == "validated" for record in client.trace.records)
+        assert client.config is config and client.roles == original_roles
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx.ReadTimeout, httpx.ConnectTimeout, httpx.TimeoutException]
+)
+@pytest.mark.parametrize("entry", ["complete", "structured", "tools"])
+@pytest.mark.parametrize("timing", ["wall", "active"])
+def test_stage_timeout_uses_independent_fallback_and_survives_validation(failure, entry, timing):
+    now, requests = [0.0], []
+    budget = Budget(
+        "draft_research",
+        max_seconds=85,
+        max_tokens=30,
+        max_tool_calls=3,
+        round=2,
+        clock=lambda: now[0],
+        global_deadline=190,
+        timing=timing,
+    )
+    budget.tokens, budget.tool_calls = 7, 1
+    config = ModelConfig.for_research_tier("writer")
+
+    def handler(request):
+        requests.append(request)
+        payload = json.loads(request.content)
+        if len(requests) == 1:
+            assert payload["model"] == "qwen4-max"
+            assert request.extensions["timeout"]["read"] == 85
+            now[0] = 85.9
+            raise failure("offline timeout", request=request)
+        assert payload["model"] == "glm-5.3"
+        assert payload["max_tokens"] == 23
+        assert request.url.path.endswith("/chat/completions")
+        assert request.extensions["timeout"]["read"] == pytest.approx(104.1)
+        now[0] += 10
+        return chat_reply()
+
+    with model_client(handler, config) as client, budget.processing():
+        if entry == "complete":
+            response = client.complete("research", MESSAGES, budget)
+            assert response.fallback_used is True
+            assert response.fallback_from == "qwen4-max"
+            assert response.fallback_reason == "timeout"
+        elif entry == "structured":
+            result = AgentHarness(client).run_structured("research", "Task", "data", Answer, budget)
+            assert result.answer == 7
+        else:
+            result = AgentHarness(client).run_tool_loop(
+                "research", "Task", "data", ToolRegistry(), Answer, budget, 1
+            )
+            assert result.answer == 7
+        assert len(requests) == 2
+        primary, fallback = client.trace.records
+        assert primary["status"] == "timeout" and primary["model"] == "qwen4-max"
+        assert_no_fallback([primary])
+        assert fallback["status"] == ("ok" if entry == "complete" else "validated")
+        assert fallback["model"] == "glm-5.3"
+        assert fallback["fallback_used"] is True
+        assert fallback["fallback_from"] == "qwen4-max"
+        assert fallback["fallback_reason"] == "timeout"
+        assert fallback["card_id"] == "draft_research" and fallback["round"] == 2
+        assert budget.tokens == 12 and budget.tool_calls == 1
+        assert budget.max_seconds == 85
+        budget.check()
+        budget.tokens = 31
+        with pytest.raises(BudgetExceeded) as error:
+            budget.check()
+        assert error.value.resource == "tokens"
+        now[0] = 190
+        with pytest.raises(BudgetExceeded) as error:
+            budget.check()
+        assert error.value.resource == "seconds", "Global expiration wins even over token overflow"
+
+
+@pytest.mark.parametrize(
+    "failure,reason",
+    [
+        (503, "http_503"),
+        (429, "http_429"),
+        (402, "quota_exhausted"),
+        (400, "protocol_error"),
+        (404, "protocol_error"),
+        (422, "protocol_error"),
+        (httpx.ConnectError, "transport_error"),
+    ],
+)
+def test_retryable_failure_at_local_deadline_can_use_global_headroom(failure, reason):
+    now, requests = [0.0], []
+    budget = Budget("boundary", max_seconds=85, global_deadline=190, clock=lambda: now[0])
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            now[0] = 85
+            if isinstance(failure, int):
+                return httpx.Response(failure, headers={"Retry-After": "3"})
+            raise failure("offline failure", request=request)
+        return chat_reply()
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        response = client.complete("research", MESSAGES, budget)
+        assert response.fallback_used and response.fallback_reason == reason
+        assert len(requests) == 2
+        budget.check()
+
+
+@pytest.mark.parametrize("remaining", [None, 0, 10, 24.9])
+def test_expired_stage_timeout_without_global_headroom_never_falls_back(remaining):
+    now, requests = [0.0], []
+    budget = Budget(
+        "expired",
+        max_seconds=85,
+        clock=lambda: now[0],
+        global_deadline=None if remaining is None else 85 + remaining,
+    )
+
+    def handler(request):
+        requests.append(request)
+        now[0] = 85
+        raise httpx.ReadTimeout("offline timeout", request=request)
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        with pytest.raises(BudgetExceeded) as error:
+            client.complete("research", MESSAGES, budget)
+        assert error.value.resource == "seconds"
+        assert len(requests) == 1
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout, 429, 503])
+def test_fallback_never_spends_exhausted_tokens(failure):
+    budget = Budget("tokens", max_tokens=5, global_deadline=190, clock=lambda: 0)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        budget.tokens = 5
+        if isinstance(failure, int):
+            return httpx.Response(failure)
+        raise failure("offline timeout", request=request)
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        with pytest.raises(BudgetExceeded) as error:
+            client.complete("research", MESSAGES, budget)
+        assert error.value.resource == "tokens"
+        assert len(requests) == 1
+
+
+@pytest.mark.parametrize("failure", ["tokens", "deadline", "timeout"])
+def test_independent_fallback_failure_preserves_usage_and_global_guards(failure):
+    now, requests = [0.0], []
+    budget = Budget(
+        "failure", max_tokens=8, max_seconds=85, global_deadline=190, clock=lambda: now[0]
+    )
+    budget.tokens = 4
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            now[0] = 85
+            raise httpx.ReadTimeout("primary", request=request)
+        if failure == "deadline":
+            now[0] = 190
+        if failure == "timeout":
+            raise httpx.ReadTimeout("fallback", request=request)
+        return chat_reply()
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        expected = _TransportError if failure == "timeout" else BudgetExceeded
+        with pytest.raises(expected):
+            client.complete("research", MESSAGES, budget)
+        assert len(requests) == 2
+        assert budget.tokens == (4 if failure == "timeout" else 9)
+        assert budget.effective_max_seconds == 85
+
+
+@pytest.mark.parametrize("source", ["budget", "call"])
+def test_deadline_callable_takes_precedence_and_custom_fallback_threshold(source):
+    now, requests = [0.0], []
+    options = {
+        "global_deadline": 1,
+        "deadline_remaining": lambda: 95 - now[0],
+        "min_fallback_seconds": 10,
+    }
+    budget = Budget(
+        "callable", max_seconds=85, clock=lambda: now[0], **(options if source == "budget" else {})
+    )
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            now[0] = 85
+            raise httpx.ConnectTimeout("primary", request=request)
+        assert request.extensions["timeout"]["read"] == 10
+        return chat_reply()
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        response = client.complete(
+            "research", MESSAGES, budget, **(options if source == "call" else {})
+        )
+        assert response.fallback_used and len(requests) == 2
+        budget.check()
+        now[0] = 95
+        with pytest.raises(BudgetExceeded):
+            budget.check()
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
+def test_invalid_minimum_fallback_seconds(value):
+    with pytest.raises(ValueError):
+        Budget("invalid", min_fallback_seconds=value)
+    with model_client(lambda _: pytest.fail("No request expected")) as client:
+        with pytest.raises(ValueError):
+            client.complete("research", MESSAGES, Budget("invalid"), min_fallback_seconds=value)
+
+
+def test_shared_cooldown_waits_before_request_without_blocking_other_models(monkeypatch):
+    monkeypatch.setattr(harness.time, "monotonic", lambda: 100.0)
+    limited, sleeping, release_sleep = Event(), Event(), Event()
+    requests, sleeps = [], []
+
+    def sleep(delay):
+        sleeps.append(delay)
+        sleeping.set()
+        assert release_sleep.wait(5)
+
+    monkeypatch.setattr(harness.time, "sleep", sleep)
+
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        requests.append(model)
+        if len(requests) == 1:
+            return httpx.Response(429, headers={"Retry-After": "3"})
+        if model == "glm-5.3":
+            assert release_sleep.is_set(), "Same-model request must follow its cooldown"
+        return chat_reply(model=model)
+
+    with model_client(handler) as client:
+        borrowed = client.for_tier(client.config)
+        other = client.for_tier(ModelConfig.for_research_tier("fast"))
+        assert borrowed._coordinator is other._coordinator is client._coordinator
+
+        def first():
+            try:
+                with pytest.raises(ModelRateLimited):
+                    client.complete("research", MESSAGES, Budget("first"), retry_rate_limit=False)
+                assert sleeps == []
+            finally:
+                limited.set()
+
+        def second():
+            assert limited.wait(5)
+            return borrowed.complete("research", MESSAGES, Budget("second"))
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            a, b = executor.submit(first), executor.submit(second)
+            try:
+                assert sleeping.wait(5)
+                assert requests == ["glm-5.3"]
+                other.complete("research", MESSAGES, Budget("other"))
+                assert requests == ["glm-5.3", "glm-5.3-flash"]
+            finally:
+                release_sleep.set()
+            a.result(timeout=5)
+            assert b.result(timeout=5).model == "glm-5.3"
+        assert sleeps == [3]
+        record = next(record for record in client.trace.records if record["card_id"] == "second")
+        assert record["cooldown_waited_seconds"] == 3
+        assert "cooldown_waited_seconds" not in client.trace.records[0]
+
+
+@pytest.mark.parametrize("global_limit", [False, True])
+def test_shared_cooldown_fails_fast_when_wait_would_exhaust_budget(monkeypatch, global_limit):
+    monkeypatch.setattr(harness.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(harness.time, "sleep", lambda _: pytest.fail("Insufficient time to sleep"))
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(429, headers={"Retry-After": "3"})
+
+    with model_client(handler) as client:
+        with pytest.raises(ModelRateLimited):
+            client.complete("research", MESSAGES, Budget("first"), retry_rate_limit=False)
+        budget = Budget(
+            "waiting",
+            max_seconds=120 if global_limit else 4,
+            clock=lambda: 100,
+            global_deadline=104 if global_limit else None,
+        )
+        with pytest.raises(ModelRateLimited) as error:
+            client.for_tier(client.config).complete("research", MESSAGES, budget)
+        assert error.value.retry_after == 3
+        assert len(requests) == 1
+
+
+@pytest.mark.parametrize("limit", [None, 2])
+def test_borrowed_clients_share_per_model_concurrency_limit(limit):
+    cap = 3 if limit is None else limit
+    start, batch, lock = Barrier(6), Barrier(cap), Lock()
+    in_flight = peak = calls = 0
+
+    def handler(request):
+        nonlocal in_flight, peak, calls
+        with lock:
+            calls += 1
+            in_flight += 1
+            peak = max(peak, in_flight)
+        try:
+            batch.wait(timeout=5)
+            return chat_reply()
+        finally:
+            with lock:
+                in_flight -= 1
+
+    options = {} if limit is None else {"max_concurrent_per_model": limit}
+    with model_client(handler, **options) as client:
+        clients = [
+            client,
+            client.for_tier(client.config),
+            client.with_config(client.config),
+            client.with_role_model("research", "glm-5.3"),
+            client.for_tier(client.config),
+            client.for_tier(client.config),
+        ]
+        assert all(borrowed._coordinator is client._coordinator for borrowed in clients)
+
+        def work(number):
+            start.wait(timeout=5)
+            return clients[number].complete("research", MESSAGES, Budget(f"worker-{number}"))
+
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            results = list(executor.map(work, range(6)))
+        assert len(results) == calls == 6
+        assert peak == cap and in_flight == 0
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 2.0, "3"])
+def test_per_model_concurrency_limit_requires_positive_integer(value):
+    with pytest.raises(ValueError, match="max_concurrent_per_model"):
+        model_client(lambda _: pytest.fail("No request expected"), max_concurrent_per_model=value)
+
+
+@pytest.mark.parametrize(
+    "header,expected",
+    [(None, 2), ("invalid", 2), ("-1", 2), ("9999999999999999999999999", 45), ("3", 3)],
+)
+def test_cooldown_default_cap_and_no_repeated_sleep_for_same_epoch(monkeypatch, header, expected):
+    monkeypatch.setattr(harness.time, "monotonic", lambda: 100.0)
+    sleeps, requests = [], []
+    monkeypatch.setattr(harness.time, "sleep", sleeps.append)
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(429, headers={} if header is None else {"Retry-After": header})
+        return chat_reply()
+
+    with model_client(handler) as client:
+        with pytest.raises(ModelRateLimited):
+            client.complete("research", MESSAGES, Budget("first"), retry_rate_limit=False)
+        assert sleeps == []
+        client.for_tier(client.config).complete("research", MESSAGES, Budget("second"))
+        assert sleeps == [expected]
+        assert len(requests) == 2
+        assert client.trace.records[-1]["cooldown_waited_seconds"] == expected
+
+
+def test_new_cooldown_epoch_during_semaphore_acquire_releases_slot_before_wait(monkeypatch):
+    monkeypatch.setattr(harness.time, "monotonic", lambda: 100.0)
+    sleeps = []
+    with model_client(lambda _: chat_reply(), max_concurrent_per_model=1) as client:
+        coordinator = client._coordinator
+        key = (client.config.provider, client.config.model)
+
+        class RacingSemaphore:
+            held = False
+            acquires = releases = 0
+
+            def acquire(self, *, timeout):
+                assert not self.held and timeout == 120
+                self.held = True
+                self.acquires += 1
+                coordinator.rate_limited(key, 4)
+                return True
+
+            def release(self):
+                assert self.held
+                self.held = False
+                self.releases += 1
+
+        semaphore = RacingSemaphore()
+        coordinator._semaphores[key] = semaphore
+        coordinator.rate_limited(key, 3)
+
+        def sleep(delay):
+            assert not semaphore.held, "Cooldown waits must never occupy an HTTP slot"
+            sleeps.append(delay)
+
+        monkeypatch.setattr(harness.time, "sleep", sleep)
+        client.complete("research", MESSAGES, Budget("race", clock=lambda: 100))
+        assert sleeps == [3, 4], "At most two epoch waits, even when mocked time stands still"
+        assert semaphore.acquires == semaphore.releases == 2
+        assert client.trace.records[-1]["cooldown_waited_seconds"] == 7
+
+
+@pytest.mark.parametrize("global_limit", [False, True])
+def test_semaphore_wait_respects_local_and_global_deadlines_and_releases_slot(global_limit):
+    entered, release = Event(), Event()
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            entered.set()
+            assert release.wait(5)
+        return chat_reply()
+
+    with model_client(handler, max_concurrent_per_model=1) as client:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            first = executor.submit(client.complete, "research", MESSAGES, Budget("first"))
+            try:
+                assert entered.wait(5)
+                budget = Budget(
+                    "blocked",
+                    max_seconds=120 if global_limit else 0.05,
+                    global_deadline=harness.time.monotonic() + 0.05 if global_limit else None,
+                )
+                with pytest.raises(BudgetExceeded) as error:
+                    client.for_tier(client.config).complete("research", MESSAGES, budget)
+                assert error.value.resource == "seconds"
+                assert len(requests) == 1
+            finally:
+                release.set()
+            first.result(timeout=5)
+        client.complete("research", MESSAGES, Budget("after-release"))
+        assert len(requests) == 2
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout, httpx.ConnectError, 503])
+def test_semaphore_released_after_failed_request(failure):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            if isinstance(failure, int):
+                return httpx.Response(failure)
+            raise failure("offline failure", request=request)
+        return chat_reply()
+
+    with model_client(handler, max_concurrent_per_model=1) as client:
+        with pytest.raises(HarnessError):
+            client.complete("research", MESSAGES, Budget("failure"))
+        client.for_tier(client.config).complete(
+            "research", MESSAGES, Budget("success", max_seconds=1)
+        )
+        assert len(requests) == 2
+
+
+@pytest.mark.parametrize("remaining", [0, 10])
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout, httpx.ConnectError, 429, 503])
+def test_global_headroom_too_small_never_falls_back_even_with_local_time(remaining, failure):
+    now, requests = [0.0], []
+    budget = Budget("global", max_seconds=85, global_deadline=20, clock=lambda: now[0])
+
+    def handler(request):
+        requests.append(request)
+        now[0] = 20 - remaining
+        if isinstance(failure, int):
+            return httpx.Response(failure)
+        raise failure("primary", request=request)
+
+    with model_client(handler, ModelConfig.for_research_tier("writer")) as client:
+        with pytest.raises(BudgetExceeded if remaining == 0 else HarnessError):
+            client.complete("research", MESSAGES, budget)
+        assert len(requests) == 1
+        assert_no_fallback(client.trace.records)
+
+
+@pytest.mark.parametrize("deadline", [0, -1])
+def test_already_expired_global_deadline_prevents_any_http_request(deadline):
+    with model_client(lambda _: pytest.fail("No request after global expiration")) as client:
+        with pytest.raises(BudgetExceeded) as error:
+            client.complete(
+                "research", MESSAGES, Budget("expired", global_deadline=deadline, clock=lambda: 0)
+            )
+        assert error.value.resource == "seconds"
+        assert client.trace.records == []
+
+
+def test_independent_fallback_honors_its_configured_timeout():
+    now, requests = [0.0], []
+    budget = Budget("cap", max_seconds=85, clock=lambda: now[0])
+    config = replace(ModelConfig.for_research_tier("writer"), fallback_timeout_seconds=30)
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            now[0] = 85
+            raise httpx.ReadTimeout("primary", request=request)
+        assert request.extensions["timeout"]["read"] == 30
+        return chat_reply()
+
+    with model_client(handler, config) as client:
+        client.complete("research", MESSAGES, budget, global_deadline=500)
+        assert len(requests) == 2
+        assert budget.effective_max_seconds == 115
+        budget.check()
