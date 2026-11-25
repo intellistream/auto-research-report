@@ -2684,7 +2684,7 @@ def validate_secondary_evidence(
     *,
     index_cache=None,
 ) -> list[str]:
-    """Keep the three source domains separate; check summaries against one source."""
+    """Keep all four source tiers separate; check summaries against one source."""
     from .report_schema import (
         _CODE_VERB,
         _PRIVATE_SYMBOL,
@@ -2698,30 +2698,64 @@ def validate_secondary_evidence(
     appendix = report.appendices
     secondary = [*appendix.secondary_papers, *appendix.secondary_prs]
     excluded = [*appendix.excluded_papers, *appendix.excluded_prs]
-    if not secondary and not excluded:
+    merged = list(appendix.merged_items)
+    hosted = [
+        (item, source_type, getattr(card, identity))
+        for source_type, cards, identity in (
+            ("paper", report.paper_cards, "paper_id"),
+            ("pr", report.pr_cards, "pr_id"),
+        )
+        for card in cards
+        for item in card.merged_companions
+    ]
+    merged.extend(item for item, _, _ in hosted)
+    if not secondary and not excluded and not merged:
         return []
-    core_ids = {card.paper_id for card in report.paper_cards} | {
-        card.pr_id for card in report.pr_cards
-    }
+    paper_ids = {card.paper_id for card in report.paper_cards}
+    pr_ids = {card.pr_id for card in report.pr_cards}
+    core_ids = paper_ids | pr_ids
+    merged_ids = {item.source_id for item in merged}
     secondary_ids = {getattr(row, "paper_id", getattr(row, "pr_id", None)) for row in secondary}
     excluded_ids = {row.source_id for row in excluded}
     issues = []
     for left, right, overlap in (
+        ("core", "merged", core_ids & merged_ids),
         ("core", "secondary", core_ids & secondary_ids),
         ("core", "excluded", core_ids & excluded_ids),
+        ("merged", "secondary", merged_ids & secondary_ids),
+        ("merged", "excluded", merged_ids & excluded_ids),
         ("secondary", "excluded", secondary_ids & excluded_ids),
     ):
         if overlap:
             issues.append(
                 f"appendices: {left}/{right} source IDs overlap: {', '.join(sorted(overlap))}"
             )
+    for item in merged:
+        path = f"appendices.mergedItems.{item.source_id}"
+        if item.source_id == item.merged_into:
+            issues.append(f"{path}: source cannot merge into itself")
+        targets = paper_ids if item.source_type == "paper" else pr_ids
+        if item.merged_into not in targets:
+            issues.append(f"{path}: mergedInto must bind a core {item.source_type} card")
+        text = item.relation_note
+        if not _substantive(text):
+            issues.append(f"{path}.relationNote: empty or placeholder relation note")
+        issues.extend(audit_prose_cleanliness({f"{path}.relationNote": text}))
+        if (
+            any(pattern.search(text) for pattern in (_SOURCE_FILE, _PRIVATE_SYMBOL, _CODE_VERB))
+            or "```" in text
+        ):
+            issues.append(f"{path}.relationNote: code noise in relation note")
+    for item, source_type, card_id in hosted:
+        if item.merged_into != card_id or item.source_type != source_type:
+            issues.append(f"{card_id}.mergedCompanions.{item.source_id}: invalid host binding")
     failed_prs = {row.source_id for row in appendix.verification_issues if row.source_type == "pr"}
     if disguised := failed_prs & {row.pr_id for row in appendix.secondary_prs}:
         issues.append(
             "appendices.secondaryPRs: failed core PR cannot become secondary: "
             + ", ".join(sorted(disguised))
         )
-    foreign_ids = secondary_ids | excluded_ids
+    foreign_ids = merged_ids | secondary_ids | excluded_ids
     foreign_refs = {ref.ref_id for row in secondary for ref in row.evidence_refs}
     foreign_refs.update(
         ref.ref_id for ref in appendix.evidence_catalog if ref.source_id in foreign_ids
@@ -2732,7 +2766,9 @@ def validate_secondary_evidence(
         for bracket in re.findall(r"\[([^\[\]\n]+)\]", text):
             citations.update(part.strip() for part in re.split(r"[,，;；\s]+", bracket))
         if (set(ids) | citations) & forbidden:
-            issues.append(f"{path}: main prose references secondary/excluded evidence")
+            issues.append(
+                f"{path}: main prose references secondary/excluded evidence or merged evidence"
+            )
     # _v2_blocks narrows numeric bindings; inspect the unfiltered structural IDs too.
     bound_rows = [
         *report.executive_summary.decision_matrix,
@@ -2741,7 +2777,9 @@ def validate_secondary_evidence(
     for field_name in type(report.engineering_roadmap).model_fields:
         bound_rows.extend(getattr(report.engineering_roadmap, field_name))
     if any(set(row.source_ids) & forbidden for row in bound_rows):
-        issues.append("sourceIds: main prose references secondary/excluded evidence")
+        issues.append(
+            "sourceIds: main prose references secondary/excluded evidence or merged evidence"
+        )
 
     raw = raw_sources_by_id or {}
     index_cache = index_cache if index_cache is not None else SourceEvidenceIndexCache()
@@ -2759,7 +2797,7 @@ def validate_secondary_evidence(
         return False
 
     merge_pattern = r"已(?:经)?(?:被)?合并(?:至|到|入)?(?:主仓|主干)?|(?:has been |is |was )merged"
-    native_pattern = r"(?:昇腾|Ascend|NPU)(?:已)?(?:原生)?支持|原生支持(?:昇腾|Ascend|NPU)|native (?:Ascend|NPU) support"
+    native_pattern = r"(?:昇腾|Ascend|NPU)(?:已)?(?:原生)?支持|原生支持\s*(?:昇腾|Ascend|NPU)|native (?:Ascend|NPU) support"
     measured_pattern = r"(?:已在)?(?:昇腾|Ascend|NPU).{0,12}(?:实测|已验证|测得)|(?:tested|benchmarked|measured) on (?:Ascend|NPU)"
     for row in secondary:
         source_id = getattr(row, "paper_id", getattr(row, "pr_id", None))
@@ -2782,11 +2820,18 @@ def validate_secondary_evidence(
             else:
                 own_refs.append(ref)
         evidence = (
-            _raw_evidence(raw[source_id])
+            row.title + "\n" + _raw_evidence(raw[source_id])
             if source_id in raw
             else "\n".join("\n".join([ref.quote_excerpt, *ref.metrics]) for ref in own_refs)
         )
-        if list(_prose_measurement_facts(text)):
+        lightweight = row.triage_decision == "supplement" and source_id not in raw and not own_refs
+        if lightweight:
+            evidence = "\n".join(
+                part
+                for part in (row.title, row.relevance_reason, getattr(row, "ascend_evidence", None))
+                if part
+            )
+        if list(_prose_measurement_facts(text)) and not (lightweight and not evidence.strip()):
             source_index = index_cache.get(source_id, evidence)
             if source_id in raw:
                 for ref in own_refs:
@@ -2943,8 +2988,20 @@ def build_reviewer_evidence_pack(report, raw_sources_by_id, *, max_tokens=48000)
     candidate = serialize_report_v2(report)
     raw = raw_sources_by_id or {}
     original = {"candidate": candidate, "rawSourcesById": raw}
-    if _estimated_input_tokens(original) <= max_tokens and all(
-        len(json.dumps(value, ensure_ascii=False)) <= 4000 for value in raw.values()
+    has_tiered_appendices = any(
+        candidate["appendices"].get(key)
+        for key in (
+            "secondaryPapers",
+            "secondaryPrs",
+            "excludedPapers",
+            "excludedPrs",
+            "mergedItems",
+        )
+    )
+    if (
+        not has_tiered_appendices
+        and _estimated_input_tokens(original) <= max_tokens
+        and all(len(json.dumps(value, ensure_ascii=False)) <= 4000 for value in raw.values())
     ):
         return original
     candidate["paperCards"] = [_review_card(card) for card in candidate["paperCards"]]
@@ -2964,6 +3021,7 @@ def build_reviewer_evidence_pack(report, raw_sources_by_id, *, max_tokens=48000)
                 "unreadPaperIndex",
                 "evidenceCatalog",
                 "verificationIssues",
+                "mergedItems",
             )
         },
         "verificationIssues": [
@@ -3084,9 +3142,11 @@ def review_v2_synthesis(
     model=None,
     deadline=None,
     index_cache: SourceEvidenceIndexCache | None = None,
+    fast_path: bool = False,
 ) -> dict:
     from .report_schema import (
         ResearchReportV2,
+        _substantive,
         audit_prose_cleanliness,
         evaluate_delivery_gate,
     )
@@ -3113,6 +3173,30 @@ def review_v2_synthesis(
         report, raw_sources_by_id=raw_sources_by_id, index_cache=index_cache
     )
     deterministic = [*numeric, *prose, *secondary]
+    if (
+        fast_path
+        and not deterministic
+        and not abstraction
+        and gate.passed
+        and report.route_chapters
+        and _substantive(report.executive_summary.direct_answer)
+        and any(_substantive(text) for text in report.executive_summary.key_takeaways)
+    ):
+        return {
+            **V2SynthesisReview(
+                approved=True,
+                factual_and_numeric_grounded=True,
+                user_question_answered=True,
+                taxonomy_and_comparison_clear=True,
+                ascend_analysis_adequate=True,
+                issues=[],
+            ).model_dump(by_alias=True),
+            "reviewType": "deterministic_fast_path",
+            "fastPath": True,
+            "deliveryGate": gate.model_dump(by_alias=True),
+            "deterministicIssues": [],
+            "abstractionWarnings": [],
+        }
     failures = [check.model_dump(by_alias=True) for check in gate.checks if not check.passed]
     result = V2SynthesisReview(
         approved=False,

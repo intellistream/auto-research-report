@@ -768,18 +768,24 @@ _V26_COVERAGE = (
     ("checking_mode", "核查模式"),
     ("uncapped_mode", "全量无上限模式"),
     ("verification_complete", "核查是否完整"),
+    ("pr_window_days", "PR 时间窗（天）"),
+    ("pr_historical_backfill_used", "PR 历史补检"),
     ("paper_candidates_total", "论文候选总数"),
-    ("core_papers_total", "核心论文总数"),
+    ("paper_prefiltered_count", "论文预筛排除数"),
+    ("core_papers_total", "核心入选论文数"),
     ("core_papers_read", "核心论文已读数"),
-    ("secondary_papers_total", "次要论文总数"),
+    ("merged_papers_count", "同类合并论文数"),
+    ("secondary_papers_total", "次要参考论文数"),
     ("secondary_papers_verified", "次要论文已核查数"),
-    ("excluded_papers_count", "排除论文数"),
+    ("excluded_papers_count", "初筛排除论文数"),
     ("pr_candidates_total", "PR 候选总数"),
-    ("core_prs_total", "核心 PR 总数"),
+    ("pr_prefiltered_count", "PR 预筛排除数"),
+    ("core_prs_total", "核心入选 PR 数"),
     ("core_prs_carded", "核心 PR 已成卡数"),
-    ("secondary_prs_total", "次要 PR 总数"),
+    ("merged_prs_count", "同类合并 PR 数"),
+    ("secondary_prs_total", "次要参考 PR 数"),
     ("secondary_prs_verified", "次要 PR 已核查数"),
-    ("excluded_prs_count", "排除 PR 数"),
+    ("excluded_prs_count", "初筛排除 PR 数"),
 )
 _V26_BUDGET = (
     ("budget_seconds_allocated", "分配预算（秒）"),
@@ -798,6 +804,17 @@ def _is_v26_report(data):
         or coverage.get("checking_mode") == "tiered_full"
         or coverage.get("uncapped_mode") is True
         or any(
+            coverage.get(key) is not None
+            for key in (
+                "pr_window_days",
+                "pr_historical_backfill_used",
+                "paper_prefiltered_count",
+                "pr_prefiltered_count",
+                "merged_papers_count",
+                "merged_prs_count",
+            )
+        )
+        or any(
             appendix.get(key)
             for key in (
                 "secondary_papers",
@@ -805,6 +822,7 @@ def _is_v26_report(data):
                 "excluded_papers",
                 "excluded_prs",
                 "verification_issues",
+                "merged_items",
             )
         )
     )
@@ -822,8 +840,69 @@ def _v26_coverage_rows(coverage, context):
     """Shared label/value rows; absent optional metrics must not imply zero."""
     rows = [(label, coverage.get(key, 0)) for key, label in _V2_COVERAGE]
     if context.get("is_v26"):
-        rows.extend((label, _v26_metric(coverage.get(key))) for key, label in _V26_COVERAGE)
+        totals = _v26_funnel_totals(context)
+        fallback = {
+            "paper_prefiltered_count": totals["paper_prefiltered"],
+            "pr_prefiltered_count": totals["pr_prefiltered"],
+            "core_papers_total": totals["core_papers"],
+            "core_prs_total": totals["core_prs"],
+            "merged_papers_count": totals["merged_papers"],
+            "merged_prs_count": totals["merged_prs"],
+            "secondary_papers_total": totals["secondary_papers"],
+            "secondary_prs_total": totals["secondary_prs"],
+            "excluded_papers_count": totals["excluded_papers"],
+            "excluded_prs_count": totals["excluded_prs"],
+        }
+        rows.extend(
+            (label, _v26_metric(fallback[key] if key in fallback else coverage.get(key)))
+            for key, label in _V26_COVERAGE
+        )
     return rows
+
+
+def _v26_funnel_totals(context):
+    """Prefer recorded integer counts; use deduplicated inventories otherwise."""
+    coverage = (context["data"].get("appendices") or {}).get("retrieval_coverage_summary") or {}
+    merged = {}
+    for item in [
+        *context.get("merged_items", []),
+        *(item for items in context.get("companions_by_card", {}).values() for item in items),
+    ]:
+        if item.get("source_id"):
+            merged.setdefault(item["source_id"], item)
+
+    def count(key, fallback):
+        value = coverage.get(key)
+        return value if type(value) is int else fallback
+
+    totals = {
+        "paper_prefiltered": count("paper_prefiltered_count", 0),
+        "pr_prefiltered": count("pr_prefiltered_count", 0),
+        "core_papers": count("core_papers_total", len(context.get("papers", {}))),
+        "core_prs": count("core_prs_total", len(context.get("prs", {}))),
+        "merged_papers": count(
+            "merged_papers_count",
+            sum(item.get("source_type") == "paper" for item in merged.values()),
+        ),
+        "merged_prs": count(
+            "merged_prs_count", sum(item.get("source_type") == "pr" for item in merged.values())
+        ),
+        "secondary_papers": count(
+            "secondary_papers_total", len(context.get("secondary_papers", []))
+        ),
+        "secondary_prs": count("secondary_prs_total", len(context.get("secondary_prs", []))),
+        "excluded_papers": count("excluded_papers_count", len(context.get("excluded_papers", []))),
+        "excluded_prs": count("excluded_prs_count", len(context.get("excluded_prs", []))),
+    }
+    for total, paper, pr in (
+        ("prefiltered_total", "paper_prefiltered", "pr_prefiltered"),
+        ("include_total", "core_papers", "core_prs"),
+        ("merge_total", "merged_papers", "merged_prs"),
+        ("supplement_total", "secondary_papers", "secondary_prs"),
+        ("ledger_total", "excluded_papers", "excluded_prs"),
+    ):
+        totals[total] = totals[paper] + totals[pr]
+    return totals
 
 
 def _v26_budget_rows(coverage):
@@ -1132,6 +1211,85 @@ def _v2_source_label(source, fallback="来源"):
     return _compact_excerpt(sanitize_prose(source.get("title") or fallback), 64)
 
 
+def _v2_companion_label(item):
+    label = (
+        f"{item['repository']}#{item['number']}"
+        if item.get("source_type") == "pr" and item.get("repository") and item.get("number")
+        else item.get("title") or item.get("source_id") or "来源"
+    )
+    label = _compact_excerpt(sanitize_prose(label), 64)
+    note = _compact_excerpt(sanitize_prose(item.get("relation_note")), 64)
+    return f"{label}（{note}）" if note else label
+
+
+def _v2_companions_by_card(papers, prs, merged_items):
+    result = {}
+    for key, card in {**papers, **prs}.items():
+        companions = {}
+        for item in [
+            *(card.get("merged_companions") or []),
+            *(item for item in merged_items if item.get("merged_into") == key),
+        ]:
+            if item.get("source_id"):
+                companions.setdefault(item["source_id"], item)
+        result[key] = list(companions.values())
+    return result
+
+
+def _v2_core_evidence(data, papers, prs):
+    """Index core/narrative provenance without importing secondary-only refs."""
+    source_ids = set(papers) | set(prs)
+    ref_ids = set()
+
+    def collect(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key == "source_id" and isinstance(child, str):
+                    source_ids.add(child)
+                elif key == "ref_id" and isinstance(child, str):
+                    ref_ids.add(child)
+                elif key in {"source_ids", "paper_ids", "pr_ids", "evidence_ref_ids"}:
+                    target = ref_ids if key == "evidence_ref_ids" else source_ids
+                    target.update(item for item in (child or []) if isinstance(item, str))
+                else:
+                    collect(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect(child)
+
+    for key in ("route_chapters", "executive_summary", "engineering_roadmap"):
+        collect(data.get(key))
+    evidence = {}
+
+    def add(ref, owner=None):
+        ref_id = ref.get("ref_id")
+        if not ref_id:
+            return
+        source_id = ref.get("source_id") or owner
+        target = evidence.setdefault(ref_id, {})
+        if source_id and target.get("source_id") and source_id != target["source_id"]:
+            return
+        for key, value in ref.items():
+            if key == "metrics":
+                target[key] = list(dict.fromkeys([*target.get(key, []), *(value or [])]))
+            elif value and not target.get(key):
+                target[key] = value
+        if source_id and not target.get("source_id"):
+            target["source_id"] = source_id
+
+    for source_id, card in {**papers, **prs}.items():
+        for ref in card.get("evidence_refs") or []:
+            add(ref, source_id)
+    for ref in (data.get("appendices") or {}).get("evidence_catalog") or []:
+        if (
+            ref.get("source_id") in source_ids
+            or ref.get("ref_id") in ref_ids
+            or ref.get("ref_id") in evidence
+        ):
+            add(ref)
+    return evidence
+
+
 def _v2_shell(card):
     effects = card.get("effects_and_limits") or {}
     effects_text = "\n".join(
@@ -1188,6 +1346,7 @@ def _v2_context(report, *, validate_urls=True):
         return result
 
     appendix = data.get("appendices") or {}
+    merged_items = deduplicate(appendix.get("merged_items") or [], "source_id", "merged_items")
     tiers = {
         key: deduplicate(appendix.get(key) or [], id_key, key)
         for key, id_key in (
@@ -1203,6 +1362,7 @@ def _v2_context(report, *, validate_urls=True):
     papers = {card["paper_id"]: card for card in data.get("paper_cards", [])}
     all_prs = {card["pr_id"]: card for card in data.get("pr_cards", [])}
     prs = {key: card for key, card in all_prs.items() if not _v2_shell(card)}
+    companions_by_card = _v2_companions_by_card(papers, prs, merged_items)
     archive = [
         dict(card, archive_reason="内容待补充，未纳入核心 PR")
         for key, card in all_prs.items()
@@ -1347,6 +1507,16 @@ def _v2_context(report, *, validate_urls=True):
         | {item.get("paper_id") for item in tiers["secondary_papers"]}
         | {item.get("source_id") for item in tiers["excluded_papers"]}
     )
+    if is_v26:
+        covered_papers.update(item.get("source_id") for item in paper_issues)
+        covered_papers.update(
+            item.get("source_id")
+            for item in [
+                *merged_items,
+                *(item for items in companions_by_card.values() for item in items),
+            ]
+            if item.get("source_type") == "paper"
+        )
     legacy_unread = deduplicate(
         [
             item
@@ -1357,6 +1527,15 @@ def _v2_context(report, *, validate_urls=True):
         "unread_paper_index",
     )
     covered_prs = [*tiers["secondary_prs"], *tiers["excluded_prs"], *pr_issues]
+    if is_v26:
+        covered_prs.extend(
+            item
+            for item in [
+                *merged_items,
+                *(item for items in companions_by_card.values() for item in items),
+            ]
+            if item.get("source_type") == "pr"
+        )
     covered_ids = {item.get("pr_id") or item.get("source_id") for item in covered_prs} - {None, ""}
     covered_pairs = {
         (item["repository"], item["number"])
@@ -1369,6 +1548,11 @@ def _v2_context(report, *, validate_urls=True):
         if (item.get("pr_id") or item.get("id")) not in covered_ids
         and _v2_archive_identity(item) not in covered_pairs
     ]
+    if is_v26:
+        unique_archive = {}
+        for item in legacy_archive:
+            unique_archive.setdefault(_v2_archive_identity(item), item)
+        legacy_archive = list(unique_archive.values())
     return {
         "data": data,
         "envelope": envelope,
@@ -1386,6 +1570,9 @@ def _v2_context(report, *, validate_urls=True):
         "archive": archive,
         "sources": sources,
         "evidence": evidence,
+        "core_evidence": _v2_core_evidence(data, papers, prs),
+        "merged_items": merged_items,
+        "companions_by_card": companions_by_card,
         "routes": routes,
         "unrouted_papers": [card for key, card in papers.items() if key not in routed_papers],
         "unrouted_prs": [card for key, card in prs.items() if key not in routed_prs],
@@ -2011,13 +2198,16 @@ _V26_CSS = """
 
 
 def _html_v26_appendices(context):
-    """Uncapped appendices, separate from the frozen historical HTML branch."""
+    """Compact V2.6 appendices; complete audit records remain in report.json."""
 
     def raw(value):
         return escape(str(value) if value is not None else "", quote=True)
 
     def prose(value):
         return raw(sanitize_prose(value))
+
+    def compact(value, limit=180):
+        return raw(_compact_excerpt(sanitize_prose(value), limit))
 
     def link(item, label):
         url = _v2_url(item)
@@ -2041,26 +2231,8 @@ def _html_v26_appendices(context):
             body.append(f"<tr{attr}>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>")
         return f'<div class="table-wrap"><table><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
 
-    def details(label, content, nested=False):
-        css = "nested-details" if nested else "appendix-block"
-        return f'<details class="{css}"><summary>{raw(label)}</summary>{content}</details>'
-
-    def refs(item):
-        return " ".join(
-            f'<a class="ref-chip" href="#ev-{_v2_slug(key)}">[{raw(key)}]</a>'
-            for key in dict.fromkeys(ref.get("ref_id") for ref in item.get("evidence_refs", []))
-            if key in context["evidence"]
-        )
-
-    def check(item):
-        return (
-            pill(_v2_check_scope_label(item.get("check_scope")))
-            + " "
-            + pill(
-                _v2_check_status_label(item.get("check_status")),
-                "green" if item.get("check_status") == "verified" else "orange",
-            )
-        )
+    def details(label, content):
+        return f'<details class="appendix-block"><summary>{raw(label)}</summary>{content}</details>'
 
     def issues(items):
         return table(
@@ -2070,45 +2242,33 @@ def _html_v26_appendices(context):
                     link(item, item.get("source_id")),
                     raw(item.get("stage")),
                     pill(_v26_metric(item.get("retryable"))),
-                    prose(item.get("reason")),
-                ]
-                for item in items
-            ],
-        )
-
-    def exclusions(items):
-        return table(
-            ["来源编号", "标题", "原因代码", "原因"],
-            [
-                [
-                    raw(item.get("source_id")),
-                    link(item, sanitize_prose(item.get("title"))),
-                    raw(item.get("reason_code")),
-                    prose(item.get("reason")),
+                    compact(item.get("reason")),
                 ]
                 for item in items
             ],
         )
 
     secondary_papers, secondary_prs = context["secondary_papers"], context["secondary_prs"]
-    excluded_papers, excluded_prs = context["excluded_papers"], context["excluded_prs"]
-    content = "<h3>A.1 次要 / 低相关已检论文（全量 1–2 句轻摘要）</h3>"
-    content += table(
-        ["编号", "标题", "来源 / 年份 / 路线", "核查", "轻摘要", "相关性", "证据"],
+    totals = _v26_funnel_totals(context)
+    paper_excluded = totals["paper_prefiltered"] + totals["excluded_papers"]
+    pr_excluded = totals["pr_prefiltered"] + totals["excluded_prs"]
+    content = table(
+        ["编号 / 标题", "出处 / 路线", "一句话要点"],
         [
             [
-                raw(item.get("paper_id")),
-                link(item, sanitize_prose(item.get("title"))),
-                prose(item.get("venue_or_year")) + " · " + raw(item.get("route_id")),
-                check(item),
-                prose(item.get("light_summary")),
-                prose(item.get("relevance_reason")),
-                refs(item),
+                raw(item.get("paper_id")) + " · " + link(item, sanitize_prose(item.get("title"))),
+                " · ".join(
+                    prose(value)
+                    for value in (item.get("venue_or_year"), item.get("route_id"))
+                    if value
+                ),
+                compact(item.get("light_summary")),
             ]
             for item in secondary_papers
         ],
     )
-    content += "<h3>A.2 未完成 / 待补充与历史未读论文</h3>" + issues(context["paper_issues"])
+    if context["paper_issues"]:
+        content += "<h3>论文核查说明</h3>" + issues(context["paper_issues"])
     if context["legacy_unread"]:
         content += table(
             ["编号", "标题", "来源 / 年份", "说明"],
@@ -2122,17 +2282,19 @@ def _html_v26_appendices(context):
                 for item in context["legacy_unread"]
             ],
         )
-    content += details(
-        f"A.3 已排除论文审计（{len(excluded_papers)} 篇）", exclusions(excluded_papers), True
+    content += (
+        f'<p class="muted">论文排除汇总：预筛排除 {totals["paper_prefiltered"]} 篇'
+        f" · 初筛排除 {totals['excluded_papers']} 篇 · 同类合并 {totals['merged_papers']} 篇；"
+        "完整排除台账见同任务 report.json。</p>"
     )
     parts = [
         details(
-            f"附录 A：次要已检论文与论文审计（次要 {len(secondary_papers)} 篇 · 排除 {len(excluded_papers)} 篇）",
+            f"附录 A：次要参考论文与核查说明（次要 {len(secondary_papers)} 篇 · 排除 {paper_excluded} 篇）",
             content,
         )
     ]
     rows = []
-    for ref_id, ref in context["evidence"].items():
+    for ref_id, ref in context["core_evidence"].items():
         source = context["sources"].get(ref.get("source_id"), {})
         rows.append(
             [
@@ -2143,48 +2305,44 @@ def _html_v26_appendices(context):
                 )
                 + " · "
                 + prose(ref.get("section")),
-                prose(sanitize_evidence_quote(ref.get("quote_excerpt")))
+                prose(sanitize_evidence_quote(ref.get("quote_excerpt"), limit=140))
                 + " "
                 + " ".join(pill(metric) for metric in ref.get("metrics", [])),
             ]
         )
     parts.append(
         details(
-            f"附录 B：证据引文溯源目录（{len(rows)} 条）",
+            f"附录 B：核心证据引文溯源目录（{len(rows)} 条）",
             table(
                 ["引文编号", "来源 / 章节", "摘录与指标"],
                 rows,
-                ["ev-" + _v2_slug(key) for key in context["evidence"]],
-            ),
+                ["ev-" + _v2_slug(key) for key in context["core_evidence"]],
+            )
+            + '<p class="muted">注：仅展示核心精读卡片溯源，完整原始引文目录与次要参考证据已留存于同任务 report.json。</p>',
         )
     )
     rows = []
     for item in secondary_prs:
         badges = pill(_v2_pr_state(item)) if item.get("state") else ""
-        for key, mapping in (("vllm_status", _V2_VLLM), ("ascend_applicability", _V2_ASCEND)):
-            if item.get(key):
-                badges += " " + pill(*mapping.get(item[key], (item[key], "gray")))
+        if value := item.get("ascend_applicability"):
+            badges += " " + pill(*_V2_ASCEND.get(value, (value, "gray")))
         rows.append(
             [
-                raw(item.get("pr_id"))
-                + " · "
-                + link(item, f"{item.get('repository', '')}#{item.get('number', '')}"),
-                prose(item.get("title")),
-                badges,
-                check(item),
-                prose(item.get("light_summary")),
-                prose(item.get("relevance_reason")),
-                refs(item),
+                link(item, f"{item.get('repository', '')}#{item.get('number', '')}"),
+                compact(item.get("title"), 100) + " " + badges,
+                compact(item.get("light_summary")),
             ]
         )
-    content = "<h3>C.1 次要 / 相关已检 PR（全量 1–2 句轻摘要）</h3>"
-    content += table(["PR", "标题", "状态", "核查", "轻摘要", "相关性", "证据"], rows)
-    content += "<h3>C.2 核心待修 / 核查失败 PR</h3>" + issues(context["pr_issues"])
-    content += details(
-        f"C.3 已排除 PR 审计（{len(excluded_prs)} 条）", exclusions(excluded_prs), True
+    content = table(["PR", "标题 / 状态", "一句话要点"], rows)
+    if context["pr_issues"]:
+        content += "<h3>PR 核查说明</h3>" + issues(context["pr_issues"])
+    content += (
+        f'<p class="muted">PR 排除汇总：预筛排除 {totals["pr_prefiltered"]} 条'
+        f" · 初筛排除 {totals['excluded_prs']} 条 · 同类合并 {totals['merged_prs']} 条；"
+        "完整排除台账见同任务 report.json。</p>"
     )
     if context["legacy_archive"]:
-        content += "<h3>C.4 历史归档兼容</h3>" + table(
+        content += "<h3>历史归档兼容</h3>" + table(
             ["PR", "标题", "状态 / 原因"],
             [
                 [
@@ -2197,14 +2355,14 @@ def _html_v26_appendices(context):
         )
     parts.append(
         details(
-            f"附录 C：次要已检 PR、待修项与排除审计（次要 {len(secondary_prs)} 条 · 待修 {len(context['pr_issues'])} 条 · 排除 {len(excluded_prs)} 条）",
+            f"附录 C：次要参考 PR 与核查说明（次要 {len(secondary_prs)} 条 · 待修 {len(context['pr_issues'])} 条 · 排除 {pr_excluded} 条）",
             content,
         )
     )
     data = context["data"]
     coverage = (data.get("appendices") or {}).get("retrieval_coverage_summary") or {}
     gate = data.get("delivery_gate") or {}
-    content = "<h3>检索覆盖与分层全量核查</h3>" + table(
+    content = "<h3>两级漏斗覆盖与核查完整性</h3>" + table(
         ["指标", "值"],
         [[raw(label), raw(value)] for label, value in _v26_coverage_rows(coverage, context)],
     )
@@ -2245,13 +2403,15 @@ def _html_v26_appendices(context):
             + "".join(f"<li>{raw(warning)}</li>" for warning in context["render_warnings"])
             + "</ul>"
         )
-    parts.append(details("附录 D：检索覆盖、弹性预算与交付门禁核查详情", content))
+    content += '<p class="muted">完整排除台账与原始引文目录见同任务 report.json。</p>'
+    parts.append(details("附录 D：两级漏斗覆盖、弹性预算与交付门禁核查详情", content))
     return "".join(parts)
 
 
 def _html_report_v2(report):
     context = _v2_context(report)
-    data, evidence = context["data"], context["evidence"]
+    data = context["data"]
+    evidence = context["core_evidence"] if context["is_v26"] else context["evidence"]
     chapters = _v2_chapters(data)
     v25_overview = _v2_is_v25_overview(data)
     taxonomy_details = _v2_has_taxonomy_details(data)
@@ -2318,6 +2478,16 @@ def _html_report_v2(report):
     def refs(card):
         ids = dict.fromkeys(ref.get("ref_id") for ref in card.get("evidence_refs", []))
         links = " ".join(ref_link(key) for key in ids if key in evidence)
+        if context["is_v26"]:
+            companions = context["companions_by_card"].get(
+                card.get("paper_id") or card.get("pr_id")
+            )
+            if companions:
+                merged = "；".join(link(item, _v2_companion_label(item)) for item in companions)
+                provenance = "<br>溯源：" + links if links else ""
+                return (
+                    '<footer class="card-footer">同类合并项：' + merged + provenance + "</footer>"
+                )
         return '<footer class="card-footer">溯源：' + links + "</footer>" if links else ""
 
     def table(headers, rows, css="", row_ids=None):

@@ -15,8 +15,7 @@ from sage_vllm_daily.topics.reports import (
     _v2_card_sections,
     _v2_chapters,
     _v2_check_label,
-    _v2_check_scope_label,
-    _v2_check_status_label,
+    _v2_companion_label,
     _v2_content_review,
     _v2_context,
     _v2_gate,
@@ -36,6 +35,8 @@ from sage_vllm_daily.topics.reports import (
     _v2_venue_badge,
     _v26_budget_rows,
     _v26_coverage_rows,
+    _v26_funnel_totals,
+    _v26_metric,
     is_v2_report,
     query_evidence_groups,
     query_gap_notice,
@@ -397,7 +398,8 @@ def _render_pdf_v2(report, path, font):
     )
 
     context = _v2_context(report)
-    data, evidence = context["data"], context["evidence"]
+    data = context["data"]
+    evidence = context["core_evidence"] if context["is_v26"] else context["evidence"]
     chapters = _v2_chapters(data)
     v25_overview = _v2_is_v25_overview(data)
     taxonomy_details = _v2_has_taxonomy_details(data)
@@ -502,37 +504,6 @@ def _render_pdf_v2(report, path, font):
             textColor=colors.HexColor("#0f172a"),
         ),
     }
-    if context["is_v26"]:
-        styles.update(
-            v26Head=ParagraphStyle(
-                "v26Head",
-                parent=body,
-                fontSize=8.0,
-                leading=11.0,
-                spaceBefore=3,
-                spaceAfter=1,
-                textColor=colors.HexColor("#0f172a"),
-                keepWithNext=True,
-            ),
-            v26Body=ParagraphStyle(
-                "v26Body",
-                parent=body,
-                fontSize=7.5,
-                leading=10.5,
-                spaceBefore=0,
-                spaceAfter=4,
-                textColor=colors.HexColor("#1e293b"),
-            ),
-            v26Excluded=ParagraphStyle(
-                "v26Excluded",
-                parent=body,
-                fontSize=7.2,
-                leading=9.6,
-                spaceBefore=0,
-                spaceAfter=2,
-                textColor=colors.HexColor("#334155"),
-            ),
-        )
 
     def text(value):
         return escape(sanitize_prose(value), {'"': "&quot;", "'": "&apos;"})
@@ -848,6 +819,15 @@ def _render_pdf_v2(report, path, font):
             rows.append(content)
         ids = dict.fromkeys(ref.get("ref_id") for ref in card.get("evidence_refs", []))
         refs = " ".join(f"[{text(key)}]" for key in ids if key in evidence)
+        if context["is_v26"]:
+            companions = context["companions_by_card"].get(
+                card.get("paper_id") or card.get("pr_id")
+            )
+            if companions:
+                merged = "；".join(link(item, _v2_companion_label(item)) for item in companions)
+                rows[-1] += (
+                    '<br/><font size="7.5" color="#64748b">同类合并项：' + merged + "</font>"
+                )
         if refs:
             footer = f'<font size="7.5" color="#64748b">溯源：{refs}</font>'
             if rows:
@@ -1072,164 +1052,80 @@ def _render_pdf_v2(report, path, font):
     appendices = data.get("appendices") or {}
     if context["is_v26"]:
         secondary_papers, secondary_prs = context["secondary_papers"], context["secondary_prs"]
-        excluded_papers, excluded_prs = context["excluded_papers"], context["excluded_prs"]
-        total_excluded = len(excluded_papers) + len(excluded_prs)
-        if total_excluded <= 40:
-            paper_excluded_limit, pr_excluded_limit = len(excluded_papers), len(excluded_prs)
-        else:
-            # Frozen #288: share 40 audit slots without starving either source type.
-            paper_excluded_limit = min(len(excluded_papers), max(20, 40 - len(excluded_prs)))
-            pr_excluded_limit = min(len(excluded_prs), 40 - paper_excluded_limit)
+        totals = _v26_funnel_totals(context)
+        paper_excluded = totals["paper_prefiltered"] + totals["excluded_papers"]
+        pr_excluded = totals["pr_prefiltered"] + totals["excluded_prs"]
 
-        def check_badges(item):
-            return joined(
-                [
-                    badge(_v2_check_scope_label(item.get("check_scope"))),
-                    badge(
-                        _v2_check_status_label(item.get("check_status")),
-                        "green" if item.get("check_status") == "verified" else "orange",
-                    ),
-                ],
-                " ",
-            )
-
-        def secondary_body(item):
-            summary = sanitize_prose(item.get("light_summary"))
-            parts = [inline(summary)]
-            reason = sanitize_prose(item.get("relevance_reason"))
-            if reason and reason != summary:
-                parts.append("相关性：" + inline(reason))
-            if ascend_evidence := sanitize_prose(item.get("ascend_evidence")):
-                parts.append("Ascend 证据：" + inline(ascend_evidence))
-            ids = dict.fromkeys(ref.get("ref_id") for ref in item.get("evidence_refs", []))
-            refs = " ".join(f"[{text(key)}]" for key in ids if key in evidence)
-            if refs:
-                parts.append("来源：" + refs)
-            return p(joined(parts), "v26Body", True)
+        def compact(value, limit=180):
+            return text(_compact_excerpt(sanitize_prose(value), limit))
 
         def issue_entries(items):
-            for item in items:
-                source = context["sources"].get(item.get("source_id")) or item
-                retryable = item.get("retryable")
-                retry_label = (
-                    "可重试"
-                    if retryable is True
-                    else "不可重试"
-                    if retryable is False
-                    else "未记录"
-                )
-                story.extend(
-                    [
-                        p(
-                            joined(
-                                [
-                                    f"[{link(source, item.get('source_id'))}]",
-                                    text(item.get("stage")),
-                                    badge(retry_label),
-                                ],
-                                " · ",
-                            ),
-                            "v26Head",
-                            True,
-                        ),
-                        p(item.get("reason"), "v26Body"),
-                    ]
-                )
-
-        def exclusion_entries(items, limit, paper=False):
-            if total_excluded > 40:
-                shown = f"{limit} 篇排除论文" if paper else f"{limit} 条排除 PR"
-                story.append(
-                    p(
-                        f"排除审计合计 {total_excluded} 条（论文 {len(excluded_papers)} 篇"
-                        f" · PR {len(excluded_prs)} 条），PDF 展示前 {shown}（合计前 40 条）；"
-                        "完整排除清单见 HTML 附录与 JSON。",
-                        "meta",
-                    )
-                )
-            for item in items[:limit]:
-                label = (
-                    _v2_source_label(item)
-                    if not paper and item.get("number")
-                    else item.get("title")
-                )
-                story.append(
-                    p(
-                        joined(
-                            [
-                                f"[{text(item.get('source_id'))}]",
-                                link(item, label),
-                                f"[{text(item.get('reason_code'))}]",
-                                inline(item.get("reason")),
-                            ],
-                            " · ",
-                        ),
-                        "v26Excluded",
-                        True,
-                    )
-                )
-
-        # No break before Appendix A: keep the chapter and its first entry together.
-        story.append(
-            p(
-                f"附录 A：次要已检论文与论文审计（次要 {len(secondary_papers)} 篇"
-                f" · 排除 {len(excluded_papers)} 篇）",
-                "entry",
-            )
-        )
-        story.append(
-            p(
-                f"A.1 次要 / 低相关已检论文（全量 1–2 句轻摘要；{len(secondary_papers)} 篇）",
-                "v26Head",
-            )
-        )
-        for item in secondary_papers:
-            story.extend(
+            table(
+                ["来源", "阶段 / 可重试", "说明"],
                 [
-                    p(
+                    [
+                        link(
+                            context["sources"].get(item.get("source_id")) or item,
+                            item.get("source_id"),
+                        ),
                         joined(
-                            [
-                                f"[{text(item.get('paper_id'))}]",
-                                link(item, item.get("title")),
-                                text(item.get("venue_or_year")),
-                                route_label(item["route_id"]) if item.get("route_id") else "",
-                                check_badges(item),
-                            ],
+                            [text(item.get("stage")), text(_v26_metric(item.get("retryable")))],
                             " · ",
                         ),
-                        "v26Head",
-                        True,
-                    ),
-                    secondary_body(item),
-                ]
-            )
-        if not secondary_papers:
-            story.append(p("本次暂无次要已检论文。", "meta"))
-        if context["paper_issues"] or context["legacy_unread"]:
-            story.append(p("A.2 未完成 / 待补充与历史未读论文", "v26Head"))
-            issue_entries(context["paper_issues"])
-            for item in context["legacy_unread"]:
-                story.extend(
-                    [
-                        p(
-                            joined(
-                                [
-                                    badge("旧记录"),
-                                    f"[{text(item.get('paper_id'))}]",
-                                    link(item, item.get("title")),
-                                    text(item.get("venue_or_year")),
-                                ],
-                                " · ",
-                            ),
-                            "v26Head",
-                            True,
-                        ),
-                        p(item.get("one_line_note"), "v26Body"),
+                        compact(item.get("reason")),
                     ]
-                )
-        if excluded_papers:
-            story.append(p(f"A.3 已排除论文审计（{len(excluded_papers)} 篇）", "v26Head"))
-            exclusion_entries(excluded_papers, paper_excluded_limit, paper=True)
+                    for item in items
+                ],
+                [24, 24, 52],
+                small=True,
+                break_before=False,
+            )
+
+        table(
+            ["编号 / 标题", "出处 / 路线", "一句话要点"],
+            [
+                [
+                    text(item.get("paper_id")) + " · " + link(item, item.get("title")),
+                    joined(
+                        [
+                            text(item.get("venue_or_year")),
+                            route_label(item["route_id"]) if item.get("route_id") else "",
+                        ],
+                        " · ",
+                    ),
+                    compact(item.get("light_summary")),
+                ]
+                for item in secondary_papers
+            ],
+            [30, 18, 52],
+            small=True,
+            heading=f"附录 A：次要参考论文与核查说明（次要 {len(secondary_papers)} 篇 · 排除 {paper_excluded} 篇）",
+            break_before=False,
+        )
+        if context["paper_issues"]:
+            issue_entries(context["paper_issues"])
+        if context["legacy_unread"]:
+            table(
+                ["编号 / 标题", "出处", "说明"],
+                [
+                    [
+                        text(item.get("paper_id")) + " · " + link(item, item.get("title")),
+                        text(item.get("venue_or_year")),
+                        compact(item.get("one_line_note")),
+                    ]
+                    for item in context["legacy_unread"]
+                ],
+                [30, 18, 52],
+                small=True,
+                break_before=False,
+            )
+        story.append(
+            p(
+                f"论文排除汇总：预筛排除 {totals['paper_prefiltered']} 篇 · 初筛排除 {totals['excluded_papers']} 篇"
+                f" · 同类合并 {totals['merged_papers']} 篇；完整排除台账见同任务 report.json。",
+                "small",
+            )
+        )
     else:
         table(
             ["编号", "标题", "年份 / 来源", "引用数", "一句话相关性"],
@@ -1277,69 +1173,59 @@ def _render_pdf_v2(report, path, font):
         rows,
         [12, 24, 64],
         True,
-        heading=f"附录 B：证据引文溯源目录（{len(evidence)} 条）",
+        heading=f"附录 B：核心证据引文溯源目录（{len(evidence)} 条）"
+        if context["is_v26"]
+        else f"附录 B：证据引文溯源目录（{len(evidence)} 条）",
     )
     if context["is_v26"]:
+        story.append(p("仅展示核心卡片精炼溯源，完整原始引文目录见同任务 report.json。", "small"))
+        table(
+            ["PR", "标题 / 状态", "一句话要点"],
+            [
+                [
+                    link(item, f"{item.get('repository', '')}#{item.get('number', '')}"),
+                    joined(
+                        [
+                            compact(item.get("title"), 100),
+                            text(_v2_pr_state(item)) if item.get("state") else "",
+                            status(item["ascend_applicability"], _V2_ASCEND)
+                            if item.get("ascend_applicability")
+                            else "",
+                        ],
+                        " · ",
+                    ),
+                    compact(item.get("light_summary")),
+                ]
+                for item in secondary_prs
+            ],
+            [20, 32, 48],
+            small=True,
+            heading=f"附录 C：次要参考 PR 与核查说明（次要 {len(secondary_prs)} 条 · 待修 {len(context['pr_issues'])} 条 · 排除 {pr_excluded} 条）",
+        )
+        if context["pr_issues"]:
+            issue_entries(context["pr_issues"])
+        if context["legacy_archive"]:
+            table(
+                ["PR", "标题 / 状态", "说明"],
+                [
+                    [
+                        link(item),
+                        joined([compact(item.get("title"), 100), text(_v2_pr_state(item))], " · "),
+                        compact(item.get("archive_reason")),
+                    ]
+                    for item in context["legacy_archive"]
+                ],
+                [20, 32, 48],
+                small=True,
+                break_before=False,
+            )
         story.append(
             p(
-                f"附录 C：次要已检 PR、待修项与排除审计（次要 {len(secondary_prs)} 条"
-                f" · 待修 {len(context['pr_issues'])} 条 · 排除 {len(excluded_prs)} 条）",
-                "entry",
+                f"PR 排除汇总：预筛排除 {totals['pr_prefiltered']} 条 · 初筛排除 {totals['excluded_prs']} 条"
+                f" · 同类合并 {totals['merged_prs']} 条；完整排除台账见同任务 report.json。",
+                "small",
             )
         )
-        story.append(
-            p(f"C.1 次要 / 相关已检 PR（全量 1–2 句轻摘要；{len(secondary_prs)} 条）", "v26Head")
-        )
-        for item in secondary_prs:
-            badges = [badge(_v2_pr_state(item))] if _v2_pr_state(item) else []
-            for key, mapping in (("vllm_status", _V2_VLLM), ("ascend_applicability", _V2_ASCEND)):
-                if item.get(key):
-                    badges.append(badge(*mapping.get(item[key], (item[key], "gray"))))
-            story.extend(
-                [
-                    p(
-                        joined(
-                            [
-                                f"[{text(item.get('pr_id'))}]",
-                                link(item),
-                                text(item.get("title")),
-                                *badges,
-                                check_badges(item),
-                            ],
-                            " · ",
-                        ),
-                        "v26Head",
-                        True,
-                    ),
-                    secondary_body(item),
-                ]
-            )
-        if not secondary_prs:
-            story.append(p("本次暂无次要已检 PR。", "meta"))
-        if context["pr_issues"]:
-            story.append(
-                p(f"C.2 核心待修 / 核查失败 PR（{len(context['pr_issues'])} 条）", "v26Head")
-            )
-            issue_entries(context["pr_issues"])
-        if excluded_prs:
-            story.append(p(f"C.3 已排除 PR 审计（{len(excluded_prs)} 条）", "v26Head"))
-            exclusion_entries(excluded_prs, pr_excluded_limit)
-        if context["legacy_archive"]:
-            story.append(p("C.4 历史归档兼容", "v26Head"))
-            for item in context["legacy_archive"]:
-                story.extend(
-                    [
-                        p(
-                            joined(
-                                [link(item), text(item.get("title")), text(_v2_pr_state(item))],
-                                " · ",
-                            ),
-                            "v26Head",
-                            True,
-                        ),
-                        p(item.get("archive_reason"), "v26Body"),
-                    ]
-                )
     elif context["archive"]:
         table(
             ["PR", "标题", "状态 / 原因"],
@@ -1377,7 +1263,7 @@ def _render_pdf_v2(report, path, font):
             coverage_rows,
             [28, 22, 28, 22],
             True,
-            heading="附录 D：检索覆盖、弹性预算与交付门禁核查详情",
+            heading="附录 D：两级漏斗覆盖、弹性预算与交付门禁核查详情",
             break_before=False,
         )
     else:
@@ -1434,6 +1320,7 @@ def _render_pdf_v2(report, path, font):
         if notes:
             story.extend([p(notes, "small"), Spacer(1, 6)])
         story.extend(p(warning, "small") for warning in context["render_warnings"])
+        story.append(p("完整排除台账与原始引文目录见同任务 report.json。", "small"))
 
     # Leave 1pt below the usable frame height to avoid a break on a fresh page.
     frame_limit = A4[1] - 106

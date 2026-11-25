@@ -3587,7 +3587,7 @@ def test_round9_real_report_read_only_replay_keeps_appendix_d_together(tmp_path,
     assert report == before and path.read_bytes() == original
 
 
-# V2.6 contracts intentionally reuse the typed, deterministic Markdown fixture factory.
+# V2.6.1 contracts reuse the typed, deterministic Markdown fixture factory.
 @pytest.fixture(scope="module")
 def v26_report_factory():
     from test_markdown_report import make_v26_report
@@ -3603,12 +3603,12 @@ def v26_report(v26_report_factory):
 @pytest.fixture(scope="module")
 def v26_uncapped_report(v26_report_factory):
     return v26_report_factory(
-        core_papers=25,
-        core_prs=45,
-        secondary_papers=40,
-        secondary_prs=40,
-        excluded_papers=60,
-        excluded_prs=60,
+        core_papers=15,
+        core_prs=25,
+        secondary_papers=30,
+        secondary_prs=30,
+        excluded_papers=150,
+        excluded_prs=150,
         routes=8,
     )
 
@@ -3634,59 +3634,77 @@ def v26_html_appendices(root):
     for letter, block in zip("ABCD", blocks, strict=True):
         assert visible(block.find("summary")).startswith(f"附录 {letter}：")
         assert block.get("class") == "appendix-block" and "open" not in block.attrib
+    assert len(list(appendix.iter("details"))) == 4
     assert all("open" not in node.attrib for node in appendix.iter("details"))
     return blocks
 
 
 def assert_v26_html_inventories(root, report):
-    """Check full secondary rows, resolving provenance and uncapped nested audits."""
+    """Check compact supplements, core-only provenance and JSON-only excluded rows."""
     blocks = v26_html_appendices(root)
     appendix = report.appendices
-    scope_labels = {
-        "abstract": "摘要核查",
-        "fulltext_excerpt": "全文片段核查",
-        "pr_body": "PR 正文核查",
-        "metadata": "元数据核查",
-    }
-    for block, items in (
-        (blocks[0], appendix.secondary_papers),
-        (blocks[2], appendix.secondary_prs),
+    for block, items, headers in (
+        (blocks[0], appendix.secondary_papers, ["编号 / 标题", "出处 / 路线", "一句话要点"]),
+        (blocks[2], appendix.secondary_prs, ["PR", "标题 / 状态", "一句话要点"]),
     ):
         table = block.find("div/table")
         assert table is not None
+        assert [visible(cell) for cell in table.findall("thead/tr/th")] == headers
         rows = table.findall("tbody/tr")
         assert len(rows) == len(items)
         for row, item in zip(rows, items, strict=True):
+            assert len(row) == 3
             row_text = visible(row)
             assert item.title in row_text
-            assert len(item.light_summary) > 300 and item.light_summary in row_text
-            assert item.relevance_reason in row_text
-            assert scope_labels[item.check_scope] in row_text and "已核查" in row_text
-            chips = row.findall(".//a[@class='ref-chip']")
-            assert [chip.get("href") for chip in chips] == [
-                f"#ev-{ref.ref_id}" for ref in item.evidence_refs
-            ]
-            for chip, ref in zip(chips, item.evidence_refs, strict=True):
-                assert visible(chip) == f"[{ref.ref_id}]"
-                target = blocks[1].find(f".//tr[@id='ev-{ref.ref_id}']")
-                assert target is not None
-                assert ref.ref_id in visible(target) and ref.source_id in visible(target)
-    for block, items, label in (
-        (blocks[0], appendix.excluded_papers, "A.3 已排除论文审计"),
-        (blocks[2], appendix.excluded_prs, "C.3 已排除 PR 审计"),
+            summary = visible(row[2])
+            assert 0 < len(summary) <= 180
+            assert item.light_summary.startswith(summary.removesuffix("…"))
+            if len(item.light_summary) > 180:
+                assert summary.endswith("…") and item.light_summary not in row_text
+            assert item.relevance_reason not in row_text
+            assert not row.findall(".//a[@class='ref-chip']")
+            assert item.triage_decision == "supplement"
+            if hasattr(item, "paper_id"):
+                assert item.paper_id in visible(row[0])
+                assert item.venue_or_year in visible(row[1])
+            else:
+                assert visible(row[0]) == f"{item.repository}#{item.number}"
+                assert "开放" in visible(row[1])
+    text = visible(root.find(".//body"))
+    for item in [*appendix.excluded_papers, *appendix.excluded_prs]:
+        assert item.source_id not in text and item.title not in text
+    for block, count, unit in (
+        (blocks[0], len(appendix.excluded_papers), "篇"),
+        (blocks[2], len(appendix.excluded_prs), "条"),
     ):
-        nested = block.findall("details")
-        assert len(nested) == 1 and nested[0].get("class") == "nested-details"
-        assert visible(nested[0].find("summary")).startswith(label)
-        rows = nested[0].findall(".//tbody/tr")
-        assert len(rows) == len(items)
-        for row, item in zip(rows, items, strict=True):
-            assert [visible(cell) for cell in row] == [
-                item.source_id,
-                item.title,
-                item.reason_code,
-                item.reason,
-            ]
+        assert not block.findall("details")
+        assert f"初筛排除 {count} {unit}" in visible(block)
+        assert "完整排除台账见同任务 report.json" in visible(block)
+    core_refs = {
+        ref.ref_id for card in [*report.paper_cards, *report.pr_cards] for ref in card.evidence_refs
+    }
+    rows = blocks[1].findall(".//tbody/tr")
+    assert {visible(row[0]) for row in rows} == core_refs
+    assert len(rows) == len(core_refs)
+    for item in [*appendix.secondary_papers, *appendix.secondary_prs]:
+        for ref in item.evidence_refs:
+            assert ref.ref_id not in visible(blocks[1])
+            assert ref.quote_excerpt.split(":", 1)[0] not in text
+    for card in [*report.paper_cards, *report.pr_cards]:
+        rendered = [
+            node
+            for node in root.findall(".//article")
+            if node.get("class", "").startswith("reading-card ")
+            and visible(node.find("header/h4")) == card.title
+        ]
+        assert len(rendered) == 1
+        footer = rendered[0].find("footer")
+        assert footer is not None
+        assert ("同类合并项：" in visible(footer)) is bool(card.merged_companions)
+        for item in card.merged_companions:
+            label = f"{item.repository}#{item.number}" if item.source_type == "pr" else item.title
+            assert visible(footer).count(label) == 1
+            assert item.relation_note in visible(footer)
     for issue in appendix.verification_issues:
         block = blocks[0 if issue.source_type == "paper" else 2]
         rows = [row for row in block.findall(".//tbody/tr") if visible(row[0]) == issue.source_id]
@@ -3697,7 +3715,7 @@ def assert_v26_html_inventories(root, report):
             "是" if issue.retryable else "否",
             issue.reason,
         ]
-    assert "超过本轮深读预算" not in visible(root.find(".//body"))
+    assert "超过本轮深读预算" not in text
     hero = root.find(".//header[@class='hero']")
     assert hero is not None
     checked = len(appendix.secondary_papers) + len(appendix.secondary_prs)
@@ -3712,7 +3730,7 @@ def v26_html_metrics(block):
 
 
 @pytest.mark.parametrize("enveloped", [False, True])
-def test_v26_typed_html_has_five_chapters_full_appendices_and_static_csp(v26_report, enveloped):
+def test_v26_typed_html_has_five_chapters_slim_appendices_and_static_csp(v26_report, enveloped):
     assert isinstance(v26_report, ResearchReportV2)
     assert v26_report.report_contract_revision == 3 and v26_report.audience == "agent"
     assert v26_report.delivery_gate.passed
@@ -3755,30 +3773,36 @@ def test_v26_typed_html_has_five_chapters_full_appendices_and_static_csp(v26_rep
     assert "details::details-content{content-visibility:visible}" in css
     assert "details>:not(summary){display:block}" in css
     assert v26_html_metrics(blocks[3]) == {
-        "经典学术": "13",
+        "经典学术": "20",
         "近期学术": "7",
         "顶会录用检索": "2",
         "CCF-A 精读数": "0",
-        "vLLM 历史": "12",
-        "vLLM 近期": "9",
+        "vLLM 历史": "0",
+        "vLLM 近期": "21",
         "Ascend": "11",
         "日报语料命中": "13",
         "全文精读数": "3",
         "核查模式": "tiered_full",
         "全量无上限模式": "是",
         "核查是否完整": "是",
-        "论文候选总数": "13",
-        "核心论文总数": "4",
+        "PR 时间窗（天）": "30",
+        "PR 历史补检": "否",
+        "论文候选总数": "20",
+        "论文预筛排除数": "5",
+        "核心入选论文数": "4",
         "核心论文已读数": "3",
-        "次要论文总数": "3",
+        "同类合并论文数": "2",
+        "次要参考论文数": "3",
         "次要论文已核查数": "3",
-        "排除论文数": "6",
-        "PR 候选总数": "12",
-        "核心 PR 总数": "5",
+        "初筛排除论文数": "6",
+        "PR 候选总数": "21",
+        "PR 预筛排除数": "7",
+        "核心入选 PR 数": "5",
         "核心 PR 已成卡数": "4",
-        "次要 PR 总数": "3",
+        "同类合并 PR 数": "2",
+        "次要参考 PR 数": "3",
         "次要 PR 已核查数": "3",
-        "排除 PR 数": "4",
+        "初筛排除 PR 数": "4",
         "分配预算（秒）": "900.0",
         "已用预算（秒）": "123.5",
         "分配图步骤数": "400",
@@ -3797,35 +3821,45 @@ def test_v26_typed_html_has_five_chapters_full_appendices_and_static_csp(v26_rep
     assert html_report(report) == document and report == before
 
 
-def test_v26_html_omitted_optional_metrics_are_unrecorded(v26_report):
+def test_v26_html_omitted_metrics_use_inventory_counts_or_unrecorded_state(v26_report):
     report = serialize_report_v2(v26_report)
     coverage = report["appendices"]["retrievalCoverageSummary"]
     omitted = {
         "uncappedMode": "全量无上限模式",
         "verificationComplete": "核查是否完整",
+        "prWindowDays": "PR 时间窗（天）",
+        "prHistoricalBackfillUsed": "PR 历史补检",
         "paperCandidatesTotal": "论文候选总数",
-        "corePapersTotal": "核心论文总数",
         "corePapersRead": "核心论文已读数",
-        "secondaryPapersTotal": "次要论文总数",
         "secondaryPapersVerified": "次要论文已核查数",
-        "excludedPapersCount": "排除论文数",
         "prCandidatesTotal": "PR 候选总数",
-        "corePrsTotal": "核心 PR 总数",
         "corePrsCarded": "核心 PR 已成卡数",
-        "secondaryPrsTotal": "次要 PR 总数",
         "secondaryPrsVerified": "次要 PR 已核查数",
-        "excludedPrsCount": "排除 PR 数",
         "budgetSecondsUsed": "已用预算（秒）",
         "maxGraphStepsUsed": "已用图步骤数",
         "stopReason": "停止原因",
     }
-    for key in omitted:
+    fallback = {
+        "paperPrefilteredCount": ("论文预筛排除数", "0"),
+        "prPrefilteredCount": ("PR 预筛排除数", "0"),
+        "corePapersTotal": ("核心入选论文数", "3"),
+        "corePrsTotal": ("核心入选 PR 数", "4"),
+        "mergedPapersCount": ("同类合并论文数", "2"),
+        "mergedPrsCount": ("同类合并 PR 数", "2"),
+        "secondaryPapersTotal": ("次要参考论文数", "3"),
+        "secondaryPrsTotal": ("次要参考 PR 数", "3"),
+        "excludedPapersCount": ("初筛排除论文数", "6"),
+        "excludedPrsCount": ("初筛排除 PR 数", "4"),
+    }
+    for key in (*omitted, *fallback):
         coverage.pop(key)
     before = deepcopy(report)
     root = HTMLTree(html_report(report)).root
     metrics = v26_html_metrics(v26_html_appendices(root)[3])
     for label in omitted.values():
         assert metrics[label] == "未记录"
+    for label, value in fallback.values():
+        assert metrics[label] == value
     assert metrics["CCF-A 精读数"] == "0"
     assert metrics["分配预算（秒）"] == "900.0"
     assert report == before
@@ -3851,8 +3885,11 @@ def test_v26_html_appendix_prose_escapes_active_markup(
     document = html_report(report)
     root = HTMLTree(document).root
     assert_v26_static_html(document, root)
-    assert payload in visible(v26_html_appendices(root)[block_index])
-    assert escape(payload, quote=True) in document
+    if collection.startswith("excluded"):
+        assert payload not in visible(root) and escape(payload, quote=True) not in document
+    else:
+        assert payload in visible(v26_html_appendices(root)[block_index])
+        assert escape(payload, quote=True) in document
     assert report == before
 
 
@@ -3880,7 +3917,9 @@ def test_v26_html_displays_verification_state_and_exhaustive_gate(v26_report, ha
     assert v26_report.model_dump(mode="json") == before
 
 
-def test_v26_uncapped_html_preserves_all_25_45_80_120_items(v26_uncapped_report):
+def test_v26_uncapped_html_keeps_40_core_60_supplements_and_omits_300_exclusions(
+    v26_uncapped_report,
+):
     report = v26_uncapped_report
     before = report.model_dump(mode="json")
     document = html_report(report)
@@ -3888,8 +3927,8 @@ def test_v26_uncapped_html_preserves_all_25_45_80_120_items(v26_uncapped_report)
     assert_v26_static_html(document, root)
     assert_v26_html_inventories(root, report)
     for css_class, cards, count in (
-        ("reading-card paper-card", report.paper_cards, 25),
-        ("reading-card pr-card", report.pr_cards, 45),
+        ("reading-card paper-card", report.paper_cards, 15),
+        ("reading-card pr-card", report.pr_cards, 25),
     ):
         rendered_cards = root.findall(f".//article[@class='{css_class}']")
         assert len(rendered_cards) == len(cards) == count
@@ -3900,51 +3939,43 @@ def test_v26_uncapped_html_preserves_all_25_45_80_120_items(v26_uncapped_report)
     assert len(report.route_chapters) == 8
     for route in report.route_chapters:
         assert route.title in text
-    tails = re.findall(r"SECONDARY-(?:PAPER|PR)-\d{2}-TAIL-END\.", text)
-    assert len(tails) == len(set(tails)) == 80
+    assert "-TAIL-END." not in visible(v26_html_appendices(root)[0])
+    assert "-TAIL-END." not in visible(v26_html_appendices(root)[2])
+    for item in [*report.appendices.excluded_papers, *report.appendices.excluded_prs]:
+        assert item.source_id not in document and item.title not in document
     for opener, closer in (("（", "）"), ("(", ")"), ("【", "】"), ("[", "]")):
         assert opener in text and closer in text
     assert_balanced_brackets(text)
     assert report.model_dump(mode="json") == before
 
 
-def assert_v26_pdf_exclusions(text, report, shown_papers, shown_prs):
-    """Compare exact identities, including every item beyond either quota boundary."""
+def assert_v26_pdf_exclusions(text, report):
+    """No excluded identity may escape the JSON-only ledger, regardless of size."""
     text = compact(text)
-    expected_ids = []
-    for items, limit in (
-        (report.appendices.excluded_papers, shown_papers),
-        (report.appendices.excluded_prs, shown_prs),
-    ):
-        expected_ids.extend(item.source_id for item in items[:limit])
-        for index, item in enumerate(items):
-            assert (f"[{item.source_id}]" in text) is (index < limit), item.source_id
-    assert re.findall(r"\[(excluded-(?:paper|pr)-\d{2})\]", text) == expected_ids
-    total = len(report.appendices.excluded_papers) + len(report.appendices.excluded_prs)
-    if total <= 40:
-        assert shown_papers + shown_prs == total
-        assert "完整排除清单见" not in text and "PDF展示前" not in text
-    else:
-        assert shown_papers + shown_prs == 40
-        assert f"排除审计合计{total}条" in text
-        assert "合计前40条" in text
-        assert "完整排除清单见HTML附录与JSON。" in text
+    appendix = report.appendices
+    for item in [*appendix.excluded_papers, *appendix.excluded_prs]:
+        assert compact(item.source_id) not in text and compact(item.title) not in text
+    assert f"初筛排除{len(appendix.excluded_papers)}篇" in text
+    assert f"初筛排除{len(appendix.excluded_prs)}条" in text
+    assert "预筛排除5篇" in text and "预筛排除7条" in text
+    assert "完整排除台账见同任务report.json" in text
+    assert "合计前40条" not in text and "PDF展示前" not in text
 
 
 @pytest.mark.parametrize(
-    ("paper_total", "pr_total", "shown_papers", "shown_prs"),
+    ("paper_total", "pr_total"),
     [
-        (6, 4, 6, 4),
-        (20, 20, 20, 20),
-        (5, 50, 5, 35),
-        (50, 5, 35, 5),
-        (60, 60, 20, 20),
-        (0, 41, 0, 40),
-        (41, 0, 40, 0),
+        (6, 4),
+        (20, 20),
+        (5, 50),
+        (50, 5),
+        (100, 100),
+        (0, 200),
+        (200, 0),
     ],
 )
-def test_v26_pdf_exclusion_quota_preserves_small_and_asymmetric_inventories(
-    v26_report_factory, paper_total, pr_total, shown_papers, shown_prs, tmp_path, cjk_font
+def test_v26_pdf_only_summarizes_small_large_and_asymmetric_exclusion_ledgers(
+    v26_report_factory, paper_total, pr_total, tmp_path, cjk_font
 ):
     reader_class = pytest.importorskip("pypdf").PdfReader
     report = v26_report_factory(
@@ -3961,78 +3992,103 @@ def test_v26_pdf_exclusion_quota_preserves_small_and_asymmetric_inventories(
     reader = reader_class(path)
     assert reader.pages
     text = "\n".join(page.extract_text() for page in reader.pages)
-    assert_v26_pdf_exclusions(text, report, shown_papers, shown_prs)
+    assert_v26_pdf_exclusions(text, report)
     assert_balanced_brackets(text)
     assert report.model_dump(mode="json") == before
 
 
-def test_v26_uncapped_pdf_splits_and_preserves_all_secondary_summaries(
-    v26_uncapped_report, capture_pdf, tmp_path, cjk_font
-):
-    from reportlab.lib.pagesizes import A4
-    from reportlab.platypus import (
-        BaseDocTemplate,
-        CondPageBreak,
-        LongTable,
-        Paragraph,
-        SimpleDocTemplate,
-        Table,
-    )
+def v261_pdf_appendix_sections(story):
+    from reportlab.platypus import Paragraph
 
-    reader_class = pytest.importorskip("pypdf").PdfReader
-    report = v26_uncapped_report
-    before = report.model_dump(mode="json")
-    real_base_build, real_simple_build = BaseDocTemplate.build, SimpleDocTemplate.build
-    story, _ = capture_pdf(report)
-    tables = [item for item in story if isinstance(item, Table)]
-    assert tables
-    # Layout measurement must leave the original cells available for ReportLab's build.
-    assert all(isinstance(table._cellvalues[0][0], Paragraph) for table in tables)
-
-    toc = next(
-        table for table in tables if table._cellvalues[0][0].getPlainText() == "章节索引 / 路线速览"
-    )
-    assert len(toc._colWidths) == 1
-    assert toc.repeatRows == toc.splitByRow == 1
-    route_rows = [
-        row for row in toc._cellvalues[1:] if re.match(r"^3\.\d+ ", row[0].getPlainText())
+    indices = [
+        next(
+            index
+            for index, item in enumerate(story)
+            if isinstance(item, Paragraph) and item.getPlainText().startswith(f"附录 {letter}：")
+        )
+        for letter in "ABCD"
     ]
-    assert len(route_rows) == len(report.route_chapters) == 8
-    assert len(toc._cellvalues) == 1 + 5 + 8
-    for row, route in zip(route_rows, report.route_chapters, strict=True):
-        assert route.title in row[0].getPlainText()
-
-    appendix_b_index = next(
-        index
-        for index, item in enumerate(story)
-        if isinstance(item, Paragraph) and item.getPlainText().startswith("附录 B：")
-    )
-    provenance = story[appendix_b_index + 1]
-    assert isinstance(provenance, LongTable)
-    assert provenance.repeatRows == provenance.splitByRow == 1
-    assert len(provenance._cellvalues) == 151
-    assert [cell.getPlainText() for cell in provenance._cellvalues[0]] == [
-        "引文编号",
-        "来源 / 章节",
-        "摘录与指标",
-    ]
-    assert {row[0].getPlainText() for row in provenance._cellvalues[1:]} == {
-        ref.ref_id for ref in report.appendices.evidence_catalog
+    return {
+        letter: story[start:end]
+        for letter, start, end in zip("ABCD", indices, [*indices[1:], len(story)], strict=True)
     }
 
-    appendix_d_index = next(
-        index
-        for index, item in enumerate(story)
-        if isinstance(item, Paragraph)
-        and item.getPlainText() == "附录 D：检索覆盖、弹性预算与交付门禁核查详情"
+
+def assert_v261_pdf_story(story, report):
+    from reportlab.lib.pagesizes import A4
+    from reportlab.platypus import CondPageBreak, Paragraph, Table
+
+    tables = [item for item in story if isinstance(item, Table)]
+    # Measuring Appendix D must leave every original cell ready for build().
+    assert tables and all(
+        isinstance(cell, Paragraph) for table in tables for row in table._cellvalues for cell in row
     )
-    page_break = story[appendix_d_index - 1]
+    sections = v261_pdf_appendix_sections(story)
+    appendix = report.appendices
+    for letter, items, headers in (
+        ("A", appendix.secondary_papers, ["编号 / 标题", "出处 / 路线", "一句话要点"]),
+        ("C", appendix.secondary_prs, ["PR", "标题 / 状态", "一句话要点"]),
+    ):
+        table = next(item for item in sections[letter] if isinstance(item, Table))
+        assert [cell.getPlainText() for cell in table._cellvalues[0]] == headers
+        assert table.repeatRows == table.splitByRow == 1
+        assert len(table._cellvalues) == len(items) + 1
+        for row, item in zip(table._cellvalues[1:], items, strict=True):
+            assert len(row) == 3
+            cells = [cell.getPlainText() for cell in row]
+            assert item.title in " ".join(cells)
+            assert item.light_summary.startswith(cells[2].removesuffix("…"))
+            assert 0 < len(cells[2]) <= 180
+            assert item.triage_decision == "supplement"
+            if hasattr(item, "paper_id"):
+                assert item.paper_id in cells[0] and item.venue_or_year in cells[1]
+            else:
+                assert cells[0] == f"{item.repository}#{item.number}" and "开放" in cells[1]
+        section_text = " ".join(
+            cell.getPlainText()
+            for table in sections[letter]
+            if isinstance(table, Table)
+            for row in table._cellvalues
+            for cell in row
+        )
+        for issue in appendix.verification_issues:
+            if issue.source_type == ("paper" if letter == "A" else "pr"):
+                assert issue.source_id in section_text
+                assert issue.stage in section_text and issue.reason in section_text
+
+    provenance = next(item for item in sections["B"] if isinstance(item, Table))
+    core_refs = {
+        ref.ref_id for card in [*report.paper_cards, *report.pr_cards] for ref in card.evidence_refs
+    }
+    assert len(provenance._cellvalues) == len(core_refs) + 1
+    assert {row[0].getPlainText() for row in provenance._cellvalues[1:]} == core_refs
+    provenance_text = " ".join(
+        cell.getPlainText() for row in provenance._cellvalues for cell in row
+    )
+    for item in [*appendix.secondary_papers, *appendix.secondary_prs]:
+        for ref in item.evidence_refs:
+            assert ref.ref_id not in provenance_text
+            assert ref.quote_excerpt.split(":", 1)[0] not in provenance_text
+
+    for card in [*report.paper_cards, *report.pr_cards]:
+        matches = [
+            table for table in tables if card.title in table._cellvalues[0][0].getPlainText()
+        ]
+        assert len(matches) == 1
+        tail = " ".join(cell.getPlainText() for row in matches[0]._cellvalues[1:] for cell in row)
+        assert ("同类合并项：" in tail) is bool(card.merged_companions)
+        for item in card.merged_companions:
+            label = f"{item.repository}#{item.number}" if item.source_type == "pr" else item.title
+            assert tail.count(label) == 1 and item.relation_note in tail
+
+    heading = sections["D"][0]
+    assert heading.getPlainText() == "附录 D：两级漏斗覆盖、弹性预算与交付门禁核查详情"
+    index = story.index(heading)
+    page_break = story[index - 1]
     assert isinstance(page_break, CondPageBreak)
     assert 0 < page_break.height <= A4[1] - 106
-    assert [item for item in story[appendix_d_index - 1 :] if isinstance(item, CondPageBreak)] == [
-        page_break
-    ]
-    grid = story[appendix_d_index + 1]
+    assert [item for item in story[index - 1 :] if isinstance(item, CondPageBreak)] == [page_break]
+    grid = sections["D"][1]
     assert isinstance(grid, Table)
     assert [cell.getPlainText() for cell in grid._cellvalues[0]] == ["指标", "数值", "指标", "数值"]
     assert all(len(row) == 4 for row in grid._cellvalues)
@@ -4045,70 +4101,269 @@ def test_v26_uncapped_pdf_splits_and_preserves_all_secondary_summaries(
         for column in (0, 2)
         if row[column].getPlainText()
     }
-    assert metrics["核查模式"] == "tiered_full"
-    assert metrics["次要论文已核查数"] == metrics["次要 PR 已核查数"] == "40"
-    assert metrics["排除论文数"] == metrics["排除 PR 数"] == "60"
-    assert metrics["分配预算（秒）"] == "900.0"
-    assert metrics["停止原因"] == "all_candidates_verified"
+    coverage = appendix.retrieval_coverage_summary
+    assert metrics == {
+        "经典学术": str(coverage.academic_classic_fetched),
+        "近期学术": "7",
+        "顶会录用检索": "2",
+        "CCF-A 精读数": "0",
+        "vLLM 历史": "0",
+        "vLLM 近期": str(coverage.vllm_recent_fetched),
+        "Ascend": "11",
+        "日报语料命中": "13",
+        "全文精读数": str(len(report.paper_cards)),
+        "核查模式": "tiered_full",
+        "全量无上限模式": "是",
+        "核查是否完整": "是",
+        "PR 时间窗（天）": "30",
+        "PR 历史补检": "否",
+        "论文候选总数": str(coverage.paper_candidates_total),
+        "论文预筛排除数": "5",
+        "核心入选论文数": str(coverage.core_papers_total),
+        "核心论文已读数": str(len(report.paper_cards)),
+        "同类合并论文数": "2",
+        "次要参考论文数": str(len(appendix.secondary_papers)),
+        "次要论文已核查数": str(len(appendix.secondary_papers)),
+        "初筛排除论文数": str(len(appendix.excluded_papers)),
+        "PR 候选总数": str(coverage.pr_candidates_total),
+        "PR 预筛排除数": "7",
+        "核心入选 PR 数": str(coverage.core_prs_total),
+        "核心 PR 已成卡数": str(len(report.pr_cards)),
+        "同类合并 PR 数": "2",
+        "次要参考 PR 数": str(len(appendix.secondary_prs)),
+        "次要 PR 已核查数": str(len(appendix.secondary_prs)),
+        "初筛排除 PR 数": str(len(appendix.excluded_prs)),
+        "分配预算（秒）": "900.0",
+        "已用预算（秒）": "123.5",
+        "分配图步骤数": "400",
+        "已用图步骤数": "125",
+        "停止原因": "all_candidates_verified",
+    }
     checks = next(
         item
-        for item in story[appendix_d_index + 1 :]
+        for item in sections["D"]
         if isinstance(item, Table) and item._cellvalues[0][0].getPlainText() == "检查项"
     )
     assert len(checks._colWidths) == 3
+    for check in report.delivery_gate.checks:
+        assert any(check.name in row[0].getPlainText() for row in checks._cellvalues[1:])
     assert any(
-        "exhaustive_coverage_complete" in row[0].getPlainText() for row in checks._cellvalues[1:]
+        isinstance(item, Paragraph) and "report.json" in item.getPlainText()
+        for item in sections["D"]
     )
-    assert all(isinstance(table._cellvalues[0][0], Paragraph) for table in tables)
+    return sections
 
-    # capture_pdf keeps build patched until teardown; restore both entry points for export.
+
+def test_v26_uncapped_pdf_splits_toc_and_keeps_compact_supplements_without_excluded_rows(
+    v26_uncapped_report, capture_pdf, tmp_path, cjk_font
+):
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen.canvas import Canvas
+    from reportlab.platypus import BaseDocTemplate, LongTable, SimpleDocTemplate, Table
+
+    reader_class = pytest.importorskip("pypdf").PdfReader
+    report = v26_uncapped_report
+    before = report.model_dump(mode="json")
+    real_base_build, real_simple_build = BaseDocTemplate.build, SimpleDocTemplate.build
+    story, _ = capture_pdf(report)
+    sections = assert_v261_pdf_story(story, report)
+    tables = [item for item in story if isinstance(item, Table)]
+    toc = next(
+        table for table in tables if table._cellvalues[0][0].getPlainText() == "章节索引 / 路线速览"
+    )
+    assert len(toc._colWidths) == 1
+    assert toc.repeatRows == toc.splitByRow == 1
+    route_rows = [
+        row for row in toc._cellvalues[1:] if re.match(r"^3\.\d+ ", row[0].getPlainText())
+    ]
+    assert len(route_rows) == len(report.route_chapters) == 8
+    assert len(toc._cellvalues) == 1 + 5 + 8
+    for row, route in zip(route_rows, report.route_chapters, strict=True):
+        assert route.title in row[0].getPlainText()
+    # Force a short frame so eight routes exercise actual ReportLab row splitting.
+    measured_toc = deepcopy(toc)
+    canvas = Canvas(BytesIO())
+    measured_toc.wrapOn(canvas, A4[0] - 84, A4[1])
+    pieces = measured_toc.splitOn(canvas, A4[0] - 84, 180)
+    assert len(pieces) == 2
+    split_rows = [
+        " ".join(
+            paragraph.getPlainText()
+            for paragraph in (row[0] if isinstance(row[0], (tuple, list)) else [row[0]])
+        )
+        for piece in pieces
+        for row in piece._cellvalues[1:]
+    ]
+    for route in report.route_chapters:
+        assert sum(route.title in row for row in split_rows) == 1
+    assert all(hasattr(row[0], "getPlainText") for row in toc._cellvalues)
+    provenance = next(item for item in sections["B"] if isinstance(item, Table))
+    assert isinstance(provenance, LongTable) and len(provenance._cellvalues) == 41
+    assert provenance.repeatRows == provenance.splitByRow == 1
+
+    # Restore real export after capture_pdf's pre-build inspection.
     with (
         patch.object(BaseDocTemplate, "build", real_base_build),
         patch.object(SimpleDocTemplate, "build", real_simple_build),
     ):
-        path = render_pdf(report, tmp_path / "v26-uncapped.pdf", font_path=cjk_font)
+        path = render_pdf(report, tmp_path / "v261-uncapped.pdf", font_path=cjk_font)
     reader = reader_class(path)
     text = "\n".join(page.extract_text() for page in reader.pages)
     extracted = compact(text)
-    for cards, count in ((report.paper_cards, 25), (report.pr_cards, 45)):
+    for cards, count in ((report.paper_cards, 15), (report.pr_cards, 25)):
         assert len(cards) == count
         for card in cards:
             assert compact(card.title) in extracted
     for items in (report.appendices.secondary_papers, report.appendices.secondary_prs):
-        assert len(items) == 40
+        assert len(items) == 30
         for item in items:
             assert compact(item.title) in extracted
-            assert compact(item.light_summary) in extracted
-    tails = re.findall(r"SECONDARY-(?:PAPER|PR)-\d{2}-TAIL-END\.", extracted)
-    assert len(tails) == len(set(tails)) == 80
-    assert_v26_pdf_exclusions(text, report, 20, 20)
-    for marker in (
-        "附录 D：检索覆盖、弹性预算与交付门禁核查详情",
-        "经典学术",
-        "核查模式",
-        "全量无上限模式",
-        "核查是否完整",
-        "核心论文已读数",
-        "次要论文已核查数",
-        "核心 PR 已成卡数",
-        "次要 PR 已核查数",
-        "分配预算（秒）",
-        "已用预算（秒）",
-        "分配图步骤数",
-        "已用图步骤数",
-        "停止原因",
-        "all_candidates_verified",
-        "检查项",
-        "分层全量核查完整性",
-        "exhaustive_coverage_complete",
-    ):
-        assert compact(marker) in extracted
+            assert compact(item.light_summary[:100]) in extracted
+            assert compact(item.light_summary) not in extracted
+    assert "SECONDARY-PAPER-00-TAIL-END." not in extracted
+    assert "SECONDARY-PR-29-TAIL-END." not in extracted
+    assert_v26_pdf_exclusions(text, report)
+    for item in [*report.appendices.secondary_papers, *report.appendices.secondary_prs]:
+        for ref in item.evidence_refs:
+            assert compact(ref.quote_excerpt.split(":", 1)[0]) not in extracted
     for check in report.delivery_gate.checks:
         assert check.name in extracted
     for opener, closer in (("（", "）"), ("(", ")"), ("【", "】"), ("[", "]")):
         assert opener in text and closer in text
     assert_balanced_brackets(text)
     assert report.model_dump(mode="json") == before
+
+
+def test_v261_realistic_pdf_page_budget_and_html_slimness(capture_pdf, tmp_path, cjk_font):
+    from reportlab.platypus import BaseDocTemplate, SimpleDocTemplate
+    from test_markdown_report import make_v261_realistic_report
+
+    reader_class = pytest.importorskip("pypdf").PdfReader
+    report = make_v261_realistic_report()
+    before = report.model_dump(mode="json")
+    appendix = report.appendices
+    assert len(report.paper_cards) == 6 and len(report.pr_cards) == 8
+    assert len(appendix.merged_items) == 4
+    assert len(appendix.secondary_papers) + len(appendix.secondary_prs) == 15
+    assert len(appendix.excluded_papers) + len(appendix.excluded_prs) == 200
+    assert sum(len(card.evidence_refs) for card in [*report.paper_cards, *report.pr_cards]) == 24
+    assert (
+        sum(
+            len(item.evidence_refs)
+            for item in [*appendix.secondary_papers, *appendix.secondary_prs]
+        )
+        == 40
+    )
+    document = html_report(report)
+    root = HTMLTree(document).root
+    assert len(document) <= 150_000
+    assert_v26_static_html(document, root)
+    blocks = assert_v26_html_inventories(root, report)
+    assert len(blocks[1].findall(".//tbody/tr")) == 24
+    for item in [*appendix.excluded_papers, *appendix.excluded_prs]:
+        assert item.source_id not in document and item.title not in document
+    for item in [*appendix.secondary_papers, *appendix.secondary_prs]:
+        for ref in item.evidence_refs:
+            assert ref.quote_excerpt.split(":", 1)[0] not in document
+    assert_balanced_brackets(visible(root.find(".//body")))
+
+    real_base_build, real_simple_build = BaseDocTemplate.build, SimpleDocTemplate.build
+    story, _ = capture_pdf(report)
+    assert_v261_pdf_story(story, report)
+    with (
+        patch.object(BaseDocTemplate, "build", real_base_build),
+        patch.object(SimpleDocTemplate, "build", real_simple_build),
+    ):
+        path = render_pdf(report, tmp_path / "v261-realistic.pdf", font_path=cjk_font)
+    reader = reader_class(path)
+    assert 6 <= len(reader.pages) <= 28
+    text = "\n".join(page.extract_text() for page in reader.pages)
+    extracted = compact(text)
+    assert_v26_pdf_exclusions(text, report)
+    for card in [*report.paper_cards, *report.pr_cards]:
+        assert compact(card.title) in extracted
+    for item in [*appendix.secondary_papers, *appendix.secondary_prs]:
+        assert compact(item.title) in extracted
+        for ref in item.evidence_refs:
+            assert compact(ref.quote_excerpt.split(":", 1)[0]) not in extracted
+    assert "同类合并项：" in extracted
+    assert "核心证据引文溯源目录" in extracted and "report.json" in extracted
+    assert_balanced_brackets(text)
+    assert report.model_dump(mode="json") == before
+
+
+def test_v261_supplementary_rows_keep_safe_links_in_html_and_pdf(v26_report, capture_pdf):
+    from reportlab.platypus import Table
+
+    paper = v26_report.appendices.secondary_papers[0]
+    pr = v26_report.appendices.secondary_prs[0]
+    paper.url = "https://example.test/supplementary-paper"
+    pr.url = "https://example.test/supplementary-pr"
+    before = v26_report.model_dump(mode="json")
+    document = html_report(v26_report)
+    root = HTMLTree(document).root
+    blocks = assert_v26_html_inventories(root, v26_report)
+    story, _ = capture_pdf(v26_report)
+    sections = assert_v261_pdf_story(story, v26_report)
+    for block, letter, item in ((blocks[0], "A", paper), (blocks[2], "C", pr)):
+        rows = block.findall("div/table/tbody/tr")
+        anchors = rows[0].findall(".//a")
+        assert len(anchors) == 1
+        assert anchors[0].get("href") == item.url
+        assert anchors[0].get("target") == "_blank"
+        assert set(anchors[0].get("rel").split()) == {"noopener", "noreferrer"}
+        table = next(flowable for flowable in sections[letter] if isinstance(flowable, Table))
+        assert sum(f'<link href="{item.url}"' in cell.text for cell in table._cellvalues[1]) == 1
+    assert not root.findall(".//script")
+    assert all(not key.lower().startswith("on") for node in root.iter() for key in node.attrib)
+    assert_balanced_brackets(visible(root.find(".//body")))
+    assert v26_report.model_dump(mode="json") == before
+
+
+def test_v261_secondary_ref_namespace_cannot_poison_core_html_or_pdf(v26_report, capture_pdf):
+    from reportlab.platypus import Table
+
+    report = serialize_report_v2(v26_report)
+    appendix = report["appendices"]
+    core = report["paperCards"][0]["evidenceRefs"][0]
+    poison = dict(
+        appendix["secondaryPapers"][0]["evidenceRefs"][0],
+        refId=core["refId"],
+        quoteExcerpt="SECONDARY-NAMESPACE-POISON must never replace core provenance.",
+        sourceUrl="https://example.test/secondary-poison",
+    )
+    appendix["evidenceCatalog"].insert(0, poison)
+    appendix["secondaryPapers"][0]["evidenceRefs"].append(deepcopy(poison))
+    before = deepcopy(report)
+    document = html_report(report)
+    root = HTMLTree(document).root
+    provenance = v26_html_appendices(root)[1]
+    target = provenance.find(f".//tr[@id='ev-{core['refId']}']")
+    assert target is not None
+    marker = core["quoteExcerpt"].split(":", 1)[0]
+    assert marker in visible(target)
+    assert core["sourceId"] in visible(target)
+    assert "SECONDARY-NAMESPACE-POISON" not in document
+    assert "https://example.test/secondary-poison" not in document
+    assert not root.findall(".//script")
+    assert all(not key.lower().startswith("on") for node in root.iter() for key in node.attrib)
+    for item in appendix["secondaryPapers"] + appendix["secondaryPrs"]:
+        for ref in item["evidenceRefs"]:
+            if ref["refId"] != core["refId"]:
+                assert ref["refId"] not in visible(provenance)
+    story, _ = capture_pdf(report)
+    section = v261_pdf_appendix_sections(story)["B"]
+    table = next(item for item in section if isinstance(item, Table))
+    target_rows = [row for row in table._cellvalues[1:] if row[0].getPlainText() == core["refId"]]
+    assert len(target_rows) == 1
+    assert marker in target_rows[0][2].getPlainText()
+    assert "SECONDARY-NAMESPACE-POISON" not in " ".join(
+        cell.getPlainText() for row in table._cellvalues for cell in row
+    )
+    assert "secondary-poison" not in " ".join(
+        cell.text for row in table._cellvalues for cell in row
+    )
+    assert report == before
 
 
 def test_v26_detection_keeps_v25_and_historical_rendering_branches(v25_report, rich_report):

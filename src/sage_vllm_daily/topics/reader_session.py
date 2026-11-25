@@ -51,6 +51,7 @@ from .research_agent import (
     validate_v2_synthesis,
 )
 from .verification import (
+    MIN_DYNAMIC_SECONDS,
     CitationError,
     ProgressReporter,
     ResearchCancelled,
@@ -102,7 +103,9 @@ def _get(row, snake, camel=None, default=None):
     return row.get(snake, row.get(camel, default)) if camel else row.get(snake, default)
 
 
-def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=None):
+def _delivery_gate_statistics(
+    paper_cards, pr_cards, retrieval=None, candidate=None, *, merged_items=()
+):
     """One card/ledger denominator, including shells dropped before synthesis."""
     candidate = candidate or {}
     counts = _mapping(retrieval) if retrieval is not None else {}
@@ -110,6 +113,36 @@ def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=N
     progress = _get(candidate, "pr_progress", "prProgress", []) or []
     papers = [_mapping(card) for card in paper_cards]
     prs = [PRProgressCard.model_validate(card) for card in pr_cards]
+    merged_ids = {
+        _get(row, "source_id", "sourceId")
+        for item in [
+            *(merged_items or ()),
+            *(_get(candidate, "merged_items", "mergedItems", []) or []),
+            *(item for card in prs for item in card.merged_companions),
+            *(
+                item
+                for card in papers
+                for item in _get(card, "merged_companions", "mergedCompanions", [])
+            ),
+        ]
+        for row in [_mapping(item)]
+        if _get(row, "source_type", "sourceType") == "pr"
+    }
+    merged_ids.update(
+        row.get("sourceId") or row.get("prId") or row.get("pr_id") or row.get("id")
+        for row in progress
+        if _get(row, "triage_decision", "triageDecision") == "merge"
+    )
+    merged_ids.discard(None)
+    progress_by_id = {
+        row.get("sourceId") or row.get("prId") or row.get("pr_id") or row.get("id"): row
+        for row in progress
+    }
+    merged_shells = sum(
+        source_id not in progress_by_id or _is_shell_pr_progress(progress_by_id[source_id])
+        for source_id in merged_ids
+    )
+    prs = [card for card in prs if card.pr_id not in merged_ids]
     ids = {card.pr_id for card in prs}
     surviving_shells = sum(_is_shell_pr_progress(card.to_legacy_pr_progress()) for card in prs)
     unseen = {
@@ -117,16 +150,16 @@ def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=N
         for row in progress
         if row.get("relevance") == "direct"
     }
-    unseen = {key: row for key, row in unseen.items() if key and key not in ids}
+    unseen = {key: row for key, row in unseen.items() if key and key not in ids | merged_ids}
     total = max(
         len(ids) + len(unseen),
-        _get(candidate, "direct_pr_total", "directPrTotal", 0) or 0,
-        _get(counts, "direct_pr_total", "directPrTotal", 0) or 0,
-        ledger.get("directPrTotal", 0) or 0,
-        ledger.get("direct", 0) or 0,
+        (_get(candidate, "direct_pr_total", "directPrTotal", 0) or 0) - len(merged_ids),
+        (_get(counts, "direct_pr_total", "directPrTotal", 0) or 0) - len(merged_ids),
+        (ledger.get("directPrTotal", 0) or 0) - len(merged_ids),
+        (ledger.get("direct", 0) or 0) - len(merged_ids),
     )
     reported_dropped = [
-        value
+        max(0, value - merged_shells)
         for value in (
             _get(candidate, "dropped_shell_pr_count", "droppedShellPrCount"),
             _get(counts, "dropped_shell_pr_count", "droppedShellPrCount"),
@@ -137,13 +170,13 @@ def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=N
     unseen_shells = sum(_is_shell_pr_progress(row) for row in unseen.values())
     summarized = max(
         len(ids) + len(unseen) - unseen_shells,
-        ledger.get("summarized", 0) or 0,
+        (ledger.get("summarized", 0) or 0) - (len(merged_ids) - merged_shells),
         total - max(reported_dropped) if reported_dropped else 0,
     )
     dropped = max(
         0,
         *reported_dropped,
-        (ledger.get("pending", 0) or 0) - surviving_shells,
+        (ledger.get("pending", 0) or 0) - surviving_shells - merged_shells,
         total - summarized,
         unseen_shells,
     )
@@ -306,6 +339,7 @@ def adapt_reader_inputs(
     excluded_papers=None,
     excluded_prs=None,
     verification_issues=None,
+    merged_items=None,
     channel="human",
     audience=None,
     on_progress=None,
@@ -383,6 +417,7 @@ def adapt_reader_inputs(
         ("excluded_papers", excluded_papers),
         ("excluded_prs", excluded_prs),
         ("verification_issues", verification_issues),
+        ("merged_items", merged_items),
     ):
         if values is not None:
             extra[name] = getattr(ReportAppendices.model_validate({name: values}), name)
@@ -435,6 +470,7 @@ class ReaderSession:
         excluded_papers=None,
         excluded_prs=None,
         verification_issues=None,
+        merged_items=None,
         channel="human",
         audience=None,
         on_progress=None,
@@ -477,6 +513,7 @@ class ReaderSession:
             excluded_papers=excluded_papers,
             excluded_prs=excluded_prs,
             verification_issues=verification_issues,
+            merged_items=merged_items,
         )
         for key, value in self.inputs.items():
             setattr(self, key, value)
@@ -486,6 +523,7 @@ class ReaderSession:
             "excluded_papers",
             "excluded_prs",
             "verification_issues",
+            "merged_items",
         ):
             if not hasattr(self, name):
                 setattr(self, name, [])
@@ -668,6 +706,7 @@ class ReaderSession:
             excluded_papers=self.excluded_papers,
             excluded_prs=self.excluded_prs,
             unread_paper_index=self.unread_paper_index,
+            merged_items=self.merged_items,
             max_tokens=max_tokens,
         )
 
@@ -758,6 +797,11 @@ class ReaderSession:
             audience=self.audience,
             **{
                 **self.inputs,
+                **(
+                    {"merged_items": self.merged_items}
+                    if self.merged_items or "merged_items" in self.inputs
+                    else {}
+                ),
                 **{
                     name: getattr(self, name)
                     for name in (
@@ -824,6 +868,12 @@ class ReaderSession:
         self._adopt(draft)
         if self._validation_issues:
             return "route_research"
+        if (
+            self.polish_mode == "auto"
+            and not self.v2_report.delivery_gate.passed
+            and set(self.v2_report.delivery_gate.failures) - {"exhaustive_coverage_complete"}
+        ):
+            return "route_research"
         return (
             "polish_research"
             if self.enable_polish and self.polish_mode == "always" and self.deadline.remaining >= 30
@@ -877,6 +927,13 @@ class ReaderSession:
             model=self._reviewer,
             deadline=_ReviewDeadline(self),
             index_cache=self._index_cache,
+            fast_path=(
+                self.audience == "agent"
+                and self.polish_mode == "auto"
+                and not self._revised
+                and not self._validation_issues
+                and self.v2_report.delivery_gate.passed
+            ),
         )
         record.update(status="complete", review=deepcopy(self._review))
         self.receipt["review"] = deepcopy(self._review)
@@ -925,6 +982,7 @@ class ReaderSession:
         if (
             self.enable_polish
             and self.polish_mode == "auto"
+            and self.audience != "agent"
             and "polish_research" not in self._records
             and not self._fatal
             and not self._validation_issues
@@ -1082,7 +1140,9 @@ class ReaderSession:
         self.status = "needs_review" if self.v2_report is not None else "unavailable"
         trace = getattr(self.model, "trace", None)
         self.receipt["stopReason"] = trace.clean(str(reason)[:120]) if trace else str(reason)[:120]
-        if reason in {"cancelled", "hard_time_limit"}:
+        if reason in {"cancelled", "hard_time_limit"} or (
+            reason == "deadline" and self.retrieval_coverage_summary.checking_mode == "tiered_full"
+        ):
             self.retrieval_coverage_summary.verification_complete = False
             self.retrieval_coverage_summary.stop_reason = reason
             if self.v2_report is not None:
@@ -1111,9 +1171,19 @@ class ReaderSession:
             self._review = None
         if isinstance(error, ResearchDeadline):
             self._fatal = True
+            limits = [
+                value
+                for value in (
+                    getattr(self.deadline, "seconds", None),
+                    getattr(self.deadline, "hard_limit_seconds", None),
+                )
+                if isinstance(value, (int, float))
+            ]
             self.abort(
                 "hard_time_limit"
                 if self.retrieval_coverage_summary.checking_mode == "tiered_full"
+                and limits
+                and min(limits) >= MIN_DYNAMIC_SECONDS
                 else "deadline"
             )
         elif isinstance(error, BudgetExceeded) and self.deadline.remaining < 20:
@@ -1134,9 +1204,13 @@ class ReaderSession:
             or self.excluded_papers
             or self.excluded_prs
             or self.verification_issues
+            or self.merged_items
         ):
             # Preserve collected evidence on an interrupted run without fabricating synthesis.
-            if self.receipt.get("stopReason") in {"cancelled", "hard_time_limit"}:
+            if self.receipt.get("stopReason") in {"cancelled", "hard_time_limit"} or (
+                self.receipt.get("stopReason") == "deadline"
+                and self.retrieval_coverage_summary.checking_mode == "tiered_full"
+            ):
                 self.v2_report = self._assemble(
                     {
                         "executiveSummary": {"directAnswer": "", "keyTakeaways": []},
@@ -1188,6 +1262,13 @@ class ReaderSession:
                     )
                 ]
             }
+            for item in self.v2_report.appendices.merged_items:
+                references[item.source_id] = {
+                    "id": item.source_id,
+                    "title": item.title,
+                    "url": item.url,
+                    "evidenceLevel": "merged_companion",
+                }
             for ref in self.v2_report.appendices.evidence_catalog:
                 references.setdefault(
                     ref.ref_id,
@@ -1215,7 +1296,10 @@ class ReaderSession:
             if self.status != "insufficient_evidence":
                 self.status = "unavailable"
             statistics = _delivery_gate_statistics(
-                self.paper_cards, self.pr_cards, self.retrieval_coverage_summary
+                self.paper_cards,
+                self.pr_cards,
+                self.retrieval_coverage_summary,
+                merged_items=self.merged_items,
             )
             self.receipt["deliveryGate"] = missing_v2_delivery_gate(
                 shell_pr_ratio=statistics["shell_pr_ratio"],

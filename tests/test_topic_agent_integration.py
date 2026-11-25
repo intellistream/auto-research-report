@@ -857,7 +857,7 @@ def test_query_delivery_gate_overrides_optimistic_review_without_discarding_v2(o
     case.failed_gate = True
     report = case.run()
     runtime = assert_native_runtime(report)
-    assert runtime["visits"]["ReviewResearch"] == 2 and runtime["visits"]["ReviseResearch"] == 1
+    assert runtime["visits"]["ReviewResearch"] == 1 and runtime["visits"]["ReviseResearch"] == 1
     gate = report["deliveryGate"]
     assert gate["passed"] is False and gate["failures"] == ["direct_answer_present"]
     assert report["reportV2"]["deliveryGate"] == report["researchSynthesis"]["deliveryGate"] == gate

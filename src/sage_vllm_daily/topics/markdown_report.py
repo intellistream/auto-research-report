@@ -9,24 +9,29 @@ from urllib.parse import quote
 
 from sage_vllm_daily.topics.report_schema import ResearchReportV2
 from sage_vllm_daily.topics.reports import (
+    _V2_ASCEND,
     _V2_COVERAGE,
     _V26_BUDGET,
+    _compact_excerpt,
     _http_url,
     _is_v2_payload,
     _is_v26_report,
     _normalize_v2,
     _v2_check_scope_label,
-    _v2_check_status_label,
+    _v2_companion_label,
+    _v2_companions_by_card,
     _v2_context,
+    _v2_core_evidence,
     _v2_gate,
     _v2_gate_check_detail,
     _v2_gate_metrics,
+    _v2_pr_state,
     _v2_url,
     _v26_budget_rows,
     _v26_coverage_rows,
+    _v26_funnel_totals,
     is_v2_report,
     reader_analysis,
-    sanitize_evidence_quote,
     sanitize_prose,
 )
 
@@ -152,7 +157,7 @@ def _table(headers, rows):
 def _refs(item):
     return (
         ", ".join(
-            f"[{_md_cell(key)}](#evidence-{str(key).encode('utf-8').hex()})"
+            _md_code(key)
             for key in dict.fromkeys(ref.get("ref_id") for ref in item.get("evidence_refs", []))
             if key
         )
@@ -221,6 +226,7 @@ def _legacy_context(report):
     normalized = _normalize_v2(report)
     nested = normalized.get("report_v2")
     nested_appendix = nested.get("appendices") if isinstance(nested, Mapping) else None
+    nested = nested if isinstance(nested, Mapping) else {}
     if not isinstance(nested_appendix, Mapping):
         nested_appendix = {}
     appendix = normalized.get("appendices") or {}
@@ -249,6 +255,7 @@ def _legacy_context(report):
             ("secondary_prs", "pr_id"),
             ("excluded_papers", "source_id"),
             ("excluded_prs", "source_id"),
+            ("merged_items", "source_id"),
         )
     }
     issues = list(
@@ -264,13 +271,18 @@ def _legacy_context(report):
     }
     classified_paper_ids = {
         item.get("paper_id") or item.get("source_id")
-        for item in [*tiers["secondary_papers"], *tiers["excluded_papers"]]
+        for item in [
+            *tiers["secondary_papers"],
+            *tiers["excluded_papers"],
+            *(item for item in tiers["merged_items"] if item.get("source_type") == "paper"),
+        ]
     } - {None, ""}
     classified_pr_ids = {
         item.get("pr_id") or item.get("source_id")
         for item in [
             *tiers["secondary_prs"],
             *tiers["excluded_prs"],
+            *(item for item in tiers["merged_items"] if item.get("source_type") == "pr"),
             *(issue for issue in issues if issue.get("source_type") == "pr"),
         ]
     } - {None, ""}
@@ -286,7 +298,13 @@ def _legacy_context(report):
     ]
     unread_ids = {item.get("paper_id") or item.get("id") for item in unread}
     papers = {}
-    for index, item in enumerate(normalized.get("papers", []), 1):
+    for index, item in enumerate(
+        normalized.get("papers")
+        or normalized.get("paper_cards")
+        or nested.get("paper_cards")
+        or [],
+        1,
+    ):
         key = item.get("paper_id") or item.get("id") or f"legacy-paper-{index}"
         if key not in unread_ids and key not in classified_paper_ids:
             papers.setdefault(key, {**item, **(item.get("reading_card_v2") or {}), "paper_id": key})
@@ -297,7 +315,12 @@ def _legacy_context(report):
     decisions = {
         item.get("source_id") or item.get("id"): item for item in normalized.get("pr_decisions", [])
     }
-    candidates = list(normalized.get("pull_requests", []))
+    candidates = list(
+        normalized.get("pull_requests")
+        or normalized.get("pr_cards")
+        or nested.get("pr_cards")
+        or []
+    )
     known = {item.get("id") or item.get("pr_id") for item in candidates}
     candidates.extend(dict(item, id=key) for key, item in progress.items() if key not in known)
     candidates.extend(
@@ -350,7 +373,8 @@ def _legacy_context(report):
         if owner and not target.get("source_id"):
             target["source_id"] = owner
 
-    for ref in appendix.get("evidence_catalog") or normalized.get("evidence_catalog") or []:
+    catalog = appendix.get("evidence_catalog") or normalized.get("evidence_catalog") or []
+    for ref in catalog:
         add_ref(ref)
     for source_id, card in {**papers, **prs}.items():
         for ref in card.get("evidence_refs", []):
@@ -382,11 +406,13 @@ def _legacy_context(report):
         "engineering_roadmap": {"open_gaps": normalized.get("gaps", [])},
         "appendices": {
             **appendix,
+            "evidence_catalog": catalog,
             "retrieval_coverage_summary": coverage,
             **tiers,
             "verification_issues": issues,
             "unread_paper_index": unread,
         },
+        "route_chapters": list(routes.values()),
     }
     return {
         "data": data,
@@ -398,10 +424,16 @@ def _legacy_context(report):
         "sources": sources,
         "archive": archive,
         "evidence": evidence,
+        "core_evidence": _v2_core_evidence(data, papers, prs),
+        "companions_by_card": _v2_companions_by_card(papers, prs, tiers["merged_items"]),
         **tiers,
         "verification_issues": issues,
-        "legacy_unread": unread,
-        "legacy_archive": archive,
+        "legacy_unread": deduplicate(
+            [dict(item, paper_id=item.get("paper_id") or item.get("id")) for item in unread],
+            "paper_id",
+            "unread_paper_index",
+        ),
+        "legacy_archive": deduplicate(archive, "pr_id", "archive"),
         "failed_pr_count": 0,
         "render_warnings": list(dict.fromkeys(warnings)),
     }
@@ -436,6 +468,7 @@ def _frontmatter(context, legacy, *, raw_report=None):
     color = _v2_gate(gate)[1]
     gate_status = {"green": "passed", "orange": "failed", "gray": "unevaluated"}[color]
     v26 = context["is_v26"]
+    totals = _v26_funnel_totals(context)
     title = (
         envelope.get("title")
         or data.get("title")
@@ -473,11 +506,12 @@ def _frontmatter(context, legacy, *, raw_report=None):
         else None,
         "delivery_gate_status": gate_status,
         "delivery_gate_passed": None if gate_status == "unevaluated" else gate_status == "passed",
+        "provenance_json_hint": "完整排除台账与原始引文目录已留存于同任务 report.json（Full exclusion ledger and raw evidence provenance catalog are stored in the sibling report.json）。",
         "counts": {
             "routes": len(context["routes"]),
             "core_papers": len(context["papers"]),
             "core_prs": len(context["prs"]),
-            "evidence_refs": len(context["evidence"]),
+            "evidence_refs": len(context["core_evidence"] if v26 else context["evidence"]),
             "secondary_papers_verified": sum(
                 item.get("check_status") == "verified" for item in context["secondary_papers"]
             )
@@ -488,12 +522,31 @@ def _frontmatter(context, legacy, *, raw_report=None):
             )
             if v26
             else None,
-            "excluded_papers": len(context["excluded_papers"]) if v26 else None,
-            "excluded_prs": len(context["excluded_prs"]) if v26 else None,
+            "excluded_papers": totals["excluded_papers"] if v26 else None,
+            "excluded_prs": totals["excluded_prs"] if v26 else None,
+            "paper_prefiltered": totals["paper_prefiltered"] if v26 else None,
+            "pr_prefiltered": totals["pr_prefiltered"] if v26 else None,
+            "merged_papers": totals["merged_papers"] if v26 else None,
+            "merged_prs": totals["merged_prs"] if v26 else None,
             "verification_issues": len(context["verification_issues"]) if v26 else None,
             "legacy_unread_papers": len(context["legacy_unread"]),
             "legacy_archived_prs": len(context["legacy_archive"]),
         },
+        "funnel": {
+            "prefiltered": totals["prefiltered_total"],
+            "include": len(context["papers"]) + len(context["prs"]),
+            "merge": totals["merge_total"],
+            "supplement": len(context["secondary_papers"]) + len(context["secondary_prs"]),
+            "ledger": totals["ledger_total"],
+            "pr_window_days": coverage.get("pr_window_days")
+            if type(coverage.get("pr_window_days")) is int
+            else None,
+            "pr_historical_backfill_used": coverage.get("pr_historical_backfill_used")
+            if isinstance(coverage.get("pr_historical_backfill_used"), bool)
+            else None,
+        }
+        if v26
+        else None,
         "budget": {key: coverage.get(key) for key, _ in _V26_BUDGET}
         if any(coverage.get(key) is not None for key, _ in _V26_BUDGET)
         else None,
@@ -505,7 +558,7 @@ def _frontmatter(context, legacy, *, raw_report=None):
     return metadata
 
 
-def _core_card(card, paper):
+def _core_card(card, paper, companions=()):
     identity = "paper_id" if paper else "pr_id"
     lines = [
         f"- **ID:** {_md_code(card.get(identity))}",
@@ -569,29 +622,48 @@ def _core_card(card, paper):
     }
     lines.extend(_fields(legacy_fields))
     lines.extend([f"- **Evidence:** {_refs(card)}", ""])
+    if companions:
+        lines.extend(
+            [
+                "- **同类合并项：** "
+                + "；".join(
+                    _md_link(_v2_companion_label(item), _source_url(item)) for item in companions
+                ),
+                "",
+            ]
+        )
     return lines
 
 
 def _secondary(items, paper):
-    lines = []
+    rows = []
     for item in items:
-        key = item.get("paper_id" if paper else "pr_id")
-        title = sanitize_prose(item.get("title"))
-        lines.append(f"- {_md_code(key)} | {_md_link(title, _source_url(item))}")
-        fields = {
-            key: value
-            for key, value in item.items()
-            if key not in {"paper_id", "pr_id", "title", "url", "evidence_refs"}
-        }
-        lines.extend(_fields(fields))
-        lines.extend(
+        title = _compact_excerpt(sanitize_prose(item.get("title")), 120)
+        if paper:
+            label = f"[{item.get('paper_id', '')}] {title}"
+            state = " · ".join(
+                str(value)
+                for value in (
+                    item.get("venue_or_year"),
+                    item.get("route_id") or _v2_check_scope_label(item.get("check_scope")),
+                )
+                if value
+            )
+        else:
+            label = f"{item.get('repository', '')}#{item.get('number', '')} {title}"
+            state = _v2_pr_state(item)
+            if value := item.get("ascend_applicability"):
+                state += " · " + _V2_ASCEND.get(value, (value, "gray"))[0]
+        url = _source_url(item)
+        rows.append(
             [
-                f"- **Check:** {_md_cell(_v2_check_scope_label(item.get('check_scope')))} / {_md_cell(_v2_check_status_label(item.get('check_status')))}",
-                f"- **Evidence:** {_refs(item)}",
-                "",
+                _md_cell(label),
+                _md_prose(state),
+                _md_cell(_compact_excerpt(sanitize_prose(item.get("light_summary")), 180)),
+                _md_link("source" if paper else "PR", url) if url else "—",
             ]
         )
-    return lines or ["No records.", ""]
+    return _table(["条目", "状态 / 出处", "一句话要点", "链接"], rows)
 
 
 def render_agent_markdown(report: Mapping[str, Any] | ResearchReportV2) -> str:
@@ -709,7 +781,7 @@ def render_agent_markdown(report: Mapping[str, Any] | ResearchReportV2) -> str:
             heading(
                 f"#### 3.{section}.{'P' if paper else 'PR'}{index}. Core {'Paper' if paper else 'PR'} — {title}"
             )
-            lines.extend(_core_card(card, paper))
+            lines.extend(_core_card(card, paper, context["companions_by_card"].get(key, [])))
 
     for index, (key, route) in enumerate(context["routes"].items(), 1):
         heading(f"### 3.{index}. {_md_prose(route.get('title') or key)}")
@@ -753,10 +825,10 @@ def render_agent_markdown(report: Mapping[str, Any] | ResearchReportV2) -> str:
         if not roadmap.get(key):
             lines.extend(["No records.", ""])
 
-    heading("## 5. Secondary / Low-Relevance Verified Evidence")
+    heading("## 5. Supplementary References (Compact 1-Row Table)")
     for paper, label in (
-        (True, "5.1 Secondary Papers — Full 1–2 Sentence Summaries"),
-        (False, "5.2 Secondary PRs — Full 1–2 Sentence Summaries"),
+        (True, "5.1 Supplementary Papers"),
+        (False, "5.2 Supplementary PRs"),
     ):
         heading("### " + label)
         if legacy and not context["is_v26"]:
@@ -768,88 +840,91 @@ def render_agent_markdown(report: Mapping[str, Any] | ResearchReportV2) -> str:
                 _secondary(context["secondary_papers" if paper else "secondary_prs"], paper)
             )
 
-    heading("## 6. Evidence Provenance Catalog")
-    heading("### 6.1 Evidence Records")
-    for ref_id, ref in context["evidence"].items():
-        # A plain Markdown heading supplies a native fragment without raw HTML.
-        heading(f"#### Evidence {str(ref_id).encode('utf-8').hex()}")
-        source = context["sources"].get(ref.get("source_id"), {})
-        raw_quote = str(ref.get("quote_excerpt") or "")
-        lines.extend(
-            [
-                f"- **ref_id:** {_md_code(ref_id)}",
-                f"- **source_id:** {_md_code(ref.get('source_id'))}",
-                f"- **Source:** {_md_link(source.get('title') or ref.get('source_id') or 'Source', ref.get('source_url') or _source_url(source))}",
-                f"- **Section:** {_md_prose(ref.get('section'))}",
-                f"- **block_id:** {_md_code(ref.get('block_id'))}",
-                f"- **Quote:** {_md_cell(sanitize_evidence_quote(raw_quote, limit=max(260, len(raw_quote) + 16)))}",
-                f"- **Metrics:** {' ; '.join(_md_cell(item) for item in ref.get('metrics', []))}",
-                "",
-            ]
-        )
+    heading("## 6. Evidence Provenance Summary")
+    evidence = context["core_evidence"] if context["is_v26"] else context["evidence"]
+    lines.extend(
+        [
+            f"- Core evidence references indexed: {len(evidence)} (inline ref IDs appear on each core card in Section 3).",
+            "- 完整排除台账与原始引文目录已留存于同任务 report.json。",
+            "",
+        ]
+    )
 
-    heading("## 7. Exclusion Audit Trail & Unresolved Evidence")
-    for key, label in (
-        ("excluded_papers", "7.1 Excluded Papers"),
-        ("excluded_prs", "7.2 Excluded PRs"),
-    ):
-        heading("### " + label)
-        lines.extend(
-            [
-                f"- {_md_code(item.get('source_id'))} | {_md_link(sanitize_prose(item.get('title')), _source_url(item))} | {_md_code(item.get('reason_code'))} | {_md_prose(item.get('reason'))}"
-                for item in context[key]
-            ]
-            or ["No records."]
-        )
-        lines.append("")
-    heading("### 7.3 Verification Failures and Repairable Sources")
+    heading("## 7. Funnel Exclusion Totals & Unresolved Verification Failures")
+    heading("### 7.1 Two-Stage Funnel & Exclusion Totals")
+    totals = _v26_funnel_totals(context)
     lines.extend(
         _table(
+            ["阶段 / 类别", "论文", "PR", "合计"],
             [
-                "Source ID",
-                "Type",
-                "Source",
-                "Stage",
-                "Retryable",
-                "Status",
-                "Relevance",
-                "Reason code",
-                "Reason",
-            ],
-            [
-                [
-                    _md_code(item.get("source_id")),
-                    _md_cell(item.get("source_type")),
-                    _md_link(item.get("title") or item.get("source_id"), _source_url(item)),
-                    _md_code(item.get("stage")),
-                    _md_cell(json.dumps(item.get("retryable"))),
-                    _md_cell(item.get("status")),
-                    _md_cell(item.get("relevance")),
-                    _md_code(item.get("reason_code")),
-                    _md_prose(item.get("reason")),
-                ]
-                for item in context["verification_issues"]
+                [_md_cell(label), *(str(totals[key]) for key in (paper, pr, total))]
+                for label, paper, pr, total in (
+                    (
+                        "预筛排除 (prefiltered)",
+                        "paper_prefiltered",
+                        "pr_prefiltered",
+                        "prefiltered_total",
+                    ),
+                    ("核心入选 (include)", "core_papers", "core_prs", "include_total"),
+                    ("同类合并 (merge)", "merged_papers", "merged_prs", "merge_total"),
+                    (
+                        "次要参考 (supplement)",
+                        "secondary_papers",
+                        "secondary_prs",
+                        "supplement_total",
+                    ),
+                    ("初筛排除 (ledger)", "excluded_papers", "excluded_prs", "ledger_total"),
+                )
             ],
         )
     )
-    heading("### 7.4 Legacy Unverified Inventories")
-    for kind, items in (("Paper", context["legacy_unread"]), ("PR", context["legacy_archive"])):
-        for item in items:
-            lines.append(
-                f"- **Legacy unverified {kind}:** {_md_link(item.get('title') or item.get('paper_id') or item.get('pr_id') or item.get('id'), _source_url(item))}"
+    lines.extend(["完整排除台账与原始引文目录已留存于同任务 report.json。", ""])
+
+    heading("### 7.2 Unresolved Core Verification Failures")
+    if context["verification_issues"]:
+        lines.extend(
+            _table(
+                ["来源", "阶段 / 状态", "可重试", "说明"],
+                [
+                    [
+                        _md_link(item.get("source_id"), _source_url(item)),
+                        " / ".join(
+                            _md_code(item[key]) for key in ("stage", "status") if item.get(key)
+                        )
+                        or "—",
+                        _md_cell(json.dumps(item.get("retryable"))),
+                        _md_prose(item.get("reason")),
+                    ]
+                    for item in context["verification_issues"]
+                ],
             )
-            lines.extend(
-                _fields(
-                    {
-                        key: value
-                        for key, value in item.items()
-                        if key not in {"title", "url", "evidence_refs"}
-                    }
+        )
+    else:
+        lines.extend(["None.", ""])
+
+    heading("### 7.3 Legacy Unverified Inventories")
+    rows = [
+        [
+            kind,
+            _md_link(
+                item.get("title") or item.get("paper_id") or item.get("pr_id") or item.get("id"),
+                _source_url(item),
+            ),
+            _md_cell(
+                _compact_excerpt(
+                    sanitize_prose(
+                        item.get("one_line_note")
+                        or item.get("archive_reason")
+                        or item.get("reason")
+                    ),
+                    180,
                 )
-            )
-            lines.append("")
-    if not context["legacy_unread"] and not context["legacy_archive"]:
-        lines.extend(["No records.", ""])
+            ),
+        ]
+        for kind, items in (("Paper", context["legacy_unread"]), ("PR", context["legacy_archive"]))
+        for item in items
+    ]
+    lines.extend(_table(["类型", "条目", "说明"], rows))
 
     heading("## 8. Retrieval Coverage & Delivery Gate Details")
     coverage = (data.get("appendices") or {}).get("retrieval_coverage_summary") or {}
@@ -868,7 +943,7 @@ def render_agent_markdown(report: Mapping[str, Any] | ResearchReportV2) -> str:
     if legacy and data.get("coverage"):
         lines.extend(_fields(data["coverage"]))
         lines.append("")
-    heading("### 8.2 Tiered Verification Completeness")
+    heading("### 8.2 Two-Stage Funnel & Verification Completeness")
     lines.extend(
         _table(
             ["Metric", "Value"],

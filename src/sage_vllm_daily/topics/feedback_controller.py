@@ -24,6 +24,7 @@ from .report_schema import (
     evaluate_delivery_gate,
     serialize_report_v2,
 )
+from .research_agent import _mount_merged_companions
 from .verification import (
     MIN_DYNAMIC_SECONDS,
     Deadline,
@@ -117,7 +118,7 @@ def _merge_retrieval_coverage(*summaries):
                 merged[field] = list(dict.fromkeys([*(previous or []), *item]))
             elif field == "verification_complete":
                 merged[field] = item if previous is None else previous and item
-            elif field == "uncapped_mode":
+            elif field in {"uncapped_mode", "pr_historical_backfill_used"}:
                 merged[field] = bool(previous or item)
             elif field == "checking_mode":
                 merged[field] = (
@@ -208,7 +209,12 @@ class ResearchController:
     def _collection(self, name):
         rows = {}
         for owner in (self.workflow, self.paper, self.pr, self.reader):
-            for item in getattr(owner, name, None) or []:
+            names = (
+                ("merged_items", "merged_papers", "merged_prs")
+                if name == "merged_items"
+                else (name,)
+            )
+            for item in (item for key in names for item in (getattr(owner, key, None) or [])):
                 values = item.model_dump() if hasattr(item, "model_dump") else item
                 identity = next(
                     (
@@ -638,6 +644,9 @@ class ResearchController:
                 "verification_issues",
             )
         }
+        merged_items = self._collection("merged_items")
+        if merged_items:
+            extras["merged_items"] = merged_items
         if self._stop_reason in {"cancelled", "hard_time_limit"} or (
             self._stop_reason == "deadline" and retrieval.get("checking_mode") == "tiered_full"
         ):
@@ -738,6 +747,9 @@ class ResearchController:
                     }.values()
                 )
                 setattr(v2.appendices, name, extra[name])
+            _mount_merged_companions(
+                v2.paper_cards, v2.pr_cards, v2.appendices, self._collection("merged_items")
+            )
             for card in [*v2.appendices.secondary_papers, *v2.appendices.secondary_prs]:
                 source_id = getattr(card, "paper_id", getattr(card, "pr_id", None))
                 for ref in card.evidence_refs:
@@ -765,6 +777,12 @@ class ResearchController:
             v2.appendices.retrieval_coverage_summary = RetrievalCoverageSummary.model_validate(
                 values
             )
+            counts = v2.appendices.retrieval_coverage_summary
+            for source_type in ("paper", "pr"):
+                count = sum(item.source_type == source_type for item in v2.appendices.merged_items)
+                name = f"merged_{source_type}s_count"
+                if getattr(counts, name) is None and count:
+                    setattr(counts, name, count)
             v2.audience = self.channel
 
         def supplied(name):
@@ -790,6 +808,9 @@ class ResearchController:
             v2.pr_cards if v2 is not None else supplied("pr_cards"),
             retrieval,
             candidate,
+            merged_items=(
+                v2.appendices.merged_items if v2 is not None else self._collection("merged_items")
+            ),
         )
         if v2 is not None:
             counts = v2.appendices.retrieval_coverage_summary
@@ -798,6 +819,7 @@ class ResearchController:
                 or counts.dropped_shell_pr_count is not None
                 or statistics["direct_pr_total"] > len(v2.pr_cards)
                 or statistics["dropped_shell_pr_count"]
+                or any(item.source_type == "pr" for item in v2.appendices.merged_items)
             ):
                 counts.direct_pr_total = statistics["direct_pr_total"]
                 counts.dropped_shell_pr_count = statistics["dropped_shell_pr_count"]
@@ -856,6 +878,13 @@ class ResearchController:
                     "evidenceLevel": getattr(
                         card, "read_depth", getattr(card, "evidence_level", "unread")
                     ),
+                }
+            for item in v2.appendices.merged_items:
+                bindings[item.source_id] = {
+                    "id": item.source_id,
+                    "title": item.title,
+                    "url": item.url,
+                    "evidenceLevel": "merged_companion",
                 }
             for issue in v2.appendices.verification_issues:
                 binding = bindings.setdefault(

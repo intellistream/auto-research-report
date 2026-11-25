@@ -38,6 +38,7 @@ from sage_vllm_daily.topics.report_schema import (
     EngineeringRoadmap,
     EvidenceRef,
     ExcludedEvidenceItem,
+    MergedCompanionItem,
     PaperReadingCard,
     PRProgressCard,
     QueryPlan,
@@ -441,6 +442,330 @@ def report_for(case):
     return assemble_report_v2(QUERY, case.draft, **inputs(case))
 
 
+@pytest.fixture
+def v261_four_tiers(benchmark):
+    companions = [
+        MergedCompanionItem(
+            source_id=f"companion-{source_type}",
+            source_type=source_type,
+            title="Synthetic companion",
+            relation_note="该材料补充主卡机制的适用范围。",
+            merged_into=identity,
+        )
+        for source_type, identity in (
+            ("paper", benchmark.paper_cards[0].paper_id),
+            ("pr", benchmark.pr_cards[0].pr_id),
+        )
+    ]
+    benchmark.pr_cards[0].merged_companions = [companions[1], companions[1]]
+    return assemble_report_v2(
+        QUERY,
+        benchmark.draft,
+        **{
+            **inputs(benchmark),
+            "retrieval_coverage_summary": {
+                "checking_mode": "tiered_full",
+                "verification_complete": True,
+            },
+        },
+        appendices={"merged_items": [companions[0]]},
+        merged_items=[companions[0]],
+        secondary_papers=[
+            SecondaryPaperItem(
+                paper_id="supplement-paper",
+                title="FP8 32K v0.8 synthetic evaluation",
+                light_summary="通过分块减少长请求对短请求的等待干扰。",
+                triage_decision="supplement",
+            )
+        ],
+        excluded_papers=[
+            ExcludedEvidenceItem(
+                source_id="ledger-paper",
+                source_type="paper",
+                title="Synthetic unrelated paper",
+                reason_code="deterministic_prefilter",
+                reason="主题不属于本次范围。",
+            )
+        ],
+    )
+
+
+def test_v261_four_tiers_mount_deduplicate_and_validate(v261_four_tiers):
+    report = v261_four_tiers
+    assert report.delivery_gate.passed, report.delivery_gate
+    assert validate_v2_synthesis(report) == []
+    items = report.appendices.merged_items
+    assert {item.source_id for item in items} == {"companion-paper", "companion-pr"}
+    assert report.paper_cards[0].merged_companions == [items[0]]
+    assert report.pr_cards[0].merged_companions == [items[1]]
+    coverage = report.appendices.retrieval_coverage_summary
+    assert coverage.merged_papers_count == coverage.merged_prs_count == 1
+    assert coverage.paper_prefiltered_count == 1 and coverage.pr_prefiltered_count is None
+    index = build_synthesis_index(
+        report.paper_cards, report.pr_cards, merged_items=[*items, *items]
+    )
+    assert index["secondaryCoverage"]["mergedPapers"] == 1
+    assert index["secondaryCoverage"]["mergedPRs"] == 1
+    for entry in index["sourceCatalog"]:
+        if entry["sourceId"] in {item.merged_into for item in items}:
+            assert entry["mergedCompanionCount"] == 1
+        else:
+            assert "mergedCompanionCount" not in entry
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_v261_coverage_preserves_six_fields_and_explicit_zero(benchmark, explicit):
+    fields = dict(
+        pr_window_days=30,
+        pr_historical_backfill_used=False,
+        paper_prefiltered_count=0,
+        pr_prefiltered_count=0,
+        merged_papers_count=0,
+        merged_prs_count=0,
+    )
+    report = assemble_report_v2(
+        QUERY,
+        benchmark.draft,
+        **{
+            **inputs(benchmark),
+            "retrieval_coverage_summary": fields if explicit else {"checking_mode": "tiered_full"},
+        },
+        appendices={"retrieval_coverage_summary": {} if explicit else fields},
+        merged_items=[],
+        excluded_prs=[
+            dict(
+                source_id="prefiltered-pr",
+                source_type="pr",
+                title="Synthetic excluded change",
+                reason_code="deterministic_prefilter",
+                reason="不涉及本次问题。",
+            )
+        ],
+    )
+    actual = report.appendices.retrieval_coverage_summary
+    assert {name: getattr(actual, name) for name in fields} == fields
+    report = assemble_report_v2(
+        QUERY,
+        benchmark.draft,
+        **{**inputs(benchmark), "retrieval_coverage_summary": fields},
+        appendices={"retrieval_coverage_summary": {"pr_historical_backfill_used": True}},
+    )
+    assert report.appendices.retrieval_coverage_summary.pr_historical_backfill_used is True
+
+
+@pytest.mark.parametrize("supplied", [False, True])
+def test_v261_empty_merged_counts_only_backfill_when_explicit(benchmark, supplied):
+    report = assemble_report_v2(
+        QUERY,
+        benchmark.draft,
+        **{**inputs(benchmark), "retrieval_coverage_summary": {"checking_mode": "tiered_full"}},
+        **({"merged_items": []} if supplied else {}),
+    )
+    expected = 0 if supplied else None
+    assert report.appendices.retrieval_coverage_summary.merged_papers_count == expected
+    assert report.appendices.retrieval_coverage_summary.merged_prs_count == expected
+
+
+@pytest.mark.parametrize(
+    "defect,diagnostic",
+    [
+        ("orphan", "must bind"),
+        ("cross_type", "must bind"),
+        ("wrong_host", "invalid host binding"),
+        ("host_type", "invalid host binding"),
+        ("self", "itself"),
+        ("empty", "placeholder"),
+        ("path", "code noise"),
+        ("symbol", "code noise"),
+        ("code", "code noise"),
+        ("block", "internal block alias"),
+        ("core_overlap", "core/merged"),
+        ("secondary_overlap", "merged/secondary"),
+        ("excluded_overlap", "merged/excluded"),
+        ("main_id", "main prose references"),
+        ("main_ref", "main prose references"),
+        ("source_ids", "sourceIds"),
+    ],
+)
+def test_v261_invalid_merged_items_survive_and_are_rejected(v261_four_tiers, defect, diagnostic):
+    report = v261_four_tiers
+    item = report.appendices.merged_items[0]
+    if defect == "orphan":
+        item.merged_into = "missing-core-card"
+    elif defect == "cross_type":
+        item.merged_into = report.pr_cards[0].pr_id
+    elif defect == "wrong_host":
+        report.paper_cards[0].merged_companions[0].merged_into = report.paper_cards[1].paper_id
+    elif defect == "host_type":
+        report.pr_cards[0].merged_companions.append(item.model_copy(deep=True))
+    elif defect == "self":
+        item.merged_into = item.source_id
+    elif defect in {"empty", "path", "symbol", "code", "block"}:
+        item.relation_note = {
+            "empty": "",
+            "path": "修改 worker/model_runner.py 来改善执行。",
+            "symbol": "调用 execute_model 来改善执行。",
+            "code": "```python\npass\n```",
+            "block": "参见内部块 B003。",
+        }[defect]
+    elif defect.endswith("overlap"):
+        item.source_id = {
+            "core_overlap": report.paper_cards[0].paper_id,
+            "secondary_overlap": report.appendices.secondary_papers[0].paper_id,
+            "excluded_overlap": report.appendices.excluded_papers[0].source_id,
+        }[defect]
+    elif defect == "main_id":
+        report.executive_summary.direct_answer += f" [{item.source_id}]"
+    elif defect == "main_ref":
+        report.appendices.evidence_catalog.append(
+            EvidenceRef(
+                ref_id="ref-companion",
+                source_id=item.source_id,
+                section="relation",
+                quote_excerpt="Companion evidence.",
+            )
+        )
+        report.executive_summary.direct_answer += " [ref-companion]"
+    else:
+        report.engineering_roadmap.needs_porting_or_validation[0].source_ids.append(item.source_id)
+    rebuilt = assemble_report_v2(
+        report.query,
+        {name: getattr(report, name) for name in V2SynthesisDraft.model_fields},
+        query_plan=report.query_plan,
+        paper_cards=report.paper_cards,
+        pr_cards=report.pr_cards,
+        appendices=report.appendices,
+    )
+    assert item.source_id in {row.source_id for row in rebuilt.appendices.merged_items}
+    issues = validate_secondary_evidence(rebuilt)
+    assert any(diagnostic in issue for issue in issues), issues
+    if defect in {
+        "orphan",
+        "wrong_host",
+        "empty",
+        "core_overlap",
+        "secondary_overlap",
+        "excluded_overlap",
+    }:
+        assert "exhaustive_coverage_complete" in rebuilt.delivery_gate.failures
+
+
+@pytest.mark.parametrize("binding", ["citation", "source_ids"])
+def test_v261_ledger_never_enters_main_prose(v261_four_tiers, binding):
+    report = v261_four_tiers
+    excluded_id = report.appendices.excluded_papers[0].source_id
+    assert report.delivery_gate.passed
+    if binding == "citation":
+        report.executive_summary.direct_answer += f" [{excluded_id}]"
+    else:
+        report.executive_summary.decision_matrix[0].source_ids.append(excluded_id)
+    assert any("main prose references" in issue for issue in validate_secondary_evidence(report))
+
+
+@pytest.mark.parametrize("evidence_mode", ["title", "raw", "refs", "missing"])
+def test_v261_supplement_single_sentence_and_numbers(v261_four_tiers, evidence_mode):
+    report = v261_four_tiers
+    row = report.appendices.secondary_papers[0]
+    raw = {}
+    if evidence_mode in {"title", "raw"}:
+        row.light_summary = "在 FP8 和 32K 上下文配置下评估分块策略。"
+        if evidence_mode == "raw":
+            raw[row.paper_id] = "The evaluation compares chunked scheduling."
+    else:
+        row.light_summary = "延迟为 12 ms。"
+        if evidence_mode == "refs":
+            row.evidence_refs = [
+                EvidenceRef(
+                    ref_id="ref-supplement",
+                    source_id=row.paper_id,
+                    section="evaluation",
+                    quote_excerpt="Latency is 12 ms.",
+                )
+            ]
+        else:
+            row.title = ""
+    assert validate_secondary_evidence(report, raw) == []
+    if evidence_mode != "missing":
+        row.light_summary = "延迟为 99 ms。"
+        assert validate_secondary_evidence(report, raw)
+
+
+@pytest.mark.parametrize(
+    "claim", ["优化已合并主干。", "方案原生支持 Ascend。", "方案已在 Ascend 实测。"]
+)
+def test_v261_supplement_cannot_fabricate_status(v261_four_tiers, claim):
+    row = v261_four_tiers.appendices.secondary_papers[0]
+    row.light_summary = claim
+    assert any("unsupported" in issue for issue in validate_secondary_evidence(v261_four_tiers))
+
+
+def test_v261_reviewer_pack_compacts_small_four_tier_appendices(v261_four_tiers):
+    report = v261_four_tiers
+    original = serialize_report_v2(report)
+    assert verification._estimated_input_tokens(original) < 48000
+    pack = verification.build_reviewer_evidence_pack(report, {})
+    appendix = pack["candidate"]["appendices"]
+    assert set(appendix) == {"retrievalCoverageSummary", "secondaryCounts", "verificationIssues"}
+    assert appendix["secondaryCounts"]["mergedItems"] == 2
+    assert appendix["secondaryCounts"]["secondaryPapers"] == 1
+    assert appendix["secondaryCounts"]["excludedPapers"] == 1
+    assert "relationNote" not in json.dumps(pack)
+    assert serialize_report_v2(report) == original
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["secondary_papers", "secondary_prs", "excluded_papers", "excluded_prs", "merged_items"],
+)
+def test_v261_any_secondary_bucket_triggers_small_pack_compaction(v261_four_tiers, field):
+    report = v261_four_tiers
+    appendix = report.appendices
+    appendix.secondary_prs = [
+        SecondaryPRItem(
+            pr_id="supplement-pr",
+            repository="synthetic/project",
+            number=1,
+            title="Synthetic supplement",
+            light_summary="补充调度策略的适用边界。",
+        )
+    ]
+    appendix.excluded_prs = [
+        ExcludedEvidenceItem(
+            source_id="ledger-pr",
+            source_type="pr",
+            title="Synthetic ledger",
+            reason_code="deterministic_prefilter",
+            reason="不属于本次主题。",
+        )
+    ]
+    fields = (
+        "secondary_papers",
+        "secondary_prs",
+        "excluded_papers",
+        "excluded_prs",
+        "merged_items",
+    )
+    for name in fields:
+        if name != field:
+            setattr(appendix, name, [])
+    for card in [*report.paper_cards, *report.pr_cards]:
+        card.merged_companions = []
+    appendix.verification_issues = [
+        VerificationIssueItem(
+            source_id=f"failed-{index}", source_type="paper", stage="reading", reason="证据缺失。"
+        )
+        for index in range(25)
+    ]
+    assert verification._estimated_input_tokens(serialize_report_v2(report)) < 48000
+    pack = verification.build_reviewer_evidence_pack(report, {})
+    compressed = pack["candidate"]["appendices"]
+    alias = type(appendix).model_fields[field].alias
+    assert compressed["secondaryCounts"][alias] == len(getattr(appendix, field))
+    assert compressed["secondaryCounts"]["verificationIssues"] == 25
+    assert len(compressed["verificationIssues"]) == 20
+    assert not any(type(appendix).model_fields[name].alias in compressed for name in fields)
+
+
 def legacy_sources(case):
     """Actual legacy field spellings, with archived text for authoritative validation."""
     sources = []
@@ -592,7 +917,14 @@ def pipeline():
     clients = []
 
     def make(
-        case, *, routing=None, deadline=None, enable_polish=True, polish_mode="auto", **script
+        case,
+        *,
+        routing=None,
+        deadline=None,
+        enable_polish=True,
+        polish_mode="auto",
+        channel="human",
+        **script,
     ):
         wire = ScriptedHTTP(case.draft, **script)
         model = LLMClient(
@@ -611,6 +943,7 @@ def pipeline():
             routing=routing,
             enable_polish=enable_polish,
             polish_mode=polish_mode,
+            channel=channel,
             **inputs(case),
         )
         return SimpleNamespace(
@@ -625,6 +958,125 @@ def pipeline():
 def execute(run):
     result, receipt = agent_runtime.run_research_graph(run.controller, ["mixed prefill decode"])
     return result, receipt
+
+
+@pytest.mark.parametrize(
+    "channel,polish_mode,expected",
+    [
+        ("agent", "auto", ["draft_research"]),
+        ("human", "auto", ["draft_research", "review_research"]),
+        ("agent", "always", ["draft_research", "polish_research", "review_research"]),
+        ("human", "always", ["draft_research", "polish_research", "review_research"]),
+    ],
+)
+def test_v261_clean_draft_uses_real_review_route_finish_nodes(
+    benchmark, pipeline, channel, polish_mode, expected
+):
+    assert verification.v2_abstraction_warnings(report_for(benchmark)) == []
+    run = pipeline(benchmark, channel=channel, polish_mode=polish_mode)
+    result, runtime = execute(run)
+    assert result["synthesisStatus"] == "generated"
+    assert [call["stage"] for call in run.wire.calls] == expected
+    for node in ("DraftResearch", "ReviewResearch", "RouteResearch", "FinishResearch"):
+        assert runtime["visits"][node] == 1
+    review = result["researchSynthesis"]["review"]
+    assert review["approved"] and not review["issues"]
+    if channel == "agent" and polish_mode == "auto":
+        assert review["reviewType"] == "deterministic_fast_path" and review["fastPath"] is True
+        assert review["deterministicIssues"] == review["abstractionWarnings"] == []
+        assert review["deliveryGate"]["passed"]
+        assert all(review[key] for key in APPROVAL if key not in {"approved", "issues"})
+    else:
+        assert not review.get("fastPath")
+
+
+@pytest.mark.parametrize("defect", ["numeric", "abstraction", "gate"])
+def test_v261_agent_defects_fall_back_to_revision_and_independent_review(
+    benchmark, pipeline, defect
+):
+    repaired = benchmark.draft.model_dump(by_alias=True)
+    if defect == "numeric":
+        benchmark.draft.executive_summary.direct_answer = "延迟降低 99%。"
+    elif defect == "gate":
+        benchmark.draft.engineering_roadmap = EngineeringRoadmap()
+    else:
+        benchmark.paper_cards[0].method.key_idea = "采用分块策略协调长短请求。" * 20
+    run = pipeline(
+        benchmark,
+        channel="agent",
+        revision=repaired,
+        reviews=[REJECTION, APPROVAL] if defect == "abstraction" else [APPROVAL],
+    )
+    result, runtime = execute(run)
+    expected = ["draft_research", "revise_research", "review_research"]
+    if defect == "abstraction":
+        expected.insert(1, "review_research")
+        assert run.wire.calls[1]["payload"]["abstractionWarnings"]
+    assert [call["stage"] for call in run.wire.calls] == expected
+    assert runtime["visits"]["ReviseResearch"] == 1
+    assert runtime["visits"].get("PolishResearch", 0) == 0
+    assert result["synthesisStatus"] == "generated"
+    assert not result["researchSynthesis"]["review"].get("fastPath")
+
+
+@pytest.mark.parametrize("defect", ["numeric", "abstraction", "gate", "empty_summary"])
+def test_v261_explicit_fast_path_still_rechecks_every_guard(benchmark, pipeline, defect):
+    run = pipeline(benchmark)
+    report = report_for(benchmark)
+    if defect == "numeric":
+        report.executive_summary.direct_answer = "延迟降低 99%。"
+    elif defect == "abstraction":
+        report.paper_cards[0].method.key_idea = "采用分块策略协调长短请求。" * 20
+    elif defect == "empty_summary":
+        report.executive_summary.direct_answer = ""
+    else:
+        report.engineering_roadmap = EngineeringRoadmap()
+    review = review_v2_synthesis(QUERY, report, model=run.model, fast_path=True)
+    assert [call["stage"] for call in run.wire.calls] == ["review_research"]
+    assert not review.get("fastPath")
+    if defect != "abstraction":
+        assert not review["approved"]
+
+
+def test_v261_agent_editorial_rejection_uses_revision_not_polish(benchmark, pipeline):
+    benchmark.paper_cards[0].method.key_idea = "采用分块策略协调长短请求。" * 20
+    rejection = {
+        **APPROVAL,
+        "approved": False,
+        "issues": [
+            {
+                "kind": "prose_quality",
+                "fieldPath": "executiveSummary.directAnswer",
+                "reason": "精简摘要。",
+                "sourceIds": [],
+            }
+        ],
+    }
+    run = pipeline(benchmark, channel="agent", reviews=[rejection, APPROVAL])
+    result, runtime = execute(run)
+    assert result["synthesisStatus"] == "generated"
+    assert [call["stage"] for call in run.wire.calls] == [
+        "draft_research",
+        "review_research",
+        "revise_research",
+        "review_research",
+    ]
+    assert runtime["visits"].get("PolishResearch", 0) == 0
+
+
+def test_v261_exhaustive_coverage_only_still_gets_initial_review(benchmark, pipeline):
+    benchmark.retrieval_coverage_summary.checking_mode = "tiered_full"
+    benchmark.retrieval_coverage_summary.verification_complete = False
+    run = pipeline(benchmark, channel="agent")
+    result, runtime = execute(run)
+    assert [call["stage"] for call in run.wire.calls] == [
+        "draft_research",
+        "review_research",
+        "revise_research",
+        "review_research",
+    ]
+    assert runtime["visits"]["ReviewResearch"] == 2
+    assert result["synthesisStatus"] == "needs_review"
 
 
 class ScriptedController:
@@ -790,8 +1242,8 @@ def test_a_guard_redirect_and_immutable_packet_are_observable():
     [
         ("fast", "glm-5.3-flash", "chat-completions", 3072),
         ("reader", "glm-5.3", "chat-completions", 6144),
-        ("writer", "qwen4-max", "messages", 16384),
-        ("review", "glm-5.3", "chat-completions", 4096),
+        ("writer", "glm-5.3", "chat-completions", 16384),
+        ("review", "glm-5.3-flash", "chat-completions", 4096),
     ],
 )
 def test_b_four_real_routing_slots(tier, name, protocol, tokens):
@@ -819,15 +1271,15 @@ def test_b_writer_polish_revision_and_independent_review_use_actual_slot_request
     ]
     for call in run.wire.calls:
         if call["stage"] == "review_research":
-            assert call["body"]["model"] == "glm-5.3"
+            assert call["body"]["model"] == "glm-5.3-flash"
             assert call["url"].endswith("/openai/v1/chat/completions")
             assert call["body"]["max_tokens"] == 4096
         else:
-            assert call["body"]["model"] == "qwen4-max"
-            assert call["url"].endswith("/anthropic/v1/messages")
+            assert call["body"]["model"] == "glm-5.3"
+            assert call["url"].endswith("/openai/v1/chat/completions")
             assert call["body"]["max_tokens"] == 10000
     receipt = result["researchSynthesis"]
-    assert (receipt["writerModel"], receipt["reviewModel"]) == ("qwen4-max", "glm-5.3")
+    assert (receipt["writerModel"], receipt["reviewModel"]) == ("glm-5.3", "glm-5.3-flash")
     assert receipt["evidenceScope"] == "fulltext-papers-and-pr-evidence"
     assert receipt["status"] == "approved"
     revision = next(c for c in run.wire.calls if c["stage"] == "revise_research")
@@ -837,7 +1289,11 @@ def test_b_writer_polish_revision_and_independent_review_use_actual_slot_request
 
 @pytest.mark.parametrize("status", [429, 500])
 @pytest.mark.parametrize("stage", ["draft_research", "polish_research", "revise_research"])
-def test_b_cross_protocol_fallback_completes_each_writer_stage(benchmark, pipeline, status, stage):
+def test_b_cross_protocol_fallback_completes_each_writer_stage(
+    benchmark, pipeline, monkeypatch, status, stage
+):
+    monkeypatch.setenv("RESEARCH_WRITER_MODEL", "qwen4-max")
+    monkeypatch.setenv("RESEARCH_WRITER_FALLBACK_MODEL", "glm-5.3")
     reviews = [REJECTION, APPROVAL] if stage == "revise_research" else [APPROVAL]
     run = pipeline(
         benchmark,
@@ -860,7 +1316,7 @@ def test_b_cross_protocol_fallback_completes_each_writer_stage(benchmark, pipeli
     assert stage_receipt["model"] == "glm-5.3"
     if stage != "draft_research":
         assert result["researchSynthesis"]["writerModel"] == "glm-5.3"
-    assert result["researchSynthesis"]["reviewModel"] == "glm-5.3"
+    assert result["researchSynthesis"]["reviewModel"] == "glm-5.3-flash"
     assert result["synthesisStatus"] == "generated" and result["deliveryGate"]["passed"] is True
     assert "WaitModel" not in runtime["nodes"]
     assert KEY not in json.dumps(result)
@@ -908,7 +1364,7 @@ def test_a_429_wait_yields_to_sage_every_five_seconds_and_reuses_budget(
     monkeypatch.setattr(reader_session, "sleep", clock.sleep)
     routing = ResearchModelRouting.from_env("opencode-go")
     routing = replace(routing, writer=replace(routing.writer, fallback_model=None))
-    name = "glm-5.3" if stage == "review_research" else "qwen4-max"
+    name = "glm-5.3-flash" if stage == "review_research" else "glm-5.3"
     run = pipeline(
         benchmark,
         routing=routing,
@@ -945,7 +1401,7 @@ def test_a_wait_that_cannot_fit_budget_terminates_without_sleep(
     run = pipeline(
         benchmark,
         deadline=VirtualDeadline(clock),
-        failures={("review_research", "glm-5.3"): [(429, delay)]},
+        failures={("review_research", "glm-5.3-flash"): [(429, delay)]},
     )
     result, runtime = execute(run)
     assert clock.sleeps == [] and "WaitModel" not in runtime["nodes"]
@@ -961,7 +1417,7 @@ def test_a_repeated_429_stops_after_two_retries(benchmark, pipeline, monkeypatch
     run = pipeline(
         benchmark,
         deadline=VirtualDeadline(clock),
-        failures={("review_research", "glm-5.3"): [(429, 0)] * 3},
+        failures={("review_research", "glm-5.3-flash"): [(429, 0)] * 3},
     )
     result, runtime = execute(run)
     assert runtime["visits"]["WaitModel"] == 2
@@ -1303,8 +1759,9 @@ def test_e_all_seven_delivery_checks_recompute_instead_of_trusting_claimed_pass(
 
 
 @pytest.mark.parametrize("defect", ["anti_pseudo_taxonomy", "ascend_coverage_when_requested"])
+@pytest.mark.parametrize("polish_mode", ["auto", "always"])
 def test_e_one_targeted_gate_revision_receives_name_detail_and_can_pass(
-    benchmark, pipeline, defect
+    benchmark, pipeline, defect, polish_mode
 ):
     repaired = benchmark.draft.model_dump(by_alias=True)
     broken = report_for(benchmark)
@@ -1312,15 +1769,22 @@ def test_e_one_targeted_gate_revision_receives_name_detail_and_can_pass(
     benchmark.draft = V2SynthesisDraft.model_validate(
         {name: getattr(broken, name) for name in V2SynthesisDraft.model_fields}
     )
-    run = pipeline(benchmark, revision=repaired)
+    run = pipeline(benchmark, revision=repaired, polish_mode=polish_mode)
     result, runtime = execute(run)
     revision = next(call for call in run.wire.calls if call["stage"] == "revise_research")
     checks = revision["payload"]["failedDeliveryGateChecks"]
     assert any(
         check["name"] == defect and check["detail"] and check["passed"] is False for check in checks
     )
-    assert revision["payload"]["reviewIssues"]
-    assert runtime["visits"]["ReviseResearch"] == 1 and runtime["visits"]["ReviewResearch"] == 2
+    assert bool(revision["payload"]["reviewIssues"]) == (polish_mode == "always")
+    assert runtime["visits"]["ReviseResearch"] == 1
+    assert runtime["visits"]["ReviewResearch"] == (2 if polish_mode == "always" else 1)
+    if polish_mode == "auto":
+        assert [call["stage"] for call in run.wire.calls] == [
+            "draft_research",
+            "revise_research",
+            "review_research",
+        ]
     assert result["deliveryGate"]["passed"] is True and result["deliveryGate"]["failures"] == []
     assert len(result["deliveryGate"]["checks"]) == 7
     assert result["synthesisStatus"] == "generated"
@@ -1449,7 +1913,7 @@ def test_f_controller_prepares_v2_from_upstream_owners_and_aliases(
     for name, value in inputs(benchmark).items():
         assert getattr(controller.reader, name) == value
     assert controller.reader._writer.config.model == "qwen3.8-max"
-    assert controller.reader._reviewer.config.model == "glm-5.3"
+    assert controller.reader._reviewer.config.model == routing.review.model
 
 
 def test_f_controller_merges_overlapping_coverage_without_double_counting(benchmark):
@@ -1661,7 +2125,7 @@ def test_e5_local_writer_timeout_uses_global_deadline_and_independent_fallback(
 
     def timeout_primary(self, request):
         payload = json.loads(request.content)
-        if payload["model"] == "qwen4-max":
+        if payload["model"] == "glm-5.3":
             clock.now += request.extensions["timeout"]["read"] + 0.01
             raise httpx.ReadTimeout("Synthetic local stage timeout", request=request)
         return original_wire(self, request)
@@ -1681,13 +2145,13 @@ def test_e5_local_writer_timeout_uses_global_deadline_and_independent_fallback(
     assert ResearchReportV2.model_validate(result["reportV2"]).delivery_gate.passed
     stage = run.session.receipt["stages"][0]
     assert (stage["model"], stage["fallbackUsed"], stage["fallbackFrom"]) == (
-        "glm-5.3",
+        "glm-5.3-flash",
         True,
-        "qwen4-max",
+        "glm-5.3",
     )
     assert stage["fallbackReason"] == "timeout"
     records = [row for row in run.model.trace.records if row["kind"] == "llm"]
-    assert [row["model"] for row in records[:2]] == ["qwen4-max", "glm-5.3"]
+    assert [row["model"] for row in records[:2]] == ["glm-5.3", "glm-5.3-flash"]
     assert records[1]["fallback_used"] and records[1]["fallback_reason"] == "timeout"
     assert run.wire.calls[0]["url"].endswith("/openai/v1/chat/completions")
 
@@ -1697,8 +2161,8 @@ def test_e5_revision_without_a_draft_requests_full_writer_schema(benchmark, pipe
         benchmark,
         enable_polish=False,
         failures={
-            ("draft_research", "qwen4-max"): [(500, 0)],
             ("draft_research", "glm-5.3"): [(500, 0)],
+            ("draft_research", "glm-5.3-flash"): [(500, 0)],
         },
     )
     result, runtime = execute(run)
@@ -1707,7 +2171,7 @@ def test_e5_revision_without_a_draft_requests_full_writer_schema(benchmark, pipe
     retry = calls[-1]
     assert retry["payload"]["previousDraft"] is None
     assert retry["payload"]["diagnostics"][0]["stage"] == "draft_research"
-    schema = json.loads(retry["body"]["system"].split("Final JSON schema:\n", 1)[1])
+    schema = json.loads(retry["body"]["messages"][0]["content"].split("Final JSON schema:\n", 1)[1])
     assert schema["title"] == "V2SynthesisDraft"
     assert runtime["visits"]["ReviseResearch"] == 1
     assert result["synthesisStatus"] == "generated" and result["reportV2"]["routeChapters"]
@@ -1719,8 +2183,8 @@ def test_e5_both_models_fail_with_explicit_missing_v2_gate(benchmark, pipeline):
         benchmark,
         enable_polish=False,
         failures={
-            ("draft_research", "qwen4-max"): [(500, 0)] * 2,
             ("draft_research", "glm-5.3"): [(500, 0)] * 2,
+            ("draft_research", "glm-5.3-flash"): [(500, 0)] * 2,
         },
     )
     overview, runtime = execute(run)
@@ -1766,7 +2230,7 @@ def test_e4_only_direct_prs_call_llm_with_ascend_first(monkeypatch, non_direct_o
 
     def respond(request):
         payload = json.loads(request.content)
-        assert payload["model"] == "glm-5.3"
+        assert payload["model"] == "glm-5.3-flash"
         ids = task(payload)["requiredPRIds"]
         calls.extend(ids)
         return reply(
@@ -2033,7 +2497,7 @@ def test_r3_truncation_recovers_with_compact_payload_and_available_fallback(
             routing.writer,
             max_tokens=20000,
             fallback_max_tokens=8192,
-            fallback_model="glm-5.3" if fallback_available else None,
+            fallback_model="glm-5.3-flash" if fallback_available else None,
         ),
     )
     benchmark.paper_cards[0].method.concrete_design = "冗长描述。" * 500
@@ -2043,8 +2507,8 @@ def test_r3_truncation_recovers_with_compact_payload_and_available_fallback(
         routing=routing,
         enable_polish=False,
         failures={
-            ("draft_research", "qwen4-max"): [("truncated", 0)],
-            ("draft_research", "glm-5.3"): [("truncated", 0)] if fallback_available else [],
+            ("draft_research", "glm-5.3"): [("truncated", 0)],
+            ("draft_research", "glm-5.3-flash"): [("truncated", 0)] if fallback_available else [],
         },
     )
     original = run.session._payload()
@@ -2087,13 +2551,17 @@ def test_r3_truncation_recovers_with_compact_payload_and_available_fallback(
         row for row in run.session.receipt["stages"] if row["action"] == "revise_research"
     )
     assert record["compactMode"] is True
-    assert record["writerModel"] == ("glm-5.3" if fallback_available else "qwen4-max")
+    assert record["writerModel"] == ("glm-5.3-flash" if fallback_available else "glm-5.3")
     assert run.session.receipt["stages"][0]["diagnostic"]["code"] == "model_output_truncated"
     if fallback_available:
-        assert [call["body"]["model"] for call in calls] == ["qwen4-max", "glm-5.3", "glm-5.3"]
+        assert [call["body"]["model"] for call in calls] == [
+            "glm-5.3",
+            "glm-5.3-flash",
+            "glm-5.3-flash",
+        ]
         assert calls[-1]["body"]["max_tokens"] == 10000
         assert record["fallbackReason"] == "output_truncated"
-        assert record["fallbackFrom"] == "qwen4-max"
+        assert record["fallbackFrom"] == "glm-5.3"
     else:
         assert calls[-1]["body"]["max_tokens"] == 10000
     assert calls[-1]["payload"] != calls[0]["payload"]

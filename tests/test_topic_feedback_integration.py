@@ -66,6 +66,122 @@ def test_v26_controller_coverage_merge_is_type_safe_and_conservative():
     assert merged["stop_reason"] == "cancelled"
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_v261_controller_merges_all_six_coverage_fields(reverse):
+    summaries = [
+        RetrievalCoverageSummary(
+            pr_window_days=7,
+            pr_historical_backfill_used=False,
+            paper_prefiltered_count=0,
+            pr_prefiltered_count=2,
+            merged_papers_count=1,
+            merged_prs_count=0,
+        ),
+        dict(
+            prWindowDays=30,
+            prHistoricalBackfillUsed=True,
+            paperPrefilteredCount=3,
+            prPrefilteredCount=0,
+            mergedPapersCount=0,
+            mergedPrsCount=4,
+        ),
+    ]
+    if reverse:
+        summaries.reverse()
+    result = _merge_retrieval_coverage(*summaries)
+    expected = dict(
+        pr_window_days=30,
+        pr_historical_backfill_used=True,
+        paper_prefiltered_count=3,
+        pr_prefiltered_count=2,
+        merged_papers_count=1,
+        merged_prs_count=4,
+    )
+    assert {name: result[name] for name in expected} == expected
+    assert type(result["pr_historical_backfill_used"]) is bool
+    assert all(
+        type(result[name]) is int for name in expected if name != "pr_historical_backfill_used"
+    )
+
+
+@pytest.mark.parametrize(
+    "owner,attribute",
+    [("workflow", "merged_items"), ("paper", "merged_papers"), ("pr", "merged_prs")],
+)
+def test_v261_controller_prepare_combine_mounts_companions_and_excludes_shells(owner, attribute):
+    from test_topic_reader_session import QUERY, _v26_reader, draft
+
+    from sage_vllm_daily.topics.report_schema import ReportAppendices, ResearchReportV2
+
+    controller = _v26_controller()
+    original = _v26_reader(1)
+    controller.workflow.query = QUERY
+    controller.paper = SimpleNamespace(paper_cards=[])
+    controller.pr.pr_cards = original.pr_cards
+    primary_id = original.pr_cards[0].pr_id
+    first = dict(
+        source_id="owner-companion",
+        source_type="pr",
+        title="Owner companion",
+        merged_into=primary_id,
+        relation_note="该材料补充主卡机制。",
+    )
+    second = {**first, "source_id": "card-companion"}
+    setattr(getattr(controller, owner), attribute, [first, first])
+    original.pr_cards[0].merged_companions = ReportAppendices.model_validate(
+        {"merged_items": [second, second]}
+    ).merged_items
+    fields = dict(
+        checking_mode="tiered_full",
+        verification_complete=True,
+        pr_window_days=30,
+        pr_historical_backfill_used=False,
+        paper_prefiltered_count=0,
+        pr_prefiltered_count=0,
+        merged_papers_count=0,
+        merged_prs_count=2,
+    )
+    controller.workflow.retrieval_coverage_summary = RetrievalCoverageSummary(**fields)
+    controller.paper.retrieval_coverage_summary = {"prHistoricalBackfillUsed": True}
+    controller.pr.result = {}
+    assert controller._prepare_research() == "draft_research"
+    reader = controller.reader
+    assert [item.source_id for item in reader.merged_items] == [first["source_id"]]
+    expected = {**fields, "pr_historical_backfill_used": True}
+    assert {name: getattr(reader.retrieval_coverage_summary, name) for name in expected} == expected
+    reader._adopt(research_agent.V2SynthesisDraft.model_validate(draft([primary_id])))
+    # A late owner update and a card-only item must both survive final combination.
+    late = {**first, "source_id": "late-companion"}
+    controller.workflow.merged_items = [first, late]
+    progress = [
+        {
+            "sourceId": item["source_id"],
+            "relevance": "direct",
+            "cardStatus": "pending",
+            "triageDecision": "merge",
+        }
+        for item in (first, second, late)
+    ]
+    combined = controller._combine(
+        {"prProgress": progress, "prCoverage": {"direct": 4, "pending": 3, "summarized": 1}}, {}
+    )
+    report = ResearchReportV2.model_validate(combined["reportV2"])
+    identities = {first["source_id"], second["source_id"], late["source_id"]}
+    assert {item.source_id for item in report.appendices.merged_items} == identities
+    assert {item.source_id for item in report.pr_cards[0].merged_companions} == identities
+    assert len(report.pr_cards[0].merged_companions) == 3
+    assert {
+        name: getattr(report.appendices.retrieval_coverage_summary, name) for name in expected
+    } == expected
+    assert combined["deliveryGate"]["shellPrRatio"] == 0
+    assert report.appendices.retrieval_coverage_summary.direct_pr_total == 1
+    assert all(
+        row["evidenceLevel"] == "merged_companion"
+        for row in combined["references"]
+        if row["id"] in identities
+    )
+
+
 def test_v26_controller_dynamic_pr_budget_graph_steps_and_fixed_limit():
     events = []
     controller = _v26_controller(on_progress=events.append)

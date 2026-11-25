@@ -17,6 +17,7 @@ from .report_schema import (
     EngineeringRoadmap,
     ExcludedEvidenceItem,
     ExecutiveSummary,
+    MergedCompanionItem,
     PaperReadingCard,
     PRProgressCard,
     QueryPlan,
@@ -317,6 +318,7 @@ def build_synthesis_index(
     secondary_prs=(),
     excluded_papers=(),
     excluded_prs=(),
+    merged_items=(),
     unread_paper_index=(),
     max_tokens=WRITER_INPUT_TOKEN_BUDGET,
 ):
@@ -343,7 +345,19 @@ def build_synthesis_index(
             "ascendApplicability": "unverified" if paper else card.ascend_applicability,
             "routeId": card.route_id,
         }
+        if card.merged_companions:
+            catalog[source_id]["mergedCompanionCount"] = len(
+                {item.source_id for item in card.merged_companions}
+            )
         routes.setdefault(card.route_id, []).append(source_id)
+    merged = {
+        item.source_id: item
+        for value in [
+            *(merged_items or ()),
+            *(item for card in [*papers, *prs] for item in card.merged_companions),
+        ]
+        for item in [MergedCompanionItem.model_validate(value)]
+    }
     index = {
         "sourceCatalog": list(catalog.values()),
         "coreSummaries": [],
@@ -354,6 +368,8 @@ def build_synthesis_index(
             "excludedPapers": len(excluded_papers or ()),
             "excludedPRs": len(excluded_prs or ()),
             "unreadPapers": len(unread_paper_index or ()),
+            "mergedPapers": sum(item.source_type == "paper" for item in merged.values()),
+            "mergedPRs": sum(item.source_type == "pr" for item in merged.values()),
             "scope": "仅核心来源用于主文；次要轻摘要和排除审计由程序写入附录。",
         },
     }
@@ -493,6 +509,37 @@ def _merge_primary_routes(draft, core_ids):
         remaining = max(0, remaining - len(kept))
 
 
+def _mount_merged_companions(papers, prs, appendix, merged_items=()):
+    """Mirror companions while retaining orphaned or incorrectly hosted bindings."""
+    merged = {
+        item.source_id: item
+        for value in [*appendix.merged_items, *(merged_items or ())]
+        for item in [MergedCompanionItem.model_validate(value).model_copy(deep=True)]
+    }
+    hosts = {}
+    for source_type, cards, identity in (
+        ("paper", papers, "paper_id"),
+        ("pr", prs, "pr_id"),
+    ):
+        for card in cards:
+            companions = {
+                item.source_id: item
+                for value in card.merged_companions
+                for item in [MergedCompanionItem.model_validate(value).model_copy(deep=True)]
+            }
+            card.merged_companions = list(companions.values())
+            hosts[source_type, getattr(card, identity)] = (card, companions)
+            for item in companions.values():
+                merged.setdefault(item.source_id, item)
+    for item in merged.values():
+        host = hosts.get((item.source_type, item.merged_into))
+        if host is not None:
+            card, companions = host
+            companions.setdefault(item.source_id, item)
+            card.merged_companions = list(companions.values())
+    appendix.merged_items = list(merged.values())
+
+
 def assemble_report_v2(
     query,
     draft,
@@ -510,6 +557,7 @@ def assemble_report_v2(
     excluded_papers=None,
     excluded_prs=None,
     verification_issues=None,
+    merged_items=None,
 ) -> ResearchReportV2:
     """Bind cards without inventing taxonomy or changing source-authored evidence."""
     draft = V2SynthesisDraft.model_validate(draft).model_copy(deep=True)
@@ -581,6 +629,7 @@ def assemble_report_v2(
             excluded_papers,
             excluded_prs,
             verification_issues,
+            merged_items,
         )
     )
     for name, values, schema, identity in (
@@ -596,6 +645,8 @@ def assemble_report_v2(
         ]
         setattr(appendix, name, list({getattr(row, identity): row for row in rows}.values()))
         v26_supplied |= bool(rows)
+    _mount_merged_companions(papers, prs, appendix, merged_items)
+    v26_supplied |= bool(appendix.merged_items)
     all_cards = [*papers, *prs, *appendix.secondary_papers, *appendix.secondary_prs]
     unread = [
         *appendix.unread_paper_index,
@@ -632,6 +683,20 @@ def assemble_report_v2(
                 field,
                 max(getattr(coverage, field), getattr(appendix.retrieval_coverage_summary, field)),
             )
+        for field in (
+            "pr_window_days",
+            "pr_historical_backfill_used",
+            "paper_prefiltered_count",
+            "pr_prefiltered_count",
+            "merged_papers_count",
+            "merged_prs_count",
+        ):
+            previous = getattr(appendix.retrieval_coverage_summary, field)
+            value = getattr(coverage, field)
+            if field == "pr_historical_backfill_used" and previous is not None:
+                setattr(coverage, field, bool(previous or value))
+            elif value is None:
+                setattr(coverage, field, previous)
         appendix.retrieval_coverage_summary = coverage
     appendix.retrieval_coverage_summary.fulltext_read_count = len(
         {card.paper_id for card in papers if card.read_depth == "fulltext"}
@@ -656,6 +721,18 @@ def assemble_report_v2(
         }.items():
             if getattr(coverage, name) is None:
                 setattr(coverage, name, count)
+        for source_type, excluded in (
+            ("paper", appendix.excluded_papers),
+            ("pr", appendix.excluded_prs),
+        ):
+            merged_count = sum(item.source_type == source_type for item in appendix.merged_items)
+            name = f"merged_{source_type}s_count"
+            if getattr(coverage, name) is None and (merged_count or merged_items is not None):
+                setattr(coverage, name, merged_count)
+            prefiltered = sum(item.reason_code == "deterministic_prefilter" for item in excluded)
+            name = f"{source_type}_prefiltered_count"
+            if getattr(coverage, name) is None and prefiltered:
+                setattr(coverage, name, prefiltered)
     report = ResearchReportV2(
         report_contract_revision=report_contract_revision
         if report_contract_revision is not None

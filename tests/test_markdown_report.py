@@ -1,4 +1,4 @@
-"""Offline contracts for deterministic, uncapped agent Markdown and V2.6 fixtures."""
+"""Offline contracts for deterministic, slim agent Markdown and V2.6.1 fixtures."""
 
 import json
 import re
@@ -14,6 +14,7 @@ from sage_vllm_daily.topics.report_schema import (
     REPORT_CONTRACT_REVISION,
     EvidenceRef,
     ExcludedEvidenceItem,
+    MergedCompanionItem,
     ResearchReportV2,
     RetrievalCoverageSummary,
     SecondaryPaperItem,
@@ -29,9 +30,9 @@ SECTIONS = (
     "2. Problem Framing, Core Bottlenecks & Taxonomy",
     "3. Per-Route Deep Analysis",
     "4. vLLM & Ascend Engineering Roadmap & Open Gaps",
-    "5. Secondary / Low-Relevance Verified Evidence",
-    "6. Evidence Provenance Catalog",
-    "7. Exclusion Audit Trail & Unresolved Evidence",
+    "5. Supplementary References (Compact 1-Row Table)",
+    "6. Evidence Provenance Summary",
+    "7. Funnel Exclusion Totals & Unresolved Verification Failures",
     "8. Retrieval Coverage & Delivery Gate Details",
 )
 BRACKET_PAIRS = (("（", "）"), ("(", ")"), ("【", "】"), ("[", "]"))
@@ -45,6 +46,8 @@ def make_v26_report(
     secondary_prs=3,
     excluded_papers=6,
     excluded_prs=4,
+    merged_papers=2,
+    merged_prs=2,
     routes=2,
 ):
     """Build real typed fixtures shared by the two renderer test modules only."""
@@ -56,7 +59,7 @@ def make_v26_report(
             source_id=source_id,
             section="Controlled evaluation",
             quote_excerpt=(
-                "A fixed synthetic request trace records the scheduling boundary under "
+                f"{source_id}-RAW-QUOTE: A fixed synthetic request trace records the scheduling boundary under "
                 "explicit hardware assumptions, with observations "
                 + " ".join(f"sample{index:02d}" for index in range(36))
                 + f" （固定负载）(fixed trace)【核查】[checked] {source_id}-QUOTE-TAIL-END."
@@ -154,6 +157,10 @@ def make_v26_report(
             route_id=chapters[index % routes]["route_id"],
             check_scope="abstract" if index % 2 == 0 else "fulltext_excerpt",
             check_status="verified",
+            triage_decision="supplement",
+            impact="Background context for scheduler latency.",
+            support="Checked against the declared paper scope.",
+            novelty="Related mechanism with limited additional evidence.",
             relevance_reason="Provides background on the scheduling boundary.",
             light_summary=light_summary("PAPER", index),
             evidence_refs=evidence(f"secondary-paper-{index:02d}"),
@@ -169,6 +176,10 @@ def make_v26_report(
             route_id=chapters[index % routes]["route_id"],
             check_scope="pr_body" if index % 2 == 0 else "metadata",
             check_status="verified",
+            triage_decision="supplement",
+            impact="Related scheduler interface behavior.",
+            support="Checked against the declared PR scope.",
+            novelty="An adjacent implementation worth tracking.",
             relevance_reason="Provides a related scheduler interface example.",
             light_summary=light_summary("PR", index),
             evidence_refs=evidence(f"secondary-pr-{index:02d}"),
@@ -190,13 +201,32 @@ def make_v26_report(
             for index in range(count)
         ]
 
+    merged_items = []
+    for kind, cards, count in (("paper", papers, merged_papers), ("pr", prs, merged_prs)):
+        for index in range(count):
+            card = cards[index % len(cards)]
+            companion = MergedCompanionItem(
+                source_id=f"merged-{kind}-{index:02d}",
+                source_type=kind,
+                title=f"MERGED-{kind.upper()}-{index:02d}-END",
+                repository="synthetic-vllm" if kind == "pr" else None,
+                number=43000 + index if kind == "pr" else None,
+                relation_note="Same scheduling mechanism under fixed arrivals.",
+                merged_into=card[f"{kind}_id"],
+            )
+            card.setdefault("merged_companions", []).append(companion)
+            # The same record in both locations must render only once on its host card.
+            merged_items.append(companion)
+
+    paper_candidates = core_papers + merged_papers + secondary_papers + excluded_papers + 1 + 5
+    pr_candidates = core_prs + merged_prs + secondary_prs + excluded_prs + 1 + 7
     coverage = RetrievalCoverageSummary(
-        academic_classic_fetched=core_papers + secondary_papers + excluded_papers + 1,
+        academic_classic_fetched=paper_candidates,
         academic_recent_fetched=7,
         accepted_venue_papers=2,
         ccf_a_papers_read=0,
-        vllm_historical_fetched=core_prs + secondary_prs + excluded_prs + 1,
-        vllm_recent_fetched=9,
+        vllm_historical_fetched=0,
+        vllm_recent_fetched=pr_candidates,
         ascend_fetched=11,
         daily_corpus_hits=13,
         fulltext_read_count=core_papers,
@@ -206,19 +236,25 @@ def make_v26_report(
         checking_mode="tiered_full",
         uncapped_mode=True,
         verification_complete=True,
-        paper_candidates_total=core_papers + secondary_papers + excluded_papers + 1,
+        paper_candidates_total=paper_candidates,
         # Each extra core candidate is accounted for by a typed verification issue below.
         core_papers_total=core_papers + 1,
         core_papers_read=core_papers,
         secondary_papers_total=secondary_papers,
         secondary_papers_verified=secondary_papers,
         excluded_papers_count=excluded_papers,
-        pr_candidates_total=core_prs + secondary_prs + excluded_prs + 1,
+        pr_candidates_total=pr_candidates,
         core_prs_total=core_prs + 1,
         core_prs_carded=core_prs,
         secondary_prs_total=secondary_prs,
         secondary_prs_verified=secondary_prs,
         excluded_prs_count=excluded_prs,
+        pr_window_days=30,
+        pr_historical_backfill_used=False,
+        paper_prefiltered_count=5,
+        pr_prefiltered_count=7,
+        merged_papers_count=merged_papers,
+        merged_prs_count=merged_prs,
         budget_seconds_allocated=900.0,
         budget_seconds_used=123.5,
         max_graph_steps_allocated=400,
@@ -279,6 +315,7 @@ def make_v26_report(
             ]
         },
         appendices={
+            "merged_items": merged_items,
             "evidence_catalog": catalog,
             "retrieval_coverage_summary": coverage,
             "secondary_papers": secondary_paper_items,
@@ -309,6 +346,38 @@ def make_v26_report(
         check.name == "exhaustive_coverage_complete" and check.passed
         for check in model.delivery_gate.checks
     )
+    return model
+
+
+def make_v261_realistic_report():
+    """A normal report with a deliberately much larger JSON-only audit ledger."""
+    model = make_v26_report(
+        core_papers=6,
+        core_prs=8,
+        secondary_papers=8,
+        secondary_prs=7,
+        excluded_papers=100,
+        excluded_prs=100,
+        routes=3,
+    )
+    core = [*model.paper_cards, *model.pr_cards]
+    secondary = [*model.appendices.secondary_papers, *model.appendices.secondary_prs]
+    for items, total, namespace in ((core, 24, "core"), (secondary, 40, "secondary")):
+        for index in range(total - len(items)):
+            owner = items[index % len(items)]
+            ref = owner.evidence_refs[0].model_copy(
+                update={
+                    "ref_id": f"ref-{namespace}-extra-{index:02d}",
+                    "quote_excerpt": (
+                        f"{namespace.upper()}-EXTRA-{index:02d}-RAW-QUOTE: "
+                        + owner.evidence_refs[0].quote_excerpt
+                    ),
+                }
+            )
+            owner.evidence_refs.append(ref)
+            model.appendices.evidence_catalog.append(ref)
+    model.delivery_gate = evaluate_delivery_gate(model)
+    assert model.delivery_gate.passed, model.delivery_gate.failures
     return model
 
 
@@ -381,7 +450,7 @@ def section(document, number):
 
 def assert_agent_structure(document):
     assert re.findall(r"(?m)^## (.+)$", document) == list(SECTIONS)
-    assert not re.search(r"<(?:div|span|details|style|script|br|table)\b", document, re.I)
+    assert not re.search(r"</?[A-Za-z][^>]*>|@import\b|style=", document, re.I)
     assert "\r" not in document
     assert document.endswith("\n") and not document.endswith("\n\n")
 
@@ -411,6 +480,37 @@ def assert_markdown_tables_aligned(document):
     assert tables > 0
 
 
+def assert_supplementary_markdown_tables(body, papers, prs):
+    for index, items in enumerate((papers, prs), 1):
+        subsection = body.split(f"### 5.{index} ", 1)[1].split("\n### ", 1)[0]
+        rows = [line for line in subsection.splitlines() if line.startswith("| ")]
+        assert rows[0] == "| 条目 | 状态 / 出处 | 一句话要点 | 链接 |"
+        assert rows[1] == "| --- | --- | --- | --- |"
+        assert len(rows) == len(items) + 2
+        for row, item in zip(rows[2:], items, strict=True):
+            item = (
+                item.model_dump()
+                if isinstance(item, (SecondaryPaperItem, SecondaryPRItem))
+                else reports._normalize_v2(item)
+            )
+            cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", row)[1:-1]]
+            assert len(cells) == 4 and item["title"] in cells[0]
+            summary = cells[2]
+            assert 0 < len(summary) <= 180
+            assert item["light_summary"].startswith(summary.removesuffix("…"))
+            if len(item["light_summary"]) > 180:
+                assert summary.endswith("…") and item["light_summary"] not in row
+            if index == 1:
+                assert item["paper_id"] in cells[0]
+                assert item["venue_or_year"] in cells[1]
+            else:
+                assert f"{item['repository']}#{item['number']}" in cells[0]
+                assert cells[1] == "开放"
+            url = item.get("url")
+            assert cells[3] == (f"[{'source' if index == 1 else 'PR'}]({url})" if url else "—")
+    assert "**light\\_summary:**" not in body and "#evidence-" not in body
+
+
 def test_agent_frontmatter_has_every_contract_field(agent_envelope):
     metadata, _ = parse_frontmatter(render_agent_markdown(agent_envelope))
     assert metadata == {
@@ -433,18 +533,32 @@ def test_agent_frontmatter_has_every_contract_field(agent_envelope):
         "verification_complete": True,
         "delivery_gate_status": "passed",
         "delivery_gate_passed": True,
+        "provenance_json_hint": "完整排除台账与原始引文目录已留存于同任务 report.json（Full exclusion ledger and raw evidence provenance catalog are stored in the sibling report.json）。",
         "counts": {
             "routes": 2,
             "core_papers": 3,
             "core_prs": 4,
-            "evidence_refs": 13,
+            "evidence_refs": 7,
             "secondary_papers_verified": 3,
             "secondary_prs_verified": 3,
             "excluded_papers": 6,
             "excluded_prs": 4,
+            "paper_prefiltered": 5,
+            "pr_prefiltered": 7,
+            "merged_papers": 2,
+            "merged_prs": 2,
             "verification_issues": 2,
             "legacy_unread_papers": 0,
             "legacy_archived_prs": 0,
+        },
+        "funnel": {
+            "prefiltered": 12,
+            "include": 7,
+            "merge": 4,
+            "supplement": 6,
+            "ledger": 10,
+            "pr_window_days": 30,
+            "pr_historical_backfill_used": False,
         },
         "budget": {
             "budget_seconds_allocated": 900.0,
@@ -555,9 +669,16 @@ def test_typed_v26_and_envelope_are_pure_deterministic_and_do_not_evaluate_gate(
         (appendix.secondary_prs, SecondaryPRItem),
         (appendix.excluded_papers + appendix.excluded_prs, ExcludedEvidenceItem),
         (appendix.verification_issues, VerificationIssueItem),
+        (appendix.merged_items, MergedCompanionItem),
     ):
         assert items and all(isinstance(item, cls) for item in items)
     assert isinstance(appendix.retrieval_coverage_summary, RetrievalCoverageSummary)
+    for card in [*v26_model.paper_cards, *v26_model.pr_cards]:
+        assert all(isinstance(item, MergedCompanionItem) for item in card.merged_companions)
+    assert all(
+        item.triage_decision == "supplement" and item.impact and item.support and item.novelty
+        for item in [*appendix.secondary_papers, *appendix.secondary_prs]
+    )
     report = (
         {
             "jobId": "typed-job",
@@ -688,24 +809,52 @@ def test_unsafe_source_urls_are_plain_text_never_markdown_links(agent_envelope, 
     else:
         target.update(title=url, url=url)
     document = render_agent_markdown(agent_envelope)
-    assert url in document
+    assert (url in document) is (location != "excluded")
     destinations = re.findall(r"\]\(([^)]*)\)", document)
-    assert destinations and all(
-        destination.startswith("#evidence-") for destination in destinations
-    )
+    assert all(destination.startswith("https://") for destination in destinations)
+    assert "#evidence-" not in document
     assert_agent_structure(document)
 
 
-def test_https_sources_and_evidence_are_markdown_links(agent_envelope):
+def test_https_sources_are_links_and_core_evidence_uses_inline_ref_codes(agent_envelope):
     paper = agent_envelope["reportV2"]["paperCards"][0]
     paper.update(title="Safe source", url="https://example.test/paper")
     document = render_agent_markdown(agent_envelope)
     assert "[Safe source](https://example.test/paper)" in section(document, 3)
-    assert "[Safe source](https://example.test/paper)" in section(document, 6)
     ref_id = paper["evidenceRefs"][0]["refId"]
-    anchor = "evidence-" + ref_id.encode("utf-8").hex()
-    assert f"[{ref_id}](#{anchor})" in section(document, 3)
-    assert f"#### Evidence {ref_id.encode('utf-8').hex()}" in section(document, 6)
+    assert f"- **Evidence:** `{ref_id}`" in section(document, 3)
+    assert "#evidence-" not in document
+    assert "Safe source" not in section(document, 6)
+    assert "report.json" in section(document, 6)
+
+
+@pytest.mark.parametrize("unsafe", [False, True])
+def test_core_merged_companions_are_compact_deduplicated_and_url_safe(agent_envelope, unsafe):
+    nested = agent_envelope["reportV2"]
+    companion = nested["paperCards"][0]["mergedCompanions"][0]
+    companion.update(title="javascript:alert(1)" if unsafe else "Merged scheduling study")
+    companion["url"] = "javascript:alert(1)" if unsafe else "https://example.test/companion"
+    before = deepcopy(agent_envelope)
+    document = render_agent_markdown(agent_envelope)
+    core = section(document, 3)
+    lines = [line for line in core.splitlines() if line.startswith("- **同类合并项：** ")]
+    assert len(lines) == 4
+    assert sum(line.count(companion["title"]) for line in lines) == 1
+    assert all("Same scheduling mechanism under fixed arrivals." in line for line in lines)
+    for item in nested["appendices"]["mergedItems"]:
+        if item["sourceType"] == "pr":
+            assert core.count(f"{item['repository']}#{item['number']}") == 1
+    if unsafe:
+        assert "javascript:alert(1)" in core
+        assert "](javascript:" not in core
+    else:
+        assert (
+            "[Merged scheduling study（Same scheduling mechanism under fixed arrivals.）](https://example.test/companion)"
+            in core
+        )
+    assert agent_envelope == before
+    assert_markdown_tables_aligned(document)
+    assert_agent_structure(document)
 
 
 def test_shared_core_cards_are_rendered_once_and_unrouted_cards_are_kept(agent_envelope):
@@ -739,20 +888,18 @@ def test_shared_core_cards_are_rendered_once_and_unrouted_cards_are_kept(agent_e
         assert body.count(heading) == 7
 
 
-def test_secondary_summaries_scopes_statuses_and_refs_are_complete(v26_model):
-    body = section(render_agent_markdown(v26_model), 5)
-    items = [*v26_model.appendices.secondary_papers, *v26_model.appendices.secondary_prs]
-    for item in items:
-        assert len(item.light_summary) > 300
-        assert item.title in body and item.light_summary in body
-        assert item.check_scope.replace("_", r"\_") in body and item.check_status in body
-        assert "**check\\_scope:**" in body and "**check\\_status:**" in body
-        for ref in item.evidence_refs:
-            assert f"[{ref.ref_id}](#evidence-{ref.ref_id.encode('utf-8').hex()})" in body
-    assert body.count("**light\\_summary:**") == len(items)
+def test_supplementary_references_use_one_compact_row_per_item(v26_model):
+    appendix = v26_model.appendices
+    for index, item in enumerate([*appendix.secondary_papers, *appendix.secondary_prs]):
+        item.url = f"https://example.test/supplement/{index}"
+    document = render_agent_markdown(v26_model)
+    assert_supplementary_markdown_tables(
+        section(document, 5), appendix.secondary_papers, appendix.secondary_prs
+    )
+    assert_markdown_tables_aligned(document)
 
 
-def test_full_provenance_preserves_long_quotes_and_strips_tables_and_aliases(agent_envelope):
+def test_provenance_summary_counts_core_refs_without_dumping_any_quotes(agent_envelope):
     catalog = agent_envelope["reportV2"]["appendices"]["evidenceCatalog"]
     clean_quotes = [item["quoteExcerpt"] for item in catalog]
     catalog.extend(
@@ -771,14 +918,18 @@ def test_full_provenance_preserves_long_quotes_and_strips_tables_and_aliases(age
             },
         ]
     )
-    body = section(render_agent_markdown(agent_envelope), 6)
+    document = render_agent_markdown(agent_envelope)
+    metadata, _ = parse_frontmatter(document)
+    body = section(document, 6)
+    assert metadata["counts"]["evidence_refs"] == 9
+    assert "Core evidence references indexed: 9" in body
+    assert "report.json" in body
     for quote in clean_quotes:
         assert len(quote) > 350
-        # Markdown escapes square brackets but preserves the entire quote and its tail.
-        assert quote.replace("[", r"\[").replace("]", r"\]") in body
+        assert quote.split(":", 1)[0] not in body
     assert "discarded" not in body and "| --- |" not in body and "B9999" not in body
-    assert "已过滤断表" in body and "records fixed workload conditions." in body
-    assert body.count("#### Evidence ") == len(catalog)
+    assert "已过滤断表" not in body and "records fixed workload conditions." not in body
+    assert "#### Evidence " not in body and "| " not in body
 
 
 def test_exclusion_audit_issues_and_render_diagnostics_are_complete(agent_envelope):
@@ -793,8 +944,17 @@ def test_exclusion_audit_issues_and_render_diagnostics_are_complete(agent_envelo
     audit = section(document, 7)
     diagnostics = section(document, 8).split("### 8.5 Rendering Diagnostics", 1)[1]
     for item in appendix["excludedPapers"] + appendix["excludedPrs"]:
-        assert item["sourceId"] in audit and item["title"] in audit
-        assert item["reason"] in audit and item["reasonCode"] in audit
+        assert item["sourceId"] not in document and item["title"] not in document
+        assert item["reason"] not in audit and item["reasonCode"] not in audit
+    for row in (
+        "| 预筛排除 (prefiltered) | 5 | 7 | 12 |",
+        "| 核心入选 (include) | 4 | 5 | 9 |",
+        "| 同类合并 (merge) | 2 | 2 | 4 |",
+        "| 次要参考 (supplement) | 3 | 3 | 6 |",
+        "| 初筛排除 (ledger) | 6 | 4 | 10 |",
+    ):
+        assert row in audit
+    assert "report.json" in audit
     for issue in appendix["verificationIssues"]:
         assert all(issue[key] in audit for key in ("sourceId", "stage", "reason"))
         assert str(issue["retryable"]).lower() in audit
@@ -821,17 +981,18 @@ def test_coverage_tiered_counts_budget_and_gate_checks_are_explicit(v26_model, h
     body = section(document, 8)
     for label in (
         "### 8.1 Retrieval Coverage",
-        "### 8.2 Tiered Verification Completeness",
+        "### 8.2 Two-Stage Funnel & Verification Completeness",
         "### 8.3 Elastic Budget and Stop Reason",
         "### 8.4 Delivery Gate Checks",
+        "### 8.5 Rendering Diagnostics",
         "经典学术",
         "论文候选总数",
-        "核心论文总数",
+        "核心入选论文数",
         "次要论文已核查数",
         "核心 PR 已成卡数",
         "次要 PR 已核查数",
-        "排除论文数",
-        "排除 PR 数",
+        "初筛排除论文数",
+        "初筛排除 PR 数",
         "分配预算（秒）",
         "已用图步骤数",
     ):
@@ -839,6 +1000,15 @@ def test_coverage_tiered_counts_budget_and_gate_checks_are_explicit(v26_model, h
     assert "tiered\\_full" in body
     assert "| 分配预算（秒） | 900.0 |" in body
     assert "| 已用预算（秒） | 123.5 |" in body
+    for label, value in (
+        ("PR 时间窗（天）", "30"),
+        ("PR 历史补检", "否"),
+        ("论文预筛排除数", "5"),
+        ("PR 预筛排除数", "7"),
+        ("同类合并论文数", "2"),
+        ("同类合并 PR 数", "2"),
+    ):
+        assert f"| {label} | {value} |" in body
     for check in v26_model.delivery_gate.checks:
         assert f"`{check.name}`" in body
     assert "`exhaustive_coverage_complete`" in body
@@ -901,11 +1071,15 @@ def test_degraded_v26_preserves_top_level_appendices_coverage_and_budget(
         "routes": 0,
         "core_papers": 0,
         "core_prs": 0,
-        "evidence_refs": 7 if with_catalog else 6,
+        "evidence_refs": 0,
         "secondary_papers_verified": 3,
         "secondary_prs_verified": 3,
         "excluded_papers": 6,
         "excluded_prs": 4,
+        "paper_prefiltered": 5,
+        "pr_prefiltered": 7,
+        "merged_papers": 2,
+        "merged_prs": 2,
         "verification_issues": 2,
         "legacy_unread_papers": 0,
         "legacy_archived_prs": 0,
@@ -918,26 +1092,39 @@ def test_degraded_v26_preserves_top_level_appendices_coverage_and_budget(
         "stop_reason": "hard_time_limit",
     }
     secondary, provenance = section(document, 5), section(document, 6)
+    assert metadata["funnel"] == {
+        "prefiltered": 12,
+        "include": 0,
+        "merge": 4,
+        "supplement": 6,
+        "ledger": 10,
+        "pr_window_days": 30,
+        "pr_historical_backfill_used": False,
+    }
+    assert "report.json" in metadata["provenance_json_hint"]
+    assert "Core evidence references indexed: 0" in provenance
+    assert "report.json" in provenance and "| " not in provenance
     if with_catalog:
-        assert "catalog-only" in provenance
-        assert "Independent top-level catalog evidence." in provenance
-        assert "catalog metric" in provenance
+        assert "catalog-only" not in provenance
+        assert "Independent top-level catalog evidence." not in document
+        assert "catalog metric" not in document
     assert "Legacy report does not contain V2.6 verified secondary items." not in secondary
+    assert_supplementary_markdown_tables(
+        secondary, report["secondaryPapers"], report["secondaryPrs"]
+    )
     for item in report["secondaryPapers"] + report["secondaryPrs"]:
-        assert len(item["lightSummary"]) > 300
-        assert item["title"] in secondary and item["lightSummary"] in secondary
-        assert item["title"] in provenance
+        assert item["title"] not in provenance
         for ref in item["evidenceRefs"]:
-            assert ref["refId"] in provenance
-            quote = ref["quoteExcerpt"].replace("[", r"\[").replace("]", r"\]")
-            assert quote in provenance
-            anchor = ref["refId"].encode("utf-8").hex()
-            assert f"[{ref['refId']}](#evidence-{anchor})" in secondary
+            assert ref["refId"] not in provenance
+            assert ref["quoteExcerpt"].split(":", 1)[0] not in document
     audit = section(document, 7)
-    inventory = audit.split("### 7.4 Legacy Unverified Inventories", 1)[1]
+    inventory = audit.split("### 7.3 Legacy Unverified Inventories", 1)[1]
     for item in report["excludedPapers"] + report["excludedPrs"]:
-        assert all(item[key] in audit for key in ("sourceId", "title", "reasonCode", "reason"))
-        assert item["sourceId"] not in inventory
+        assert all(item[key] not in document for key in ("sourceId", "title"))
+        assert item["reasonCode"] not in audit and item["reason"] not in audit
+    assert "| 预筛排除 (prefiltered) | 5 | 7 | 12 |" in audit
+    assert "| 初筛排除 (ledger) | 6 | 4 | 10 |" in audit
+    assert "report.json" in audit
     for issue in report["verificationIssues"]:
         assert all(issue[key] in audit for key in ("sourceId", "stage", "reason"))
         assert issue["sourceId"] not in inventory
@@ -1041,7 +1228,7 @@ def test_degraded_v26_classified_sources_do_not_leak_into_core_or_legacy_invento
     document = render_agent_markdown(report)
     metadata, _ = parse_frontmatter(document)
     core = section(document, 3)
-    inventory = section(document, 7).split("### 7.4 Legacy Unverified Inventories", 1)[1]
+    inventory = section(document, 7).split("### 7.3 Legacy Unverified Inventories", 1)[1]
     for source in paper_sources + pr_sources:
         assert source["id"] not in core and source["id"] not in inventory
     assert "Kept core paper" in core and "Kept core PR" in core
@@ -1168,8 +1355,9 @@ def test_degraded_v26_deduplicates_collections_and_merges_evidence_without_clobb
     assert metadata["counts"]["secondary_prs_verified"] == 3
     assert metadata["counts"]["excluded_papers"] == 6
     assert metadata["counts"]["excluded_prs"] == 4
-    assert metadata["counts"]["evidence_refs"] == 8
-    assert "Original catalog quote." in section(document, 6)
+    assert metadata["counts"]["evidence_refs"] == 2
+    assert "Core evidence references indexed: 2" in section(document, 6)
+    assert "Original catalog quote." not in section(document, 6)
     assert "Conflicting source quote." not in section(document, 6)
     assert "Duplicate must be discarded" not in document
     diagnostics = section(document, 8).split("### 8.5 Rendering Diagnostics", 1)[1]
@@ -1221,9 +1409,13 @@ def test_legacy_inventories_are_explicitly_unverified_and_never_secondary():
     assert metadata["legacy_mode"] is True and metadata["schema_version"] == "legacy"
     assert metadata["counts"]["secondary_papers_verified"] is None
     assert metadata["counts"]["secondary_prs_verified"] is None
+    assert metadata["funnel"] is None
+    assert "report.json" in metadata["provenance_json_hint"]
+    for key in ("paper_prefiltered", "pr_prefiltered", "merged_papers", "merged_prs"):
+        assert metadata["counts"][key] is None
     secondary = section(document, 5)
     assert secondary.count("Legacy report does not contain V2.6 verified secondary items.") == 2
-    inventory = section(document, 7).split("### 7.4 Legacy Unverified Inventories", 1)[1]
+    inventory = section(document, 7).split("### 7.3 Legacy Unverified Inventories", 1)[1]
     for title in ("LEGACY-UNREAD-PAPER", "LEGACY-RELATED-PR", "LEGACY-DEFERRED-PR"):
         assert title in inventory and title not in secondary
     assert metadata["counts"]["legacy_unread_papers"] == 1
@@ -1232,7 +1424,42 @@ def test_legacy_inventories_are_explicitly_unverified_and_never_secondary():
     assert_agent_structure(document)
 
 
-def test_large_uncapped_markdown_keeps_all_core_secondary_and_excluded_items():
+def test_v25_markdown_keeps_new_funnel_metadata_explicitly_null(v26_model):
+    report = serialize_report_v2(v26_model)
+    report.pop("reportContractRevision")
+    appendix = report["appendices"]
+    for key in (
+        "secondaryPapers",
+        "secondaryPrs",
+        "excludedPapers",
+        "excludedPrs",
+        "verificationIssues",
+        "mergedItems",
+    ):
+        appendix[key] = []
+    for card in report["paperCards"] + report["prCards"]:
+        card["mergedCompanions"] = []
+    coverage = reports._normalize_v2(appendix["retrievalCoverageSummary"])
+    appendix["retrievalCoverageSummary"] = {key: coverage[key] for key, _ in reports._V2_COVERAGE}
+    before = deepcopy(report)
+    document = render_agent_markdown(report)
+    metadata, _ = parse_frontmatter(document)
+    assert metadata["legacy_mode"] is False
+    assert metadata["checking_mode"] == "legacy" and metadata["funnel"] is None
+    assert metadata["counts"]["evidence_refs"] == 13
+    for key in ("paper_prefiltered", "pr_prefiltered", "merged_papers", "merged_prs"):
+        assert metadata["counts"][key] is None
+    assert "report.json" in metadata["provenance_json_hint"]
+    assert "Core evidence references indexed: 13" in section(document, 6)
+    assert (
+        section(document, 5).count("V2/V2.5 report does not contain V2.6 verified secondary items.")
+        == 2
+    )
+    assert_agent_structure(document)
+    assert report == before
+
+
+def test_large_uncapped_markdown_keeps_core_and_supplements_without_excluded_rows():
     model = make_v26_report(
         core_papers=25,
         core_prs=45,
@@ -1249,11 +1476,15 @@ def test_large_uncapped_markdown_keeps_all_core_secondary_and_excluded_items():
         "routes": 8,
         "core_papers": 25,
         "core_prs": 45,
-        "evidence_refs": 150,
+        "evidence_refs": 70,
         "secondary_papers_verified": 40,
         "secondary_prs_verified": 40,
         "excluded_papers": 60,
         "excluded_prs": 60,
+        "paper_prefiltered": 5,
+        "pr_prefiltered": 7,
+        "merged_papers": 2,
+        "merged_prs": 2,
         "verification_issues": 2,
         "legacy_unread_papers": 0,
         "legacy_archived_prs": 0,
@@ -1265,14 +1496,55 @@ def test_large_uncapped_markdown_keeps_all_core_secondary_and_excluded_items():
     for items in (model.appendices.secondary_papers, model.appendices.secondary_prs):
         assert len(items) == 40
         for item in items:
-            assert item.title in section(document, 5) and item.light_summary in section(document, 5)
+            assert item.title in section(document, 5) and item.light_summary not in document
+    assert_supplementary_markdown_tables(
+        section(document, 5), model.appendices.secondary_papers, model.appendices.secondary_prs
+    )
     for items in (model.appendices.excluded_papers, model.appendices.excluded_prs):
         assert len(items) == 60
         for item in items:
-            assert item.title in section(document, 7) and item.source_id in section(document, 7)
+            assert item.title not in document and item.source_id not in document
     assert len(re.findall(r"(?m)^#### .*Core Paper", document)) == 25
     assert len(re.findall(r"(?m)^#### .*Core PR", document)) == 45
     assert all(opener in document and closer in document for opener, closer in BRACKET_PAIRS)
+    assert_markdown_brackets_balanced(document)
+    assert_markdown_tables_aligned(document)
+    assert_agent_structure(document)
+    assert model.model_dump(mode="json") == before
+
+
+def test_v261_realistic_markdown_stays_slim_with_large_json_only_provenance():
+    model = make_v261_realistic_report()
+    before = model.model_dump(mode="json")
+    appendix = model.appendices
+    assert len(model.paper_cards) == 6 and len(model.pr_cards) == 8
+    assert len(appendix.merged_items) == 4
+    assert len(appendix.secondary_papers) + len(appendix.secondary_prs) == 15
+    assert len(appendix.excluded_papers) + len(appendix.excluded_prs) == 200
+    assert sum(len(card.evidence_refs) for card in [*model.paper_cards, *model.pr_cards]) == 24
+    assert (
+        sum(
+            len(item.evidence_refs)
+            for item in [*appendix.secondary_papers, *appendix.secondary_prs]
+        )
+        == 40
+    )
+    document = render_agent_markdown(model)
+    metadata, _ = parse_frontmatter(document)
+    assert len(document) <= 45_000
+    assert metadata["counts"]["evidence_refs"] == 24
+    assert metadata["funnel"]["merge"] == 4 and metadata["funnel"]["supplement"] == 15
+    for item in [*appendix.excluded_papers, *appendix.excluded_prs]:
+        assert item.source_id not in document and item.title not in document
+    provenance = section(document, 6)
+    assert "Core evidence references indexed: 24" in provenance
+    assert "report.json" in provenance and "| " not in provenance
+    for ref in appendix.evidence_catalog:
+        assert ref.quote_excerpt.split(":", 1)[0] not in provenance
+        assert "QUOTE-TAIL-END" not in provenance
+    assert_supplementary_markdown_tables(
+        section(document, 5), appendix.secondary_papers, appendix.secondary_prs
+    )
     assert_markdown_brackets_balanced(document)
     assert_markdown_tables_aligned(document)
     assert_agent_structure(document)
@@ -1290,9 +1562,12 @@ def test_round9_real_report_markdown_replay_is_portable_and_read_only():
     document = render_agent_markdown(report)
     metadata, _ = parse_frontmatter(document)
     assert metadata["legacy_mode"] is False
-    assert metadata["days"] == report["requestedDays"]
+    assert metadata["days"] == report["requestedDays"] == 30
     assert metadata["report_contract_revision"] is None
     assert metadata["counts"]["secondary_papers_verified"] is None
+    assert metadata["funnel"] is None
+    for key in ("paper_prefiltered", "pr_prefiltered", "merged_papers", "merged_prs"):
+        assert metadata["counts"][key] is None
     assert render_agent_markdown(report) == document
     assert_agent_structure(document)
     # Raw quotes and PR bodies can contain numbered list markers such as 1).
