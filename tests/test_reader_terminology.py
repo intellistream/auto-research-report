@@ -15,6 +15,17 @@ def test_paper_table_labels_keep_source_metric_and_baseline_names():
     assert reader_field_issue("effects_and_limits", draft.replace("FADclap", "FakeScore"), sources)
 
 
+def test_paper_table_preserves_exact_accented_baseline_identifiers():
+    sources = (
+        "Table 2\nTable 2: Audio quality\n | FAD ↓\nMusic2Latent | 1.176\nMoûsai_v2 | 4.687",
+    )
+    draft = "在同压缩率下，Music2Latent 的音质指标 FAD 为 1.176，低于 Moûsai_v2 的 4.687。"
+    assert reader_field_issue("effects_and_limits", draft, sources) is None
+    assert reader_field_issue(
+        "effects_and_limits", draft.replace("Moûsai_v2", "Moûsai_v9"), sources
+    )
+
+
 @pytest.mark.parametrize(
     ("field", "draft", "expected"),
     [

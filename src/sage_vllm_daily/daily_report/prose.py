@@ -20,6 +20,9 @@ PLAIN_TERMS = frozenset(
 )
 _PLAIN_TERM_SPELLINGS = frozenset(term.casefold() for term in PLAIN_TERMS)
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")
+_PAPER_LATIN_TERM = re.compile(
+    r"[A-Za-zÀ-ÖØ-öø-ɏ0-9_](?:[A-Za-zÀ-ÖØ-öø-ɏ0-9_.-]*[A-Za-zÀ-ÖØ-öø-ɏ0-9_])?"
+)
 _MODEL_OR_HARDWARE = re.compile(
     r"(?:DeepSeek|Qwen|GLM|Gemma|Llama|GPT|MiniMax|Kimi)[-0-9][A-Za-z0-9.-]*|"
     r"(?:TP|DP|PP|EP|DEP|PCP|DCP)\d+|[ABHL]\d{1,3}|GB\d{2,3}|\d{3}[ABP]|"
@@ -68,7 +71,7 @@ def paper_result_names(text, sources):
             cells = line.split("|")
             for cell in cells if index == 0 else cells[:1]:
                 label = re.sub(r"\s*(?:[↑↓]|\[colspan=[^\]]+\]).*$", "", cell).strip()
-                if _LATIN_TERM.fullmatch(label) and not label.islower():
+                if _PAPER_LATIN_TERM.fullmatch(label) and not label.islower():
                     table_labels.add(label)
     if tables:
         # Mixed-case, acronyms and model identifier spellings can also occur in
@@ -84,14 +87,19 @@ def paper_result_names(text, sources):
     return table_labels
 
 
+def without_paper_result_names(text, sources):
+    labels = paper_result_names(text, sources)
+    return _PAPER_LATIN_TERM.sub(lambda match: "" if match[0] in labels else match[0], text)
+
+
 def source_terms_readable(text, sources):
     """Allow a short list of literal source names in otherwise Chinese pending prose."""
-    terms = unexplained_english(text)
+    sources = tuple(sources)
+    terms = unexplained_english(without_paper_result_names(text, sources))
     architectures = {term for term in terms if _ARCHITECTURE_NAME.fullmatch(term)}
     if not terms:
         return True
-    sources = tuple(sources)
-    other = set(terms) - architectures - paper_result_names(text, sources)
+    other = set(terms) - architectures
     return (
         len(other) <= 2
         and re.search(r"[\u4e00-\u9fff]", text) is not None

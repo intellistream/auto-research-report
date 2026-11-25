@@ -53,6 +53,8 @@ sage-daily run --collection saved/music2latent --date 2024-08-13 --daily-report 
 
 - MoETuner 从真实纯论文归档走正式命令，首次分析缺实验模型和基线，补查后完成卡片核对，最后进入第十一章论文。Markdown、Word 和 JSON 的程序检查通过，三段正文对原文的核对通过。方法先分组平衡专家负载，再把专家组映射到 GPU，减少跨设备词元传输。正文保留 Mixtral-8x7B 与 Megatron-LM 的对照，8 张 H100 单机提速 9.3%，双机 16 张 H200 提速 17.5%。单机和双机的词元处理尾时延降幅另外给出，分别为 36% 和 27%。对照原文第 10 页、图 9 与第 11 页、图 11，实验配置以表 2、3 和第 5.1 节为准。[MoETuner 原文](https://arxiv.org/pdf/2502.06643v1)
 - 同份日报 JSON 经网站主干 `571e304` 的导入器验证，浏览器显示论文编号、研究问题、优化方法、效果与边界和 v1 原文链接。导入使用本地预览。报告审核状态仍然要求发布人签收。成功产物保留了日报、三段原文审查回执和网站数据。[MoETuner 日报及核对记录](../quality-cases/arxiv-production-acceptance/moetuner-report.zip)
+- Music2Latent 经正式入口搜到表 2、通过卡片核对。写作遇到重音字母的基线名称被错误拆分。修复后，用正式 `assemble-report --reader-checkpoint` 从同一来源卡继续写作，交付了完整三段稿并通过原文核对。方法写清编码器产出的潜向量经解码器上采样，再逐层注入一致性模型。结果段正确填写四个指标，保留 DAC 比较边界，未把质量读数当成速度。[Music2Latent 日报及核对记录](../quality-cases/arxiv-production-acceptance/music2latent-report.zip) · [原文表 2](https://arxiv.org/html/2408.06500v1#S5.T2)
+- DCFormer 使用观察时点的固定 v2 做证据链诊断，补取表 6 后通过卡片审查。结果段仍在写作检查处转待核。历史日报无法将 v2 作为首次投稿日的材料。该例用于保留仍需人工编辑的边界。[DCFormer 原文表 6](https://arxiv.org/html/2405.08553v2#S4.T6)
 - 完整空结果和一次实际传输故障均保留原始采集状态。读者稿缺字段时清单记录具体卡片和缺失栏位。混合输入的回归还覆盖单篇证据计划失败、只写两段、关系审查拒绝，验证论文转待核、通过核对的 PR 仍能交付。
 
 主题查询的冻结参考清单、逐篇结果、费用和仍漏的论文见[真实检索验收](../arxiv-topic-acceptance.md)。

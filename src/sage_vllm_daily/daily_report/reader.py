@@ -20,9 +20,9 @@ from sage_vllm_daily.daily_report.observed_comparisons import (
 )
 from sage_vllm_daily.daily_report.prose import (
     PROSE_FIELDS,
-    paper_result_names,
     source_terms_readable,
     unexplained_english,
+    without_paper_result_names,
 )
 from sage_vllm_daily.daily_report.runtime_settings import retained_integer_limit_hunk
 from sage_vllm_daily.operators.search.screen_input import measurement_comparisons
@@ -481,23 +481,14 @@ def reader_field_issue(key, text, sources):
     ):
         return "写一个自然段。标题只用一个短语，去掉引号、标点和代码格式。"
     chinese = len(re.findall(r"[\u3400-\u9fff]", text))
-    labels = paper_result_names(text, sources)
-    remaining = (
-        re.sub(
-            r"(?<![A-Za-z0-9_.-])[A-Za-z][A-Za-z0-9_.-]*(?![A-Za-z0-9_.-])",
-            lambda match: "" if match[0] in labels else match[0],
-            text,
-        )
-        if labels
-        else text
-    )
+    remaining = without_paper_result_names(text, sources)
     latin = len(re.findall(r"[A-Za-z]", remaining))
     if (
         chinese < (5 if key == "title_zh" else 8)
         or latin > max(12, chinese)
         or not source_terms_readable(text, sources)
     ):
-        terms = "、".join(unexplained_english(text)[:5])
+        terms = "、".join(unexplained_english(remaining)[:5])
         return "用中文描述对象和动作，只保留必要专名和型号。" + (
             f"优先把这些实现词换成中文或省去：{terms}。" if terms else ""
         )
