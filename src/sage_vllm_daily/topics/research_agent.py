@@ -10,21 +10,27 @@ from pydantic.alias_generators import to_camel
 from sage_vllm_daily.agents.tools import ToolRegistry
 
 from .report_schema import (
+    REPORT_CONTRACT_REVISION,
     BackgroundAndTaxonomy,
     BottleneckCard,
     DecisionMatrixRow,
     EngineeringRoadmap,
+    ExcludedEvidenceItem,
     ExecutiveSummary,
     PaperReadingCard,
     PRProgressCard,
     QueryPlan,
     ReportAppendices,
+    ReportAudience,
     ResearchReportV2,
     RetrievalCoverageSummary,
     RoadmapItem,
     RouteChapter,
+    SecondaryPaperItem,
+    SecondaryPRItem,
     TaxonomyCategory,
     UnreadPaperIndexItem,
+    VerificationIssueItem,
     audit_prose_cleanliness,
     evaluate_delivery_gate,
 )
@@ -32,6 +38,11 @@ from .verification import CitationError, StrictResult
 
 AGENT_VERSION = "sage-research-report-v2-v5"
 MAX_READER_ATTEMPTS = 2
+MAX_PRIMARY_ROUTES = 7
+MAX_ROADMAP_ITEMS = 12
+MAX_ROADMAP_ITEMS_PER_BUCKET = 4
+WRITER_INPUT_TOKEN_BUDGET = 32000
+WRITER_OUTPUT_TOKEN_BUDGET = 10000
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1400)]
 Ids = Annotated[list[Text], Field(min_length=1, max_length=6)]
 
@@ -153,11 +164,17 @@ bottleneckAnalysis 留空或仅 1 句导语，不写密集长段。
 严格不超过 120 字：核心思路、各论文/PR 的分工演进、
 vLLM/Ascend 落地现状。严禁提前复述卡片数字与细节，不写 600 字导语墙。
 comparativeNarrative 留空字符串或仅 1–2 句；tradeoffSummary 与 vllmAscendSummary 各 1–2 句、≤100 字。
-整份综合 JSON 控制在 3,000–6,000 tokens，远低于 16384 上限；outputBudgetHint 如指定更小预算则优先遵守。
+主技术路线最多 7 条，通常 4–7 条；每张核心卡恰好分配到 1 条主路线，不遗漏任何核心卡。
+taxonomyOverview 与主路线一一对应，每条仅列 2–6 个代表来源。
+engineeringRoadmap 四栏合计最多 12 条，每栏最多 4 条，每条最多 4 个直接支撑来源。
+整份综合 JSON 控制在 5,000–8,000 tokens，硬上限 10,000 tokens，远低于 16384 上限；
+outputBudgetHint 如指定更小预算则优先遵守。
 优先删去重复和赘述，保留证据边界与必要字段；一次输出完整闭合的有效 JSON，避免 max_tokens 截断。
 """
 
 _V2_DECISION_CONTRACT = """
+主文综合、总览、路线章和路线图严禁引用 secondary 或 excluded 来源 ID 及其 ref_id。
+只允许绑定核心卡；次要条目由程序单独装配到附录，不参与主文综合。
 paper_prototype、not_verified_in_vllm、rfc_or_draft、ascend_native、ascend_pr_available、
 portable_framework、cuda_specific_needs_port、unverified 等英文状态枚举仅用于结构化枚举字段，
 严禁在 vllmAscendSummary、briefLead、directAnswer、taxonomyOverview、engineeringRoadmap
@@ -192,7 +209,7 @@ V2_WRITER_PROMPT = (
 和完整 V2 综合草稿。不是阅读指南，也不是未来实验方案清单。
 executiveSummary.directAnswer 直接回答：有哪些方法、按什么技术路线分类、效果和适用条件是什么、
 哪些已经落地 vLLM、哪些可用于 Ascend、哪些需移植或受硬件约束。keyTakeaways 提炼高密度判断。
-backgroundAndTaxonomy 以瓶颈卡片解释背景，按主要机制划分 3–5 条互斥路线。
+backgroundAndTaxonomy 以瓶颈卡片解释背景，按主要机制通常划分 4–7 条互斥路线，最多 7 条。
 不能把一个 PR 的标题当作技术分类，不能把同一机制拆成多个伪路线。证据不足时明确不足，不虚构路线。
 taxonomyOverview 是全篇唯一总览表，名称为“技术路线总览对比表”。每条路线必须提供具体 name、
 coreMechanism（核心机制）、coreIdeaSummary（通俗说清是怎么做的，绝不空泛）、
@@ -292,6 +309,190 @@ def _route_terms(text):
     return tokens - {"pr", "vllm", "ascend"}
 
 
+def build_synthesis_index(
+    paper_cards,
+    pr_cards,
+    *,
+    secondary_papers=(),
+    secondary_prs=(),
+    excluded_papers=(),
+    excluded_prs=(),
+    unread_paper_index=(),
+    max_tokens=WRITER_INPUT_TOKEN_BUDGET,
+):
+    """Project evidence for the writer; identity is lossless, prose is bounded."""
+    from .verification import _estimated_input_tokens
+
+    papers = [PaperReadingCard.model_validate(card) for card in paper_cards]
+    prs = [PRProgressCard.model_validate(card) for card in pr_cards]
+    catalog, routes = {}, {}
+    for card in [*papers, *prs]:
+        paper = isinstance(card, PaperReadingCard)
+        source_id = card.paper_id if paper else card.pr_id
+        catalog[source_id] = {
+            "sourceId": source_id,
+            "sourceType": "paper" if paper else "pr",
+            "title": card.title,
+            "url": card.url,
+            "venueOrYear": getattr(card, "venue_or_year", ""),
+            "venueName": getattr(card, "venue_name", ""),
+            "venueTier": getattr(card, "venue_tier", "unknown"),
+            "publicationStatus": getattr(card, "publication_status", None),
+            **({"readDepth": card.read_depth} if paper else {"state": card.state}),
+            "vllmStatus": "paper_prototype" if paper else card.vllm_status,
+            "ascendApplicability": "unverified" if paper else card.ascend_applicability,
+            "routeId": card.route_id,
+        }
+        routes.setdefault(card.route_id, []).append(source_id)
+    index = {
+        "sourceCatalog": list(catalog.values()),
+        "coreSummaries": [],
+        "routeIndex": {key: list(dict.fromkeys(ids)) for key, ids in routes.items()},
+        "secondaryCoverage": {
+            "secondaryPapers": len(secondary_papers or ()),
+            "secondaryPRs": len(secondary_prs or ()),
+            "excludedPapers": len(excluded_papers or ()),
+            "excludedPRs": len(excluded_prs or ()),
+            "unreadPapers": len(unread_paper_index or ()),
+            "scope": "仅核心来源用于主文；次要轻摘要和排除审计由程序写入附录。",
+        },
+    }
+
+    def brief(value, limit):
+        text = " ".join(value.split())
+        if len(text) <= limit:
+            return text
+        # Do not present a cut measurement as a complete claim.
+        sentences = re.split(r"(?<=[。！？.!?])\s*", text)
+        return next((part for part in sentences if part and len(part) <= limit), "详见原卡证据。")
+
+    for limit in (120, 80, 48, 24, 0):
+        summaries = []
+        for card in [*papers, *prs]:
+            paper = isinstance(card, PaperReadingCard)
+            effects = card.effects_and_limits
+            row = {
+                "sourceId": card.paper_id if paper else card.pr_id,
+                "routeHint": card.route_id,
+            }
+            if limit:
+                row.update(
+                    {"keyIdea": brief(card.method.key_idea, limit)}
+                    if paper
+                    else {
+                        "problem": brief(card.problem, limit),
+                        "optimization": brief(card.optimization, limit),
+                    }
+                )
+                performance = effects.performance_summary if paper else effects.result_summary
+                row.update(
+                    {
+                        "performanceAndConditions": brief(performance, limit)
+                        + " "
+                        + brief(effects.experimental_conditions, limit),
+                        "boundary": brief(effects.limitations, limit),
+                        "ascendApplicability": "unverified" if paper else card.ascend_applicability,
+                        "ascendEvidence": brief(
+                            card.ascend_relevance if paper else card.ascend_evidence, limit
+                        ),
+                        "hardwareDependency": brief(
+                            effects.engineering_applicability
+                            if paper
+                            else card.hardware_dependency,
+                            limit,
+                        ),
+                        "evidenceRefs": [
+                            {
+                                "refId": ref.ref_id,
+                                "metrics": [
+                                    metric for metric in ref.metrics[:2] if len(metric) <= limit
+                                ],
+                            }
+                            for ref in card.evidence_refs[:2]
+                        ],
+                    }
+                )
+                for prose_limit in (48, 24, 12):
+                    if _estimated_input_tokens(row) <= 300:
+                        break
+                    for name in (
+                        "keyIdea",
+                        "problem",
+                        "optimization",
+                        "performanceAndConditions",
+                        "boundary",
+                        "ascendEvidence",
+                        "hardwareDependency",
+                    ):
+                        if name in row:
+                            row[name] = brief(row[name], prose_limit)
+            summaries.append(row)
+        index["coreSummaries"] = summaries
+        if _estimated_input_tokens(index) <= max_tokens:
+            return index
+    # A caller must split such a request; silently losing identities is forbidden.
+    raise ValueError("SynthesisIndex identity catalog exceeds writer input token budget")
+
+
+def _representative_ids(ids, core_ids, limit):
+    """Trim valid surplus representatives, leaving bad bindings for validation."""
+    unique = list(dict.fromkeys(ids))
+    valid = [source_id for source_id in unique if source_id in core_ids][:limit]
+    return [source_id for source_id in unique if source_id in valid or source_id not in core_ids]
+
+
+def _merge_primary_routes(draft, core_ids):
+    chapters = draft.route_chapters
+    remap = {}
+    if len(chapters) > MAX_PRIMARY_ROUTES:
+        primary = chapters[:MAX_PRIMARY_ROUTES]
+        for overflow in chapters[MAX_PRIMARY_ROUTES:]:
+            terms = _route_terms(overflow.title + " " + overflow.bottleneck_solved)
+            target = max(
+                primary,
+                key=lambda chapter: len(
+                    terms & _route_terms(chapter.title + " " + chapter.bottleneck_solved)
+                ),
+            )
+            remap[overflow.route_id] = target.route_id
+            target.paper_ids.extend(overflow.paper_ids)
+            target.pr_ids.extend(overflow.pr_ids)
+        draft.route_chapters = primary
+    categories = []
+    for category in draft.background_and_taxonomy.taxonomy_overview:
+        old_route = category.route_id
+        category.route_id = remap.get(old_route, old_route)
+        previous = next((row for row in categories if row.route_id == category.route_id), None)
+        if previous is not None and remap:
+            previous.source_ids = _representative_ids(
+                [*previous.source_ids, *category.source_ids], core_ids, 6
+            )
+        else:
+            category.source_ids = _representative_ids(category.source_ids, core_ids, 6)
+            categories.append(category)
+    draft.background_and_taxonomy.taxonomy_overview = categories
+    for row in draft.executive_summary.decision_matrix:
+        row.route_id = remap.get(row.route_id, row.route_id)
+    remaining = MAX_ROADMAP_ITEMS
+    for field in type(draft.engineering_roadmap).model_fields:
+        items = getattr(draft.engineering_roadmap, field)
+        for row in items:
+            row.route_id = remap.get(row.route_id, row.route_id)
+            row.source_ids = _representative_ids(row.source_ids, core_ids, 4)
+        # Invalid bindings must survive even an overlong draft for the gate to reject.
+        kept = items[: min(remaining, MAX_ROADMAP_ITEMS_PER_BUCKET)]
+        kept.extend(
+            row
+            for row in items[len(kept) :]
+            if (
+                not set(row.source_ids) <= core_ids
+                or row.route_id not in {chapter.route_id for chapter in draft.route_chapters}
+            )
+        )
+        setattr(draft.engineering_roadmap, field, kept)
+        remaining = max(0, remaining - len(kept))
+
+
 def assemble_report_v2(
     query,
     draft,
@@ -302,6 +503,13 @@ def assemble_report_v2(
     unread_paper_index=None,
     retrieval_coverage_summary=None,
     appendices=None,
+    audience: ReportAudience | None = None,
+    report_contract_revision: int | None = None,
+    secondary_papers=None,
+    secondary_prs=None,
+    excluded_papers=None,
+    excluded_prs=None,
+    verification_issues=None,
 ) -> ResearchReportV2:
     """Bind cards without inventing taxonomy or changing source-authored evidence."""
     draft = V2SynthesisDraft.model_validate(draft).model_copy(deep=True)
@@ -313,6 +521,7 @@ def assemble_report_v2(
         PaperReadingCard.model_validate(card).model_copy(deep=True) for card in paper_cards or []
     ]
     prs = [PRProgressCard.model_validate(card).model_copy(deep=True) for card in pr_cards or []]
+    _merge_primary_routes(draft, {card.paper_id for card in papers} | {card.pr_id for card in prs})
     chapters = draft.route_chapters
     if not chapters and (papers or prs):
         chapters.append(
@@ -346,6 +555,16 @@ def assemble_report_v2(
             )
             getattr(selected, field).append(source_id)
         card.route_id = selected.route_id
+        for chapter in chapters:
+            setattr(
+                chapter,
+                field,
+                [
+                    item
+                    for item in dict.fromkeys(getattr(chapter, field))
+                    if item != source_id or chapter is selected
+                ],
+            )
         for ref in card.evidence_refs:
             if ref.source_id is None:
                 ref.source_id = source_id
@@ -354,6 +573,30 @@ def assemble_report_v2(
     # Do not augment taxonomy sourceIds: adding unrelated sources would hide a
     # single-PR pseudo taxonomy from the shared delivery gate.
     appendix = ReportAppendices.model_validate(appendices or {}).model_copy(deep=True)
+    v26_supplied = any(
+        value is not None
+        for value in (
+            secondary_papers,
+            secondary_prs,
+            excluded_papers,
+            excluded_prs,
+            verification_issues,
+        )
+    )
+    for name, values, schema, identity in (
+        ("secondary_papers", secondary_papers, SecondaryPaperItem, "paper_id"),
+        ("secondary_prs", secondary_prs, SecondaryPRItem, "pr_id"),
+        ("excluded_papers", excluded_papers, ExcludedEvidenceItem, "source_id"),
+        ("excluded_prs", excluded_prs, ExcludedEvidenceItem, "source_id"),
+        ("verification_issues", verification_issues, VerificationIssueItem, "source_id"),
+    ):
+        rows = [
+            *getattr(appendix, name),
+            *(schema.model_validate(row).model_copy(deep=True) for row in values or []),
+        ]
+        setattr(appendix, name, list({getattr(row, identity): row for row in rows}.values()))
+        v26_supplied |= bool(rows)
+    all_cards = [*papers, *prs, *appendix.secondary_papers, *appendix.secondary_prs]
     unread = [
         *appendix.unread_paper_index,
         *(UnreadPaperIndexItem.model_validate(row) for row in unread_paper_index or []),
@@ -361,14 +604,14 @@ def assemble_report_v2(
     appendix.unread_paper_index = list({row.paper_id: row for row in unread}.values())
     refs = [
         *appendix.evidence_catalog,
-        *(ref for card in [*papers, *prs] for ref in card.evidence_refs),
+        *(ref for card in all_cards for ref in card.evidence_refs),
     ]
     owners = {}
-    for card in [*papers, *prs]:
-        source_id = card.paper_id if isinstance(card, PaperReadingCard) else card.pr_id
+    for card in all_cards:
+        source_id = getattr(card, "paper_id", getattr(card, "pr_id", None))
         for ref in card.evidence_refs:
             owners.setdefault(ref.ref_id, set()).add(source_id)
-    urls = {card.paper_id: card.url for card in papers} | {card.pr_id: card.url for card in prs}
+    urls = {getattr(card, "paper_id", getattr(card, "pr_id", None)): card.url for card in all_cards}
     for ref in refs:
         candidates = owners.get(ref.ref_id, set())
         if ref.source_id is None and len(candidates) == 1:
@@ -397,7 +640,29 @@ def assemble_report_v2(
         appendix.retrieval_coverage_summary.ccf_a_papers_read,
         sum(card.venue_tier == "ccf_a" for card in papers),
     )
+    coverage = appendix.retrieval_coverage_summary
+    if coverage.checking_mode == "tiered_full" or v26_supplied:
+        for name, count in {
+            "core_papers_read": len(papers),
+            "core_prs_carded": len(prs),
+            "secondary_papers_verified": sum(
+                row.check_status == "verified" for row in appendix.secondary_papers
+            ),
+            "secondary_prs_verified": sum(
+                row.check_status == "verified" for row in appendix.secondary_prs
+            ),
+            "excluded_papers_count": len(appendix.excluded_papers),
+            "excluded_prs_count": len(appendix.excluded_prs),
+        }.items():
+            if getattr(coverage, name) is None:
+                setattr(coverage, name, count)
     report = ResearchReportV2(
+        report_contract_revision=report_contract_revision
+        if report_contract_revision is not None
+        else REPORT_CONTRACT_REVISION,
+        audience=audience
+        if audience is not None
+        else ("human" if v26_supplied or coverage.checking_mode == "tiered_full" else None),
         query=query,
         query_plan=make_query_plan(query, query_plan),
         **draft.model_dump(),
@@ -409,8 +674,12 @@ def assemble_report_v2(
     return report
 
 
-def validate_v2_synthesis(v2_report, raw_sources_by_id=None):
-    from .verification import validate_v2_macro_prose, validate_v2_numeric_grounding
+def validate_v2_synthesis(v2_report, raw_sources_by_id=None, *, index_cache=None):
+    from .verification import (
+        validate_secondary_evidence,
+        validate_v2_macro_prose,
+        validate_v2_numeric_grounding,
+    )
 
     report = ResearchReportV2.model_validate(v2_report)
     refs = [
@@ -419,7 +688,16 @@ def validate_v2_synthesis(v2_report, raw_sources_by_id=None):
     ]
     issues = audit_prose_cleanliness(report, evidence_refs=refs)
     issues.extend(validate_v2_macro_prose(report))
-    issues.extend(validate_v2_numeric_grounding(report, raw_sources_by_id=raw_sources_by_id))
+    issues.extend(
+        validate_v2_numeric_grounding(
+            report, raw_sources_by_id=raw_sources_by_id, index_cache=index_cache
+        )
+    )
+    issues.extend(
+        validate_secondary_evidence(
+            report, raw_sources_by_id=raw_sources_by_id, index_cache=index_cache
+        )
+    )
     return list(dict.fromkeys(issues))
 
 

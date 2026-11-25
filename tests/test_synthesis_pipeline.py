@@ -37,14 +37,18 @@ from sage_vllm_daily.topics.report_schema import (
     DesignPoint,
     EngineeringRoadmap,
     EvidenceRef,
+    ExcludedEvidenceItem,
     PaperReadingCard,
     PRProgressCard,
     QueryPlan,
     ResearchReportV2,
     RetrievalCoverageSummary,
     RouteChapter,
+    SecondaryPaperItem,
+    SecondaryPRItem,
     TaxonomyCategory,
     UnreadPaperIndexItem,
+    VerificationIssueItem,
     apply_v2_to_legacy_report,
     evaluate_delivery_gate,
     serialize_report_v2,
@@ -58,6 +62,7 @@ from sage_vllm_daily.topics.research_agent import (
     V2EditorialPolish,
     V2SynthesisDraft,
     assemble_report_v2,
+    build_synthesis_index,
     compute_evidence_scope,
     evidence_text,
     merge_editorial_patch,
@@ -70,6 +75,7 @@ from sage_vllm_daily.topics.verification import (
     Deadline,
     review_v2_synthesis,
     validate_bound_prose,
+    validate_secondary_evidence,
     validate_v2_numeric_grounding,
 )
 
@@ -819,7 +825,7 @@ def test_b_writer_polish_revision_and_independent_review_use_actual_slot_request
         else:
             assert call["body"]["model"] == "qwen4-max"
             assert call["url"].endswith("/anthropic/v1/messages")
-            assert call["body"]["max_tokens"] == 16384
+            assert call["body"]["max_tokens"] == 10000
     receipt = result["researchSynthesis"]
     assert (receipt["writerModel"], receipt["reviewModel"]) == ("qwen4-max", "glm-5.3")
     assert receipt["evidenceScope"] == "fulltext-papers-and-pr-evidence"
@@ -845,7 +851,7 @@ def test_b_cross_protocol_fallback_completes_each_writer_stage(benchmark, pipeli
     assert calls[0]["url"].endswith("/anthropic/v1/messages")
     assert calls[1]["url"].endswith("/openai/v1/chat/completions")
     assert calls[0]["payload"] == calls[1]["payload"]
-    assert all(call["body"]["max_tokens"] == 16384 for call in calls)
+    assert all(call["body"]["max_tokens"] == 10000 for call in calls)
     fallback = [row for row in run.model.trace.records if row["fallback_used"]]
     assert len(fallback) == 1
     assert fallback[0]["fallback_from"] == "qwen4-max"
@@ -1511,8 +1517,10 @@ def test_f_combine_embeds_camelcase_v2_and_all_legacy_projections(benchmark, pip
     original = deepcopy(candidate)
     result = controller._combine(candidate, overview)
     v2 = run.session.v2_report
-    assert result["reportV2"] == serialize_report_v2(v2)
-    assert ResearchReportV2.model_validate(result["reportV2"]) == v2
+    combined = ResearchReportV2.model_validate(result["reportV2"])
+    assert combined.appendices.retrieval_coverage_summary.budget_seconds_allocated == 360
+    combined.appendices.retrieval_coverage_summary = v2.appendices.retrieval_coverage_summary
+    assert combined == v2
     projection = apply_v2_to_legacy_report({}, v2)
     for field in ("abstract", "sections", "taxonomy", "prProgress", "gaps", "deliveryGate"):
         assert result[field] == projection[field]
@@ -1557,8 +1565,8 @@ def test_f_combine_recomputes_failed_gate_and_downgrades_stale_approval(benchmar
 
 
 @pytest.mark.parametrize("remaining", [520, 220, 80])
-def test_f_finish_papers_preserves_up_to_220_seconds_for_complete_synthesis(benchmark, remaining):
-    deadline = Deadline(720)
+def test_f_finish_papers_preserves_dynamic_reserve_for_complete_synthesis(benchmark, remaining):
+    deadline = Deadline(600)
     deadline.expires = monotonic() + remaining
     workflow = workflow_for(benchmark)
     paper = SimpleNamespace(step=lambda action: "collect_evidence")
@@ -1566,8 +1574,13 @@ def test_f_finish_papers_preserves_up_to_220_seconds_for_complete_synthesis(benc
     controller.paper = paper
     assert controller.step("finish_papers") == "collect_evidence"
     pr_seconds = workflow.deadline.remaining
-    assert pr_seconds <= max(0.001, min(216, remaining - 220))
-    assert deadline.remaining - pr_seconds >= min(220, remaining) - 0.1
+    stages = verification.compute_stage_budgets(0, 0)
+    reserve = min(
+        2 * (stages["writer_seconds"] + stages["review_seconds"]) + stages["polish_seconds"],
+        deadline.seconds * 0.35,
+    )
+    assert pr_seconds <= max(0.001, min(stages["pr_seconds"], remaining - reserve))
+    assert deadline.remaining - pr_seconds >= min(reserve, remaining) - 0.1
     assert workflow.deadline.expires <= deadline.expires
 
 
@@ -1656,7 +1669,7 @@ def test_e5_local_writer_timeout_uses_global_deadline_and_independent_fallback(
     monkeypatch.setattr(ScriptedHTTP, "__call__", timeout_primary)
     result, _ = execute(run)
     primary, fallback = budgets[:2]
-    assert primary.max_seconds == 160
+    assert primary.max_seconds == 130
     assert primary.global_deadline == fallback.global_deadline == deadline.expires
     assert primary.deadline_remaining() == deadline.remaining > 25
     assert (
@@ -1980,8 +1993,10 @@ def test_offline_guards_reject_accidental_keys_or_real_transport():
         httpx.HTTPTransport.handle_request(None, httpx.Request("GET", "https://example.test"))
 
 
-@pytest.mark.parametrize("prompt", [V2_WRITER_PROMPT, V2_REVISION_PROMPT])
-def test_r3_synthesis_output_budget_forbids_card_duplication(prompt):
+@pytest.mark.parametrize(
+    "prompt", [V2_WRITER_PROMPT, V2_REVISION_PROMPT], ids=["writer", "revision"]
+)
+def test_r3_v26_synthesis_output_budget_forbids_card_duplication(prompt):
     assert all(
         field in prompt
         for field in (
@@ -1992,7 +2007,8 @@ def test_r3_synthesis_output_budget_forbids_card_duplication(prompt):
             "paperIds/prIds",
             "严禁抄写卡片明细",
             "三段明细",
-            "3,000–6,000 tokens",
+            "5,000–8,000 tokens",
+            "10,000 tokens",
             "200–320",
             "3–5",
             "≤80",
@@ -2038,29 +2054,34 @@ def test_r3_truncation_recovers_with_compact_payload_and_available_fallback(
     assert runtime["visits"]["ReviseResearch"] == 1
     calls = [call for call in run.wire.calls if call["stage"] == "draft_research"]
     assert len(calls) == (3 if fallback_available else 2)
-    assert calls[0]["body"]["max_tokens"] == 20000
+    assert calls[0]["body"]["max_tokens"] == 10000
     compact = calls[-1]["payload"]
-    assert "4,000 tokens" in compact["outputBudgetHint"]
+    assert "8,000 tokens" in compact["outputBudgetHint"]
     assert "严禁复述卡片明细" in compact["outputBudgetHint"]
     for name in ("query", "query_plan", "coverage", "retrieval_coverage_summary"):
         assert compact[name] == original[name]
     for name in ("paper_cards", "pr_cards"):
         assert len(compact[name]) == len(original[name])
         for before, after in zip(original[name], compact[name]):
-            for field in (
-                "paperId",
-                "prId",
-                "title",
-                "readDepth",
-                "vllmStatus",
-                "ascendApplicability",
-                "evidenceRefs",
-            ):
+            identity = before.get("paperId", before.get("prId"))
+            catalog = next(
+                row
+                for row in compact["synthesisIndex"]["sourceCatalog"]
+                if row["sourceId"] == identity
+            )
+            for field in ("paperId", "prId"):
                 if field in before:
                     assert after[field] == before[field]
+            for field in ("title", "readDepth", "vllmStatus", "ascendApplicability"):
+                if field in before:
+                    assert catalog[field] == before[field]
     assert len(json.dumps(compact)) < len(json.dumps(original))
-    assert run.session._payload() == original
-    assert run.session._budgets["draft_research"].max_seconds == 160
+    assert "synthesisIndex" in run.session._payload()
+    assert (
+        run.session.paper_cards[0].method.concrete_design
+        == original["paper_cards"][0]["method"]["concreteDesign"]
+    )
+    assert run.session._budgets["draft_research"].max_seconds == 130
     assert run.session._budgets["revise_research"].max_seconds == 130
     record = next(
         row for row in run.session.receipt["stages"] if row["action"] == "revise_research"
@@ -2070,11 +2091,11 @@ def test_r3_truncation_recovers_with_compact_payload_and_available_fallback(
     assert run.session.receipt["stages"][0]["diagnostic"]["code"] == "model_output_truncated"
     if fallback_available:
         assert [call["body"]["model"] for call in calls] == ["qwen4-max", "glm-5.3", "glm-5.3"]
-        assert calls[-1]["body"]["max_tokens"] >= 16384
+        assert calls[-1]["body"]["max_tokens"] == 10000
         assert record["fallbackReason"] == "output_truncated"
         assert record["fallbackFrom"] == "qwen4-max"
     else:
-        assert calls[-1]["body"]["max_tokens"] == 20000
+        assert calls[-1]["body"]["max_tokens"] == 10000
     assert calls[-1]["payload"] != calls[0]["payload"]
 
 
@@ -2092,11 +2113,11 @@ def test_r3_writer_budgets_scale_and_preserve_routing(benchmark, pipeline, secon
     result, _ = execute(run)
     assert result["synthesisStatus"] == "generated"
     budgets = run.session._budgets
-    assert budgets["draft_research"].max_seconds == min(160, seconds * 0.60)
-    assert budgets["revise_research"].max_seconds == min(130, seconds * 0.45)
-    assert budgets["polish_research"].max_seconds == min(75, seconds * 0.30)
+    assert budgets["draft_research"].max_seconds == min(130, seconds)
+    assert budgets["revise_research"].max_seconds == min(130, seconds)
+    assert budgets["polish_research"].max_seconds == min(90, seconds)
     assert all(
-        call["body"]["max_tokens"] == 24000
+        call["body"]["max_tokens"] == 10000
         for call in run.wire.calls
         if call["stage"] != "review_research"
     )
@@ -2540,8 +2561,12 @@ def test_r4_round_three_archive_replay_is_read_only():
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize("prompt", [V2_WRITER_PROMPT, V2_POLISH_PROMPT, V2_REVISION_PROMPT])
-def test_v25_writer_contract_is_concise_and_macro_level(prompt):
+@pytest.mark.parametrize(
+    "prompt",
+    [V2_WRITER_PROMPT, V2_POLISH_PROMPT, V2_REVISION_PROMPT],
+    ids=["writer", "polish", "revision"],
+)
+def test_v25_v26_writer_contract_is_concise_and_macro_level(prompt):
     for term in (
         "decisionMatrix",
         "空列表 []",
@@ -2570,7 +2595,7 @@ def test_v25_writer_contract_is_concise_and_macro_level(prompt):
     for obsolete in ("每格 ≤40", "300–500", "100–200", "一页速查表"):
         assert obsolete not in prompt
     assert "全篇唯一总览表" in V2_WRITER_PROMPT
-    assert "3–5 条互斥路线" in V2_WRITER_PROMPT
+    assert "4–7 条互斥路线" in V2_WRITER_PROMPT
 
 
 @pytest.fixture
@@ -2678,13 +2703,16 @@ def test_v25_bottleneck_patch_and_compaction_preserve_new_evidence(v25_benchmark
     card.effects_and_limits.engineering_applicability = "工程适用边界。" * 100
     original = run.session._payload()
     compact = run.session._compact_payload()
-    before, after = original["paper_cards"][0], compact["paper_cards"][0]
+    before, after = original["paper_cards"][0], compact["synthesisIndex"]["sourceCatalog"][0]
     for name in ("venueName", "venueTier", "publicationStatus"):
         assert before[name] == after[name]
-    assert after["method"]["designPoints"] == before["method"]["designPoints"]
+    assert "designPoints" not in json.dumps(compact)
     assert (
-        after["effectsAndLimits"]["engineeringApplicability"]
-        == (before["effectsAndLimits"]["engineeringApplicability"])
+        card.method.design_points[0].mechanism == before["method"]["designPoints"][0]["mechanism"]
+    )
+    assert (
+        card.effects_and_limits.engineering_applicability
+        == before["effectsAndLimits"]["engineeringApplicability"]
     )
     assert compact["retrieval_coverage_summary"] == original["retrieval_coverage_summary"]
     assert compact["retrieval_coverage_summary"]["acceptedVenuePapers"] == 5
@@ -3048,24 +3076,37 @@ def r6_shared_rules(request, monkeypatch):
     from sage_vllm_daily.topics import numeric_evidence as numeric
 
     def legacy_negated(text):
-        return bool(re.search(
-            r"未(?:提供|给出|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
-            r"不(?:能|代表|意味着|保证|支持)|没有|待验证|待核实|未披露|未说明|"
-            r"\b(?:not|never|without|unknown|unmeasured|unverified)\b|"
-            r"\bno\s+(?:data|measurable|measurement|evidence|benchmark|speedup)",
-            text,
-            re.I,
-        ))
+        return bool(
+            re.search(
+                r"未(?:提供|给出|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
+                r"不(?:能|代表|意味着|保证|支持)|没有|待验证|待核实|未披露|未说明|"
+                r"\b(?:not|never|without|unknown|unmeasured|unverified)\b|"
+                r"\bno\s+(?:data|measurable|measurement|evidence|benchmark|speedup)",
+                text,
+                re.I,
+            )
+        )
 
     capacity_aliases = {
-        "serving capacity", "capacity", "load", "goodput", "request rate",
-        "服务容量", "容量", "请求速率", "吞吐容量",
+        "serving capacity",
+        "capacity",
+        "load",
+        "goodput",
+        "request rate",
+        "服务容量",
+        "容量",
+        "请求速率",
+        "吞吐容量",
     }
     monkeypatch.setattr(numeric.rules, "_negated", legacy_negated)
-    monkeypatch.setattr(numeric, "_EXTRA_METRICS", {
-        kind: tuple(alias for alias in aliases if alias not in capacity_aliases)
-        for kind, aliases in numeric._EXTRA_METRICS.items()
-    })
+    monkeypatch.setattr(
+        numeric,
+        "_EXTRA_METRICS",
+        {
+            kind: tuple(alias for alias in aliases if alias not in capacity_aliases)
+            for kind, aliases in numeric._EXTRA_METRICS.items()
+        },
+    )
 
 
 @pytest.mark.parametrize(
@@ -3138,7 +3179,9 @@ def test_r6_affirmative_hardware_claims_stay_blocked(r6_shared_rules, claim, har
     assert not any("identifiers: TPU" in issue for issue in issues)
 
 
-@pytest.mark.parametrize("source_metric", ["serving capacity", "capacity", "load", "goodput", "request rate"])
+@pytest.mark.parametrize(
+    "source_metric", ["serving capacity", "capacity", "load", "goodput", "request rate"]
+)
 @pytest.mark.parametrize("claim_metric", ["容量", "服务容量", "请求速率", "吞吐容量"])
 def test_r6_capacity_multiple_is_not_its_latency_slo(r6_shared_rules, source_metric, claim_metric):
     source = f"Yi-34B on 2x A100: 3.7x higher {source_metric} under strict tail latency SLO."
@@ -3177,7 +3220,10 @@ def test_r6_slo_attainment_percentage_is_not_adjacent_capacity(r6_shared_rules):
     ],
 )
 def test_r6_capacity_cannot_change_value_direction_or_metric(r6_shared_rules, claim, source):
-    assert any("ungrounded measurement" in issue for issue in validate_bound_prose(claim, source, "fixture"))
+    assert any(
+        "ungrounded measurement" in issue
+        for issue in validate_bound_prose(claim, source, "fixture")
+    )
 
 
 @pytest.mark.parametrize("label", ["输出延迟", "token 间延迟", "每 token 延迟", "decoding latency"])
@@ -3197,7 +3243,10 @@ def test_r6_output_latency_uses_the_tbt_metric(r6_shared_rules, label, unit):
     ],
 )
 def test_r6_output_latency_cannot_borrow_ttft_or_invent_values(r6_shared_rules, claim, source):
-    assert any("ungrounded measurement" in issue for issue in validate_bound_prose(claim, source, "fixture"))
+    assert any(
+        "ungrounded measurement" in issue
+        for issue in validate_bound_prose(claim, source, "fixture")
+    )
 
 
 @pytest.mark.parametrize("with_raw", [False, True])
@@ -3209,7 +3258,9 @@ def test_r6_engineering_interpretation_cannot_endorse_hardware(benchmark, with_r
     report.route_chapters[0].brief_lead = f"Sarathi-Serve 工作区复用方案已支持 {hardware}。"
     raw = {paper.paper_id: paper.evidence_refs[0].quote_excerpt} if with_raw else None
     issues = validate_v2_numeric_grounding(report, raw)
-    assert any("briefLead: ungrounded technical identifiers: " + hardware in issue for issue in issues)
+    assert any(
+        "briefLead: ungrounded technical identifiers: " + hardware in issue for issue in issues
+    )
     report.route_chapters[0].brief_lead = f"Sarathi-Serve 的 {hardware} 结果本轮尚未核验。"
     assert validate_v2_numeric_grounding(report, raw) == []
 
@@ -3250,7 +3301,9 @@ def test_r6_assembly_cleans_title_markers_outside_schema_validation(benchmark, m
     report = report_for(benchmark)
     assert observed == ["长任务阻塞短任务"]
     assert report.background_and_taxonomy.bottleneck_cards[0].title == "长任务阻塞短任务"
-    assert benchmark.draft.background_and_taxonomy.bottleneck_cards[0].title == "**长任务**阻塞短任务"
+    assert (
+        benchmark.draft.background_and_taxonomy.bottleneck_cards[0].title == "**长任务**阻塞短任务"
+    )
 
 
 def test_r6_round_five_archive_replay_has_zero_false_positives(r6_shared_rules):
@@ -3298,7 +3351,8 @@ def test_r7_round_six_archive_has_zero_grounding_false_positives(r7_archive, r6_
 def test_r7_archived_pod_arithmetic_error_and_disclosure(r7_archive):
     report, raw = r7_archive
     index, pod = next(
-        (index, card) for index, card in enumerate(report.paper_cards)
+        (index, card)
+        for index, card in enumerate(report.paper_cards)
         if card.paper_id == "arxiv-2410.18038"
     )
     text = pod.effects_and_limits.performance_summary
@@ -3308,14 +3362,18 @@ def test_r7_archived_pod_arithmetic_error_and_disclosure(r7_archive):
     assert expected in validate_bound_prose(text, raw[pod.paper_id], path)
     disclosed = text.replace("106.8 对 151.8 秒", "106.8 对 151.8 秒，实降 29.6%")
     assert verification._arithmetic_change_issues(disclosed, path) == []
-    assert not any("arithmetic mismatch" in issue for issue in validate_bound_prose(
-        disclosed, raw[pod.paper_id], path
-    ))
+    assert not any(
+        "arithmetic mismatch" in issue
+        for issue in validate_bound_prose(disclosed, raw[pod.paper_id], path)
+    )
 
 
 @pytest.mark.parametrize("round_number", [5, 6])
 def test_r7_other_archived_prose_has_no_arithmetic_false_positives(round_number):
-    path = Path(__file__).resolve().parents[1] / f"outputs/v2-benchmark-verify-r{round_number}/report.json"
+    path = (
+        Path(__file__).resolve().parents[1]
+        / f"outputs/v2-benchmark-verify-r{round_number}/report.json"
+    )
     if not path.is_file():
         pytest.skip(f"Archived Round {round_number} benchmark report not present: {path}")
     original = path.read_bytes()
@@ -3338,12 +3396,18 @@ def test_r7_other_archived_prose_has_no_arithmetic_false_positives(round_number)
         assert sha256(path.read_bytes()).digest() == sha256(original).digest()
 
 
-@pytest.mark.parametrize("raw,cleaned", [
-    ("| metric | result |\n| :--- | ---: |\n| latency | 12 ms |", "| metric | result | | latency | 12 ms |"),
-    ("Captured result.\n---\nLatency is 12 ms.", "Captured result. Latency is 12 ms."),
-    ("  ```text\nLatency is 12 ms.\n```", "Latency is 12 ms."),
-    ("> B003 Captured result.\n  > Latency is 12 ms.", "Captured result. Latency is 12 ms."),
-])
+@pytest.mark.parametrize(
+    "raw,cleaned",
+    [
+        (
+            "| metric | result |\n| :--- | ---: |\n| latency | 12 ms |",
+            "| metric | result | | latency | 12 ms |",
+        ),
+        ("Captured result.\n---\nLatency is 12 ms.", "Captured result. Latency is 12 ms."),
+        ("  ```text\nLatency is 12 ms.\n```", "Latency is 12 ms."),
+        ("> B003 Captured result.\n  > Latency is 12 ms.", "Captured result. Latency is 12 ms."),
+    ],
+)
 def test_r7_quote_cleanup_matches_capture_without_changing_content(benchmark, raw, cleaned):
     from sage_vllm_daily.topics.query import _clean_pr_quote
 
@@ -3357,52 +3421,105 @@ def test_r7_quote_cleanup_matches_capture_without_changing_content(benchmark, ra
     assert validate_v2_numeric_grounding(report, {card.pr_id: cleaned}) == []
 
 
-@pytest.mark.parametrize("forged", [
-    "Latency is 99 ms.", "> B003 Throughput is 12 ms.",
-    "```text\nFabricated architecture quotation.\n```",
-    "Latency is 12 ms. Added nonexistent words.", "B003\n---\n```",
-])
+@pytest.mark.parametrize(
+    "forged",
+    [
+        "Latency is 99 ms.",
+        "> B003 Throughput is 12 ms.",
+        "```text\nFabricated architecture quotation.\n```",
+        "Latency is 12 ms. Added nonexistent words.",
+        "B003\n---\n```",
+    ],
+)
 def test_r7_quote_cleanup_never_accepts_forged_words_or_numbers(benchmark, forged):
     report = report_for(benchmark)
     card = report.pr_cards[0]
     card.evidence_refs[0].quote_excerpt = forged
     issues = validate_v2_numeric_grounding(report, {card.pr_id: "> B003 Latency is 12 ms.\n---"})
-    assert any(f"evidenceRefs.{card.evidence_refs[0].ref_id}: quote is absent" in issue for issue in issues)
+    assert any(
+        f"evidenceRefs.{card.evidence_refs[0].ref_id}: quote is absent" in issue for issue in issues
+    )
 
 
-@pytest.mark.parametrize("path,claim,source", [
-    ("routeChapters[2].briefLead",
-     "ReKV 联合决策传输精度与重算切点，昇腾侧 PR 把卸载路径的逐层同步拷贝改为异步批量搬运。",
-     "ReKV controls transfer precision. Ascend PR batches asynchronous copies."),
-    ("routeChapters[3].vllmAscendSummary",
-     "两篇论文按 paper_prototype 判定且依赖计算单元级共置，昇腾需等价流复用与抢占能力；原地输出 PR 为 open 状态、限 ROCm 后端。", "ROCm backend."),
-    ("engineeringRoadmap.needsPortingOrValidation[0].title", "分块预填充与无停顿批处理在昇腾的等价实现", ""),
-    ("engineeringRoadmap.needsPortingOrValidation[2].title", "图模式分发与动态投机长度的昇腾适配", ""),
-    ("engineeringRoadmap.needsPortingOrValidation[2].rationale",
-     "图模式依赖 CUDA Graph 与特定注意力后端；动态投机仅有 H100 证据，昇腾侧接口、算子库与设备测试均未取得。", "CUDA Graph on H100."),
-    ("engineeringRoadmap.needsPortingOrValidation[3].actionOrBlocker",
-     "在昇腾集群上核验跨卡/跨节点 KV 传输带宽与注意力算子，再按真实输入输出比重设 P:D 比例并测 TTFT/TBT 达成率。", ""),
-    ("engineeringRoadmap.hardwareBlocked[0].actionOrBlocker",
-     "阻塞于设备侧算子级流复用与抢占能力；在此之前无法在昇腾设备上复现其 SLO 保障机制。", ""),
-    ("engineeringRoadmap.hardwareBlocked[1].actionOrBlocker",
-     "需重写为昇腾算子级融合并确认同类共置与片上内存控制能力，属内核重写而非配置移植。", ""),
-    ("engineeringRoadmap.openGaps[0].actionOrBlocker",
-     "缺用重建 Q8 缓存做后续解码的质量与延迟证据，也缺昇腾侧分组反量化算子与双流重叠的验证。", ""),
-    ("engineeringRoadmap.openGaps[1].title", "昇腾上分块预填充调度的公开对比证据", ""),
-    ("engineeringRoadmap.openGaps[1].actionOrBlocker",
-     "需补充昇腾后端的实现状态与匹配基线的 TBT/吞吐对比，才能给出可部署结论。", ""),
-])
+@pytest.mark.parametrize(
+    "path,claim,source",
+    [
+        (
+            "routeChapters[2].briefLead",
+            "ReKV 联合决策传输精度与重算切点，昇腾侧 PR 把卸载路径的逐层同步拷贝改为异步批量搬运。",
+            "ReKV controls transfer precision. Ascend PR batches asynchronous copies.",
+        ),
+        (
+            "routeChapters[3].vllmAscendSummary",
+            "两篇论文按 paper_prototype 判定且依赖计算单元级共置，昇腾需等价流复用与抢占能力；原地输出 PR 为 open 状态、限 ROCm 后端。",
+            "ROCm backend.",
+        ),
+        (
+            "engineeringRoadmap.needsPortingOrValidation[0].title",
+            "分块预填充与无停顿批处理在昇腾的等价实现",
+            "",
+        ),
+        (
+            "engineeringRoadmap.needsPortingOrValidation[2].title",
+            "图模式分发与动态投机长度的昇腾适配",
+            "",
+        ),
+        (
+            "engineeringRoadmap.needsPortingOrValidation[2].rationale",
+            "图模式依赖 CUDA Graph 与特定注意力后端；动态投机仅有 H100 证据，昇腾侧接口、算子库与设备测试均未取得。",
+            "CUDA Graph on H100.",
+        ),
+        (
+            "engineeringRoadmap.needsPortingOrValidation[3].actionOrBlocker",
+            "在昇腾集群上核验跨卡/跨节点 KV 传输带宽与注意力算子，再按真实输入输出比重设 P:D 比例并测 TTFT/TBT 达成率。",
+            "",
+        ),
+        (
+            "engineeringRoadmap.hardwareBlocked[0].actionOrBlocker",
+            "阻塞于设备侧算子级流复用与抢占能力；在此之前无法在昇腾设备上复现其 SLO 保障机制。",
+            "",
+        ),
+        (
+            "engineeringRoadmap.hardwareBlocked[1].actionOrBlocker",
+            "需重写为昇腾算子级融合并确认同类共置与片上内存控制能力，属内核重写而非配置移植。",
+            "",
+        ),
+        (
+            "engineeringRoadmap.openGaps[0].actionOrBlocker",
+            "缺用重建 Q8 缓存做后续解码的质量与延迟证据，也缺昇腾侧分组反量化算子与双流重叠的验证。",
+            "",
+        ),
+        ("engineeringRoadmap.openGaps[1].title", "昇腾上分块预填充调度的公开对比证据", ""),
+        (
+            "engineeringRoadmap.openGaps[1].actionOrBlocker",
+            "需补充昇腾后端的实现状态与匹配基线的 TBT/吞吐对比，才能给出可部署结论。",
+            "",
+        ),
+    ],
+)
 def test_r7_all_eleven_chinese_platform_scopes(r6_shared_rules, path, claim, source):
     assert validate_bound_prose(claim, source, path) == []
 
 
-@pytest.mark.parametrize("claim", [
-    "昇腾侧设备测试未取得。", "尚无昇腾证据。", "未在昇腾运行。",
-    "无法在昇腾运行。", "无法在昇腾部署。", "无法在昇腾启用。",
-    "无法在昇腾支持。", "无法在昇腾验证。", "昇腾接口待补，也缺实测数据。",
-    "昇腾需对应同步原语。", "昇腾需具备抢占机制。", "昇腾需提供重算路径。",
-    "在昇腾上测试算子。", "在 Ascend 侧评估算子。",
-])
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "昇腾侧设备测试未取得。",
+        "尚无昇腾证据。",
+        "未在昇腾运行。",
+        "无法在昇腾运行。",
+        "无法在昇腾部署。",
+        "无法在昇腾启用。",
+        "无法在昇腾支持。",
+        "无法在昇腾验证。",
+        "昇腾接口待补，也缺实测数据。",
+        "昇腾需对应同步原语。",
+        "昇腾需具备抢占机制。",
+        "昇腾需提供重算路径。",
+        "在昇腾上测试算子。",
+        "在 Ascend 侧评估算子。",
+    ],
+)
 def test_r7_platform_gaps_do_not_depend_on_shared_negation(r6_shared_rules, claim):
     assert validate_bound_prose(claim, "CUDA implementation.", "fixture") == []
 
@@ -3410,51 +3527,68 @@ def test_r7_platform_gaps_do_not_depend_on_shared_negation(r6_shared_rules, clai
 @pytest.mark.parametrize("bucket", ["needsPortingOrValidation", "openGaps"])
 @pytest.mark.parametrize("target", ["Ascend", "昇腾", "NPU", "CANN", "ACL"])
 def test_r7_only_target_platforms_are_allowed_in_prospective_titles(bucket, target):
-    assert validate_bound_prose(f"{target} 的等价实现", "", f"engineeringRoadmap.{bucket}[0].title") == []
+    assert (
+        validate_bound_prose(f"{target} 的等价实现", "", f"engineeringRoadmap.{bucket}[0].title")
+        == []
+    )
 
 
 def test_r7_title_missing_measurement_evidence_is_not_a_completed_test(r6_shared_rules):
-    assert validate_bound_prose(
-        "Ascend 实测与调度公平性证据缺口", "", "engineeringRoadmap.openGaps[1].title"
-    ) == []
+    assert (
+        validate_bound_prose(
+            "Ascend 实测与调度公平性证据缺口", "", "engineeringRoadmap.openGaps[1].title"
+        )
+        == []
+    )
 
 
-@pytest.mark.parametrize("path,claim,hardware", [
-    ("engineeringRoadmap.needsPortingOrValidation[0].title", "FPGA 与昇腾的等价实现", "FPGA"),
-    ("engineeringRoadmap.openGaps[0].title", "TPU 与 Ascend 的等价实现", "TPU"),
-    ("engineeringRoadmap.needsPortingOrValidation[0].title", "需补充 FPGA 与昇腾适配", "FPGA"),
-    ("engineeringRoadmap.openGaps[0].title", "昇腾已原生支持，仍需补充验证", "昇腾"),
-    ("engineeringRoadmap.needsPortingOrValidation[0].title", "已在昇腾实测提速 2×", "昇腾"),
-    ("engineeringRoadmap.openGaps[0].title", "昇腾加速方案", "昇腾"),
-    ("engineeringRoadmap.openGaps[0].title", "昇腾原生支持", "昇腾"),
-    ("engineeringRoadmap.openGaps[0].title", "昇腾实测", "昇腾"),
-    ("engineeringRoadmap.readyForAscend[0].title", "昇腾等价实现", "昇腾"),
-    ("engineeringRoadmap.needsPortingOrValidation[0].rationale", "昇腾等价实现", "昇腾"),
-    ("fixture", "已在昇腾集群上核验并实测提速 2×", "昇腾"),
-    ("fixture", "已在昇腾集群上核验提速 2×", "昇腾"),
-    ("fixture", "已在 Ascend 910B 完成验证", "Ascend"),
-    ("fixture", "在昇腾集群上核验通过", "昇腾"),
-    ("fixture", "在昇腾集群上实测提速 2×", "昇腾"),
-    ("fixture", "昇腾已原生支持", "昇腾"),
-    ("fixture", "FPGA 加速", "FPGA"),
-])
+@pytest.mark.parametrize(
+    "path,claim,hardware",
+    [
+        ("engineeringRoadmap.needsPortingOrValidation[0].title", "FPGA 与昇腾的等价实现", "FPGA"),
+        ("engineeringRoadmap.openGaps[0].title", "TPU 与 Ascend 的等价实现", "TPU"),
+        ("engineeringRoadmap.needsPortingOrValidation[0].title", "需补充 FPGA 与昇腾适配", "FPGA"),
+        ("engineeringRoadmap.openGaps[0].title", "昇腾已原生支持，仍需补充验证", "昇腾"),
+        ("engineeringRoadmap.needsPortingOrValidation[0].title", "已在昇腾实测提速 2×", "昇腾"),
+        ("engineeringRoadmap.openGaps[0].title", "昇腾加速方案", "昇腾"),
+        ("engineeringRoadmap.openGaps[0].title", "昇腾原生支持", "昇腾"),
+        ("engineeringRoadmap.openGaps[0].title", "昇腾实测", "昇腾"),
+        ("engineeringRoadmap.readyForAscend[0].title", "昇腾等价实现", "昇腾"),
+        ("engineeringRoadmap.needsPortingOrValidation[0].rationale", "昇腾等价实现", "昇腾"),
+        ("fixture", "已在昇腾集群上核验并实测提速 2×", "昇腾"),
+        ("fixture", "已在昇腾集群上核验提速 2×", "昇腾"),
+        ("fixture", "已在 Ascend 910B 完成验证", "Ascend"),
+        ("fixture", "在昇腾集群上核验通过", "昇腾"),
+        ("fixture", "在昇腾集群上实测提速 2×", "昇腾"),
+        ("fixture", "昇腾已原生支持", "昇腾"),
+        ("fixture", "FPGA 加速", "FPGA"),
+    ],
+)
 def test_r7_positive_or_unrelated_hardware_stays_blocked(r6_shared_rules, path, claim, hardware):
     issues = validate_bound_prose(claim, "GPU speedup is 2x.", path)
-    assert any("ungrounded technical identifiers" in issue and hardware in issue for issue in issues)
+    assert any(
+        "ungrounded technical identifiers" in issue and hardware in issue for issue in issues
+    )
 
 
 def test_r7_mixed_route_restores_only_its_companion_sources(benchmark):
     report = report_for(benchmark)
     report.paper_cards[0].title = "ReKV: Quantized KV transfer"
     chapter = report.route_chapters[0]
-    chapter.brief_lead = "ReKV 联合决策传输精度与重算切点，昇腾侧 PR 把逐层同步拷贝改为异步批量搬运。"
+    chapter.brief_lead = (
+        "ReKV 联合决策传输精度与重算切点，昇腾侧 PR 把逐层同步拷贝改为异步批量搬运。"
+    )
     assert validate_v2_numeric_grounding(report) == []
     chapter.pr_ids.remove("pr-vllm-102")
-    assert any("briefLead: ungrounded technical identifiers: 昇腾" in issue
-               for issue in validate_v2_numeric_grounding(report))
+    assert any(
+        "briefLead: ungrounded technical identifiers: 昇腾" in issue
+        for issue in validate_v2_numeric_grounding(report)
+    )
     chapter.brief_lead = "DistServe 处理分离调度，昇腾侧 PR 搬运缓存。"
-    assert any("named source is outside bound sources" in issue
-               for issue in validate_v2_numeric_grounding(report))
+    assert any(
+        "named source is outside bound sources" in issue
+        for issue in validate_v2_numeric_grounding(report)
+    )
 
 
 def test_r7_mixed_route_restores_paper_identifiers_symmetrically(benchmark):
@@ -3476,42 +3610,60 @@ def test_r7_mixed_route_cannot_borrow_companion_measurements(benchmark, reverse)
     )
     issues = validate_v2_numeric_grounding(report)
     owner_id = owner.pr_id if reverse else owner.paper_id
-    assert any("ungrounded measurement '20%'" in issue and f"sourceIds={owner_id}" in issue
-               for issue in issues)
+    assert any(
+        "ungrounded measurement '20%'" in issue and f"sourceIds={owner_id}" in issue
+        for issue in issues
+    )
 
 
 def test_r7_explicit_paper_reference_cannot_restore_uncited_pr_hardware(benchmark):
     report = report_for(benchmark)
-    report.route_chapters[0].brief_lead = "Sarathi-Serve 分块调度，昇腾侧 PR 异步搬运 [ref-paper-sarathi]。"
-    assert any("ungrounded technical identifiers: 昇腾" in issue
-               for issue in validate_v2_numeric_grounding(report))
+    report.route_chapters[
+        0
+    ].brief_lead = "Sarathi-Serve 分块调度，昇腾侧 PR 异步搬运 [ref-paper-sarathi]。"
+    assert any(
+        "ungrounded technical identifiers: 昇腾" in issue
+        for issue in validate_v2_numeric_grounding(report)
+    )
 
 
-@pytest.mark.parametrize("text,expected", [
-    ("P99 请求延迟较 vLLM 最高降 42%（106.8 对 151.8 秒）。", "151.8->106.8 is 29.6%, not 42%"),
-    ("延迟降 42% (151.8 vs 106.8 s)", "151.8->106.8 is 29.6%, not 42%"),
-    ("延迟最高降 42%（106.8 对 151.8）", "151.8->106.8 is 29.6%, not 42%"),
-    ("延迟降低 42% (106.8 vs 151.8 s)", "151.8->106.8 is 29.6%, not 42%"),
-    ("吞吐最高提升 50%（150 对 120 tok/s）", "120->150 is 25.0%, not 50%"),
-    ("Latency reduced by 42% (106.8 versus 151.8 s).", "151.8->106.8 is 29.6%, not 42%"),
-    ("吞吐加速 50%（120 对 150 tok/s）", "120->150 is 25.0%, not 50%"),
-])
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("P99 请求延迟较 vLLM 最高降 42%（106.8 对 151.8 秒）。", "151.8->106.8 is 29.6%, not 42%"),
+        ("延迟降 42% (151.8 vs 106.8 s)", "151.8->106.8 is 29.6%, not 42%"),
+        ("延迟最高降 42%（106.8 对 151.8）", "151.8->106.8 is 29.6%, not 42%"),
+        ("延迟降低 42% (106.8 vs 151.8 s)", "151.8->106.8 is 29.6%, not 42%"),
+        ("吞吐最高提升 50%（150 对 120 tok/s）", "120->150 is 25.0%, not 50%"),
+        ("Latency reduced by 42% (106.8 versus 151.8 s).", "151.8->106.8 is 29.6%, not 42%"),
+        ("吞吐加速 50%（120 对 150 tok/s）", "120->150 is 25.0%, not 50%"),
+    ],
+)
 def test_r7_adjacent_parenthetical_percentage_arithmetic(text, expected):
-    assert verification._arithmetic_change_issues(text, "fixture") == [f"fixture: arithmetic mismatch: {expected}"]
+    assert verification._arithmetic_change_issues(text, "fixture") == [
+        f"fixture: arithmetic mismatch: {expected}"
+    ]
     assert any(expected in issue for issue in validate_bound_prose(text, text, "fixture"))
 
 
-@pytest.mark.parametrize("text", [
-    "延迟降 29.6%（106.8 对 151.8 秒）", "吞吐提升 25%（150 对 120 tok/s）",
-    "能耗最高降 35%（均值 20.5%）", "P99 TTFT 最多降 4.3 倍",
-    "中位 TTFT 从 25.4/46.2 秒降至 7.5/11.74 秒",
-    "延迟最高降 42%（106.8 对 151.8 秒，实降 29.6%）",
-    "延迟最高降 42%（106.8 对 151.8 秒）；实降 29.6%",
-    "延迟降 42%，比例对照为 106.8 对 151.8", "延迟降 42%（比例 106.8 对 151.8）",
-    "延迟降 42%（106.8/100 对 151.8/100）", "延迟降 42%（106.8% 对 151.8%）",
-    "延迟降 42%（106.8 ms 对 151.8 s）",
-    "缓存命中率大幅下降（如从 36.6% 降至 4.2%）",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "延迟降 29.6%（106.8 对 151.8 秒）",
+        "吞吐提升 25%（150 对 120 tok/s）",
+        "能耗最高降 35%（均值 20.5%）",
+        "P99 TTFT 最多降 4.3 倍",
+        "中位 TTFT 从 25.4/46.2 秒降至 7.5/11.74 秒",
+        "延迟最高降 42%（106.8 对 151.8 秒，实降 29.6%）",
+        "延迟最高降 42%（106.8 对 151.8 秒）；实降 29.6%",
+        "延迟降 42%，比例对照为 106.8 对 151.8",
+        "延迟降 42%（比例 106.8 对 151.8）",
+        "延迟降 42%（106.8/100 对 151.8/100）",
+        "延迟降 42%（106.8% 对 151.8%）",
+        "延迟降 42%（106.8 ms 对 151.8 s）",
+        "缓存命中率大幅下降（如从 36.6% 降至 4.2%）",
+    ],
+)
 def test_r7_parenthetical_arithmetic_ignores_correct_disclosed_or_ambiguous_pairs(text):
     assert verification._arithmetic_change_issues(text, "fixture") == []
 
@@ -3519,23 +3671,46 @@ def test_r7_parenthetical_arithmetic_ignores_correct_disclosed_or_ambiguous_pair
 @pytest.mark.parametrize("prompt", [V2_WRITER_PROMPT, V2_POLISH_PROMPT, V2_REVISION_PROMPT])
 def test_r7_synthesis_prompt_scientific_and_chinese_prose_contract(prompt):
     for term in (
-        "paper_prototype", "not_verified_in_vllm", "rfc_or_draft", "ascend_native",
-        "ascend_pr_available", "portable_framework", "cuda_specific_needs_port", "unverified",
-        "仅用于结构化枚举字段", "等任何中文正文字段原样输出", "必须改写为自然中文",
-        "联合配置收益", "不得将总收益全部归因于单一改动或单个 PR",
-        "该评测分数一致", "得分持平", "不得推演为“未改变输出”或“数值完全等价”",
-        "禁止臆造", "谱系关系", "无原文引用不得称某 PR 是某论文的简化版",
-        "85–115 字", "≤120 字", "含标点与英文字符", "严格不超过 120 字",
+        "paper_prototype",
+        "not_verified_in_vllm",
+        "rfc_or_draft",
+        "ascend_native",
+        "ascend_pr_available",
+        "portable_framework",
+        "cuda_specific_needs_port",
+        "unverified",
+        "仅用于结构化枚举字段",
+        "等任何中文正文字段原样输出",
+        "必须改写为自然中文",
+        "联合配置收益",
+        "不得将总收益全部归因于单一改动或单个 PR",
+        "该评测分数一致",
+        "得分持平",
+        "不得推演为“未改变输出”或“数值完全等价”",
+        "禁止臆造",
+        "谱系关系",
+        "无原文引用不得称某 PR 是某论文的简化版",
+        "85–115 字",
+        "≤120 字",
+        "含标点与英文字符",
+        "严格不超过 120 字",
     ):
         assert term in prompt
     assert _V2_DECISION_CONTRACT in prompt and _V2_OUTPUT_BUDGET in prompt
 
 
 def test_r7_reviewer_checks_the_same_editorial_boundaries():
-    assert all(term in V2_SYNTHESIS_REVIEW_PROMPT for term in (
-        "严禁在任何中文正文中原样输出", "联合配置收益", "未改变输出",
-        "谱系关系", "briefLead 严格 ≤120 字", "含标点与英文字符",
-    ))
+    assert all(
+        term in V2_SYNTHESIS_REVIEW_PROMPT
+        for term in (
+            "严禁在任何中文正文中原样输出",
+            "联合配置收益",
+            "未改变输出",
+            "谱系关系",
+            "briefLead 严格 ≤120 字",
+            "含标点与英文字符",
+        )
+    )
 
 
 def test_round9_r8_archive_preserves_only_missing_pr_binding(r6_shared_rules):
@@ -3567,61 +3742,101 @@ def test_round9_r8_archive_preserves_only_missing_pr_binding(r6_shared_rules):
         assert sha256(path.read_bytes()).hexdigest() == digest
 
 
-@pytest.mark.parametrize("path,claim", [
-    ("backgroundAndTaxonomy.taxonomyOverview[3].vllmAscendStatus",
-     "PagedAttention 即 vLLM 奠基机制，已随核心具备；vAttention 为绑定 CUDA 内存接口的论文实现，Ascend 需等价接口否则不可行。"),
-    ("routeChapters[0].vllmAscendSummary",
-     "调度间隔已在主干合并、位于平台无关框架层，Ascend 需验证接口与行为；Medha 的并行与分块算子仍属论文原型。"),
-    ("routeChapters[1].vllmAscendSummary",
-     "池化与缓存调度硬件无关，但 Ascend 落地需先核验低延迟 KV 传输原语与逐层异步加载算子；本轮无 Ascend 分离式调度 PR 卡可比较。"),
-    ("engineeringRoadmap.needsPortingOrValidation[0].rationale",
-     "改动位于平台无关的框架调度层且已合并主干，但证据中无 Ascend 实测。"),
-    ("engineeringRoadmap.needsPortingOrValidation[0].actionOrBlocker",
-     "在 Ascend 部署上复跑长上下文负载 A/B，确认与缓存感知准入的联合效果及短上下文无退化。"),
-    ("engineeringRoadmap.needsPortingOrValidation[1].rationale",
-     "主干已合并但为 CUDA/NVIDIA 设备路径，Ascend 无确认适配证据。"),
-    ("engineeringRoadmap.needsPortingOrValidation[1].actionOrBlocker",
-     "重写设备端匹配与增量状态更新算子并验证 Ascend 后端路径，补充接受率与正确性指标。"),
-    ("engineeringRoadmap.openGaps[0].rationale",
-     "本次成卡范围内该路线只有论文证据，无法量化其在 Ascend 混合批次中的实际开销。"),
-])
+@pytest.mark.parametrize(
+    "path,claim",
+    [
+        (
+            "backgroundAndTaxonomy.taxonomyOverview[3].vllmAscendStatus",
+            "PagedAttention 即 vLLM 奠基机制，已随核心具备；vAttention 为绑定 CUDA 内存接口的论文实现，Ascend 需等价接口否则不可行。",
+        ),
+        (
+            "routeChapters[0].vllmAscendSummary",
+            "调度间隔已在主干合并、位于平台无关框架层，Ascend 需验证接口与行为；Medha 的并行与分块算子仍属论文原型。",
+        ),
+        (
+            "routeChapters[1].vllmAscendSummary",
+            "池化与缓存调度硬件无关，但 Ascend 落地需先核验低延迟 KV 传输原语与逐层异步加载算子；本轮无 Ascend 分离式调度 PR 卡可比较。",
+        ),
+        (
+            "engineeringRoadmap.needsPortingOrValidation[0].rationale",
+            "改动位于平台无关的框架调度层且已合并主干，但证据中无 Ascend 实测。",
+        ),
+        (
+            "engineeringRoadmap.needsPortingOrValidation[0].actionOrBlocker",
+            "在 Ascend 部署上复跑长上下文负载 A/B，确认与缓存感知准入的联合效果及短上下文无退化。",
+        ),
+        (
+            "engineeringRoadmap.needsPortingOrValidation[1].rationale",
+            "主干已合并但为 CUDA/NVIDIA 设备路径，Ascend 无确认适配证据。",
+        ),
+        (
+            "engineeringRoadmap.needsPortingOrValidation[1].actionOrBlocker",
+            "重写设备端匹配与增量状态更新算子并验证 Ascend 后端路径，补充接受率与正确性指标。",
+        ),
+        (
+            "engineeringRoadmap.openGaps[0].rationale",
+            "本次成卡范围内该路线只有论文证据，无法量化其在 Ascend 混合批次中的实际开销。",
+        ),
+    ],
+)
 def test_round9_r8_eight_platform_false_positives_clear(r6_shared_rules, path, claim):
     assert validate_bound_prose(claim, "vLLM on CUDA/NVIDIA GPU.", path) == []
 
 
-@pytest.mark.parametrize("claim,hardware", [
-    ("Splitwise 与 Mooncake 均为论文原型，vLLM 主干未核验；本次成卡范围内无对应主干调度 PR，Ascend 侧仅见其他 PR 使用 Mooncake 连接器。", "Ascend"),
-    ("已在 Ascend 910B 实测提速 2×，后续需验证多卡扩展", "Ascend"),
-    ("已在 Ascend 合并支持，待复跑压测", "Ascend"),
-    ("已在 Ascend 合并支持，待补充压测", "Ascend"),
-    ("已重写并验证通过 Ascend 后端路径", "Ascend"),
-    ("已在 Ascend 复跑实测提速 2×", "Ascend"),
-    ("已在 FPGA 实测提速 2×，后续需验证", "FPGA"),
-])
+@pytest.mark.parametrize(
+    "claim,hardware",
+    [
+        (
+            "Splitwise 与 Mooncake 均为论文原型，vLLM 主干未核验；本次成卡范围内无对应主干调度 PR，Ascend 侧仅见其他 PR 使用 Mooncake 连接器。",
+            "Ascend",
+        ),
+        ("已在 Ascend 910B 实测提速 2×，后续需验证多卡扩展", "Ascend"),
+        ("已在 Ascend 合并支持，待复跑压测", "Ascend"),
+        ("已在 Ascend 合并支持，待补充压测", "Ascend"),
+        ("已重写并验证通过 Ascend 后端路径", "Ascend"),
+        ("已在 Ascend 复跑实测提速 2×", "Ascend"),
+        ("已在 FPGA 实测提速 2×，后续需验证", "FPGA"),
+    ],
+)
 def test_round9_completed_claims_cannot_borrow_disclaimers(r6_shared_rules, claim, hardware):
     issues = validate_bound_prose(claim, "vLLM on CUDA/NVIDIA GPU.", "fixture")
-    assert any("ungrounded technical identifiers" in issue and hardware in issue for issue in issues)
+    assert any(
+        "ungrounded technical identifiers" in issue and hardware in issue for issue in issues
+    )
     if "2×" in claim:
-        assert any("ungrounded measurement" in issue and re.search(r"2[x×]", issue) for issue in issues)
+        assert any(
+            "ungrounded measurement" in issue and re.search(r"2[x×]", issue) for issue in issues
+        )
 
 
-@pytest.mark.parametrize("claim", [
-    "Ascend 910B 与 CANN，本次均未核验",
-    "PR 已合并，Ascend 与 CANN，本次均未核验",
-    "PR 已合并, Ascend 与 CANN, 本次均未核验",
-    "FPGA 需等价接口", "补充 Ascend 适配数据", "复跑 Ascend 压测",
-    "Ascend 后端路径，再核验接口", "Ascend 后端路径，先复跑压测",
-    "本轮无 Ascend 合并 PR", "Ascend 无适配证据", "Ascend 无确认支持证据",
-])
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Ascend 910B 与 CANN，本次均未核验",
+        "PR 已合并，Ascend 与 CANN，本次均未核验",
+        "PR 已合并, Ascend 与 CANN, 本次均未核验",
+        "FPGA 需等价接口",
+        "补充 Ascend 适配数据",
+        "复跑 Ascend 压测",
+        "Ascend 后端路径，再核验接口",
+        "Ascend 后端路径，先复跑压测",
+        "本轮无 Ascend 合并 PR",
+        "Ascend 无适配证据",
+        "Ascend 无确认支持证据",
+    ],
+)
 def test_round9_pending_clauses_keep_trailing_disclaimers(r6_shared_rules, claim):
     assert validate_bound_prose(claim, "", "fixture") == []
 
 
-@pytest.mark.parametrize("source,supported", [
-    ("PR 已合并，Ascend 与 CANN，本次均未核验", False),
-    ("已在 Ascend 合并支持，CANN 需验证", True),
-    ("CANN 需验证，已在 Ascend 合并支持", True),
-])
+@pytest.mark.parametrize(
+    "source,supported",
+    [
+        ("PR 已合并，Ascend 与 CANN，本次均未核验", False),
+        ("已在 Ascend 合并支持，CANN 需验证", True),
+        ("CANN 需验证，已在 Ascend 合并支持", True),
+    ],
+)
 def test_round9_hardware_evidence_uses_the_same_claim_units(r6_shared_rules, source, supported):
     issues = validate_bound_prose("已在 Ascend 合并支持", source, "fixture")
     assert issues == ([] if supported else ["fixture: ungrounded technical identifiers: Ascend"])
@@ -3646,18 +3861,23 @@ def test_round9_taxonomy_pr_facts_require_route_source_bindings(prompt):
 
 def test_round9_negated_completion_keeps_gap_disclaimer(r6_shared_rules):
     path = "engineeringRoadmap.openGaps[1].actionOrBlocker"
-    assert validate_bound_prose(
-        "缺口：vllm-ascend 中 chunked prefill 与混合批调度的合并 PR 及配置文档证据，"
-        "不能据论文推断已支持。",
-        "",
-        path,
-    ) == []
+    assert (
+        validate_bound_prose(
+            "缺口：vllm-ascend 中 chunked prefill 与混合批调度的合并 PR 及配置文档证据，"
+            "不能据论文推断已支持。",
+            "",
+            path,
+        )
+        == []
+    )
     for claim in (
         "已在 Ascend 合并支持，待补充压测",
         "已在 Ascend 910B 实测提速 2×，后续需验证多卡扩展",
     ):
         issues = validate_bound_prose(claim, "", path)
-        assert any("ungrounded technical identifiers" in issue and "Ascend" in issue for issue in issues)
+        assert any(
+            "ungrounded technical identifiers" in issue and "Ascend" in issue for issue in issues
+        )
         if "2×" in claim:
             assert any("ungrounded measurement" in issue for issue in issues)
 
@@ -3680,10 +3900,18 @@ def test_round10_r9_archive_clears_all_24_issues_read_only(raw_dict):
         assert sha256(path.read_bytes()).digest() == digest
 
 
-@pytest.mark.parametrize("marker", [
-    "[20M]", "[4M]", "[3P+1D]", "[10P+10D]", "[0,0,0]", "[0,560,560]",
-    "[CCF-A · OSDI 2024]",
-])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "[20M]",
+        "[4M]",
+        "[3P+1D]",
+        "[10P+10D]",
+        "[0,0,0]",
+        "[0,560,560]",
+        "[CCF-A · OSDI 2024]",
+    ],
+)
 def test_round10_plain_brackets_preserve_prose_and_source_scope(benchmark, marker):
     report = report_for(benchmark)
     claim = f"vLLM-{marker} 吞吐为 1.8×"
@@ -3696,10 +3924,18 @@ def test_round10_plain_brackets_preserve_prose_and_source_scope(benchmark, marke
     assert len(segments) == 1 and marker in segments[0][0] and segments[0][1] == ["P6-E3"]
 
 
-@pytest.mark.parametrize("citation", [
-    "P9-E99", "pr-vllm-99999", "ref-missing", "paper-missing", "arxiv-0000.00000",
-    "src-missing", "arXiv:0000.00000",
-])
+@pytest.mark.parametrize(
+    "citation",
+    [
+        "P9-E99",
+        "pr-vllm-99999",
+        "ref-missing",
+        "paper-missing",
+        "arxiv-0000.00000",
+        "src-missing",
+        "arXiv:0000.00000",
+    ],
+)
 def test_round10_unknown_citations_still_outside_bound(benchmark, citation):
     report = report_for(benchmark)
     report.route_chapters[0].brief_lead = f"吞吐为 1.8× [{citation}]"
@@ -3717,12 +3953,15 @@ def test_round10_venue_acronyms_and_pdf_system_aliases(benchmark):
     assert validate_v2_numeric_grounding(report) == []
 
 
-@pytest.mark.parametrize("comparison,accepted", [
-    ("106.8 对 151.8 秒（约 29.6%）", True),
-    ("106.8 vs. 151.8 秒（约 29.6%）", True),
-    ("106.8 对 151.8 秒（约 35.0%）", False),
-    ("70.4 对 100 秒（约 29.6%）", False),
-])
+@pytest.mark.parametrize(
+    "comparison,accepted",
+    [
+        ("106.8 对 151.8 秒（约 29.6%）", True),
+        ("106.8 vs. 151.8 秒（约 29.6%）", True),
+        ("106.8 对 151.8 秒（约 35.0%）", False),
+        ("70.4 对 100 秒（约 29.6%）", False),
+    ],
+)
 def test_round10_derived_percentage_requires_real_pair_and_exact_arithmetic(comparison, accepted):
     source = "Request latency decreases (106.8 seconds vs 151.8 seconds)."
     issues = validate_bound_prose("请求延迟降低至 " + comparison, source, "fixture")
@@ -3731,23 +3970,31 @@ def test_round10_derived_percentage_requires_real_pair_and_exact_arithmetic(comp
         assert any("ungrounded measurement" in issue and "%" in issue for issue in issues)
 
 
-@pytest.mark.parametrize("claim", [
-    "昇腾需要等价的核粒度分区与共享内存对齐能力，属需算子移植或硬件阻塞",
-    "PR 未含昇腾硬件验证", "未在昇腾硬件上测试", "昇腾需在算子层重建等价能力",
-    "在昇腾注意力算子内实现等价共置与共享内存对齐后才可评估",
-    "昇腾需等价算子实现后评估",
-])
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "昇腾需要等价的核粒度分区与共享内存对齐能力，属需算子移植或硬件阻塞",
+        "PR 未含昇腾硬件验证",
+        "未在昇腾硬件上测试",
+        "昇腾需在算子层重建等价能力",
+        "在昇腾注意力算子内实现等价共置与共享内存对齐后才可评估",
+        "昇腾需等价算子实现后评估",
+    ],
+)
 def test_round10_prospective_platform_wording(claim):
     assert validate_bound_prose(claim, "", "fixture") == []
 
 
-@pytest.mark.parametrize("claim,accepted", [
-    ("SM 粒度空间分区复用需要 NPU 等价原语", True),
-    ("SM 粒度空间分区复用需要 FPGA 等价原语", False),
-    ("SM 粒度空间分区复用需要 TPU 等价原语", False),
-    ("已在昇腾实测提速 2×", False),
-    ("已在昇腾实现并验证通过", False),
-])
+@pytest.mark.parametrize(
+    "claim,accepted",
+    [
+        ("SM 粒度空间分区复用需要 NPU 等价原语", True),
+        ("SM 粒度空间分区复用需要 FPGA 等价原语", False),
+        ("SM 粒度空间分区复用需要 TPU 等价原语", False),
+        ("已在昇腾实测提速 2×", False),
+        ("已在昇腾实现并验证通过", False),
+    ],
+)
 def test_round10_hardware_blocked_title_keeps_completed_claim_guard(claim, accepted):
     path = "engineeringRoadmap.hardwareBlocked[0].title"
     issues = validate_bound_prose(claim, "SM spatial partitioning", path)
@@ -3756,16 +4003,24 @@ def test_round10_hardware_blocked_title_keeps_completed_claim_guard(claim, accep
         assert any("ungrounded technical identifiers" in issue for issue in issues)
 
 
-@pytest.mark.parametrize("claim,source", [
-    ("TBT 为 50 ms", "TBT is 50\u200bm\u200bs"),
-    ("SLO 达成率 90%", "We stay within latency constraints for >90% of requests."),
-    ("90% SLO 满足率", "SLO attainment is 90%."),
-    ("93.5% 平均 GPU 利用率（Dynamo 74.6%，其切换约 40 秒）",
-     "Achieving 1.4× higher throughput and 93.5% average GPU utilization; "
-     "Dynamo reaches 74.6% utilization. Reconfiguration latency is roughly 40 s."),
-    ("显存开销 6.2%", "Creating contexts requires 4MB compared to total memory. "
-     "Integrating with graph capture incurs a 6.2% overhead."),
-])
+@pytest.mark.parametrize(
+    "claim,source",
+    [
+        ("TBT 为 50 ms", "TBT is 50\u200bm\u200bs"),
+        ("SLO 达成率 90%", "We stay within latency constraints for >90% of requests."),
+        ("90% SLO 满足率", "SLO attainment is 90%."),
+        (
+            "93.5% 平均 GPU 利用率（Dynamo 74.6%，其切换约 40 秒）",
+            "Achieving 1.4× higher throughput and 93.5% average GPU utilization; "
+            "Dynamo reaches 74.6% utilization. Reconfiguration latency is roughly 40 s.",
+        ),
+        (
+            "显存开销 6.2%",
+            "Creating contexts requires 4MB compared to total memory. "
+            "Integrating with graph capture incurs a 6.2% overhead.",
+        ),
+    ],
+)
 def test_round10_local_measurement_metrics_are_symmetric(claim, source):
     assert validate_bound_prose(claim, source, "fixture") == []
 
@@ -3776,7 +4031,8 @@ def test_round10_utilization_and_time_cannot_be_throughput():
     )
     facts = list(verification._prose_measurement_facts(text))
     assert [fact.metric for fact in facts if fact.number.unit == "%"] == [
-        "utilization", "utilization",
+        "utilization",
+        "utilization",
     ]
     assert [fact.metric for fact in facts if fact.number.unit == "s"] == ["latency"]
     assert validate_bound_prose("吞吐提升 93.5%", "GPU utilization is 93.5%.", "fixture")
@@ -3785,31 +4041,48 @@ def test_round10_utilization_and_time_cannot_be_throughput():
     )
 
 
-@pytest.mark.parametrize("approved,available,verified,blocks", [
-    (True, True, True, True), (False, True, True, True), (True, False, True, True),
-    (True, True, False, True), (True, True, True, False),
-])
-def test_round10_fulltext_requires_approval_and_verified_identity(approved, available, verified, blocks):
+@pytest.mark.parametrize(
+    "approved,available,verified,blocks",
+    [
+        (True, True, True, True),
+        (False, True, True, True),
+        (True, False, True, True),
+        (True, True, False, True),
+        (True, True, True, False),
+    ],
+)
+def test_round10_fulltext_requires_approval_and_verified_identity(
+    approved, available, verified, blocks
+):
     source = {
-        "summary": "Abstract", "evidenceText": "Verified passage",
+        "summary": "Abstract",
+        "evidenceText": "Verified passage",
         "readingCard": {"status": "approved" if approved else "rejected"},
         "fullText": {
-            "status": "available" if available else "unavailable", "identityVerified": verified,
+            "status": "available" if available else "unavailable",
+            "identityVerified": verified,
             "blocks": [{"text": "Full text measurement 22%."}] if blocks else [],
         },
     }
     for captured in (evidence_text(source), verification._raw_evidence(source)):
-        assert ("Full text measurement" in captured) is (approved and available and verified and blocks)
+        assert ("Full text measurement" in captured) is (
+            approved and available and verified and blocks
+        )
     if approved and not (available and verified and blocks):
         assert evidence_text(source) == "Abstract\n\nVerified passage"
 
 
-@pytest.mark.parametrize("metric,claim,accepted", [
-    ("吞吐为 1.8×", "吞吐为 1.8×", True),
-    ("吞吐为 9.8×", "吞吐为 9.8×", False),
-    ("987654", "吞吐为 987654×", False),
-])
-def test_round10_ref_metrics_cannot_inject_absent_numbers(benchmark, monkeypatch, metric, claim, accepted):
+@pytest.mark.parametrize(
+    "metric,claim,accepted",
+    [
+        ("吞吐为 1.8×", "吞吐为 1.8×", True),
+        ("吞吐为 9.8×", "吞吐为 9.8×", False),
+        ("987654", "吞吐为 987654×", False),
+    ],
+)
+def test_round10_ref_metrics_cannot_inject_absent_numbers(
+    benchmark, monkeypatch, metric, claim, accepted
+):
     report = report_for(benchmark)
     card = report.paper_cards[0]
     ref = card.evidence_refs[0]
@@ -3834,3 +4107,776 @@ def test_round10_ref_metrics_cannot_inject_absent_numbers(benchmark, monkeypatch
 def test_round10_correctness_only_pr_is_not_performance_evidence(prompt):
     assert "仅含单元测试、功能正确性或容器镜像校验的 PR" in prompt
     assert "不得在路线图或正文中扩写为端到端性能实测数据来源" in prompt
+
+
+@pytest.mark.parametrize(
+    "papers,prs,secondary,expected",
+    [
+        (0, 0, 0, 950),
+        (4, 3, 0, 1259),
+        (25, 45, 0, 4010),
+        (100, 100, 400, 5400),
+    ],
+)
+def test_v26_dynamic_budget_formula(papers, prs, secondary, expected):
+    budgets = verification.compute_stage_budgets(papers, prs, secondary, hard_limit_seconds=5400)
+    assert budgets["total_seconds"] == expected
+    assert (
+        verification.compute_dynamic_budget_seconds(papers, prs, secondary, hard_limit_seconds=5400)
+        == expected
+    )
+    assert set(budgets) == {
+        "paper_seconds",
+        "pr_seconds",
+        "secondary_seconds",
+        "writer_seconds",
+        "review_seconds",
+        "polish_seconds",
+        "total_seconds",
+        "hard_limit_seconds",
+    }
+
+
+def test_v26_dynamic_budget_environment_clamps_and_explicit_legacy_limit(monkeypatch):
+    monkeypatch.setenv("RESEARCH_MAX_DYNAMIC_SECONDS", "3601")
+    assert verification.compute_dynamic_budget_seconds(25, 45) == 3601
+    monkeypatch.setenv("RESEARCH_MAX_DYNAMIC_SECONDS", "99999")
+    assert verification.compute_dynamic_budget_seconds(100, 100) == 5400
+    monkeypatch.setenv("RESEARCH_MAX_DYNAMIC_SECONDS", "invalid")
+    assert verification.compute_dynamic_budget_seconds(100, 100) == 5400
+    assert verification.compute_dynamic_budget_seconds(25, 45, hard_limit_seconds=1) == 3600
+    assert verification.compute_dynamic_budget_seconds(25, 45, explicit_max_seconds=120) == 120
+    assert verification.compute_dynamic_budget_seconds(0, 0, review_input_tokens=-1) == 720
+    assert (
+        verification.compute_stage_budgets(0, 0, review_input_tokens=100000)["review_seconds"]
+        == 300
+    )
+    assert (
+        verification.DEFAULT_MAX_DYNAMIC_SECONDS,
+        verification.MIN_DYNAMIC_SECONDS,
+        verification.MAX_DYNAMIC_SECONDS,
+    ) == (5400, 3600, 5400)
+
+
+def test_v26_dynamic_graph_steps_formula_and_cap():
+    assert verification.compute_dynamic_graph_steps(0, 0) == 160
+    assert verification.compute_dynamic_graph_steps(25, 45) == 348
+    assert verification.compute_dynamic_graph_steps(25, 45, wait_seconds=160) == 387
+    assert verification.compute_dynamic_graph_steps(25, 45, 21) == 353
+    assert verification.compute_dynamic_graph_steps(10000, 10000) == 2048
+    assert agent_runtime.compute_dynamic_graph_steps is verification.compute_dynamic_graph_steps
+    assert agent_runtime.ProgressReporter is verification.ProgressReporter
+
+
+def test_v26_deadline_expansion_fixed_cap_cancellation_and_budget(monkeypatch):
+    from threading import Event
+
+    clock = [100.0]
+    monkeypatch.setattr(verification.time, "monotonic", lambda: clock[0])
+    event = Event()
+    deadline = Deadline(720, hard_limit_seconds=5400, cancel_event=event)
+    clock[0] += 60
+    assert deadline.expand_to(4010) == 4010 and deadline.remaining == 3950
+    assert deadline.started == 100 and deadline.expires == 4110
+    assert deadline.expand_to(9999) == 5400
+    assert deadline.expand_to(10) == 5400
+    assert deadline.budget("review", 8000, 200000).max_seconds == 5340
+    fixed = Deadline(120)
+    assert fixed.expand_to(5400) == 120
+    capped = Deadline(120, hard_limit_seconds=5400, explicit_max_seconds=360)
+    assert capped.expand_to(5400) == 360
+    event.set()
+    assert deadline.is_cancelled
+    with pytest.raises(verification.ResearchCancelled) as caught:
+        deadline.check()
+    assert caught.value.stop_reason == "cancelled"
+    assert verification.failure_diagnostic(caught.value, "review")["code"] == "cancelled"
+    with pytest.raises(verification.ResearchCancelled):
+        deadline.budget("review", 60, 200000)
+    clock[0] += 6000
+    with pytest.raises(verification.ResearchDeadline) as caught:
+        fixed.check()
+    assert caught.value.stop_reason == "hard_time_limit"
+
+
+def test_v26_source_index_is_immutable_versioned_and_reused(monkeypatch):
+    cache = verification.SourceEvidenceIndexCache()
+    source = "On A100, throughput rises from 100 tokens/s to 200 tokens/s. A 32-layer model."
+    parses = []
+    original = verification._source_measurement_facts
+
+    def counted(text):
+        parses.append(text)
+        yield from original(text)
+
+    monkeypatch.setattr(verification, "_source_measurement_facts", counted)
+    index = cache.get("paper", source)
+    assert index is cache.get("paper", source)
+    assert index.key == ("paper", sha256(source.encode()).hexdigest(), cache.parser_version)
+    assert index.model_layers == frozenset({32}) and index.facts and index.ordered_pairs
+    assert isinstance(index.facts, tuple) and "NVIDIA" in index.identifier_text
+    with pytest.raises(FrozenInstanceError):
+        index.raw_text = "changed"
+    for _ in range(3):
+        assert not validate_bound_prose(
+            "吞吐提升100%（从100 tokens/s到200 tokens/s）",
+            source,
+            "test",
+            index_cache=cache,
+            bound_indexes=(index,),
+        )
+    assert len(parses) == 1
+    assert cache.get("paper", source + " changed").content_hash != index.content_hash
+    cache.parser_version = "next-parser"
+    assert cache.get("paper", source).parser_version != index.parser_version
+    assert len(parses) == 3
+
+
+@pytest.mark.parametrize(
+    "source,claim,valid",
+    [
+        ("Throughput is 2x on A100; a 32-layer model.", "吞吐为2倍，使用32层模型与NVIDIA", True),
+        ("Throughput is 2x on A100; a 32-layer model.", "吞吐为9倍", False),
+        ("Throughput is 2x on A100; a 32-layer model.", "使用64层模型", False),
+        ("Ascend support remains unverified.", "已在Ascend上完成验证", False),
+        ("已经在Ascend上完成验证。", "已在Ascend上完成验证", True),
+        ("We quantize query tensors.", "We dequantize query tensors.", False),
+        ("We process cache hits.", "We process cache misses.", False),
+        ("Latency decreases from 10 ms to 5 ms.", "延迟降低50%（从10ms到5ms）", True),
+    ],
+)
+def test_v26_index_bound_semantics(source, claim, valid):
+    cache = verification.SourceEvidenceIndexCache()
+    index = cache.get("source", source)
+    indexed = validate_bound_prose(claim, "", "test", bound_indexes=(index,))
+    assert indexed == validate_bound_prose(claim, source, "test")
+    assert (not indexed) == valid
+
+
+def test_v26_index_multisource_direction_and_hardware_do_not_cross_bindings():
+    cache = verification.SourceEvidenceIndexCache()
+    left = cache.get("left", "We quantize query tensors. We process cache hits on A100.")
+    right = cache.get("right", "We dequantize query tensors. We process cache misses on Ascend.")
+    claim = "We dequantize query tensors and process cache misses on Ascend."
+    assert validate_bound_prose(claim, "", "test", bound_indexes=(left,))
+    assert not validate_bound_prose(claim, "", "test", bound_indexes=(left, right))
+    assert not validate_bound_prose(claim, left.raw_text + "\n" + right.raw_text, "test")
+    assert validate_bound_prose(
+        "We process cache hits on Ascend.", "", "test", bound_indexes=(left,)
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Latency from 10 ms to 5 ms. Throughput 100 vs 200 tokens/s.",
+        "The 95% confidence interval is [10%, 20%]. Throughput improves by 15%.",
+        "Confidence level: 95 to 99%. Latency is 7 ms. Reference 3. Next paragraph.",
+        "We process cache hits. We do not process cache misses.",
+        "GPU capacity 10 requests. A100 uses 32 layers; prefill overhead is 10%.",
+    ],
+)
+def test_v26_index_precomputed_values_and_pairs_match_original_parsers(text):
+    from sage_vllm_daily.topics import numeric_evidence as numeric
+
+    index = verification.SourceEvidenceIndexCache().get("source", text)
+    normalized = verification._normalized_measurements(text)
+    assert index.number_values == frozenset(number.value for number in numeric._numbers(normalized))
+    assert index.ordered_pairs == tuple(numeric._ordered_prose_pairs(normalized))
+    for i, direction in enumerate((-1, 1)):
+        assert index.comparison_pairs[i] == tuple(
+            numeric._ordered_prose_pairs(verification._ordered_comparisons(normalized, direction))
+        )
+
+
+def test_v26_index_threaded_build_is_once(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    cache = verification.SourceEvidenceIndexCache()
+    original = verification._source_measurement_facts
+    calls = []
+
+    def counted(text):
+        calls.append(text)
+        yield from original(text)
+
+    monkeypatch.setattr(verification, "_source_measurement_facts", counted)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        indexes = list(pool.map(lambda _: cache.get("source", "Latency is 5 ms."), range(32)))
+    assert len(calls) == 1 and all(index is indexes[0] for index in indexes)
+
+
+def test_v26_index_ref_memo_and_cross_report_recheck_without_reparsing(benchmark, monkeypatch):
+    report = report_for(benchmark)
+    raw = {card.paper_id: card.evidence_refs[0].quote_excerpt for card in report.paper_cards}
+    cache = verification.SourceEvidenceIndexCache()
+    assert not validate_v2_numeric_grounding(report, raw, index_cache=cache)
+    card = report.paper_cards[0]
+    index = cache.get(card.paper_id, raw[card.paper_id])
+    assert len(index.ref_verifications) == 1
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("warm verification reparsed source")
+
+    monkeypatch.setattr(verification, "_source_measurement_facts", forbidden)
+    monkeypatch.setattr(verification, "_clean_quote_for_match", forbidden)
+    assert not validate_v2_numeric_grounding(report.model_copy(deep=True), raw, index_cache=cache)
+    assert index.verify_ref(card.evidence_refs[0])[0]
+
+
+@pytest.mark.parametrize("mutation", ["quote", "metric", "hardware"])
+def test_v26_index_cache_never_accepts_mutated_forgery(benchmark, mutation):
+    report = report_for(benchmark)
+    card = report.paper_cards[0]
+    raw = {card.paper_id: card.evidence_refs[0].quote_excerpt}
+    cache = verification.SourceEvidenceIndexCache()
+    assert not validate_v2_numeric_grounding(report, raw, index_cache=cache)
+    ref = card.evidence_refs[0]
+    if mutation == "quote":
+        ref.quote_excerpt = "A fabricated sentence without a measurement."
+    elif mutation == "metric":
+        ref.metrics = ["Throughput is 987654x"]
+        report.route_chapters[0].brief_lead = f"吞吐为987654倍 [{ref.ref_id}]"
+    else:
+        report.route_chapters[0].brief_lead = f"已经在FPGA上完成验证 [{ref.ref_id}]"
+    assert validate_v2_numeric_grounding(report, raw, index_cache=cache)
+
+
+@pytest.fixture
+def v26_large_report(benchmark):
+    report = report_for(benchmark)
+    for bucket, total, id_field in (
+        (report.paper_cards, 25, "paper_id"),
+        (report.pr_cards, 45, "pr_id"),
+    ):
+        template = bucket[0]
+        for i in range(total - len(bucket)):
+            card = template.model_copy(deep=True)
+            source_id = f"synthetic-{id_field}-{i}"
+            setattr(card, id_field, source_id)
+            card.title = (
+                f"Synthetic study {i}" if id_field == "paper_id" else f"Synthetic change {i}"
+            )
+            for j, ref in enumerate(card.evidence_refs):
+                ref.source_id, ref.ref_id = source_id, f"{source_id}-ref-{j}"
+            bucket.append(card)
+            chapter = next(row for row in report.route_chapters if row.route_id == card.route_id)
+            (chapter.paper_ids if id_field == "paper_id" else chapter.pr_ids).append(source_id)
+    filler = "Background discusses scheduling mechanisms and resource sharing.\n\n"
+    raw = {}
+    for card in [*report.paper_cards, *report.pr_cards]:
+        source_id = getattr(card, "paper_id", None) or card.pr_id
+        quotes = "\n\n".join(ref.quote_excerpt for ref in card.evidence_refs)
+        # Place cited evidence well beyond the old 4K truncation boundary.
+        target = 85000 if isinstance(card, PaperReadingCard) else 6000
+        body = filler * ((target - len(quotes)) // len(filler) // 2)
+        raw[source_id] = body + "\n\n" + quotes + "\n\n" + body
+    report.appendices.evidence_catalog = [
+        ref.model_copy(deep=True)
+        for card in [*report.paper_cards, *report.pr_cards]
+        for ref in card.evidence_refs
+    ]
+    return report, raw
+
+
+@pytest.fixture
+def v26_wave2_corpus(v26_large_report):
+    original, raw = v26_large_report
+    papers, prs = original.paper_cards, original.pr_cards
+    groups = [[] for _ in range(9)]
+    for i, card in enumerate([*papers, *prs]):
+        card.route_id = f"mechanism-{i % 9}"
+        groups[i % 9].append(card)
+    chapters, categories = [], []
+    for i, cards in enumerate(groups):
+        route = f"mechanism-{i}"
+        ids = [getattr(card, "paper_id", None) or card.pr_id for card in cards]
+        chapters.append(
+            RouteChapter(
+                route_id=route,
+                title=f"资源管理路径 {i}",
+                bottleneck_solved="减少共享资源竞争。",
+                brief_lead="论文解释资源管理机制，工程材料说明实现范围，设备收益仍需独立验证。",
+                tradeoff_summary="资源驻留与并发隔离存在取舍。",
+                vllm_ascend_summary="逐条核对设备证据。",
+                paper_ids=[card.paper_id for card in cards if isinstance(card, PaperReadingCard)],
+                pr_ids=[card.pr_id for card in cards if isinstance(card, PRProgressCard)],
+            )
+        )
+        categories.append(
+            TaxonomyCategory(
+                route_id=route,
+                name=f"资源管理路径 {i}",
+                core_mechanism="按请求生命周期管理资源。",
+                problem_addressed="共享资源竞争。",
+                tradeoff="资源驻留增加。",
+                source_ids=ids[:4],
+            )
+        )
+    draft = V2SynthesisDraft(
+        executive_summary={
+            "direct_answer": "按资源管理机制组织论文与工程证据，逐项核对收益及设备边界。",
+            "key_takeaways": [],
+        },
+        background_and_taxonomy={
+            "problem_framing": "共享资源管理。",
+            "taxonomy_overview": categories,
+        },
+        route_chapters=chapters,
+        engineering_roadmap={
+            "needs_porting_or_validation": [
+                {
+                    "title": "设备验证",
+                    "route_id": row.route_id,
+                    "source_ids": [*row.paper_ids, *row.pr_ids][:4],
+                    "rationale": "跨设备迁移需要证据。",
+                    "action_or_blocker": "核对设备接口与实验条件。",
+                }
+                for row in chapters
+            ]
+        },
+    )
+    secondary_papers, secondary_prs = [], []
+    for i in range(50):
+        source_id = f"secondary-fixture-{i}"
+        raw[source_id] = "The abstract reports latency of 10 ms under a controlled workload."
+        common = dict(
+            title=f"Supplementary fixture {i}",
+            light_summary="摘要报告受控负载下延迟为 10 ms。",
+            evidence_refs=[
+                EvidenceRef(
+                    ref_id=f"ref-{source_id}",
+                    source_id=source_id,
+                    section="abstract",
+                    quote_excerpt=raw[source_id],
+                )
+            ],
+        )
+        if i < 25:
+            secondary_papers.append(SecondaryPaperItem(paper_id=source_id, **common))
+        else:
+            secondary_prs.append(
+                SecondaryPRItem(
+                    pr_id=source_id, repository="synthetic/project", number=i + 1, **common
+                )
+            )
+    excluded = [
+        ExcludedEvidenceItem(
+            source_id=f"excluded-fixture-{i}",
+            source_type="paper" if i < 30 else "pr",
+            title=f"Excluded fixture {i}",
+            reason_code="unrelated",
+            reason="与研究问题无直接关系。",
+        )
+        for i in range(60)
+    ]
+    inputs = dict(
+        paper_cards=papers,
+        pr_cards=prs,
+        secondary_papers=secondary_papers,
+        secondary_prs=secondary_prs,
+        excluded_papers=excluded[:30],
+        excluded_prs=excluded[30:],
+        audience="agent",
+        retrieval_coverage_summary=RetrievalCoverageSummary(
+            checking_mode="tiered_full",
+            verification_complete=True,
+            uncapped_mode=True,
+            core_papers_total=25,
+            core_prs_total=45,
+            secondary_papers_total=25,
+            secondary_prs_total=25,
+        ),
+    )
+    return SimpleNamespace(draft=draft, inputs=inputs, raw=raw)
+
+
+def test_v26_synthesis_index_and_large_scale_lossless_assembly(v26_wave2_corpus):
+    case = v26_wave2_corpus
+    index = build_synthesis_index(
+        **{
+            key: value
+            for key, value in case.inputs.items()
+            if key not in {"audience", "retrieval_coverage_summary"}
+        }
+    )
+    assert verification._estimated_input_tokens(index) <= 32000
+    assert len(index["sourceCatalog"]) == len(index["coreSummaries"]) == 70
+    assert (
+        index["secondaryCoverage"]["secondaryPapers"] + index["secondaryCoverage"]["secondaryPRs"]
+        == 50
+    )
+    assert "quoteExcerpt" not in json.dumps(index) and "lightSummary" not in json.dumps(index)
+    assert "concreteDesign" not in json.dumps(index) and "designPoints" not in json.dumps(index)
+    report = assemble_report_v2("资源管理研究", case.draft, **case.inputs)
+    assert len(report.route_chapters) == 7
+    bound = [
+        source_id
+        for chapter in report.route_chapters
+        for source_id in chapter.paper_ids + chapter.pr_ids
+    ]
+    assert len(bound) == len(set(bound)) == 70
+    assert set(bound) == {row["sourceId"] for row in index["sourceCatalog"]}
+    assert len(report.background_and_taxonomy.taxonomy_overview) == 7
+    assert len(report.appendices.secondary_papers) + len(report.appendices.secondary_prs) == 50
+    assert len(report.appendices.excluded_papers) + len(report.appendices.excluded_prs) == 60
+    assert len(report.appendices.evidence_catalog) == 120
+    assert report.report_contract_revision == 3 and report.audience == "agent"
+    assert report.delivery_gate.passed, report.delivery_gate
+    assert "exhaustive_coverage_complete" in {row.name for row in report.delivery_gate.checks}
+    assert len(case.draft.route_chapters) == 9, "Assembly must not mutate the caller's draft"
+
+
+def test_v26_large_scale_secondary_hot_checks_share_index(v26_wave2_corpus, monkeypatch):
+    case = v26_wave2_corpus
+    report = assemble_report_v2("资源管理研究", case.draft, **case.inputs)
+    cache = verification.SourceEvidenceIndexCache()
+    assert validate_v2_numeric_grounding(report, case.raw, index_cache=cache) == []
+    assert validate_secondary_evidence(report, case.raw, index_cache=cache) == []
+
+    def rebuilt(*args, **kwargs):
+        pytest.fail("A warm validation must not parse any source again")
+
+    monkeypatch.setattr(verification.SourceEvidenceIndex, "build", rebuilt)
+    started = monotonic()
+    assert validate_v2_numeric_grounding(report, case.raw, index_cache=cache) == []
+    assert validate_secondary_evidence(report, case.raw, index_cache=cache) == []
+    assert monotonic() - started <= 5
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "main_id",
+        "main_ref",
+        "roadmap",
+        "overlap",
+        "excluded",
+        "failed_pr",
+        "number",
+        "borrowed_number",
+        "foreign_ref",
+        "merged",
+        "ascend",
+        "measured",
+        "placeholder",
+        "long",
+        "code",
+        "block",
+    ],
+)
+def test_v26_secondary_validation_rejects_cross_tier_and_single_source_forgery(
+    v26_wave2_corpus, defect
+):
+    case = v26_wave2_corpus
+    report = assemble_report_v2("资源管理研究", case.draft, **case.inputs)
+    row = report.appendices.secondary_prs[0]
+    if defect in {"main_id", "main_ref"}:
+        citation = row.pr_id if defect == "main_id" else row.evidence_refs[0].ref_id
+        report.executive_summary.direct_answer += f"该来源已确认 [{citation}]。"
+    elif defect == "roadmap":
+        report.engineering_roadmap.needs_porting_or_validation[0].source_ids.append(row.pr_id)
+    elif defect == "overlap":
+        row.pr_id = report.pr_cards[0].pr_id
+    elif defect == "excluded":
+        report.appendices.excluded_prs[0].source_id = row.pr_id
+    elif defect == "failed_pr":
+        report.appendices.verification_issues.append(
+            VerificationIssueItem(
+                source_id=row.pr_id,
+                source_type="pr",
+                stage="core_verification",
+                reason="证据核验失败。",
+            )
+        )
+    elif defect in {"number", "borrowed_number"}:
+        row.light_summary = "延迟为 99 ms。"
+        if defect == "borrowed_number":
+            case.raw[report.pr_cards[0].pr_id] += " Latency is 99 ms."
+    elif defect == "foreign_ref":
+        row.evidence_refs[0].source_id = report.pr_cards[0].pr_id
+    else:
+        row.light_summary = {
+            "merged": "优化已合并主仓。",
+            "ascend": "该方法具备昇腾原生支持。",
+            "measured": "该方法已在昇腾实测。",
+            "placeholder": "待补充",
+            "long": "资源复用需要核验。" * 60,
+            "code": "通过 execute_model 调用完成执行。",
+            "block": "参考内部块 B003。",
+        }[defect]
+    issues = validate_secondary_evidence(report, case.raw)
+    assert issues, defect
+    if defect == "main_id":
+        review = review_v2_synthesis(report.query, report, raw_sources_by_id=case.raw)
+        assert not review["approved"] and set(issues) <= set(review["deterministicIssues"])
+
+
+def test_v26_secondary_empty_is_noop_and_negative_status_is_allowed(benchmark, v26_wave2_corpus):
+    assert validate_secondary_evidence(report_for(benchmark)) == []
+    case = v26_wave2_corpus
+    report = assemble_report_v2("资源管理研究", case.draft, **case.inputs)
+    row = report.appendices.secondary_prs[0]
+    row.light_summary = "尚未合并主仓；缺少昇腾原生支持证据；尚未在昇腾实测。"
+    assert validate_secondary_evidence(report, case.raw) == []
+    row.state = "merged"
+    row.ascend_applicability = "ascend_native"
+    row.light_summary = "优化已合并主仓，并具备昇腾原生支持。"
+    assert validate_secondary_evidence(report, case.raw) == []
+
+
+def test_v26_reviewer_pack_large_preserves_macros_and_complete_cited_windows(v26_large_report):
+    report, raw = v26_large_report
+    original = serialize_report_v2(report)
+    pack = verification.build_reviewer_evidence_pack(report, raw)
+    assert verification._estimated_input_tokens(pack) <= 48000
+    for field in (
+        "executiveSummary",
+        "backgroundAndTaxonomy",
+        "routeChapters",
+        "engineeringRoadmap",
+        "deliveryGate",
+    ):
+        assert pack["candidate"][field] == original[field]
+    assert (
+        pack["candidate"]["retrievalCoverageSummary"]
+        == original["appendices"]["retrievalCoverageSummary"]
+    )
+    assert len(pack["candidate"]["paperCards"]) == 25
+    assert len(pack["candidate"]["prCards"]) == 45
+    assert "evidenceCatalog" not in pack["candidate"]["appendices"]
+    assert pack["rawSourcesById"]
+    assert all(len(body) <= 8000 for body in pack["rawSourcesById"].values())
+    for card in [*report.paper_cards, *report.pr_cards]:
+        source_id = getattr(card, "paper_id", None) or card.pr_id
+        if source_id in pack["rawSourcesById"]:
+            for ref in card.evidence_refs:
+                assert ref.quote_excerpt in pack["rawSourcesById"][source_id]
+    assert serialize_report_v2(report) == original
+
+
+def test_v26_reviewer_pack_small_preserves_existing_payload(benchmark):
+    report = report_for(benchmark)
+    raw = {report.paper_cards[0].paper_id: "Short source."}
+    assert verification.build_reviewer_evidence_pack(report, raw) == {
+        "candidate": serialize_report_v2(report),
+        "rawSourcesById": raw,
+    }
+
+
+def test_v26_reviewer_pack_400_secondary_and_100_excluded_fit_budget(benchmark):
+    report = report_for(benchmark)
+    for bucket, total, id_field in (
+        (report.paper_cards, 3, "paper_id"),
+        (report.pr_cards, 4, "pr_id"),
+    ):
+        while len(bucket) < total:
+            card = bucket[0].model_copy(deep=True)
+            source_id = f"core-{id_field}-{len(bucket)}"
+            setattr(card, id_field, source_id)
+            for i, ref in enumerate(card.evidence_refs):
+                ref.source_id, ref.ref_id = source_id, f"{source_id}-ref-{i}"
+            bucket.append(card)
+            chapter = next(row for row in report.route_chapters if row.route_id == card.route_id)
+            (chapter.paper_ids if id_field == "paper_id" else chapter.pr_ids).append(source_id)
+    raw = {
+        getattr(card, "paper_id", None) or card.pr_id: "\n\n".join(
+            ref.quote_excerpt for ref in card.evidence_refs
+        )
+        for card in [*report.paper_cards, *report.pr_cards]
+    }
+    quote = "This supplementary abstract describes scheduling and shared resources."
+    for i in range(200):
+        for kind, bucket in (
+            ("paper", report.appendices.secondary_papers),
+            ("pr", report.appendices.secondary_prs),
+        ):
+            source_id = f"secondary-{kind}-{i}"
+            common = dict(
+                title=f"Supplementary {kind} {i}",
+                light_summary=quote * 4,
+                evidence_refs=[
+                    EvidenceRef(
+                        ref_id=f"{source_id}-ref",
+                        source_id=source_id,
+                        section="abstract" if kind == "paper" else "body",
+                        quote_excerpt=quote,
+                    )
+                ],
+            )
+            bucket.append(
+                SecondaryPaperItem(paper_id=source_id, **common)
+                if kind == "paper"
+                else SecondaryPRItem(
+                    pr_id=source_id, repository="synthetic/project", number=i + 1, **common
+                )
+            )
+            raw[source_id] = quote * 12
+    for i in range(100):
+        bucket = report.appendices.excluded_papers if i < 50 else report.appendices.excluded_prs
+        bucket.append(
+            ExcludedEvidenceItem(
+                source_id=f"excluded-{i}",
+                source_type="paper" if i < 50 else "pr",
+                title=f"Excluded {i}",
+                reason_code="unrelated",
+                reason="Unrelated to the question.",
+            )
+        )
+    report.appendices.evidence_catalog.extend(
+        ref
+        for card in [*report.appendices.secondary_papers, *report.appendices.secondary_prs]
+        for ref in card.evidence_refs
+    )
+    report.appendices.verification_issues = [
+        VerificationIssueItem(
+            source_id=f"issue-{i}",
+            source_type="pr",
+            stage="review_pr",
+            reason="Review remains incomplete. " * 200,
+        )
+        for i in range(30)
+    ]
+    original = serialize_report_v2(report)
+    assert len(report.paper_cards) == 3 and len(report.pr_cards) == 4
+    assert validate_secondary_evidence(report, raw) == []
+    assert (
+        verification._estimated_input_tokens({"candidate": original, "rawSourcesById": raw}) > 48000
+    )
+
+    pack = verification.build_reviewer_evidence_pack(report, raw, max_tokens=48000)
+    assert verification._estimated_input_tokens(pack) <= 48000
+    appendix = pack["candidate"]["appendices"]
+    assert set(appendix) == {"retrievalCoverageSummary", "secondaryCounts", "verificationIssues"}
+    assert appendix["secondaryCounts"]["secondaryPapers"] == 200
+    assert appendix["secondaryCounts"]["secondaryPrs"] == 200
+    assert appendix["secondaryCounts"]["excludedPapers"] == 50
+    assert appendix["secondaryCounts"]["excludedPrs"] == 50
+    assert len(appendix["verificationIssues"]) < 30
+    assert all(len(issue["reason"]) <= 600 for issue in appendix["verificationIssues"])
+    assert len(pack["candidate"]["paperCards"]) == 3
+    assert len(pack["candidate"]["prCards"]) == 4
+    assert serialize_report_v2(report) == original
+
+
+def test_v26_reviewer_pack_tables_and_negative_qualifiers(benchmark):
+    report = report_for(benchmark)
+    card = report.paper_cards[0]
+    quote = "| baseline | 100 |\n| optimized | 200 |"
+    paragraph = "Fixed A100 configuration; throughput in tokens/s.\n| system | result |\n" + quote
+    denial = (
+        "This result does not establish Ascend support; the long-context case was not measured."
+    )
+    card.evidence_refs[0].quote_excerpt = quote
+    raw = {card.paper_id: ("Background.\n\n" * 500) + paragraph + "\n\n" + denial}
+    report.route_chapters[0].brief_lead = f"受控基线对照 [{card.evidence_refs[0].ref_id}]"
+    pack = verification.build_reviewer_evidence_pack(report, raw)
+    assert paragraph in pack["rawSourcesById"][card.paper_id]
+    assert denial in pack["rawSourcesById"][card.paper_id]
+    with pytest.raises(ValueError, match="budget"):
+        verification.build_reviewer_evidence_pack(report, raw, max_tokens=1)
+
+
+def test_v26_reviewer_pack_never_sends_unapproved_fulltext_or_truncates_long_quotes(benchmark):
+    report = report_for(benchmark)
+    card = report.paper_cards[0]
+    raw = {
+        card.paper_id: {
+            "summary": card.evidence_refs[0].quote_excerpt,
+            "fullText": {
+                "status": "available",
+                "identityVerified": True,
+                "blocks": [{"text": "Unapproved hidden material. " * 4000}],
+            },
+        }
+    }
+    pack = verification.build_reviewer_evidence_pack(report, raw)
+    assert "Unapproved hidden material" not in json.dumps(pack)
+    card.evidence_refs[0].quote_excerpt = "A single oversized assertion " * 4000
+    raw = {card.paper_id: card.evidence_refs[0].quote_excerpt}
+    with pytest.raises(ValueError, match="Required reviewer evidence"):
+        verification.build_reviewer_evidence_pack(report, raw)
+
+
+def test_v26_large_index_cold_hot_and_dynamic_reviewer(v26_large_report, monkeypatch):
+    report, raw = v26_large_report
+    cache = verification.SourceEvidenceIndexCache()
+    normalized_sources = []
+    normalize = verification._normalized_measurements
+
+    def count_full_sources(text):
+        if len(text) > 4000:
+            normalized_sources.append(text)
+        return normalize(text)
+
+    monkeypatch.setattr(verification, "_normalized_measurements", count_full_sources)
+    start = monotonic()
+    issues = validate_v2_numeric_grounding(report, raw, index_cache=cache)
+    cold = monotonic() - start
+    assert not issues
+    assert len(normalized_sources) == len(raw)
+    start = monotonic()
+    assert not validate_v2_numeric_grounding(report, raw, index_cache=cache)
+    hot = monotonic() - start
+    assert len(normalized_sources) == len(raw)
+    print(f"25 papers + 45 PRs index cold={cold:.3f}s hot={hot:.3f}s")
+    calls = []
+
+    def complete(model, role, prompt, payload, schema, budget):
+        calls.append((payload, budget))
+        return schema.model_validate(APPROVAL), "synthetic-reviewer"
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("review reparsed cached sources")
+
+    monkeypatch.setattr(verification, "complete_v2", complete)
+    monkeypatch.setattr(verification, "_source_measurement_facts", forbidden)
+    review_v2_synthesis(
+        QUERY,
+        report,
+        raw_sources_by_id=raw,
+        model=object(),
+        deadline=Deadline(600),
+        index_cache=cache,
+    )
+    payload, budget = calls[0]
+    assert set(payload) == {
+        "query",
+        "candidate",
+        "rawSourcesById",
+        "deterministicIssues",
+        "abstractionWarnings",
+        "failedDeliveryGateChecks",
+    }
+    tokens = verification._estimated_input_tokens(payload)
+    assert tokens <= 48000
+    assert budget.max_seconds == min(300, max(60, 60 + 1.5 * 70 + 5 * tokens / 1000))
+    assert budget.max_seconds > 35 and budget.max_tokens >= 200000
+    review_v2_synthesis(
+        QUERY,
+        report,
+        raw_sources_by_id=raw,
+        model=object(),
+        deadline=Deadline(10),
+        index_cache=cache,
+    )
+    assert calls[-1][1].max_seconds <= 10
+
+
+def test_v26_r9_index_replay_and_warm_cache():
+    path = Path(__file__).resolve().parents[1] / "outputs/v2-benchmark-verify-r9/report.json"
+    if not path.is_file():
+        pytest.skip("Round 9 archive is not installed")
+    original = path.read_bytes()
+    archived = json.loads(original)
+    raw = {row["id"]: row for row in archived["papers"] + archived["pullRequests"]}
+    cache = verification.SourceEvidenceIndexCache()
+    start = monotonic()
+    assert not validate_v2_numeric_grounding(archived["reportV2"], raw, index_cache=cache)
+    cold = monotonic() - start
+    start = monotonic()
+    assert not validate_v2_numeric_grounding(archived["reportV2"], raw, index_cache=cache)
+    hot = monotonic() - start
+    print(f"R9 cold={cold:.3f}s hot={hot:.3f}s")
+    assert hot < 5
+    assert path.read_bytes() == original

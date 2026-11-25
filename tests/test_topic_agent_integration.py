@@ -470,6 +470,8 @@ class OfflineQuery:
         system, data = payload["messages"][0]["content"], task(payload)
         if system.startswith(paper_search.RESEARCH_PLAN_PROMPT):
             stage, tier = "plan_query", "fast"
+        elif system.startswith(query.PR_TRIAGE_PROMPT_V2):
+            stage, tier = "triage_prs", "fast"
         elif "papers" in data:
             stage, tier = "triage_papers", "fast"
         elif system.startswith(query.PR_CARD_PROMPT_V2):
@@ -513,6 +515,19 @@ class OfflineQuery:
             )
         if stage == "plan_query":
             return reply(self.plan)
+        if stage == "triage_prs":
+            return reply(
+                {
+                    "decisions": [
+                        {
+                            "sourceId": row["id"],
+                            "relevance": "direct",
+                            "reason": "直接涉及缓存资源管理。",
+                        }
+                        for row in data["pull_requests"]
+                    ]
+                }
+            )
         if stage == "triage_papers":
             return reply(
                 {
@@ -647,7 +662,7 @@ class OfflineQuery:
             )
         )
 
-    def run(self, *, max_seconds=720):
+    def run(self, *, max_seconds=720, **options):
         config = ModelConfig(
             base_url="https://model.example.invalid/v1",
             model=SLOT_MODELS["reader"],
@@ -668,6 +683,7 @@ class OfflineQuery:
                 transport=httpx.MockTransport(self.source_http),
                 progress=self.stages.append,
                 max_seconds=max_seconds,
+                **options,
             )
             self.trace = deepcopy(model.trace.records)
         assert self.unexpected == [], "An optional stage swallowed an unexpected HTTP request"
@@ -743,7 +759,9 @@ def test_query_runs_sage_v2_cards_polish_and_independent_synthesis_review(
     v2 = ResearchReportV2.model_validate(report["reportV2"])
     assert report["reportV2"] == serialize_report_v2(v2)
     assert v2.delivery_gate == evaluate_delivery_gate(v2)
-    assert v2.delivery_gate.passed is True
+    assert v2.delivery_gate.passed is (not expire_after_review)
+    if expire_after_review:
+        assert v2.delivery_gate.failures == ["exhaustive_coverage_complete"]
     assert (
         report["deliveryGate"]
         == report["reportV2"]["deliveryGate"]
