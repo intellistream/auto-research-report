@@ -1,7 +1,14 @@
 """Exercise HTTP job state and report delivery without calling upstream services."""
 
+import ast
+import inspect
+import json
+import runpy
+from datetime import datetime, timezone
+from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,14 +16,57 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient
 
+from sage_vllm_daily.config import ResearchModelRouting
+from sage_vllm_daily.topics import api
 from sage_vllm_daily.topics.api import JOBS_PATH, create_app
-from sage_vllm_daily.topics.storage import ResearchStore
+from sage_vllm_daily.topics.storage import ResearchStore, request_fingerprint
+
+V2_ROUTING_SETTINGS = {
+    "RESEARCH_FAST_MODEL": "fast-override",
+    "RESEARCH_READER_MODEL": "reader-override",
+    "RESEARCH_WRITER_MODEL": "writer-override",
+    "RESEARCH_REVIEW_MODEL": "review-override",
+    "RESEARCH_FAST_REASONING_EFFORT": "high",
+    "RESEARCH_READER_REASONING_EFFORT": "high",
+    "RESEARCH_WRITER_REASONING_EFFORT": "high",
+    "RESEARCH_REVIEW_REASONING_EFFORT": "high",
+    "RESEARCH_WRITER_FALLBACK_MODEL": "fallback-override",
+    "RESEARCH_WRITER_MAX_TOKENS": "12288",
+    "RESEARCH_DAILY_CORPUS_DIR": "/fixture/corpus",
+}
+
+V2_PROMPTS = (
+    "V2_WRITER_PROMPT",
+    "V2_POLISH_PROMPT",
+    "V2_REVISION_PROMPT",
+    "V2_SYNTHESIS_REVIEW_PROMPT",
+    "RESEARCH_PLAN_PROMPT",
+    "TRIAGE_PROMPT",
+    "CARD_V2_PROMPT",
+    "PR_CARD_PROMPT_V2",
+)
 
 
 @pytest.fixture(autouse=True)
 def isolated_storage(monkeypatch, tmp_path):
     monkeypatch.setenv("RESEARCH_DATA_DIR", str(tmp_path / "research"))
     monkeypatch.delenv("RESEARCH_WEB_DIR", raising=False)
+
+
+@pytest.fixture
+def isolated_model_routing(monkeypatch):
+    for key in (
+        *V2_ROUTING_SETTINGS,
+        "RESEARCH_MODEL_BACKEND",
+        "RESEARCH_MODEL",
+        "SAGE_DAILY_BACKEND",
+        "SAGE_DAILY_MODEL",
+        "SAGE_DAILY_BASE_URL",
+        "SAGE_DAILY_MODEL_PROXY",
+        "LONGCAT_THINKING",
+        "LONGCAT_NATIVE_TOOLS",
+    ):
+        monkeypatch.delenv(key, raising=False)
 
 
 def generated_report(query, *, days, progress):
@@ -362,3 +412,290 @@ def test_queued_job_with_changed_model_requires_explicit_resubmission(monkeypatc
     with TestClient(create_app(observed_query, data_dir=directory)) as client:
         assert client.get(path).json()["errorCode"] == "configuration_changed"
         assert calls == []
+
+
+@pytest.mark.parametrize("backend", [None, "opencode-go", "longcat"])
+def test_model_identity_uses_resolved_v2_routing(monkeypatch, isolated_model_routing, backend):
+    if backend is not None:
+        monkeypatch.setenv("RESEARCH_MODEL_BACKEND", backend)
+    selected = backend or "opencode-go"
+    routing = ResearchModelRouting.from_env(selected)
+    identity = api._model_identity()
+    assert identity == {
+        "backend": selected,
+        "model": routing.writer.model,
+        "reviewModel": routing.review.model,
+        "baseUrl": routing.writer.resolved_base_url,
+        "thinking": routing.writer.thinking,
+        "routing": routing.identity(),
+    }
+    if selected == "opencode-go":
+        assert [
+            identity["routing"][tier]["model"] for tier in ("fast", "reader", "writer", "review")
+        ] == [
+            "glm-5.3-flash",
+            "glm-5.3",
+            "qwen4-max",
+            "glm-5.3",
+        ]
+        assert identity["model"] == "qwen4-max"
+        assert identity["reviewModel"] == "glm-5.3"
+        assert identity["baseUrl"] == "https://opencode.ai/inference/go/anthropic/v1"
+
+
+@pytest.mark.parametrize("key,value", V2_ROUTING_SETTINGS.items())
+def test_routing_changes_invalidate_cache_and_queued_jobs(
+    monkeypatch, tmp_path, isolated_model_routing, key, value
+):
+    directory = tmp_path / "persistent"
+    calls = []
+
+    def observed_query(query, **kwargs):
+        calls.append(query)
+        return generated_report(query, **kwargs)
+
+    def pdf_renderer(report, path):
+        path.write_bytes(b"%PDF-routing-fixture")
+
+    original = api._model_identity()
+    now = datetime(2026, 11, 24, tzinfo=timezone.utc)
+    original_fingerprint = request_fingerprint(
+        "KV cache", 30, model=original, cache_version=api.CACHE_VERSION, now=now
+    )
+    with TestClient(create_app(observed_query, pdf_renderer, data_dir=directory)) as client:
+        first = client.post(JOBS_PATH, json={"query": "KV cache"})
+        assert first.status_code == 202
+        first_job = await_job(client, first.headers["location"])
+        assert first_job["status"] == "complete"
+        hit = client.post(JOBS_PATH, json={"query": "KV cache"}).json()
+        assert hit["id"] == first_job["id"] and hit["cached"] is True
+
+    store = ResearchStore(directory)
+    queued, reused = store.enqueue(
+        "queued query",
+        30,
+        fingerprint=request_fingerprint(
+            "queued query", 30, model=original, cache_version=api.CACHE_VERSION
+        ),
+        model=original,
+        cache_version=api.CACHE_VERSION,
+    )
+    assert not reused and queued["status"] == "queued"
+    monkeypatch.setenv(key, f" {value} ")
+    changed = api._model_identity()
+    assert changed != original
+    assert changed["routing"] == ResearchModelRouting.from_env("opencode-go").identity()
+    assert changed["v2Routing"] == {key: value}
+    if key == "RESEARCH_WRITER_MAX_TOKENS":
+        assert changed["routing"]["writer"]["max_tokens"] == int(value)
+        assert (
+            changed["routing"]["writer"]["max_tokens"]
+            != original["routing"]["writer"]["max_tokens"]
+        )
+    assert original_fingerprint != request_fingerprint(
+        "KV cache", 30, model=changed, cache_version=api.CACHE_VERSION, now=now
+    )
+    with TestClient(create_app(observed_query, pdf_renderer, data_dir=directory)) as client:
+        failed = await_job(client, f"{JOBS_PATH}/{queued['id']}")
+        assert failed["status"] == "failed"
+        assert failed["errorCode"] == "configuration_changed"
+        assert failed["retryable"] is True and "stage" not in failed
+        assert calls == ["KV cache"]
+        miss = client.post(JOBS_PATH, json={"query": "KV cache"})
+        assert miss.status_code == 202
+        assert miss.json()["id"] != first_job["id"] and miss.json()["cached"] is False
+        replacement = await_job(client, miss.headers["location"])
+        assert replacement["status"] == "complete"
+        hit = client.post(JOBS_PATH, json={"query": "KV cache"}).json()
+        assert hit["id"] == replacement["id"] and hit["cached"] is True
+        assert calls == ["KV cache", "KV cache"]
+
+
+def test_model_identity_snapshots_all_explicit_v2_settings(monkeypatch, isolated_model_routing):
+    for key, value in V2_ROUTING_SETTINGS.items():
+        monkeypatch.setenv(key, f" {value} ")
+    identity = api._model_identity()
+    assert identity["v2Routing"] == V2_ROUTING_SETTINGS
+    assert identity["routing"] == ResearchModelRouting.from_env("opencode-go").identity()
+    assert identity["routing"]["writer"]["max_tokens"] == int(
+        identity["v2Routing"]["RESEARCH_WRITER_MAX_TOKENS"]
+    )
+    assert identity["model"] == V2_ROUTING_SETTINGS["RESEARCH_WRITER_MODEL"]
+    assert identity["reviewModel"] == V2_ROUTING_SETTINGS["RESEARCH_REVIEW_MODEL"]
+
+
+def test_model_identity_omits_empty_explicit_values(monkeypatch, isolated_model_routing):
+    monkeypatch.setenv("RESEARCH_DAILY_CORPUS_DIR", " ")
+    monkeypatch.setenv("RESEARCH_WRITER_FALLBACK_MODEL", " ")
+    identity = api._model_identity()
+    assert "v2Routing" not in identity
+    assert identity["routing"]["writer"]["fallback_model"] is None
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("RESEARCH_MODEL_BACKEND", "unsupported"),
+        ("RESEARCH_FAST_REASONING_EFFORT", "invalid"),
+        ("RESEARCH_WRITER_FALLBACK_MODEL", "bad model"),
+    ],
+)
+def test_invalid_model_routing_keeps_graceful_identity(
+    monkeypatch, isolated_model_routing, key, value
+):
+    monkeypatch.setenv("SAGE_DAILY_MODEL", "daily-only-model")
+    monkeypatch.setenv(key, value)
+    identity = api._model_identity()
+    assert identity["backend"] == (value if key == "RESEARCH_MODEL_BACKEND" else "opencode-go")
+    assert identity["model"] == "daily-only-model" and identity["invalid"] is True
+    assert "routing" not in identity
+    if key in V2_ROUTING_SETTINGS:
+        assert identity["v2Routing"] == {key: value}
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_server_config_accepts_v2_settings_and_legacy_keys(tmp_path, monkeypatch, unknown):
+    server_path = Path(__file__).resolve().parents[1] / "scripts" / "run_research_server.py"
+    server = runpy.run_path(str(server_path))
+    legacy = {
+        "RESEARCH_DATA_DIR",
+        "RESEARCH_WEB_DIR",
+        "RESEARCH_MODEL_BACKEND",
+        "RESEARCH_MODEL",
+        "RESEARCH_ALLOWED_ORIGINS",
+        "RESEARCH_PUBLIC_MODE",
+        "TOPIC_PDF_FONT",
+        "OPENCODE_GO_API_KEY",
+        "LONGCAT_API_KEY",
+        "GITHUB_TOKEN",
+    }
+    assert legacy | V2_ROUTING_SETTINGS.keys() <= server["CONFIG_KEYS"]
+    config = dict.fromkeys(legacy, "fixture-value") | V2_ROUTING_SETTINGS
+    config.update(
+        RESEARCH_DATA_DIR=str(tmp_path),
+        RESEARCH_MODEL_BACKEND="opencode-go",
+        OPENCODE_GO_API_KEY="fixture-only",
+    )
+    if unknown:
+        config["RESEARCH_UNKNOWN_SETTING"] = "reject-me"
+    path = tmp_path / "server.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    calls = []
+    environment = {"PATH": "fixture-path", "UNRELATED_SETTING": "discard-me"}
+    fake_os = SimpleNamespace(
+        name="nt",
+        environ=environment,
+        umask=lambda value: None,
+        execv=lambda executable, arguments: calls.append((executable, arguments)),
+    )
+    monkeypatch.setitem(server["main"].__globals__, "os", fake_os)
+    monkeypatch.setitem(
+        server["main"].__globals__, "sys", SimpleNamespace(executable="python", platform="win32")
+    )
+    monkeypatch.setattr("sys.argv", [str(server_path), "--config", str(path)])
+    if unknown:
+        with pytest.raises(SystemExit) as error:
+            server["main"]()
+        assert error.value.code == 2 and calls == []
+        assert environment == {"PATH": "fixture-path", "UNRELATED_SETTING": "discard-me"}
+    else:
+        server["main"]()
+        assert all(environment[key] == value for key, value in config.items())
+        assert "UNRELATED_SETTING" not in environment
+        assert len(calls) == 1 and "uvicorn" in calls[0][1]
+
+
+@pytest.mark.parametrize("prompt_name", V2_PROMPTS)
+def test_cache_version_covers_each_active_v2_prompt(monkeypatch, prompt_name):
+    source = ast.parse(inspect.getsource(api))
+    assignment = next(
+        node
+        for node in source.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "CACHE_VERSION" for target in node.targets
+        )
+    )
+    assert isinstance(assignment.value, ast.Call)
+    assert isinstance(assignment.value.func, ast.Name) and assignment.value.func.id == "digest"
+    payload_node = assignment.value.args[0]
+    assert isinstance(payload_node, ast.Dict)
+    assert set(V2_PROMPTS) <= {
+        value.id for value in payload_node.values if isinstance(value, ast.Name)
+    }
+    expression = compile(ast.Expression(payload_node), "<cache-prompts>", "eval")
+    payload = eval(expression, vars(api))
+    assert payload["version"] == api.AGENT_VERSION
+    assert payload["reportSchemaVersion"] == api.REPORT_SCHEMA_VERSION
+    assert payload["reportContractRevision"] == api.REPORT_CONTRACT_REVISION == 2
+    assert api.digest(payload) == api.CACHE_VERSION
+    monkeypatch.setattr(api, prompt_name, getattr(api, prompt_name) + "\nPrompt revision fixture.")
+    changed_version = api.digest(eval(expression, vars(api)))
+    assert changed_version != api.CACHE_VERSION
+    now = datetime(2026, 11, 24, tzinfo=timezone.utc)
+    assert request_fingerprint(
+        "KV cache", 30, cache_version=api.CACHE_VERSION, now=now
+    ) != request_fingerprint("KV cache", 30, cache_version=changed_version, now=now)
+
+
+def test_cache_version_changes_when_report_contract_revision_is_bumped(monkeypatch):
+    assignment = next(
+        node
+        for node in ast.parse(inspect.getsource(api)).body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "CACHE_VERSION" for target in node.targets
+        )
+    )
+    expression = compile(ast.Expression(assignment.value), "<cache-contract-revision>", "eval")
+    assert api.REPORT_CONTRACT_REVISION == 2
+    assert eval(expression, vars(api)) == api.CACHE_VERSION
+    monkeypatch.setattr(api, "REPORT_CONTRACT_REVISION", 3)
+    changed_version = eval(expression, vars(api))
+    assert changed_version != api.CACHE_VERSION
+    now = datetime(2026, 11, 24, tzinfo=timezone.utc)
+    assert request_fingerprint(
+        "KV cache", 30, cache_version=api.CACHE_VERSION, now=now
+    ) != request_fingerprint("KV cache", 30, cache_version=changed_version, now=now)
+
+
+@pytest.mark.parametrize("length", [200, 512])
+def test_internal_api_accepts_long_utf8_compound_queries(length):
+    query = ("如何优化混合推理解码等待并降低批次开销同时评估昇腾平台适用性？" * 20)[:length]
+    body = json.dumps({"query": query}, ensure_ascii=False).encode("utf-8")
+    assert len(query) == length and len(body) <= 2048
+
+    def pdf_renderer(report, path):
+        path.write_bytes(b"%PDF-long-query-fixture")
+
+    with TestClient(create_app(query_report, pdf_renderer)) as client:
+        submitted = client.post(
+            JOBS_PATH, content=body, headers={"Content-Type": "application/json"}
+        )
+        assert submitted.status_code == 202
+        job = await_job(client, submitted.headers["location"])
+        assert job["status"] == "complete" and job["query"] == query
+        structured = client.get(job["report"]["json"])
+        assert structured.status_code == 200 and structured.json()["query"] == query
+
+
+def test_internal_api_rejects_513_chars_and_preserves_body_byte_limit():
+    query = "研究" * 256 + "问"
+    body = json.dumps({"query": query}, ensure_ascii=False).encode("utf-8")
+    assert len(query) == 513 and len(body) < 2048
+    with TestClient(create_app(query_report)) as client:
+        rejected = client.post(
+            JOBS_PATH, content=body, headers={"Content-Type": "application/json"}
+        )
+        assert rejected.status_code == 422 and "2–512" in rejected.json()["detail"]
+        valid = json.dumps({"query": "研究" * 256}, ensure_ascii=False).encode("utf-8")
+        oversized = valid + b" " * (2049 - len(valid))
+        assert len(oversized) == 2049
+        assert (
+            client.post(
+                JOBS_PATH, content=oversized, headers={"Content-Type": "application/json"}
+            ).status_code
+            == 413
+        )
+        assert api.MAX_REQUEST_BYTES == 2048
+        assert client.app.state.research_store.list_jobs() == []

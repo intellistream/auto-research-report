@@ -22,6 +22,8 @@ METADATA_COLUMNS = """
     json_extract(report_json, '$.generation.capturedAt') AS generated_at,
     json_extract(report_json, '$.review.status') AS review_status,
     json_extract(report_json, '$.paperReview.status') AS paper_review_status,
+    json_extract(report_json, '$.researchSynthesis.status') AS synthesis_review_status,
+    json_extract(report_json, '$.deliveryGate.passed') AS delivery_gate_passed,
     (SELECT json_group_array(stage) FROM (
         SELECT stage FROM job_stages WHERE job_id=jobs.id ORDER BY sequence
     )) AS stage_history
@@ -80,12 +82,26 @@ def _metadata(row):
             .replace("+00:00", "Z")
         )
     review_status = row["review_status"]
-    if (
-        row["paper_review_status"] is not None
-        and row["paper_review_status"] != "approved"
-        and review_status == "approved"
-    ):
+    paper_review_status = row["paper_review_status"]
+    synthesis_review_status = row["synthesis_review_status"]
+    delivery_gate_passed = (
+        None if row["delivery_gate_passed"] is None else bool(row["delivery_gate_passed"])
+    )
+    needs_review = (
+        paper_review_status not in (None, "approved")
+        or synthesis_review_status not in (None, "approved")
+        or delivery_gate_passed is False
+    )
+    if review_status == "approved" and needs_review:
         review_status = "needs_review"
+    elif review_status is None and any(
+        value is not None
+        for value in (paper_review_status, synthesis_review_status, delivery_gate_passed)
+    ):
+        if needs_review:
+            review_status = "needs_review"
+        elif delivery_gate_passed is True or synthesis_review_status == "approved":
+            review_status = "approved"
     return {
         "id": row["id"],
         "query": row["query"],
@@ -107,7 +123,9 @@ def _metadata(row):
         "synthesisStatus": row["synthesis_status"],
         "reviewStatus": review_status,
         "prReviewStatus": row["review_status"],
-        "paperReviewStatus": row["paper_review_status"],
+        "paperReviewStatus": paper_review_status,
+        "synthesisReviewStatus": synthesis_review_status,
+        "deliveryGatePassed": delivery_gate_passed,
         "hasPdf": bool(row["has_pdf"]),
         "cached": False,
     }
@@ -404,10 +422,12 @@ class ResearchStore:
         review = report.get("review")
         pr_coverage = report.get("prCoverage")
         research_synthesis = report.get("researchSynthesis")
+        delivery_gate = report.get("deliveryGate")
         cacheable = (
             report.get("synthesisStatus") == "generated"
             and (review is None or review.get("status") == "approved")
             and (research_synthesis is None or research_synthesis.get("status") == "approved")
+            and (delivery_gate is None or bool(delivery_gate.get("passed")))
             and (
                 report.get("paperReview") is None
                 or report["paperReview"].get("status") == "approved"

@@ -1,5 +1,6 @@
 """Public visitors can use unguessable job links without accessing shared history."""
 
+import json
 import sqlite3
 from threading import Event
 from time import monotonic, sleep
@@ -221,3 +222,40 @@ def test_public_storage_enforces_global_limits_and_rejects_reuse(tmp_path):
         store.fail(row["id"], "fixture")
     with pytest.raises(JobRateLimited):
         store.enqueue("eleventh query", 30, fingerprint="shared")
+
+
+@pytest.mark.parametrize("length", [200, 512])
+def test_public_api_accepts_long_utf8_compound_queries(length):
+    query = ("如何优化混合推理解码等待并降低批次开销同时评估昇腾平台适用性？" * 20)[:length]
+    body = json.dumps({"query": query}, ensure_ascii=False).encode("utf-8")
+    assert len(query) == length and len(body) <= 2048
+    with TestClient(create_app(report, pdf_renderer)) as client:
+        submitted = client.post(
+            JOBS_PATH, content=body, headers={"Content-Type": "application/json"}
+        )
+        assert submitted.status_code == 202
+        job = completed(client, submitted.headers["location"])
+        assert job["query"] == query and job["cached"] is False
+        structured = client.get(job["report"]["json"])
+        assert structured.status_code == 200 and structured.json()["query"] == query
+
+
+def test_public_api_rejects_513_chars_and_preserves_body_byte_limit():
+    query = "研究" * 256 + "问"
+    body = json.dumps({"query": query}, ensure_ascii=False).encode("utf-8")
+    assert len(query) == 513 and len(body) < 2048
+    with TestClient(create_app(report, pdf_renderer)) as client:
+        rejected = client.post(
+            JOBS_PATH, content=body, headers={"Content-Type": "application/json"}
+        )
+        assert rejected.status_code == 422 and "2–512" in rejected.json()["detail"]
+        valid = json.dumps({"query": "研究" * 256}, ensure_ascii=False).encode("utf-8")
+        oversized = valid + b" " * (2049 - len(valid))
+        assert len(oversized) == 2049
+        assert (
+            client.post(
+                JOBS_PATH, content=oversized, headers={"Content-Type": "application/json"}
+            ).status_code
+            == 413
+        )
+        assert client.app.state.research_store.list_jobs() == []
