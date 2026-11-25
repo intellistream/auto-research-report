@@ -14,7 +14,7 @@ import time
 import unicodedata
 from collections import Counter
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier, Event, Lock, get_ident
 from types import SimpleNamespace
@@ -110,8 +110,8 @@ def routing():
             for tier, name in (
                 ("fast", "glm-5.3-flash"),
                 ("reader", "glm-5.3"),
-                ("writer", "qwen4-max"),
-                ("review", "glm-5.3"),
+                ("writer", "glm-5.3"),
+                ("review", "glm-5.3-flash"),
             )
         }
     )
@@ -179,6 +179,516 @@ def _plan(query_text="mixed token scheduling", *, topic="token scheduling", asce
         sub_questions=[f"How does {topic} change the bottleneck?"],
         requires_ascend_analysis=ascend,
     )
+
+
+@pytest.mark.parametrize("collector", ["workflow", "standalone"])
+@pytest.mark.parametrize(
+    "recent_count,noise_count,historical", [(3, 0, False), (2, 8, False), (3, 0, True)]
+)
+def test_v261_recent_window_and_minimal_backfill(
+    monkeypatch, routing, collector, recent_count, noise_count, historical
+):
+    start = END - timedelta(days=29)
+    question = (
+        "vLLM chunked prefill 历史演进与早期实现"
+        if historical
+        else "vLLM Ascend chunked prefill 调度优化"
+    )
+    plan = _plan(question, topic="chunked prefill", ascend=True)
+    calls = []
+
+    def search(client, expression, **kwargs):
+        calls.append((expression, kwargs))
+        repo = ASCEND if f"repo:{ASCEND} " in expression else CORE
+        if "is:merged" in expression:
+            items = [_github_item(99, repository=repo, historical=True)]
+        elif repo == ASCEND:
+            items = []
+        else:
+            items = [_github_item(n) for n in range(1, recent_count + 1)]
+            items += [
+                {**_github_item(20 + n), "title": "[Docs] Update guide"} for n in range(noise_count)
+            ]
+            items.append(
+                _github_item(90, historical=True)
+            )  # Search API drift must still be rejected.
+        return {"items": items, "total_count": len(items), "incomplete_results": False}
+
+    monkeypatch.setattr(query, "_github_search_v2", search)
+    monkeypatch.setattr(
+        query,
+        "search_daily_corpus_with_receipt",
+        lambda *a, **k: ([], {"configured": False, "matched": 0}),
+    )
+    if collector == "workflow":
+        state = _workflow(None, None, routing, plan=plan)
+        state.query, state.start = question, start
+        state.collect_v2(["chunked prefill"])
+        rows = state.pull_requests
+        days, used = state.pr_window_days, state.pr_historical_backfill_used
+        assert state.retrieval_coverage.pr_window_days == days
+        assert state.retrieval_coverage.pr_historical_backfill_used == used
+        assert state.pr_prefiltered_count == noise_count
+    else:
+        rows, _, receipt = query.collect_pull_requests_v2(
+            None, plan, start, END, query=question, terms=["chunked prefill"]
+        )
+        days, used = receipt["prWindowDays"], receipt["prHistoricalBackfillUsed"]
+        assert receipt["prPrefilteredCount"] == noise_count
+    expected = recent_count < 3 or historical
+    assert days == 30 and used is expected
+    backfills = [
+        (expression, kwargs) for expression, kwargs in calls if "updated:" not in expression
+    ]
+    assert bool(backfills) is expected
+    assert all(
+        kwargs["max_pages"] == 1
+        and "is:merged" in expression
+        and "is:open" not in expression
+        and " OR " not in expression
+        for expression, kwargs in backfills
+    )
+    if not expected:
+        assert all(start <= query._time(row["updatedAt"]) <= END for row in rows)
+    assert all("updated:" in expression for expression, _ in calls if "is:merged" not in expression)
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("vLLM Ascend chunked prefill 调度优化", False),
+        ("已有 vLLM 实现", True),
+        ("existing upstream token scheduler", True),
+        ("latency optimization", False),
+        ("prefill origins and timeline", True),
+        ("推理系统发展脉络", True),
+    ],
+)
+def test_v261_historical_intent_is_explicit(question, expected):
+    assert query._wants_historical_pr_backfill(question, _plan()) is expected
+
+
+@pytest.mark.parametrize("schema", [paper_search._DecisionV2, query.PRTriageDecisionV2])
+def test_v261_triage_schema_legacy_and_rubric(schema):
+    base = {"sourceId": "source", "reason": "按研究机制评估取材层级。"}
+    assert schema(**base, relevance="direct").triageDecision == "include"
+    assert schema(**base, relevance="related").triageDecision == "supplement"
+    for fields, action, relevance in [
+        ({"triageDecision": "include", "impact": "local"}, "supplement", "related"),
+        (
+            {"triageDecision": "include", "novelty": "repeated", "mergedInto": "host"},
+            "merge",
+            "related",
+        ),
+        ({"triageDecision": "merge", "mergedInto": "source"}, "supplement", "related"),
+        ({"triageDecision": "merge"}, "supplement", "related"),
+        ({"triageDecision": "ledger", "relevance": "direct"}, "ledger", "excluded"),
+    ]:
+        decision = schema(**base, **fields)
+        assert (decision.triageDecision, decision.relevance) == (action, relevance)
+
+
+def test_v261_pr_prefilter_drops_sixteen_noise_rows_before_reading(
+    monkeypatch, model_factory, routing
+):
+    titles = [
+        "[Docs] Update guide",
+        "[CI] Fix jobs",
+        "[Test] Add cases",
+        "[Chore] Clean repo",
+        "[Lint] Fix imports",
+        "[Build] Update packaging",
+        "[Release] Prepare release",
+        "[Typing] Add hints",
+        "Merge branch main",
+        'Revert "previous change"',
+        "Bump ruff",
+        "fix typo",
+        "[Model] Add UnrelatedModel-7B",
+        "[ROCm] Fix hip build",
+        "Refresh badges",
+        "Rename project icons",
+    ]
+    noise = [{**_pr(n + 10), "title": title, "summary": ""} for n, title in enumerate(titles)]
+    core = [_pr(n) for n in range(1, 5)]
+    triaged, enriched = [], []
+
+    def answer(data):
+        if "pull_requests" in data:
+            triaged.extend(row["id"] for row in data["pull_requests"])
+            return {
+                "decisions": [
+                    {
+                        "sourceId": row["id"],
+                        "triageDecision": "include",
+                        "reason": "直接改变目标调度机制。",
+                    }
+                    for row in data["pull_requests"]
+                ]
+            }
+        return _pr_answer(data)
+
+    model, _ = model_factory(answer)
+    monkeypatch.setattr(
+        query,
+        "enrich_pr_evidence",
+        lambda client, row, **k: enriched.append(row["id"]) or dict(row),
+    )
+    state = _workflow(None, model, routing, plan=_plan())
+    state.pull_requests = [*noise, *core]
+    session = PRSession(state)
+    session._draft_pr()
+    session._finish_pr()
+    assert set(triaged) == set(enriched) == {row["id"] for row in core}
+    assert len(session.excluded_prs) == state.retrieval_coverage.pr_prefiltered_count == 16
+    assert state.retrieval_coverage.pr_candidates_total == 20
+    assert {item.reason_code for item in session.excluded_prs} == {"deterministic_prefilter"}
+
+
+def test_v261_paper_prefilter_precedes_venue_and_model(monkeypatch, routing):
+    from sage_vllm_daily.topics import paper_session
+
+    noise = [
+        {
+            "id": f"noise-{n}",
+            "title": title,
+            "venueName": venue,
+            "summary": "A field study of the stated subject.",
+        }
+        for n, (title, venue) in enumerate(
+            [
+                ("Cardiac recovery", "Clinical Medicine"),
+                ("Organic compounds", "Chemistry"),
+                ("Inflation forecasting", "Economics"),
+                ("Erratum: Neural inference", "SOSP"),
+                ("Editorial: Systems", "SOSP"),
+                ("Book Review: Serving", "SOSP"),
+                ("Seasonal wildflower populations", ""),
+            ]
+        )
+    ]
+    core = [{**_paper(n), "publicationStatus": "accepted", "venueTier": "ccf_a"} for n in (1, 2)]
+    triaged = []
+
+    def triage(question, plan, papers, *args, **kwargs):
+        triaged.extend(row["id"] for row in papers)
+        return [
+            {"sourceId": row["id"], "relevance": "direct", "reason": "目标机制研究论文。"}
+            for row in papers
+        ]
+
+    monkeypatch.setattr(paper_session, "triage_papers_v2", triage)
+    for name in (
+        "enrich_papers_with_arxiv_atom_venues",
+        "enrich_papers_with_crossref_venue",
+        "enrich_papers_with_venue_metadata",
+    ):
+        monkeypatch.setattr(
+            paper_session, name, lambda *a, **k: pytest.fail("unexpected venue fetch")
+        )
+    state = _workflow(None, None, routing, plan=_plan())
+    session = PaperSession(state, state.deadline)
+    session.papers = [*noise, *core]
+    session._triage_papers()
+    session._finish_papers()
+    assert triaged == [row["id"] for row in core]
+    assert len(session._triaged_ids) == len(session.papers)
+    assert session.retrieval_coverage.paper_prefiltered_count == len(noise)
+    assert {item.source_id for item in session.excluded_papers} == {row["id"] for row in noise}
+    assert {item.reason_code for item in session.excluded_papers} == {"deterministic_prefilter"}
+
+
+def test_v261_prefilter_keeps_runtime_and_chinese_mechanism_evidence():
+    rows = [
+        {**_pr(1), "title": "Cache migration", "labels": ["documentation"]},
+        {**_pr(2), "title": "减少预填充阶段的调度阻塞", "summary": "", "labels": ["ci"]},
+        {**_pr(3), "title": "[ROCm] Improve prefill scheduling", "summary": ""},
+        {**_pr(4), "title": "Support scheduler fairness", "summary": ""},
+        {**_pr(5), "title": "Bump prefill token capacity", "summary": ""},
+        {**_pr(6), "title": "Refresh project branding", "labels": ["documentation"], "summary": ""},
+        {
+            **_pr(7),
+            "title": "Organize directory layout",
+            "summary": "",
+            "changedFiles": [{"filename": "docs/setup.md"}, {"path": ".github/test.yml"}],
+        },
+    ]
+    surviving, excluded = pr_evidence.prefilter_pr_candidates(
+        rows, query="vLLM 预填充调度与缓存迁移"
+    )
+    assert {row["number"] for row in surviving} == {1, 2, 3, 4, 5}
+    assert {item.number for item in excluded} == {6, 7}
+    item = _github_item(11)
+    item["labels"] = [{"name": "performance"}, "runtime"]
+    assert query._engineering_pr_row(item, CORE)["labels"] == ["performance", "runtime"]
+
+
+@pytest.mark.parametrize("paper", [True, False])
+def test_v261_secondary_requires_clean_grounded_triage_summary(paper):
+    row = _paper() if paper else _pr()
+    builder = (
+        paper_reading.build_secondary_paper_from_triage
+        if paper
+        else query.build_secondary_pr_from_triage
+    )
+    decision = {
+        "triageDecision": "supplement",
+        "impact": "local",
+        "support": "partial",
+        "novelty": "independent",
+        "oneLineSummary": "该工作独立分配预填充预算，以维持解码请求进度。",
+        "quoteExcerpt": METHOD if paper else "preserves decode progress",
+    }
+    item = builder(row, decision)
+    assert (
+        item is not None
+        and item.check_status == "verified"
+        and item.triage_decision == "supplement"
+    )
+    assert (item.impact, item.support, item.novelty) == ("local", "partial", "independent")
+    assert item.evidence_refs[0].quote_excerpt in row["summary"]
+    assert builder(row, {"relevance": "related", "reason": "相关研究线索。"}) is None
+    rebound = builder(row, {**decision, "quoteExcerpt": "paraphrased source quotation"})
+    assert rebound is not None and rebound.evidence_refs[0].quote_excerpt in row["summary"]
+    assert builder(row, {**decision, "oneLineSummary": "该工作将吞吐量提高了 998877 倍。"}) is None
+    assert builder(row, {**decision, "oneLineSummary": "This is an English summary."}) is None
+    if not paper:
+        assert builder(row, {**decision, "routeId": "Invalid route"}) is None
+
+
+def test_v261_coverage_merge_retains_all_six_fields():
+    values = dict(
+        pr_window_days=30,
+        pr_historical_backfill_used=False,
+        paper_prefiltered_count=8,
+        pr_prefiltered_count=16,
+        merged_papers_count=2,
+        merged_prs_count=3,
+    )
+    coverage = RetrievalCoverageSummary(**values)
+    merged = query._merge_v2_retrieval_coverage_summary(
+        coverage, RetrievalCoverageSummary(pr_historical_backfill_used=True)
+    )
+    assert {name: getattr(merged, name) for name in values} == values
+    assert (
+        query._merge_v2_retrieval_coverage_summary(
+            RetrievalCoverageSummary(), coverage
+        ).model_dump()
+        == coverage.model_dump()
+    )
+
+
+def test_v261_papers_keep_all_years_in_all_search_tracks(monkeypatch, routing):
+    from sage_vllm_daily.topics import paper_session
+
+    papers = [
+        {
+            **_paper(n),
+            "publishedAt": f"{year}-01-10T00:00:00Z",
+            "publicationStatus": "accepted",
+            "venueTier": "ccf_a",
+        }
+        for n, year in enumerate((2023, 2024, 2025, 2026), 1)
+    ]
+    seen = []
+    monkeypatch.setattr(paper_search, "_paced_request", lambda *a, **k: _atom(papers))
+    monkeypatch.setattr(paper_search, "search_openalex_papers", lambda *a, **k: ([], []))
+    monkeypatch.setattr(
+        paper_search, "search_openalex_accepted_venue_papers", lambda *a, **k: (papers, [])
+    )
+    monkeypatch.setattr(paper_search, "search_crossref_venue_papers", lambda *a, **k: ([], []))
+    state = _workflow(None, None, routing, plan=_plan())
+    state.start = END - timedelta(days=29)
+    session = PaperSession(state, state.deadline)
+    session._search_recent_papers()
+    session._search_accepted_venue_papers()
+    session._search_background_papers()
+
+    def triage(question, plan, rows, *a, **k):
+        seen.extend(rows)
+        return [
+            {"sourceId": p["id"], "relevance": "excluded", "reason": "测试只核对检索覆盖。"}
+            for p in rows
+        ]
+
+    monkeypatch.setattr(paper_session, "triage_papers_v2", triage)
+    session._triage_papers()
+    assert {p["publishedAt"][:4] for p in seen} == {"2023", "2024", "2025", "2026"}
+    assert len(session._fetched["recent"]) == len(session._fetched["classic"]) == 4
+    arxiv = [r for r in session.coverage["queries"] if r.get("source") == "arXiv"]
+    assert arxiv and all(r["dateExcluded"] == 0 for r in arxiv)
+    assert all(
+        "submittedDate:[199101010000" in r["expression"]
+        if r["period"] == "background"
+        else "submittedDate:" not in r["expression"]
+        for r in arxiv
+    )
+
+
+def test_v261_four_tiers_single_pass_merges_and_delivery_gate(monkeypatch, model_factory, routing):
+    from sage_vllm_daily.topics import paper_session
+
+    papers = [
+        {**_paper(n, fulltext=True), "publicationStatus": "accepted", "venueTier": "ccf_a"}
+        for n in range(1, 8)
+    ]
+    prs = [_pr(n) for n in range(1, 8)]
+    fetched, enriched = [], []
+    decisions = {}
+    for rows, paper in ((papers, True), (prs, False)):
+        for n, row in enumerate(rows, 1):
+            action = (
+                "include"
+                if n <= 3
+                else "merge"
+                if n in (4, 5)
+                else "supplement"
+                if n == 6
+                else "ledger"
+            )
+            decisions[row["id"]] = {
+                "sourceId": row["id"],
+                "triageDecision": action,
+                "impact": "material" if action == "include" else "local",
+                "support": "direct",
+                "novelty": "repeated" if action == "merge" else "independent",
+                "mergedInto": rows[0]["id"] if n == 4 else "missing-host" if n == 5 else None,
+                "relationNote": "补充主项的请求准入与预算隔离机制。" if action == "merge" else None,
+                "reason": "依据调度预算与请求准入机制分层。",
+                "routeId": ROUTES[n % 2],
+                "routeHint": ROUTES[n % 2],
+                "oneLineSummary": "该论文通过独立预填充预算维持解码请求的进度。"
+                if paper and n == 6
+                else "该变更分离工作预算与请求准入，以维持解码进度。"
+                if n == 6
+                else None,
+                "quoteExcerpt": METHOD if paper else "preserves decode progress",
+            }
+
+    def answer(data):
+        if "passages" in data:
+            return _paper_answer(data)
+        if "papers" in data:
+            assert "sourceId" in data["papers"][0], "secondary paper model call was not skipped"
+            return {"decisions": [decisions[p["sourceId"]] for p in data["papers"]]}
+        if "pull_requests" in data:
+            assert "id" in data["pull_requests"][0], "secondary PR model call was not skipped"
+            return {
+                "decisions": [
+                    {
+                        k: v
+                        for k, v in decisions[p["id"]].items()
+                        if k in query.PRTriageDecisionV2.model_fields
+                    }
+                    for p in data["pull_requests"]
+                ]
+            }
+        return _pr_answer(data)
+
+    model, calls = model_factory(answer)
+    monkeypatch.setattr(paper_session, "search_recent_papers_v2", lambda *a, **k: (papers, []))
+    monkeypatch.setattr(paper_session, "search_classic_papers", lambda *a, **k: ([], []))
+    monkeypatch.setattr(paper_session, "search_accepted_venue_papers", lambda *a, **k: ([], []))
+    monkeypatch.setattr(
+        paper_session,
+        "verify_secondary_papers_parallel",
+        lambda *a, **k: pytest.fail("redundant paper verification"),
+    )
+    monkeypatch.setattr(
+        query,
+        "verify_secondary_prs_parallel",
+        lambda *a, **k: pytest.fail("redundant PR verification"),
+    )
+
+    def fetch(client, rows, *a, **k):
+        fetched.extend(p["id"] for p in rows)
+        return {p["id"]: p["fullText"] for p in rows}
+
+    monkeypatch.setattr(paper_session, "fetch_full_texts_parallel", fetch)
+    monkeypatch.setattr(
+        query,
+        "enrich_pr_evidence",
+        lambda client, row, **k: enriched.append(row["id"]) or dict(row),
+    )
+    monkeypatch.setattr(query, "review_candidate", _supported_review)
+    state = _workflow(None, model, routing, plan=_plan())
+    state.coverage["searchTerms"] = ["token scheduling"]
+    paper_lane = PaperSession(state, state.deadline)
+    _steps(paper_lane, "collect_evidence")
+    state.pull_requests = prs
+    pr_lane = PRSession(state)
+    _steps(pr_lane, "prepare_research")
+    assert set(fetched) == {row["id"] for row in papers[:3]}
+    assert set(enriched) == {row["id"] for row in prs[:3]}
+    assert len(paper_lane.paper_cards) == len(pr_lane.pr_cards) == 3
+    for rows, cards, secondary, excluded, merged in (
+        (
+            papers,
+            paper_lane.paper_cards,
+            paper_lane.secondary_papers,
+            paper_lane.excluded_papers,
+            paper_lane.merged_papers,
+        ),
+        (prs, pr_lane.pr_cards, pr_lane.secondary_prs, pr_lane.excluded_prs, pr_lane.merged_prs),
+    ):
+        assert len(merged) == 1 and merged[0].source_id == rows[3]["id"]
+        assert merged[0].merged_into == rows[0]["id"]
+        host = next(
+            c for c in cards if getattr(c, "paper_id", getattr(c, "pr_id", None)) == rows[0]["id"]
+        )
+        assert host.merged_companions == merged
+        assert len(secondary) == 2 and all(
+            item.check_status == "verified" and item.triage_decision == "supplement"
+            for item in secondary
+        )
+        assert all(item.impact == "local" and item.support == "direct" for item in secondary)
+        assert len(excluded) == 1 and excluded[0].source_id == rows[6]["id"]
+        buckets = [
+            {getattr(c, "paper_id", getattr(c, "pr_id", None)) for c in cards},
+            {item.source_id for item in merged},
+            {getattr(c, "paper_id", getattr(c, "pr_id", None)) for c in secondary},
+            {item.source_id for item in excluded},
+        ]
+        assert sum(map(len, buckets)) == len(set.union(*buckets)) == len(rows)
+    assert state.retrieval_coverage.direct_pr_total == 3
+    assert state.retrieval_coverage.dropped_shell_pr_count == 0
+    assert (
+        state.retrieval_coverage.merged_papers_count
+        == state.retrieval_coverage.merged_prs_count
+        == 1
+    )
+    report = _report_v2(
+        state.query,
+        dict(
+            query_plan=state.query_plan,
+            paper_cards=state.paper_cards,
+            pr_cards=state.pr_cards,
+            unread_paper_index=[],
+            retrieval_coverage_summary=RetrievalCoverageSummary(),
+        ),
+    )
+    report.audience = "agent"
+    report.appendices.retrieval_coverage_summary = state.retrieval_coverage
+    for name in (
+        "secondary_papers",
+        "secondary_prs",
+        "excluded_papers",
+        "excluded_prs",
+        "verification_issues",
+    ):
+        setattr(report.appendices, name, getattr(state, name))
+    query._sync_v2_merged_items(report, state)
+    assert len(report.appendices.merged_items) == 2
+    gate = evaluate_delivery_gate(report)
+    assert gate.passed, gate.failures
+    assert next(
+        check for check in gate.checks if check.name == "exhaustive_coverage_complete"
+    ).passed
+    assert all("pr_id" not in row for _, data in calls for row in data.get("pull_requests", []))
+    assert len(PAPER_ACTIONS) == 15
+    from sage_vllm_daily.topics.pr_session import PR_ACTIONS
+
+    assert len(PR_ACTIONS) == 10
 
 
 def _paper(number=1, *, period="recent", version="v2", fulltext=False):
@@ -1411,7 +1921,7 @@ def test_recent_openalex_fallback_runs_despite_sufficient_classic_papers(routing
     def handle(request):
         requests.append(request)
         if request.url.host == "api.openalex.org":
-            is_recent = "from_publication_date:" in request.url.params["filter"]
+            is_recent = request.url.params.get("sort") == "publication_date:desc"
             return httpx.Response(
                 200, json={"results": [*recent, classics[0]] if is_recent else classics}
             )
@@ -1437,8 +1947,8 @@ def test_recent_openalex_fallback_runs_despite_sufficient_classic_papers(routing
     error_type = "ReadTimeout" if failure == "timeout" else "HTTPStatusError"
     assert all(r["diagnostic"]["errorType"] == error_type for r in arxiv_receipts)
     recovered = session._fetched["recent"]
-    assert len(recovered) == session.retrieval_coverage.academic_recent_fetched == 2
-    assert {p["arxivId"] for p in recovered} == {"2611.10101", "2611.10102"}
+    assert len(recovered) == session.retrieval_coverage.academic_recent_fetched == 3
+    assert {p["arxivId"] for p in recovered} == {"2611.10101", "2611.10102", "2611.10001"}
     assert all(
         p["period"] == "recent" and p["sourceOrigin"] == "openalex_recent" for p in recovered
     )
@@ -1448,17 +1958,15 @@ def test_recent_openalex_fallback_runs_despite_sufficient_classic_papers(routing
     fallback_requests = [
         r
         for r in requests
-        if r.url.host == "api.openalex.org" and "from_publication_date:" in r.url.params["filter"]
+        if r.url.host == "api.openalex.org" and r.url.params.get("sort") == "publication_date:desc"
     ]
     assert 1 <= len(fallback_requests) == len(fallback_receipts) <= 4
     for request, receipt in zip(fallback_requests, fallback_receipts, strict=True):
-        assert request.url.params["filter"] == (
-            "has_abstract:true,from_publication_date:2026-11-01,to_publication_date:2026-11-24"
-        )
+        assert request.url.params["filter"] == "has_abstract:true"
         assert int(request.url.params["per-page"]) <= 25
         assert receipt["source"] == "OpenAlex" and receipt["period"] == "recent"
-        assert receipt["status"] == "complete" and receipt["returned"] == 2
-        assert receipt["dateField"] == "publication_date" and not receipt["windowWidened"]
+        assert receipt["status"] == "complete" and receipt["returned"] == 3
+        assert receipt["dateField"] is None and not receipt["windowWidened"]
 
 
 @pytest.mark.parametrize("identifier", ["ids", "doi", "landing"])
@@ -1756,7 +2264,9 @@ def test_triage_batches_really_overlap_on_fast_tier_and_fail_locally(model_facto
     def answer(data):
         with lock:
             threads.add(get_ident())
-        barrier.wait()
+            initial = len(calls) <= 3
+        if initial:
+            barrier.wait()
         if data["papers"][0]["sourceId"] == papers[2]["id"]:
             return httpx.Response(500)
         return {
@@ -1784,13 +2294,15 @@ def test_triage_batches_really_overlap_on_fast_tier_and_fail_locally(model_facto
         batch_size=2,
         max_workers=3,
     )
-    assert len(threads) == 3 and len(calls) == 3
+    assert len(threads) == 3 and len(calls) == 6
     assert {tier for tier, _ in calls} == {"glm-5.3-flash"}
     assert [row["sourceId"] for row in decisions] == [paper["id"] for paper in papers]
     assert decisions[0]["priority"] == 1 and decisions[2]["priority"] != 1
     for row in decisions:
-        assert row["relevance"] in {"direct", "related", "excluded"}
+        assert row["relevance"] in {"direct", "related", "excluded", "pending"}
         assert 1 <= row["priority"] <= 5 and row["routeHint"] and row["oneLineNote"]
+    assert decisions[2]["triageMethod"] == "pending"
+    assert decisions[3]["triageMethod"] == "llm"
     fallback = paper_search.triage_papers_v2(
         "token scheduling", _plan(), papers, None, Deadline(30)
     )
@@ -2440,7 +2952,7 @@ def test_paper_session_reads_ten_candidates_and_target_revises_once(model_factor
     )
     assert session.retrieval_coverage is state.retrieval_coverage_summary
     assert session.retrieval_coverage_summary.fulltext_read_count == 6
-    assert session.retrieval_coverage.academic_classic_fetched == 6
+    assert session.retrieval_coverage.academic_classic_fetched == 10
     assert session.retrieval_coverage.academic_recent_fetched == 4
     assert session.retrieval_coverage.accepted_venue_papers == 6
     assert session.retrieval_coverage.ccf_a_papers_read == 4
@@ -7675,7 +8187,7 @@ def test_v26_wave1_triage_method_progress_and_completion_order(monkeypatch):
     def report(value):
         progress.append(value)
         if len(progress) == 1:
-            assert papers[0]["triageMethod"] == "heuristic"
+            assert papers[0]["triageMethod"] == "pending"
             event.set()
 
     monkeypatch.setattr(paper_search, "run_structured", model_reply)
@@ -8424,3 +8936,416 @@ def test_live_blockers_expired_finish_builds_one_shared_ascend_index(monkeypatch
     assert all(item.check_status == "unchecked_limit" for item in session.secondary_prs)
     assert session.stop_reason == "deadline"
     assert elapsed < 1.0, f"Expired indexed finish took {elapsed:.3f}s"
+
+
+def test_p0_monthly_prefilter_rejects_generic_signals_without_topic_overlap(monkeypatch):
+    monkeypatch.setattr(query, "run_structured", lambda *a, **k: pytest.fail("no model needed"))
+    titles = [
+        "[Perf] Optimize MoE kernel",
+        "[V1] Scheduler cleanup for speculative decode",
+        "[KV Cache] Fix FP8 memory allocation",
+        "[Ascend] Improve ACLGraph runtime",
+        "[Model] Add NewModel-7B",
+        "[ROCm] Fix attention kernel",
+        "[Docs] Explain scheduling",
+        "[CI] Update kernel tests",
+        "[Test] Check cache eviction",
+        "[Chore] Update runtime",
+        "Merge branch main",
+        "Revert scheduler change",
+        "[Kernel] Improve CUDA graph replay",
+        "[Scheduler] Improve request bookkeeping",
+        "[TPU] Optimize matrix multiplication",
+        "[CPU] Improve batching",
+        "[XPU] Fix memory use",
+        "[Neuron] Enable model loading",
+        "[HPU] Fix runtime startup",
+        "[Lint] Format graph code",
+        "[Build] Update CUDA version",
+        "[Release] Update package metadata",
+        "[Typing] Annotate cache entries",
+        "Bump dependency version",
+        "Fix typo in scheduler comments",
+        "[Perf] Optimize quantization",
+        "[V1] Fix async worker shutdown",
+        "[KV Cache] Improve tensor allocation",
+        "[Ascend] Improve collective communication",
+        "[Kernel] Optimize attention masks",
+        "[Model] Add embedding weights",
+        "[Perf] Improve parallel decode",
+        "[Scheduler] Handle cancelled requests",
+        "[V1] Fix engine configuration",
+    ]
+    noise = [
+        {
+            **_pr(i, repository=ASCEND if i % 2 else CORE, summary="Runtime performance cleanup."),
+            "title": title,
+            "labels": ["performance", "runtime"],
+        }
+        for i, title in enumerate(titles, 1)
+    ]
+    genuine = [
+        {**_pr(i + 100, summary=body), "title": title}
+        for i, (title, body) in enumerate(
+            [
+                ("[V1] Enable chunked prefill", "Separate long prompts into chunks."),
+                ("[Ascend] Fix chunked_prefill batching", "Bound prompt work."),
+                ("[Scheduler] Tune chunked-prefill budget", "Retain decode progress."),
+                ("Fix prefill queue with chunked execution", "Keep admission fair."),
+                ("[Perf] Improve prompt admission", "This implements chunked prefill."),
+                ("[Ascend] Honor enable_chunked_prefill", "Handle the configured policy."),
+            ]
+        )
+    ]
+    plan = QueryPlan(
+        vllm_recent_queries=["chunked prefill"],
+        vllm_historical_queries=["enable_chunked_prefill"],
+        ascend_queries=["chunked prefill"],
+        academic_classic_queries=["MoE kernel FP8 quantization"],
+        academic_recent_queries=["parallel decode CUDA graph"],
+        accepted_venue_queries=["ACLGraph runtime"],
+        sub_questions=["How does embedding attention improve memory allocation?"],
+        focus_dimensions=["latency", "performance"],
+        target_hardware=["ROCm", "TPU", "CPU"],
+    )
+    kept, excluded = pr_evidence.prefilter_pr_candidates(
+        noise + genuine, query="vLLM Ascend chunked prefill 调度优化", query_plan=plan
+    )
+    assert len(noise + genuine) == 40 and len(excluded) >= 32
+    assert {row["id"] for row in kept} == {row["id"] for row in genuine}
+    assert all(item.reason_code == "deterministic_prefilter" for item in excluded)
+    matcher = pr_evidence._extract_topic_matcher("chunked prefill", plan)
+    assert not matcher.all_words & {"moe", "fp8", "quantization", "embedding", "rocm"}
+
+
+@pytest.mark.parametrize(
+    "topic,positive,negative",
+    [
+        ("prefix caching", "[V1] prefix_caching policy", "[V1] cache memory cleanup"),
+        ("speculative decoding", "Improve decoding with speculative execution", "Decode speed"),
+        ("cache migration", "Fix cache-migration handoff", "Fix cache allocation"),
+        ("前缀缓存", "Improve prefix caching", "Improve scheduler latency"),
+        ("准入控制", "Improve admission control", "Improve runtime"),
+        ("fairness", "Fix fairness accounting", "Fix unfairness accounting"),
+        ("scheduler", "Fix scheduler bookkeeping", "Fix GPU allocation"),
+    ],
+)
+def test_p0_topic_matching_is_general_and_token_bounded(topic, positive, negative):
+    matcher = pr_evidence._extract_topic_matcher(topic)
+    assert pr_evidence._topic_mechanism_hit(positive, [], "", matcher)
+    assert not pr_evidence._topic_mechanism_hit(negative, [], "", matcher)
+    assert not pr_evidence._topic_mechanism_hit(
+        "Unrelated work", [], "x" * 1001 + positive, matcher
+    )
+
+
+def test_p0_generic_matcher_fallback_requires_distinct_words():
+    matcher = pr_evidence._TopicMatcher(all_words={"prefill", "scheduler"})
+    assert pr_evidence._topic_mechanism_hit("prefill scheduler", [], "", matcher)
+    assert pr_evidence._topic_mechanism_hit("prefill", [], "scheduler", matcher)
+    assert not pr_evidence._topic_mechanism_hit("scheduler", [], "scheduler", matcher)
+    assert not pr_evidence._topic_mechanism_hit("other", [], "prefill scheduler", matcher)
+
+
+@pytest.mark.parametrize("limit,sort", [(None, ""), (12, "updated")])
+def test_p0_recent_search_uses_relevance_and_focused_expressions(monkeypatch, limit, sort):
+    calls = []
+
+    def search(client, expression, **kwargs):
+        calls.append((expression, kwargs))
+        return {"items": [_github_item(1)], "total_count": 1, "incomplete_results": False}
+
+    monkeypatch.setattr(query, "_github_search_v2", search)
+    query._search_engineering_track(
+        None,
+        CORE,
+        ["scheduler prefill", "cache memory", "chunked prefill", "fairness"],
+        token="",
+        deadline=Deadline(30),
+        limit=limit,
+        window_start=START,
+        end=END,
+    )
+    assert calls and all(options["sort"] == sort for _, options in calls)
+    if limit is None:
+        assert all(
+            '"chunked prefill"' in expression or "fairness" in expression for expression, _ in calls
+        )
+        assert all(
+            options["max_pages"] == 5 and options["stop_on_tail_decay"] for _, options in calls
+        )
+
+
+def _p0_payload(payload):
+    return _task({"messages": [{}, {"content": payload}]})
+
+
+@pytest.mark.parametrize("paper,count", [(False, 500), (True, 100)])
+def test_p0_triage_payload_is_bounded_by_batch_not_pool(monkeypatch, paper, count):
+    rows = [_paper(i) if paper else _pr(i) for i in range(count)]
+    for i, row in enumerate(rows):
+        row["summary"] = ("研究摘要" * 1500) if paper else "runtime work " * 400
+        if not paper:
+            row["body"] = row["summary"]
+            row["labels"] = ["performance", {"name": "runtime"}]
+            row["changedFiles"] = row["fileSummary"] = "unknown"
+    calls, budgets = [], []
+
+    class RecordingDeadline(Deadline):
+        def budget(self, name, seconds, tokens):
+            budgets.append((name, seconds))
+            return super().budget(name, seconds, tokens)
+
+    def answer(role, prompt, payload, schema, budget, **kwargs):
+        data = _p0_payload(payload)
+        calls.append(data)
+        assert "catalog" not in data and "plan" not in data
+        batch = data["papers" if paper else "pull_requests"]
+        assert len(batch) <= (10 if paper else 12)
+        for row in batch:
+            assert len(row["summary" if paper else "excerpt"]) <= (1200 if paper else 700)
+            if not paper:
+                assert row["labels"] == ["performance", "runtime"]
+                assert "changedFiles" not in row and "fileSummary" not in row
+        if not paper:
+            assert len(json.dumps(data, ensure_ascii=False).encode("utf-8")) < 18000
+        return schema(
+            decisions=[
+                {
+                    "sourceId": row["sourceId" if paper else "id"],
+                    "relevance": "related",
+                    "reason": "摘要仅作背景参考。",
+                }
+                for row in batch
+            ]
+        )
+
+    module = paper_search if paper else query
+    monkeypatch.setattr(module, "run_structured", answer)
+    deadline = RecordingDeadline(120)
+    if paper:
+        plan = _plan().model_copy(
+            update={
+                "focus_dimensions": [f"维度{i}" for i in range(10)],
+                "sub_questions": [f"问题{i}" for i in range(10)],
+            }
+        )
+        result = paper_search.triage_papers_v2("token scheduling", plan, rows, object(), deadline)
+        assert all(row["triageMethod"] == "llm" for row in result)
+        assert all(len(data["focusDimensions"]) == len(data["subQuestions"]) == 5 for data in calls)
+    else:
+        result = query.triage_prs_v2("token scheduling", rows, object(), deadline)
+        assert len(result["related"]) == count and not result["pending"]
+    assert sum(len(data["papers" if paper else "pull_requests"]) for data in calls) == count
+    assert budgets and all(seconds == 60 for _, seconds in budgets)
+
+
+def test_p0_paper_triage_keeps_partial_results_and_retries_missing_only(monkeypatch):
+    papers = [_paper(i) for i in range(10)]
+    calls = []
+
+    def answer(role, prompt, payload, schema, budget, **kwargs):
+        rows = _p0_payload(payload)["papers"]
+        ids = [row["sourceId"] for row in rows]
+        calls.append(ids)
+        if len(rows) == 10:
+            rows = rows[:2]  # A valid partial reply must survive subsequent failures.
+        elif len(rows) == 4:
+            raise ValueError("malformed batch")
+        elif ids == [papers[-1]["id"]]:
+            raise TimeoutError("slow singleton")
+        return schema(
+            decisions=[
+                {"sourceId": row["sourceId"], "relevance": "direct", "reason": "直接研究调度机制。"}
+                for row in rows
+            ]
+        )
+
+    monkeypatch.setattr(paper_search, "run_structured", answer)
+    result = paper_search.triage_papers_v2("scheduling", _plan(), papers, object(), Deadline(120))
+    assert [len(batch) for batch in calls] == [10, 4, 4] + [1] * 8
+    assert all(papers[0]["id"] not in batch and papers[1]["id"] not in batch for batch in calls[1:])
+    assert all(row["triageMethod"] == "llm" for row in result[:-1])
+    assert result[-1]["triageMethod"] == result[-1]["relevance"] == "pending"
+    assert [row["sourceId"] for row in result] == [row["id"] for row in papers]
+
+
+@pytest.mark.parametrize("schema", [paper_search._DecisionV2, query.PRTriageDecisionV2])
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize(
+    "impact,support,novelty,target,expected",
+    [
+        ("material", "partial", "independent", None, "supplement"),
+        ("unclear", "direct", "independent", None, "supplement"),
+        ("local", "direct", "independent", None, "supplement"),
+        ("material", "direct", "unclear", None, "supplement"),
+        ("material", "direct", "repeated", "peer", "merge"),
+        ("material", "direct", "repeated", "source", "supplement"),
+        ("material", None, None, None, "supplement"),
+        ("material", "direct", "independent", None, "include"),
+        (None, None, None, None, "include"),
+    ],
+)
+def test_p0_strict_three_dimension_gate_preserves_legacy(
+    schema, explicit, impact, support, novelty, target, expected
+):
+    decision = schema(
+        sourceId="source",
+        relevance="direct",
+        reason="研究核心机制。",
+        impact=impact,
+        support=support,
+        novelty=novelty,
+        mergedInto=target,
+        summary="该工作研究请求调度。",
+        triageDecision="include" if explicit else None,
+    )
+    assert decision.triageDecision == expected and decision.summary
+
+
+@pytest.mark.parametrize("paper", [True, False])
+@pytest.mark.parametrize(
+    "variant", ["missing_quote", "paraphrase", "two_sentences", "alias", "note", "reason"]
+)
+def test_p0_secondary_triage_summaries_skip_all_verification_calls(
+    monkeypatch, routing, paper, variant
+):
+    from sage_vllm_daily.topics import paper_session
+
+    row = _paper() if paper else _pr()
+    summary = "该工作分离预填充预算与请求准入，以维持解码请求进度。"
+    decision = {
+        "triageDecision": "supplement",
+        "reason": "仅作调度机制的补充参考。",
+        "oneLineSummary": summary,
+    }
+    if variant == "paraphrase":
+        decision["quoteExcerpt"] = "The scheduler preserves decoding progress."
+    elif variant == "two_sentences":
+        decision["oneLineSummary"] = "该工作分离预填充预算与请求准入。该机制用于维持解码请求进度。"
+    elif variant == "alias":
+        decision["summary"] = decision.pop("oneLineSummary")
+    elif variant in {"note", "reason"}:
+        decision.pop("oneLineSummary")
+        decision["oneLineNote" if variant == "note" else "reason"] = summary
+    row["triage"] = decision
+    state = _workflow(None, None, routing, plan=_plan())
+    state.channel = "agent"
+    monkeypatch.setattr(
+        query, "verify_secondary_prs_parallel", lambda *a, **k: pytest.fail("redundant PR call")
+    )
+    monkeypatch.setattr(
+        paper_session,
+        "verify_secondary_papers_parallel",
+        lambda *a, **k: pytest.fail("redundant paper call"),
+    )
+    if paper:
+        monkeypatch.setattr(paper_session, "read_paper_cards_parallel", lambda *a, **k: ([], []))
+        session = PaperSession(state, state.deadline)
+        session._secondary_targets = [row]
+        session._read_targets = []
+        assert session._assemble_paper_card() == "review_paper_card"
+        items = session.secondary_papers
+    else:
+        state.pull_requests = [row]
+        session = PRSession(state)
+        items, issues, diagnostics = session._verify_secondary_targets([row])
+        assert not issues and not diagnostics
+    assert len(items) == 1 and items[0].check_status == "verified"
+    ref = items[0].evidence_refs[0]
+    assert ref.quote_excerpt in row["summary"] or ref.quote_excerpt in row["title"]
+    assert len(ref.quote_excerpt) <= 360 and ref.source_id == row["id"]
+
+
+@pytest.mark.parametrize("paper", [True, False])
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "该工作将吞吐量提升至每秒 998877 个令牌。",
+        "该工作在 vllm/v1/worker.py 中修改调度流程。",
+        "该工作依据 B003 调整调度流程。",
+        "相关性依据见初筛理由。",
+        "该工作调整调度。该机制保护解码。还需要继续测试。",
+        "调度机制" * 60,
+    ],
+)
+def test_p0_secondary_rejects_unsafe_or_oversized_prose(paper, unsafe):
+    builder = (
+        paper_reading.build_secondary_paper_from_triage
+        if paper
+        else query.build_secondary_pr_from_triage
+    )
+    assert (
+        builder(
+            _paper() if paper else _pr(), {"triageDecision": "supplement", "oneLineSummary": unsafe}
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "channel,severe,hard,expected",
+    [
+        ("agent", True, False, "finish_papers"),
+        ("agent", False, True, "revise_paper_card"),
+        ("human", False, False, "finish_papers"),
+        ("human", True, False, "revise_paper_card"),
+    ],
+)
+def test_p0_style_only_compaction_skips_reader_revision(routing, channel, severe, hard, expected):
+    card = _v25_paper_card()
+    card.method.key_idea = "将请求准入与工作预算分开。" + "保护解码进度并减少调度等待" * (
+        12 if severe else 7
+    )
+    card.effects_and_limits.engineering_applicability = (
+        "迁移前应核对设备接口。" + "根据平台能力验证执行路径" * (12 if severe else 7)
+    )
+    if hard:
+        card.evidence_refs = []
+    state = _workflow(None, None, routing, plan=_plan())
+    state.channel = channel
+    session = PaperSession(state, Deadline(60))
+    session.paper_cards = [card]
+    assert bool(session._card_hard_issues(card)) == hard
+    assert session._review_paper_card() == "route_paper_card"
+    assert session._route_paper_card() == expected
+    if expected == "finish_papers":
+        assert session.paper_cards == [card] and session._revisions == 0
+        assert len(card.method.key_idea) <= 100
+        assert len(card.effects_and_limits.engineering_applicability) <= 85
+        assert any(check.get("retainedWithWarnings") for check in session.review_receipt["checks"])
+
+
+def test_p0_reading_failure_still_requires_revision_on_agent_channel(routing):
+    card = _v25_paper_card()
+    state = _workflow(None, None, routing, plan=_plan())
+    state.channel = "agent"
+    session = PaperSession(state, Deadline(60))
+    session.paper_cards = [card]
+    session._reading_failures[card.paper_id] = ["原文读取结果需要修复。"]
+    assert session._card_hard_issues(card) == []
+    assert session._review_paper_card() == "route_paper_card"
+    assert session._route_paper_card() == "revise_paper_card"
+    assert card.paper_id not in session._retained_soft_ids
+
+
+def test_p0_paper_prefilter_ignores_planner_boilerplate_and_keeps_all_years():
+    papers = [
+        {**_paper(i), "publishedAt": f"{year}-01-01T00:00:00Z"}
+        for i, year in enumerate((2023, 2024, 2025, 2026))
+    ]
+    noise = {
+        **_paper(99),
+        "title": "Policy reform",
+        "summary": "Agricultural governance.",
+        "arxivId": None,
+    }
+    plan = QueryPlan(
+        academic_recent_queries=["token scheduling"],
+        sub_questions=["agricultural governance"],
+        focus_dimensions=["policy reform"],
+    )
+    kept, excluded = paper_search.prefilter_paper_candidates(
+        papers + [noise], query="token scheduling", query_plan=plan
+    )
+    assert kept == papers and [item.source_id for item in excluded] == [noise["id"]]

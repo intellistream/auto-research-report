@@ -21,11 +21,11 @@ from sage_vllm_daily.topics.verification import REVIEW_PROMPT
 @pytest.mark.parametrize(
     "provider,base_model,role_model,environment_model,expected",
     [
-        ("opencode-go", "deepseek-v4.1-flash", None, None, "deepseek-v4-pro"),
-        ("opencode-go", "deepseek-v4.1-flash", "role-review", None, "role-review"),
+        ("opencode-go", "glm-5.3-flash", None, None, "glm-5.3-flash"),
+        ("opencode-go", "glm-5.3-flash", "role-review", None, "role-review"),
         (
             "opencode-go",
-            "deepseek-v4.1-flash",
+            "glm-5.3-flash",
             "role-review",
             "environment-review",
             "environment-review",
@@ -88,7 +88,7 @@ def test_invalid_explicit_review_model_is_not_hidden_by_a_valid_role_override(mo
     with LLMClient(
         ModelConfig(
             base_url="https://model.example.invalid/v1",
-            model="deepseek-v4.1-flash",
+            model="glm-5.3-flash",
             provider="opencode-go",
         ),
         roles={"review": RoleConfig(model="role-review")},
@@ -176,7 +176,7 @@ def test_true_sage_rejects_reversed_operation_even_when_pro_approves_then_revise
         payload = json.loads(request.content)
         system, data = payload["messages"][0]["content"], task(payload)
         if query.SYNTHESIS_PROMPT in system:
-            assert payload["model"] == "deepseek-v4.1-flash"
+            assert payload["model"] == "glm-5.3-flash"
             revision = "previousDraft" in data
             written.append(data["expectedPRIds"])
             if revision:
@@ -198,7 +198,7 @@ def test_true_sage_rejects_reversed_operation_even_when_pro_approves_then_revise
             ]
             return reply({"prDecisions": decisions, "gaps": []})
         assert REVIEW_PROMPT in system
-        assert payload["model"] == "deepseek-v4-pro"
+        assert payload["model"] == "glm-5.3-flash"
         assert "不能只核对技术名词相同" in system
         assert "unsupported_claim" in system and "缺少性能实验" in system
         source_id = data["requiredPRIds"][0]
@@ -226,7 +226,7 @@ def test_true_sage_rejects_reversed_operation_even_when_pro_approves_then_revise
     with LLMClient(
         ModelConfig(
             base_url="https://model.example.invalid/v1",
-            model="deepseek-v4.1-flash",
+            model="glm-5.3-flash",
             provider="opencode-go",
         ),
         api_key="offline-direction-test",

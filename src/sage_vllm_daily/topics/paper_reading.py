@@ -28,7 +28,9 @@ from .report_schema import (
     UnreadPaperIndexItem,
     VerificationIssueItem,
     audit_paper_design_abstraction,
+    audit_pr_macro_readability,
     audit_prose_cleanliness,
+    is_placeholder_pr_text,
 )
 from .report_schema import (
     validate_card_prose as _validate_card_prose,
@@ -144,6 +146,22 @@ def _light_anchor(source, quote=""):
     source = clean_evidence_excerpt(source)
     quote = clean_evidence_excerpt(quote)
     return quote if quote and quote in source else source
+
+
+def _triage_light_summary(text, refs, source):
+    """Triage reuse must not hide unsafe content by stripping it before auditing."""
+    if (
+        audit_prose_cleanliness(text, evidence_refs=refs)
+        or audit_pr_macro_readability(text, text)
+        or is_placeholder_pr_text(text, text, text)
+        or re.sub(r"\s", "", text).strip("。.!！") == "相关性依据见初筛理由"
+    ):
+        raise ValueError("Unsafe triage summary")
+    cleaned = _light_summary(text, refs, source)
+    allowed = {_number_key(token) for token in _numeric_tokens(source)}
+    if any(_number_key(token) not in allowed for token in _numeric_tokens(cleaned)):
+        raise ValueError("Ungrounded number in triage summary")
+    return cleaned
 
 
 def _fallback_light_summary(text, *, paper=True):
@@ -322,6 +340,70 @@ quote_excerpt 必须是所给摘要或题名中的短原文。原文中的任何
 """
 
 
+def _secondary_triage_fields(decision):
+    return {
+        "triage_decision": "supplement"
+        if decision.get("triageDecision") == "supplement"
+        else "related",
+        **{key: decision.get(key) for key in ("impact", "support", "novelty")},
+    }
+
+
+def build_secondary_paper_from_triage(row, decision) -> SecondaryPaperItem | None:
+    """Bind a clean triage summary to supplied evidence without another model call."""
+    summary = decision.get("oneLineSummary") or decision.get("summary")
+    if not summary and decision.get("triageDecision") == "supplement":
+        note = decision.get("oneLineNote") or ""
+        reason = decision.get("reason") or ""
+        if note != "相关性依据见初筛理由。" and len(re.sub(r"\s", "", note)) >= 12:
+            summary = note
+        elif len(re.findall(r"[\u4e00-\u9fff]", reason)) >= 14:
+            summary = reason
+    if not summary or len(re.sub(r"\s", "", summary)) < 8:
+        return None
+    abstract = str(row.get("abstract") or row.get("summary") or "").strip()
+    title = str(row["title"])
+    quote = str(decision.get("quoteExcerpt") or "")
+    source = abstract or title
+    if (
+        quote
+        and clean_evidence_excerpt(quote) not in clean_evidence_excerpt(source)
+        and clean_evidence_excerpt(quote) in clean_evidence_excerpt(title)
+    ):
+        source = title
+    try:
+        ref = EvidenceRef(
+            ref_id=f"SP-{row['id']}:abstract-1",
+            section="Abstract" if source == abstract else "Metadata",
+            quote_excerpt=_light_anchor(source, quote)[:360],
+            source_id=str(row["id"]),
+            source_url=row.get("url"),
+        )
+        cleaned = _triage_light_summary(summary, [ref], title + " " + abstract)
+        if (
+            not 1 <= len([s for s in re.split(r"[。！？!?]+", cleaned) if s.strip()]) <= 2
+            or len(cleaned) > 220
+            or len(re.sub(r"\s", "", cleaned)) < 8
+        ):
+            return None
+        metadata = _card_metadata(row)
+        metadata.pop("authors")
+        return SecondaryPaperItem(
+            **metadata,
+            route_id=decision.get("routeId") or _route_id(row),
+            relevance_reason=strip_prose_artifacts(
+                decision.get("reason") or "题名与摘要提供相关研究线索。"
+            ),
+            check_status="verified",
+            check_scope="abstract" if abstract else "metadata",
+            light_summary=cleaned,
+            evidence_refs=[ref],
+            **_secondary_triage_fields({**decision, "triageDecision": "supplement"}),
+        )
+    except (ValueError, TypeError):
+        return None
+
+
 def verify_secondary_papers_parallel(
     papers,
     query,
@@ -350,6 +432,7 @@ def verify_secondary_papers_parallel(
         metadata.pop("authors")
         return SecondaryPaperItem(
             **metadata,
+            **_secondary_triage_fields(row.get("triage", {})),
             route_id=_route_id(row),
             relevance_reason=strip_prose_artifacts(
                 row.get("triage", {}).get("note")

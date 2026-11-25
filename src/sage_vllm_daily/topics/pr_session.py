@@ -1,11 +1,14 @@
 """One PR workflow action per SAGE node, with explicit feedback transitions."""
 
+import re
 from collections import deque
 from copy import deepcopy
 
 from . import query
+from .pr_evidence import prefilter_pr_candidates
 from .report_schema import (
     ExcludedEvidenceItem,
+    MergedCompanionItem,
     PREffectsAndLimits,
     PRProgressCard,
     RetrievalCoverageSummary,
@@ -52,6 +55,9 @@ class PRSession:
         self.stop_reason: str | None = None
         self._triage_decisions = {}
         self._direct_targets, self._secondary_targets = [], []
+        self._merged_targets: list[dict] = []
+        self.merged_prs: list[MergedCompanionItem] = []
+        self._prefiltered_excluded: list[ExcludedEvidenceItem] = []
         workflow.secondary_prs = self.secondary_prs
         workflow.excluded_prs = self.excluded_prs
         if not hasattr(workflow, "verification_issues"):
@@ -124,6 +130,7 @@ class PRSession:
     def _stratify_supplement(self):
         """Newly retrieved sources pass the same relevance boundary before repair."""
         workflow = self.workflow
+        self._prefilter_candidates()
         pending = [
             row
             for row in workflow.pull_requests
@@ -146,6 +153,7 @@ class PRSession:
         workflow.pr_decisions = list(decisions.values())
         workflow.diagnostics.extend(result["diagnostics"])
         self._direct_targets.extend(result["direct"])
+        self._merged_targets.extend(result.get("merged", []))
         self._secondary_targets.extend(result["related"])
         self.excluded_prs.extend(
             ExcludedEvidenceItem(
@@ -171,14 +179,8 @@ class PRSession:
         )
         by_id = {row["id"]: row for row in enriched}
         workflow.pull_requests = [by_id.get(row["id"], row) for row in workflow.pull_requests]
-        items, issues, diagnostics = query.verify_secondary_prs_parallel(
-            workflow.query,
-            result["related"],
-            workflow.model,
-            workflow.deadline,
-            routing=routing,
-            ascend_prs=workflow.pull_requests,
-            **self._options(query.verify_secondary_prs_parallel),
+        items, issues, diagnostics = self._verify_secondary_targets(
+            result["related"], routing=routing
         )
         self.secondary_prs.extend(items)
         self.verification_issues = [
@@ -240,7 +242,7 @@ class PRSession:
                 decision = decisions.setdefault(source_id, dict(triage))
                 if triage["relevance"] == "direct" and decision.get("relevance") != "direct":
                     decision.update(cardStatus="failed", cardReason="核心 PR 未生成可核验卡片。")
-                decision.update(relevance=triage["relevance"], reason=triage["reason"])
+                decision.update(triage)
         workflow.pr_decisions = list(decisions.values())
         self.candidate = {
             **query.Synthesis().model_dump(),
@@ -401,8 +403,66 @@ class PRSession:
                 "deadline" if not workflow.deadline.remaining else "model_unavailable"
             )
 
+    def _prefilter_candidates(self):
+        workflow = self.workflow
+        workflow.pull_requests, excluded = prefilter_pr_candidates(
+            workflow.pull_requests,
+            query=workflow.query,
+            query_plan=getattr(workflow, "query_plan", None),
+        )
+        self._prefiltered_excluded = list(
+            {
+                item.source_id: item
+                for item in [
+                    *self._prefiltered_excluded,
+                    *getattr(workflow, "prefiltered_excluded_prs", []),
+                    *excluded,
+                ]
+            }.values()
+        )
+        survivors = {row["id"] for row in workflow.pull_requests}
+        self._prefiltered_excluded = [
+            item for item in self._prefiltered_excluded if item.source_id not in survivors
+        ]
+        self.excluded_prs = list(
+            {
+                item.source_id: item for item in [*self.excluded_prs, *self._prefiltered_excluded]
+            }.values()
+        )
+        workflow.prefiltered_excluded_prs = self._prefiltered_excluded
+        workflow.pr_prefiltered_count = len(self._prefiltered_excluded)
+
+    def _verify_secondary_targets(self, rows, *, routing=None):
+        workflow = self.workflow
+        index = query.build_ascend_signal_index(workflow.pull_requests)
+        items, remaining = [], []
+        for row in rows:
+            decision = self._triage_decisions.get(row["id"], row.get("triage", {}))
+            row["triage"] = decision
+            item = query.build_secondary_pr_from_triage(row, decision, ascend_index=index)
+            if item is None:
+                remaining.append(row)
+            else:
+                items.append(item)
+        fallback, issues, diagnostics = (
+            query.verify_secondary_prs_parallel(
+                workflow.query,
+                remaining,
+                workflow.model,
+                workflow.deadline,
+                routing=routing,
+                ascend_prs=index,
+                **self._options(query.verify_secondary_prs_parallel),
+            )
+            if remaining
+            else ([], [], [])
+        )
+        return [*items, *fallback], issues, diagnostics
+
     def _draft_pr(self):
         workflow = self.workflow
+        if self._v2_mode and self._uncapped:
+            self._prefilter_candidates()
         if self._v2_mode:
             workflow.pull_requests = query._prioritize_prs_v2(
                 workflow.pull_requests, workflow.coverage["searchTerms"]
@@ -427,9 +487,12 @@ class PRSession:
                 )
                 self._triage_decisions = {row["sourceId"]: row for row in triage["decisions"]}
                 self._direct_targets, self._secondary_targets = triage["direct"], triage["related"]
+                self._merged_targets = triage.get("merged", [])
+                for row in workflow.pull_requests:
+                    row["triage"] = self._triage_decisions.get(row["id"], row.get("triage", {}))
                 workflow.pr_decisions = list(self._triage_decisions.values())
                 workflow.diagnostics.extend(triage["diagnostics"])
-                self.excluded_prs = [
+                self.excluded_prs = [*self._prefiltered_excluded] + [
                     ExcludedEvidenceItem(
                         source_id=row["id"],
                         source_type="pr",
@@ -504,14 +567,8 @@ class PRSession:
                 )
                 if stopped:
                     return self.abort(stopped)
-                self.secondary_prs, issues, diagnostics = query.verify_secondary_prs_parallel(
-                    workflow.query,
-                    self._secondary_targets,
-                    workflow.model,
-                    workflow.deadline,
-                    routing=routing,
-                    ascend_prs=query.build_ascend_signal_index(workflow.pull_requests),
-                    **self._options(query.verify_secondary_prs_parallel),
+                self.secondary_prs, issues, diagnostics = self._verify_secondary_targets(
+                    self._secondary_targets, routing=routing
                 )
                 self.verification_issues.extend(issues)
                 workflow.diagnostics.extend(diagnostics)
@@ -761,6 +818,73 @@ class PRSession:
         self._finished = True
         return "prepare_research"
 
+    def _resolve_merged_prs(self, cards):
+        self.merged_prs = []
+        index = None
+        for card in cards.values():
+            card.merged_companions = []
+        for row in {p["id"]: p for p in self._merged_targets}.values():
+            if row["id"] in cards:
+                continue
+            decision = self._triage_decisions.get(row["id"], row.get("triage", {}))
+            target = decision.get("mergedInto")
+            if target in cards and target != row["id"]:
+                note = query.strip_prose_artifacts(
+                    decision.get("relationNote") or decision.get("reason") or ""
+                )
+                if len(re.sub(r"\s", "", note)) < 8 or not re.search(r"[\u4e00-\u9fff]", note):
+                    note = "与主变更属于同一机制的配套工作，已合并保留来源。"
+                item = MergedCompanionItem(
+                    source_id=row["id"],
+                    source_type="pr",
+                    title=row["title"],
+                    repository=row["repository"],
+                    number=row["number"],
+                    url=row.get("url"),
+                    relation_note=note,
+                    merged_into=target,
+                )
+                cards[target].merged_companions.append(item)
+                self.merged_prs.append(item)
+            else:
+                if index is None:
+                    index = query.build_ascend_signal_index(self.workflow.pull_requests)
+                row["triage"] = {**decision, "triageDecision": "supplement", "relevance": "related"}
+                self._triage_decisions[row["id"]] = row["triage"]
+                for published_decision in self.workflow.pr_decisions:
+                    if published_decision["sourceId"] == row["id"]:
+                        published_decision.update(row["triage"])
+                item = query.build_secondary_pr_from_triage(row, row["triage"], ascend_index=index)
+                if item is None:
+                    source = row["title"] + " " + str(row.get("body") or row.get("summary") or "")
+                    item = query.build_secondary_pr_from_triage(
+                        row,
+                        {
+                            **row["triage"],
+                            "oneLineSummary": query._fallback_light_summary(
+                                source, paper=False
+                            ).split("。")[0]
+                            + "。",
+                            "quoteExcerpt": row["title"],
+                            "routeId": "related-engineering",
+                        },
+                        ascend_index=index,
+                    )
+                if item is not None:
+                    self.secondary_prs.append(item)
+                self._secondary_targets.append(row)
+        merged_ids = {item.source_id for item in self.merged_prs}
+        self._secondary_targets = list(
+            {
+                p["id"]: p
+                for p in self._secondary_targets
+                if p["id"] not in set(cards) | merged_ids
+            }.values()
+        )
+        self.workflow.merged_items = [
+            item for item in getattr(self.workflow, "merged_items", []) if item.source_type != "pr"
+        ] + self.merged_prs
+
     def _sync_pr_cards(self):
         """Only publish cards whose prose survived the existing review boundary."""
         workflow = self.workflow
@@ -849,6 +973,7 @@ class PRSession:
             row["sourceId"]
             for row in getattr(workflow, "pr_decisions", [])
             if row.get("relevance") == "direct"
+            and row.get("triageDecision") != "merge"
             and (self._uncapped or row.get("cardStatus") != "deferred")
         }
         if not direct_ids:
@@ -860,6 +985,7 @@ class PRSession:
             )
         self.pr_cards = workflow.pr_cards = cards
         if self._v2_mode and self._uncapped:
+            self._resolve_merged_prs({card.pr_id: card for card in cards})
             if self.cancel_event is not None and self.cancel_event.is_set():
                 self.stop_reason = "cancelled"
                 self._aborted = True
@@ -877,7 +1003,7 @@ class PRSession:
             for row in workflow.pull_requests:
                 if row["id"] not in self._triage_decisions and row["id"] not in direct_ids:
                     self._issue(row["id"], "pr_triage", self.stop_reason or "PR 初筛未完成。")
-            excluded_ids = {item.source_id for item in self.excluded_prs}
+            merged_ids = {item.source_id for item in self.merged_prs}
             secondary_ids = {item.pr_id for item in self.secondary_prs}
             remaining = [row for row in self._secondary_targets if row["id"] not in secondary_ids]
             if remaining and self.stop_reason == "cancelled":
@@ -908,17 +1034,33 @@ class PRSession:
                     issue.reason = self.stop_reason or "相关 PR 核验未完成。"
                 self.secondary_prs.extend(items)
                 self.verification_issues.extend(issues)
-            self.secondary_prs = [
-                item
-                for item in self.secondary_prs
-                if item.pr_id not in signed | direct_ids | excluded_ids
-            ]
-            self.excluded_prs = [
-                item for item in self.excluded_prs if item.source_id not in signed | direct_ids
-            ]
+            self.secondary_prs = list(
+                {
+                    item.pr_id: item
+                    for item in self.secondary_prs
+                    if item.pr_id not in signed | direct_ids | merged_ids
+                }.values()
+            )
+            secondary_ids = {item.pr_id for item in self.secondary_prs}
+            self.excluded_prs = list(
+                {
+                    item.source_id: item
+                    for item in self.excluded_prs
+                    if item.source_id not in signed | direct_ids | merged_ids | secondary_ids
+                }.values()
+            )
             coverage = self.retrieval_coverage
             coverage.checking_mode, coverage.uncapped_mode = "tiered_full", True
-            coverage.pr_candidates_total = len(workflow.pull_requests)
+            prefiltered_ids = {item.source_id for item in self._prefiltered_excluded}
+            coverage.pr_candidates_total = len(
+                {row["id"] for row in workflow.pull_requests} | prefiltered_ids
+            )
+            coverage.pr_prefiltered_count = len(prefiltered_ids)
+            coverage.pr_window_days = getattr(workflow, "pr_window_days", None)
+            coverage.pr_historical_backfill_used = getattr(
+                workflow, "pr_historical_backfill_used", None
+            )
+            coverage.merged_prs_count = len(self.merged_prs)
             coverage.core_prs_total, coverage.core_prs_carded = len(direct_ids), len(cards)
             coverage.secondary_prs_total = len(self._secondary_targets)
             coverage.secondary_prs_verified = sum(

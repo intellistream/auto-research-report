@@ -5,6 +5,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from textwrap import wrap
@@ -12,7 +13,279 @@ from threading import Lock
 
 import httpx
 
-from .report_schema import QueryPlan
+from sage_vllm_daily.retrieval.candidate_policy import SIGNALS
+
+from .report_schema import ExcludedEvidenceItem, QueryPlan
+
+_NON_RUNTIME_TITLE = re.compile(
+    r"^\s*(?:\[(?:docs?|documentation|ci(?:/cd)?|tests?|testing|chore|lint|style|build|"
+    r"release|typing|types?|sync|cleanup|misc|infra|deps?|revert|benchmark/ci|hotfix/ci)\]"
+    r"|(?:docs?|ci|tests?|chore|style|lint|build|release|typing|deps?|revert)(?:\([^)]*\))?:"
+    r"|merge (?:branch|main|upstream|pull request)\b|revert\b"
+    r"|update (?:pre-commit|ruff|mypy|pytest|github actions|workflow|dockerfile|readme|changelog|docs)\b)",
+    re.I,
+)
+_MAINTENANCE_TITLE = re.compile(
+    r"\b(?:fix(?:es)?\s+typos?|typo\s+fix|update\s+readme|update\s+docs?|docstring|"
+    r"format(?:ting)?\s+only|add\s+unit\s+tests?\s+only|enable\s+ruff|pre-commit)\b",
+    re.I,
+)
+_NON_RUNTIME_LABELS = {
+    "documentation",
+    "docs",
+    "ci",
+    "chore",
+    "dependencies",
+    "style",
+    "lint",
+    "typing",
+}
+_MECHANISMS = (
+    ("调度", "scheduler scheduling schedule"),
+    ("预填充", "prefill chunked"),
+    ("缓存", "cache caching kv"),
+    ("执行图", "graph replay"),
+    ("并行", "parallel distributed"),
+    ("量化", "quantization quantized"),
+    ("推测", "speculative speculation"),
+    ("内存", "memory allocation"),
+    ("批处理", "batch batching"),
+    ("解码", "decode decoding"),
+)
+_QUERY_STOP = set(
+    "a an the and or for to of in on with how what does is are vllm ascend "
+    "llm model models support optimization optimize implementation research "
+    "paper papers pr prs recent historical history evolution upstream baseline existing".split()
+)
+_GENERIC_REPO_WORDS = frozenset(
+    "scheduler scheduling schedule prefill decode decoding cache caching kv batch batching "
+    "memory kernel kernels attention graph graphs parallel parallelism token tokens latency "
+    "throughput serving runtime engine worker runner async dynamic mixed offload quantization "
+    "quantized routing moe perf performance system request requests layer layers weight weights "
+    "tensor device npu gpu cuda triton flash v1 v0 ascend vllm model models config api server "
+    "client chunk speculative disaggregated distributed allocation replay optimization optimize "
+    "support enable fix add update improve inference".split()
+)
+_CHINESE_TOPIC_PHRASES = {
+    "分块预填充": "chunked prefill",
+    "分块预填充调度": "chunked prefill",
+    "缓存迁移": "cache migration",
+    "前缀缓存": "prefix caching",
+    "令牌预算": "token budget",
+    "推测解码": "speculative decoding",
+    "预填充分离": "disaggregated prefill",
+    "分页注意力": "paged attention",
+    "连续批处理": "continuous batching",
+    "混合批处理": "mixed batch",
+    "执行图": "graph replay",
+    "准入控制": "admission control",
+    "公平性": "fairness",
+    "饥饿": "starvation",
+    "驱逐": "eviction",
+}
+
+
+@dataclass
+class _TopicMatcher:
+    phrases: set[tuple[str, str]] = field(default_factory=set)
+    specific_tokens: set[str] = field(default_factory=set)
+    all_words: set[str] = field(default_factory=set)
+    chinese_terms: set[str] = field(default_factory=set)
+    chinese_aliases: set[str] = field(default_factory=set)
+
+
+def _topic_values(query, query_plan, tracks):
+    values = [query]
+    for track in tracks:
+        value = (
+            query_plan.get(track, [])
+            if isinstance(query_plan, dict)
+            else getattr(query_plan, track, [])
+        )
+        values.extend([value] if isinstance(value, str) else value)
+    return values
+
+
+def _topic_words(text):
+    return set(re.findall(r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*", text.casefold()))
+
+
+def _extract_topic_matcher(query="", query_plan=None):
+    """Use only the user topic and PR tracks, never planner background prose."""
+    matcher = _TopicMatcher()
+    values = _topic_values(
+        query, query_plan, ("vllm_recent_queries", "vllm_historical_queries", "ascend_queries")
+    )
+    for value in values:
+        value = re.sub(r"\b(?:repo|is|sort|in|updated|created|merged):\S+", " ", value)
+        words = [
+            w
+            for w in re.findall(r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*", value.casefold())
+            if w not in _QUERY_STOP
+        ]
+        matcher.all_words.update(words)
+        matcher.phrases.update(zip(words, words[1:]))
+    matcher.specific_tokens = matcher.all_words - _GENERIC_REPO_WORDS
+    # Standalone Chinese mechanism names are broad only when the request has no
+    # sharper English mechanism. Do not turn an explicit phrase into singleton ORs.
+    if not matcher.phrases and not matcher.specific_tokens:
+        for chinese, english in _MECHANISMS:
+            if chinese in query:
+                matcher.chinese_terms.add(chinese)
+                matcher.chinese_aliases.update(english.split())
+                matcher.all_words.update(english.split())
+    for chinese, english in _CHINESE_TOPIC_PHRASES.items():
+        if chinese in query:
+            matcher.chinese_terms.add(chinese)
+            words = english.split()
+            matcher.phrases.update(zip(words, words[1:]))
+            matcher.all_words.update(words)
+            matcher.specific_tokens.update(set(words) - _GENERIC_REPO_WORDS)
+    return matcher
+
+
+def _topic_mechanism_hit(title, labels, body, matcher):
+    title_text = (title + " " + " ".join(labels)).casefold()
+    head_text = (title_text + " " + body[:1000]).casefold()
+    title_words, head_words = _topic_words(title_text), _topic_words(head_text)
+    for first, second in matcher.phrases:
+        if {first, second} <= title_words or any(
+            re.search(
+                r"(?<!\w)" + re.escape(separator.join((first, second))) + r"(?!\w)", head_text
+            )
+            for separator in (" ", "_", "-")
+        ):
+            return True
+    if any(term in head_text for term in matcher.chinese_terms):
+        return True
+    if matcher.chinese_aliases & head_words or matcher.specific_tokens & head_words:
+        return True
+    if not matcher.phrases and not matcher.specific_tokens:
+        title_hits = matcher.all_words & title_words
+        head_hits = matcher.all_words & head_words
+        if len(matcher.all_words) >= 2:
+            return len(title_hits) >= 2 or bool(title_hits) and len(head_hits) >= 2
+        return len(matcher.all_words) == 1 and bool(head_hits)
+    return False
+
+
+def _mechanism_terms(query="", query_plan=None):
+    """Focused academic terms; PR filtering uses the stricter topic matcher."""
+    values = _topic_values(
+        query,
+        query_plan,
+        ("academic_classic_queries", "academic_recent_queries", "accepted_venue_queries"),
+    )
+    text = " ".join(str(v) for v in values).casefold()
+    terms = _topic_words(text) - _QUERY_STOP - _GENERIC_REPO_WORDS
+    for chinese, _ in _MECHANISMS:
+        if chinese in query:
+            terms.add(chinese)
+    terms.update(
+        " ".join(pair)
+        for value in values
+        for pair in zip(value.casefold().split(), value.casefold().split()[1:])
+        if not set(pair) & _QUERY_STOP
+    )
+    return terms
+
+
+def _mechanism_overlap(text, terms):
+    text = text.casefold()
+    return any(
+        term in text
+        if re.search(r"[\u4e00-\u9fff]", term)
+        else re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", text)
+        for term in terms
+    )
+
+
+def prefilter_pr_candidates(pull_requests, *, query="", query_plan=None):
+    """Screen search metadata only; never fetch details or call a model."""
+    matcher = _extract_topic_matcher(query, query_plan)
+    has_topic = bool(matcher.phrases or matcher.specific_tokens or matcher.all_words)
+    context = " ".join(
+        _topic_values(
+            query, query_plan, ("vllm_recent_queries", "vllm_historical_queries", "ascend_queries")
+        )
+    )
+    surviving, excluded = [], []
+    for row in {row["id"]: row for row in pull_requests}.values():
+        title = str(row.get("title") or "")
+        labels = [
+            str(v.get("name", "") if isinstance(v, dict) else v).casefold()
+            for v in row.get("labels") or []
+        ]
+        body = str(row.get("body") or row.get("summary") or row.get("excerpt") or "")
+        topic_hit = _topic_mechanism_hit(title, labels, body, matcher)
+        title_hit = _topic_mechanism_hit(title, [], "", matcher)
+        signal = any(
+            re.search(pattern, title + " " + " ".join(labels), re.I)
+            for _, pattern in SIGNALS.values()
+        )
+        reason = None
+        dependency_bump = re.match(r"^\s*bump\b", title, re.I) and (
+            not signal or re.search(r"\b(?:version|dependenc(?:y|ies)|requirements)\b", title, re.I)
+        )
+        if _NON_RUNTIME_TITLE.search(title) or _MAINTENANCE_TITLE.search(title) or dependency_bump:
+            reason = "标题明确属于文档、测试、构建或日常维护。"
+        elif set(labels) & _NON_RUNTIME_LABELS and not signal and not title_hit:
+            reason = "维护类标签且标题没有运行机制信号。"
+        files = row.get("changedFiles")
+        if reason is None and isinstance(files, list) and files:
+            paths = [
+                v.get("filename") or v.get("path") or "" if isinstance(v, dict) else str(v)
+                for v in files
+            ]
+            maintenance_only = all(
+                re.search(
+                    r"^(?:docs/|\.github/|tests/|benchmarks/ci/)|\.(?:md|rst|txt|yml|yaml|toml)$",
+                    p,
+                    re.I,
+                )
+                for p in paths
+            )
+            explicit_fix = (
+                re.search(SIGNALS["explicit_performance"][1] + r"|\bbenchmark\w*\b", title, re.I)
+                or title_hit
+                or (signal and re.search(r"\b(?:fix|restore|repair)\b", title, re.I))
+            )
+            if maintenance_only and not explicit_fix:
+                reason = "现有文件列表全部属于非运行路径。"
+        if reason is None and has_topic:
+            if (
+                re.search(
+                    r"^\s*\[(?:new\s+)?model\]|\badd\b.*\bmodel support\b|^support\s+[\w./-]+(?:\s+models?)?\s*$",
+                    title,
+                    re.I,
+                )
+                and not title_hit
+            ):
+                reason = "仅新增模型支持，未涉及目标机制。"
+            hardware = re.match(r"^\s*\[(rocm|tpu|xpu|cpu|neuron|hpu)\]", title, re.I)
+            if hardware and hardware[1].casefold() not in context.casefold() and not title_hit:
+                reason = "仅涉及未请求的硬件平台，未体现跨平台机制。"
+            if reason is None and not topic_hit:
+                reason = "标题与摘要未命中当前调研主题的核心机制。"
+        elif reason is None and not signal:
+            reason = "题名与标签无运行机制信号。"
+        if reason:
+            excluded.append(
+                ExcludedEvidenceItem(
+                    source_id=row["id"],
+                    source_type="pr",
+                    title=title,
+                    url=row.get("url"),
+                    repository=row.get("repository"),
+                    number=row.get("number"),
+                    reason_code="deterministic_prefilter",
+                    reason=reason,
+                )
+            )
+        else:
+            surviving.append(row)
+    return surviving, excluded
+
 
 PR_EXCERPT_LIMIT = 2600
 _NON_PROSE = re.compile(

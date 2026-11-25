@@ -630,14 +630,13 @@ def test_insufficient_accepted_papers_trigger_exactly_one_bounded_supplement(mon
     arxiv_receipts = [row for row in supplement["queries"] if row["source"] == "arXiv"]
     assert [row["querySpec"] for row in arxiv_receipts] == observed.supplements
     extra_receipts = [row for row in supplement["queries"] if row["source"] != "arXiv"]
-    assert len(extra_receipts) <= 4  # At most two queries across two bounded date windows.
+    assert len(extra_receipts) <= 2  # Each supplemental query searches across all years.
     for receipt in extra_receipts:
         assert receipt["source"] == "OpenAlex"
         assert receipt["period"] == "recent" and receipt["track"] == "recent_fallback"
-        assert receipt["dateField"] == "publication_date"
-        assert START.date().isoformat() == receipt["requestedStartDate"]
-        assert receipt["endDate"] == END.date().isoformat()
-        assert 0 <= (END.date() - datetime.fromisoformat(receipt["startDate"]).date()).days <= 180
+        assert receipt["dateField"] is None
+        assert receipt["startDate"] is None and receipt["endDate"] is None
+        assert not receipt["windowWidened"]
     triaged_ids = [paper_id for batch in observed.triages for paper_id in batch]
     assert len(triaged_ids) == len(set(triaged_ids)) == accepted
     assert session.next_action == "collect_evidence"
