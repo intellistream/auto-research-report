@@ -75,3 +75,80 @@ class RootfsExportTests(unittest.TestCase):
         self.settings.chmod(0o644)
         with self.assertRaisesRegex(ValueError, "protected regular"):
             rootfs.public_paths(self.root)
+
+    def tunnel_config(self, **updates):
+        path = self.root / "config/tunnel.json"
+        path.write_text(json.dumps({"mode": "quick"} | updates), encoding="utf-8")
+        path.chmod(0o644)
+        return path
+
+    def named_tunnel(self):
+        token = self.root / "config/tunnel.token"
+        token.write_text("synthetic-token", encoding="ascii")
+        token.chmod(0o600)
+        self.tunnel_config(
+            mode="named", public_url="https://research.example.org", token_file=str(token)
+        )
+        return token
+
+    def test_quick_and_named_tunnels_keep_existing_export_signature(self):
+        self.tunnel_config()
+        self.assertEqual(rootfs.public_paths(self.root), (self.release, self.data))
+        self.named_tunnel()
+        self.assertEqual(rootfs.public_paths(self.root), (self.release, self.data))
+
+    def test_symlinked_or_writable_tunnel_configuration_is_rejected(self):
+        path = self.tunnel_config()
+        path.chmod(0o666)
+        with self.assertRaises(ValueError):
+            rootfs.public_paths(self.root)
+        path.chmod(0o644)
+        other = path.with_suffix(".other")
+        path.rename(other)
+        path.symlink_to(other)
+        with self.assertRaises(ValueError):
+            rootfs.public_paths(self.root)
+        other.unlink()
+        with self.assertRaises(ValueError):
+            rootfs.public_paths(self.root)
+
+    def test_unsafe_named_tokens_are_rejected_before_any_mount(self):
+        token = self.named_tunnel()
+        with patch.object(rootfs, "mount") as mount:
+            for mode in ("loose", "empty", "missing", "symlink", "escaped", "traversal"):
+                with self.subTest(mode=mode):
+                    token.unlink(missing_ok=True)
+                    token = self.named_tunnel()
+                    if mode == "loose":
+                        token.chmod(0o644)
+                    elif mode == "empty":
+                        token.write_text("")
+                    elif mode == "missing":
+                        token.unlink()
+                    elif mode == "symlink":
+                        other = token.with_suffix(".other")
+                        token.rename(other)
+                        token.symlink_to(other)
+                    else:
+                        target = (
+                            self.directory / "outside.token"
+                            if mode == "escaped"
+                            else token.parent / ".." / "config" / token.name
+                        )
+                        self.tunnel_config(
+                            mode="named",
+                            public_url="https://research.example.org",
+                            token_file=str(target),
+                        )
+                    with self.assertRaises(ValueError):
+                        rootfs.prepare_rootfs(self.root, self.directory / "resolv.conf")
+                    mount.assert_not_called()
+
+    def test_named_missing_token_field_and_invalid_mode_are_rejected(self):
+        for config in (
+            {"mode": "named", "public_url": "https://research.example.org"},
+            {"mode": "unknown"},
+        ):
+            self.tunnel_config(**config)
+            with self.assertRaises(ValueError):
+                rootfs.public_paths(self.root)

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -339,7 +340,9 @@ def test_no_redirect_probe_and_wrong_ready_response_fail_closed(monkeypatch):
 
     class Opener:
         def open(self, request, timeout):
-            assert request.full_url == OLD + "/readyz" and timeout == 5
+            assert (
+                request.full_url == OLD + "/readyz" and timeout == publisher.PROBE_TIMEOUT_SECONDS
+            )
             return Response()
 
     monkeypatch.setattr(publisher.urllib.request, "build_opener", lambda cls: Opener())
@@ -374,16 +377,378 @@ def test_failed_pages_publication_retriggers_only_after_persistent_cooldown(
     first_tip = git(remote, "rev-parse", "main")
     first = json.loads(git(remote, "show", "main:research-api.json"))
     attempted = json.loads(service.state_path.read_text())["publicationAttemptAt"]
-    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 299)
+    assert publisher.PAGES_RETRY_SECONDS == 660
+    assert publisher.PAGES_RETRY_SECONDS > 600
+    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 659)
     assert service.once() == "awaiting_publication"
     assert git(remote, "rev-parse", "main") == first_tip
-    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 301)
+    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 660)
     monkeypatch.setattr(publisher, "timestamp", lambda: "2030-01-01T00:00:00Z")
     assert publisher.Publisher(service.config).once() == "awaiting_publication"
     retry_tip = git(remote, "rev-parse", "main")
     assert retry_tip != first_tip
     retry = json.loads(git(remote, "show", "main:research-api.json"))
     assert retry["apiBase"] == first["apiBase"] and retry["updatedAt"] != first["updatedAt"]
-    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 900)
+    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 1319)
     assert service.once() == "awaiting_publication"
     assert git(remote, "rev-parse", "main") == retry_tip
+    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 1320)
+    monkeypatch.setattr(publisher, "timestamp", lambda: "2030-01-01T00:01:00Z")
+    assert service.once() == "awaiting_publication"
+    assert git(remote, "rev-parse", "main") != retry_tip
+
+
+class JsonResponse:
+    status = 200
+
+    def __init__(self, value):
+        self.body = json.dumps(value).encode("utf-8")
+        self.headers = self
+
+    def get_content_type(self):
+        return "application/json"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def read(self, limit):
+        return self.body[:limit]
+
+
+def mock_http(monkeypatch, outcomes, *, timeout, url=None):
+    calls = []
+    responses = iter(outcomes)
+
+    class Opener:
+        def open(self, request, **kwargs):
+            assert kwargs == {"timeout": timeout}
+            if url is not None:
+                assert request.full_url == url
+            calls.append(request.full_url)
+            outcome = next(responses)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return JsonResponse(outcome)
+
+    def build(handler):
+        assert handler is publisher.NoRedirect
+        return Opener()
+
+    monkeypatch.setattr(publisher.urllib.request, "build_opener", build)
+    return calls
+
+
+@pytest.mark.parametrize("attempt", [2, 3])
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("offline"),
+        TimeoutError(),
+        ValueError(),
+        AttributeError(),
+        publisher.urllib.error.URLError("offline"),
+        publisher.urllib.error.HTTPError(OLD, 503, "unavailable", {}, None),
+    ],
+)
+def test_probe_retries_transient_failures(monkeypatch, attempt, error):
+    calls = mock_http(
+        monkeypatch,
+        [error] * (attempt - 1) + [{"status": "ready"}],
+        timeout=12,
+        url=OLD + "/readyz",
+    )
+    sleeps = []
+    publisher.probe(OLD, sleep=sleeps.append)
+    assert len(calls) == attempt and sleeps == [2] * (attempt - 1)
+
+
+def test_probe_stops_after_three_failures(monkeypatch):
+    calls = mock_http(monkeypatch, [OSError("offline")] * 3, timeout=12)
+    sleeps = []
+    with pytest.raises(publisher.PublisherError, match="^endpoint_probe_failed$"):
+        publisher.probe(OLD, sleep=sleeps.append)
+    assert len(calls) == 3 and sleeps == [2, 2]
+
+
+@pytest.mark.parametrize("body", [{"status": "starting"}, {}, [], None])
+def test_non_ready_payload_never_retries(monkeypatch, body):
+    calls = mock_http(monkeypatch, [body], timeout=12)
+    sleeps = []
+    with pytest.raises(publisher.PublisherError, match="^endpoint_not_ready$"):
+        publisher.probe(OLD, sleep=sleeps.append)
+    assert len(calls) == 1 and sleeps == []
+
+
+@pytest.mark.parametrize(
+    "endpoint,allowed",
+    [
+        ("http://old-tunnel.trycloudflare.com", None),
+        ("https://untrusted.example.org", None),
+        (OLD, "https://research.example.org"),
+        ("https://other.example.org", "https://research.example.org"),
+    ],
+)
+def test_invalid_endpoint_never_opens_connection(monkeypatch, endpoint, allowed):
+    monkeypatch.setattr(
+        publisher.urllib.request, "build_opener", lambda *args: pytest.fail("network")
+    )
+    with pytest.raises(publisher.PublisherError, match="^endpoint_invalid$"):
+        publisher.probe(endpoint, allowed_endpoint=allowed, sleep=lambda _: pytest.fail("sleep"))
+
+
+def test_named_probe_checks_exact_ready_url(monkeypatch):
+    endpoint = "https://research.example.org"
+    calls = mock_http(monkeypatch, [{"status": "ready"}], timeout=12, url=endpoint + "/readyz")
+    publisher.probe(endpoint, allowed_endpoint=endpoint)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("attempt", [2, 3])
+def test_visibility_retries_transient_errors(monkeypatch, attempt):
+    calls = mock_http(
+        monkeypatch,
+        [publisher.urllib.error.URLError("offline")] * (attempt - 1)
+        + [{"version": 1, "apiBase": OLD}],
+        timeout=12,
+    )
+    sleeps = []
+    assert publisher.publicly_visible(OLD, sleep=sleeps.append)
+    assert len(calls) == attempt and sleeps == [2] * (attempt - 1)
+
+
+def test_visibility_stale_cache_returns_immediately(monkeypatch):
+    calls = mock_http(monkeypatch, [{"version": 1, "apiBase": OLD}], timeout=12)
+    sleeps = []
+    assert publisher.publicly_visible(NEW, sleep=sleeps.append) is False
+    assert len(calls) == 1 and sleeps == []
+
+
+def test_visibility_exhaustion_is_bounded(monkeypatch):
+    calls = mock_http(monkeypatch, [TimeoutError()] * 3, timeout=12)
+    sleeps = []
+    assert publisher.publicly_visible(OLD, sleep=sleeps.append) is False
+    assert len(calls) == 3 and sleeps == [2, 2]
+
+
+def named_config(directory, *, publish=True):
+    path = directory / "tunnel.json"
+    token = directory / "tunnel.token"
+    token.write_text("synthetic-tunnel-secret", encoding="ascii")
+    token.chmod(0o600)
+    path.write_text(
+        json.dumps(
+            {
+                "mode": "named",
+                "public_url": "https://research.example.org",
+                "token_file": str(token),
+                "publish_endpoint": publish,
+            }
+        ),
+        encoding="utf-8",
+    )
+    path.chmod(0o644)
+    return path
+
+
+@pytest.mark.parametrize("migrate", [False, True])
+def test_named_publishes_fixed_domain_and_migrates_quick_tip(configured, monkeypatch, migrate):
+    quick, remote, _, config_file = configured
+    if migrate:
+        quick.once()
+        previous = git(remote, "rev-parse", "main")
+    path = named_config(config_file.parent)
+    service = publisher.Publisher(replace(quick.config, tunnel_config=path))
+    endpoint = "https://research.example.org"
+    probes = []
+    monkeypatch.setattr(publisher, "log_endpoint", lambda _: pytest.fail("named read Quick log"))
+    monkeypatch.setattr(
+        publisher, "probe", lambda candidate, **kwargs: probes.append((candidate, kwargs))
+    )
+    assert service.once() == "published"
+    assert probes == [(endpoint, {"allowed_endpoint": endpoint})]
+    assert json.loads(git(remote, "show", "main:research-api.json"))["apiBase"] == endpoint
+    if migrate:
+        assert git(remote, "rev-parse", "main^") == previous
+    assert service.once() == "unchanged"
+    state = json.loads(service.state_path.read_text())
+    assert state["candidateSource"] == "named-tunnel-config-v1"
+
+
+@pytest.mark.parametrize("endpoint", ["https://foreign.example.org", "http://research.example.org"])
+def test_named_rejects_untrusted_remote_url(configured, monkeypatch, endpoint):
+    quick, _, _, config_file = configured
+    path = named_config(config_file.parent)
+    service = publisher.Publisher(quick.config, tunnel_config=path)
+    answers = iter(
+        [
+            (0, "100644 blob abc research-api.json"),
+            (0, "100"),
+            (
+                0,
+                json.dumps(
+                    {"version": 1, "apiBase": endpoint, "updatedAt": "2030-01-01T00:00:00Z"}
+                ),
+            ),
+        ]
+    )
+    monkeypatch.setattr(service, "git", lambda *args: next(answers))
+    with pytest.raises(publisher.PublisherError, match="remote_configuration_invalid"):
+        service.current_endpoint("tip")
+
+
+@pytest.mark.parametrize("source", ["cli", "runtime"])
+def test_disabled_publisher_needs_no_ssh_files_or_git(configured, monkeypatch, capsys, source):
+    service, _, data, config_file = configured
+    path = named_config(config_file.parent, publish=False)
+    service.config.ssh_key.unlink()
+    service.config.known_hosts.unlink()
+    monkeypatch.setattr(
+        publisher.Publisher, "git", lambda *args, **kwargs: pytest.fail("Git touched")
+    )
+    monkeypatch.setattr(publisher, "writer_lock", lambda *args: pytest.fail("lock touched"))
+    monkeypatch.setattr(publisher, "probe", lambda *args, **kwargs: pytest.fail("probe touched"))
+    if source == "runtime":
+        config_file.write_text(json.dumps(data | {"tunnel_config": str(path)}), encoding="utf-8")
+        arguments = ["--config", str(config_file), "--once"]
+    else:
+        config_file.unlink()
+        arguments = ["--config", str(config_file), "--tunnel-config", str(path), "--once"]
+    assert publisher.main(arguments) == 0
+    assert capsys.readouterr().out == "endpoint-publisher status=disabled\n"
+    assert not service.state_path.exists()
+
+
+def test_config_accepts_only_optional_tunnel_key_and_missing_file_is_quick(configured):
+    service, _, data, config_file = configured
+    missing = config_file.parent / "missing-tunnel.json"
+    config_file.write_text(json.dumps(data | {"tunnel_config": str(missing)}), encoding="utf-8")
+    config = publisher.Config.load(config_file)
+    assert config.tunnel_config == missing
+    assert publisher.Publisher(config).once() == "published"
+    assert (
+        json.loads(service.state_path.read_text())["candidateSource"] == publisher._CANDIDATE_SOURCE
+    )
+
+
+def test_invalid_tunnel_never_falls_back_to_quick(configured, monkeypatch, capsys):
+    _, _, _, config_file = configured
+    path = config_file.parent / "tunnel.json"
+    path.write_text('{"mode":"named","token":"secret-sentinel"}', encoding="utf-8")
+    path.chmod(0o644)
+    monkeypatch.setattr(publisher, "log_endpoint", lambda *args: pytest.fail("fallback"))
+    assert (
+        publisher.main(["--config", str(config_file), "--tunnel-config", str(path), "--once"]) == 1
+    )
+    output = capsys.readouterr()
+    assert "tunnel_configuration_invalid" in output.err
+    assert "secret-sentinel" not in output.out + output.err
+
+
+def test_cycle_deadline_and_legacy_pages_cooldown_are_upgraded(configured, monkeypatch):
+    service, remote, _, _ = configured
+    monkeypatch.setattr(publisher, "publicly_visible", lambda endpoint: False)
+    monkeypatch.setattr(publisher.time, "monotonic", lambda: 100)
+    service.once()
+    assert service.deadline == 220
+    tip = git(remote, "rev-parse", "main")
+    state = json.loads(service.state_path.read_text())
+    attempted = state["publicationAttemptAt"]
+    state["publicationRetryAt"] = attempted + 300
+    service.state_path.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(publisher.time, "time", lambda: attempted + 600)
+    assert service.once() == "awaiting_publication"
+    assert git(remote, "rev-parse", "main") == tip
+    assert json.loads(service.state_path.read_text())["publicationRetryAt"] == attempted + 660
+
+
+@pytest.mark.parametrize("previous", [None, OLD, "https://research.example.org"])
+def test_named_cycle_uses_only_fixed_candidate_and_trusted_remote(tmp_path, monkeypatch, previous):
+    path = named_config(tmp_path)
+    service = publisher.Publisher(
+        publisher.Config(
+            publisher.REPOSITORY,
+            "main",
+            "research-api.json",
+            tmp_path / "repository",
+            tmp_path / "unused-key",
+            tmp_path / "unused-hosts",
+            tmp_path / "unused-log",
+            path,
+        )
+    )
+    endpoint = "https://research.example.org"
+    tip = "existing-tip" if previous else None
+    monkeypatch.setattr(service, "prepare_repository", lambda: tip)
+    monkeypatch.setattr(publisher, "log_endpoint", lambda _: pytest.fail("named read Quick log"))
+    probed = []
+    monkeypatch.setattr(publisher, "probe", lambda value, **kw: probed.append((value, kw)))
+    monkeypatch.setattr(publisher, "publicly_visible", lambda value: value == endpoint)
+    monkeypatch.setattr(publisher.time, "monotonic", lambda: 100)
+    published = []
+
+    def publish(value, parent):
+        published.append((value, parent))
+        return "new-tip"
+
+    def git(*arguments):
+        if arguments[0] == "ls-tree":
+            return 0, "100644 blob abc research-api.json"
+        if arguments[0] == "cat-file":
+            return 0, "100"
+        if arguments[:2] == ("show", "-s"):
+            return 0, "10000"
+        assert arguments == ("show", "existing-tip:research-api.json")
+        return 0, json.dumps(
+            {"version": 1, "apiBase": previous, "updatedAt": "2030-01-01T00:00:00Z"}
+        )
+
+    monkeypatch.setattr(service, "git", git)
+    monkeypatch.setattr(service, "publish", publish)
+    assert service.once() == ("unchanged" if previous == endpoint else "published")
+    assert published == ([] if previous == endpoint else [(endpoint, tip)])
+    assert probed == [(endpoint, {"allowed_endpoint": endpoint})]
+    assert service.deadline == 220
+    state = json.loads(service.state_path.read_text())
+    assert state["candidate"] == endpoint and state["candidateSource"] == "named-tunnel-config-v1"
+
+
+def test_pages_retry_state_uses_660_seconds_for_every_attempt(tmp_path, monkeypatch):
+    path = named_config(tmp_path)
+    service = publisher.Publisher(
+        publisher.Config(
+            publisher.REPOSITORY,
+            "main",
+            "research-api.json",
+            tmp_path / "repository",
+            tmp_path / "unused-key",
+            tmp_path / "unused-hosts",
+            tmp_path / "unused-log",
+            path,
+        )
+    )
+    tip = ["original-tip"]
+    now = [10000]
+    attempts = []
+    monkeypatch.setattr(service, "prepare_repository", lambda: tip[0])
+    monkeypatch.setattr(service, "current_endpoint", lambda _: service.allowed_endpoint)
+    monkeypatch.setattr(service, "git", lambda *args: (0, "10000"))
+    monkeypatch.setattr(publisher, "probe", lambda *args, **kwargs: None)
+    monkeypatch.setattr(publisher, "publicly_visible", lambda _: False)
+    monkeypatch.setattr(publisher.time, "time", lambda: now[0])
+
+    def publish(endpoint, parent):
+        assert endpoint == service.allowed_endpoint and parent == tip[0]
+        attempts.append(now[0])
+        tip[0] = f"retry-{len(attempts)}"
+        return tip[0]
+
+    monkeypatch.setattr(service, "publish", publish)
+    for instant, count in ((10000, 0), (10659, 0), (10660, 1), (11319, 1), (11320, 2)):
+        now[0] = instant
+        assert service.once() == "awaiting_publication"
+        assert len(attempts) == count
+        state = json.loads(service.state_path.read_text())
+        assert state["publicationRetryAt"] - state["publicationAttemptAt"] == 660

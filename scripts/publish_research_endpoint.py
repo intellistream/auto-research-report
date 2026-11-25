@@ -1,9 +1,10 @@
-"""Publish the current healthy Quick Tunnel address using a repository-scoped SSH key."""
+"""Publish a healthy Quick or Named Tunnel using a repository-scoped SSH key."""
 
 import argparse
 import json
 import os
 import re
+import runpy
 import shlex
 import signal
 import stat
@@ -29,13 +30,37 @@ _BANNER_START = re.compile(
     + re.escape(_BANNER_BORDER)
 )
 _CANDIDATE_SOURCE = "cloudflared-startup-box-v1"
+_NAMED_CANDIDATE_SOURCE = "named-tunnel-config-v1"
 MAX_LOG_BYTES = 65536
 POLL_SECONDS = 30
 PUBLIC_CONFIG = "https://lab.sage.org.ai/auto-research-report-runtime/research-api.json"
+PROBE_TIMEOUT_SECONDS = 12
+PROBE_ATTEMPTS = 3
+PROBE_RETRY_DELAY_SECONDS = 2
+VISIBILITY_TIMEOUT_SECONDS = 12
+VISIBILITY_ATTEMPTS = 3
+VISIBILITY_RETRY_DELAY_SECONDS = 2
+CYCLE_DEADLINE_SECONDS = 120
+PAGES_RETRY_SECONDS = 660
+
+# -I intentionally excludes the script directory from sys.path. Load only the
+# sibling in this trusted release, never a module found in the environment/CWD.
+_tunnel = runpy.run_path(str(Path(__file__).resolve().with_name("run_research_tunnel.py")))
 
 
 class PublisherError(RuntimeError):
     """A safe diagnostic category without command output or private configuration."""
+
+
+def load_tunnel_config(path):
+    try:
+        return (
+            _tunnel["load_config"](path, read_token=False)
+            if path is not None
+            else _tunnel["TunnelConfig"]()
+        )
+    except (ValueError, OSError) as exc:
+        raise PublisherError("tunnel_configuration_invalid") from exc
 
 
 def timestamp():
@@ -59,9 +84,10 @@ class Config:
     ssh_key: Path
     known_hosts: Path
     log_path: Path
+    tunnel_config: Path | None = None
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, validate_credentials=True):
         protected_file(path, private=True)
         if path.stat().st_size > 4096:
             raise PublisherError("configuration_too_large")
@@ -75,7 +101,11 @@ class Config:
             "known_hosts",
             "log_path",
         }
-        if not isinstance(value, dict) or set(value) != expected:
+        if (
+            not isinstance(value, dict)
+            or not expected <= set(value)
+            or set(value) - expected - {"tunnel_config"}
+        ):
             raise PublisherError("configuration_fields")
         if any(not isinstance(item, str) or not item or "\x00" in item for item in value.values()):
             raise PublisherError("configuration_values")
@@ -90,11 +120,21 @@ class Config:
             if not candidate.is_absolute() or candidate.is_symlink():
                 raise PublisherError("configuration_path")
             value[name] = candidate.resolve()
-        protected_file(value["ssh_key"], private=True)
-        protected_file(value["known_hosts"])
-        if value["ssh_key"].stat().st_size == 0 or value["known_hosts"].stat().st_size == 0:
+        if "tunnel_config" in value:
+            candidate = Path(value["tunnel_config"])
+            if not candidate.is_absolute():
+                raise PublisherError("configuration_path")
+            value["tunnel_config"] = candidate
+        config = cls(**value)
+        if validate_credentials:
+            config.validate_credentials()
+        return config
+
+    def validate_credentials(self):
+        protected_file(self.ssh_key, private=True)
+        protected_file(self.known_hosts)
+        if self.ssh_key.stat().st_size == 0 or self.known_hosts.stat().st_size == 0:
             raise PublisherError("ssh_configuration_empty")
-        return cls(**value)
 
 
 def atomic_json(path, value):
@@ -199,26 +239,35 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def probe(endpoint):
-    if not ENDPOINT.fullmatch(endpoint):
+def probe(endpoint, *, allowed_endpoint=None, sleep=time.sleep):
+    valid = isinstance(endpoint, str) and (
+        ENDPOINT.fullmatch(endpoint) if allowed_endpoint is None else endpoint == allowed_endpoint
+    )
+    if not valid:
         raise PublisherError("endpoint_invalid")
     opener = urllib.request.build_opener(NoRedirect)
     request = urllib.request.Request(endpoint + "/readyz", headers={"Accept": "application/json"})
-    try:
-        with opener.open(request, timeout=5) as response:
-            body = response.read(513)
-            if (
-                response.status != 200
-                or response.headers.get_content_type() != "application/json"
-                or len(body) > 512
-                or json.loads(body).get("status") != "ready"
-            ):
-                raise PublisherError("endpoint_not_ready")
-    except (OSError, ValueError, AttributeError, urllib.error.URLError) as exc:
-        raise PublisherError("endpoint_probe_failed") from exc
+    for attempt in range(PROBE_ATTEMPTS):
+        try:
+            with opener.open(request, timeout=PROBE_TIMEOUT_SECONDS) as response:
+                body = response.read(513)
+                if (
+                    response.status != 200
+                    or response.headers.get_content_type() != "application/json"
+                    or len(body) > 512
+                ):
+                    raise PublisherError("endpoint_not_ready")
+                value = json.loads(body)
+                if not isinstance(value, dict) or value.get("status") != "ready":
+                    raise PublisherError("endpoint_not_ready")
+                return
+        except (OSError, ValueError, AttributeError, urllib.error.URLError) as exc:
+            if attempt == PROBE_ATTEMPTS - 1:
+                raise PublisherError("endpoint_probe_failed") from exc
+            sleep(PROBE_RETRY_DELAY_SECONDS)
 
 
-def publicly_visible(endpoint):
+def publicly_visible(endpoint, *, sleep=time.sleep):
     """Confirm the served Pages file, independently of a successful Git push."""
     request = urllib.request.Request(
         f"{PUBLIC_CONFIG}?v={int(time.time()) // POLL_SECONDS}",
@@ -228,24 +277,32 @@ def publicly_visible(endpoint):
             "User-Agent": "sage-research-endpoint-publisher/1.0",
         },
     )
-    try:
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=5) as response:
-            body = response.read(2049)
-            if (
-                response.status != 200
-                or response.headers.get_content_type() != "application/json"
-                or len(body) > 2048
-            ):
+    opener = urllib.request.build_opener(NoRedirect)
+    for attempt in range(VISIBILITY_ATTEMPTS):
+        try:
+            with opener.open(request, timeout=VISIBILITY_TIMEOUT_SECONDS) as response:
+                body = response.read(2049)
+                if (
+                    response.status != 200
+                    or response.headers.get_content_type() != "application/json"
+                    or len(body) > 2048
+                ):
+                    return False
+                value = json.loads(body)
+                return value.get("version") == 1 and value.get("apiBase") == endpoint
+        except (OSError, ValueError, AttributeError, urllib.error.URLError):
+            if attempt == VISIBILITY_ATTEMPTS - 1:
                 return False
-            value = json.loads(body)
-            return value.get("version") == 1 and value.get("apiBase") == endpoint
-    except (OSError, ValueError, AttributeError, urllib.error.URLError):
-        return False
+            sleep(VISIBILITY_RETRY_DELAY_SECONDS)
 
 
 class Publisher:
-    def __init__(self, config):
+    def __init__(self, config, *, tunnel_config=None):
         self.config = config
+        self.tunnel = load_tunnel_config(
+            tunnel_config if tunnel_config is not None else config.tunnel_config
+        )
+        self.allowed_endpoint = self.tunnel.public_url
         self.state_path = config.work_dir.parent / "state.json"
         self.deadline = 0
 
@@ -387,7 +444,10 @@ class Publisher:
             value = json.loads(raw)
             if set(value) != {"version", "apiBase", "updatedAt"} or value["version"] != 1:
                 raise ValueError
-            if not ENDPOINT.fullmatch(value["apiBase"]):
+            if not isinstance(value["apiBase"], str) or not (
+                ENDPOINT.fullmatch(value["apiBase"])
+                or (self.allowed_endpoint is not None and value["apiBase"] == self.allowed_endpoint)
+            ):
                 raise ValueError
             if not value["updatedAt"].endswith("Z"):
                 raise ValueError
@@ -434,22 +494,32 @@ class Publisher:
             Path(f"{index}.lock").unlink(missing_ok=True)
 
     def once(self):
-        self.deadline = time.monotonic() + 60
+        if not self.tunnel.publish_endpoint:
+            return "disabled"
+        self.deadline = time.monotonic() + CYCLE_DEADLINE_SECONDS
         state = {}
         if self.state_path.exists():
             protected_file(self.state_path, private=True)
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
             if not isinstance(state, dict):
                 raise PublisherError("state_invalid")
-        endpoint = log_endpoint(self.config.log_path)
-        if endpoint is None and state.get("candidateSource") == _CANDIDATE_SOURCE:
-            endpoint = state.get("candidate")
-        if not isinstance(endpoint, str) or not ENDPOINT.fullmatch(endpoint):
-            raise PublisherError("endpoint_missing")
-        if state.get("candidate") != endpoint or state.get("candidateSource") != _CANDIDATE_SOURCE:
-            state.update(version=1, candidate=endpoint, candidateSource=_CANDIDATE_SOURCE)
+        if self.tunnel.mode == "named":
+            endpoint = self.allowed_endpoint
+            source = _NAMED_CANDIDATE_SOURCE
+        else:
+            source = _CANDIDATE_SOURCE
+            endpoint = log_endpoint(self.config.log_path)
+            if endpoint is None and state.get("candidateSource") == source:
+                endpoint = state.get("candidate")
+            if not isinstance(endpoint, str) or not ENDPOINT.fullmatch(endpoint):
+                raise PublisherError("endpoint_missing")
+        if state.get("candidate") != endpoint or state.get("candidateSource") != source:
+            state.update(version=1, candidate=endpoint, candidateSource=source)
             atomic_json(self.state_path, state)
-        probe(endpoint)
+        if self.allowed_endpoint is None:
+            probe(endpoint)
+        else:
+            probe(endpoint, allowed_endpoint=self.allowed_endpoint)
         tip = self.prepare_repository()
         changed = self.current_endpoint(tip) != endpoint
         commit = self.publish(endpoint, tip) if changed else tip
@@ -458,9 +528,13 @@ class Publisher:
             _, committed = self.git("show", "-s", "--format=%ct", commit)
             state.update(
                 publicationAttemptAt=int(committed),
-                publicationRetryAt=int(committed) + 300,
+                publicationRetryAt=int(committed) + PAGES_RETRY_SECONDS,
                 publicationFailures=0,
             )
+        # Also upgrade persisted cooldowns from older publisher versions.
+        state["publicationRetryAt"] = max(
+            state.get("publicationRetryAt", 0), state["publicationAttemptAt"] + PAGES_RETRY_SECONDS
+        )
         if publicly_visible(endpoint):
             state.update(visibleAt=timestamp(), publicationFailures=0)
             outcome = "published" if changed else "unchanged"
@@ -469,24 +543,35 @@ class Publisher:
             state["publicationFailures"] = min(state.get("publicationFailures", 0) + 1, 2)
             if state["publicationFailures"] >= 2 and now >= state["publicationRetryAt"]:
                 commit = self.publish(endpoint, commit)
-                state.update(publicationAttemptAt=now, publicationRetryAt=now + 600)
+                state.update(publicationAttemptAt=now, publicationRetryAt=now + PAGES_RETRY_SECONDS)
             outcome = "awaiting_publication"
         state.update(published=endpoint, commit=commit, checkedAt=timestamp())
         atomic_json(self.state_path, state)
         return outcome
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--once", action="store_true")
-    arguments = parser.parse_args()
+    parser.add_argument("--tunnel-config", type=Path)
+    arguments = parser.parse_args(argv)
     os.umask(0o077)
     try:
-        config = Config.load(arguments.config)
+        # An explicit disabled tunnel works even without a publisher config/key.
+        if arguments.tunnel_config is not None:
+            tunnel = load_tunnel_config(arguments.tunnel_config)
+            if not tunnel.publish_endpoint:
+                print("endpoint-publisher status=disabled", flush=True)
+                return 0
+        config = Config.load(arguments.config, validate_credentials=False)
+        publisher = Publisher(config, tunnel_config=arguments.tunnel_config)
+        if not publisher.tunnel.publish_endpoint:
+            print("endpoint-publisher status=disabled", flush=True)
+            return 0
+        config.validate_credentials()
         config.work_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with writer_lock(config.work_dir.parent / "publisher.lock"):
-            publisher = Publisher(config)
             while True:
                 try:
                     outcome = publisher.once()
