@@ -276,6 +276,7 @@ class GitHubCollector:
                 except CollectionError as exc:
                     self.session.fail(scope + ":" + endpoint.rsplit("/", 1)[-1], exc)
 
+        self.http.archive.rebind_screening(self.http, source)
         records, events, materials, discoveries, failures = normalize(self.view(), self.root)
         self.session.raw_responses = [
             raw for raw in self.http.responses if raw.source_type == "github"

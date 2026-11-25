@@ -302,9 +302,12 @@ def _relevance(row, reply):
             decision["citations"] += [
                 _citation(row, key) for key in scope if key != answer.evidence
             ]
+            # The body can remain partial while the independently verified file scope
+            # covers every actual change. Completeness here describes decision evidence.
+            decision["material_state"] = "complete"
             return decision
     if answer.verdict == "irrelevant" and (
-        row["material_state"] in {"budget_truncated", "source_truncated"}
+        row["material_state"] not in COMPLETE_STATES
         or citation.get("source_field", "").endswith("/patch")
     ):
         return _decision(row, reason=answer.reason, gap="排除依据仅覆盖部分改动")
@@ -558,11 +561,29 @@ class CompactScreen:
             path = self.directory / f"{phase}-item-{key}.json"
             paths[rid] = path
             if path.exists():
+                saved_bytes = path.read_bytes()
                 try:
-                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    raw = json.loads(saved_bytes)
                     decisions[rid] = validate(row, raw)
-                except ValueError:
-                    pass
+                except (KeyError, TypeError, ValueError) as exc:
+                    content_digest = hashlib.sha256(saved_bytes).hexdigest()
+                    quarantine = path.with_name(f"{path.stem}.invalid-{content_digest}.json")
+                    if quarantine.exists():
+                        if quarantine.read_bytes() != saved_bytes:
+                            raise ValueError("Screening quarantine hash collision")
+                        path.unlink()
+                    else:
+                        path.replace(quarantine)
+                    failure = {
+                        "phase": phase,
+                        "attempt": 0,
+                        "record_id": rid,
+                        "kind": "invalid_cached_reply",
+                        "detail": type(exc).__name__,
+                        "quarantined_checkpoint": quarantine.name,
+                    }
+                    self.validation_failures.append(failure)
+                    _write_json(path.with_suffix(".failed.json"), failure)
                 else:
                     self.cache_hits += 1
                     continue
@@ -728,10 +749,16 @@ def review_row(collector, row, budget, request_limit, *, policy=POLICY):
         "head_sha": (detail.get("head") or {}).get("sha"),
         "review_response_ids": [raw.response_id],
     }
-    # If the expanded body added usable material, reassess that before spending on files.
+    # Reassess added text or newly proven completeness before spending on files.
     if (
         rebuilt["segments"]
-        and rebuilt["input_chars"] > row["input_chars"]
+        and (
+            rebuilt["input_chars"] > row["input_chars"]
+            or (
+                rebuilt["material_state"] in COMPLETE_STATES
+                and row["material_state"] not in COMPLETE_STATES
+            )
+        )
         and (policy == POLICY or rebuilt["material_state"] in COMPLETE_STATES)
     ):
         return rebuilt, body
@@ -932,6 +959,10 @@ def run_editorial(
             elif rebuilt["segments"] and (
                 rebuilt["body_sha256"] != row["body_sha256"]
                 or rebuilt["input_chars"] > row["input_chars"]
+                or (
+                    rebuilt["material_state"] in COMPLETE_STATES
+                    and row["material_state"] not in COMPLETE_STATES
+                )
                 or rebuilt.get("file_scope")
                 or any(s["kind"].startswith("patch ") for s in rebuilt["segments"])
             ):

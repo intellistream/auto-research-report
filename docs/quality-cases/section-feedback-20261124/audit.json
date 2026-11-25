@@ -1,0 +1,3724 @@
+{
+  "variants": {
+    "old": [
+      {
+        "case_id": "2026-11-01-vllm-60618",
+        "error": null,
+        "initial_section": null,
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8bbde36f33ceb9f9019bfc7aa116337736b1868605bbbcff347b33bf5557b78e",
+            "after_sha256": "8bbde36f33ceb9f9019bfc7aa116337736b1868605bbbcff347b33bf5557b78e",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "fa24fcd8da96e584741e9d2870743d32cb7debd59309a66f54c22a641e0fe1da",
+            "after_sha256": "fa24fcd8da96e584741e9d2870743d32cb7debd59309a66f54c22a641e0fe1da",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "f10d1293a8fd3c4adedd154dc0f16e08c15097ea5a5e42ff92e7297fca5bc6f8",
+            "after_sha256": "f10d1293a8fd3c4adedd154dc0f16e08c15097ea5a5e42ff92e7297fca5bc6f8",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 13746,
+          "tool_calls": 0,
+          "seconds": 49.98166029993445
+        },
+        "initial_usage": {
+          "tokens": 7541,
+          "tool_calls": 0,
+          "seconds": 10.577989599987632
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-63174",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "09e92deedfc5de4a67fb303987c3eb348e962194a43ec110e6756dc41ba6880b",
+            "after_sha256": "09e92deedfc5de4a67fb303987c3eb348e962194a43ec110e6756dc41ba6880b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7bcfb7692490949035129655cf1101dd1d00791b2d7ef2a931a5597d0da6c905",
+            "after_sha256": "7bcfb7692490949035129655cf1101dd1d00791b2d7ef2a931a5597d0da6c905",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "516fa7028a125170c6329f7ddb343d205ba8395e47753e74051cdc218476901c",
+            "after_sha256": "516fa7028a125170c6329f7ddb343d205ba8395e47753e74051cdc218476901c",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6881,
+          "tool_calls": 0,
+          "seconds": 24.579007199965417
+        },
+        "initial_usage": {
+          "tokens": 4248,
+          "tool_calls": 0,
+          "seconds": 10.332494800008135
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-63842",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "617aa4c72ae604729279144bf79f0bd27c092db140ac76b5935e80695c362087",
+            "after_sha256": "617aa4c72ae604729279144bf79f0bd27c092db140ac76b5935e80695c362087",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "707b3f81df742633aca2e8a323a84aabf1fea45be9fa6dbcdbd88007887390d6",
+            "after_sha256": "707b3f81df742633aca2e8a323a84aabf1fea45be9fa6dbcdbd88007887390d6",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "cde0160b36c516f5ec0e8b04dcc56fca666668175bb51174b0bfbc50d9ed2b3b",
+            "after_sha256": "cde0160b36c516f5ec0e8b04dcc56fca666668175bb51174b0bfbc50d9ed2b3b",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 7225,
+          "tool_calls": 0,
+          "seconds": 24.712898400146514
+        },
+        "initial_usage": {
+          "tokens": 4644,
+          "tool_calls": 0,
+          "seconds": 14.896658799989382
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-64898",
+        "error": {
+          "type": "BudgetExceeded"
+        },
+        "initial_section": "prefill",
+        "final_section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "21866688116548ac1a2f1a4dae0b7e81726c820083ac3df1506f8398b501a6ba",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "prose": {
+            "before_sha256": "cfc20aaa43b1804ea10079ef20609109c6da99b1a05125d88d30517f4488fad5",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "evidence": {
+            "before_sha256": "5c59a6962786f483c69b6b31ba091be72e4c24b60af1f9377d98f0a7fca9e889",
+            "after_sha256": null,
+            "preserved": null
+          }
+        },
+        "usage": {
+          "tokens": 17424,
+          "tool_calls": 0,
+          "seconds": 50.918983599869534
+        },
+        "initial_usage": {
+          "tokens": 14277,
+          "tool_calls": 0,
+          "seconds": 12.783482699975139
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-64927",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "65ed62b9e8ea6215e75ec2bc0b59f893a9e5c6c925d66b4e740158cfee58448d",
+            "after_sha256": "65ed62b9e8ea6215e75ec2bc0b59f893a9e5c6c925d66b4e740158cfee58448d",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1244c5cd2f2720c11db4f882ff80a2aef3e5eed936793195390b761b32fe81b8",
+            "after_sha256": "1244c5cd2f2720c11db4f882ff80a2aef3e5eed936793195390b761b32fe81b8",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "011dcd7a140857e334ba3866912fee2b972aff0f594b2d0edc35436959105bb0",
+            "after_sha256": "011dcd7a140857e334ba3866912fee2b972aff0f594b2d0edc35436959105bb0",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5262,
+          "tool_calls": 0,
+          "seconds": 35.77211200003512
+        },
+        "initial_usage": {
+          "tokens": 3355,
+          "tool_calls": 0,
+          "seconds": 11.425169199996162
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-ascend-20538",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "78e05a38c08200f1d5f77180841147a5afb875199c9f1bc37d9e1e5ed4ebd086",
+            "after_sha256": "78e05a38c08200f1d5f77180841147a5afb875199c9f1bc37d9e1e5ed4ebd086",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "da858a2c19e7876117f45511bf24965d2e7e040dc5a7a3df5740a8ce24c0873c",
+            "after_sha256": "da858a2c19e7876117f45511bf24965d2e7e040dc5a7a3df5740a8ce24c0873c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1c964f7c2ac559ad11fe06d0c6f53c8c3bcb74af09c9c1e6d93910251719333e",
+            "after_sha256": "1c964f7c2ac559ad11fe06d0c6f53c8c3bcb74af09c9c1e6d93910251719333e",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5800,
+          "tool_calls": 0,
+          "seconds": 25.351903999922797
+        },
+        "initial_usage": {
+          "tokens": 3648,
+          "tool_calls": 0,
+          "seconds": 10.605968299991218
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-56492",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8a87547d70cdebc365c9b58ba8a834817ff1fba04292001792f47f1f1b5bd5f9",
+            "after_sha256": "8a87547d70cdebc365c9b58ba8a834817ff1fba04292001792f47f1f1b5bd5f9",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1216a5c04ea5ee29bdf4056cb04b5e8b0beb6fdc76637f980abfea5bb46f09f5",
+            "after_sha256": "1216a5c04ea5ee29bdf4056cb04b5e8b0beb6fdc76637f980abfea5bb46f09f5",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "e07c877fe31c1777b54ec55c4a4b0e41bbf59e2464a14fb5b9cd26d5f59dc3a4",
+            "after_sha256": "e07c877fe31c1777b54ec55c4a4b0e41bbf59e2464a14fb5b9cd26d5f59dc3a4",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 9772,
+          "tool_calls": 0,
+          "seconds": 60.49653119989671
+        },
+        "initial_usage": {
+          "tokens": 7015,
+          "tool_calls": 0,
+          "seconds": 17.35907739997492
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-63927",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "c46e6ec19c55d07e5c0aa549919fd127268ddfc40ef6a939e586c1aae5b5835b",
+            "after_sha256": "c46e6ec19c55d07e5c0aa549919fd127268ddfc40ef6a939e586c1aae5b5835b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "fd3cda1eaee3e44d545b3fc95635a5e08bebcf14ec66a05c5f292c0265ec1483",
+            "after_sha256": "fd3cda1eaee3e44d545b3fc95635a5e08bebcf14ec66a05c5f292c0265ec1483",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "4bb4199f2f9f63a134819d553507b909ab024fd50791c9ffa6fceae603bad72f",
+            "after_sha256": "4bb4199f2f9f63a134819d553507b909ab024fd50791c9ffa6fceae603bad72f",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6966,
+          "tool_calls": 0,
+          "seconds": 65.32563329976983
+        },
+        "initial_usage": {
+          "tokens": 4426,
+          "tool_calls": 0,
+          "seconds": 16.058844799990766
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-63971",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "pd_cache_handoff",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "0ec9363ab51bc1b357c30ff43b4972903d30625ce67da5017425b4d3ed4457c7",
+            "after_sha256": "0ec9363ab51bc1b357c30ff43b4972903d30625ce67da5017425b4d3ed4457c7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "499068046dbf137fd967ca55bf7ba14587eea07c61d67003ba6fdad0c30aa0a7",
+            "after_sha256": "499068046dbf137fd967ca55bf7ba14587eea07c61d67003ba6fdad0c30aa0a7",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "cdad77817d7787a0e3399bef7a2227bd3d4195fad50f33ae3b2783a51655a16d",
+            "after_sha256": "cdad77817d7787a0e3399bef7a2227bd3d4195fad50f33ae3b2783a51655a16d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 9892,
+          "tool_calls": 0,
+          "seconds": 89.98673529992811
+        },
+        "initial_usage": {
+          "tokens": 4708,
+          "tool_calls": 0,
+          "seconds": 16.475772000005236
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65004",
+        "error": null,
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "de4f273a7b1f023c51bcd5b79655f5a0501ab770925f1ee96ecea11bf5a82c39",
+            "after_sha256": "de4f273a7b1f023c51bcd5b79655f5a0501ab770925f1ee96ecea11bf5a82c39",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "460fcbdbf1af128e8b0e7a9b04a3474cdd1324005760f24924cd397fc6935fbe",
+            "after_sha256": "460fcbdbf1af128e8b0e7a9b04a3474cdd1324005760f24924cd397fc6935fbe",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "30e60ee7ede412cc57aecdfe335eaa3a23f2fa1513cb93cd67b3e0c2cb9b1967",
+            "after_sha256": "30e60ee7ede412cc57aecdfe335eaa3a23f2fa1513cb93cd67b3e0c2cb9b1967",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 12944,
+          "tool_calls": 0,
+          "seconds": 34.16907439986244
+        },
+        "initial_usage": {
+          "tokens": 6756,
+          "tool_calls": 0,
+          "seconds": 12.890305999986595
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65013",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8505cccb708a405d5a258c1a8d445d4409d8f61c2694f3bb8931f7243275c4d1",
+            "after_sha256": "8505cccb708a405d5a258c1a8d445d4409d8f61c2694f3bb8931f7243275c4d1",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "778beb228f0fde1a48f274a23328ccf118b567e68faaef0aa72e44f2c595cb0c",
+            "after_sha256": "778beb228f0fde1a48f274a23328ccf118b567e68faaef0aa72e44f2c595cb0c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "0e6b65466a5511c2407cdc5a4fdd58f7a429239ad772eadecfb90f144d6fa4c7",
+            "after_sha256": "0e6b65466a5511c2407cdc5a4fdd58f7a429239ad772eadecfb90f144d6fa4c7",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 7809,
+          "tool_calls": 0,
+          "seconds": 17.07308670016937
+        },
+        "initial_usage": {
+          "tokens": 4913,
+          "tool_calls": 0,
+          "seconds": 11.541791900002863
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65016",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "868e199635390e374d1473abd2aad8a69c6420e19edea2456ea6fccec61e41a2",
+            "after_sha256": "868e199635390e374d1473abd2aad8a69c6420e19edea2456ea6fccec61e41a2",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "191927e72772228189b22cbd72ae35c31ceba70ba3957809b706d8d8bfa09ac6",
+            "after_sha256": "191927e72772228189b22cbd72ae35c31ceba70ba3957809b706d8d8bfa09ac6",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "c3070d26d6294a83e0e767661f555e904b393a2798cf4581125bf42a9acc1169",
+            "after_sha256": "c3070d26d6294a83e0e767661f555e904b393a2798cf4581125bf42a9acc1169",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 4858,
+          "tool_calls": 0,
+          "seconds": 29.05398610024713
+        },
+        "initial_usage": {
+          "tokens": 3137,
+          "tool_calls": 0,
+          "seconds": 11.919864399998914
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65030",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "b6c624ee244c33e69609f2a99e8f0368fdd4b234fefb8ec0f7709c378336733f",
+            "after_sha256": "b6c624ee244c33e69609f2a99e8f0368fdd4b234fefb8ec0f7709c378336733f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "97cd2894f1ae01ce96244277e4f6fd57fc0ec96ad99a6f6643bc47cf6e50fb36",
+            "after_sha256": "97cd2894f1ae01ce96244277e4f6fd57fc0ec96ad99a6f6643bc47cf6e50fb36",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9a5721a3846e91ea1e87deffa9eedd08fb3b0b89c9f4f4b263e0ffe29917f451",
+            "after_sha256": "9a5721a3846e91ea1e87deffa9eedd08fb3b0b89c9f4f4b263e0ffe29917f451",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 11414,
+          "tool_calls": 0,
+          "seconds": 42.327628599945456
+        },
+        "initial_usage": {
+          "tokens": 5714,
+          "tool_calls": 0,
+          "seconds": 13.559461199998623
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65037",
+        "error": null,
+        "initial_section": "output_return",
+        "final_section": "output_return",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "850edddb7b8b7daf3473d3b99e4a8ff3aa7050f98e98fc7feb2e3479420805c3",
+            "after_sha256": "850edddb7b8b7daf3473d3b99e4a8ff3aa7050f98e98fc7feb2e3479420805c3",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ff02a423b619d1e6d8d383f51de8078875c05d6584eeb16fc0f721736c973353",
+            "after_sha256": "ff02a423b619d1e6d8d383f51de8078875c05d6584eeb16fc0f721736c973353",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "4b775848c6630551daf29480f7f77646b39345ff688c1fa9d66319adaf2d5c3b",
+            "after_sha256": "4b775848c6630551daf29480f7f77646b39345ff688c1fa9d66319adaf2d5c3b",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6330,
+          "tool_calls": 0,
+          "seconds": 26.766991900047287
+        },
+        "initial_usage": {
+          "tokens": 4129,
+          "tool_calls": 0,
+          "seconds": 13.826529199985089
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65082",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "pd_cache_handoff",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "658f91a0b733fd697ed8e56eedeb89ef1ac0c6c0a81e35ee40b82025edbfe174",
+            "after_sha256": "658f91a0b733fd697ed8e56eedeb89ef1ac0c6c0a81e35ee40b82025edbfe174",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2310f0deb3eaf65b98755d99c12292fa533a9393bddbb64f91e0f712a43e0847",
+            "after_sha256": "2310f0deb3eaf65b98755d99c12292fa533a9393bddbb64f91e0f712a43e0847",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "719e370d2e79629f0a3d94d7ff4903bd680e488b015525b1d08f30fee2c4d1f9",
+            "after_sha256": "719e370d2e79629f0a3d94d7ff4903bd680e488b015525b1d08f30fee2c4d1f9",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10119,
+          "tool_calls": 0,
+          "seconds": 51.38296429999173
+        },
+        "initial_usage": {
+          "tokens": 5279,
+          "tool_calls": 0,
+          "seconds": 16.288180900010047
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65084",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "632f1ba1733f305ea7afa6664da7bfef838186437b589771a80a0c0352b5d7ee",
+            "after_sha256": "632f1ba1733f305ea7afa6664da7bfef838186437b589771a80a0c0352b5d7ee",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2e2b35254a11edfb2d036dcfa9875218bd9182634cfa9adb71ff95d52ce2383c",
+            "after_sha256": "2e2b35254a11edfb2d036dcfa9875218bd9182634cfa9adb71ff95d52ce2383c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "f4366147c8aad23d5769b9f75bc00480050861f6a0fc2ab3f0dcde3a2c19d75a",
+            "after_sha256": "f4366147c8aad23d5769b9f75bc00480050861f6a0fc2ab3f0dcde3a2c19d75a",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 12335,
+          "tool_calls": 0,
+          "seconds": 47.63585879979655
+        },
+        "initial_usage": {
+          "tokens": 9770,
+          "tool_calls": 0,
+          "seconds": 29.491588800010504
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65086",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "172df57dea659f8380d02d44ede7a094280e10af2dbe529898810a2b0c5626f7",
+            "after_sha256": "172df57dea659f8380d02d44ede7a094280e10af2dbe529898810a2b0c5626f7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ffeb9f27f6ea558ac18b5c3b0907b67d1eda835bb82b9e3693c5b52215ea4184",
+            "after_sha256": "ffeb9f27f6ea558ac18b5c3b0907b67d1eda835bb82b9e3693c5b52215ea4184",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "84c567451226aadc9566baa57561065af167291c3dcb1ffc87266332966220a4",
+            "after_sha256": "84c567451226aadc9566baa57561065af167291c3dcb1ffc87266332966220a4",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 8687,
+          "tool_calls": 0,
+          "seconds": 33.15125900018029
+        },
+        "initial_usage": {
+          "tokens": 5762,
+          "tool_calls": 0,
+          "seconds": 15.742869500012603
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65128",
+        "error": null,
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "99ac9b245bedd35183e1a3fcc9805bc15b158d1695d9c435e9c54fc9bfb5a605",
+            "after_sha256": "99ac9b245bedd35183e1a3fcc9805bc15b158d1695d9c435e9c54fc9bfb5a605",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "a15d9350ed9c6ba004c2f5d15116eb8f3d3e07570a90aecd001cc7ec3cfe036a",
+            "after_sha256": "a15d9350ed9c6ba004c2f5d15116eb8f3d3e07570a90aecd001cc7ec3cfe036a",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1db049721d800ac323f45b2bc5bcbf3941448fed56ef30e106afd3a323289fb4",
+            "after_sha256": "1db049721d800ac323f45b2bc5bcbf3941448fed56ef30e106afd3a323289fb4",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 12041,
+          "tool_calls": 0,
+          "seconds": 71.96755310008302
+        },
+        "initial_usage": {
+          "tokens": 5491,
+          "tool_calls": 0,
+          "seconds": 18.10633810001309
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65166",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "100ed397186cffa1f1f82a5666b459e4e44f57430710401653fe2aa02736b359",
+            "after_sha256": "100ed397186cffa1f1f82a5666b459e4e44f57430710401653fe2aa02736b359",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2799afe7270a36480fbfcf302445dac2a136babd5372518b80ca853566d92946",
+            "after_sha256": "2799afe7270a36480fbfcf302445dac2a136babd5372518b80ca853566d92946",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "63df41b8e867e288f624e5a1b4a1fbb44e92a1c11a98af88ad69518fcf23c412",
+            "after_sha256": "63df41b8e867e288f624e5a1b4a1fbb44e92a1c11a98af88ad69518fcf23c412",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6519,
+          "tool_calls": 0,
+          "seconds": 40.332212700042874
+        },
+        "initial_usage": {
+          "tokens": 4219,
+          "tool_calls": 0,
+          "seconds": 14.158044799987692
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65178",
+        "error": null,
+        "initial_section": "prefill",
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "633dd073b7eee84db46c5edac3dbd06d9d8f0bade90a32cf11c2f7e229aacf6f",
+            "after_sha256": "633dd073b7eee84db46c5edac3dbd06d9d8f0bade90a32cf11c2f7e229aacf6f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "aaee18b26a64ce49f70729408a4735576467a2748ab1547a84af34c0442cbe30",
+            "after_sha256": "aaee18b26a64ce49f70729408a4735576467a2748ab1547a84af34c0442cbe30",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9dadac573cef5fe7c6c809318d3610fa2d5aa5f67288d97b9d6227b66f66a1b8",
+            "after_sha256": "9dadac573cef5fe7c6c809318d3610fa2d5aa5f67288d97b9d6227b66f66a1b8",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 7115,
+          "tool_calls": 0,
+          "seconds": 40.32385229994543
+        },
+        "initial_usage": {
+          "tokens": 4772,
+          "tool_calls": 0,
+          "seconds": 14.070810399978654
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65182",
+        "error": null,
+        "initial_section": "speculative_decoding",
+        "final_section": "speculative_decoding",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "0c16d42ae5c0dd363c39dbbbceadb41fa4d46b40329d29fa2c539e442f4c337c",
+            "after_sha256": "0c16d42ae5c0dd363c39dbbbceadb41fa4d46b40329d29fa2c539e442f4c337c",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "38b413892cc8b0991af96e7b46f1fdfb93dcb4e37f87ecdb07b45037bcb8d628",
+            "after_sha256": "38b413892cc8b0991af96e7b46f1fdfb93dcb4e37f87ecdb07b45037bcb8d628",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "90b88a3c8a13657c37f383460b30e6c1496ff09386e1bc7f2376bc224f01b8e0",
+            "after_sha256": "90b88a3c8a13657c37f383460b30e6c1496ff09386e1bc7f2376bc224f01b8e0",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 9146,
+          "tool_calls": 0,
+          "seconds": 52.36289960006252
+        },
+        "initial_usage": {
+          "tokens": 6323,
+          "tool_calls": 0,
+          "seconds": 17.78232999998727
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-17489",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "6ac1866d1e0eb12060d2e727ad5cbd08eb398f267fc35e683552c27d9a351ebf",
+            "after_sha256": "6ac1866d1e0eb12060d2e727ad5cbd08eb398f267fc35e683552c27d9a351ebf",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "73f09a640daa061f5b4806e16f69fbbbed2a0085ac9b83b07cfa4873de88ca96",
+            "after_sha256": "73f09a640daa061f5b4806e16f69fbbbed2a0085ac9b83b07cfa4873de88ca96",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "bfdfc11fabe57d033613b40fcaf1c967eca92c4489a2b27fcc120649b200203d",
+            "after_sha256": "bfdfc11fabe57d033613b40fcaf1c967eca92c4489a2b27fcc120649b200203d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5653,
+          "tool_calls": 0,
+          "seconds": 22.920567899942398
+        },
+        "initial_usage": {
+          "tokens": 3784,
+          "tool_calls": 0,
+          "seconds": 12.871151100000134
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-18447",
+        "error": null,
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "6e8cf30eb8e4fce1f60bf03b21f328e36cceddefa2385bc9e9b0894402c38da7",
+            "after_sha256": "6e8cf30eb8e4fce1f60bf03b21f328e36cceddefa2385bc9e9b0894402c38da7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "802fbc5e51f76beb6348cf91281f7d9854f1bf6d1078855b20f4fad49cfadf8d",
+            "after_sha256": "802fbc5e51f76beb6348cf91281f7d9854f1bf6d1078855b20f4fad49cfadf8d",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "b9ac299f0e9dbf0c52673e89dc6005b7156adef218397466c784f3dcd80d0af7",
+            "after_sha256": "b9ac299f0e9dbf0c52673e89dc6005b7156adef218397466c784f3dcd80d0af7",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 8707,
+          "tool_calls": 0,
+          "seconds": 69.64251490007155
+        },
+        "initial_usage": {
+          "tokens": 3927,
+          "tool_calls": 0,
+          "seconds": 10.873412700020708
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20456",
+        "error": null,
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "34b6f306d04ba42d8d3df7146e67f404cd03589522dadf961159c8e09674198f",
+            "after_sha256": "34b6f306d04ba42d8d3df7146e67f404cd03589522dadf961159c8e09674198f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "961dc789eccfc1672be91619b89b9f7b3a1114fe9b67b5ac6dd12c40402443d8",
+            "after_sha256": "961dc789eccfc1672be91619b89b9f7b3a1114fe9b67b5ac6dd12c40402443d8",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9f2e0848d3d3b1a5fcc8f1a7bfd9cd4483b5f46b0594192ca8b7c958212d178d",
+            "after_sha256": "9f2e0848d3d3b1a5fcc8f1a7bfd9cd4483b5f46b0594192ca8b7c958212d178d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10526,
+          "tool_calls": 0,
+          "seconds": 34.85326460003853
+        },
+        "initial_usage": {
+          "tokens": 4546,
+          "tool_calls": 0,
+          "seconds": 12.180692299996736
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20567",
+        "error": null,
+        "initial_section": "prefill",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "bbe69698a92f0ba0e1a80d49b752acdc797e4c05a2dcc5b15c1b495ccf841ddb",
+            "after_sha256": "bbe69698a92f0ba0e1a80d49b752acdc797e4c05a2dcc5b15c1b495ccf841ddb",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7b6a4e09309afce4604addd5aec0b65453264a6268f850a96a42ecf828545286",
+            "after_sha256": "7b6a4e09309afce4604addd5aec0b65453264a6268f850a96a42ecf828545286",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3c3fd343cfb13d000ccf06861397fc14c08ea970e557e407ef442130ece7d94f",
+            "after_sha256": "3c3fd343cfb13d000ccf06861397fc14c08ea970e557e407ef442130ece7d94f",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 8010,
+          "tool_calls": 0,
+          "seconds": 49.355222299927846
+        },
+        "initial_usage": {
+          "tokens": 3667,
+          "tool_calls": 0,
+          "seconds": 11.038450799998827
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20629",
+        "error": null,
+        "initial_section": null,
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "1949f7e71d3569e9f1e7295ec153e0c6b1cbddf5357546de10992901f9680e48",
+            "after_sha256": "1949f7e71d3569e9f1e7295ec153e0c6b1cbddf5357546de10992901f9680e48",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "cc2e8243efd824f3fdea032d1719ec4ea903a8a17f4b574943f234bbe23c97f3",
+            "after_sha256": "cc2e8243efd824f3fdea032d1719ec4ea903a8a17f4b574943f234bbe23c97f3",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "c26e828939020341ed615b679c8d1378e4b66b7ac41b96049bf16a3911564eec",
+            "after_sha256": "c26e828939020341ed615b679c8d1378e4b66b7ac41b96049bf16a3911564eec",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10385,
+          "tool_calls": 0,
+          "seconds": 57.031767499865964
+        },
+        "initial_usage": {
+          "tokens": 4706,
+          "tool_calls": 0,
+          "seconds": 9.405568000016501
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20643",
+        "error": null,
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "c670d01b8eabef1c29a4288bc4bb88249a244f9b4fb5ae1649ed5de158472ae5",
+            "after_sha256": "c670d01b8eabef1c29a4288bc4bb88249a244f9b4fb5ae1649ed5de158472ae5",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1a2ed9d6ed2b43aa65e65abeddf5d5cba7db52832d8d2b597393b009f61fb4f5",
+            "after_sha256": "1a2ed9d6ed2b43aa65e65abeddf5d5cba7db52832d8d2b597393b009f61fb4f5",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "6ef29de7e013d1584d25ca7af73b68e8d7fbf55203501643b4ae16d06d6af963",
+            "after_sha256": "6ef29de7e013d1584d25ca7af73b68e8d7fbf55203501643b4ae16d06d6af963",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10303,
+          "tool_calls": 0,
+          "seconds": 43.06378720002249
+        },
+        "initial_usage": {
+          "tokens": 4687,
+          "tool_calls": 0,
+          "seconds": 10.70284630000242
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20668",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "startup_model_prep",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8fba82ee3f2c1fbd8869a86fce5d0d1e3386a35ba1069f4cb30e1bc62c3fddf6",
+            "after_sha256": "8fba82ee3f2c1fbd8869a86fce5d0d1e3386a35ba1069f4cb30e1bc62c3fddf6",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "e7117a035741bb7855215d6a6b9aa7ecaf494b4c62902f627e6ab4067e1ab420",
+            "after_sha256": "e7117a035741bb7855215d6a6b9aa7ecaf494b4c62902f627e6ab4067e1ab420",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3e43391698e8104304e10731fbf44c30d9b6ec53db8ca9cc39167614cce84fca",
+            "after_sha256": "3e43391698e8104304e10731fbf44c30d9b6ec53db8ca9cc39167614cce84fca",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 8088,
+          "tool_calls": 0,
+          "seconds": 56.02769639994949
+        },
+        "initial_usage": {
+          "tokens": 3562,
+          "tool_calls": 0,
+          "seconds": 8.986853400012478
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm-ascend:18613",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "f5d44a02e369dbd93d0af92ded0011accb978439eacb064dd02f9b6c8575f193",
+            "after_sha256": "f5d44a02e369dbd93d0af92ded0011accb978439eacb064dd02f9b6c8575f193",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "e394fa08e9eee36f533962208cecbf6dbaca84ac786bece529d879562a89be2d",
+            "after_sha256": "e394fa08e9eee36f533962208cecbf6dbaca84ac786bece529d879562a89be2d",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "0ea5a78cc192a07c0c283536f835ff8c7bc4805d907f1fad12cb3b5a5abb8106",
+            "after_sha256": "0ea5a78cc192a07c0c283536f835ff8c7bc4805d907f1fad12cb3b5a5abb8106",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2984,
+          "tool_calls": 0,
+          "seconds": 18.791045299964026
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm-ascend:20454",
+        "error": null,
+        "initial_section": "prefill",
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "399bb27247341265c496233fc012e820ae13de40e3385f8c1e6071be5e1ba44e",
+            "after_sha256": "399bb27247341265c496233fc012e820ae13de40e3385f8c1e6071be5e1ba44e",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "c597b97aed5e201efd8f7fb584997d91eb1654c5b7b264128e21ac7abb1c6f8e",
+            "after_sha256": "c597b97aed5e201efd8f7fb584997d91eb1654c5b7b264128e21ac7abb1c6f8e",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "45ef6b2dd89a08811babec12d39b13836a3edb2ceaf54b495be219ed4a726fd6",
+            "after_sha256": "45ef6b2dd89a08811babec12d39b13836a3edb2ceaf54b495be219ed4a726fd6",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2269,
+          "tool_calls": 0,
+          "seconds": 28.91713139996864
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:58986",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "a3d38a02fe585504042ee3cc6434cb60047e01368b68ec1761b11ccfb8ac9c21",
+            "after_sha256": "a3d38a02fe585504042ee3cc6434cb60047e01368b68ec1761b11ccfb8ac9c21",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "08058222f9117a3cf4973674181102319c6e3ee0994bac4ec03ae2c6f33ed95d",
+            "after_sha256": "08058222f9117a3cf4973674181102319c6e3ee0994bac4ec03ae2c6f33ed95d",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9075d1f50dabdf56e8891069f3fd0b6a551397a27e2f7ae11a9c6ef52277213c",
+            "after_sha256": "9075d1f50dabdf56e8891069f3fd0b6a551397a27e2f7ae11a9c6ef52277213c",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6229,
+          "tool_calls": 0,
+          "seconds": 38.05251209996641
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:61498",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "51438d6ec91a975e634fa881423918a978da27f3d490fb3f6c53e34b94d725f2",
+            "after_sha256": "51438d6ec91a975e634fa881423918a978da27f3d490fb3f6c53e34b94d725f2",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "261f414afaba7be3565cc94ace2eb2a2fd8f7be6ff78edfd49686f02688cef94",
+            "after_sha256": "261f414afaba7be3565cc94ace2eb2a2fd8f7be6ff78edfd49686f02688cef94",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1a1f2b24bf0b421d4c931733acd962f46cebd73d8ce9687585508b3bed653b6b",
+            "after_sha256": "1a1f2b24bf0b421d4c931733acd962f46cebd73d8ce9687585508b3bed653b6b",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3155,
+          "tool_calls": 0,
+          "seconds": 10.401454400038347
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:61501",
+        "error": null,
+        "initial_section": "prefill",
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8bc474e51068fb8cb9c44b23b3aeafe11562591e31626e2dc8f57b59efd01e4f",
+            "after_sha256": "8bc474e51068fb8cb9c44b23b3aeafe11562591e31626e2dc8f57b59efd01e4f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "d174b327987774d8da071743a2a5bcf88c555a06569ec6a2ce3f87e9cd4e7de7",
+            "after_sha256": "d174b327987774d8da071743a2a5bcf88c555a06569ec6a2ce3f87e9cd4e7de7",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "5c11e40757c25078fb892e42bced4ea4f390788181b4d555cfe549ca981b93f1",
+            "after_sha256": "5c11e40757c25078fb892e42bced4ea4f390788181b4d555cfe549ca981b93f1",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3151,
+          "tool_calls": 0,
+          "seconds": 12.091918099904433
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:61797",
+        "error": null,
+        "initial_section": "resource_reclaim",
+        "final_section": "resource_reclaim",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "04969aa3ba6f5800b791276faa75e853572838f2beab68f9b8004fae9904fc5b",
+            "after_sha256": "04969aa3ba6f5800b791276faa75e853572838f2beab68f9b8004fae9904fc5b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ab0c4b12514ce35ef15bd0cddb6986ac19c35e5a3023e83cf92921975ee29877",
+            "after_sha256": "ab0c4b12514ce35ef15bd0cddb6986ac19c35e5a3023e83cf92921975ee29877",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "e19afe4dba359bdc3f986c13bb6ea91662de7cf743197847cbaa7b0f4881f0dd",
+            "after_sha256": "e19afe4dba359bdc3f986c13bb6ea91662de7cf743197847cbaa7b0f4881f0dd",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2694,
+          "tool_calls": 0,
+          "seconds": 15.698528500040993
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:62345",
+        "error": null,
+        "initial_section": "output_return",
+        "final_section": "output_return",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "84275d0b610a35c378bad01e5cf18453adc6306e8f2b8eb1fda8192e38c44a9e",
+            "after_sha256": "84275d0b610a35c378bad01e5cf18453adc6306e8f2b8eb1fda8192e38c44a9e",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "aa60014bf2d19dc9209317c7de7b7935d0ca4ab445fb21ba814c46ab02dc1889",
+            "after_sha256": "aa60014bf2d19dc9209317c7de7b7935d0ca4ab445fb21ba814c46ab02dc1889",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9dc4e42979666332da18c14d854ef45aab57d886b53ff2daa7ac15b09b48409a",
+            "after_sha256": "9dc4e42979666332da18c14d854ef45aab57d886b53ff2daa7ac15b09b48409a",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2962,
+          "tool_calls": 0,
+          "seconds": 15.511912300018594
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:63383",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "0120f258d0c2b3a2d73ef19a798d40f83030d60b83c91e5077978baf1edb3149",
+            "after_sha256": "0120f258d0c2b3a2d73ef19a798d40f83030d60b83c91e5077978baf1edb3149",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "581a2d01f18212a0b0187005d99d4d8558d18863e443f9350c602afcdcddf13c",
+            "after_sha256": "581a2d01f18212a0b0187005d99d4d8558d18863e443f9350c602afcdcddf13c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "8f77fddd8eb85e6f0b18f7cceb80c37a67ec608d8cb479ba404c68513d803891",
+            "after_sha256": "8f77fddd8eb85e6f0b18f7cceb80c37a67ec608d8cb479ba404c68513d803891",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5889,
+          "tool_calls": 0,
+          "seconds": 51.24998900014907
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:63724",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "a00858896302b570be7841ae07b3ec008a9339d26fcfe740c4cf80719bd79a34",
+            "after_sha256": "a00858896302b570be7841ae07b3ec008a9339d26fcfe740c4cf80719bd79a34",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ba4b01cfb998829d658f423ebd453c0474f73268a0e61c62f7688cddd3197f72",
+            "after_sha256": "ba4b01cfb998829d658f423ebd453c0474f73268a0e61c62f7688cddd3197f72",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "bd3933d9ec84543fd0020895996e68cfaa5048dd241ccb0079f0cd870495c4bc",
+            "after_sha256": "bd3933d9ec84543fd0020895996e68cfaa5048dd241ccb0079f0cd870495c4bc",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6238,
+          "tool_calls": 0,
+          "seconds": 59.85501409997232
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:63838",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "4b2becd91a2963429c57528b497c1b9e7ec053b84fae1f5d094b9677ac0f8b82",
+            "after_sha256": "4b2becd91a2963429c57528b497c1b9e7ec053b84fae1f5d094b9677ac0f8b82",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "cc355abbf0e4d688f7a0019f39d7217c2a5bd6c077ca809b4e67df7e8a22a41c",
+            "after_sha256": "cc355abbf0e4d688f7a0019f39d7217c2a5bd6c077ca809b4e67df7e8a22a41c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "2f46b6339fc309f922b68d4ca5bdc73434cbf5887726e5488a7621faa5b555f1",
+            "after_sha256": "2f46b6339fc309f922b68d4ca5bdc73434cbf5887726e5488a7621faa5b555f1",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6305,
+          "tool_calls": 0,
+          "seconds": 25.227976499823853
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:64152",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "2c12ff55740baed5756d621af637b7d50f6cfa75c8ff3136a1f00273a7e84991",
+            "after_sha256": "2c12ff55740baed5756d621af637b7d50f6cfa75c8ff3136a1f00273a7e84991",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "5c639e693ac44c78a158852c5c9330d12ca747abadb7be16c314bd9f3cfcfee2",
+            "after_sha256": "5c639e693ac44c78a158852c5c9330d12ca747abadb7be16c314bd9f3cfcfee2",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "7187aa980e11725cedaa73c1e07d3739f8311dce0e9f6dcd63625dd2fd8119f5",
+            "after_sha256": "7187aa980e11725cedaa73c1e07d3739f8311dce0e9f6dcd63625dd2fd8119f5",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3212,
+          "tool_calls": 0,
+          "seconds": 27.938268600031734
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65217",
+        "error": null,
+        "initial_section": "speculative_decoding",
+        "final_section": "speculative_decoding",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "7f9aa9e2508fccc67896038f250ed0e6e1481c25c788c522905b5eedf5d2136f",
+            "after_sha256": "7f9aa9e2508fccc67896038f250ed0e6e1481c25c788c522905b5eedf5d2136f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "5d1e41cba925cf493dfa156b93d6cbab2aa20f0986be1719b8a41ef1f161b6ad",
+            "after_sha256": "5d1e41cba925cf493dfa156b93d6cbab2aa20f0986be1719b8a41ef1f161b6ad",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "aea6350e070a0c704cd328ec68d270373570976e5499ac27d7733e1fe8112ffc",
+            "after_sha256": "aea6350e070a0c704cd328ec68d270373570976e5499ac27d7733e1fe8112ffc",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2960,
+          "tool_calls": 0,
+          "seconds": 19.086208699969575
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65704",
+        "error": null,
+        "initial_section": "speculative_decoding",
+        "final_section": "speculative_decoding",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "514719b77432d244c252dc2b999e76f1dab6d7cd74f3bee714afca4cff29e023",
+            "after_sha256": "514719b77432d244c252dc2b999e76f1dab6d7cd74f3bee714afca4cff29e023",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2bdda572ffc0f7bfd1c8d9b4dfc8d63f08004b408cff19a034544d8086cf3dca",
+            "after_sha256": "2bdda572ffc0f7bfd1c8d9b4dfc8d63f08004b408cff19a034544d8086cf3dca",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "6982ff16d8442012fce16eead354df6436fb082cef5e170d449d3c3eed881c9c",
+            "after_sha256": "6982ff16d8442012fce16eead354df6436fb082cef5e170d449d3c3eed881c9c",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3302,
+          "tool_calls": 0,
+          "seconds": 21.29815430007875
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65755",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "825eb13b1f4038a0a3379b71af002636b2d807cadd490e8df79a16aa0989ddc4",
+            "after_sha256": "825eb13b1f4038a0a3379b71af002636b2d807cadd490e8df79a16aa0989ddc4",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "01913ff3b578be743b8528d7fbedd0749567e6706160735a58eaf1615cad9a92",
+            "after_sha256": "01913ff3b578be743b8528d7fbedd0749567e6706160735a58eaf1615cad9a92",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "df6ace39247b6003b07c91db5eb599033f4b4cb8668494145ebd5adc5723cf40",
+            "after_sha256": "df6ace39247b6003b07c91db5eb599033f4b4cb8668494145ebd5adc5723cf40",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6270,
+          "tool_calls": 0,
+          "seconds": 60.76481720013544
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65943",
+        "error": null,
+        "initial_section": "pd_cache_handoff",
+        "final_section": "pd_cache_handoff",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "bae7484d41b552f516f6193c7673692fcc31251b8650e31a49daecdbbc11d329",
+            "after_sha256": "bae7484d41b552f516f6193c7673692fcc31251b8650e31a49daecdbbc11d329",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "9965659eef3e48d878138f146c365c19d4a1dac61edb9de256fcfddbc8098d03",
+            "after_sha256": "9965659eef3e48d878138f146c365c19d4a1dac61edb9de256fcfddbc8098d03",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "2f350c138819582dec2947178015e38e6319370aa1a0282c65a464cfbaa1ed35",
+            "after_sha256": "2f350c138819582dec2947178015e38e6319370aa1a0282c65a464cfbaa1ed35",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2240,
+          "tool_calls": 0,
+          "seconds": 6.799407799961045
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66007",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "52da27a070c1f396d77ace22f0a5585e21a9c302adfc7327e433ec4e230b5d3b",
+            "after_sha256": "52da27a070c1f396d77ace22f0a5585e21a9c302adfc7327e433ec4e230b5d3b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1900d0e7fe090b51838734befbbed423e8085d956f8d80f60cafbf1c0dfb3652",
+            "after_sha256": "1900d0e7fe090b51838734befbbed423e8085d956f8d80f60cafbf1c0dfb3652",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "71a1cc2dac2576d0071a0b2157f74b6386dbbba6674b7bf239046d0bbc910e1d",
+            "after_sha256": "71a1cc2dac2576d0071a0b2157f74b6386dbbba6674b7bf239046d0bbc910e1d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2379,
+          "tool_calls": 0,
+          "seconds": 19.57904009986669
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66073",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "728c6009d773b030656f512938a2a80015c8fa1d8eb89b95465e9ffb48f20b51",
+            "after_sha256": "728c6009d773b030656f512938a2a80015c8fa1d8eb89b95465e9ffb48f20b51",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "98fa4ec3fe9247a7f6ef81d888d082aed18eec9460bc96100dfcfabedcf0905e",
+            "after_sha256": "98fa4ec3fe9247a7f6ef81d888d082aed18eec9460bc96100dfcfabedcf0905e",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "72920c29c496079a6f75a8915102c0d7bb6fca649ec55f3ba6788188a921df70",
+            "after_sha256": "72920c29c496079a6f75a8915102c0d7bb6fca649ec55f3ba6788188a921df70",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6190,
+          "tool_calls": 0,
+          "seconds": 79.87768639996648
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66370",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "931ee3b77b2cd70bd9429b8a7e4868ed4f2843c865e377d48bfd5d8f5421eab5",
+            "after_sha256": "931ee3b77b2cd70bd9429b8a7e4868ed4f2843c865e377d48bfd5d8f5421eab5",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "413c14df0908e97cdb968f163fce67127fecc069c9db05db87fe810470a0c7ed",
+            "after_sha256": "413c14df0908e97cdb968f163fce67127fecc069c9db05db87fe810470a0c7ed",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "4314178499955259ce0f3a39d37a5a6d70f66082ce3b4e044e3b0981e91c80a9",
+            "after_sha256": "4314178499955259ce0f3a39d37a5a6d70f66082ce3b4e044e3b0981e91c80a9",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2980,
+          "tool_calls": 0,
+          "seconds": 25.012102300068364
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66552",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "e6cea28e9c2b52cb587ce51263a42a0b0bdbab5d2bdb835dca112f91e95be58a",
+            "after_sha256": "e6cea28e9c2b52cb587ce51263a42a0b0bdbab5d2bdb835dca112f91e95be58a",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7238e34b3ea1151e5a376072562050a5b22e83cdb152219381bd031a2baae646",
+            "after_sha256": "7238e34b3ea1151e5a376072562050a5b22e83cdb152219381bd031a2baae646",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "bd3b385d524482cff5925f6dfd872653dca7491c28511be87fb498eba8ece68d",
+            "after_sha256": "bd3b385d524482cff5925f6dfd872653dca7491c28511be87fb498eba8ece68d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5876,
+          "tool_calls": 0,
+          "seconds": 99.21099560009316
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66605",
+        "error": null,
+        "initial_section": "pd_cache_handoff",
+        "final_section": "pd_cache_handoff",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "31c75854d5a567946bf9583f229324a8db07692f6dbec124674ac0d7f2ae9457",
+            "after_sha256": "31c75854d5a567946bf9583f229324a8db07692f6dbec124674ac0d7f2ae9457",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "b8f19882dd373c144ab8fd7370f58defa8e19b1c183926263cc87ecb2b95e3d6",
+            "after_sha256": "b8f19882dd373c144ab8fd7370f58defa8e19b1c183926263cc87ecb2b95e3d6",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "067d47744e81a05740e2e324aed08db15f2a4d368c1a2bb5005b955d7291c42b",
+            "after_sha256": "067d47744e81a05740e2e324aed08db15f2a4d368c1a2bb5005b955d7291c42b",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5189,
+          "tool_calls": 0,
+          "seconds": 21.042423400096595
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66809",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "2e11aeca44ee96a19f343488fba12ac460a6648ae32533a953182e660a73bbb3",
+            "after_sha256": "2e11aeca44ee96a19f343488fba12ac460a6648ae32533a953182e660a73bbb3",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "935bf1ccbd669fb9c9848e2c27056f63e83b299ca713496b13105770ef7e03c8",
+            "after_sha256": "935bf1ccbd669fb9c9848e2c27056f63e83b299ca713496b13105770ef7e03c8",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "79f2d2a50c476ea60e194adf5a76563870747da506bbd19fdb85162fd6796a67",
+            "after_sha256": "79f2d2a50c476ea60e194adf5a76563870747da506bbd19fdb85162fd6796a67",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 4593,
+          "tool_calls": 0,
+          "seconds": 57.65914850006811
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66827",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "52424d1de6c8e77905aa9e813d5f70950d05a94ef3fc48f438f1772eb23c828c",
+            "after_sha256": "52424d1de6c8e77905aa9e813d5f70950d05a94ef3fc48f438f1772eb23c828c",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "d9c64666414389b7176ae1874584931b74d69eb25b868b9894cfae8109dda2be",
+            "after_sha256": "d9c64666414389b7176ae1874584931b74d69eb25b868b9894cfae8109dda2be",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "21c115afb680ad62d129441ea5c4828332611829ff1754be8cd36beace02c638",
+            "after_sha256": "21c115afb680ad62d129441ea5c4828332611829ff1754be8cd36beace02c638",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3439,
+          "tool_calls": 0,
+          "seconds": 13.914158999919891
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66833",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "22769584b4f3937127b52caa7fc4b9c4363aee0b160901551cdb99b8836cf75f",
+            "after_sha256": "22769584b4f3937127b52caa7fc4b9c4363aee0b160901551cdb99b8836cf75f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "67806a27bd80f06d73e2f7a0eed9c6231341041b7ca00b0ddb5c2c44a759ba3c",
+            "after_sha256": "67806a27bd80f06d73e2f7a0eed9c6231341041b7ca00b0ddb5c2c44a759ba3c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1103b1f64da77028ddeb498ba3653c772dbfc8a5ae6bca6b77ae1349aaf211a8",
+            "after_sha256": "1103b1f64da77028ddeb498ba3653c772dbfc8a5ae6bca6b77ae1349aaf211a8",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6246,
+          "tool_calls": 0,
+          "seconds": 29.342797999968752
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66834",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "69a3e55f0cddbf12a9e7316798e916b57fd8e1db37e9d3addc988767505e6f86",
+            "after_sha256": "69a3e55f0cddbf12a9e7316798e916b57fd8e1db37e9d3addc988767505e6f86",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "f8cd4e11315670d22d3a9172e549e07804e3910eb762cfef75edcb0a300a6e5a",
+            "after_sha256": "f8cd4e11315670d22d3a9172e549e07804e3910eb762cfef75edcb0a300a6e5a",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3d996dbd2b9acdbdb616b28874b7898ebc0b42782fb3ec23db9d16f500b91274",
+            "after_sha256": "3d996dbd2b9acdbdb616b28874b7898ebc0b42782fb3ec23db9d16f500b91274",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 1915,
+          "tool_calls": 0,
+          "seconds": 18.976888600038365
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66986",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "66422b92bfc301d4e6c92c892e9a98c33c4d672cffde1773a3b11b0c3f9a2eec",
+            "after_sha256": "66422b92bfc301d4e6c92c892e9a98c33c4d672cffde1773a3b11b0c3f9a2eec",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "95678f0bcb0235175dd693c477452de5577cefb43253ee65c2b2f83c682df3ea",
+            "after_sha256": "95678f0bcb0235175dd693c477452de5577cefb43253ee65c2b2f83c682df3ea",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3559cfe5bc478c3e55035f380ab38bc16d23a85f7a1a811d5957d7ec1f58cb34",
+            "after_sha256": "3559cfe5bc478c3e55035f380ab38bc16d23a85f7a1a811d5957d7ec1f58cb34",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6303,
+          "tool_calls": 0,
+          "seconds": 47.876463199965656
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      }
+    ],
+    "new": [
+      {
+        "case_id": "2026-11-01-vllm-60618",
+        "error": null,
+        "initial_section": null,
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8bbde36f33ceb9f9019bfc7aa116337736b1868605bbbcff347b33bf5557b78e",
+            "after_sha256": "8bbde36f33ceb9f9019bfc7aa116337736b1868605bbbcff347b33bf5557b78e",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "fa24fcd8da96e584741e9d2870743d32cb7debd59309a66f54c22a641e0fe1da",
+            "after_sha256": "fa24fcd8da96e584741e9d2870743d32cb7debd59309a66f54c22a641e0fe1da",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "f10d1293a8fd3c4adedd154dc0f16e08c15097ea5a5e42ff92e7297fca5bc6f8",
+            "after_sha256": "f10d1293a8fd3c4adedd154dc0f16e08c15097ea5a5e42ff92e7297fca5bc6f8",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 13786,
+          "tool_calls": 0,
+          "seconds": 66.67955819983035
+        },
+        "initial_usage": {
+          "tokens": 7541,
+          "tool_calls": 0,
+          "seconds": 10.577989599987632
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-63174",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "09e92deedfc5de4a67fb303987c3eb348e962194a43ec110e6756dc41ba6880b",
+            "after_sha256": "09e92deedfc5de4a67fb303987c3eb348e962194a43ec110e6756dc41ba6880b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7bcfb7692490949035129655cf1101dd1d00791b2d7ef2a931a5597d0da6c905",
+            "after_sha256": "7bcfb7692490949035129655cf1101dd1d00791b2d7ef2a931a5597d0da6c905",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "516fa7028a125170c6329f7ddb343d205ba8395e47753e74051cdc218476901c",
+            "after_sha256": "516fa7028a125170c6329f7ddb343d205ba8395e47753e74051cdc218476901c",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6884,
+          "tool_calls": 0,
+          "seconds": 35.764087999938056
+        },
+        "initial_usage": {
+          "tokens": 4248,
+          "tool_calls": 0,
+          "seconds": 10.332494800008135
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-63842",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "617aa4c72ae604729279144bf79f0bd27c092db140ac76b5935e80695c362087",
+            "after_sha256": "617aa4c72ae604729279144bf79f0bd27c092db140ac76b5935e80695c362087",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "707b3f81df742633aca2e8a323a84aabf1fea45be9fa6dbcdbd88007887390d6",
+            "after_sha256": "707b3f81df742633aca2e8a323a84aabf1fea45be9fa6dbcdbd88007887390d6",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "cde0160b36c516f5ec0e8b04dcc56fca666668175bb51174b0bfbc50d9ed2b3b",
+            "after_sha256": "cde0160b36c516f5ec0e8b04dcc56fca666668175bb51174b0bfbc50d9ed2b3b",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 7180,
+          "tool_calls": 0,
+          "seconds": 55.52591000008397
+        },
+        "initial_usage": {
+          "tokens": 4644,
+          "tool_calls": 0,
+          "seconds": 14.896658799989382
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-64898",
+        "error": {
+          "type": "BudgetExceeded"
+        },
+        "initial_section": "prefill",
+        "final_section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "21866688116548ac1a2f1a4dae0b7e81726c820083ac3df1506f8398b501a6ba",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "prose": {
+            "before_sha256": "cfc20aaa43b1804ea10079ef20609109c6da99b1a05125d88d30517f4488fad5",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "evidence": {
+            "before_sha256": "5c59a6962786f483c69b6b31ba091be72e4c24b60af1f9377d98f0a7fca9e889",
+            "after_sha256": null,
+            "preserved": null
+          }
+        },
+        "usage": {
+          "tokens": 17493,
+          "tool_calls": 0,
+          "seconds": 38.86443589976989
+        },
+        "initial_usage": {
+          "tokens": 14277,
+          "tool_calls": 0,
+          "seconds": 12.783482699975139
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-64927",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "65ed62b9e8ea6215e75ec2bc0b59f893a9e5c6c925d66b4e740158cfee58448d",
+            "after_sha256": "65ed62b9e8ea6215e75ec2bc0b59f893a9e5c6c925d66b4e740158cfee58448d",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1244c5cd2f2720c11db4f882ff80a2aef3e5eed936793195390b761b32fe81b8",
+            "after_sha256": "1244c5cd2f2720c11db4f882ff80a2aef3e5eed936793195390b761b32fe81b8",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "011dcd7a140857e334ba3866912fee2b972aff0f594b2d0edc35436959105bb0",
+            "after_sha256": "011dcd7a140857e334ba3866912fee2b972aff0f594b2d0edc35436959105bb0",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5241,
+          "tool_calls": 0,
+          "seconds": 28.888018099823967
+        },
+        "initial_usage": {
+          "tokens": 3355,
+          "tool_calls": 0,
+          "seconds": 11.425169199996162
+        }
+      },
+      {
+        "case_id": "2026-11-01-vllm-ascend-20538",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "78e05a38c08200f1d5f77180841147a5afb875199c9f1bc37d9e1e5ed4ebd086",
+            "after_sha256": "78e05a38c08200f1d5f77180841147a5afb875199c9f1bc37d9e1e5ed4ebd086",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "da858a2c19e7876117f45511bf24965d2e7e040dc5a7a3df5740a8ce24c0873c",
+            "after_sha256": "da858a2c19e7876117f45511bf24965d2e7e040dc5a7a3df5740a8ce24c0873c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1c964f7c2ac559ad11fe06d0c6f53c8c3bcb74af09c9c1e6d93910251719333e",
+            "after_sha256": "1c964f7c2ac559ad11fe06d0c6f53c8c3bcb74af09c9c1e6d93910251719333e",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 8417,
+          "tool_calls": 0,
+          "seconds": 58.15447449986823
+        },
+        "initial_usage": {
+          "tokens": 3648,
+          "tool_calls": 0,
+          "seconds": 10.605968299991218
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-56492",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8a87547d70cdebc365c9b58ba8a834817ff1fba04292001792f47f1f1b5bd5f9",
+            "after_sha256": "8a87547d70cdebc365c9b58ba8a834817ff1fba04292001792f47f1f1b5bd5f9",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1216a5c04ea5ee29bdf4056cb04b5e8b0beb6fdc76637f980abfea5bb46f09f5",
+            "after_sha256": "1216a5c04ea5ee29bdf4056cb04b5e8b0beb6fdc76637f980abfea5bb46f09f5",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "e07c877fe31c1777b54ec55c4a4b0e41bbf59e2464a14fb5b9cd26d5f59dc3a4",
+            "after_sha256": "e07c877fe31c1777b54ec55c4a4b0e41bbf59e2464a14fb5b9cd26d5f59dc3a4",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 9785,
+          "tool_calls": 0,
+          "seconds": 26.593062500003725
+        },
+        "initial_usage": {
+          "tokens": 7015,
+          "tool_calls": 0,
+          "seconds": 17.35907739997492
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-63927",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "c46e6ec19c55d07e5c0aa549919fd127268ddfc40ef6a939e586c1aae5b5835b",
+            "after_sha256": "c46e6ec19c55d07e5c0aa549919fd127268ddfc40ef6a939e586c1aae5b5835b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "fd3cda1eaee3e44d545b3fc95635a5e08bebcf14ec66a05c5f292c0265ec1483",
+            "after_sha256": "fd3cda1eaee3e44d545b3fc95635a5e08bebcf14ec66a05c5f292c0265ec1483",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "4bb4199f2f9f63a134819d553507b909ab024fd50791c9ffa6fceae603bad72f",
+            "after_sha256": "4bb4199f2f9f63a134819d553507b909ab024fd50791c9ffa6fceae603bad72f",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6914,
+          "tool_calls": 0,
+          "seconds": 41.587236599763855
+        },
+        "initial_usage": {
+          "tokens": 4426,
+          "tool_calls": 0,
+          "seconds": 16.058844799990766
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-63971",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "pd_cache_handoff",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "0ec9363ab51bc1b357c30ff43b4972903d30625ce67da5017425b4d3ed4457c7",
+            "after_sha256": "0ec9363ab51bc1b357c30ff43b4972903d30625ce67da5017425b4d3ed4457c7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "499068046dbf137fd967ca55bf7ba14587eea07c61d67003ba6fdad0c30aa0a7",
+            "after_sha256": "499068046dbf137fd967ca55bf7ba14587eea07c61d67003ba6fdad0c30aa0a7",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "cdad77817d7787a0e3399bef7a2227bd3d4195fad50f33ae3b2783a51655a16d",
+            "after_sha256": "cdad77817d7787a0e3399bef7a2227bd3d4195fad50f33ae3b2783a51655a16d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10211,
+          "tool_calls": 0,
+          "seconds": 46.847379999933764
+        },
+        "initial_usage": {
+          "tokens": 4708,
+          "tool_calls": 0,
+          "seconds": 16.475772000005236
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65004",
+        "error": null,
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "de4f273a7b1f023c51bcd5b79655f5a0501ab770925f1ee96ecea11bf5a82c39",
+            "after_sha256": "de4f273a7b1f023c51bcd5b79655f5a0501ab770925f1ee96ecea11bf5a82c39",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "460fcbdbf1af128e8b0e7a9b04a3474cdd1324005760f24924cd397fc6935fbe",
+            "after_sha256": "460fcbdbf1af128e8b0e7a9b04a3474cdd1324005760f24924cd397fc6935fbe",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "30e60ee7ede412cc57aecdfe335eaa3a23f2fa1513cb93cd67b3e0c2cb9b1967",
+            "after_sha256": "30e60ee7ede412cc57aecdfe335eaa3a23f2fa1513cb93cd67b3e0c2cb9b1967",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 13023,
+          "tool_calls": 0,
+          "seconds": 31.823469799710438
+        },
+        "initial_usage": {
+          "tokens": 6756,
+          "tool_calls": 0,
+          "seconds": 12.890305999986595
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65013",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8505cccb708a405d5a258c1a8d445d4409d8f61c2694f3bb8931f7243275c4d1",
+            "after_sha256": "8505cccb708a405d5a258c1a8d445d4409d8f61c2694f3bb8931f7243275c4d1",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "778beb228f0fde1a48f274a23328ccf118b567e68faaef0aa72e44f2c595cb0c",
+            "after_sha256": "778beb228f0fde1a48f274a23328ccf118b567e68faaef0aa72e44f2c595cb0c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "0e6b65466a5511c2407cdc5a4fdd58f7a429239ad772eadecfb90f144d6fa4c7",
+            "after_sha256": "0e6b65466a5511c2407cdc5a4fdd58f7a429239ad772eadecfb90f144d6fa4c7",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 11124,
+          "tool_calls": 0,
+          "seconds": 91.80894250003621
+        },
+        "initial_usage": {
+          "tokens": 4913,
+          "tool_calls": 0,
+          "seconds": 11.541791900002863
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65016",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "868e199635390e374d1473abd2aad8a69c6420e19edea2456ea6fccec61e41a2",
+            "after_sha256": "868e199635390e374d1473abd2aad8a69c6420e19edea2456ea6fccec61e41a2",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "191927e72772228189b22cbd72ae35c31ceba70ba3957809b706d8d8bfa09ac6",
+            "after_sha256": "191927e72772228189b22cbd72ae35c31ceba70ba3957809b706d8d8bfa09ac6",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "c3070d26d6294a83e0e767661f555e904b393a2798cf4581125bf42a9acc1169",
+            "after_sha256": "c3070d26d6294a83e0e767661f555e904b393a2798cf4581125bf42a9acc1169",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 4887,
+          "tool_calls": 0,
+          "seconds": 43.77727019996382
+        },
+        "initial_usage": {
+          "tokens": 3137,
+          "tool_calls": 0,
+          "seconds": 11.919864399998914
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65030",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "b6c624ee244c33e69609f2a99e8f0368fdd4b234fefb8ec0f7709c378336733f",
+            "after_sha256": "b6c624ee244c33e69609f2a99e8f0368fdd4b234fefb8ec0f7709c378336733f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "97cd2894f1ae01ce96244277e4f6fd57fc0ec96ad99a6f6643bc47cf6e50fb36",
+            "after_sha256": "97cd2894f1ae01ce96244277e4f6fd57fc0ec96ad99a6f6643bc47cf6e50fb36",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9a5721a3846e91ea1e87deffa9eedd08fb3b0b89c9f4f4b263e0ffe29917f451",
+            "after_sha256": "9a5721a3846e91ea1e87deffa9eedd08fb3b0b89c9f4f4b263e0ffe29917f451",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 8477,
+          "tool_calls": 0,
+          "seconds": 17.98963399999775
+        },
+        "initial_usage": {
+          "tokens": 5714,
+          "tool_calls": 0,
+          "seconds": 13.559461199998623
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65037",
+        "error": null,
+        "initial_section": "output_return",
+        "final_section": "output_return",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "850edddb7b8b7daf3473d3b99e4a8ff3aa7050f98e98fc7feb2e3479420805c3",
+            "after_sha256": "850edddb7b8b7daf3473d3b99e4a8ff3aa7050f98e98fc7feb2e3479420805c3",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ff02a423b619d1e6d8d383f51de8078875c05d6584eeb16fc0f721736c973353",
+            "after_sha256": "ff02a423b619d1e6d8d383f51de8078875c05d6584eeb16fc0f721736c973353",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "4b775848c6630551daf29480f7f77646b39345ff688c1fa9d66319adaf2d5c3b",
+            "after_sha256": "4b775848c6630551daf29480f7f77646b39345ff688c1fa9d66319adaf2d5c3b",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6343,
+          "tool_calls": 0,
+          "seconds": 41.69284550007433
+        },
+        "initial_usage": {
+          "tokens": 4129,
+          "tool_calls": 0,
+          "seconds": 13.826529199985089
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65082",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "pd_cache_handoff",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "658f91a0b733fd697ed8e56eedeb89ef1ac0c6c0a81e35ee40b82025edbfe174",
+            "after_sha256": "658f91a0b733fd697ed8e56eedeb89ef1ac0c6c0a81e35ee40b82025edbfe174",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2310f0deb3eaf65b98755d99c12292fa533a9393bddbb64f91e0f712a43e0847",
+            "after_sha256": "2310f0deb3eaf65b98755d99c12292fa533a9393bddbb64f91e0f712a43e0847",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "719e370d2e79629f0a3d94d7ff4903bd680e488b015525b1d08f30fee2c4d1f9",
+            "after_sha256": "719e370d2e79629f0a3d94d7ff4903bd680e488b015525b1d08f30fee2c4d1f9",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10413,
+          "tool_calls": 0,
+          "seconds": 64.81514040008187
+        },
+        "initial_usage": {
+          "tokens": 5279,
+          "tool_calls": 0,
+          "seconds": 16.288180900010047
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65084",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "632f1ba1733f305ea7afa6664da7bfef838186437b589771a80a0c0352b5d7ee",
+            "after_sha256": "632f1ba1733f305ea7afa6664da7bfef838186437b589771a80a0c0352b5d7ee",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2e2b35254a11edfb2d036dcfa9875218bd9182634cfa9adb71ff95d52ce2383c",
+            "after_sha256": "2e2b35254a11edfb2d036dcfa9875218bd9182634cfa9adb71ff95d52ce2383c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "f4366147c8aad23d5769b9f75bc00480050861f6a0fc2ab3f0dcde3a2c19d75a",
+            "after_sha256": "f4366147c8aad23d5769b9f75bc00480050861f6a0fc2ab3f0dcde3a2c19d75a",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 12319,
+          "tool_calls": 0,
+          "seconds": 43.65320169995539
+        },
+        "initial_usage": {
+          "tokens": 9770,
+          "tool_calls": 0,
+          "seconds": 29.491588800010504
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65086",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "172df57dea659f8380d02d44ede7a094280e10af2dbe529898810a2b0c5626f7",
+            "after_sha256": "172df57dea659f8380d02d44ede7a094280e10af2dbe529898810a2b0c5626f7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ffeb9f27f6ea558ac18b5c3b0907b67d1eda835bb82b9e3693c5b52215ea4184",
+            "after_sha256": "ffeb9f27f6ea558ac18b5c3b0907b67d1eda835bb82b9e3693c5b52215ea4184",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "84c567451226aadc9566baa57561065af167291c3dcb1ffc87266332966220a4",
+            "after_sha256": "84c567451226aadc9566baa57561065af167291c3dcb1ffc87266332966220a4",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 8716,
+          "tool_calls": 0,
+          "seconds": 29.442701100138947
+        },
+        "initial_usage": {
+          "tokens": 5762,
+          "tool_calls": 0,
+          "seconds": 15.742869500012603
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65128",
+        "error": null,
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "99ac9b245bedd35183e1a3fcc9805bc15b158d1695d9c435e9c54fc9bfb5a605",
+            "after_sha256": "99ac9b245bedd35183e1a3fcc9805bc15b158d1695d9c435e9c54fc9bfb5a605",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "a15d9350ed9c6ba004c2f5d15116eb8f3d3e07570a90aecd001cc7ec3cfe036a",
+            "after_sha256": "a15d9350ed9c6ba004c2f5d15116eb8f3d3e07570a90aecd001cc7ec3cfe036a",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1db049721d800ac323f45b2bc5bcbf3941448fed56ef30e106afd3a323289fb4",
+            "after_sha256": "1db049721d800ac323f45b2bc5bcbf3941448fed56ef30e106afd3a323289fb4",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 12183,
+          "tool_calls": 0,
+          "seconds": 62.69853559997864
+        },
+        "initial_usage": {
+          "tokens": 5491,
+          "tool_calls": 0,
+          "seconds": 18.10633810001309
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65166",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "100ed397186cffa1f1f82a5666b459e4e44f57430710401653fe2aa02736b359",
+            "after_sha256": "100ed397186cffa1f1f82a5666b459e4e44f57430710401653fe2aa02736b359",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2799afe7270a36480fbfcf302445dac2a136babd5372518b80ca853566d92946",
+            "after_sha256": "2799afe7270a36480fbfcf302445dac2a136babd5372518b80ca853566d92946",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "63df41b8e867e288f624e5a1b4a1fbb44e92a1c11a98af88ad69518fcf23c412",
+            "after_sha256": "63df41b8e867e288f624e5a1b4a1fbb44e92a1c11a98af88ad69518fcf23c412",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6489,
+          "tool_calls": 0,
+          "seconds": 26.80072920001112
+        },
+        "initial_usage": {
+          "tokens": 4219,
+          "tool_calls": 0,
+          "seconds": 14.158044799987692
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65178",
+        "error": null,
+        "initial_section": "prefill",
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "633dd073b7eee84db46c5edac3dbd06d9d8f0bade90a32cf11c2f7e229aacf6f",
+            "after_sha256": "633dd073b7eee84db46c5edac3dbd06d9d8f0bade90a32cf11c2f7e229aacf6f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "aaee18b26a64ce49f70729408a4735576467a2748ab1547a84af34c0442cbe30",
+            "after_sha256": "aaee18b26a64ce49f70729408a4735576467a2748ab1547a84af34c0442cbe30",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9dadac573cef5fe7c6c809318d3610fa2d5aa5f67288d97b9d6227b66f66a1b8",
+            "after_sha256": "9dadac573cef5fe7c6c809318d3610fa2d5aa5f67288d97b9d6227b66f66a1b8",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 7123,
+          "tool_calls": 0,
+          "seconds": 25.33978269994259
+        },
+        "initial_usage": {
+          "tokens": 4772,
+          "tool_calls": 0,
+          "seconds": 14.070810399978654
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-65182",
+        "error": null,
+        "initial_section": "speculative_decoding",
+        "final_section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "0c16d42ae5c0dd363c39dbbbceadb41fa4d46b40329d29fa2c539e442f4c337c",
+            "after_sha256": "0c16d42ae5c0dd363c39dbbbceadb41fa4d46b40329d29fa2c539e442f4c337c",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "38b413892cc8b0991af96e7b46f1fdfb93dcb4e37f87ecdb07b45037bcb8d628",
+            "after_sha256": "38b413892cc8b0991af96e7b46f1fdfb93dcb4e37f87ecdb07b45037bcb8d628",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "90b88a3c8a13657c37f383460b30e6c1496ff09386e1bc7f2376bc224f01b8e0",
+            "after_sha256": "90b88a3c8a13657c37f383460b30e6c1496ff09386e1bc7f2376bc224f01b8e0",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 12321,
+          "tool_calls": 0,
+          "seconds": 47.385273300111294
+        },
+        "initial_usage": {
+          "tokens": 6323,
+          "tool_calls": 0,
+          "seconds": 17.78232999998727
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-17489",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "6ac1866d1e0eb12060d2e727ad5cbd08eb398f267fc35e683552c27d9a351ebf",
+            "after_sha256": "6ac1866d1e0eb12060d2e727ad5cbd08eb398f267fc35e683552c27d9a351ebf",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "73f09a640daa061f5b4806e16f69fbbbed2a0085ac9b83b07cfa4873de88ca96",
+            "after_sha256": "73f09a640daa061f5b4806e16f69fbbbed2a0085ac9b83b07cfa4873de88ca96",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "bfdfc11fabe57d033613b40fcaf1c967eca92c4489a2b27fcc120649b200203d",
+            "after_sha256": "bfdfc11fabe57d033613b40fcaf1c967eca92c4489a2b27fcc120649b200203d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5637,
+          "tool_calls": 0,
+          "seconds": 31.276229599956423
+        },
+        "initial_usage": {
+          "tokens": 3784,
+          "tool_calls": 0,
+          "seconds": 12.871151100000134
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-18447",
+        "error": null,
+        "initial_section": null,
+        "final_section": null,
+        "section_status": "needs_review",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "6e8cf30eb8e4fce1f60bf03b21f328e36cceddefa2385bc9e9b0894402c38da7",
+            "after_sha256": "6e8cf30eb8e4fce1f60bf03b21f328e36cceddefa2385bc9e9b0894402c38da7",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "802fbc5e51f76beb6348cf91281f7d9854f1bf6d1078855b20f4fad49cfadf8d",
+            "after_sha256": "802fbc5e51f76beb6348cf91281f7d9854f1bf6d1078855b20f4fad49cfadf8d",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "b9ac299f0e9dbf0c52673e89dc6005b7156adef218397466c784f3dcd80d0af7",
+            "after_sha256": "b9ac299f0e9dbf0c52673e89dc6005b7156adef218397466c784f3dcd80d0af7",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6473,
+          "tool_calls": 0,
+          "seconds": 33.11756529984996
+        },
+        "initial_usage": {
+          "tokens": 3927,
+          "tool_calls": 0,
+          "seconds": 10.873412700020708
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20456",
+        "error": null,
+        "initial_section": null,
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "34b6f306d04ba42d8d3df7146e67f404cd03589522dadf961159c8e09674198f",
+            "after_sha256": "34b6f306d04ba42d8d3df7146e67f404cd03589522dadf961159c8e09674198f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "961dc789eccfc1672be91619b89b9f7b3a1114fe9b67b5ac6dd12c40402443d8",
+            "after_sha256": "961dc789eccfc1672be91619b89b9f7b3a1114fe9b67b5ac6dd12c40402443d8",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9f2e0848d3d3b1a5fcc8f1a7bfd9cd4483b5f46b0594192ca8b7c958212d178d",
+            "after_sha256": "9f2e0848d3d3b1a5fcc8f1a7bfd9cd4483b5f46b0594192ca8b7c958212d178d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10667,
+          "tool_calls": 0,
+          "seconds": 51.77264929981902
+        },
+        "initial_usage": {
+          "tokens": 4546,
+          "tool_calls": 0,
+          "seconds": 12.180692299996736
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20567",
+        "error": null,
+        "initial_section": "prefill",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "bbe69698a92f0ba0e1a80d49b752acdc797e4c05a2dcc5b15c1b495ccf841ddb",
+            "after_sha256": "bbe69698a92f0ba0e1a80d49b752acdc797e4c05a2dcc5b15c1b495ccf841ddb",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7b6a4e09309afce4604addd5aec0b65453264a6268f850a96a42ecf828545286",
+            "after_sha256": "7b6a4e09309afce4604addd5aec0b65453264a6268f850a96a42ecf828545286",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3c3fd343cfb13d000ccf06861397fc14c08ea970e557e407ef442130ece7d94f",
+            "after_sha256": "3c3fd343cfb13d000ccf06861397fc14c08ea970e557e407ef442130ece7d94f",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 8274,
+          "tool_calls": 0,
+          "seconds": 36.76011019991711
+        },
+        "initial_usage": {
+          "tokens": 3667,
+          "tool_calls": 0,
+          "seconds": 11.038450799998827
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20629",
+        "error": null,
+        "initial_section": null,
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "1949f7e71d3569e9f1e7295ec153e0c6b1cbddf5357546de10992901f9680e48",
+            "after_sha256": "1949f7e71d3569e9f1e7295ec153e0c6b1cbddf5357546de10992901f9680e48",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "cc2e8243efd824f3fdea032d1719ec4ea903a8a17f4b574943f234bbe23c97f3",
+            "after_sha256": "cc2e8243efd824f3fdea032d1719ec4ea903a8a17f4b574943f234bbe23c97f3",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "c26e828939020341ed615b679c8d1378e4b66b7ac41b96049bf16a3911564eec",
+            "after_sha256": "c26e828939020341ed615b679c8d1378e4b66b7ac41b96049bf16a3911564eec",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10522,
+          "tool_calls": 0,
+          "seconds": 29.61806340003386
+        },
+        "initial_usage": {
+          "tokens": 4706,
+          "tool_calls": 0,
+          "seconds": 9.405568000016501
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20643",
+        "error": null,
+        "initial_section": null,
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "c670d01b8eabef1c29a4288bc4bb88249a244f9b4fb5ae1649ed5de158472ae5",
+            "after_sha256": "c670d01b8eabef1c29a4288bc4bb88249a244f9b4fb5ae1649ed5de158472ae5",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1a2ed9d6ed2b43aa65e65abeddf5d5cba7db52832d8d2b597393b009f61fb4f5",
+            "after_sha256": "1a2ed9d6ed2b43aa65e65abeddf5d5cba7db52832d8d2b597393b009f61fb4f5",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "6ef29de7e013d1584d25ca7af73b68e8d7fbf55203501643b4ae16d06d6af963",
+            "after_sha256": "6ef29de7e013d1584d25ca7af73b68e8d7fbf55203501643b4ae16d06d6af963",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 10391,
+          "tool_calls": 0,
+          "seconds": 48.61342390021309
+        },
+        "initial_usage": {
+          "tokens": 4687,
+          "tool_calls": 0,
+          "seconds": 10.70284630000242
+        }
+      },
+      {
+        "case_id": "2026-11-02-vllm-ascend-20668",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8fba82ee3f2c1fbd8869a86fce5d0d1e3386a35ba1069f4cb30e1bc62c3fddf6",
+            "after_sha256": "8fba82ee3f2c1fbd8869a86fce5d0d1e3386a35ba1069f4cb30e1bc62c3fddf6",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "e7117a035741bb7855215d6a6b9aa7ecaf494b4c62902f627e6ab4067e1ab420",
+            "after_sha256": "e7117a035741bb7855215d6a6b9aa7ecaf494b4c62902f627e6ab4067e1ab420",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3e43391698e8104304e10731fbf44c30d9b6ec53db8ca9cc39167614cce84fca",
+            "after_sha256": "3e43391698e8104304e10731fbf44c30d9b6ec53db8ca9cc39167614cce84fca",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5768,
+          "tool_calls": 0,
+          "seconds": 26.585308199981228
+        },
+        "initial_usage": {
+          "tokens": 3562,
+          "tool_calls": 0,
+          "seconds": 8.986853400012478
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm-ascend:18613",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "f5d44a02e369dbd93d0af92ded0011accb978439eacb064dd02f9b6c8575f193",
+            "after_sha256": "f5d44a02e369dbd93d0af92ded0011accb978439eacb064dd02f9b6c8575f193",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "e394fa08e9eee36f533962208cecbf6dbaca84ac786bece529d879562a89be2d",
+            "after_sha256": "e394fa08e9eee36f533962208cecbf6dbaca84ac786bece529d879562a89be2d",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "0ea5a78cc192a07c0c283536f835ff8c7bc4805d907f1fad12cb3b5a5abb8106",
+            "after_sha256": "0ea5a78cc192a07c0c283536f835ff8c7bc4805d907f1fad12cb3b5a5abb8106",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3010,
+          "tool_calls": 0,
+          "seconds": 23.10955819999799
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm-ascend:20454",
+        "error": null,
+        "initial_section": "prefill",
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "399bb27247341265c496233fc012e820ae13de40e3385f8c1e6071be5e1ba44e",
+            "after_sha256": "399bb27247341265c496233fc012e820ae13de40e3385f8c1e6071be5e1ba44e",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "c597b97aed5e201efd8f7fb584997d91eb1654c5b7b264128e21ac7abb1c6f8e",
+            "after_sha256": "c597b97aed5e201efd8f7fb584997d91eb1654c5b7b264128e21ac7abb1c6f8e",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "45ef6b2dd89a08811babec12d39b13836a3edb2ceaf54b495be219ed4a726fd6",
+            "after_sha256": "45ef6b2dd89a08811babec12d39b13836a3edb2ceaf54b495be219ed4a726fd6",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2298,
+          "tool_calls": 0,
+          "seconds": 16.794605099828914
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:58986",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "a3d38a02fe585504042ee3cc6434cb60047e01368b68ec1761b11ccfb8ac9c21",
+            "after_sha256": "a3d38a02fe585504042ee3cc6434cb60047e01368b68ec1761b11ccfb8ac9c21",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "08058222f9117a3cf4973674181102319c6e3ee0994bac4ec03ae2c6f33ed95d",
+            "after_sha256": "08058222f9117a3cf4973674181102319c6e3ee0994bac4ec03ae2c6f33ed95d",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9075d1f50dabdf56e8891069f3fd0b6a551397a27e2f7ae11a9c6ef52277213c",
+            "after_sha256": "9075d1f50dabdf56e8891069f3fd0b6a551397a27e2f7ae11a9c6ef52277213c",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6491,
+          "tool_calls": 0,
+          "seconds": 22.2759350000415
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:61498",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "51438d6ec91a975e634fa881423918a978da27f3d490fb3f6c53e34b94d725f2",
+            "after_sha256": "51438d6ec91a975e634fa881423918a978da27f3d490fb3f6c53e34b94d725f2",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "261f414afaba7be3565cc94ace2eb2a2fd8f7be6ff78edfd49686f02688cef94",
+            "after_sha256": "261f414afaba7be3565cc94ace2eb2a2fd8f7be6ff78edfd49686f02688cef94",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1a1f2b24bf0b421d4c931733acd962f46cebd73d8ce9687585508b3bed653b6b",
+            "after_sha256": "1a1f2b24bf0b421d4c931733acd962f46cebd73d8ce9687585508b3bed653b6b",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3138,
+          "tool_calls": 0,
+          "seconds": 35.24475200008601
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:61501",
+        "error": null,
+        "initial_section": "prefill",
+        "final_section": "prefill",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "8bc474e51068fb8cb9c44b23b3aeafe11562591e31626e2dc8f57b59efd01e4f",
+            "after_sha256": "8bc474e51068fb8cb9c44b23b3aeafe11562591e31626e2dc8f57b59efd01e4f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "d174b327987774d8da071743a2a5bcf88c555a06569ec6a2ce3f87e9cd4e7de7",
+            "after_sha256": "d174b327987774d8da071743a2a5bcf88c555a06569ec6a2ce3f87e9cd4e7de7",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "5c11e40757c25078fb892e42bced4ea4f390788181b4d555cfe549ca981b93f1",
+            "after_sha256": "5c11e40757c25078fb892e42bced4ea4f390788181b4d555cfe549ca981b93f1",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3114,
+          "tool_calls": 0,
+          "seconds": 11.283419099869207
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:61797",
+        "error": null,
+        "initial_section": "resource_reclaim",
+        "final_section": "resource_reclaim",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "04969aa3ba6f5800b791276faa75e853572838f2beab68f9b8004fae9904fc5b",
+            "after_sha256": "04969aa3ba6f5800b791276faa75e853572838f2beab68f9b8004fae9904fc5b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ab0c4b12514ce35ef15bd0cddb6986ac19c35e5a3023e83cf92921975ee29877",
+            "after_sha256": "ab0c4b12514ce35ef15bd0cddb6986ac19c35e5a3023e83cf92921975ee29877",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "e19afe4dba359bdc3f986c13bb6ea91662de7cf743197847cbaa7b0f4881f0dd",
+            "after_sha256": "e19afe4dba359bdc3f986c13bb6ea91662de7cf743197847cbaa7b0f4881f0dd",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2671,
+          "tool_calls": 0,
+          "seconds": 11.854520800057799
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:62345",
+        "error": null,
+        "initial_section": "output_return",
+        "final_section": "output_return",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "84275d0b610a35c378bad01e5cf18453adc6306e8f2b8eb1fda8192e38c44a9e",
+            "after_sha256": "84275d0b610a35c378bad01e5cf18453adc6306e8f2b8eb1fda8192e38c44a9e",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "aa60014bf2d19dc9209317c7de7b7935d0ca4ab445fb21ba814c46ab02dc1889",
+            "after_sha256": "aa60014bf2d19dc9209317c7de7b7935d0ca4ab445fb21ba814c46ab02dc1889",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "9dc4e42979666332da18c14d854ef45aab57d886b53ff2daa7ac15b09b48409a",
+            "after_sha256": "9dc4e42979666332da18c14d854ef45aab57d886b53ff2daa7ac15b09b48409a",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3001,
+          "tool_calls": 0,
+          "seconds": 18.66245310008526
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:63383",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "0120f258d0c2b3a2d73ef19a798d40f83030d60b83c91e5077978baf1edb3149",
+            "after_sha256": "0120f258d0c2b3a2d73ef19a798d40f83030d60b83c91e5077978baf1edb3149",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "581a2d01f18212a0b0187005d99d4d8558d18863e443f9350c602afcdcddf13c",
+            "after_sha256": "581a2d01f18212a0b0187005d99d4d8558d18863e443f9350c602afcdcddf13c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "8f77fddd8eb85e6f0b18f7cceb80c37a67ec608d8cb479ba404c68513d803891",
+            "after_sha256": "8f77fddd8eb85e6f0b18f7cceb80c37a67ec608d8cb479ba404c68513d803891",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6198,
+          "tool_calls": 0,
+          "seconds": 34.50962989986874
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:63724",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "a00858896302b570be7841ae07b3ec008a9339d26fcfe740c4cf80719bd79a34",
+            "after_sha256": "a00858896302b570be7841ae07b3ec008a9339d26fcfe740c4cf80719bd79a34",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "ba4b01cfb998829d658f423ebd453c0474f73268a0e61c62f7688cddd3197f72",
+            "after_sha256": "ba4b01cfb998829d658f423ebd453c0474f73268a0e61c62f7688cddd3197f72",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "bd3933d9ec84543fd0020895996e68cfaa5048dd241ccb0079f0cd870495c4bc",
+            "after_sha256": "bd3933d9ec84543fd0020895996e68cfaa5048dd241ccb0079f0cd870495c4bc",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6550,
+          "tool_calls": 0,
+          "seconds": 30.213470599846914
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:63838",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": null,
+        "section_status": "needs_review",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "4b2becd91a2963429c57528b497c1b9e7ec053b84fae1f5d094b9677ac0f8b82",
+            "after_sha256": "4b2becd91a2963429c57528b497c1b9e7ec053b84fae1f5d094b9677ac0f8b82",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "cc355abbf0e4d688f7a0019f39d7217c2a5bd6c077ca809b4e67df7e8a22a41c",
+            "after_sha256": "cc355abbf0e4d688f7a0019f39d7217c2a5bd6c077ca809b4e67df7e8a22a41c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "2f46b6339fc309f922b68d4ca5bdc73434cbf5887726e5488a7621faa5b555f1",
+            "after_sha256": "2f46b6339fc309f922b68d4ca5bdc73434cbf5887726e5488a7621faa5b555f1",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6584,
+          "tool_calls": 0,
+          "seconds": 38.36132250004448
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:64152",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "2c12ff55740baed5756d621af637b7d50f6cfa75c8ff3136a1f00273a7e84991",
+            "after_sha256": "2c12ff55740baed5756d621af637b7d50f6cfa75c8ff3136a1f00273a7e84991",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "5c639e693ac44c78a158852c5c9330d12ca747abadb7be16c314bd9f3cfcfee2",
+            "after_sha256": "5c639e693ac44c78a158852c5c9330d12ca747abadb7be16c314bd9f3cfcfee2",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "7187aa980e11725cedaa73c1e07d3739f8311dce0e9f6dcd63625dd2fd8119f5",
+            "after_sha256": "7187aa980e11725cedaa73c1e07d3739f8311dce0e9f6dcd63625dd2fd8119f5",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3201,
+          "tool_calls": 0,
+          "seconds": 6.273263300070539
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65217",
+        "error": null,
+        "initial_section": "speculative_decoding",
+        "final_section": "speculative_decoding",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "7f9aa9e2508fccc67896038f250ed0e6e1481c25c788c522905b5eedf5d2136f",
+            "after_sha256": "7f9aa9e2508fccc67896038f250ed0e6e1481c25c788c522905b5eedf5d2136f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "5d1e41cba925cf493dfa156b93d6cbab2aa20f0986be1719b8a41ef1f161b6ad",
+            "after_sha256": "5d1e41cba925cf493dfa156b93d6cbab2aa20f0986be1719b8a41ef1f161b6ad",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "aea6350e070a0c704cd328ec68d270373570976e5499ac27d7733e1fe8112ffc",
+            "after_sha256": "aea6350e070a0c704cd328ec68d270373570976e5499ac27d7733e1fe8112ffc",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2946,
+          "tool_calls": 0,
+          "seconds": 33.822987199993804
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65704",
+        "error": null,
+        "initial_section": "speculative_decoding",
+        "final_section": "speculative_decoding",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "514719b77432d244c252dc2b999e76f1dab6d7cd74f3bee714afca4cff29e023",
+            "after_sha256": "514719b77432d244c252dc2b999e76f1dab6d7cd74f3bee714afca4cff29e023",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "2bdda572ffc0f7bfd1c8d9b4dfc8d63f08004b408cff19a034544d8086cf3dca",
+            "after_sha256": "2bdda572ffc0f7bfd1c8d9b4dfc8d63f08004b408cff19a034544d8086cf3dca",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "6982ff16d8442012fce16eead354df6436fb082cef5e170d449d3c3eed881c9c",
+            "after_sha256": "6982ff16d8442012fce16eead354df6436fb082cef5e170d449d3c3eed881c9c",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3295,
+          "tool_calls": 0,
+          "seconds": 35.80032759997994
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65755",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "825eb13b1f4038a0a3379b71af002636b2d807cadd490e8df79a16aa0989ddc4",
+            "after_sha256": "825eb13b1f4038a0a3379b71af002636b2d807cadd490e8df79a16aa0989ddc4",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "01913ff3b578be743b8528d7fbedd0749567e6706160735a58eaf1615cad9a92",
+            "after_sha256": "01913ff3b578be743b8528d7fbedd0749567e6706160735a58eaf1615cad9a92",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "df6ace39247b6003b07c91db5eb599033f4b4cb8668494145ebd5adc5723cf40",
+            "after_sha256": "df6ace39247b6003b07c91db5eb599033f4b4cb8668494145ebd5adc5723cf40",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6535,
+          "tool_calls": 0,
+          "seconds": 58.726320300018415
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65943",
+        "error": null,
+        "initial_section": "pd_cache_handoff",
+        "final_section": "startup_model_prep",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "bae7484d41b552f516f6193c7673692fcc31251b8650e31a49daecdbbc11d329",
+            "after_sha256": "bae7484d41b552f516f6193c7673692fcc31251b8650e31a49daecdbbc11d329",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "9965659eef3e48d878138f146c365c19d4a1dac61edb9de256fcfddbc8098d03",
+            "after_sha256": "9965659eef3e48d878138f146c365c19d4a1dac61edb9de256fcfddbc8098d03",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "2f350c138819582dec2947178015e38e6319370aa1a0282c65a464cfbaa1ed35",
+            "after_sha256": "2f350c138819582dec2947178015e38e6319370aa1a0282c65a464cfbaa1ed35",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 4904,
+          "tool_calls": 0,
+          "seconds": 55.82639629999176
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66007",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "52da27a070c1f396d77ace22f0a5585e21a9c302adfc7327e433ec4e230b5d3b",
+            "after_sha256": "52da27a070c1f396d77ace22f0a5585e21a9c302adfc7327e433ec4e230b5d3b",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "1900d0e7fe090b51838734befbbed423e8085d956f8d80f60cafbf1c0dfb3652",
+            "after_sha256": "1900d0e7fe090b51838734befbbed423e8085d956f8d80f60cafbf1c0dfb3652",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "71a1cc2dac2576d0071a0b2157f74b6386dbbba6674b7bf239046d0bbc910e1d",
+            "after_sha256": "71a1cc2dac2576d0071a0b2157f74b6386dbbba6674b7bf239046d0bbc910e1d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2374,
+          "tool_calls": 0,
+          "seconds": 33.39192710001953
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66073",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "request_scheduling",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "728c6009d773b030656f512938a2a80015c8fa1d8eb89b95465e9ffb48f20b51",
+            "after_sha256": "728c6009d773b030656f512938a2a80015c8fa1d8eb89b95465e9ffb48f20b51",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "98fa4ec3fe9247a7f6ef81d888d082aed18eec9460bc96100dfcfabedcf0905e",
+            "after_sha256": "98fa4ec3fe9247a7f6ef81d888d082aed18eec9460bc96100dfcfabedcf0905e",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "72920c29c496079a6f75a8915102c0d7bb6fca649ec55f3ba6788188a921df70",
+            "after_sha256": "72920c29c496079a6f75a8915102c0d7bb6fca649ec55f3ba6788188a921df70",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6483,
+          "tool_calls": 0,
+          "seconds": 96.09147870005108
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66370",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "931ee3b77b2cd70bd9429b8a7e4868ed4f2843c865e377d48bfd5d8f5421eab5",
+            "after_sha256": "931ee3b77b2cd70bd9429b8a7e4868ed4f2843c865e377d48bfd5d8f5421eab5",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "413c14df0908e97cdb968f163fce67127fecc069c9db05db87fe810470a0c7ed",
+            "after_sha256": "413c14df0908e97cdb968f163fce67127fecc069c9db05db87fe810470a0c7ed",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "4314178499955259ce0f3a39d37a5a6d70f66082ce3b4e044e3b0981e91c80a9",
+            "after_sha256": "4314178499955259ce0f3a39d37a5a6d70f66082ce3b4e044e3b0981e91c80a9",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 2995,
+          "tool_calls": 0,
+          "seconds": 20.868647000053898
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66552",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": null,
+        "section_status": "needs_review",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "e6cea28e9c2b52cb587ce51263a42a0b0bdbab5d2bdb835dca112f91e95be58a",
+            "after_sha256": "e6cea28e9c2b52cb587ce51263a42a0b0bdbab5d2bdb835dca112f91e95be58a",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7238e34b3ea1151e5a376072562050a5b22e83cdb152219381bd031a2baae646",
+            "after_sha256": "7238e34b3ea1151e5a376072562050a5b22e83cdb152219381bd031a2baae646",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "bd3b385d524482cff5925f6dfd872653dca7491c28511be87fb498eba8ece68d",
+            "after_sha256": "bd3b385d524482cff5925f6dfd872653dca7491c28511be87fb498eba8ece68d",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6239,
+          "tool_calls": 0,
+          "seconds": 64.24406900000758
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66605",
+        "error": null,
+        "initial_section": "pd_cache_handoff",
+        "final_section": "startup_model_prep",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "31c75854d5a567946bf9583f229324a8db07692f6dbec124674ac0d7f2ae9457",
+            "after_sha256": "31c75854d5a567946bf9583f229324a8db07692f6dbec124674ac0d7f2ae9457",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "b8f19882dd373c144ab8fd7370f58defa8e19b1c183926263cc87ecb2b95e3d6",
+            "after_sha256": "b8f19882dd373c144ab8fd7370f58defa8e19b1c183926263cc87ecb2b95e3d6",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "067d47744e81a05740e2e324aed08db15f2a4d368c1a2bb5005b955d7291c42b",
+            "after_sha256": "067d47744e81a05740e2e324aed08db15f2a4d368c1a2bb5005b955d7291c42b",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 5590,
+          "tool_calls": 0,
+          "seconds": 103.47507859999314
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66809",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "2e11aeca44ee96a19f343488fba12ac460a6648ae32533a953182e660a73bbb3",
+            "after_sha256": "2e11aeca44ee96a19f343488fba12ac460a6648ae32533a953182e660a73bbb3",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "935bf1ccbd669fb9c9848e2c27056f63e83b299ca713496b13105770ef7e03c8",
+            "after_sha256": "935bf1ccbd669fb9c9848e2c27056f63e83b299ca713496b13105770ef7e03c8",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "79f2d2a50c476ea60e194adf5a76563870747da506bbd19fdb85162fd6796a67",
+            "after_sha256": "79f2d2a50c476ea60e194adf5a76563870747da506bbd19fdb85162fd6796a67",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 4908,
+          "tool_calls": 0,
+          "seconds": 90.76786160003394
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66827",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "52424d1de6c8e77905aa9e813d5f70950d05a94ef3fc48f438f1772eb23c828c",
+            "after_sha256": "52424d1de6c8e77905aa9e813d5f70950d05a94ef3fc48f438f1772eb23c828c",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "d9c64666414389b7176ae1874584931b74d69eb25b868b9894cfae8109dda2be",
+            "after_sha256": "d9c64666414389b7176ae1874584931b74d69eb25b868b9894cfae8109dda2be",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "21c115afb680ad62d129441ea5c4828332611829ff1754be8cd36beace02c638",
+            "after_sha256": "21c115afb680ad62d129441ea5c4828332611829ff1754be8cd36beace02c638",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 3412,
+          "tool_calls": 0,
+          "seconds": 20.374052899889648
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66833",
+        "error": null,
+        "initial_section": "request_scheduling",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "22769584b4f3937127b52caa7fc4b9c4363aee0b160901551cdb99b8836cf75f",
+            "after_sha256": "22769584b4f3937127b52caa7fc4b9c4363aee0b160901551cdb99b8836cf75f",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "67806a27bd80f06d73e2f7a0eed9c6231341041b7ca00b0ddb5c2c44a759ba3c",
+            "after_sha256": "67806a27bd80f06d73e2f7a0eed9c6231341041b7ca00b0ddb5c2c44a759ba3c",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "1103b1f64da77028ddeb498ba3653c772dbfc8a5ae6bca6b77ae1349aaf211a8",
+            "after_sha256": "1103b1f64da77028ddeb498ba3653c772dbfc8a5ae6bca6b77ae1349aaf211a8",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6547,
+          "tool_calls": 0,
+          "seconds": 30.04502149997279
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66834",
+        "error": null,
+        "initial_section": "startup_model_prep",
+        "final_section": "startup_model_prep",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "69a3e55f0cddbf12a9e7316798e916b57fd8e1db37e9d3addc988767505e6f86",
+            "after_sha256": "69a3e55f0cddbf12a9e7316798e916b57fd8e1db37e9d3addc988767505e6f86",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "f8cd4e11315670d22d3a9172e549e07804e3910eb762cfef75edcb0a300a6e5a",
+            "after_sha256": "f8cd4e11315670d22d3a9172e549e07804e3910eb762cfef75edcb0a300a6e5a",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3d996dbd2b9acdbdb616b28874b7898ebc0b42782fb3ec23db9d16f500b91274",
+            "after_sha256": "3d996dbd2b9acdbdb616b28874b7898ebc0b42782fb3ec23db9d16f500b91274",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 1880,
+          "tool_calls": 0,
+          "seconds": 11.220703100087121
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:66986",
+        "error": null,
+        "initial_section": "decode",
+        "final_section": "decode",
+        "section_status": "proposed",
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "66422b92bfc301d4e6c92c892e9a98c33c4d672cffde1773a3b11b0c3f9a2eec",
+            "after_sha256": "66422b92bfc301d4e6c92c892e9a98c33c4d672cffde1773a3b11b0c3f9a2eec",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "95678f0bcb0235175dd693c477452de5577cefb43253ee65c2b2f83c682df3ea",
+            "after_sha256": "95678f0bcb0235175dd693c477452de5577cefb43253ee65c2b2f83c682df3ea",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "3559cfe5bc478c3e55035f380ab38bc16d23a85f7a1a811d5957d7ec1f58cb34",
+            "after_sha256": "3559cfe5bc478c3e55035f380ab38bc16d23a85f7a1a811d5957d7ec1f58cb34",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6561,
+          "tool_calls": 0,
+          "seconds": 35.48207250004634
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        }
+      }
+    ]
+  },
+  "source_requests_checked": 153,
+  "estimated_usage_records": 0
+}

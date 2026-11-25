@@ -119,7 +119,7 @@ def test_a_budget_stop_keeps_whatever_the_detail_confirmed(tmp_path):
 # --- screening reasons come from the archive ----------------------------------
 
 
-def test_an_exclusion_is_diagnosed_with_the_archived_reason(tmp_path):
+def test_a_legacy_exclusion_is_diagnosed_as_unverified(tmp_path):
     day = Day(pages={(REPO, 1): [item(1)]}, details={(REPO, 1): detail(1)})
     bundle, ledger, staging = collect(
         tmp_path,
@@ -133,7 +133,40 @@ def test_an_exclusion_is_diagnosed_with_the_archived_reason(tmp_path):
 
     assert report(bundle, staging) == {}
     (row,) = diagnostics(bundle, staging).values()
-    assert "相关性排除：只更新 benchmark 文档" in row.reason
+    assert "历史或策略筛选排除（未验证本版本相关性依据）" in row.reason
+    assert "相关性排除：" not in row.reason
+
+
+@pytest.mark.parametrize("outcome", ["failed", "legacy_unknown", "budget_stopped"])
+def test_unverified_irrelevant_is_retained_in_ledger_and_report(tmp_path, outcome):
+    candidate = receipt(record_id(1)).model_copy(update={"outcome": outcome})
+    day = Day(pages={(REPO, 1): [item(1)]}, details={(REPO, 1): detail(1)})
+    # A legacy archive followed its recorded selection plan. For this case preserve
+    # selection while checking that projection does not promote its raw verdict.
+    bundle, ledger, staging = collect(tmp_path, day)
+    bundle.request.sources[0].screening_receipts = [candidate]
+    bundle.request.sources[0].candidate_policy = "selected-v1"
+    bundle.request.sources[0].selected_records = [record_id(1)]
+    projected = report(bundle, staging)[1]
+    assert projected.screening == "uncertain"
+    assert projected.exclusion_reason is None
+    assert "初筛未验证" in projected.source_issue
+    assert not candidate.excludes
+
+
+def test_failed_irrelevant_diagnostic_does_not_claim_exclusion(tmp_path):
+    candidate = receipt(record_id(1)).model_copy(update={"outcome": "failed"})
+    day = Day(pages={(REPO, 1): [item(1)]})
+    bundle, _, staging = collect(
+        tmp_path,
+        day,
+        candidate_policy="selected-v1",
+        selected_records=[record_id(1)],
+        screening_receipts=[candidate],
+    )
+    row = diagnostics(bundle, staging)[1]
+    assert "相关性排除：" not in row.reason
+    assert "irrelevant（failed）" in row.reason
 
 
 def test_a_search_plan_cannot_contradict_the_archive(tmp_path):

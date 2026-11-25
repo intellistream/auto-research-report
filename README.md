@@ -4,6 +4,8 @@
 
 [v2.0 发布版](https://github.com/intellistream/auto-research-report/releases/tag/v2.0) · [安装与运行指南](docs/daily-report-v2.0.md) · [开发文档](docs/README.md)
 
+需要按主题查询论文、近期 PR 和研究缺口，可使用[研究查询页面与 API](docs/research-query-api.md)。
+
 ## 快速开始
 
 按[安装指南](docs/daily-report-v2.0.md#安装)检出 `v2.0`，用 Python 3.11–3.13 创建虚拟环境并安装 `.[report]`。在运行终端配置 `GITHUB_TOKEN` 和 `OPENCODE_GO_API_KEY`。下面的生产配置使用 OpenCode Go 付费版 DeepSeek V4.1 Flash，关闭思考模式。

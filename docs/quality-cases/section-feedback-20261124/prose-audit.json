@@ -1,0 +1,126 @@
+{
+  "variants": {
+    "new": [
+      {
+        "case_id": "github:pull:vllm-project/vllm-ascend:20726:opened:2026-11-03T03:19:00+00:00",
+        "cohort": "prose",
+        "error": {
+          "type": "HarnessError"
+        },
+        "initial_section": null,
+        "final_section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "ba45ec28b45896d246a534965a6f9019ca04b259dd27bbc5445d642ff71484bc",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "prose": {
+            "before_sha256": "96cbfd060582d6fa243ec9576235c91581db267a4126104fa9e8d94ae7ed7837",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "evidence": {
+            "before_sha256": "446eb9331b3f404a4ff6a61a0c10305080a77e717c80791a41525708d5eed64e",
+            "after_sha256": null,
+            "preserved": null
+          }
+        },
+        "usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 66.4804891999811
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        },
+        "reproposal_failed": false,
+        "nonempty_report_content_before": true
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65300:opened:2026-11-03T04:24:38+00:00",
+        "cohort": "prose",
+        "error": null,
+        "initial_section": null,
+        "final_section": "request_scheduling",
+        "section_status": "confirmed",
+        "valid_receipt": true,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "cd264562c389fd480afe02b2fb8fb1d69aed274dee4468a62dd4657be3d4a97c",
+            "after_sha256": "cd264562c389fd480afe02b2fb8fb1d69aed274dee4468a62dd4657be3d4a97c",
+            "preserved": true
+          },
+          "prose": {
+            "before_sha256": "7be4c23b278b2fd95bf2fe0f8f0945fcab660afc5e90c49ad3513c2e3399c704",
+            "after_sha256": "7be4c23b278b2fd95bf2fe0f8f0945fcab660afc5e90c49ad3513c2e3399c704",
+            "preserved": true
+          },
+          "evidence": {
+            "before_sha256": "fbc7320ea93ca9cd775f5fe93ffbe1faa9ebad0482121ac6a0898e4168d25496",
+            "after_sha256": "fbc7320ea93ca9cd775f5fe93ffbe1faa9ebad0482121ac6a0898e4168d25496",
+            "preserved": true
+          }
+        },
+        "usage": {
+          "tokens": 6283,
+          "tool_calls": 0,
+          "seconds": 27.98517269990407
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        },
+        "reproposal_failed": false,
+        "nonempty_report_content_before": true
+      },
+      {
+        "case_id": "github:pull:vllm-project/vllm:65310:opened:2026-11-03T05:49:29+00:00",
+        "cohort": "prose",
+        "error": {
+          "type": "HarnessError"
+        },
+        "initial_section": null,
+        "final_section": null,
+        "section_status": null,
+        "valid_receipt": false,
+        "preservation": {
+          "non_section": {
+            "before_sha256": "094e2f8d2913383f576603fdba6a57dedd9d081f47fba110f966b88ef73132e1",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "prose": {
+            "before_sha256": "62dd3ce534797e7cbff9ddf9e571dd762189c7253ee37864b446f3d0a0a958fc",
+            "after_sha256": null,
+            "preserved": null
+          },
+          "evidence": {
+            "before_sha256": "6a6c1d7cb12b8517a00187092edf0e3081a55a1dc984f9e6872d8d3021f4cabc",
+            "after_sha256": null,
+            "preserved": null
+          }
+        },
+        "usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 60.46897069993429
+        },
+        "initial_usage": {
+          "tokens": 0,
+          "tool_calls": 0,
+          "seconds": 0
+        },
+        "reproposal_failed": false,
+        "nonempty_report_content_before": true
+      }
+    ]
+  },
+  "source_requests_checked": 2,
+  "estimated_usage_records": 0
+}
