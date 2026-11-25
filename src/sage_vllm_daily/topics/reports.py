@@ -761,7 +761,88 @@ _V2_GATE_CHECKS = {
     "prose_cleanliness": "正文洁净度（无断表/无内码）",
     "ascend_coverage_when_requested": "Ascend 适用性分析覆盖",
     "direct_pr_card_coverage": "直接相关 PR 成卡覆盖率",
+    "exhaustive_coverage_complete": "分层全量核查完整性",
 }
+
+_V26_COVERAGE = (
+    ("checking_mode", "核查模式"),
+    ("uncapped_mode", "全量无上限模式"),
+    ("verification_complete", "核查是否完整"),
+    ("paper_candidates_total", "论文候选总数"),
+    ("core_papers_total", "核心论文总数"),
+    ("core_papers_read", "核心论文已读数"),
+    ("secondary_papers_total", "次要论文总数"),
+    ("secondary_papers_verified", "次要论文已核查数"),
+    ("excluded_papers_count", "排除论文数"),
+    ("pr_candidates_total", "PR 候选总数"),
+    ("core_prs_total", "核心 PR 总数"),
+    ("core_prs_carded", "核心 PR 已成卡数"),
+    ("secondary_prs_total", "次要 PR 总数"),
+    ("secondary_prs_verified", "次要 PR 已核查数"),
+    ("excluded_prs_count", "排除 PR 数"),
+)
+_V26_BUDGET = (
+    ("budget_seconds_allocated", "分配预算（秒）"),
+    ("budget_seconds_used", "已用预算（秒）"),
+    ("max_graph_steps_allocated", "分配图步骤数"),
+    ("max_graph_steps_used", "已用图步骤数"),
+    ("stop_reason", "停止原因"),
+)
+
+
+def _is_v26_report(data):
+    appendix = data.get("appendices") or {}
+    coverage = appendix.get("retrieval_coverage_summary") or {}
+    return (
+        (data.get("report_contract_revision") or 0) >= 3
+        or coverage.get("checking_mode") == "tiered_full"
+        or coverage.get("uncapped_mode") is True
+        or any(
+            appendix.get(key)
+            for key in (
+                "secondary_papers",
+                "secondary_prs",
+                "excluded_papers",
+                "excluded_prs",
+                "verification_issues",
+            )
+        )
+    )
+
+
+def _v26_metric(value):
+    if value is None:
+        return "未记录"
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    return value
+
+
+def _v26_coverage_rows(coverage, context):
+    """Shared label/value rows; absent optional metrics must not imply zero."""
+    rows = [(label, coverage.get(key, 0)) for key, label in _V2_COVERAGE]
+    if context.get("is_v26"):
+        rows.extend((label, _v26_metric(coverage.get(key))) for key, label in _V26_COVERAGE)
+    return rows
+
+
+def _v26_budget_rows(coverage):
+    if not any(coverage.get(key) is not None for key, _ in _V26_BUDGET):
+        return []
+    return [(label, _v26_metric(coverage.get(key))) for key, label in _V26_BUDGET]
+
+
+def _v2_check_scope_label(scope):
+    return {
+        "abstract": "摘要核查",
+        "fulltext_excerpt": "全文片段核查",
+        "pr_body": "PR 正文核查",
+        "metadata": "元数据核查",
+    }.get(scope, scope or "未记录")
+
+
+def _v2_check_status_label(status):
+    return {"verified": "已核查", "unchecked_limit": "达上限未审"}.get(status, status or "未记录")
 
 
 def _has_pipe_table(text):
@@ -875,17 +956,45 @@ def _normalize_v2(value):
     if hasattr(value, "model_dump"):
         value = value.model_dump(mode="json")
     if isinstance(value, Mapping):
-        return {
-            re.sub(
+        normalized, aliases = {}, {}
+        for key, child in value.items():
+            snake = re.sub(
                 r"([a-z0-9])([A-Z])",
                 r"\1_\2",
                 re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key),
-            ).lower(): _normalize_v2(child)
-            for key, child in value.items()
-        }
+            ).lower()
+            target = normalized if key == snake else aliases
+            target[snake] = _normalize_v2(child)
+        return {**normalized, **aliases}
     if isinstance(value, (tuple, list)):
         return [_normalize_v2(child) for child in value]
     return value
+
+
+def _is_v2_payload(candidate):
+    if isinstance(candidate, ResearchReportV2):
+        return True
+    if not isinstance(candidate, Mapping):
+        return False
+    summary = candidate.get("executiveSummary", candidate.get("executive_summary"))
+    routes = candidate.get("routeChapters", candidate.get("route_chapters"))
+    if not isinstance(summary, Mapping) or not isinstance(routes, list):
+        return False
+    return bool(
+        routes
+        or any(candidate.get(key) for key in ("paperCards", "paper_cards", "prCards", "pr_cards"))
+        or any(
+            summary.get(key)
+            for key in (
+                "directAnswer",
+                "direct_answer",
+                "keyTakeaways",
+                "key_takeaways",
+                "decisionMatrix",
+                "decision_matrix",
+            )
+        )
+    )
 
 
 def is_v2_report(report):
@@ -893,16 +1002,43 @@ def is_v2_report(report):
         return True
     if not isinstance(report, Mapping):
         return False
-    nested = report.get("reportV2", report.get("report_v2"))
-    if isinstance(nested, (Mapping, ResearchReportV2)):
+    if "reportV2" in report or "report_v2" in report:
+        return any(_is_v2_payload(report.get(key)) for key in ("reportV2", "report_v2"))
+    if _is_v2_payload(report):
         return True
-    return report.get("schemaVersion", report.get("schema_version")) == "research-report-v2" or (
-        any(key in report for key in ("executiveSummary", "executive_summary"))
-        and any(key in report for key in ("routeChapters", "route_chapters"))
+    if report.get("schemaVersion", report.get("schema_version")) != "research-report-v2":
+        return False
+    summary = report.get("executiveSummary", report.get("executive_summary", {}))
+    routes = report.get("routeChapters", report.get("route_chapters", []))
+    if not isinstance(summary, Mapping) or not isinstance(routes, list):
+        return False
+    # Standalone drafts may omit core fields; degraded envelopes still need content.
+    has_core = _is_v2_payload({**report, "executiveSummary": summary, "routeChapters": routes})
+    return has_core or not any(
+        key in report
+        for key in (
+            "papers",
+            "pullRequests",
+            "pull_requests",
+            "secondaryPapers",
+            "secondary_papers",
+            "secondaryPrs",
+            "secondary_prs",
+            "excludedPapers",
+            "excluded_papers",
+            "excludedPrs",
+            "excluded_prs",
+            "verificationIssues",
+            "verification_issues",
+            "prProgress",
+            "pr_progress",
+            "prDecisions",
+            "pr_decisions",
+        )
     )
 
 
-def extract_v2_report(report):
+def extract_v2_report(report, *, validate_urls=True):
     """Return a detached normalized V2 view, or None for legacy reports.
 
     Draft dictionaries deliberately need not pass delivery validation to render.
@@ -911,7 +1047,12 @@ def extract_v2_report(report):
     if not is_v2_report(report):
         return None
     normalized = _normalize_v2(report)
-    data = normalized.get("report_v2", normalized)
+    data = normalized
+    if isinstance(report, Mapping):
+        for key in ("reportV2", "report_v2"):
+            if _is_v2_payload(report.get(key)):
+                data = _normalize_v2(report[key])
+                break
     if data is not normalized:
         for key in (
             "title",
@@ -925,6 +1066,11 @@ def extract_v2_report(report):
             "pending_pr_appendix",
             "research_synthesis",
             "synthesis_status",
+            "audience",
+            "job_id",
+            "days",
+            "generated_at",
+            "report_contract_revision",
         ):
             if key in normalized:
                 data[key] = normalized[key]
@@ -934,18 +1080,19 @@ def extract_v2_report(report):
             data["synthesis_status"] = synthesis.get("status") or normalized.get("synthesis_status")
             data["research_synthesis"] = synthesis
 
-    def validate_urls(value):
+    def check_urls(value):
         if isinstance(value, dict):
             for key, child in value.items():
                 if key in {"url", "source_url"} and child is not None and child != "":
                     _http_url(child)
                 else:
-                    validate_urls(child)
+                    check_urls(child)
         elif isinstance(value, list):
             for child in value:
-                validate_urls(child)
+                check_urls(child)
 
-    validate_urls(data)
+    if validate_urls:
+        check_urls(data)
     return data
 
 
@@ -969,7 +1116,7 @@ def _v2_url(source):
     if re.fullmatch(r"(?:\d{4}\.\d{4,5}|[A-Za-z][A-Za-z.-]*/\d{7})(?:v\d+)?", arxiv):
         url = f"https://arxiv.org/abs/{arxiv}"
     else:
-        repo, number = source.get("repository", ""), str(source.get("number", ""))
+        repo, number = source.get("repository") or "", str(source.get("number", ""))
         if re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", repo
         ) and re.fullmatch(r"[1-9]\d*", number):
@@ -1002,8 +1149,57 @@ def _v2_shell(card):
     )
 
 
-def _v2_context(report):
-    data = extract_v2_report(report)
+def _v2_archive_identity(card):
+    if card.get("repository") and card.get("number") is not None:
+        return card["repository"], card["number"]
+    return card.get("pr_id") or card.get("id") or card.get("url") or card.get("title")
+
+
+def _v2_context(report, *, validate_urls=True):
+    data = extract_v2_report(report, validate_urls=validate_urls)
+    outer = _normalize_v2(report)
+    envelope = {
+        key: outer[key] if key in outer else data[key]
+        for key in (
+            "audience",
+            "job_id",
+            "days",
+            "as_of",
+            "generated_at",
+            "version",
+            "title",
+            "query",
+        )
+        if key in outer or key in data
+    }
+    is_v26 = _is_v26_report(data)
+    warnings = []
+
+    def deduplicate(items, id_key, collection):
+        seen, result = set(), []
+        for item in items:
+            key = item.get(id_key)
+            if key and key in seen:
+                warnings.append(f"Duplicate source ID {key!r} in {collection}; kept first entry.")
+                continue
+            if key:
+                seen.add(key)
+            result.append(item)
+        return result
+
+    appendix = data.get("appendices") or {}
+    tiers = {
+        key: deduplicate(appendix.get(key) or [], id_key, key)
+        for key, id_key in (
+            ("secondary_papers", "paper_id"),
+            ("secondary_prs", "pr_id"),
+            ("excluded_papers", "source_id"),
+            ("excluded_prs", "source_id"),
+        )
+    }
+    issues = list(appendix.get("verification_issues") or [])
+    paper_issues = [item for item in issues if item.get("source_type") == "paper"]
+    pr_issues = [item for item in issues if item.get("source_type") == "pr"]
     papers = {card["paper_id"]: card for card in data.get("paper_cards", [])}
     all_prs = {card["pr_id"]: card for card in data.get("pr_cards", [])}
     prs = {key: card for key, card in all_prs.items() if not _v2_shell(card)}
@@ -1012,7 +1208,7 @@ def _v2_context(report):
         for key, card in all_prs.items()
         if key not in prs
     ]
-    known = {(card.get("repository"), card.get("number")) for card in all_prs.values()}
+    known = {_v2_archive_identity(card) for card in all_prs.values()}
     progress = {entry.get("source_id"): entry for entry in data.get("pr_progress", [])}
     decisions = {
         entry.get("source_id") or entry.get("id"): entry for entry in data.get("pr_decisions", [])
@@ -1029,7 +1225,7 @@ def _v2_context(report):
         if source_id
     }
     pr_sources.update({source["id"]: source for source in data.get("pull_requests", [])})
-    archived = {(card.get("repository"), card.get("number")): card for card in archive}
+    archived = {_v2_archive_identity(card): card for card in archive}
     for source in pr_sources.values():
         source_id = source.get("id")
         base_progress = progress.get(source_id, {})
@@ -1045,7 +1241,7 @@ def _v2_context(report):
             relevance = "pending"
         if relevance == "direct" and (entry.get("card_status") == "failed" or not base_progress):
             relevance = "failed_direct"
-        identity = (source.get("repository"), source.get("number"))
+        identity = _v2_archive_identity(source)
         if relevance in {"failed_direct", "related", "excluded", "pending"}:
             reason = reader_inventory_reason(
                 {
@@ -1061,21 +1257,54 @@ def _v2_context(report):
                 archive.append(dict(source, archive_reason=reason))
                 archived[identity] = archive[-1]
                 known.add(identity)
-    appendix = data.get("appendices") or {}
     sources = {item["paper_id"]: item for item in appendix.get("unread_paper_index", [])}
     sources.update(papers)
     sources.update(all_prs)
+    owners = {}
+    registered = set(papers) | set(all_prs)
+    for collection, items, id_key in (
+        ("paper_cards", data.get("paper_cards", []), "paper_id"),
+        ("pr_cards", data.get("pr_cards", []), "pr_id"),
+        ("secondary_papers", tiers["secondary_papers"], "paper_id"),
+        ("secondary_prs", tiers["secondary_prs"], "pr_id"),
+        ("excluded_papers", tiers["excluded_papers"], "source_id"),
+        ("excluded_prs", tiers["excluded_prs"], "source_id"),
+    ):
+        for item in items:
+            key = item.get(id_key)
+            if not key:
+                continue
+            if key in owners:
+                warnings.append(f"Source ID {key!r} collision: {owners[key]} / {collection}.")
+            else:
+                owners[key] = collection
+            if collection.startswith("secondary_"):
+                if key not in registered:
+                    sources[key] = item
+                    registered.add(key)
     evidence = {}
+    metric_keys = {}
 
     def add_ref(ref, owner=None):
         ref_id = ref.get("ref_id")
         if not ref_id:
             return
         target = evidence.setdefault(ref_id, {})
+        source_id = ref.get("source_id") or owner
+        conflict = source_id and target.get("source_id") and source_id != target["source_id"]
+        if conflict:
+            warnings.append(
+                f"Conflicting ref_id {ref_id!r}: source_id {target['source_id']!r} / {source_id!r}; kept first source."
+            )
         for key, value in ref.items():
             if key == "metrics":
-                target[key] = list(dict.fromkeys([*target.get(key, []), *value]))
-            elif value and not target.get(key):
+                seen = metric_keys.setdefault(ref_id, set())
+                metrics = target.setdefault(key, [])
+                for metric in value or []:
+                    if metric not in seen:
+                        seen.add(metric)
+                        metrics.append(metric)
+            elif not conflict and value and not target.get(key):
                 target[key] = value
         if owner and not target.get("source_id"):
             target["source_id"] = owner
@@ -1085,11 +1314,73 @@ def _v2_context(report):
     for source_id, card in {**papers, **all_prs}.items():
         for ref in card.get("evidence_refs", []):
             add_ref(ref, source_id)
+    for card in [*tiers["secondary_papers"], *tiers["secondary_prs"]]:
+        for ref in card.get("evidence_refs", []):
+            add_ref(ref, card.get("paper_id") or card.get("pr_id"))
     routes = {chapter["route_id"]: chapter for chapter in data.get("route_chapters", [])}
     routed_papers = {key for route in routes.values() for key in route.get("paper_ids", [])}
     routed_prs = {key for route in routes.values() for key in route.get("pr_ids", [])}
+    failed_archive = [
+        item for item in archive if str(item.get("archive_reason", "")).startswith("校验失败待修")
+    ]
+    failed_pr_count = len(failed_archive)
+    if is_v26:
+        failed_ids = {
+            item.get("source_id") or item.get("pr_id") or item.get("id") for item in failed_archive
+        } - {None, ""}
+        failed_pairs = {
+            (item["repository"], item["number"])
+            for item in failed_archive
+            if item.get("repository") and item.get("number") is not None
+        }
+        for item in pr_issues:
+            key = item.get("source_id")
+            pair = (item.get("repository"), item.get("number"))
+            if (not key or key not in failed_ids) and pair not in failed_pairs:
+                failed_pr_count += 1
+            if key:
+                failed_ids.add(key)
+            if pair[0] and pair[1] is not None:
+                failed_pairs.add(pair)
+    covered_papers = (
+        set(papers)
+        | {item.get("paper_id") for item in tiers["secondary_papers"]}
+        | {item.get("source_id") for item in tiers["excluded_papers"]}
+    )
+    legacy_unread = deduplicate(
+        [
+            item
+            for item in appendix.get("unread_paper_index", [])
+            if item.get("paper_id") not in covered_papers
+        ],
+        "paper_id",
+        "unread_paper_index",
+    )
+    covered_prs = [*tiers["secondary_prs"], *tiers["excluded_prs"], *pr_issues]
+    covered_ids = {item.get("pr_id") or item.get("source_id") for item in covered_prs} - {None, ""}
+    covered_pairs = {
+        (item["repository"], item["number"])
+        for item in covered_prs
+        if item.get("repository") and item.get("number") is not None
+    }
+    legacy_archive = [
+        item
+        for item in archive
+        if (item.get("pr_id") or item.get("id")) not in covered_ids
+        and _v2_archive_identity(item) not in covered_pairs
+    ]
     return {
         "data": data,
+        "envelope": envelope,
+        "is_v26": is_v26,
+        **tiers,
+        "verification_issues": issues,
+        "paper_issues": paper_issues,
+        "pr_issues": pr_issues,
+        "render_warnings": list(dict.fromkeys(warnings)),
+        "failed_pr_count": failed_pr_count,
+        "legacy_unread": legacy_unread,
+        "legacy_archive": legacy_archive,
         "papers": papers,
         "prs": prs,
         "archive": archive,
@@ -1117,6 +1408,8 @@ def _v2_check_label(name):
 
 
 def _v2_failed_direct_count(context):
+    if context is not None and "failed_pr_count" in context:
+        return context["failed_pr_count"]
     return sum(
         str(item.get("archive_reason", "")).startswith("校验失败待修")
         for item in (context or {}).get("archive", [])
@@ -1125,8 +1418,11 @@ def _v2_failed_direct_count(context):
 
 def _v2_gate_metrics(gate, context=None):
     ratio_label = "未成卡 / 占位 PR 比例" if _v2_failed_direct_count(context) else "占位 PR 比例"
+    passed_label = "通过" if gate.get("passed") is True else "未通过"
+    if (context or {}).get("is_v26") and _v2_gate(gate)[1] == "gray":
+        passed_label = "未评估"
     return [
-        ("通过", "通过" if gate.get("passed") is True else "未通过"),
+        ("通过", passed_label),
         (ratio_label, f"{float(gate.get('shell_pr_ratio', 0)):.1%}"),
         ("全文精读数", gate.get("fulltext_paper_count", 0)),
         ("路线数", gate.get("route_count", 0)),
@@ -1164,6 +1460,13 @@ def _v2_is_v25_overview(data):
 
 
 def _v2_chapters(data):
+    if _is_v26_report(data):
+        return tuple(
+            (key, title)
+            for key, (_, title) in zip(
+                ("summary", "taxonomy", "routes", "roadmap", "appendices"), _V2_CHAPTERS
+            )
+        )
     if _v2_is_v25_overview(data):
         return (
             ("exec-summary", "核心结论"),
@@ -1248,6 +1551,8 @@ def _v2_engineering_applicability(card):
 
 def _v2_header(context):
     data = context["data"]
+    if context.get("is_v26"):
+        data = {**data, **context["envelope"]}
     title = sanitize_prose(data.get("title") or data.get("query") or "研究调研报告")
     query = sanitize_prose(data.get("query"))
     subtitle = (
@@ -1271,6 +1576,12 @@ def _v2_header(context):
         f"核心 PR {len(context['prs'])} 条",
         f"技术路线 {len(context['routes'])} 条",
     ]
+    if context.get("is_v26"):
+        checked = sum(
+            item.get("check_status") == "verified"
+            for item in [*context["secondary_papers"], *context["secondary_prs"]]
+        )
+        meta.append(f"次要已检 {checked} 项")
     if date:
         try:
             meta.append("生成于 " + _beijing_day(str(date)))
@@ -1692,6 +2003,252 @@ tbody tr:nth-child(even){background:#f8fafc}tr:last-child td{border-bottom:0}
 """
 
 
+_V26_CSS = """
+.nested-details{margin:16px 0 8px 16px;padding:10px 14px;border-left:2px solid #dce5ef;background:#fafbfd}
+.nested-details>summary{cursor:pointer;font-weight:650;padding:4px 0}
+@media print{details, details[open]{display:block}details::details-content{content-visibility:visible}details> :not(summary){display:block}.nested-details{margin-left:8px}}
+"""
+
+
+def _html_v26_appendices(context):
+    """Uncapped appendices, separate from the frozen historical HTML branch."""
+
+    def raw(value):
+        return escape(str(value) if value is not None else "", quote=True)
+
+    def prose(value):
+        return raw(sanitize_prose(value))
+
+    def link(item, label):
+        url = _v2_url(item)
+        label = raw(label)
+        return (
+            f'<a href="{raw(url)}" target="_blank" rel="noopener noreferrer">{label}</a>'
+            if url
+            else label
+        )
+
+    def pill(label, color="gray"):
+        return f'<span class="pill {color}">{raw(label)}</span>'
+
+    def table(headers, rows, ids=None):
+        if not rows:
+            return '<p class="muted">本次暂无条目。</p>'
+        head = "".join(f'<th scope="col">{raw(label)}</th>' for label in headers)
+        body = []
+        for index, row in enumerate(rows):
+            attr = f' id="{raw(ids[index])}"' if ids else ""
+            body.append(f"<tr{attr}>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>")
+        return f'<div class="table-wrap"><table><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+
+    def details(label, content, nested=False):
+        css = "nested-details" if nested else "appendix-block"
+        return f'<details class="{css}"><summary>{raw(label)}</summary>{content}</details>'
+
+    def refs(item):
+        return " ".join(
+            f'<a class="ref-chip" href="#ev-{_v2_slug(key)}">[{raw(key)}]</a>'
+            for key in dict.fromkeys(ref.get("ref_id") for ref in item.get("evidence_refs", []))
+            if key in context["evidence"]
+        )
+
+    def check(item):
+        return (
+            pill(_v2_check_scope_label(item.get("check_scope")))
+            + " "
+            + pill(
+                _v2_check_status_label(item.get("check_status")),
+                "green" if item.get("check_status") == "verified" else "orange",
+            )
+        )
+
+    def issues(items):
+        return table(
+            ["来源", "阶段", "可重试", "原因"],
+            [
+                [
+                    link(item, item.get("source_id")),
+                    raw(item.get("stage")),
+                    pill(_v26_metric(item.get("retryable"))),
+                    prose(item.get("reason")),
+                ]
+                for item in items
+            ],
+        )
+
+    def exclusions(items):
+        return table(
+            ["来源编号", "标题", "原因代码", "原因"],
+            [
+                [
+                    raw(item.get("source_id")),
+                    link(item, sanitize_prose(item.get("title"))),
+                    raw(item.get("reason_code")),
+                    prose(item.get("reason")),
+                ]
+                for item in items
+            ],
+        )
+
+    secondary_papers, secondary_prs = context["secondary_papers"], context["secondary_prs"]
+    excluded_papers, excluded_prs = context["excluded_papers"], context["excluded_prs"]
+    content = "<h3>A.1 次要 / 低相关已检论文（全量 1–2 句轻摘要）</h3>"
+    content += table(
+        ["编号", "标题", "来源 / 年份 / 路线", "核查", "轻摘要", "相关性", "证据"],
+        [
+            [
+                raw(item.get("paper_id")),
+                link(item, sanitize_prose(item.get("title"))),
+                prose(item.get("venue_or_year")) + " · " + raw(item.get("route_id")),
+                check(item),
+                prose(item.get("light_summary")),
+                prose(item.get("relevance_reason")),
+                refs(item),
+            ]
+            for item in secondary_papers
+        ],
+    )
+    content += "<h3>A.2 未完成 / 待补充与历史未读论文</h3>" + issues(context["paper_issues"])
+    if context["legacy_unread"]:
+        content += table(
+            ["编号", "标题", "来源 / 年份", "说明"],
+            [
+                [
+                    raw(item.get("paper_id")),
+                    link(item, sanitize_prose(item.get("title"))),
+                    prose(item.get("venue_or_year")),
+                    prose(item.get("one_line_note")),
+                ]
+                for item in context["legacy_unread"]
+            ],
+        )
+    content += details(
+        f"A.3 已排除论文审计（{len(excluded_papers)} 篇）", exclusions(excluded_papers), True
+    )
+    parts = [
+        details(
+            f"附录 A：次要已检论文与论文审计（次要 {len(secondary_papers)} 篇 · 排除 {len(excluded_papers)} 篇）",
+            content,
+        )
+    ]
+    rows = []
+    for ref_id, ref in context["evidence"].items():
+        source = context["sources"].get(ref.get("source_id"), {})
+        rows.append(
+            [
+                raw(ref_id),
+                link(
+                    {"url": ref.get("source_url") or _v2_url(source)},
+                    ref.get("source_id") or "原始来源",
+                )
+                + " · "
+                + prose(ref.get("section")),
+                prose(sanitize_evidence_quote(ref.get("quote_excerpt")))
+                + " "
+                + " ".join(pill(metric) for metric in ref.get("metrics", [])),
+            ]
+        )
+    parts.append(
+        details(
+            f"附录 B：证据引文溯源目录（{len(rows)} 条）",
+            table(
+                ["引文编号", "来源 / 章节", "摘录与指标"],
+                rows,
+                ["ev-" + _v2_slug(key) for key in context["evidence"]],
+            ),
+        )
+    )
+    rows = []
+    for item in secondary_prs:
+        badges = pill(_v2_pr_state(item)) if item.get("state") else ""
+        for key, mapping in (("vllm_status", _V2_VLLM), ("ascend_applicability", _V2_ASCEND)):
+            if item.get(key):
+                badges += " " + pill(*mapping.get(item[key], (item[key], "gray")))
+        rows.append(
+            [
+                raw(item.get("pr_id"))
+                + " · "
+                + link(item, f"{item.get('repository', '')}#{item.get('number', '')}"),
+                prose(item.get("title")),
+                badges,
+                check(item),
+                prose(item.get("light_summary")),
+                prose(item.get("relevance_reason")),
+                refs(item),
+            ]
+        )
+    content = "<h3>C.1 次要 / 相关已检 PR（全量 1–2 句轻摘要）</h3>"
+    content += table(["PR", "标题", "状态", "核查", "轻摘要", "相关性", "证据"], rows)
+    content += "<h3>C.2 核心待修 / 核查失败 PR</h3>" + issues(context["pr_issues"])
+    content += details(
+        f"C.3 已排除 PR 审计（{len(excluded_prs)} 条）", exclusions(excluded_prs), True
+    )
+    if context["legacy_archive"]:
+        content += "<h3>C.4 历史归档兼容</h3>" + table(
+            ["PR", "标题", "状态 / 原因"],
+            [
+                [
+                    link(item, item.get("pr_id") or item.get("id") or item.get("title")),
+                    prose(item.get("title")),
+                    prose(item.get("archive_reason")),
+                ]
+                for item in context["legacy_archive"]
+            ],
+        )
+    parts.append(
+        details(
+            f"附录 C：次要已检 PR、待修项与排除审计（次要 {len(secondary_prs)} 条 · 待修 {len(context['pr_issues'])} 条 · 排除 {len(excluded_prs)} 条）",
+            content,
+        )
+    )
+    data = context["data"]
+    coverage = (data.get("appendices") or {}).get("retrieval_coverage_summary") or {}
+    gate = data.get("delivery_gate") or {}
+    content = "<h3>检索覆盖与分层全量核查</h3>" + table(
+        ["指标", "值"],
+        [[raw(label), raw(value)] for label, value in _v26_coverage_rows(coverage, context)],
+    )
+    content += "".join(f"<p>{prose(note)}</p>" for note in dict.fromkeys(coverage.get("notes", [])))
+    if budget := _v26_budget_rows(coverage):
+        content += "<h3>弹性预算与停止原因</h3>" + table(
+            ["指标", "值"],
+            [[raw(label), raw(value)] for label, value in budget],
+        )
+    content += "<h3>交付门禁</h3>" + pill(*_v2_gate(gate))
+    content += table(
+        ["指标", "值"],
+        [[raw(label), raw(value)] for label, value in _v2_gate_metrics(gate, context)],
+    )
+    content += table(
+        ["检查项", "状态", "说明"],
+        [
+            [
+                raw(_v2_check_label(item.get("name"))),
+                pill(
+                    "通过" if item.get("passed") is True else "未通过",
+                    "green" if item.get("passed") is True else "orange",
+                ),
+                prose(_v2_gate_check_detail(item, context)),
+            ]
+            for item in gate.get("checks", [])
+        ],
+    )
+    if gate.get("failures"):
+        content += (
+            "<p>未通过项："
+            + raw("、".join(_v2_check_label(key) for key in dict.fromkeys(gate["failures"])))
+            + "</p>"
+        )
+    if context["render_warnings"]:
+        content += (
+            "<h4>渲染诊断</h4><ul>"
+            + "".join(f"<li>{raw(warning)}</li>" for warning in context["render_warnings"])
+            + "</ul>"
+        )
+    parts.append(details("附录 D：检索覆盖、弹性预算与交付门禁核查详情", content))
+    return "".join(parts)
+
+
 def _html_report_v2(report):
     context = _v2_context(report)
     data, evidence = context["data"], context["evidence"]
@@ -1855,11 +2412,13 @@ def _html_report_v2(report):
         )
 
     title, subtitle, meta = _v2_header(context)
+    css = _V2_CSS + (_V26_CSS if context["is_v26"] else "")
+    revision = "V2.6" if context["is_v26"] else "V2.5"
     chunks = [
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width,initial-scale=1">',
-        f'<title>{text(title)}</title><style>{_V2_CSS}</style></head><body><article class="sheet">',
-        '<header class="hero"><div class="eyebrow">RESEARCH REPORT / V2.5</div>',
+        f'<title>{text(title)}</title><style>{css}</style></head><body><article class="sheet">',
+        f'<header class="hero"><div class="eyebrow">RESEARCH REPORT / {revision}</div>',
         f"<h1>{text(title)}</h1>",
         f'<p class="subtitle">{text(subtitle)}</p>' if subtitle else "",
         '<div class="meta-strip">' + " ".join(pill(item) for item in meta),
@@ -2018,6 +2577,15 @@ def _html_report_v2(report):
             )
         chunks.append("</section>")
     chunks.extend(["</div></section>", chapter(5)])
+
+    if context["is_v26"]:
+        chunks.append(_html_v26_appendices(context))
+        chunks.append(
+            '</section><footer class="report-footer">研究调研报告 | '
+            + text(data.get("version") or "Research Report V2.6")
+            + "</footer></article></body></html>"
+        )
+        return "".join(chunks)
 
     def appendix(label, content):
         return f'<details class="appendix-block"><summary>{label}</summary>{content}</details>'
