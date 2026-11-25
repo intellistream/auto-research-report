@@ -22,10 +22,14 @@ from sage_vllm_daily.topics.report_schema import (
 )
 from sage_vllm_daily.topics.reports import (
     _compact_excerpt,
+    _is_v2_payload,
+    _normalize_v2,
     _v2_context,
     _v2_is_v25_overview,
     _v2_pr_hardware_label,
+    extract_v2_report,
     html_report,
+    is_v2_report,
     reader_inventory_reason,
     reader_paper_coverage,
     reader_paper_details,
@@ -3581,3 +3585,967 @@ def test_round9_real_report_read_only_replay_keeps_appendix_d_together(tmp_path,
         ]
     assert_balanced_brackets("\n".join(pages))
     assert report == before and path.read_bytes() == original
+
+
+# V2.6.1 contracts reuse the typed, deterministic Markdown fixture factory.
+@pytest.fixture(scope="module")
+def v26_report_factory():
+    from test_markdown_report import make_v26_report
+
+    return make_v26_report
+
+
+@pytest.fixture
+def v26_report(v26_report_factory):
+    return v26_report_factory()
+
+
+@pytest.fixture(scope="module")
+def v26_uncapped_report(v26_report_factory):
+    return v26_report_factory(
+        core_papers=15,
+        core_prs=25,
+        secondary_papers=30,
+        secondary_prs=30,
+        excluded_papers=150,
+        excluded_prs=150,
+        routes=8,
+    )
+
+
+def assert_v26_static_html(document, root):
+    """Synthetic sources have no external URLs, so every link must resolve locally."""
+    assert not re.search(r"<script\b|\b(?:https?|javascript|file|data):|@import\b", document, re.I)
+    assert not re.search(r"<link\b|<iframe\b|<object\b|<embed\b|url\(", document, re.I)
+    ids = {node.get("id") for node in root.iter() if node.get("id")}
+    for node in root.iter():
+        assert not any(name.lower().startswith("on") for name in node.attrib)
+        assert "src" not in node.attrib
+        if node.tag == "a":
+            href = node.get("href", "")
+            assert href.startswith("#") and href[1:] in ids, href
+
+
+def v26_html_appendices(root):
+    appendix = root.find(".//section[@id='appendices']")
+    assert appendix is not None
+    blocks = appendix.findall("details")
+    assert len(blocks) == 4
+    for letter, block in zip("ABCD", blocks, strict=True):
+        assert visible(block.find("summary")).startswith(f"附录 {letter}：")
+        assert block.get("class") == "appendix-block" and "open" not in block.attrib
+    assert len(list(appendix.iter("details"))) == 4
+    assert all("open" not in node.attrib for node in appendix.iter("details"))
+    return blocks
+
+
+def assert_v26_html_inventories(root, report):
+    """Check compact supplements, core-only provenance and JSON-only excluded rows."""
+    blocks = v26_html_appendices(root)
+    appendix = report.appendices
+    for block, items, headers in (
+        (blocks[0], appendix.secondary_papers, ["编号 / 标题", "出处 / 路线", "一句话要点"]),
+        (blocks[2], appendix.secondary_prs, ["PR", "标题 / 状态", "一句话要点"]),
+    ):
+        table = block.find("div/table")
+        assert table is not None
+        assert [visible(cell) for cell in table.findall("thead/tr/th")] == headers
+        rows = table.findall("tbody/tr")
+        assert len(rows) == len(items)
+        for row, item in zip(rows, items, strict=True):
+            assert len(row) == 3
+            row_text = visible(row)
+            assert item.title in row_text
+            summary = visible(row[2])
+            assert 0 < len(summary) <= 180
+            assert item.light_summary.startswith(summary.removesuffix("…"))
+            if len(item.light_summary) > 180:
+                assert summary.endswith("…") and item.light_summary not in row_text
+            assert item.relevance_reason not in row_text
+            assert not row.findall(".//a[@class='ref-chip']")
+            assert item.triage_decision == "supplement"
+            if hasattr(item, "paper_id"):
+                assert item.paper_id in visible(row[0])
+                assert item.venue_or_year in visible(row[1])
+            else:
+                assert visible(row[0]) == f"{item.repository}#{item.number}"
+                assert "开放" in visible(row[1])
+    text = visible(root.find(".//body"))
+    for item in [*appendix.excluded_papers, *appendix.excluded_prs]:
+        assert item.source_id not in text and item.title not in text
+    for block, count, unit in (
+        (blocks[0], len(appendix.excluded_papers), "篇"),
+        (blocks[2], len(appendix.excluded_prs), "条"),
+    ):
+        assert not block.findall("details")
+        assert f"初筛排除 {count} {unit}" in visible(block)
+        assert "完整排除台账见同任务 report.json" in visible(block)
+    core_refs = {
+        ref.ref_id for card in [*report.paper_cards, *report.pr_cards] for ref in card.evidence_refs
+    }
+    rows = blocks[1].findall(".//tbody/tr")
+    assert {visible(row[0]) for row in rows} == core_refs
+    assert len(rows) == len(core_refs)
+    for item in [*appendix.secondary_papers, *appendix.secondary_prs]:
+        for ref in item.evidence_refs:
+            assert ref.ref_id not in visible(blocks[1])
+            assert ref.quote_excerpt.split(":", 1)[0] not in text
+    for card in [*report.paper_cards, *report.pr_cards]:
+        rendered = [
+            node
+            for node in root.findall(".//article")
+            if node.get("class", "").startswith("reading-card ")
+            and visible(node.find("header/h4")) == card.title
+        ]
+        assert len(rendered) == 1
+        footer = rendered[0].find("footer")
+        assert footer is not None
+        assert ("同类合并项：" in visible(footer)) is bool(card.merged_companions)
+        for item in card.merged_companions:
+            label = f"{item.repository}#{item.number}" if item.source_type == "pr" else item.title
+            assert visible(footer).count(label) == 1
+            assert item.relation_note in visible(footer)
+    for issue in appendix.verification_issues:
+        block = blocks[0 if issue.source_type == "paper" else 2]
+        rows = [row for row in block.findall(".//tbody/tr") if visible(row[0]) == issue.source_id]
+        assert len(rows) == 1
+        assert [visible(cell) for cell in rows[0]] == [
+            issue.source_id,
+            issue.stage,
+            "是" if issue.retryable else "否",
+            issue.reason,
+        ]
+    assert "超过本轮深读预算" not in text
+    hero = root.find(".//header[@class='hero']")
+    assert hero is not None
+    checked = len(appendix.secondary_papers) + len(appendix.secondary_prs)
+    assert f"次要已检 {checked} 项" in [visible(pill) for pill in hero.iter("span")]
+    return blocks
+
+
+def v26_html_metrics(block):
+    return {
+        visible(row[0]): visible(row[1]) for row in block.findall(".//tbody/tr") if len(row) == 2
+    }
+
+
+@pytest.mark.parametrize("enveloped", [False, True])
+def test_v26_typed_html_has_five_chapters_slim_appendices_and_static_csp(v26_report, enveloped):
+    assert isinstance(v26_report, ResearchReportV2)
+    assert v26_report.report_contract_revision == 3 and v26_report.audience == "agent"
+    assert v26_report.delivery_gate.passed
+    assert any(
+        check.name == "exhaustive_coverage_complete" and check.passed
+        for check in v26_report.delivery_gate.checks
+    )
+    report = (
+        {
+            "jobId": "html-v26-job",
+            "days": 30,
+            "audience": "agent",
+            "reportV2": serialize_report_v2(v26_report),
+        }
+        if enveloped
+        else v26_report
+    )
+    before = deepcopy(report)
+    document = html_report(report)
+    root = HTMLTree(document).root
+    assert_v26_static_html(document, root)
+    chapters = root.findall(".//article[@class='sheet']/section")
+    assert [node.get("id") for node in chapters] == [
+        "summary",
+        "taxonomy",
+        "routes",
+        "roadmap",
+        "appendices",
+    ]
+    assert [visible(node.find("h2")).split(".", 1)[0] for node in chapters] == [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+    ]
+    blocks = assert_v26_html_inventories(root, v26_report)
+    css = compact("".join(visible(style) for style in root.iter("style")))
+    assert "@mediaprint{details,details[open]{display:block}" in css
+    assert "details::details-content{content-visibility:visible}" in css
+    assert "details>:not(summary){display:block}" in css
+    assert v26_html_metrics(blocks[3]) == {
+        "经典学术": "20",
+        "近期学术": "7",
+        "顶会录用检索": "2",
+        "CCF-A 精读数": "0",
+        "vLLM 历史": "0",
+        "vLLM 近期": "21",
+        "Ascend": "11",
+        "日报语料命中": "13",
+        "全文精读数": "3",
+        "核查模式": "tiered_full",
+        "全量无上限模式": "是",
+        "核查是否完整": "是",
+        "PR 时间窗（天）": "30",
+        "PR 历史补检": "否",
+        "论文候选总数": "20",
+        "论文预筛排除数": "5",
+        "核心入选论文数": "4",
+        "核心论文已读数": "3",
+        "同类合并论文数": "2",
+        "次要参考论文数": "3",
+        "次要论文已核查数": "3",
+        "初筛排除论文数": "6",
+        "PR 候选总数": "21",
+        "PR 预筛排除数": "7",
+        "核心入选 PR 数": "5",
+        "核心 PR 已成卡数": "4",
+        "同类合并 PR 数": "2",
+        "次要参考 PR 数": "3",
+        "次要 PR 已核查数": "3",
+        "初筛排除 PR 数": "4",
+        "分配预算（秒）": "900.0",
+        "已用预算（秒）": "123.5",
+        "分配图步骤数": "400",
+        "已用图步骤数": "125",
+        "停止原因": "all_candidates_verified",
+        "通过": "通过",
+        "未成卡 / 占位 PR 比例": "0.0%",
+        "路线数": "2",
+    }
+    gate_text = visible(blocks[3])
+    assert "弹性预算与停止原因" in gate_text
+    assert "分层全量核查完整性 (exhaustive_coverage_complete)" in gate_text
+    for check in v26_report.delivery_gate.checks:
+        assert check.name in gate_text
+    assert_balanced_brackets(visible(root.find(".//body")))
+    assert html_report(report) == document and report == before
+
+
+def test_v26_html_omitted_metrics_use_inventory_counts_or_unrecorded_state(v26_report):
+    report = serialize_report_v2(v26_report)
+    coverage = report["appendices"]["retrievalCoverageSummary"]
+    omitted = {
+        "uncappedMode": "全量无上限模式",
+        "verificationComplete": "核查是否完整",
+        "prWindowDays": "PR 时间窗（天）",
+        "prHistoricalBackfillUsed": "PR 历史补检",
+        "paperCandidatesTotal": "论文候选总数",
+        "corePapersRead": "核心论文已读数",
+        "secondaryPapersVerified": "次要论文已核查数",
+        "prCandidatesTotal": "PR 候选总数",
+        "corePrsCarded": "核心 PR 已成卡数",
+        "secondaryPrsVerified": "次要 PR 已核查数",
+        "budgetSecondsUsed": "已用预算（秒）",
+        "maxGraphStepsUsed": "已用图步骤数",
+        "stopReason": "停止原因",
+    }
+    fallback = {
+        "paperPrefilteredCount": ("论文预筛排除数", "0"),
+        "prPrefilteredCount": ("PR 预筛排除数", "0"),
+        "corePapersTotal": ("核心入选论文数", "3"),
+        "corePrsTotal": ("核心入选 PR 数", "4"),
+        "mergedPapersCount": ("同类合并论文数", "2"),
+        "mergedPrsCount": ("同类合并 PR 数", "2"),
+        "secondaryPapersTotal": ("次要参考论文数", "3"),
+        "secondaryPrsTotal": ("次要参考 PR 数", "3"),
+        "excludedPapersCount": ("初筛排除论文数", "6"),
+        "excludedPrsCount": ("初筛排除 PR 数", "4"),
+    }
+    for key in (*omitted, *fallback):
+        coverage.pop(key)
+    before = deepcopy(report)
+    root = HTMLTree(html_report(report)).root
+    metrics = v26_html_metrics(v26_html_appendices(root)[3])
+    for label in omitted.values():
+        assert metrics[label] == "未记录"
+    for label, value in fallback.values():
+        assert metrics[label] == value
+    assert metrics["CCF-A 精读数"] == "0"
+    assert metrics["分配预算（秒）"] == "900.0"
+    assert report == before
+
+
+@pytest.mark.parametrize(
+    ("collection", "field", "block_index"),
+    [
+        ("secondaryPapers", "lightSummary", 0),
+        ("secondaryPrs", "lightSummary", 2),
+        ("excludedPapers", "reason", 0),
+        ("excludedPrs", "reason", 2),
+        ("verificationIssues", "reason", 0),
+    ],
+)
+@pytest.mark.parametrize("payload", ["<script>alert(1)</script>", "<img src=x onerror=alert(1)>"])
+def test_v26_html_appendix_prose_escapes_active_markup(
+    v26_report, collection, field, block_index, payload
+):
+    report = serialize_report_v2(v26_report)
+    report["appendices"][collection][0][field] = payload
+    before = deepcopy(report)
+    document = html_report(report)
+    root = HTMLTree(document).root
+    assert_v26_static_html(document, root)
+    if collection.startswith("excluded"):
+        assert payload not in visible(root) and escape(payload, quote=True) not in document
+    else:
+        assert payload in visible(v26_html_appendices(root)[block_index])
+        assert escape(payload, quote=True) in document
+    assert report == before
+
+
+@pytest.mark.parametrize("hard_stop", [False, True])
+def test_v26_html_displays_verification_state_and_exhaustive_gate(v26_report, hard_stop):
+    coverage = v26_report.appendices.retrieval_coverage_summary
+    if hard_stop:
+        coverage.verification_complete = False
+        coverage.stop_reason = "hard_time_limit"
+        v26_report.delivery_gate = evaluate_delivery_gate(v26_report)
+    before = v26_report.model_dump(mode="json")
+    root = HTMLTree(html_report(v26_report)).root
+    appendix_d = v26_html_appendices(root)[3]
+    metrics = v26_html_metrics(appendix_d)
+    assert metrics["核查是否完整"] == ("否" if hard_stop else "是")
+    assert metrics["停止原因"] == ("hard_time_limit" if hard_stop else "all_candidates_verified")
+    checks = [
+        row
+        for row in appendix_d.findall(".//tbody/tr")
+        if "exhaustive_coverage_complete" in visible(row[0])
+    ]
+    assert len(checks) == 1
+    assert visible(checks[0][0]) == "分层全量核查完整性 (exhaustive_coverage_complete)"
+    assert visible(checks[0][1]) == ("未通过" if hard_stop else "通过")
+    assert v26_report.model_dump(mode="json") == before
+
+
+def test_v26_uncapped_html_keeps_40_core_60_supplements_and_omits_300_exclusions(
+    v26_uncapped_report,
+):
+    report = v26_uncapped_report
+    before = report.model_dump(mode="json")
+    document = html_report(report)
+    root = HTMLTree(document).root
+    assert_v26_static_html(document, root)
+    assert_v26_html_inventories(root, report)
+    for css_class, cards, count in (
+        ("reading-card paper-card", report.paper_cards, 15),
+        ("reading-card pr-card", report.pr_cards, 25),
+    ):
+        rendered_cards = root.findall(f".//article[@class='{css_class}']")
+        assert len(rendered_cards) == len(cards) == count
+        card_text = "\n".join(visible(card) for card in rendered_cards)
+        for card in cards:
+            assert card.title in card_text
+    text = visible(root.find(".//body"))
+    assert len(report.route_chapters) == 8
+    for route in report.route_chapters:
+        assert route.title in text
+    assert "-TAIL-END." not in visible(v26_html_appendices(root)[0])
+    assert "-TAIL-END." not in visible(v26_html_appendices(root)[2])
+    for item in [*report.appendices.excluded_papers, *report.appendices.excluded_prs]:
+        assert item.source_id not in document and item.title not in document
+    for opener, closer in (("（", "）"), ("(", ")"), ("【", "】"), ("[", "]")):
+        assert opener in text and closer in text
+    assert_balanced_brackets(text)
+    assert report.model_dump(mode="json") == before
+
+
+def assert_v26_pdf_exclusions(text, report):
+    """No excluded identity may escape the JSON-only ledger, regardless of size."""
+    text = compact(text)
+    appendix = report.appendices
+    for item in [*appendix.excluded_papers, *appendix.excluded_prs]:
+        assert compact(item.source_id) not in text and compact(item.title) not in text
+    assert f"初筛排除{len(appendix.excluded_papers)}篇" in text
+    assert f"初筛排除{len(appendix.excluded_prs)}条" in text
+    assert "预筛排除5篇" in text and "预筛排除7条" in text
+    assert "完整排除台账见同任务report.json" in text
+    assert "合计前40条" not in text and "PDF展示前" not in text
+
+
+@pytest.mark.parametrize(
+    ("paper_total", "pr_total"),
+    [
+        (6, 4),
+        (20, 20),
+        (5, 50),
+        (50, 5),
+        (100, 100),
+        (0, 200),
+        (200, 0),
+    ],
+)
+def test_v26_pdf_only_summarizes_small_large_and_asymmetric_exclusion_ledgers(
+    v26_report_factory, paper_total, pr_total, tmp_path, cjk_font
+):
+    reader_class = pytest.importorskip("pypdf").PdfReader
+    report = v26_report_factory(
+        core_papers=2,
+        core_prs=2,
+        secondary_papers=0,
+        secondary_prs=0,
+        excluded_papers=paper_total,
+        excluded_prs=pr_total,
+    )
+    before = report.model_dump(mode="json")
+    path = tmp_path / f"v26-exclusions-{paper_total}-{pr_total}.pdf"
+    assert render_pdf(report, path, font_path=cjk_font) == path
+    reader = reader_class(path)
+    assert reader.pages
+    text = "\n".join(page.extract_text() for page in reader.pages)
+    assert_v26_pdf_exclusions(text, report)
+    assert_balanced_brackets(text)
+    assert report.model_dump(mode="json") == before
+
+
+def v261_pdf_appendix_sections(story):
+    from reportlab.platypus import Paragraph
+
+    indices = [
+        next(
+            index
+            for index, item in enumerate(story)
+            if isinstance(item, Paragraph) and item.getPlainText().startswith(f"附录 {letter}：")
+        )
+        for letter in "ABCD"
+    ]
+    return {
+        letter: story[start:end]
+        for letter, start, end in zip("ABCD", indices, [*indices[1:], len(story)], strict=True)
+    }
+
+
+def assert_v261_pdf_story(story, report):
+    from reportlab.lib.pagesizes import A4
+    from reportlab.platypus import CondPageBreak, Paragraph, Table
+
+    tables = [item for item in story if isinstance(item, Table)]
+    # Measuring Appendix D must leave every original cell ready for build().
+    assert tables and all(
+        isinstance(cell, Paragraph) for table in tables for row in table._cellvalues for cell in row
+    )
+    sections = v261_pdf_appendix_sections(story)
+    appendix = report.appendices
+    for letter, items, headers in (
+        ("A", appendix.secondary_papers, ["编号 / 标题", "出处 / 路线", "一句话要点"]),
+        ("C", appendix.secondary_prs, ["PR", "标题 / 状态", "一句话要点"]),
+    ):
+        table = next(item for item in sections[letter] if isinstance(item, Table))
+        assert [cell.getPlainText() for cell in table._cellvalues[0]] == headers
+        assert table.repeatRows == table.splitByRow == 1
+        assert len(table._cellvalues) == len(items) + 1
+        for row, item in zip(table._cellvalues[1:], items, strict=True):
+            assert len(row) == 3
+            cells = [cell.getPlainText() for cell in row]
+            assert item.title in " ".join(cells)
+            assert item.light_summary.startswith(cells[2].removesuffix("…"))
+            assert 0 < len(cells[2]) <= 180
+            assert item.triage_decision == "supplement"
+            if hasattr(item, "paper_id"):
+                assert item.paper_id in cells[0] and item.venue_or_year in cells[1]
+            else:
+                assert cells[0] == f"{item.repository}#{item.number}" and "开放" in cells[1]
+        section_text = " ".join(
+            cell.getPlainText()
+            for table in sections[letter]
+            if isinstance(table, Table)
+            for row in table._cellvalues
+            for cell in row
+        )
+        for issue in appendix.verification_issues:
+            if issue.source_type == ("paper" if letter == "A" else "pr"):
+                assert issue.source_id in section_text
+                assert issue.stage in section_text and issue.reason in section_text
+
+    provenance = next(item for item in sections["B"] if isinstance(item, Table))
+    core_refs = {
+        ref.ref_id for card in [*report.paper_cards, *report.pr_cards] for ref in card.evidence_refs
+    }
+    assert len(provenance._cellvalues) == len(core_refs) + 1
+    assert {row[0].getPlainText() for row in provenance._cellvalues[1:]} == core_refs
+    provenance_text = " ".join(
+        cell.getPlainText() for row in provenance._cellvalues for cell in row
+    )
+    for item in [*appendix.secondary_papers, *appendix.secondary_prs]:
+        for ref in item.evidence_refs:
+            assert ref.ref_id not in provenance_text
+            assert ref.quote_excerpt.split(":", 1)[0] not in provenance_text
+
+    for card in [*report.paper_cards, *report.pr_cards]:
+        matches = [
+            table for table in tables if card.title in table._cellvalues[0][0].getPlainText()
+        ]
+        assert len(matches) == 1
+        tail = " ".join(cell.getPlainText() for row in matches[0]._cellvalues[1:] for cell in row)
+        assert ("同类合并项：" in tail) is bool(card.merged_companions)
+        for item in card.merged_companions:
+            label = f"{item.repository}#{item.number}" if item.source_type == "pr" else item.title
+            assert tail.count(label) == 1 and item.relation_note in tail
+
+    heading = sections["D"][0]
+    assert heading.getPlainText() == "附录 D：两级漏斗覆盖、弹性预算与交付门禁核查详情"
+    index = story.index(heading)
+    page_break = story[index - 1]
+    assert isinstance(page_break, CondPageBreak)
+    assert 0 < page_break.height <= A4[1] - 106
+    assert [item for item in story[index - 1 :] if isinstance(item, CondPageBreak)] == [page_break]
+    grid = sections["D"][1]
+    assert isinstance(grid, Table)
+    assert [cell.getPlainText() for cell in grid._cellvalues[0]] == ["指标", "数值", "指标", "数值"]
+    assert all(len(row) == 4 for row in grid._cellvalues)
+    assert grid._colWidths == pytest.approx(
+        [(A4[0] - 84) * part / 100 for part in (28, 22, 28, 22)]
+    )
+    metrics = {
+        row[column].getPlainText(): row[column + 1].getPlainText()
+        for row in grid._cellvalues[1:]
+        for column in (0, 2)
+        if row[column].getPlainText()
+    }
+    coverage = appendix.retrieval_coverage_summary
+    assert metrics == {
+        "经典学术": str(coverage.academic_classic_fetched),
+        "近期学术": "7",
+        "顶会录用检索": "2",
+        "CCF-A 精读数": "0",
+        "vLLM 历史": "0",
+        "vLLM 近期": str(coverage.vllm_recent_fetched),
+        "Ascend": "11",
+        "日报语料命中": "13",
+        "全文精读数": str(len(report.paper_cards)),
+        "核查模式": "tiered_full",
+        "全量无上限模式": "是",
+        "核查是否完整": "是",
+        "PR 时间窗（天）": "30",
+        "PR 历史补检": "否",
+        "论文候选总数": str(coverage.paper_candidates_total),
+        "论文预筛排除数": "5",
+        "核心入选论文数": str(coverage.core_papers_total),
+        "核心论文已读数": str(len(report.paper_cards)),
+        "同类合并论文数": "2",
+        "次要参考论文数": str(len(appendix.secondary_papers)),
+        "次要论文已核查数": str(len(appendix.secondary_papers)),
+        "初筛排除论文数": str(len(appendix.excluded_papers)),
+        "PR 候选总数": str(coverage.pr_candidates_total),
+        "PR 预筛排除数": "7",
+        "核心入选 PR 数": str(coverage.core_prs_total),
+        "核心 PR 已成卡数": str(len(report.pr_cards)),
+        "同类合并 PR 数": "2",
+        "次要参考 PR 数": str(len(appendix.secondary_prs)),
+        "次要 PR 已核查数": str(len(appendix.secondary_prs)),
+        "初筛排除 PR 数": str(len(appendix.excluded_prs)),
+        "分配预算（秒）": "900.0",
+        "已用预算（秒）": "123.5",
+        "分配图步骤数": "400",
+        "已用图步骤数": "125",
+        "停止原因": "all_candidates_verified",
+    }
+    checks = next(
+        item
+        for item in sections["D"]
+        if isinstance(item, Table) and item._cellvalues[0][0].getPlainText() == "检查项"
+    )
+    assert len(checks._colWidths) == 3
+    for check in report.delivery_gate.checks:
+        assert any(check.name in row[0].getPlainText() for row in checks._cellvalues[1:])
+    assert any(
+        isinstance(item, Paragraph) and "report.json" in item.getPlainText()
+        for item in sections["D"]
+    )
+    return sections
+
+
+def test_v26_uncapped_pdf_splits_toc_and_keeps_compact_supplements_without_excluded_rows(
+    v26_uncapped_report, capture_pdf, tmp_path, cjk_font
+):
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen.canvas import Canvas
+    from reportlab.platypus import BaseDocTemplate, LongTable, SimpleDocTemplate, Table
+
+    reader_class = pytest.importorskip("pypdf").PdfReader
+    report = v26_uncapped_report
+    before = report.model_dump(mode="json")
+    real_base_build, real_simple_build = BaseDocTemplate.build, SimpleDocTemplate.build
+    story, _ = capture_pdf(report)
+    sections = assert_v261_pdf_story(story, report)
+    tables = [item for item in story if isinstance(item, Table)]
+    toc = next(
+        table for table in tables if table._cellvalues[0][0].getPlainText() == "章节索引 / 路线速览"
+    )
+    assert len(toc._colWidths) == 1
+    assert toc.repeatRows == toc.splitByRow == 1
+    route_rows = [
+        row for row in toc._cellvalues[1:] if re.match(r"^3\.\d+ ", row[0].getPlainText())
+    ]
+    assert len(route_rows) == len(report.route_chapters) == 8
+    assert len(toc._cellvalues) == 1 + 5 + 8
+    for row, route in zip(route_rows, report.route_chapters, strict=True):
+        assert route.title in row[0].getPlainText()
+    # Force a short frame so eight routes exercise actual ReportLab row splitting.
+    measured_toc = deepcopy(toc)
+    canvas = Canvas(BytesIO())
+    measured_toc.wrapOn(canvas, A4[0] - 84, A4[1])
+    pieces = measured_toc.splitOn(canvas, A4[0] - 84, 180)
+    assert len(pieces) == 2
+    split_rows = [
+        " ".join(
+            paragraph.getPlainText()
+            for paragraph in (row[0] if isinstance(row[0], (tuple, list)) else [row[0]])
+        )
+        for piece in pieces
+        for row in piece._cellvalues[1:]
+    ]
+    for route in report.route_chapters:
+        assert sum(route.title in row for row in split_rows) == 1
+    assert all(hasattr(row[0], "getPlainText") for row in toc._cellvalues)
+    provenance = next(item for item in sections["B"] if isinstance(item, Table))
+    assert isinstance(provenance, LongTable) and len(provenance._cellvalues) == 41
+    assert provenance.repeatRows == provenance.splitByRow == 1
+
+    # Restore real export after capture_pdf's pre-build inspection.
+    with (
+        patch.object(BaseDocTemplate, "build", real_base_build),
+        patch.object(SimpleDocTemplate, "build", real_simple_build),
+    ):
+        path = render_pdf(report, tmp_path / "v261-uncapped.pdf", font_path=cjk_font)
+    reader = reader_class(path)
+    text = "\n".join(page.extract_text() for page in reader.pages)
+    extracted = compact(text)
+    for cards, count in ((report.paper_cards, 15), (report.pr_cards, 25)):
+        assert len(cards) == count
+        for card in cards:
+            assert compact(card.title) in extracted
+    for items in (report.appendices.secondary_papers, report.appendices.secondary_prs):
+        assert len(items) == 30
+        for item in items:
+            assert compact(item.title) in extracted
+            assert compact(item.light_summary[:100]) in extracted
+            assert compact(item.light_summary) not in extracted
+    assert "SECONDARY-PAPER-00-TAIL-END." not in extracted
+    assert "SECONDARY-PR-29-TAIL-END." not in extracted
+    assert_v26_pdf_exclusions(text, report)
+    for item in [*report.appendices.secondary_papers, *report.appendices.secondary_prs]:
+        for ref in item.evidence_refs:
+            assert compact(ref.quote_excerpt.split(":", 1)[0]) not in extracted
+    for check in report.delivery_gate.checks:
+        assert check.name in extracted
+    for opener, closer in (("（", "）"), ("(", ")"), ("【", "】"), ("[", "]")):
+        assert opener in text and closer in text
+    assert_balanced_brackets(text)
+    assert report.model_dump(mode="json") == before
+
+
+def test_v261_realistic_pdf_page_budget_and_html_slimness(capture_pdf, tmp_path, cjk_font):
+    from reportlab.platypus import BaseDocTemplate, SimpleDocTemplate
+    from test_markdown_report import make_v261_realistic_report
+
+    reader_class = pytest.importorskip("pypdf").PdfReader
+    report = make_v261_realistic_report()
+    before = report.model_dump(mode="json")
+    appendix = report.appendices
+    assert len(report.paper_cards) == 6 and len(report.pr_cards) == 8
+    assert len(appendix.merged_items) == 4
+    assert len(appendix.secondary_papers) + len(appendix.secondary_prs) == 15
+    assert len(appendix.excluded_papers) + len(appendix.excluded_prs) == 200
+    assert sum(len(card.evidence_refs) for card in [*report.paper_cards, *report.pr_cards]) == 24
+    assert (
+        sum(
+            len(item.evidence_refs)
+            for item in [*appendix.secondary_papers, *appendix.secondary_prs]
+        )
+        == 40
+    )
+    document = html_report(report)
+    root = HTMLTree(document).root
+    assert len(document) <= 150_000
+    assert_v26_static_html(document, root)
+    blocks = assert_v26_html_inventories(root, report)
+    assert len(blocks[1].findall(".//tbody/tr")) == 24
+    for item in [*appendix.excluded_papers, *appendix.excluded_prs]:
+        assert item.source_id not in document and item.title not in document
+    for item in [*appendix.secondary_papers, *appendix.secondary_prs]:
+        for ref in item.evidence_refs:
+            assert ref.quote_excerpt.split(":", 1)[0] not in document
+    assert_balanced_brackets(visible(root.find(".//body")))
+
+    real_base_build, real_simple_build = BaseDocTemplate.build, SimpleDocTemplate.build
+    story, _ = capture_pdf(report)
+    assert_v261_pdf_story(story, report)
+    with (
+        patch.object(BaseDocTemplate, "build", real_base_build),
+        patch.object(SimpleDocTemplate, "build", real_simple_build),
+    ):
+        path = render_pdf(report, tmp_path / "v261-realistic.pdf", font_path=cjk_font)
+    reader = reader_class(path)
+    assert 6 <= len(reader.pages) <= 28
+    text = "\n".join(page.extract_text() for page in reader.pages)
+    extracted = compact(text)
+    assert_v26_pdf_exclusions(text, report)
+    for card in [*report.paper_cards, *report.pr_cards]:
+        assert compact(card.title) in extracted
+    for item in [*appendix.secondary_papers, *appendix.secondary_prs]:
+        assert compact(item.title) in extracted
+        for ref in item.evidence_refs:
+            assert compact(ref.quote_excerpt.split(":", 1)[0]) not in extracted
+    assert "同类合并项：" in extracted
+    assert "核心证据引文溯源目录" in extracted and "report.json" in extracted
+    assert_balanced_brackets(text)
+    assert report.model_dump(mode="json") == before
+
+
+def test_v261_supplementary_rows_keep_safe_links_in_html_and_pdf(v26_report, capture_pdf):
+    from reportlab.platypus import Table
+
+    paper = v26_report.appendices.secondary_papers[0]
+    pr = v26_report.appendices.secondary_prs[0]
+    paper.url = "https://example.test/supplementary-paper"
+    pr.url = "https://example.test/supplementary-pr"
+    before = v26_report.model_dump(mode="json")
+    document = html_report(v26_report)
+    root = HTMLTree(document).root
+    blocks = assert_v26_html_inventories(root, v26_report)
+    story, _ = capture_pdf(v26_report)
+    sections = assert_v261_pdf_story(story, v26_report)
+    for block, letter, item in ((blocks[0], "A", paper), (blocks[2], "C", pr)):
+        rows = block.findall("div/table/tbody/tr")
+        anchors = rows[0].findall(".//a")
+        assert len(anchors) == 1
+        assert anchors[0].get("href") == item.url
+        assert anchors[0].get("target") == "_blank"
+        assert set(anchors[0].get("rel").split()) == {"noopener", "noreferrer"}
+        table = next(flowable for flowable in sections[letter] if isinstance(flowable, Table))
+        assert sum(f'<link href="{item.url}"' in cell.text for cell in table._cellvalues[1]) == 1
+    assert not root.findall(".//script")
+    assert all(not key.lower().startswith("on") for node in root.iter() for key in node.attrib)
+    assert_balanced_brackets(visible(root.find(".//body")))
+    assert v26_report.model_dump(mode="json") == before
+
+
+def test_v261_secondary_ref_namespace_cannot_poison_core_html_or_pdf(v26_report, capture_pdf):
+    from reportlab.platypus import Table
+
+    report = serialize_report_v2(v26_report)
+    appendix = report["appendices"]
+    core = report["paperCards"][0]["evidenceRefs"][0]
+    poison = dict(
+        appendix["secondaryPapers"][0]["evidenceRefs"][0],
+        refId=core["refId"],
+        quoteExcerpt="SECONDARY-NAMESPACE-POISON must never replace core provenance.",
+        sourceUrl="https://example.test/secondary-poison",
+    )
+    appendix["evidenceCatalog"].insert(0, poison)
+    appendix["secondaryPapers"][0]["evidenceRefs"].append(deepcopy(poison))
+    before = deepcopy(report)
+    document = html_report(report)
+    root = HTMLTree(document).root
+    provenance = v26_html_appendices(root)[1]
+    target = provenance.find(f".//tr[@id='ev-{core['refId']}']")
+    assert target is not None
+    marker = core["quoteExcerpt"].split(":", 1)[0]
+    assert marker in visible(target)
+    assert core["sourceId"] in visible(target)
+    assert "SECONDARY-NAMESPACE-POISON" not in document
+    assert "https://example.test/secondary-poison" not in document
+    assert not root.findall(".//script")
+    assert all(not key.lower().startswith("on") for node in root.iter() for key in node.attrib)
+    for item in appendix["secondaryPapers"] + appendix["secondaryPrs"]:
+        for ref in item["evidenceRefs"]:
+            if ref["refId"] != core["refId"]:
+                assert ref["refId"] not in visible(provenance)
+    story, _ = capture_pdf(report)
+    section = v261_pdf_appendix_sections(story)["B"]
+    table = next(item for item in section if isinstance(item, Table))
+    target_rows = [row for row in table._cellvalues[1:] if row[0].getPlainText() == core["refId"]]
+    assert len(target_rows) == 1
+    assert marker in target_rows[0][2].getPlainText()
+    assert "SECONDARY-NAMESPACE-POISON" not in " ".join(
+        cell.getPlainText() for row in table._cellvalues for cell in row
+    )
+    assert "secondary-poison" not in " ".join(
+        cell.text for row in table._cellvalues for cell in row
+    )
+    assert report == before
+
+
+def test_v26_detection_keeps_v25_and_historical_rendering_branches(v25_report, rich_report):
+    v25_before = deepcopy(v25_report)
+    rich_before = rich_report.model_dump(mode="json")
+    assert _v2_context(v25_report)["is_v26"] is False
+    assert _v2_context(rich_report)["is_v26"] is False
+    assert v25_report == v25_before
+    assert rich_report.model_dump(mode="json") == rich_before
+
+
+@pytest.mark.parametrize(
+    ("payload", "nested_key"),
+    [
+        (payload, nested_key)
+        for nested_key in (None, "reportV2", "report_v2")
+        for payload in [
+            None,
+            "invalid",
+            [],
+            {},
+            {"schemaVersion": "research-report-v2"},
+            {"executiveSummary": {}, "routeChapters": []},
+            {"executiveSummary": None, "routeChapters": []},
+            {"executiveSummary": None, "routeChapters": "bad"},
+            {"executiveSummary": {"directAnswer": "x"}},
+            {"executiveSummary": {"directAnswer": "x"}, "routeChapters": "bad"},
+            {"executive_summary": {}, "route_chapters": []},
+            {"executiveSummary": {"unrelated": "x"}, "routeChapters": []},
+            {"routeChapters": [{"routeId": "draft-route"}]},
+        ]
+        if nested_key is not None or payload != {"schemaVersion": "research-report-v2"}
+    ]
+    + [
+        (
+            {"schemaVersion": "research-report-v2", "secondaryPapers": [{"paperId": "secondary"}]},
+            None,
+        ),
+        ({"schemaVersion": "research-report-v2", "executiveSummary": None}, None),
+    ],
+)
+def test_invalid_partial_v2_payloads_are_rejected(payload, nested_key):
+    report = {nested_key: payload} if nested_key else payload
+    before = deepcopy(report)
+    assert _is_v2_payload(payload) is False
+    assert is_v2_report(report) is False
+    assert extract_v2_report(report) is None
+    assert report == before
+
+
+@pytest.mark.parametrize("snake_case", [False, True])
+@pytest.mark.parametrize(
+    "core",
+    [
+        {},
+        {"paperCards": [{"paperId": "draft-paper"}]},
+        {"routeChapters": [], "paperCards": [{"paperId": "draft-paper"}]},
+    ],
+)
+def test_schema_tagged_standalone_minimal_v2_drafts(core, snake_case):
+    report = {"schemaVersion": "research-report-v2", **core}
+    if snake_case:
+        report = _normalize_v2(report)
+    before = deepcopy(report)
+    assert _is_v2_payload(report) is False
+    assert is_v2_report(report) is True
+    assert extract_v2_report(report) == _normalize_v2(report)
+    assert report == before
+
+
+@pytest.mark.parametrize("snake_case", [False, True])
+@pytest.mark.parametrize(
+    "core",
+    [
+        {"routeChapters": [{"routeId": "draft-route"}]},
+        {"paperCards": [{"paperId": "draft-paper"}]},
+        {"prCards": [{"prId": "draft-pr"}]},
+        {"executiveSummary": {"directAnswer": "Draft answer"}},
+        {"executiveSummary": {"keyTakeaways": ["Draft takeaway"]}},
+        {"executiveSummary": {"decisionMatrix": [{"routeId": "draft-route"}]}},
+    ],
+)
+def test_minimal_v2_drafts_require_substantive_core_content(core, snake_case):
+    report = {"executiveSummary": {}, "routeChapters": [], **core}
+    if snake_case:
+        report = _normalize_v2(report)
+    before = deepcopy(report)
+    assert _is_v2_payload(report) is True
+    assert is_v2_report(report) is True
+    assert extract_v2_report(report) == _normalize_v2(report)
+    assert report == before
+
+
+def test_v2_detection_accepts_existing_rendering_fixtures(v2, rich_report, v25_report, v26_report):
+    for report in (v2, rich_report, v25_report, v26_report):
+        before = deepcopy(report)
+        empty_routes = _normalize_v2(report)
+        empty_routes["route_chapters"] = []
+        serialized = serialize_report_v2(report) if isinstance(report, ResearchReportV2) else report
+        for payload in (report, serialized, empty_routes):
+            assert _is_v2_payload(payload) is True
+            assert is_v2_report(payload) is True
+            assert extract_v2_report(payload) is not None
+        assert report == before
+
+
+@pytest.mark.parametrize("reverse_fields", [False, True])
+@pytest.mark.parametrize(
+    ("camel_state", "snake_state", "expected"),
+    [
+        ("valid", "valid", "camel answer"),
+        ("valid", "empty", "camel answer"),
+        ("valid", "null", "camel answer"),
+        ("empty", "valid", "snake answer"),
+        ("partial", "valid", "snake answer"),
+        ("null", "valid", "snake answer"),
+        ("invalid", "valid", "snake answer"),
+        ("empty", "partial", None),
+    ],
+)
+def test_nested_v2_aliases_select_valid_payload_deterministically(
+    camel_state, snake_state, expected, reverse_fields
+):
+    invalid = {
+        "empty": {},
+        "partial": {"schemaVersion": "research-report-v2"},
+        "null": None,
+        "invalid": "bad",
+    }
+    report = {
+        key: {"executiveSummary": {"directAnswer": answer}, "routeChapters": []}
+        if state == "valid"
+        else invalid[state]
+        for key, state, answer in (
+            ("reportV2", camel_state, "camel answer"),
+            ("report_v2", snake_state, "snake answer"),
+        )
+    }
+    if reverse_fields:
+        report = dict(reversed(report.items()))
+    # Invalid nested payloads must not be mistaken for this outer V2-like draft.
+    report.update(executiveSummary={"directAnswer": "outer answer"}, routeChapters=[])
+    before = deepcopy(report)
+    assert is_v2_report(report) is (expected is not None)
+    data = extract_v2_report(report)
+    if expected is None:
+        assert data is None
+    else:
+        assert data["executive_summary"]["direct_answer"] == expected
+        assert expected in html_report(report)
+        data["executive_summary"]["direct_answer"] = "Detached mutation"
+    assert report == before
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"schemaVersion": "research-report-v2"},
+        {"executiveSummary": {}, "routeChapters": []},
+        {"executiveSummary": None, "routeChapters": "bad"},
+        {"executiveSummary": {"directAnswer": "x"}},
+    ],
+)
+def test_invalid_nested_v2_preserves_legacy_html(legacy_report, payload):
+    expected = html_report(legacy_report)
+    report = {**deepcopy(legacy_report), "reportV2": payload}
+    before = deepcopy(report)
+    assert html_report(report) == expected
+    assert report == before
+
+
+@pytest.mark.parametrize("camel_value", [30, None, "bad"])
+def test_normalize_v2_camel_aliases_win_regardless_of_insertion_order(camel_value):
+    fields = {"requestedDays": camel_value, "requested_days": 14}
+    expected = {"requested_days": camel_value}
+    for report in (fields, dict(reversed(fields.items()))):
+        before = deepcopy(report)
+        assert _normalize_v2(report) == expected
+        assert report == before
+    nested = {"reportV2": fields, "report_v2": {"requestedDays": 7}}
+    for report in (nested, dict(reversed(nested.items()))):
+        before = deepcopy(report)
+        assert _normalize_v2(report) == {"report_v2": expected}
+        assert report == before

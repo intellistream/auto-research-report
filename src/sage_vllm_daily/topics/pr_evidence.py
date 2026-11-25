@@ -5,6 +5,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from textwrap import wrap
@@ -12,7 +13,279 @@ from threading import Lock
 
 import httpx
 
-from .report_schema import QueryPlan
+from sage_vllm_daily.retrieval.candidate_policy import SIGNALS
+
+from .report_schema import ExcludedEvidenceItem, QueryPlan
+
+_NON_RUNTIME_TITLE = re.compile(
+    r"^\s*(?:\[(?:docs?|documentation|ci(?:/cd)?|tests?|testing|chore|lint|style|build|"
+    r"release|typing|types?|sync|cleanup|misc|infra|deps?|revert|benchmark/ci|hotfix/ci)\]"
+    r"|(?:docs?|ci|tests?|chore|style|lint|build|release|typing|deps?|revert)(?:\([^)]*\))?:"
+    r"|merge (?:branch|main|upstream|pull request)\b|revert\b"
+    r"|update (?:pre-commit|ruff|mypy|pytest|github actions|workflow|dockerfile|readme|changelog|docs)\b)",
+    re.I,
+)
+_MAINTENANCE_TITLE = re.compile(
+    r"\b(?:fix(?:es)?\s+typos?|typo\s+fix|update\s+readme|update\s+docs?|docstring|"
+    r"format(?:ting)?\s+only|add\s+unit\s+tests?\s+only|enable\s+ruff|pre-commit)\b",
+    re.I,
+)
+_NON_RUNTIME_LABELS = {
+    "documentation",
+    "docs",
+    "ci",
+    "chore",
+    "dependencies",
+    "style",
+    "lint",
+    "typing",
+}
+_MECHANISMS = (
+    ("调度", "scheduler scheduling schedule"),
+    ("预填充", "prefill chunked"),
+    ("缓存", "cache caching kv"),
+    ("执行图", "graph replay"),
+    ("并行", "parallel distributed"),
+    ("量化", "quantization quantized"),
+    ("推测", "speculative speculation"),
+    ("内存", "memory allocation"),
+    ("批处理", "batch batching"),
+    ("解码", "decode decoding"),
+)
+_QUERY_STOP = set(
+    "a an the and or for to of in on with how what does is are vllm ascend "
+    "llm model models support optimization optimize implementation research "
+    "paper papers pr prs recent historical history evolution upstream baseline existing".split()
+)
+_GENERIC_REPO_WORDS = frozenset(
+    "scheduler scheduling schedule prefill decode decoding cache caching kv batch batching "
+    "memory kernel kernels attention graph graphs parallel parallelism token tokens latency "
+    "throughput serving runtime engine worker runner async dynamic mixed offload quantization "
+    "quantized routing moe perf performance system request requests layer layers weight weights "
+    "tensor device npu gpu cuda triton flash v1 v0 ascend vllm model models config api server "
+    "client chunk speculative disaggregated distributed allocation replay optimization optimize "
+    "support enable fix add update improve inference".split()
+)
+_CHINESE_TOPIC_PHRASES = {
+    "分块预填充": "chunked prefill",
+    "分块预填充调度": "chunked prefill",
+    "缓存迁移": "cache migration",
+    "前缀缓存": "prefix caching",
+    "令牌预算": "token budget",
+    "推测解码": "speculative decoding",
+    "预填充分离": "disaggregated prefill",
+    "分页注意力": "paged attention",
+    "连续批处理": "continuous batching",
+    "混合批处理": "mixed batch",
+    "执行图": "graph replay",
+    "准入控制": "admission control",
+    "公平性": "fairness",
+    "饥饿": "starvation",
+    "驱逐": "eviction",
+}
+
+
+@dataclass
+class _TopicMatcher:
+    phrases: set[tuple[str, str]] = field(default_factory=set)
+    specific_tokens: set[str] = field(default_factory=set)
+    all_words: set[str] = field(default_factory=set)
+    chinese_terms: set[str] = field(default_factory=set)
+    chinese_aliases: set[str] = field(default_factory=set)
+
+
+def _topic_values(query, query_plan, tracks):
+    values = [query]
+    for track in tracks:
+        value = (
+            query_plan.get(track, [])
+            if isinstance(query_plan, dict)
+            else getattr(query_plan, track, [])
+        )
+        values.extend([value] if isinstance(value, str) else value)
+    return values
+
+
+def _topic_words(text):
+    return set(re.findall(r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*", text.casefold()))
+
+
+def _extract_topic_matcher(query="", query_plan=None):
+    """Use only the user topic and PR tracks, never planner background prose."""
+    matcher = _TopicMatcher()
+    values = _topic_values(
+        query, query_plan, ("vllm_recent_queries", "vllm_historical_queries", "ascend_queries")
+    )
+    for value in values:
+        value = re.sub(r"\b(?:repo|is|sort|in|updated|created|merged):\S+", " ", value)
+        words = [
+            w
+            for w in re.findall(r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*", value.casefold())
+            if w not in _QUERY_STOP
+        ]
+        matcher.all_words.update(words)
+        matcher.phrases.update(zip(words, words[1:]))
+    matcher.specific_tokens = matcher.all_words - _GENERIC_REPO_WORDS
+    # Standalone Chinese mechanism names are broad only when the request has no
+    # sharper English mechanism. Do not turn an explicit phrase into singleton ORs.
+    if not matcher.phrases and not matcher.specific_tokens:
+        for chinese, english in _MECHANISMS:
+            if chinese in query:
+                matcher.chinese_terms.add(chinese)
+                matcher.chinese_aliases.update(english.split())
+                matcher.all_words.update(english.split())
+    for chinese, english in _CHINESE_TOPIC_PHRASES.items():
+        if chinese in query:
+            matcher.chinese_terms.add(chinese)
+            words = english.split()
+            matcher.phrases.update(zip(words, words[1:]))
+            matcher.all_words.update(words)
+            matcher.specific_tokens.update(set(words) - _GENERIC_REPO_WORDS)
+    return matcher
+
+
+def _topic_mechanism_hit(title, labels, body, matcher):
+    title_text = (title + " " + " ".join(labels)).casefold()
+    head_text = (title_text + " " + body[:1000]).casefold()
+    title_words, head_words = _topic_words(title_text), _topic_words(head_text)
+    for first, second in matcher.phrases:
+        if {first, second} <= title_words or any(
+            re.search(
+                r"(?<!\w)" + re.escape(separator.join((first, second))) + r"(?!\w)", head_text
+            )
+            for separator in (" ", "_", "-")
+        ):
+            return True
+    if any(term in head_text for term in matcher.chinese_terms):
+        return True
+    if matcher.chinese_aliases & head_words or matcher.specific_tokens & head_words:
+        return True
+    if not matcher.phrases and not matcher.specific_tokens:
+        title_hits = matcher.all_words & title_words
+        head_hits = matcher.all_words & head_words
+        if len(matcher.all_words) >= 2:
+            return len(title_hits) >= 2 or bool(title_hits) and len(head_hits) >= 2
+        return len(matcher.all_words) == 1 and bool(head_hits)
+    return False
+
+
+def _mechanism_terms(query="", query_plan=None):
+    """Focused academic terms; PR filtering uses the stricter topic matcher."""
+    values = _topic_values(
+        query,
+        query_plan,
+        ("academic_classic_queries", "academic_recent_queries", "accepted_venue_queries"),
+    )
+    text = " ".join(str(v) for v in values).casefold()
+    terms = _topic_words(text) - _QUERY_STOP - _GENERIC_REPO_WORDS
+    for chinese, _ in _MECHANISMS:
+        if chinese in query:
+            terms.add(chinese)
+    terms.update(
+        " ".join(pair)
+        for value in values
+        for pair in zip(value.casefold().split(), value.casefold().split()[1:])
+        if not set(pair) & _QUERY_STOP
+    )
+    return terms
+
+
+def _mechanism_overlap(text, terms):
+    text = text.casefold()
+    return any(
+        term in text
+        if re.search(r"[\u4e00-\u9fff]", term)
+        else re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", text)
+        for term in terms
+    )
+
+
+def prefilter_pr_candidates(pull_requests, *, query="", query_plan=None):
+    """Screen search metadata only; never fetch details or call a model."""
+    matcher = _extract_topic_matcher(query, query_plan)
+    has_topic = bool(matcher.phrases or matcher.specific_tokens or matcher.all_words)
+    context = " ".join(
+        _topic_values(
+            query, query_plan, ("vllm_recent_queries", "vllm_historical_queries", "ascend_queries")
+        )
+    )
+    surviving, excluded = [], []
+    for row in {row["id"]: row for row in pull_requests}.values():
+        title = str(row.get("title") or "")
+        labels = [
+            str(v.get("name", "") if isinstance(v, dict) else v).casefold()
+            for v in row.get("labels") or []
+        ]
+        body = str(row.get("body") or row.get("summary") or row.get("excerpt") or "")
+        topic_hit = _topic_mechanism_hit(title, labels, body, matcher)
+        title_hit = _topic_mechanism_hit(title, [], "", matcher)
+        signal = any(
+            re.search(pattern, title + " " + " ".join(labels), re.I)
+            for _, pattern in SIGNALS.values()
+        )
+        reason = None
+        dependency_bump = re.match(r"^\s*bump\b", title, re.I) and (
+            not signal or re.search(r"\b(?:version|dependenc(?:y|ies)|requirements)\b", title, re.I)
+        )
+        if _NON_RUNTIME_TITLE.search(title) or _MAINTENANCE_TITLE.search(title) or dependency_bump:
+            reason = "标题明确属于文档、测试、构建或日常维护。"
+        elif set(labels) & _NON_RUNTIME_LABELS and not signal and not title_hit:
+            reason = "维护类标签且标题没有运行机制信号。"
+        files = row.get("changedFiles")
+        if reason is None and isinstance(files, list) and files:
+            paths = [
+                v.get("filename") or v.get("path") or "" if isinstance(v, dict) else str(v)
+                for v in files
+            ]
+            maintenance_only = all(
+                re.search(
+                    r"^(?:docs/|\.github/|tests/|benchmarks/ci/)|\.(?:md|rst|txt|yml|yaml|toml)$",
+                    p,
+                    re.I,
+                )
+                for p in paths
+            )
+            explicit_fix = (
+                re.search(SIGNALS["explicit_performance"][1] + r"|\bbenchmark\w*\b", title, re.I)
+                or title_hit
+                or (signal and re.search(r"\b(?:fix|restore|repair)\b", title, re.I))
+            )
+            if maintenance_only and not explicit_fix:
+                reason = "现有文件列表全部属于非运行路径。"
+        if reason is None and has_topic:
+            if (
+                re.search(
+                    r"^\s*\[(?:new\s+)?model\]|\badd\b.*\bmodel support\b|^support\s+[\w./-]+(?:\s+models?)?\s*$",
+                    title,
+                    re.I,
+                )
+                and not title_hit
+            ):
+                reason = "仅新增模型支持，未涉及目标机制。"
+            hardware = re.match(r"^\s*\[(rocm|tpu|xpu|cpu|neuron|hpu)\]", title, re.I)
+            if hardware and hardware[1].casefold() not in context.casefold() and not title_hit:
+                reason = "仅涉及未请求的硬件平台，未体现跨平台机制。"
+            if reason is None and not topic_hit:
+                reason = "标题与摘要未命中当前调研主题的核心机制。"
+        elif reason is None and not signal:
+            reason = "题名与标签无运行机制信号。"
+        if reason:
+            excluded.append(
+                ExcludedEvidenceItem(
+                    source_id=row["id"],
+                    source_type="pr",
+                    title=title,
+                    url=row.get("url"),
+                    repository=row.get("repository"),
+                    number=row.get("number"),
+                    reason_code="deterministic_prefilter",
+                    reason=reason,
+                )
+            )
+        else:
+            surviving.append(row)
+    return surviving, excluded
+
 
 PR_EXCERPT_LIMIT = 2600
 _NON_PROSE = re.compile(
@@ -307,52 +580,165 @@ _CORE_LOCK = Lock()
 _PR_REPOSITORIES = {"vllm-project/vllm", "vllm-project/vllm-ascend"}
 
 
-def _core_json(client, url, token, deadline):
-    """A client-scoped, thread-safe budget also covers repeated supplement rounds."""
-    with _CORE_LOCK:
-        state = getattr(client, "_pr_core_budget", None)
-        if state is None:
-            state = {"calls": 0, "seen": set(), "blocked": False}
-            client._pr_core_budget = state
-        if (
-            state["blocked"]
-            or state["calls"] >= (20 if token else 8)
-            or url in state["seen"]
-            or (deadline is not None and deadline.remaining <= 0)
-        ):
-            return None
-        state["calls"] += 1
-        state["seen"].add(url)
-    seconds = min(10, deadline.remaining) if deadline is not None else 10
-    if seconds <= 0:
-        return None
-    headers = {"Accept": "application/vnd.github+json"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    expires = time.monotonic() + seconds
-    try:
-        with client.stream(
-            "GET", url, headers=headers, timeout=seconds, follow_redirects=False
-        ) as response:
-            if (
-                response.status_code in {403, 429}
-                or response.headers.get("X-RateLimit-Remaining") == "0"
-            ):
-                with _CORE_LOCK:
-                    state["blocked"] = True
-            response.raise_for_status()
-            raw = bytearray()
-            for chunk in response.iter_bytes(chunk_size=65536):
+def _github_budget(client, token):
+    state = getattr(client, "_pr_evidence_budget", None)
+    if state is None:
+        ceiling = 5000 if token else 60
+        state = {
+            "calls": 0,
+            "seen": set(),
+            "in_flight": set(),
+            "remaining": ceiling,
+            "ceiling": ceiling,
+            "reset_at": time.time() + 3600,
+            "rateLimited": False,
+            "headers_seen": False,
+            "has_next": {},
+        }
+        client._pr_evidence_budget = state
+        client._pr_core_budget = state  # Existing callers inspect this alias.
+    return state
+
+
+def _core_json(
+    client,
+    url,
+    token,
+    deadline,
+    *,
+    max_calls: int | None = None,
+    cancel_event=None,
+    on_progress=None,
+):
+    """Reserve actual GitHub quota; only successful/permanent responses enter seen."""
+    from .paper_search import _retry_after_seconds, _wait_with_heartbeat
+    from .verification import ResearchDeadline
+
+    for attempt in range(2):
+        while True:
+            with _CORE_LOCK:
+                state = _github_budget(client, token)
+                now = time.time()
+                if now >= state["reset_at"]:
+                    state.update(
+                        remaining=state["ceiling"],
+                        reset_at=now + 3600,
+                        rateLimited=False,
+                        headers_seen=False,
+                    )
                 if (
-                    len(raw) + len(chunk) > 2_000_000
-                    or time.monotonic() >= expires
+                    url in state["seen"]
+                    or url in state["in_flight"]
+                    or (max_calls is not None and state["calls"] >= max(0, max_calls))
+                    or (cancel_event is not None and cancel_event.is_set())
                     or (deadline is not None and deadline.remaining <= 0)
                 ):
                     return None
-                raw.extend(chunk)
-        return json.loads(raw)
-    except (httpx.HTTPError, ValueError, OSError):
-        return None
+                wait = max(0.0, state["reset_at"] - now) if state["remaining"] <= 0 else 0.0
+                if not wait:
+                    state["calls"] += 1
+                    state["remaining"] -= 1
+                    state["in_flight"].add(url)
+                    break
+                state["rateLimited"] = True
+                reset_at = state["reset_at"]
+            if wait > 60 or deadline is None or wait + 1 >= deadline.remaining:
+                return None
+            try:
+                _wait_with_heartbeat(
+                    wait,
+                    deadline,
+                    cancel_event=cancel_event,
+                    on_progress=on_progress,
+                    waiting_for="github_rate_limit",
+                )
+            except ResearchDeadline:
+                return None
+            with _CORE_LOCK:
+                # A completed wait also works with deterministic test clocks.
+                if state["reset_at"] == reset_at:
+                    state.update(
+                        remaining=state["ceiling"], reset_at=time.time() + 3600, rateLimited=False
+                    )
+                    state["headers_seen"] = False
+        seconds = min(10, deadline.remaining) if deadline is not None else 10
+        headers = {"Accept": "application/vnd.github+json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        expires = time.monotonic() + seconds
+        retry = False
+        try:
+            with client.stream(
+                "GET", url, headers=headers, timeout=seconds, follow_redirects=False
+            ) as response:
+                remaining = response.headers.get("X-RateLimit-Remaining")
+                reset = response.headers.get("X-RateLimit-Reset")
+                retry_after = response.headers.get("Retry-After")
+                limited = response.status_code in {403, 429} and (
+                    remaining is not None
+                    or reset is not None
+                    or retry_after is not None
+                    or response.status_code == 429
+                )
+                with _CORE_LOCK:
+                    ceiling = response.headers.get("X-RateLimit-Limit")
+                    if ceiling and ceiling.isdigit():
+                        state["ceiling"] = int(ceiling)
+                    if remaining is not None and remaining.isdigit():
+                        available = max(0, int(remaining) - max(0, len(state["in_flight"]) - 1))
+                        state["remaining"] = (
+                            min(state["remaining"], available)
+                            if state["headers_seen"]
+                            else available
+                        )
+                        state["headers_seen"] = True
+                    if reset and reset.isdigit():
+                        state["reset_at"] = float(reset)
+                    if limited:
+                        state["remaining"] = 0
+                        if retry_after is not None:
+                            retry_at = time.time() + _retry_after_seconds(retry_after, 60.0)
+                            state["reset_at"] = (
+                                max(state["reset_at"], retry_at)
+                                if reset and reset.isdigit()
+                                else retry_at
+                            )
+                    if state["remaining"] == 0:
+                        state["rateLimited"] = True
+                    state["has_next"][url] = bool(
+                        re.search(r'rel="next"', response.headers.get("Link", ""))
+                    )
+                    if response.status_code in {404, 410}:
+                        state["seen"].add(url)
+                if limited:
+                    retry = attempt == 0
+                else:
+                    response.raise_for_status()
+                    raw = bytearray()
+                    for chunk in response.iter_bytes(chunk_size=65536):
+                        if (
+                            len(raw) + len(chunk) > 2_000_000
+                            or time.monotonic() >= expires
+                            or (deadline is not None and deadline.remaining <= 0)
+                            or (cancel_event is not None and cancel_event.is_set())
+                        ):
+                            return None
+                        raw.extend(chunk)
+                    result = json.loads(raw)
+                    with _CORE_LOCK:
+                        state["seen"].add(url)
+                    return result
+        except (httpx.HTTPError, ValueError, OSError):
+            return None
+        finally:
+            with _CORE_LOCK:
+                state["in_flight"].discard(url)
+        if not retry:
+            return None
+    return None
+
+
+_github_json = _core_json
 
 
 def _safe_cues(patch: str) -> list[str]:
@@ -372,6 +758,9 @@ def enrich_pr_evidence(
     deadline=None,
     fetch_comments: bool = True,
     max_files: int = 20,
+    max_calls: int | None = None,
+    cancel_event=None,
+    on_progress=None,
 ) -> dict:
     """Fetch bounded core-API clues. Optional enrichment never prevents retrieval."""
     result = dict(pr)
@@ -381,11 +770,39 @@ def enrich_pr_evidence(
             return result
         if deadline is not None and deadline.remaining <= 0:
             return result
-        max_files = max(1, min(100, int(max_files)))
+        max_files = max(1, int(max_files))
+        page_size = min(100, max_files)
         base = f"https://api.github.com/repos/{repository}"
-        files = _core_json(
-            client, f"{base}/pulls/{number}/files?per_page={max_files}", token, deadline
-        )
+        options = dict(max_calls=max_calls, cancel_event=cancel_event, on_progress=on_progress)
+        files, page, files_truncated = [], 1, False
+        while len(files) < max_files:
+            url = f"{base}/pulls/{number}/files?per_page={page_size}"
+            if page > 1:
+                url += f"&page={page}"
+            rows = _core_json(client, url, token, deadline, **options)
+            if not isinstance(rows, list):
+                files_truncated = True
+                break
+            known = {item.get("filename") for item in files if isinstance(item, dict)}
+            if rows and all(
+                isinstance(item, dict) and item.get("filename") in known for item in rows
+            ):
+                files_truncated = True
+                break
+            files.extend(rows[: max_files - len(files)])
+            state = getattr(client, "_pr_evidence_budget", {})
+            has_next = state.get("has_next", {}).get(url, False)
+            total_files = pr.get("changed_files")
+            files_truncated = (
+                has_next
+                or len(rows) >= page_size
+                or (type(total_files) is int and total_files > len(files))
+            )
+            if len(rows) < page_size and not has_next:
+                break
+            page += 1
+        result["filesTruncated"] = files_truncated
+        result["commentsTruncated"] = pr.get("comments") != 0
         if isinstance(files, list):
             stats, cues = [], []
             for item in files[:max_files]:
@@ -422,7 +839,16 @@ def enrich_pr_evidence(
             pr.get("body") or pr.get("summary", "")
         ):
             comments = _core_json(
-                client, f"{base}/issues/{number}/comments?per_page=5", token, deadline
+                client, f"{base}/issues/{number}/comments?per_page=5", token, deadline, **options
+            )
+            comment_url = f"{base}/issues/{number}/comments?per_page=5"
+            state = getattr(client, "_pr_evidence_budget", {})
+            total_comments = pr.get("comments")
+            result["commentsTruncated"] = (
+                not isinstance(comments, list)
+                or len(comments) >= 5
+                or state.get("has_next", {}).get(comment_url, False)
+                or (type(total_comments) is int and total_comments > len(comments))
             )
             highlights = []
             if isinstance(comments, list):
@@ -467,9 +893,24 @@ def enrich_pr_evidence(
                     "GitHub PR 说明", "GitHub PR 元数据与本地日报摘要"
                 )
     except Exception:
-        # External, optional input must not take down the primary evidence path.
-        return result
+        # Optional enrichment preserves the original PR and corpus evidence.
+        pass
+    state = getattr(client, "_pr_evidence_budget", {})
+    if state.get("rateLimited"):
+        result.update(rateLimited=True, resetAt=state.get("reset_at"))
+    if on_progress is not None:
+        on_progress(
+            {
+                "stage": "enriching_prs",
+                "prId": pr.get("id"),
+                "filesFetched": len(result.get("fileStats", [])),
+                "rateLimited": bool(result.get("rateLimited")),
+            }
+        )
     return result
+
+
+enrich_pull_request_evidence = enrich_pr_evidence
 
 
 def _signal_time(value):
@@ -501,7 +942,103 @@ def _feature_words(text):
     }
 
 
-def infer_ascend_signals(pr: dict, *, ascend_prs: Sequence[dict] = ()) -> dict:
+_MODEL_FAMILIES = frozenset({"qwen", "llama", "deepseek", "mistral", "gemma"})
+_VLLM_EXPLICIT_LINK_RE = re.compile(r"vllm-project/vllm(?:/pull/|#)(\d+)(?!\d)", re.I)
+_VLLM_WORD_RE = re.compile(r"\bvllm\b", re.I)
+_HASH_NUM_RE = re.compile(r"(?<!\w)#(\d+)(?!\d)")
+_ROCM_PATTERN = re.compile(
+    r"(?<![a-z])(?:rocm|hip(?:Malloc|Memcpy|Stream|Graph|Event|LaunchKernel)?|gfx\d+[a-z0-9]*|aiter)(?![a-z])",
+    re.I,
+)
+_CUDA_PATTERN = re.compile(
+    r"flash_?infer|flash_?attn|cutlass|cublas|marlin|machete|nvfp4|nvidia|cuda(?:[ _-]?graphs?|Malloc|Memcpy|Stream|Event)?|torch\.cuda|triton[ _/-]cuda",
+    re.I,
+)
+_ENV_NOTE_PATTERN = re.compile(
+    r"environment\s+note|tests?\s+ran\s+(?:inside|in|on)|tested\s+(?:in|on)|"
+    r"\b(?:docker|container|image|CI|runner)\b|vllm-openai-(?:rocm|cuda)",
+    re.I,
+)
+_DEP_PATTERN = re.compile(
+    r"\b(?:kernels?|ops?|operators?|backends?|cutlass|cublas|flash_?infer|"
+    r"flash_?attn|hipMalloc|hipMemcpy|hipLaunchKernel|cudaMalloc|cudaMemcpy)\b|"
+    r"torch\.cuda|cuda[ _-]?graphs?|"
+    r"(?:requires?|depends?\s+on|implements?|calls?|uses?)\s+(?:the\s+)?(?:CUDA|ROCm|HIP)\b",
+    re.I,
+)
+_PORT_RE = re.compile(r"\b(?:port|ported|porting)\b|适配|移植", re.I)
+_NO_PORT_RE = re.compile(
+    r"\b(?:no|not|without)\b[^.;\n]{0,30}\b(?:port|ported|porting)\b|尚未.{0,12}(?:适配|移植)|未(?:适配|移植)",
+    re.I,
+)
+
+
+class AscendSignalIndex:
+    """Reuse upstream references and title features across an entire PR collection."""
+
+    def __init__(self):
+        self.by_vllm_number: dict[int, dict] = {}
+        self.entries: list[tuple[int, dict, frozenset[str]]] = []
+        self.by_feature: dict[str, list[int]] = {}
+
+    def match_peer(
+        self, number: int | None, features: frozenset[str]
+    ) -> tuple[dict | None, str | None]:
+        if number is not None and int(number) in self.by_vllm_number:
+            return self.by_vllm_number[int(number)], "explicit"
+        query_words = features - _MODEL_FAMILIES
+        if not query_words:
+            return None, None
+        candidate_indices = {
+            index for word in query_words for index in self.by_feature.get(word, ())
+        }
+        for index in sorted(candidate_indices):
+            _, candidate, peer_features = self.entries[index]
+            overlap = features & peer_features
+            distinctive = (
+                len(features) == 1
+                and overlap == features
+                and len(next(iter(features))) >= 5
+                and not features & _MODEL_FAMILIES
+            )
+            if overlap - _MODEL_FAMILIES and (
+                distinctive or (len(overlap) >= 2 and len(overlap) / max(1, len(features)) >= 0.6)
+            ):
+                return candidate, "heuristic"
+        return None, None
+
+
+def build_ascend_signal_index(ascend_prs) -> AscendSignalIndex:
+    result = AscendSignalIndex()
+    for candidate in ascend_prs:
+        if (
+            candidate.get("repository") != "vllm-project/vllm-ascend"
+            or type(candidate.get("number")) is not int
+        ):
+            continue
+        text = " ".join(
+            str(candidate.get(key) or "")
+            for key in ("title", "body", "summary", "dailyCorpusSummary")
+        )
+        numbers = _VLLM_EXPLICIT_LINK_RE.findall(text)
+        if _VLLM_WORD_RE.search(text):
+            numbers.extend(_HASH_NUM_RE.findall(text))
+        for number in numbers:
+            result.by_vllm_number.setdefault(int(number), candidate)
+        index = len(result.entries)
+        features = frozenset(_feature_words(str(candidate.get("title") or "")))
+        result.entries.append((index, candidate, features))
+        for word in features - _MODEL_FAMILIES:
+            result.by_feature.setdefault(word, []).append(index)
+    return result
+
+
+def infer_ascend_signals(
+    pr: dict,
+    ascend_prs: Sequence[dict] | AscendSignalIndex = (),
+    *,
+    ascend_index: AscendSignalIndex | None = None,
+) -> dict:
     """Conservative applicability signals; portability is not hardware validation."""
     repository = pr.get("repository", "")
     title = str(pr.get("title") or "")
@@ -561,53 +1098,16 @@ def infer_ascend_signals(pr: dict, *, ascend_prs: Sequence[dict] = ()) -> dict:
             + ("；" + ", ".join(backends) if backends else ""),
         }
     # Explicit references may occur anywhere; heuristic matches use titles only.
-    features = _feature_words(title)
-    model_families = {"qwen", "llama", "deepseek", "mistral", "gemma"}
-    peer = None
-    match_strength = None
-    for candidate in ascend_prs:
-        if (
-            candidate.get("repository") != "vllm-project/vllm-ascend"
-            or type(candidate.get("number")) is not int
-        ):
-            continue
-        text = " ".join(
-            str(candidate.get(key) or "")
-            for key in ("title", "body", "summary", "dailyCorpusSummary")
+    if ascend_index is None:
+        ascend_index = (
+            ascend_prs
+            if isinstance(ascend_prs, AscendSignalIndex)
+            else build_ascend_signal_index(ascend_prs)
         )
-        number = pr.get("number")
-        linked = number is not None and (
-            re.search(rf"vllm-project/vllm(?:/pull/|#){re.escape(str(number))}(?!\d)", text, re.I)
-            or (
-                re.search(r"\bvllm\b", text, re.I)
-                and re.search(rf"(?<!\w)#{re.escape(str(number))}(?!\d)", text)
-            )
-        )
-        if linked:
-            peer, match_strength = candidate, "explicit"
-            break
-        overlap = features & _feature_words(str(candidate.get("title") or ""))
-        distinctive = (
-            len(features) == 1
-            and overlap == features
-            and len(next(iter(features))) >= 5
-            and not features & model_families
-        )
-        if (
-            peer is None
-            and overlap - model_families
-            and (distinctive or (len(overlap) >= 2 and len(overlap) / max(1, len(features)) >= 0.6))
-        ):
-            peer, match_strength = candidate, "heuristic"
-    rocm_pattern = re.compile(
-        r"(?<![a-z])(?:rocm|hip(?:Malloc|Memcpy|Stream|Graph|Event|LaunchKernel)?|gfx\d+[a-z0-9]*|aiter)(?![a-z])",
-        re.I,
+    peer, match_strength = ascend_index.match_peer(
+        pr.get("number"), frozenset(_feature_words(title))
     )
-    rocm_files = [path for path in files if rocm_pattern.search(path)]
-    cuda_pattern = re.compile(
-        r"flash_?infer|flash_?attn|cutlass|cublas|marlin|machete|nvfp4|nvidia|cuda(?:[ _-]?graphs?|Malloc|Memcpy|Stream|Event)?|torch\.cuda|triton[ _/-]cuda",
-        re.I,
-    )
+    rocm_files = [path for path in files if _ROCM_PATTERN.search(path)]
     cuda_files = [
         path
         for path in files
@@ -615,7 +1115,7 @@ def infer_ascend_signals(pr: dict, *, ascend_prs: Sequence[dict] = ()) -> dict:
         and (
             (path.startswith("csrc/") and not path.startswith("csrc/cpu/"))
             or path.endswith((".cu", ".cuh"))
-            or cuda_pattern.search(path)
+            or _CUDA_PATTERN.search(path)
         )
     ]
     portable_prefixes = (
@@ -642,25 +1142,13 @@ def infer_ascend_signals(pr: dict, *, ascend_prs: Sequence[dict] = ()) -> dict:
         and not rocm_files
         and all(path in framework for path in implementation)
     ):
-        environment_note = re.compile(
-            r"environment\s+note|tests?\s+ran\s+(?:inside|in|on)|tested\s+(?:in|on)|"
-            r"\b(?:docker|container|image|CI|runner)\b|vllm-openai-(?:rocm|cuda)",
-            re.I,
-        )
-        dependency = re.compile(
-            r"\b(?:kernels?|ops?|operators?|backends?|cutlass|cublas|flash_?infer|"
-            r"flash_?attn|hipMalloc|hipMemcpy|hipLaunchKernel|cudaMalloc|cudaMemcpy)\b|"
-            r"torch\.cuda|cuda[ _-]?graphs?|"
-            r"(?:requires?|depends?\s+on|implements?|calls?|uses?)\s+(?:the\s+)?(?:CUDA|ROCm|HIP)\b",
-            re.I,
-        )
         body = "\n".join(
             line
             for line in body.splitlines()
-            if not environment_note.search(line) or dependency.search(line)
+            if not _ENV_NOTE_PATTERN.search(line) or _DEP_PATTERN.search(line)
         )
-    rocm_body = list(dict.fromkeys(match.group() for match in rocm_pattern.finditer(body)))[:6]
-    cuda_body = list(dict.fromkeys(match.group() for match in cuda_pattern.finditer(body)))[:6]
+    rocm_body = list(dict.fromkeys(match.group() for match in _ROCM_PATTERN.finditer(body)))[:6]
+    cuda_body = list(dict.fromkeys(match.group() for match in _CUDA_PATTERN.finditer(body)))[:6]
     if "triton" in body.casefold() and re.search(r"cuda.only|nvidia|torch\.cuda", body, re.I):
         cuda_body.append("Triton CUDA-only")
     hardware = "尚未取得足以确定硬件依赖的改动证据；需核验设备后端、算子与运行时。"
@@ -678,14 +1166,7 @@ def infer_ascend_signals(pr: dict, *, ascend_prs: Sequence[dict] = ()) -> dict:
     peer_text = " ".join(str((peer or {}).get(key) or "") for key in ("title", "body", "summary"))
     peer_port = peer and (
         any(str(path).startswith("vllm_ascend/") for path in peer.get("changedFiles") or [])
-        or (
-            re.search(r"\b(?:port|ported|porting)\b|适配|移植", peer_text, re.I)
-            and not re.search(
-                r"\b(?:no|not|without)\b[^.;\n]{0,30}\b(?:port|ported|porting)\b|尚未.{0,12}(?:适配|移植)|未(?:适配|移植)",
-                peer_text,
-                re.I,
-            )
-        )
+        or (_PORT_RE.search(peer_text) and not _NO_PORT_RE.search(peer_text))
     )
     if peer and not (cuda_only and not peer_port):
         applicability = "ascend_pr_available"
@@ -813,12 +1294,19 @@ def search_daily_corpus(
     terms: Sequence[str],
     *,
     corpus_dir: str | Path | None = None,
-    limit: int = 12,
+    limit: int | None = None,
+    max_files: int | None = None,
+    max_dirs: int | None = None,
 ) -> list[dict]:
     """Compatibility wrapper for callers that only need matching rows."""
-    return search_daily_corpus_with_receipt(query_plan, terms, corpus_dir=corpus_dir, limit=limit)[
-        0
-    ]
+    return search_daily_corpus_with_receipt(
+        query_plan,
+        terms,
+        corpus_dir=corpus_dir,
+        limit=limit,
+        max_files=max_files,
+        max_dirs=max_dirs,
+    )[0]
 
 
 def search_daily_corpus_with_receipt(
@@ -826,9 +1314,11 @@ def search_daily_corpus_with_receipt(
     terms: Sequence[str],
     *,
     corpus_dir: str | Path | None = None,
-    limit: int = 12,
+    limit: int | None = None,
+    max_files: int | None = None,
+    max_dirs: int | None = None,
 ) -> tuple[list[dict], dict]:
-    """Reuse up to 200 bounded local documents; never write or require a corpus."""
+    """Reuse all matching bounded local documents; never write or require a corpus."""
     location = (
         corpus_dir if corpus_dir is not None else os.getenv("RESEARCH_DAILY_CORPUS_DIR", "").strip()
     )
@@ -840,7 +1330,7 @@ def search_daily_corpus_with_receipt(
         "matched": 0,
         "error_count": 0,
     }
-    if not location or limit <= 0:
+    if not location or (limit is not None and limit <= 0):
         return [], receipt
     phrases = list(terms)
     if query_plan is not None:
@@ -855,7 +1345,7 @@ def search_daily_corpus_with_receipt(
     candidates = {}
     try:
         root = Path(location)
-        if not root.is_dir():
+        if root.is_symlink() or not root.is_dir():
             receipt["error_count"] += 1
             return [], receipt
 
@@ -865,22 +1355,32 @@ def search_daily_corpus_with_receipt(
         for directory_index, (directory, subdirs, filenames) in enumerate(
             os.walk(root, followlinks=False, onerror=scan_error)
         ):
-            subdirs[:] = sorted(name for name in subdirs if not name.startswith("."))
-            if receipt["scanned"] >= 200 or directory_index >= 1000:
+            subdirs[:] = sorted(
+                name
+                for name in subdirs
+                if not name.startswith(".") and not (Path(directory) / name).is_symlink()
+            )
+            if (max_files is not None and receipt["scanned"] >= max_files) or (
+                max_dirs is not None and directory_index >= max_dirs
+            ):
                 break
             for filename in sorted(filenames):
                 path = Path(directory) / filename
                 if path.suffix.lower() not in {".json", ".jsonl", ".md"}:
                     continue
-                if receipt["scanned"] >= 200:
+                if max_files is not None and receipt["scanned"] >= max_files:
                     break
                 receipt["scanned"] += 1
                 try:
-                    if path.is_symlink() or path.stat().st_size > 2_000_000:
+                    if path.is_symlink():
+                        continue
+                    if path.stat().st_size > 2_000_000:
+                        receipt["oversizedFiles"] = receipt.get("oversizedFiles", 0) + 1
                         continue
                     with path.open("rb") as handle:
                         raw = handle.read(2_000_001)
                     if len(raw) > 2_000_000:
+                        receipt["oversizedFiles"] = receipt.get("oversizedFiles", 0) + 1
                         continue
                     content = raw.decode("utf-8-sig")
                     objects = []
@@ -947,3 +1447,23 @@ def search_daily_corpus_with_receipt(
         for _, row in sorted(candidates.values(), key=lambda pair: pair[0], reverse=True)[:limit]
     ]
     return rows, receipt
+
+
+def load_daily_corpus_entries(
+    query_plan=None,
+    terms=(),
+    *,
+    corpus_dir=None,
+    limit: int | None = None,
+    max_files: int | None = None,
+    max_dirs: int | None = None,
+):
+    """Return matching corpus entries; detailed receipts remain available separately."""
+    return search_daily_corpus(
+        query_plan,
+        terms,
+        corpus_dir=corpus_dir,
+        limit=limit,
+        max_files=max_files,
+        max_dirs=max_dirs,
+    )

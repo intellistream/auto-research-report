@@ -1,24 +1,33 @@
 """Serve durable on-demand research reports and an optional same-origin website."""
 
 import asyncio
+import hmac
+import inspect
 import logging
 import os
+import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from sage_vllm_daily.config import ResearchModelRouting
-from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
+from sage_vllm_daily.topics.jobs import (
+    DEFAULT_WEBHOOK_RETRY_DELAYS,
+    InstanceLock,
+    ResearchWorker,
+    validate_webhook_url,
+)
 from sage_vllm_daily.topics.paper_reading import (
     CARD_PROMPT,
     CARD_V2_PROMPT,
@@ -67,8 +76,10 @@ from sage_vllm_daily.topics.verification import (
 
 LOG = logging.getLogger(__name__)
 JOBS_PATH = "/api/research/jobs"
+AGENT_JOBS_PATH = "/api/agent/research/jobs"
 JOB_HEADERS = {"Cache-Control": "no-store"}
 MAX_REQUEST_BYTES = 2048
+MAX_AGENT_REQUEST_BYTES = 4096
 MAX_REQUEST_BODY_SECONDS = 10
 CACHE_VERSION = digest(
     {
@@ -117,13 +128,89 @@ class ResearchRequest(BaseModel):
         return normalize_query(value)
 
 
+class AgentResearchRequest(ResearchRequest):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    webhook_url: str | None = Field(default=None, max_length=2048)
+    webhook_secret: str | None = Field(default=None, min_length=16, max_length=256)
+
+    @field_validator("webhook_secret", mode="before")
+    @classmethod
+    def printable_secret(cls, value):
+        if isinstance(value, str) and any(not 33 <= ord(char) <= 126 for char in value):
+            raise ValueError("webhook_secret must contain only visible ASCII characters")
+        return value
+
+    @field_validator("webhook_url", mode="before")
+    @classmethod
+    def unpadded_url(cls, value):
+        if isinstance(value, str) and any(
+            char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value
+        ):
+            raise ValueError("webhook_url must not contain whitespace or controls")
+        return value
+
+    @model_validator(mode="after")
+    def secret_requires_url(self):
+        if self.webhook_secret is not None and not self.webhook_url:
+            raise ValueError("webhook_secret requires webhook_url")
+        return self
+
+
+def _agent_key(request: Request):
+    keys = []
+    for entry in os.getenv("RESEARCH_AGENT_API_KEYS", "").split(","):
+        secret = entry.strip()
+        if not secret:
+            continue
+        key_id = None
+        if ":" in secret:
+            raw_id, raw_secret = (value.strip() for value in secret.split(":", 1))
+            if raw_secret and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", raw_id):
+                key_id, secret = raw_id, raw_secret
+        if key_id is None:
+            key_id = "key_" + sha256(secret.encode("utf-8")).hexdigest()[:16]
+        keys.append((key_id, secret.encode("utf-8")))
+    if not keys:
+        raise HTTPException(503, "Agent 调研接口未启用。")
+    headers = request.headers.getlist("authorization")
+    authorization = headers[0] if len(headers) == 1 else ""
+    scheme, separator, token = authorization.partition(" ")
+    valid = (
+        scheme.lower() == "bearer"
+        and separator
+        and token
+        and not any(char.isspace() for char in token)
+    )
+    provided = token.encode("utf-8") if valid else b""
+    matched = None
+    for key_id, expected in keys:
+        if hmac.compare_digest(provided, expected) and valid:
+            matched = key_id
+    if matched is None:
+        raise HTTPException(
+            401, "未授权访问 Agent 调研接口。", headers={"WWW-Authenticate": "Bearer"}
+        )
+    return matched
+
+
+def _iso_time(value):
+    return (
+        datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+        if isinstance(value, (int, float))
+        else value
+    )
+
+
 def _payload(job):
+    channel = job.get("channel", "human")
     payload = {
         "id": str(job["id"]),
         "status": job["status"],
         "query": job["query"],
         "days": job["days"],
         "cached": job.get("cached", False),
+        "channel": channel,
     }
     for field in (
         "stage",
@@ -155,6 +242,24 @@ def _payload(job):
         payload["report"] = {"html": f"{prefix}/report.html", "json": f"{prefix}/report.json"}
         if job.get("hasPdf"):
             payload["report"]["pdf"] = f"{prefix}/report.pdf"
+    if channel == "agent":
+        payload["audience"] = "agent"
+        if job["status"] == "complete":
+            prefix = f"{AGENT_JOBS_PATH}/{job['id']}"
+            payload["report"] = {
+                "markdown": f"{prefix}/report.md",
+                "json": f"{prefix}/report.json",
+            }
+    for field in ("heartbeatAt", "budgetSeconds", "maxGraphSteps", "progress", "webhook"):
+        if job.get(field) is not None:
+            value = job[field]
+            if field == "heartbeatAt":
+                value = _iso_time(value)
+            elif field == "webhook":
+                value = dict(value)
+                if value.get("deliveredAt") is not None:
+                    value["deliveredAt"] = _iso_time(value["deliveredAt"])
+            payload[field] = value
     return payload
 
 
@@ -183,6 +288,14 @@ def _public_mode():
 
 
 async def _parameters(request):
+    return await _read_parameters(request, ResearchRequest, MAX_REQUEST_BYTES)
+
+
+async def _agent_parameters(request):
+    return await _read_parameters(request, AgentResearchRequest, MAX_AGENT_REQUEST_BYTES)
+
+
+async def _read_parameters(request, schema, max_bytes):
     if (
         request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         != "application/json"
@@ -194,19 +307,19 @@ async def _parameters(request):
             raise HTTPException(400, "请求长度无效。")
         # Compare bounded text before int conversion, including very long headers.
         length = lengths[0].lstrip("0") or "0"
-        if len(length) > 4 or int(length) > MAX_REQUEST_BYTES:
+        if len(length) > 4 or int(length) > max_bytes:
             raise HTTPException(413, "查询请求过长。")
     body = bytearray()
     try:
         async with asyncio.timeout(MAX_REQUEST_BODY_SECONDS):
             async for chunk in request.stream():
-                if len(body) + len(chunk) > MAX_REQUEST_BYTES:
+                if len(body) + len(chunk) > max_bytes:
                     raise HTTPException(413, "查询请求过长。")
                 body.extend(chunk)
     except TimeoutError:
         raise HTTPException(408, "提交请求超时，请重新提交。") from None
     try:
-        return ResearchRequest.model_validate_json(body)
+        return schema.model_validate_json(body)
     except ValidationError:
         raise HTTPException(422, "请输入 2–512 个字符的查询，时间范围为 7–365 天。") from None
 
@@ -261,9 +374,34 @@ def _model_identity():
     return identity
 
 
-def _live_query(query, *, days, progress):
+def _live_query(
+    query,
+    *,
+    days,
+    progress,
+    channel="human",
+    on_progress=None,
+    cancel_event=None,
+    max_dynamic_seconds=None,
+):
+    parameters = {
+        name
+        for name, parameter in inspect.signature(run_query).parameters.items()
+        if parameter.kind
+        in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    extras = {
+        "channel": channel,
+        "on_progress": on_progress,
+        "cancel_event": cancel_event,
+        "max_dynamic_seconds": max_dynamic_seconds,
+    }
     return run_query(
-        query, days=days, backend=os.getenv("RESEARCH_MODEL_BACKEND") or None, progress=progress
+        query,
+        days=days,
+        backend=os.getenv("RESEARCH_MODEL_BACKEND") or None,
+        progress=progress,
+        **{key: value for key, value in extras.items() if key in parameters},
     )
 
 
@@ -273,6 +411,12 @@ def create_app(
     *,
     data_dir: Path | str | None = None,
     web_dir: Path | str | None = None,
+    markdown_renderer=None,
+    webhook_http_post=None,
+    webhook_resolve_dns=None,
+    webhook_retry_delays=DEFAULT_WEBHOOK_RETRY_DELAYS,
+    webhook_shutdown_grace=None,
+    heartbeat_interval=15.0,
 ) -> FastAPI:
     public = _public_mode()
     origins = _allowed_origins()
@@ -296,7 +440,18 @@ def create_app(
             )
             store.recover_interrupted()
             store.prune()
-            worker = ResearchWorker(store, query, pdf_renderer, model_identity=_model_identity)
+            worker = ResearchWorker(
+                store,
+                query,
+                pdf_renderer,
+                model_identity=_model_identity,
+                markdown_renderer=markdown_renderer,
+                webhook_http_post=webhook_http_post,
+                webhook_resolve_dns=webhook_resolve_dns,
+                webhook_retry_delays=webhook_retry_delays,
+                webhook_shutdown_grace=webhook_shutdown_grace,
+                heartbeat_interval=heartbeat_interval,
+            )
             application.state.research_store = store
             application.state.research_worker = worker
             worker.start()
@@ -318,7 +473,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=origins,
             allow_methods=["GET", "POST"] if public else ["GET", "POST", "DELETE"],
-            allow_headers=["Content-Type"] if public else ["Content-Type", "Idempotency-Key"],
+            allow_headers=["Content-Type", "Authorization", "Idempotency-Key"],
             expose_headers=["Location", "Retry-After"],
         )
 
@@ -427,23 +582,27 @@ def create_app(
         limit: int = Query(20, ge=1, le=100),
         offset: int = Query(0, ge=0, le=10000),
     ):
-        jobs = request.app.state.research_store.list_jobs(limit=limit, offset=offset)
+        jobs = request.app.state.research_store.list_jobs(
+            limit=limit, offset=offset, channel="human"
+        )
         return {"jobs": [_payload(job) for job in jobs], "limit": limit, "offset": offset}
 
     @application.get(f"{JOBS_PATH}/{{job_id}}")
     def status(job_id: UUID, request: Request):
-        return _payload(request.app.state.research_store.get(str(job_id)))
+        return _payload(request.app.state.research_store.get(str(job_id), channel="human"))
 
     @application.delete(f"{JOBS_PATH}/{{job_id}}", status_code=204)
     def delete(job_id: UUID, request: Request):
-        request.app.state.research_store.delete(str(job_id))
+        request.app.state.research_store.delete(str(job_id), channel="human")
         return Response(status_code=204)
 
     @application.get(f"{JOBS_PATH}/{{job_id}}/report.{{fmt}}")
     def report(job_id: UUID, fmt: str, request: Request, download: bool = False):
         if fmt not in {"html", "pdf", "json"}:
             raise HTTPException(404, "此报告格式不可用。")
-        structured, html, pdf = request.app.state.research_store.artifacts(str(job_id))
+        structured, html, pdf = request.app.state.research_store.artifacts(
+            str(job_id), channel="human"
+        )
         content = {"html": html, "pdf": pdf, "json": structured}[fmt]
         if content is None:
             raise HTTPException(404, "此报告没有 PDF 版本。")
@@ -462,6 +621,96 @@ def create_app(
             )
         mime = "text/html" if fmt == "html" else "application/pdf"
         return Response(content=content, media_type=mime, headers=headers)
+
+    @application.post(AGENT_JOBS_PATH, status_code=202)
+    async def agent_submit(
+        request: Request,
+        response: Response,
+        key_id: str = Depends(_agent_key),
+    ):
+        parameters = await _agent_parameters(request)
+        if parameters.webhook_url is not None:
+            try:
+                await asyncio.to_thread(
+                    validate_webhook_url, parameters.webhook_url, resolve_dns=webhook_resolve_dns
+                )
+            except ValueError:
+                raise HTTPException(422, "Webhook URL 无效或不满足 HTTPS 公网安全要求。") from None
+        key = _idempotency_key(request)
+        worker = request.app.state.research_worker
+        if not worker.ready():
+            raise HTTPException(503, "调研服务尚未就绪。")
+        model = _model_identity()
+        fingerprint = request_fingerprint(
+            parameters.query,
+            parameters.days,
+            model=model,
+            cache_version=CACHE_VERSION,
+            channel="agent",
+        )
+        job, _ = await asyncio.to_thread(
+            request.app.state.research_store.enqueue,
+            parameters.query,
+            parameters.days,
+            fingerprint=fingerprint,
+            idempotency_key=key,
+            force_refresh=parameters.force_refresh,
+            model=model,
+            cache_version=CACHE_VERSION,
+            channel="agent",
+            agent_key_id=key_id,
+            webhook_url=parameters.webhook_url,
+            webhook_secret=parameters.webhook_secret,
+        )
+        worker.notify()
+        response.headers.update(JOB_HEADERS)
+        response.headers["Location"] = f"{AGENT_JOBS_PATH}/{job['id']}"
+        return _payload(job)
+
+    @application.get(f"{AGENT_JOBS_PATH}/{{job_id}}")
+    def agent_status(job_id: UUID, request: Request, key_id: str = Depends(_agent_key)):
+        return _payload(
+            request.app.state.research_store.get(str(job_id), channel="agent", agent_key_id=key_id)
+        )
+
+    @application.get(f"{AGENT_JOBS_PATH}/{{job_id}}/report.md")
+    def agent_markdown(
+        job_id: UUID,
+        request: Request,
+        download: bool = False,
+        key_id: str = Depends(_agent_key),
+    ):
+        _, markdown = request.app.state.research_store.agent_artifacts(
+            str(job_id), agent_key_id=key_id
+        )
+        disposition = "attachment" if download else "inline"
+        return Response(
+            content=markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                **JOB_HEADERS,
+                "Content-Disposition": f'{disposition}; filename="research-{job_id}.md"',
+            },
+        )
+
+    @application.get(f"{AGENT_JOBS_PATH}/{{job_id}}/report.json")
+    def agent_json(
+        job_id: UUID,
+        request: Request,
+        download: bool = False,
+        key_id: str = Depends(_agent_key),
+    ):
+        structured, _ = request.app.state.research_store.agent_artifacts(
+            str(job_id), agent_key_id=key_id
+        )
+        disposition = "attachment" if download else "inline"
+        return JSONResponse(
+            content=structured,
+            headers={
+                **JOB_HEADERS,
+                "Content-Disposition": f'{disposition}; filename="research-{job_id}.json"',
+            },
+        )
 
     if website:
 

@@ -7,6 +7,7 @@ import re
 import socket
 from copy import deepcopy
 from hashlib import sha256
+from threading import Event
 
 import httpx
 import pytest
@@ -28,6 +29,9 @@ from sage_vllm_daily.topics.verification import (
     V2_SYNTHESIS_REVIEW_PROMPT,
     Deadline,
     ResearchDeadline,
+    SourceEvidenceIndex,
+    SourceEvidenceIndexCache,
+    _estimated_input_tokens,
 )
 
 SECRET = "offline-session-secret-never-valid"
@@ -546,17 +550,25 @@ def test_protocol_retries_are_one_draft_and_one_revision_owned_by_the_driver(raw
 def test_round10_schema_repair_preserves_independent_content_revision(schema_failure_stage):
     reviews, repairs, content_revisions = [], [], []
     feedback = issue()
-    patch = {"executiveSummary": {
-        "directAnswer": draft()["executiveSummary"]["directAnswer"] + "建议检查释放。",
-    }}
+    patch = {
+        "executiveSummary": {
+            "directAnswer": draft()["executiveSummary"]["directAnswer"] + "建议检查释放。",
+        }
+    }
 
     def handler(payload):
         action, task = stage(payload), payload_task(payload)
         if action == "review_research":
             reviews.append(task)
-            return reply(payload, approval() if len(reviews) == 2 else approval(
-                approved=False, issues=[feedback],
-            ))
+            return reply(
+                payload,
+                approval()
+                if len(reviews) == 2
+                else approval(
+                    approved=False,
+                    issues=[feedback],
+                ),
+            )
         if task.get("schemaCorrection"):
             repairs.append(task)
             assert any(d["code"] == "model_schema_error" for d in task["diagnostics"])
@@ -565,8 +577,13 @@ def test_round10_schema_repair_preserves_independent_content_revision(schema_fai
             content_revisions.append(task)
             assert task["reviewIssues"] == [feedback]
         if action == schema_failure_stage:
-            return reply(payload, {**(draft() if action == "draft_research" else patch),
-                                   "unexpectedField": "schema-only defect"})
+            return reply(
+                payload,
+                {
+                    **(draft() if action == "draft_research" else patch),
+                    "unexpectedField": "schema-only defect",
+                },
+            )
         return reply(payload, draft() if action == "draft_research" else patch)
 
     session, requests, _, _ = drive(handler, enable_polish=False)
@@ -575,7 +592,9 @@ def test_round10_schema_repair_preserves_independent_content_revision(schema_fai
     assert session._revised and len(reviews) == 2
     assert "建议检查释放" in session.result["abstract"]
     assert [row["action"] for row in session.receipt["attempts"]] == [
-        "draft_research", "revise_research", "revise_research",
+        "draft_research",
+        "revise_research",
+        "revise_research",
     ]
     failed = [row for row in session.receipt["stages"] if row["status"] == "failed"]
     assert len(failed) == 1 and "extra_forbidden" in json.dumps(failed)
@@ -589,7 +608,8 @@ def test_round10_persistent_schema_errors_stop_after_one_repair():
     assert len(requests) == 2 and session._schema_repairs == reader_session.MAX_SCHEMA_REPAIRS == 1
     assert session.result == {} and not session._revised
     assert [row["action"] for row in session.receipt["attempts"]] == [
-        "draft_research", "revise_research",
+        "draft_research",
+        "revise_research",
     ]
     assert all(row["status"] == "failed" for row in session.receipt["attempts"])
 
@@ -684,7 +704,7 @@ def test_transport_failure_is_bounded_without_hiding_retries_or_error_text(failu
 @pytest.mark.parametrize(
     "action", ["draft_research", "polish_research", "review_research", "revise_research"]
 )
-def test_model_output_secret_is_discarded_from_receipts_trace_and_logs(action, tmp_path, caplog):
+def test_model_output_secret_is_discarded_from_receipts_trace_and_logs(action, monkeypatch, caplog):
     def handler(payload):
         current = stage(payload)
         if current == action:
@@ -702,14 +722,18 @@ def test_model_output_secret_is_discarded_from_receipts_trace_and_logs(action, t
     ].get("_diagnostics")
     if action in {"review_research", "revise_research"}:
         assert_retained(session)
-    path = tmp_path / "trace.jsonl"
-    trace.write_jsonl(path)
-    recorded = (
-        json.dumps(session.receipt)
-        + json.dumps(session.result)
-        + path.read_text(encoding="utf-8")
-        + caplog.text
-    )
+    exported = []
+
+    def capture_export(path, text, *, encoding):
+        assert path.name == "trace.jsonl" and encoding == "utf-8"
+        exported.append(text)
+        return len(text)
+
+    # Check the real export boundary without creating a directory or writing a log.
+    monkeypatch.setattr(harness.Path, "write_text", capture_export)
+    trace.write_jsonl("trace.jsonl")
+    assert len(exported) == 1
+    recorded = json.dumps(session.receipt) + json.dumps(session.result) + exported[0] + caplog.text
     assert SECRET not in html.unescape(recorded)
     assert SOURCE["summary"] not in trace.to_jsonl()
 
@@ -740,6 +764,271 @@ def test_schema_diagnostics_keep_known_paths_without_echoing_untrusted_keys():
     }
     recorded = json.dumps(session.receipt) + trace.to_jsonl()
     assert "must-never-be-echoed" not in recorded and "arbitrary-attacker-field" not in recorded
+
+
+def _v26_reader(count=70, **kwargs):
+    sources = [
+        {
+            **deepcopy(SOURCE),
+            "id": f"pr-synthetic-{i}",
+            "number": i + 1,
+            "title": f"Synthetic workspace change {i}",
+        }
+        for i in range(count)
+    ]
+    return ReaderSession(QUERY, {}, sources, None, Deadline(1800), **kwargs)
+
+
+def test_v261_reader_carries_merged_items_coverage_and_references():
+    merged = dict(
+        source_id="synthetic-companion",
+        source_type="pr",
+        title="Synthetic companion",
+        merged_into="pr-synthetic-0",
+        relation_note="该材料补充主卡的生命周期约束。",
+    )
+    fields = dict(
+        checking_mode="tiered_full",
+        pr_window_days=30,
+        pr_historical_backfill_used=False,
+        paper_prefiltered_count=0,
+        pr_prefiltered_count=0,
+        merged_papers_count=0,
+        merged_prs_count=1,
+    )
+    session = _v26_reader(1, merged_items=[merged], retrieval_coverage_summary=fields)
+    assert session.merged_items[0].source_id == merged["source_id"]
+    assert session._synthesis_index()["secondaryCoverage"]["mergedPRs"] == 1
+    session._adopt(V2SynthesisDraft.model_validate(draft([session.pr_cards[0].pr_id])))
+    report = session.v2_report
+    assert report.pr_cards[0].merged_companions == report.appendices.merged_items
+    assert {
+        name: getattr(report.appendices.retrieval_coverage_summary, name) for name in fields
+    } == fields
+    session._finish_research()
+    reference = next(
+        row for row in session.result["references"] if row["id"] == merged["source_id"]
+    )
+    assert reference["evidenceLevel"] == "merged_companion"
+    assert {name: getattr(session.merged_items[0], name) for name in merged} == merged
+
+
+def test_v261_interrupted_reader_retains_orphan_merge_without_core_cards():
+    session = ReaderSession(
+        QUERY,
+        {},
+        [],
+        None,
+        Deadline(90),
+        retrieval_coverage_summary={"checking_mode": "tiered_full"},
+        merged_items=[
+            dict(
+                source_id="orphan-companion",
+                source_type="paper",
+                title="Synthetic orphan",
+                merged_into="absent-paper",
+                relation_note="与尚未取得的主卡相关。",
+            )
+        ],
+    )
+    session.abort("deadline")
+    session.step("finish_research")
+    assert session.v2_report.appendices.merged_items[0].source_id == "orphan-companion"
+    assert session.v2_report.appendices.retrieval_coverage_summary.verification_complete is False
+    assert session.receipt["validationIssues"] and not session.receipt["review"]["approved"]
+    assert session.result["references"][0]["evidenceLevel"] == "merged_companion"
+
+
+@pytest.mark.parametrize(
+    "mode,seconds,hard_limit,reason",
+    [
+        ("tiered_full", 90, 5400, "deadline"),
+        ("tiered_full", reader_session.MIN_DYNAMIC_SECONDS, 5400, "hard_time_limit"),
+        ("tiered_full", 900, 90, "deadline"),
+        (None, 900, 5400, "deadline"),
+    ],
+)
+def test_v261_reader_deadline_reason_uses_effective_limit(mode, seconds, hard_limit, reason):
+    session = _v26_reader(1, retrieval_coverage_summary={"checking_mode": mode})
+    session.deadline = Deadline(seconds, hard_limit_seconds=hard_limit)
+    session._fail(ResearchDeadline("deadline reached"), "draft_research")
+    assert session.receipt["stopReason"] == reason
+    if mode == "tiered_full":
+        assert session.retrieval_coverage_summary.verification_complete is False
+        assert session.retrieval_coverage_summary.stop_reason == reason
+
+
+@pytest.mark.parametrize(
+    "provenance", ["triageDecision", "triage_decision", "merged_items", "companions", "candidate"]
+)
+@pytest.mark.parametrize("aggregates", [False, True])
+def test_v261_merge_pr_never_counts_as_direct_or_dropped_shell(provenance, aggregates):
+    session = _v26_reader(1)
+    companion = dict(
+        source_id="synthetic-companion",
+        source_type="pr",
+        title="Companion",
+        merged_into=session.pr_cards[0].pr_id,
+        relation_note="该材料补充同一机制。",
+    )
+    progress = {"sourceId": companion["source_id"], "relevance": "direct", "cardStatus": "pending"}
+    candidate = {"prProgress": [progress, progress]}
+    kwargs = {}
+    if provenance in {"triageDecision", "triage_decision"}:
+        progress[provenance] = "merge"
+    elif provenance == "merged_items":
+        kwargs["merged_items"] = [companion, companion]
+    elif provenance == "companions":
+        session.pr_cards[0].merged_companions = reader_session.ReportAppendices.model_validate(
+            {"merged_items": [companion]}
+        ).merged_items
+    else:
+        candidate["mergedItems"] = [companion]
+    if aggregates:
+        candidate.update(
+            directPrTotal=2,
+            droppedShellPrCount=1,
+            prCoverage={"direct": 2, "pending": 1, "summarized": 1},
+        )
+    stats = reader_session._delivery_gate_statistics(
+        [], session.pr_cards, candidate=candidate, **kwargs
+    )
+    assert stats["direct_pr_total"] == 1
+    assert stats["dropped_shell_pr_count"] == 0 and stats["shell_pr_ratio"] == 0
+    # A genuinely dropped include card must still count against the gate.
+    candidate["prProgress"].append(
+        {"sourceId": "missing-core-pr", "relevance": "direct", "cardStatus": "pending"}
+    )
+    stats = reader_session._delivery_gate_statistics(
+        [], session.pr_cards, candidate=candidate, **kwargs
+    )
+    assert stats["direct_pr_total"] == 2
+    assert stats["dropped_shell_pr_count"] == 1 and stats["shell_pr_ratio"] == 0.5
+
+
+def test_v261_reader_rejects_malformed_merged_schema_and_defaults_empty():
+    assert _v26_reader(1).merged_items == []
+    with pytest.raises(ValueError):
+        _v26_reader(1, merged_items=[{"source_id": "missing-required-fields"}])
+
+
+def test_v261_merge_without_legacy_progress_is_not_a_dropped_core_shell():
+    session = _v26_reader(1)
+    companion = dict(
+        source_id="unlisted-companion",
+        source_type="pr",
+        title="Companion",
+        merged_into=session.pr_cards[0].pr_id,
+        relation_note="补充主卡边界。",
+    )
+    stats = reader_session._delivery_gate_statistics(
+        [],
+        session.pr_cards,
+        retrieval={"direct_pr_total": 2, "dropped_shell_pr_count": 1},
+        merged_items=[companion],
+    )
+    assert stats["direct_pr_total"] == 1
+    assert stats["dropped_shell_pr_count"] == 0 and stats["shell_pr_ratio"] == 0
+
+
+def test_v26_reader_large_payload_dynamic_budgets_and_agent_audience():
+    events = []
+    secondary = [
+        {
+            "pr_id": f"secondary-synthetic-{i}",
+            "repository": "synthetic/project",
+            "number": i + 1,
+            "title": f"Supplement {i}",
+            "light_summary": "仅附录展示的次要摘要，不提供给主文写作。",
+        }
+        for i in range(50)
+    ]
+    session = _v26_reader(channel="agent", on_progress=events.append, secondary_prs=secondary)
+    payload = session._payload()
+    assert len(payload["pr_cards"]) == len(payload["synthesisIndex"]["sourceCatalog"]) == 70
+    assert _estimated_input_tokens(payload) <= 32000
+    assert "quoteExcerpt" not in json.dumps(payload)
+    assert secondary[0]["light_summary"] not in json.dumps(payload, ensure_ascii=False)
+    assert payload["secondaryCoverage"]["secondaryPRs"] == 50
+    assert session._stage_seconds("draft_research") == 260
+    assert session._stage_seconds("revise_research") == 260
+    report = session._assemble(draft(card.pr_id for card in session.pr_cards))
+    assert report.audience == "agent"
+    session.step("draft_research")
+    assert events and events[-1]["stage"] == "draft_research"
+    assert "papersCoreTotal" in events[-1] and "prsSecondaryDone" in events[-1]
+    assert events[-1]["prsCoreTotal"] == events[-1]["prsCoreDone"] == 70
+    assert events[-1]["prsSecondaryDone"] == 50
+
+
+def test_v26_reader_all_validation_stages_share_cache(monkeypatch):
+    cache = SourceEvidenceIndexCache()
+    session = _v26_reader(1, index_cache=cache)
+    value = V2SynthesisDraft.model_validate(draft([session.pr_cards[0].pr_id]))
+    session._adopt(value)
+    assert session._index_cache is cache and cache._indexes
+
+    def rebuilt(*args, **kwargs):
+        pytest.fail("Cross-stage validation rebuilt an evidence index")
+
+    monkeypatch.setattr(SourceEvidenceIndex, "build", rebuilt)
+    monkeypatch.setattr(
+        reader_session,
+        "complete_v2",
+        lambda model, role, prompt, payload, schema, budget: (schema.model_validate({}), None),
+    )
+    session._polish_research()
+    session._review_research()
+    session._finish_research()
+    assert session.done
+
+
+@pytest.mark.parametrize("during_wait", [False, True])
+def test_v26_reader_cancel_preserves_evidence_and_finishes(during_wait):
+    cancel = Event()
+    events = []
+    session = _v26_reader(3, cancel_event=cancel, on_progress=events.append, channel="agent")
+    if during_wait:
+        session._retry_action = "draft_research"
+        session._stage_budget("draft_research", 200)
+        session._rate_limit_record = {"status": "waiting"}
+        session.next_action = "wait_model"
+    cancel.set()
+    assert session.step(session.next_action) == "finish_research"
+    session.step("finish_research")
+    assert session.done and session.receipt["stopReason"] == "cancelled"
+    report = session.v2_report
+    assert report.audience == "agent" and len(report.pr_cards) == 3
+    assert report.appendices.retrieval_coverage_summary.verification_complete is False
+    assert report.appendices.retrieval_coverage_summary.stop_reason == "cancelled"
+    assert events[-1]["stage"] == "finish_research"
+
+
+def test_v26_reader_truncation_and_large_revision_bound_entire_request(monkeypatch):
+    session = _v26_reader(90)
+    session._last_truncated = True
+    session._writer = object()
+    captured = []
+
+    def complete(model, role, prompt, payload, schema, budget):
+        captured.append((prompt, payload, schema, budget))
+        return V2SynthesisDraft.model_validate(draft(card.pr_id for card in session.pr_cards)), None
+
+    monkeypatch.setattr(reader_session, "complete_v2", complete)
+    session._revise_research()
+    prompt, payload, schema, budget = captured[0]
+    assert (
+        "8,000 tokens" in payload["outputBudgetHint"]
+        and "briefLead ≤120" in payload["outputBudgetHint"]
+    )
+    assert (
+        _estimated_input_tokens(payload)
+        + _estimated_input_tokens({"prompt": prompt, "schema": schema.model_json_schema()})
+        + 2048
+        <= 32000
+    )
+    assert len(payload["synthesisIndex"]["sourceCatalog"]) == 90
+    assert budget.max_seconds == 300
 
 
 class FakeDeadline:
@@ -836,7 +1125,7 @@ def test_draft_rate_limit_wait_is_chunked_and_reuses_request_attempt_and_budget(
 def test_persistent_rate_limit_stops_after_two_retries_without_semantic_retry_loop(fake_wait):
     deadline, sleeps = fake_wait
     session, requests, _, _ = rate_drive(lambda payload: limited(), deadline)
-    assert len(requests) == 3 and sleeps == [2, 2]
+    assert len(requests) == 3 and sleeps == [2, 4]
     assert session.result == {} and len(session.receipt["attempts"]) == 1
     assert session.receipt["rateLimitRetries"] == 2
     assert session.receipt["stopReason"] == "rate_limit_exhausted"
@@ -883,7 +1172,7 @@ def test_review_rate_limit_reuses_messages_stage_budget_and_validated_draft(fake
 def test_review_retry_after_must_fit_review_budget_and_retains_valid_draft(fake_wait):
     deadline, sleeps = fake_wait
     session, requests, _, _ = rate_drive(
-        lambda payload: limited(36) if stage(payload) == "review_research" else ordinary(payload),
+        lambda payload: limited(301) if stage(payload) == "review_research" else ordinary(payload),
         deadline,
     )
     assert_retained(session)
@@ -1006,7 +1295,7 @@ def test_optional_polish_failure_keeps_step_a_and_still_allows_independent_revie
 
     def handler(payload):
         if stage(payload) == "polish_research":
-            return limited(76) if failure == "rate_limit" else httpx.Response(503)
+            return limited(91) if failure == "rate_limit" else httpx.Response(503)
         return ordinary(payload)
 
     session, requests, _, _ = rate_drive(handler, deadline)

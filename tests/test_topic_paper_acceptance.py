@@ -563,4 +563,8 @@ def test_public_paper_flow_uses_raw_catalog_and_isolated_finding_writer_without_
         assert runtime["visits"]["RevisePaperCard"] == 1
         assert session.paper_cards == [] and session.review_receipt["status"] == "unavailable"
         assert "readingCard" not in result and "evidenceText" not in result
-        assert {item.paper_id for item in session.unread_paper_index} == {result["id"]}
+        assert session.unread_paper_index == []
+        assert any(
+            item.source_id == result["id"] and item.stage == "paper_card_reading"
+            for item in session.verification_issues
+        )

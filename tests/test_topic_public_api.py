@@ -224,6 +224,28 @@ def test_public_storage_enforces_global_limits_and_rejects_reuse(tmp_path):
         store.enqueue("eleventh query", 30, fingerprint="shared")
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_public_audience_validation_precedes_any_v2_migration(tmp_path, legacy):
+    from test_topic_storage import create_v1_database
+
+    create_v1_database(tmp_path)
+    path = tmp_path / "research.sqlite3"
+    with sqlite3.connect(path) as connection:
+        if legacy:
+            connection.execute("DROP TABLE service_metadata")
+        # Audience isolation must take precedence even over an unsupported version.
+        connection.execute("PRAGMA user_version=99")
+        before = connection.execute("SELECT type, name, sql FROM sqlite_master").fetchall()
+        rows = connection.execute("SELECT * FROM jobs").fetchall()
+    message = "new, isolated" if legacy else "different audience"
+    with pytest.raises(ValueError, match=message):
+        ResearchStore(tmp_path, audience="public")
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (99,)
+        assert connection.execute("SELECT type, name, sql FROM sqlite_master").fetchall() == before
+        assert connection.execute("SELECT * FROM jobs").fetchall() == rows
+
+
 @pytest.mark.parametrize("length", [200, 512])
 def test_public_api_accepts_long_utf8_compound_queries(length):
     query = ("如何优化混合推理解码等待并降低批次开销同时评估昇腾平台适用性？" * 20)[:length]

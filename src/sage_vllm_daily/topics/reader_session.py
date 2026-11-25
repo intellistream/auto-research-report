@@ -11,7 +11,12 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel
 
-from sage_vllm_daily.agents.harness import BudgetExceeded, HarnessError, ModelRateLimited
+from sage_vllm_daily.agents.harness import (
+    BudgetExceeded,
+    HarnessCancelled,
+    HarnessError,
+    ModelRateLimited,
+)
 from sage_vllm_daily.config import ResearchModelRouting
 
 from .report_schema import (
@@ -20,6 +25,7 @@ from .report_schema import (
     EvidenceRef,
     PaperReadingCard,
     PRProgressCard,
+    ReportAppendices,
     RetrievalCoverageSummary,
     UnreadPaperIndexItem,
     _is_shell_pr_progress,
@@ -32,9 +38,12 @@ from .research_agent import (
     V2_POLISH_PROMPT,
     V2_REVISION_PROMPT,
     V2_WRITER_PROMPT,
+    WRITER_INPUT_TOKEN_BUDGET,
+    WRITER_OUTPUT_TOKEN_BUDGET,
     V2EditorialPolish,
     V2SynthesisDraft,
     assemble_report_v2,
+    build_synthesis_index,
     compute_evidence_scope,
     evidence_text,
     make_query_plan,
@@ -42,9 +51,15 @@ from .research_agent import (
     validate_v2_synthesis,
 )
 from .verification import (
+    MIN_DYNAMIC_SECONDS,
     CitationError,
+    ProgressReporter,
+    ResearchCancelled,
     ResearchDeadline,
+    SourceEvidenceIndexCache,
+    _estimated_input_tokens,
     complete_v2,
+    compute_stage_budgets,
     failure_diagnostic,
     review_v2_synthesis,
 )
@@ -88,7 +103,9 @@ def _get(row, snake, camel=None, default=None):
     return row.get(snake, row.get(camel, default)) if camel else row.get(snake, default)
 
 
-def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=None):
+def _delivery_gate_statistics(
+    paper_cards, pr_cards, retrieval=None, candidate=None, *, merged_items=()
+):
     """One card/ledger denominator, including shells dropped before synthesis."""
     candidate = candidate or {}
     counts = _mapping(retrieval) if retrieval is not None else {}
@@ -96,6 +113,36 @@ def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=N
     progress = _get(candidate, "pr_progress", "prProgress", []) or []
     papers = [_mapping(card) for card in paper_cards]
     prs = [PRProgressCard.model_validate(card) for card in pr_cards]
+    merged_ids = {
+        _get(row, "source_id", "sourceId")
+        for item in [
+            *(merged_items or ()),
+            *(_get(candidate, "merged_items", "mergedItems", []) or []),
+            *(item for card in prs for item in card.merged_companions),
+            *(
+                item
+                for card in papers
+                for item in _get(card, "merged_companions", "mergedCompanions", [])
+            ),
+        ]
+        for row in [_mapping(item)]
+        if _get(row, "source_type", "sourceType") == "pr"
+    }
+    merged_ids.update(
+        row.get("sourceId") or row.get("prId") or row.get("pr_id") or row.get("id")
+        for row in progress
+        if _get(row, "triage_decision", "triageDecision") == "merge"
+    )
+    merged_ids.discard(None)
+    progress_by_id = {
+        row.get("sourceId") or row.get("prId") or row.get("pr_id") or row.get("id"): row
+        for row in progress
+    }
+    merged_shells = sum(
+        source_id not in progress_by_id or _is_shell_pr_progress(progress_by_id[source_id])
+        for source_id in merged_ids
+    )
+    prs = [card for card in prs if card.pr_id not in merged_ids]
     ids = {card.pr_id for card in prs}
     surviving_shells = sum(_is_shell_pr_progress(card.to_legacy_pr_progress()) for card in prs)
     unseen = {
@@ -103,16 +150,16 @@ def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=N
         for row in progress
         if row.get("relevance") == "direct"
     }
-    unseen = {key: row for key, row in unseen.items() if key and key not in ids}
+    unseen = {key: row for key, row in unseen.items() if key and key not in ids | merged_ids}
     total = max(
         len(ids) + len(unseen),
-        _get(candidate, "direct_pr_total", "directPrTotal", 0) or 0,
-        _get(counts, "direct_pr_total", "directPrTotal", 0) or 0,
-        ledger.get("directPrTotal", 0) or 0,
-        ledger.get("direct", 0) or 0,
+        (_get(candidate, "direct_pr_total", "directPrTotal", 0) or 0) - len(merged_ids),
+        (_get(counts, "direct_pr_total", "directPrTotal", 0) or 0) - len(merged_ids),
+        (ledger.get("directPrTotal", 0) or 0) - len(merged_ids),
+        (ledger.get("direct", 0) or 0) - len(merged_ids),
     )
     reported_dropped = [
-        value
+        max(0, value - merged_shells)
         for value in (
             _get(candidate, "dropped_shell_pr_count", "droppedShellPrCount"),
             _get(counts, "dropped_shell_pr_count", "droppedShellPrCount"),
@@ -123,13 +170,13 @@ def _delivery_gate_statistics(paper_cards, pr_cards, retrieval=None, candidate=N
     unseen_shells = sum(_is_shell_pr_progress(row) for row in unseen.values())
     summarized = max(
         len(ids) + len(unseen) - unseen_shells,
-        ledger.get("summarized", 0) or 0,
+        (ledger.get("summarized", 0) or 0) - (len(merged_ids) - merged_shells),
         total - max(reported_dropped) if reported_dropped else 0,
     )
     dropped = max(
         0,
         *reported_dropped,
-        (ledger.get("pending", 0) or 0) - surviving_shells,
+        (ledger.get("pending", 0) or 0) - surviving_shells - merged_shells,
         total - summarized,
         unseen_shells,
     )
@@ -287,6 +334,18 @@ def adapt_reader_inputs(
     pr_cards=None,
     unread_paper_index=None,
     retrieval_coverage_summary=None,
+    secondary_papers=None,
+    secondary_prs=None,
+    excluded_papers=None,
+    excluded_prs=None,
+    verification_issues=None,
+    merged_items=None,
+    channel="human",
+    audience=None,
+    on_progress=None,
+    progress_reporter=None,
+    cancel_event=None,
+    index_cache=None,
 ):
     """Deterministic migration: unknown access/status never becomes verified evidence."""
     plan = make_query_plan(query, query_plan)
@@ -351,12 +410,24 @@ def adapt_reader_inputs(
             if key in fields or key in {field.alias for field in fields.values()}
         }
         coverage = RetrievalCoverageSummary.model_validate(supported)
+    extra = {}
+    for name, values in (
+        ("secondary_papers", secondary_papers),
+        ("secondary_prs", secondary_prs),
+        ("excluded_papers", excluded_papers),
+        ("excluded_prs", excluded_prs),
+        ("verification_issues", verification_issues),
+        ("merged_items", merged_items),
+    ):
+        if values is not None:
+            extra[name] = getattr(ReportAppendices.model_validate({name: values}), name)
     return {
         "query_plan": plan,
         "paper_cards": papers,
         "pr_cards": prs,
         "unread_paper_index": list({row.paper_id: row for row in unread}.values()),
         "retrieval_coverage_summary": coverage,
+        **extra,
     }
 
 
@@ -394,9 +465,37 @@ class ReaderSession:
         routing=None,
         enable_polish=True,
         polish_mode="auto",
+        secondary_papers=None,
+        secondary_prs=None,
+        excluded_papers=None,
+        excluded_prs=None,
+        verification_issues=None,
+        merged_items=None,
+        channel="human",
+        audience=None,
+        on_progress=None,
+        progress_reporter=None,
+        cancel_event=None,
+        index_cache=None,
     ):
         self.query, self.coverage, self.sources = query, coverage, list(sources)
         self.model, self.deadline, self.progress = model, deadline, progress
+        self.channel, self.audience = channel, audience if audience is not None else channel
+        self.cancel_event = (
+            cancel_event if cancel_event is not None else getattr(deadline, "cancel_event", None)
+        )
+        self.deadline.cancel_event = self.cancel_event
+        self._index_cache = index_cache if index_cache is not None else SourceEvidenceIndexCache()
+        self.progress_reporter = progress_reporter or ProgressReporter(
+            progress=(
+                lambda stage: progress(stage) if stage in {"synthesizing", "reviewing"} else None
+            )
+            if progress
+            else None,
+            on_progress=on_progress,
+            budget_seconds=getattr(deadline, "seconds", None),
+            hard_limit_seconds=getattr(deadline, "hard_limit_seconds", None),
+        )
         self.enable_polish = enable_polish
         if polish_mode not in {"auto", "always"}:
             raise ValueError("polish_mode must be auto or always")
@@ -409,9 +508,25 @@ class ReaderSession:
             pr_cards=pr_cards,
             unread_paper_index=unread_paper_index,
             retrieval_coverage_summary=retrieval_coverage_summary,
+            secondary_papers=secondary_papers,
+            secondary_prs=secondary_prs,
+            excluded_papers=excluded_papers,
+            excluded_prs=excluded_prs,
+            verification_issues=verification_issues,
+            merged_items=merged_items,
         )
         for key, value in self.inputs.items():
             setattr(self, key, value)
+        for name in (
+            "secondary_papers",
+            "secondary_prs",
+            "excluded_papers",
+            "excluded_prs",
+            "verification_issues",
+            "merged_items",
+        ):
+            if not hasattr(self, name):
+                setattr(self, name, [])
         self.raw_sources_by_id = {
             row["id"]: evidence_text(row)
             for row in self.sources
@@ -473,11 +588,52 @@ class ReaderSession:
         if action != self.next_action or action not in ReaderAction.__args__:
             raise ValueError("Reader action does not match the pending action")
         try:
+            counts = {
+                "papersCoreDone": len(self.paper_cards),
+                "prsCoreDone": len(self.pr_cards),
+                "papersCoreTotal": max(
+                    len(self.paper_cards), self.retrieval_coverage_summary.core_papers_total or 0
+                ),
+                "prsCoreTotal": max(
+                    len(self.pr_cards), self.retrieval_coverage_summary.core_prs_total or 0
+                ),
+                "papersSecondaryTotal": max(
+                    len(self.secondary_papers),
+                    self.retrieval_coverage_summary.secondary_papers_total or 0,
+                ),
+                "prsSecondaryTotal": max(
+                    len(self.secondary_prs),
+                    self.retrieval_coverage_summary.secondary_prs_total or 0,
+                ),
+                "papersSecondaryDone": sum(
+                    row.check_status == "verified" for row in self.secondary_papers
+                ),
+                "prsSecondaryDone": sum(
+                    row.check_status == "verified" for row in self.secondary_prs
+                ),
+                "papersExcluded": len(self.excluded_papers),
+                "prsExcluded": len(self.excluded_prs),
+            }
+            self.progress_reporter.emit(
+                stage=action,
+                **{
+                    key: max(value, self.progress_reporter._event.get(key, 0))
+                    for key, value in counts.items()
+                },
+            )
+            if (
+                action != "finish_research"
+                and self.cancel_event is not None
+                and self.cancel_event.is_set()
+            ):
+                return self.abort("cancelled")
             if action not in {"route_research", "finish_research"}:
                 self.deadline.check()
             following = getattr(self, "_" + action)()
         except ModelRateLimited as error:
             following = self._rate_limited(error, action)
+        except (HarnessCancelled, ResearchCancelled):
+            following = self.abort("cancelled")
         except _ERRORS as error:
             self._fail(error, action)
             # An optional editorial failure must not invalidate a sound Step A.
@@ -492,7 +648,17 @@ class ReaderSession:
     def _stage_budget(self, action, seconds, tokens=200000):
         if action not in self._budgets:
             self._budgets[action] = self.deadline.budget("research-v2-" + action, seconds, tokens)
+            self._budgets[action].bind_cancel_event(self.cancel_event)
         return self._budgets[action]
+
+    def _stage_seconds(self, action):
+        budgets = compute_stage_budgets(
+            len(self.paper_cards),
+            len(self.pr_cards),
+            len(self.secondary_papers) + len(self.secondary_prs),
+        )
+        key = "polish_seconds" if action == "polish_research" else "writer_seconds"
+        return min(budgets[key], self.deadline.remaining)
 
     def _record(self, action):
         if action not in self._records:
@@ -504,7 +670,7 @@ class ReaderSession:
         return self._records[action]
 
     def _payload(self):
-        return {
+        payload = {
             "query": self.query,
             "coverage": self.coverage,
             **{
@@ -512,50 +678,102 @@ class ReaderSession:
                 if isinstance(value, list)
                 else value.model_dump(by_alias=True)
                 for key, value in self.inputs.items()
+                if key
+                in {
+                    "query_plan",
+                    "paper_cards",
+                    "pr_cards",
+                    "unread_paper_index",
+                    "retrieval_coverage_summary",
+                }
             },
         }
-
-    def _compact_payload(self):
-        payload = self._payload()
-        preserved = {
-            "paperId",
-            "prId",
-            "title",
-            "readDepth",
-            "venueName",
-            "venueTier",
-            "publicationStatus",
-            "designPoints",
-            "engineeringApplicability",
-            "vllmStatus",
-            "ascendApplicability",
-            "evidenceRefs",
-            "routeId",
-        }
-
-        def compact(value):
-            if isinstance(value, str):
-                return value if len(value) <= 400 else value[:400] + "…[节略]"
-            if isinstance(value, dict):
-                return {
-                    key: child if key in preserved else compact(child)
-                    for key, child in value.items()
-                }
-            if isinstance(value, list):
-                return [compact(child) for child in value]
-            return value
-
-        # Coverage is already compact: keep all counts, including accepted venues
-        # and CCF-A reads, unchanged when recovering from a truncated response.
-        for key in ("paper_cards", "pr_cards", "unread_paper_index"):
-            payload[key] = compact(payload[key])
-        payload["outputBudgetHint"] = (
-            "截断恢复精简模式：总输出控制在 4,000 tokens 内，仅输出四个综合字段；"
-            "严禁复述卡片明细，只引用真实 paperIds/prIds，保持有效 JSON 完整闭合。"
-        )
+        payload["secondaryCoverage"] = self._synthesis_index()["secondaryCoverage"]
+        if (
+            len(self.paper_cards) + len(self.pr_cards) > 16
+            or self._last_truncated
+            or _estimated_input_tokens(payload) > 24000
+        ):
+            return self._project_payload(payload)
         return payload
 
+    def _synthesis_index(self, max_tokens=WRITER_INPUT_TOKEN_BUDGET):
+        return build_synthesis_index(
+            self.paper_cards,
+            self.pr_cards,
+            secondary_papers=self.secondary_papers,
+            secondary_prs=self.secondary_prs,
+            excluded_papers=self.excluded_papers,
+            excluded_prs=self.excluded_prs,
+            unread_paper_index=self.unread_paper_index,
+            merged_items=self.merged_items,
+            max_tokens=max_tokens,
+        )
+
+    def _project_payload(self, payload, max_tokens=WRITER_INPUT_TOKEN_BUDGET - 4096):
+        payload = dict(payload)
+        payload.pop("synthesisIndex", None)
+        payload["paper_cards"] = [
+            {"paperId": card.paper_id, "routeId": card.route_id} for card in self.paper_cards
+        ]
+        payload["pr_cards"] = [
+            {"prId": card.pr_id, "routeId": card.route_id} for card in self.pr_cards
+        ]
+        payload["unread_paper_index"] = []
+        payload["outputBudgetHint"] = (
+            "分段预算：总输出 ≤ 8,000 tokens，主路线 ≤7 条，每条 briefLead ≤120 字；"
+            "先总览，再路线，最后路线图；严禁复述卡片明细。所有核心 ID 恰好归入一条路线。"
+            "次要及排除来源仅统计覆盖，不能引用。返回完整闭合的 JSON。"
+        )
+
+        # Revision feedback is bounded independently from the lossless identities.
+        def shorten(value, limit):
+            if isinstance(value, str):
+                return value[:limit]
+            if isinstance(value, list):
+                return [shorten(item, limit) for item in value]
+            if isinstance(value, dict):
+                return {
+                    key: child if key.endswith(("Id", "Ids")) else shorten(child, limit)
+                    for key, child in value.items()
+                }
+            return value
+
+        for limit in (1200, 600, 240, 120):
+            if _estimated_input_tokens(payload) < max_tokens // 2:
+                break
+            for key in (
+                "previousDraft",
+                "reviewIssues",
+                "validationIssues",
+                "diagnostics",
+                "coverage",
+            ):
+                if key in payload:
+                    payload[key] = shorten(payload[key], limit)
+        available = max_tokens - _estimated_input_tokens(payload) - 32
+        payload["synthesisIndex"] = self._synthesis_index(max_tokens=available)
+        if _estimated_input_tokens(payload) > max_tokens:
+            raise ValueError("Writer request exceeds input token budget")
+        return payload
+
+    def _compact_payload(self):
+        return self._project_payload(self._payload())
+
     def _write(self, action, prompt, schema, payload, seconds):
+        overhead = (
+            _estimated_input_tokens({"prompt": prompt, "schema": schema.model_json_schema()}) + 2048
+        )
+        if _estimated_input_tokens(payload) + overhead > WRITER_INPUT_TOKEN_BUDGET:
+            payload = self._project_payload(payload, WRITER_INPUT_TOKEN_BUDGET - overhead)
+        config = getattr(self._writer, "config", None)
+        limits = {
+            name: WRITER_OUTPUT_TOKEN_BUDGET
+            for name in ("max_tokens", "fallback_max_tokens")
+            if (getattr(config, name, None) or 0) > WRITER_OUTPUT_TOKEN_BUDGET
+        }
+        if limits and callable(getattr(self._writer, "with_config", None)):
+            self._writer = self._writer.with_config(replace(config, **limits))
         record = self._record(action)
         record.update(
             writerModel=self._model_name(self._writer),
@@ -573,13 +791,37 @@ class ReaderSession:
         return parsed
 
     def _assemble(self, draft):
-        return assemble_report_v2(self.query, draft, **self.inputs)
+        return assemble_report_v2(
+            self.query,
+            draft,
+            audience=self.audience,
+            **{
+                **self.inputs,
+                **(
+                    {"merged_items": self.merged_items}
+                    if self.merged_items or "merged_items" in self.inputs
+                    else {}
+                ),
+                **{
+                    name: getattr(self, name)
+                    for name in (
+                        "secondary_papers",
+                        "secondary_prs",
+                        "excluded_papers",
+                        "excluded_prs",
+                        "verification_issues",
+                    )
+                },
+            },
+        )
 
     def _adopt(self, draft):
         report = self._assemble(draft)
         self._draft, self.v2_report = draft, report
         self._review = None
-        self._validation_issues = validate_v2_synthesis(report, self.raw_sources_by_id)
+        self._validation_issues = validate_v2_synthesis(
+            report, self.raw_sources_by_id, index_cache=self._index_cache
+        )
         self.status = self.receipt["status"] = "needs_review"
         self.receipt["deliveryGate"] = report.delivery_gate.model_dump(by_alias=True)
         self.receipt["validationIssues"] = list(self._validation_issues)
@@ -592,8 +834,7 @@ class ReaderSession:
         if self._writer is None:
             self.status = "unavailable"
             return "finish_research"
-        if self.progress:
-            self.progress("synthesizing")
+        self.progress_reporter.stage("synthesizing")
         payload = self._payload()
         self.receipt["readSourceIds"] = sorted(
             [card.paper_id for card in self.paper_cards] + [card.pr_id for card in self.pr_cards]
@@ -622,10 +863,16 @@ class ReaderSession:
             V2_WRITER_PROMPT,
             V2SynthesisDraft,
             payload,
-            min(160, max(1, self.deadline.remaining * 0.60)),
+            self._stage_seconds("draft_research"),
         )
         self._adopt(draft)
         if self._validation_issues:
+            return "route_research"
+        if (
+            self.polish_mode == "auto"
+            and not self.v2_report.delivery_gate.passed
+            and set(self.v2_report.delivery_gate.failures) - {"exhaustive_coverage_complete"}
+        ):
             return "route_research"
         return (
             "polish_research"
@@ -639,11 +886,13 @@ class ReaderSession:
             V2_POLISH_PROMPT,
             V2EditorialPolish,
             {**self._payload(), "previousDraft": self._draft.model_dump(by_alias=True)},
-            min(75, max(1, self.deadline.remaining * 0.30)),
+            self._stage_seconds("polish_research"),
         )
         draft = merge_editorial_patch(self._draft, patch)
         report = self._assemble(draft)
-        issues = validate_v2_synthesis(report, self.raw_sources_by_id)
+        issues = validate_v2_synthesis(
+            report, self.raw_sources_by_id, index_cache=self._index_cache
+        )
         previous_failures = set(self.v2_report.delivery_gate.failures)
         if issues or set(report.delivery_gate.failures) - previous_failures:
             self._records["polish_research"].update(
@@ -660,8 +909,7 @@ class ReaderSession:
     def _review_research(self):
         if self.v2_report is None:
             raise CitationError("No structured V2 draft is available for review")
-        if self.progress:
-            self.progress("reviewing")
+        self.progress_reporter.stage("reviewing")
         review_action = (
             "review_revised_research"
             if self._revised
@@ -678,6 +926,14 @@ class ReaderSession:
             raw_sources_by_id=self.raw_sources_by_id,
             model=self._reviewer,
             deadline=_ReviewDeadline(self),
+            index_cache=self._index_cache,
+            fast_path=(
+                self.audience == "agent"
+                and self.polish_mode == "auto"
+                and not self._revised
+                and not self._validation_issues
+                and self.v2_report.delivery_gate.passed
+            ),
         )
         record.update(status="complete", review=deepcopy(self._review))
         self.receipt["review"] = deepcopy(self._review)
@@ -726,6 +982,7 @@ class ReaderSession:
         if (
             self.enable_polish
             and self.polish_mode == "auto"
+            and self.audience != "agent"
             and "polish_research" not in self._records
             and not self._fatal
             and not self._validation_issues
@@ -770,7 +1027,7 @@ class ReaderSession:
                     fallback = fallback_config()
                     if fallback is not None:
                         previous_model = self._model_name(self._writer)
-                        fallback = replace(fallback, max_tokens=max(16384, fallback.max_tokens))
+                        fallback = replace(fallback, max_tokens=WRITER_OUTPUT_TOKEN_BUDGET)
                         self._writer = self._writer.with_config(fallback)
                         self._record("revise_research").update(
                             fallbackUsed=True,
@@ -795,7 +1052,11 @@ class ReaderSession:
             V2_REVISION_PROMPT if has_draft else V2_WRITER_PROMPT,
             V2EditorialPolish if has_draft else V2SynthesisDraft,
             {
-                **(self._compact_payload() if self._last_truncated else self._payload()),
+                **(
+                    self._compact_payload()
+                    if self._last_truncated or len(self.paper_cards) + len(self.pr_cards) > 80
+                    else self._payload()
+                ),
                 "previousDraft": self._draft.model_dump(by_alias=True) if self._draft else None,
                 "failedDeliveryGateChecks": checks,
                 "reviewIssues": (self._review or {}).get("issues", []),
@@ -807,7 +1068,7 @@ class ReaderSession:
                     if record.get("diagnostic")
                 ],
             },
-            min(130, max(1, self.deadline.remaining * 0.45)),
+            self._stage_seconds("revise_research"),
         )
         draft = merge_editorial_patch(self._draft, written) if has_draft else written
         self._adopt(draft)
@@ -815,7 +1076,9 @@ class ReaderSession:
 
     def _rate_limited(self, error, action):
         delay = (
-            error.retry_after if type(error.retry_after) is int and error.retry_after >= 0 else 2
+            error.retry_after
+            if type(error.retry_after) is int and error.retry_after >= 0
+            else min(45, 2 * 2**self._rate_limit_retries)
         )
         record = {
             "action": action,
@@ -856,7 +1119,11 @@ class ReaderSession:
         budget.check()
         remaining = max(0.0, self._wait_until - monotonic())
         if remaining:
-            sleep(min(5.0, remaining))
+            if self.cancel_event is not None:
+                if self.cancel_event.wait(min(5.0, remaining)):
+                    raise ResearchCancelled("Research cancelled")
+            else:
+                sleep(min(5.0, remaining))
         self.deadline.check()
         budget.check()
         remaining = max(0.0, self._wait_until - monotonic())
@@ -873,6 +1140,14 @@ class ReaderSession:
         self.status = "needs_review" if self.v2_report is not None else "unavailable"
         trace = getattr(self.model, "trace", None)
         self.receipt["stopReason"] = trace.clean(str(reason)[:120]) if trace else str(reason)[:120]
+        if reason in {"cancelled", "hard_time_limit"} or (
+            reason == "deadline" and self.retrieval_coverage_summary.checking_mode == "tiered_full"
+        ):
+            self.retrieval_coverage_summary.verification_complete = False
+            self.retrieval_coverage_summary.stop_reason = reason
+            if self.v2_report is not None:
+                self.v2_report.appendices.retrieval_coverage_summary.verification_complete = False
+                self.v2_report.appendices.retrieval_coverage_summary.stop_reason = reason
         if self._rate_limit_record is not None:
             self._rate_limit_record["status"] = "aborted"
         self.next_action = "finish_research"
@@ -896,7 +1171,21 @@ class ReaderSession:
             self._review = None
         if isinstance(error, ResearchDeadline):
             self._fatal = True
-            self.receipt["stopReason"] = "deadline"
+            limits = [
+                value
+                for value in (
+                    getattr(self.deadline, "seconds", None),
+                    getattr(self.deadline, "hard_limit_seconds", None),
+                )
+                if isinstance(value, (int, float))
+            ]
+            self.abort(
+                "hard_time_limit"
+                if self.retrieval_coverage_summary.checking_mode == "tiered_full"
+                and limits
+                and min(limits) >= MIN_DYNAMIC_SECONDS
+                else "deadline"
+            )
         elif isinstance(error, BudgetExceeded) and self.deadline.remaining < 20:
             self._fatal = True
             self.receipt["stopReason"] = "budget_exceeded"
@@ -907,9 +1196,34 @@ class ReaderSession:
     def _finish_research(self):
         if self.done:
             return "finish_research"
+        if self.v2_report is None and (
+            self.paper_cards
+            or self.pr_cards
+            or self.secondary_papers
+            or self.secondary_prs
+            or self.excluded_papers
+            or self.excluded_prs
+            or self.verification_issues
+            or self.merged_items
+        ):
+            # Preserve collected evidence on an interrupted run without fabricating synthesis.
+            if self.receipt.get("stopReason") in {"cancelled", "hard_time_limit"} or (
+                self.receipt.get("stopReason") == "deadline"
+                and self.retrieval_coverage_summary.checking_mode == "tiered_full"
+            ):
+                self.v2_report = self._assemble(
+                    {
+                        "executiveSummary": {"directAnswer": "", "keyTakeaways": []},
+                        "backgroundAndTaxonomy": {"problemFraming": "", "taxonomyOverview": []},
+                        "routeChapters": [],
+                        "engineeringRoadmap": {},
+                    }
+                )
         if self.v2_report is not None:
             self.v2_report.delivery_gate = evaluate_delivery_gate(self.v2_report)
-            self._validation_issues = validate_v2_synthesis(self.v2_report, self.raw_sources_by_id)
+            self._validation_issues = validate_v2_synthesis(
+                self.v2_report, self.raw_sources_by_id, index_cache=self._index_cache
+            )
             approved = bool(
                 not self._fatal
                 and self._review
@@ -937,9 +1251,24 @@ class ReaderSession:
                     *self.v2_report.paper_cards,
                     *self.v2_report.pr_cards,
                     *self.v2_report.appendices.unread_paper_index,
+                    *self.v2_report.appendices.secondary_papers,
+                    *self.v2_report.appendices.secondary_prs,
+                    *self.v2_report.appendices.excluded_papers,
+                    *self.v2_report.appendices.excluded_prs,
                 ]
-                for source_id in [getattr(card, "paper_id", getattr(card, "pr_id", None))]
+                for source_id in [
+                    getattr(
+                        card, "paper_id", getattr(card, "pr_id", getattr(card, "source_id", None))
+                    )
+                ]
             }
+            for item in self.v2_report.appendices.merged_items:
+                references[item.source_id] = {
+                    "id": item.source_id,
+                    "title": item.title,
+                    "url": item.url,
+                    "evidenceLevel": "merged_companion",
+                }
             for ref in self.v2_report.appendices.evidence_catalog:
                 references.setdefault(
                     ref.ref_id,
@@ -951,12 +1280,26 @@ class ReaderSession:
                         "evidenceLevel": "evidence_excerpt",
                     },
                 )
+            for issue in self.v2_report.appendices.verification_issues:
+                binding = references.setdefault(
+                    issue.source_id,
+                    {
+                        "id": issue.source_id,
+                        "title": issue.source_id,
+                        "url": None,
+                        "evidenceLevel": "verification_issue",
+                    },
+                )
+                binding["verificationIssue"] = issue.model_dump(by_alias=True)
             self.result["references"] = list(references.values())
         else:
             if self.status != "insufficient_evidence":
                 self.status = "unavailable"
             statistics = _delivery_gate_statistics(
-                self.paper_cards, self.pr_cards, self.retrieval_coverage_summary
+                self.paper_cards,
+                self.pr_cards,
+                self.retrieval_coverage_summary,
+                merged_items=self.merged_items,
             )
             self.receipt["deliveryGate"] = missing_v2_delivery_gate(
                 shell_pr_ratio=statistics["shell_pr_ratio"],

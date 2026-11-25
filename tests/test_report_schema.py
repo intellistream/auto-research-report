@@ -9,6 +9,7 @@ from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 
 import pytest
 from pydantic import ValidationError
@@ -22,22 +23,37 @@ from sage_vllm_daily.topics.report_schema import (
     REPORT_SCHEMA_VERSION,
     BackgroundAndTaxonomy,
     BottleneckCard,
+    CheckingMode,
+    CheckStatus,
     DecisionMatrixRow,
     DeliveryGate,
     DesignPoint,
     EngineeringRoadmap,
     EvidenceRef,
+    ExcludedEvidenceItem,
+    ExcludedSourceType,
     ExecutiveSummary,
+    MergedCompanionItem,
+    MergedSourceType,
+    PaperCheckScope,
     PaperEffectsAndLimits,
     PaperMethod,
     PaperReadingCard,
+    PRCheckScope,
     PREffectsAndLimits,
     PRProgressCard,
     QueryPlan,
+    ReportAppendices,
+    ReportAudience,
     ResearchReportV2,
     RetrievalCoverageSummary,
     RouteChapter,
+    SecondaryPaperItem,
+    SecondaryPRItem,
+    SecondaryTriageDecision,
     TaxonomyCategory,
+    VerificationIssueItem,
+    VerificationIssueSourceType,
     apply_v2_to_legacy_report,
     audit_paper_design_abstraction,
     audit_pr_macro_readability,
@@ -1474,7 +1490,7 @@ def test_full_report_roundtrip_and_gate_components(mixed_report):
     assert len(mixed_report.delivery_gate.checks) == 7
     encoded = serialize_report_v2(mixed_report)
     assert encoded["schemaVersion"] == REPORT_SCHEMA_VERSION == "research-report-v2"
-    assert REPORT_CONTRACT_REVISION == 2
+    assert REPORT_CONTRACT_REVISION == 3
     assert encoded["paperCards"][0]["effectsAndLimits"]["experimentalConditions"]
     assert "effects_and_limits" not in encoded["prCards"][0]
     assert ResearchReportV2.model_validate(json.loads(json.dumps(encoded))) == mixed_report
@@ -2028,10 +2044,10 @@ def test_api_cache_version_includes_contract_values():
         compile(ast.Expression(assignment.value.args[0]), "<cache-contract>", "eval"), vars(api)
     )
     assert payload["reportSchemaVersion"] == REPORT_SCHEMA_VERSION
-    assert payload["reportContractRevision"] == REPORT_CONTRACT_REVISION == 2
+    assert payload["reportContractRevision"] == REPORT_CONTRACT_REVISION == 3
     assert api.CACHE_VERSION == api.digest(payload)
     assert api.CACHE_VERSION != api.digest(payload | {"reportSchemaVersion": "future-schema"})
-    assert api.CACHE_VERSION != api.digest(payload | {"reportContractRevision": 3})
+    assert api.CACHE_VERSION != api.digest(payload | {"reportContractRevision": 2})
 
 
 def test_model_identity_keeps_legacy_keys_and_fingerprints_explicit_slots(monkeypatch):
@@ -2365,7 +2381,1174 @@ def test_round10_read_only_r9_gate_preserves_honest_shell_failure():
         pytest.skip("R9 offline report is not present in this checkout")
     report = json.loads(path.read_text(encoding="utf-8"))
     original = deepcopy(report)
+    v2 = ResearchReportV2.model_validate(
+        {
+            field.alias: report[field.alias]
+            for field in ResearchReportV2.model_fields.values()
+            if field.alias in report
+        }
+    )
+    assert v2.report_contract_revision is None and v2.audience is None
+    assert v2.appendices.retrieval_coverage_summary.checking_mode is None
     gate = evaluate_delivery_gate(report)
+    assert len(gate.checks) == 7
+    assert "exhaustive_coverage_complete" not in {check.name for check in gate.checks}
+    assert len(evaluate_delivery_gate(v2).checks) == 7
     assert next(c for c in gate.checks if c.name == "ascend_coverage_when_requested").passed
     assert "shell_pr_ratio_within_limit" in gate.failures
     assert report == original
+
+
+@pytest.fixture
+def tiered_full_report(mixed_report):
+    report = mixed_report
+    report.report_contract_revision = 3
+    report.audience = "agent"
+    report.appendices.secondary_papers = [
+        SecondaryPaperItem(
+            paper_id="paper-secondary",
+            arxiv_id="2601.10001",
+            title="Fixture secondary scheduling paper",
+            venue_or_year="2026 (fixture)",
+            venue_name="Fixture venue",
+            venue_tier="peer_reviewed",
+            publication_status="accepted",
+            citation_count=0,
+            route_id="chunking",
+            url="https://example.test/secondary-paper",
+            check_scope="abstract",
+            check_status="verified",
+            relevance_reason="The abstract discusses scheduling under mixed workloads.",
+            light_summary="The paper proposes adjusting the prefill budget to reduce decode waits.",
+            evidence_refs=[
+                EvidenceRef(
+                    ref_id="ref-secondary-paper",
+                    source_id="paper-secondary",
+                    section="Abstract",
+                    quote_excerpt="Fixture abstract evidence: admission budgets vary with queued decode work.",
+                )
+            ],
+        )
+    ]
+    report.appendices.secondary_prs = [
+        SecondaryPRItem(
+            pr_id="pr-secondary",
+            repository="vllm-project/vllm",
+            number=70001,
+            title="Fixture secondary scheduling change",
+            url="https://example.test/secondary-pr",
+            state="closed",
+            merged_at="2026-11-23T00:00:00Z",
+            route_id="chunking",
+            vllm_status="merged_recent",
+            ascend_applicability="portable_framework",
+            ascend_evidence="The scheduling interface also exists on Ascend.",
+            hardware_dependency="Device kernels still need separate validation.",
+            check_scope="pr_body",
+            check_status="verified",
+            relevance_reason="The PR body describes scheduling budget changes.",
+            light_summary="The PR adjusts request admission while retaining the existing device path.",
+            evidence_refs=[
+                EvidenceRef(
+                    ref_id="ref-secondary-pr",
+                    source_id="pr-secondary",
+                    section="PR body",
+                    quote_excerpt="Fixture PR evidence: the admission policy changes independently of device kernels.",
+                )
+            ],
+        )
+    ]
+    report.appendices.excluded_papers = [
+        ExcludedEvidenceItem(
+            source_id="paper-excluded",
+            source_type="paper",
+            title="Fixture unrelated paper",
+            url="https://example.test/excluded-paper",
+            reason_code="out_of_scope",
+            reason="The paper concerns model training rather than inference scheduling.",
+        )
+    ]
+    report.appendices.excluded_prs = [
+        ExcludedEvidenceItem(
+            source_id="pr-excluded",
+            source_type="pr",
+            title="Fixture unrelated PR",
+            url="https://example.test/excluded-pr",
+            repository="vllm-project/vllm",
+            number=70002,
+            reason_code="out_of_scope",
+            reason="The PR only updates packaging documentation.",
+        )
+    ]
+    report.appendices.verification_issues = [
+        VerificationIssueItem(
+            source_id="paper-issue",
+            source_type="paper",
+            stage="fulltext_reader",
+            reason="The full text could not be retrieved.",
+            retryable=True,
+        ),
+        VerificationIssueItem(
+            source_id="pr-issue",
+            source_type="pr",
+            stage="pr_reader",
+            reason="The PR body could not be retrieved.",
+        ),
+        VerificationIssueItem(
+            source_id="synthesis-issue",
+            source_type="synthesis",
+            stage="comparison_writer",
+            reason="An optional cross-device comparison remains unavailable.",
+        ),
+    ]
+    report.appendices.retrieval_coverage_summary = RetrievalCoverageSummary.model_validate(
+        report.appendices.retrieval_coverage_summary.model_dump()
+        | {
+            "checking_mode": "tiered_full",
+            "uncapped_mode": True,
+            "verification_complete": True,
+            "paper_candidates_total": 5,
+            "core_papers_total": 3,
+            "core_papers_read": 2,
+            "secondary_papers_total": 1,
+            "secondary_papers_verified": 1,
+            "excluded_papers_count": 1,
+            "pr_candidates_total": 5,
+            "core_prs_total": 3,
+            "core_prs_carded": 2,
+            "secondary_prs_total": 1,
+            "secondary_prs_verified": 1,
+            "excluded_prs_count": 1,
+            "budget_seconds_allocated": 1800.0,
+            "budget_seconds_used": 900.5,
+            "max_graph_steps_allocated": 500,
+            "max_graph_steps_used": 180,
+            "stop_reason": "completed",
+        }
+    )
+    return report
+
+
+def _v26_coverage_check(report):
+    return next(
+        check
+        for check in evaluate_delivery_gate(report).checks
+        if check.name == "exhaustive_coverage_complete"
+    )
+
+
+@pytest.mark.parametrize(
+    "alias, values",
+    [
+        (ReportAudience, ("human", "agent")),
+        (CheckingMode, ("tiered_full", "legacy")),
+        (PaperCheckScope, ("abstract", "fulltext_excerpt", "metadata")),
+        (PRCheckScope, ("pr_body", "metadata")),
+        (CheckStatus, ("verified", "unchecked_limit")),
+        (ExcludedSourceType, ("paper", "pr")),
+        (VerificationIssueSourceType, ("paper", "pr", "synthesis")),
+    ],
+)
+def test_v26_exported_literal_contracts(alias, values):
+    assert get_args(alias) == values
+
+
+@pytest.mark.parametrize(
+    "collection, model, expected_aliases",
+    [
+        (
+            "secondary_papers",
+            SecondaryPaperItem,
+            {
+                "paperId": "paper-secondary",
+                "arxivId": "2601.10001",
+                "venueOrYear": "2026 (fixture)",
+                "venueName": "Fixture venue",
+                "venueTier": "peer_reviewed",
+                "publicationStatus": "accepted",
+                "citationCount": 0,
+                "routeId": "chunking",
+                "checkScope": "abstract",
+                "checkStatus": "verified",
+                "relevanceReason": "The abstract discusses scheduling under mixed workloads.",
+                "lightSummary": "The paper proposes adjusting the prefill budget to reduce decode waits.",
+            },
+        ),
+        (
+            "secondary_prs",
+            SecondaryPRItem,
+            {
+                "prId": "pr-secondary",
+                "mergedAt": "2026-11-23T00:00:00Z",
+                "routeId": "chunking",
+                "vllmStatus": "merged_recent",
+                "ascendApplicability": "portable_framework",
+                "ascendEvidence": "The scheduling interface also exists on Ascend.",
+                "hardwareDependency": "Device kernels still need separate validation.",
+                "checkScope": "pr_body",
+                "checkStatus": "verified",
+                "relevanceReason": "The PR body describes scheduling budget changes.",
+                "lightSummary": "The PR adjusts request admission while retaining the existing device path.",
+            },
+        ),
+        (
+            "excluded_papers",
+            ExcludedEvidenceItem,
+            {
+                "sourceId": "paper-excluded",
+                "sourceType": "paper",
+                "reasonCode": "out_of_scope",
+                "reason": "The paper concerns model training rather than inference scheduling.",
+            },
+        ),
+        (
+            "excluded_prs",
+            ExcludedEvidenceItem,
+            {
+                "sourceId": "pr-excluded",
+                "sourceType": "pr",
+                "repository": "vllm-project/vllm",
+                "number": 70002,
+                "reasonCode": "out_of_scope",
+            },
+        ),
+        (
+            "verification_issues",
+            VerificationIssueItem,
+            {
+                "sourceId": "paper-issue",
+                "sourceType": "paper",
+                "stage": "fulltext_reader",
+                "retryable": True,
+            },
+        ),
+    ],
+)
+def test_v26_appendix_items_roundtrip(tiered_full_report, collection, model, expected_aliases):
+    items = getattr(tiered_full_report.appendices, collection)
+    encoded = items[0].model_dump(mode="json", by_alias=True)
+    assert {key: encoded[key] for key in expected_aliases} == expected_aliases
+    if collection.startswith("secondary_"):
+        assert encoded["evidenceRefs"][0]["sourceId"]
+    for item in items:
+        assert model.model_validate(item.model_dump()) == item
+        assert model.model_validate(item.model_dump(by_alias=True)) == item
+        assert model.model_validate_json(item.model_dump_json(by_alias=True)) == item
+        assert model.model_validate_json(item.model_dump_json()) == item
+
+
+@pytest.mark.parametrize(
+    "field, alias, value",
+    [
+        ("checking_mode", "checkingMode", "tiered_full"),
+        ("uncapped_mode", "uncappedMode", True),
+        ("verification_complete", "verificationComplete", False),
+        ("paper_candidates_total", "paperCandidatesTotal", 10),
+        ("core_papers_total", "corePapersTotal", 3),
+        ("core_papers_read", "corePapersRead", 2),
+        ("secondary_papers_total", "secondaryPapersTotal", 5),
+        ("secondary_papers_verified", "secondaryPapersVerified", 4),
+        ("excluded_papers_count", "excludedPapersCount", 2),
+        ("pr_candidates_total", "prCandidatesTotal", 100),
+        ("core_prs_total", "corePrsTotal", 20),
+        ("core_prs_carded", "corePrsCarded", 19),
+        ("secondary_prs_total", "secondaryPrsTotal", 70),
+        ("secondary_prs_verified", "secondaryPrsVerified", 69),
+        ("excluded_prs_count", "excludedPrsCount", 10),
+        ("budget_seconds_allocated", "budgetSecondsAllocated", 1800.0),
+        ("budget_seconds_used", "budgetSecondsUsed", 900.5),
+        ("max_graph_steps_allocated", "maxGraphStepsAllocated", 500),
+        ("max_graph_steps_used", "maxGraphStepsUsed", 300),
+        ("stop_reason", "stopReason", "hard_time_limit"),
+    ],
+)
+def test_v26_coverage_fields_are_optional_and_roundtrip(field, alias, value):
+    assert getattr(RetrievalCoverageSummary(), field) is None
+    summary = RetrievalCoverageSummary.model_validate({field: value})
+    assert summary.model_dump(by_alias=True)[alias] == value
+    assert RetrievalCoverageSummary.model_validate({alias: value}) == summary
+    assert RetrievalCoverageSummary.model_validate(summary.model_dump()) == summary
+    assert (
+        RetrievalCoverageSummary.model_validate_json(summary.model_dump_json(by_alias=True))
+        == summary
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "paper_candidates_total",
+        "core_papers_total",
+        "core_papers_read",
+        "secondary_papers_total",
+        "secondary_papers_verified",
+        "excluded_papers_count",
+        "pr_candidates_total",
+        "core_prs_total",
+        "core_prs_carded",
+        "secondary_prs_total",
+        "secondary_prs_verified",
+        "excluded_prs_count",
+        "budget_seconds_allocated",
+        "budget_seconds_used",
+        "max_graph_steps_allocated",
+        "max_graph_steps_used",
+    ],
+)
+@pytest.mark.parametrize("invalid", [-1, True, "1"])
+def test_v26_coverage_numbers_are_strict_and_nonnegative(field, invalid):
+    with pytest.raises(ValidationError, match=field):
+        RetrievalCoverageSummary.model_validate({field: invalid})
+    assert getattr(RetrievalCoverageSummary.model_validate({field: 0}), field) == 0
+
+
+def test_v26_minimal_defaults_and_independent_appendix_lists():
+    paper = SecondaryPaperItem(paper_id="paper-minimal", title="Paper", light_summary="Summary")
+    pr = SecondaryPRItem(
+        pr_id="pr-minimal",
+        repository="vllm-project/vllm",
+        number=1,
+        title="PR",
+        light_summary="Summary",
+    )
+    excluded = ExcludedEvidenceItem(
+        source_id="excluded",
+        source_type="paper",
+        title="Paper",
+        reason_code="irrelevant",
+        reason="Unrelated topic",
+    )
+    issue = VerificationIssueItem(
+        source_id="issue", source_type="paper", stage="reader", reason="Unavailable"
+    )
+    assert paper.check_scope == "abstract" and paper.check_status == "verified"
+    assert paper.venue_or_year == paper.venue_name == paper.relevance_reason == ""
+    assert paper.venue_tier == "unknown" and paper.publication_status == "preprint"
+    assert paper.arxiv_id is paper.citation_count is paper.route_id is paper.url is None
+    assert pr.check_scope == "pr_body" and pr.check_status == "verified"
+    assert pr.state == "open" and pr.relevance_reason == ""
+    assert pr.url is pr.merged_at is pr.route_id is None
+    assert (
+        pr.vllm_status
+        is pr.ascend_applicability
+        is pr.ascend_evidence
+        is pr.hardware_dependency
+        is None
+    )
+    assert excluded.url is excluded.repository is excluded.number is None
+    assert not issue.retryable
+    assert paper.evidence_refs == pr.evidence_refs == []
+    assert paper.evidence_refs is not pr.evidence_refs
+    first, second = ReportAppendices(), ReportAppendices()
+    for field in (
+        "unread_paper_index",
+        "evidence_catalog",
+        "secondary_papers",
+        "secondary_prs",
+        "excluded_papers",
+        "excluded_prs",
+        "verification_issues",
+    ):
+        assert getattr(first, field) == getattr(second, field) == []
+        assert getattr(first, field) is not getattr(second, field)
+
+
+@pytest.mark.parametrize(
+    "collection, field, invalid",
+    [
+        ("secondary_papers", "citation_count", -1),
+        ("secondary_papers", "citation_count", True),
+        ("secondary_papers", "check_scope", "pr_body"),
+        ("secondary_papers", "check_status", "pending"),
+        ("secondary_papers", "title", 1),
+        ("secondary_prs", "number", 0),
+        ("secondary_prs", "number", "1"),
+        ("secondary_prs", "check_scope", "abstract"),
+        ("secondary_prs", "check_status", "pending"),
+        ("secondary_prs", "vllm_status", "merged"),
+        ("secondary_prs", "ascend_applicability", "native"),
+        ("excluded_papers", "number", 0),
+        ("excluded_papers", "source_type", "synthesis"),
+        ("verification_issues", "source_type", "unknown"),
+        ("verification_issues", "retryable", "true"),
+    ],
+)
+def test_v26_appendix_models_reject_invalid_fields(tiered_full_report, collection, field, invalid):
+    item = getattr(tiered_full_report.appendices, collection)[0]
+    with pytest.raises(ValidationError, match=field):
+        type(item).model_validate(item.model_dump() | {field: invalid})
+
+
+def test_v26_models_forbid_extra_fields_and_require_light_summaries(tiered_full_report):
+    appendices = tiered_full_report.appendices
+    for model in (
+        tiered_full_report,
+        appendices,
+        appendices.retrieval_coverage_summary,
+        appendices.secondary_papers[0],
+        appendices.secondary_prs[0],
+        appendices.excluded_papers[0],
+        appendices.verification_issues[0],
+    ):
+        with pytest.raises(ValidationError, match="extra_forbidden"):
+            type(model).model_validate(model.model_dump() | {"unexpected": "field"})
+    for item in [*appendices.secondary_papers, *appendices.secondary_prs]:
+        payload = item.model_dump()
+        del payload["light_summary"]
+        with pytest.raises(ValidationError, match="lightSummary"):
+            type(item).model_validate(payload)
+
+
+@pytest.mark.parametrize("audience", ["human", "agent"])
+def test_v26_report_roundtrip_and_legacy_projection(tiered_full_report, audience):
+    report = tiered_full_report
+    report.audience = audience
+    encoded = serialize_report_v2(report)
+    assert encoded["reportContractRevision"] == 3
+    assert encoded["audience"] == audience
+    assert ResearchReportV2.model_validate(encoded) == report
+    assert ResearchReportV2.model_validate(report.model_dump()) == report
+    assert ResearchReportV2.model_validate_json(json.dumps(encoded)) == report
+    base = {"inventory": ["fixture"]}
+    projected = apply_v2_to_legacy_report(base, report)
+    assert projected["reportContractRevision"] == 3 and projected["audience"] == audience
+    assert json.loads(json.dumps(projected))["appendices"] == encoded["appendices"]
+    assert base == {"inventory": ["fixture"]}
+    assert evaluate_delivery_gate(encoded) == evaluate_delivery_gate(report.model_dump())
+
+
+@pytest.mark.parametrize(
+    "field, invalid",
+    [
+        ("report_contract_revision", 0),
+        ("report_contract_revision", True),
+        ("report_contract_revision", "3"),
+        ("audience", "bot"),
+        ("audience", 1),
+    ],
+)
+def test_v26_report_and_gate_validate_metadata(mixed_report, field, invalid):
+    payload = mixed_report.model_dump() | {field: invalid}
+    with pytest.raises(ValidationError, match=field):
+        ResearchReportV2.model_validate(payload)
+    with pytest.raises(ValidationError, match=field):
+        evaluate_delivery_gate(payload)
+
+
+@pytest.mark.parametrize("mode", [None, "legacy"])
+def test_v26_legacy_modes_keep_exactly_seven_checks(tiered_full_report, mode):
+    report = tiered_full_report
+    coverage = report.appendices.retrieval_coverage_summary
+    coverage.checking_mode = mode
+    coverage.verification_complete = False
+    coverage.stop_reason = "hard_time_limit"
+    report.appendices.secondary_papers[0].check_status = "unchecked_limit"
+    report.appendices.secondary_prs[0].light_summary = "TBD"
+    gate = evaluate_delivery_gate(report)
+    assert len(gate.checks) == 7
+    assert "exhaustive_coverage_complete" not in {check.name for check in gate.checks}
+    assert gate == report.delivery_gate
+
+
+def test_v26_tiered_full_adds_an_eighth_check_without_mutating_report(tiered_full_report):
+    report = tiered_full_report
+    original = report.model_dump()
+    gate = evaluate_delivery_gate(report)
+    assert gate.passed and gate.failures == []
+    assert len(gate.checks) == 8
+    assert gate.checks[-1].name == "exhaustive_coverage_complete"
+    assert gate.checks[:-1] == report.delivery_gate.checks
+    assert gate == evaluate_delivery_gate(serialize_report_v2(report))
+    assert gate == evaluate_delivery_gate(report.model_dump())
+    assert report.model_dump() == original
+
+
+@pytest.mark.parametrize(
+    "field, value", [("verification_complete", False), ("stop_reason", "hard_time_limit")]
+)
+def test_v26_incomplete_verification_or_hard_timeout_fails(tiered_full_report, field, value):
+    setattr(tiered_full_report.appendices.retrieval_coverage_summary, field, value)
+    assert not _v26_coverage_check(tiered_full_report).passed
+    assert "exhaustive_coverage_complete" in evaluate_delivery_gate(tiered_full_report).failures
+
+
+@pytest.mark.parametrize("collection", ["secondary_papers", "secondary_prs"])
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("check_status", "unchecked_limit"),
+        ("light_summary", ""),
+        ("light_summary", " "),
+        ("light_summary", "TBD"),
+        ("light_summary", "placeholder summary"),
+    ],
+)
+def test_v26_secondary_items_require_verified_substantive_summaries(
+    tiered_full_report, collection, field, value
+):
+    setattr(getattr(tiered_full_report.appendices, collection)[0], field, value)
+    assert not _v26_coverage_check(tiered_full_report).passed
+
+
+@pytest.mark.parametrize(
+    "collection", ["secondary_papers", "secondary_prs", "excluded_papers", "excluded_prs"]
+)
+def test_v26_appendix_lists_reject_duplicate_ids(tiered_full_report, collection):
+    items = getattr(tiered_full_report.appendices, collection)
+    items.append(items[0].model_copy(deep=True))
+    assert not _v26_coverage_check(tiered_full_report).passed
+
+
+@pytest.mark.parametrize(
+    "collection, id_field",
+    [
+        ("secondary_papers", "paper_id"),
+        ("secondary_prs", "pr_id"),
+        ("excluded_papers", "source_id"),
+        ("excluded_prs", "source_id"),
+    ],
+)
+@pytest.mark.parametrize("core_type", ["paper", "pr"])
+def test_v26_core_ids_cannot_be_demoted_to_secondary_or_excluded(
+    tiered_full_report, collection, id_field, core_type
+):
+    report = tiered_full_report
+    source_id = report.paper_cards[0].paper_id if core_type == "paper" else report.pr_cards[0].pr_id
+    setattr(getattr(report.appendices, collection)[0], id_field, source_id)
+    assert not _v26_coverage_check(report).passed
+
+
+@pytest.mark.parametrize(
+    "secondary, id_field", [("secondary_papers", "paper_id"), ("secondary_prs", "pr_id")]
+)
+@pytest.mark.parametrize("excluded", ["excluded_papers", "excluded_prs"])
+def test_v26_secondary_and_excluded_ids_must_be_disjoint(
+    tiered_full_report, secondary, id_field, excluded
+):
+    source_id = getattr(getattr(tiered_full_report.appendices, secondary)[0], id_field)
+    getattr(tiered_full_report.appendices, excluded)[0].source_id = source_id
+    assert not _v26_coverage_check(tiered_full_report).passed
+
+
+@pytest.mark.parametrize("kind", ["papers", "prs"])
+@pytest.mark.parametrize("shortfall", ["list", "verified_count"])
+def test_v26_secondary_totals_require_items_and_verified_counts(
+    tiered_full_report, kind, shortfall
+):
+    coverage = tiered_full_report.appendices.retrieval_coverage_summary
+    if shortfall == "list":
+        setattr(coverage, f"secondary_{kind}_total", 2)
+        setattr(coverage, f"secondary_{kind}_verified", 2)
+    else:
+        setattr(coverage, f"secondary_{kind}_verified", 0)
+    assert not _v26_coverage_check(tiered_full_report).passed
+
+
+@pytest.mark.parametrize("kind", ["paper", "pr"])
+@pytest.mark.parametrize(
+    "accounting", ["missing", "synthesis", "other_type", "duplicate", "already_carded"]
+)
+def test_v26_core_totals_require_cards_or_unique_matching_issues(
+    tiered_full_report, kind, accounting
+):
+    report = tiered_full_report
+    issues = report.appendices.verification_issues
+    issue = next(item for item in issues if item.source_type == kind)
+    issues.remove(issue)
+    if accounting == "duplicate":
+        issues.extend([issue, issue.model_copy(deep=True)])
+        setattr(
+            report.appendices.retrieval_coverage_summary,
+            f"core_{'papers' if kind == 'paper' else 'prs'}_total",
+            4,
+        )
+    elif accounting == "already_carded":
+        issue.source_id = (
+            report.paper_cards[0].paper_id if kind == "paper" else report.pr_cards[0].pr_id
+        )
+        issues.append(issue)
+    elif accounting != "missing":
+        issue.source_type = (
+            "synthesis" if accounting == "synthesis" else ("pr" if kind == "paper" else "paper")
+        )
+        issues.append(issue)
+    assert not _v26_coverage_check(report).passed
+
+
+def test_v26_optional_totals_and_verification_flags_remain_optional(tiered_full_report):
+    coverage = tiered_full_report.appendices.retrieval_coverage_summary
+    coverage.verification_complete = None
+    coverage.stop_reason = None
+    coverage.core_papers_total = coverage.core_prs_total = None
+    coverage.secondary_papers_total = coverage.secondary_prs_total = None
+    coverage.secondary_papers_verified = coverage.secondary_prs_verified = 0
+    tiered_full_report.appendices.verification_issues = []
+    assert _v26_coverage_check(tiered_full_report).passed
+    coverage.secondary_papers_total = coverage.secondary_prs_total = 1
+    coverage.secondary_papers_verified = coverage.secondary_prs_verified = None
+    assert _v26_coverage_check(tiered_full_report).passed
+
+
+@pytest.mark.parametrize(
+    "collection, id_field, chapter_field",
+    [
+        ("secondary_papers", "paper_id", "paper_ids"),
+        ("secondary_prs", "pr_id", "pr_ids"),
+        ("excluded_papers", "source_id", "paper_ids"),
+        ("excluded_prs", "source_id", "pr_ids"),
+    ],
+)
+@pytest.mark.parametrize("target", ["route", "roadmap", "taxonomy", "matrix"])
+def test_v26_appendix_sources_cannot_be_cited_in_main_report(
+    tiered_full_report, collection, id_field, chapter_field, target
+):
+    report = tiered_full_report
+    source_id = getattr(getattr(report.appendices, collection)[0], id_field)
+    if target == "route":
+        getattr(report.route_chapters[0], chapter_field).append(source_id)
+    elif target == "roadmap":
+        report.engineering_roadmap.open_gaps[0].source_ids.append(source_id)
+    elif target == "taxonomy":
+        report.background_and_taxonomy.taxonomy_overview[0].source_ids.append(source_id)
+    else:
+        report.executive_summary.decision_matrix[0].source_ids.append(source_id)
+    gate = evaluate_delivery_gate(report)
+    assert "route_chapters_coverage" in gate.failures
+    assert _v26_coverage_check(report).passed
+
+
+@pytest.mark.parametrize("secondary_count", [1, 50, 105])
+@pytest.mark.parametrize("dropped_shells", [0, 2])
+def test_v26_secondary_prs_never_dilute_core_shell_ratio(
+    tiered_full_report, secondary_count, dropped_shells
+):
+    report = tiered_full_report
+    report.pr_cards[0].is_placeholder = True
+    coverage = report.appendices.retrieval_coverage_summary
+    coverage.direct_pr_total = len(report.pr_cards) + dropped_shells
+    coverage.dropped_shell_pr_count = dropped_shells
+    before = evaluate_delivery_gate(report)
+    template = report.appendices.secondary_prs[0]
+    report.appendices.secondary_prs = [
+        template.model_copy(update={"pr_id": f"pr-secondary-{index}"}, deep=True)
+        for index in range(secondary_count)
+    ]
+    coverage.secondary_prs_total = coverage.secondary_prs_verified = secondary_count
+    after = evaluate_delivery_gate(report)
+    assert (
+        before.shell_pr_ratio == after.shell_pr_ratio == (1 + dropped_shells) / (2 + dropped_shells)
+    )
+    assert "shell_pr_ratio_within_limit" in after.failures
+    assert _v26_coverage_check(report).passed
+
+
+@pytest.mark.parametrize("collection", ["secondary_papers", "secondary_prs"])
+def test_v26_secondary_evidence_quotes_are_checked_for_prose_leaks(tiered_full_report, collection):
+    report = tiered_full_report
+    item = getattr(report.appendices, collection)[0]
+    assert not audit_prose_cleanliness(item, evidence_refs=item.evidence_refs)
+    assert evaluate_delivery_gate(report).passed
+    item.light_summary = item.evidence_refs[0].quote_excerpt
+    issues = audit_prose_cleanliness(report, evidence_refs=item.evidence_refs)
+    assert any(f"{collection}[0].light_summary: raw evidence quote" in issue for issue in issues)
+    assert "prose_cleanliness" in evaluate_delivery_gate(report).failures
+
+
+@pytest.mark.parametrize(
+    "collection, field",
+    [
+        ("secondary_papers", "relevance_reason"),
+        ("secondary_prs", "relevance_reason"),
+        ("excluded_papers", "reason"),
+        ("excluded_prs", "reason"),
+        ("verification_issues", "reason"),
+    ],
+)
+def test_v26_appendix_explanations_remain_prose_checked(tiered_full_report, collection, field):
+    setattr(getattr(tiered_full_report.appendices, collection)[0], field, "> Raw quote dump.")
+    assert "prose_cleanliness" in evaluate_delivery_gate(tiered_full_report).failures
+
+
+def test_v26_metadata_is_exempt_from_prose_checks(tiered_full_report):
+    paper = tiered_full_report.appendices.secondary_papers[0]
+    pr = tiered_full_report.appendices.secondary_prs[0]
+    paper.check_status = pr.check_status = "unchecked_limit"
+    assert not audit_prose_cleanliness(tiered_full_report)
+    assert not audit_prose_cleanliness(serialize_report_v2(tiered_full_report))
+    assert not audit_prose_cleanliness(
+        {
+            key: "> Code metadata B003 |---|"
+            for key in (
+                "check_scope",
+                "checkScope",
+                "check_status",
+                "checkStatus",
+                "reason_code",
+                "reasonCode",
+                "stop_reason",
+                "stopReason",
+                "checking_mode",
+                "checkingMode",
+                "audience",
+                "report_contract_revision",
+                "reportContractRevision",
+                "stage",
+                "retryable",
+            )
+        }
+    )
+
+
+@pytest.fixture
+def four_bucket_report(tiered_full_report):
+    report = tiered_full_report
+    report.appendices.unread_paper_index = []
+    report.appendices.verification_issues = []
+    report.appendices.merged_items = [
+        MergedCompanionItem(
+            source_id="paper-merged",
+            source_type="paper",
+            title="Fixture companion scheduling paper",
+            url="https://example.test/merged-paper",
+            relation_note="The paper studies the same scheduling mechanism as the host paper.",
+            merged_into=report.paper_cards[0].paper_id,
+        ),
+        MergedCompanionItem(
+            source_id="pr-merged",
+            source_type="pr",
+            title="Fixture companion scheduling PR",
+            url="https://example.test/merged-pr",
+            repository="vllm-project/vllm",
+            number=71001,
+            relation_note="The PR refines the request admission policy described by the host PR.",
+            merged_into=report.pr_cards[0].pr_id,
+        ),
+    ]
+    for card, item in zip(
+        [report.paper_cards[0], report.pr_cards[0]], report.appendices.merged_items, strict=True
+    ):
+        card.merged_companions = [item.model_copy(deep=True)]
+    for item in [*report.appendices.secondary_papers, *report.appendices.secondary_prs]:
+        item.triage_decision = "supplement"
+    for item in [*report.appendices.excluded_papers, *report.appendices.excluded_prs]:
+        item.reason_code = "deterministic_prefilter"
+    coverage = report.appendices.retrieval_coverage_summary
+    coverage.core_papers_total = len(report.paper_cards)
+    coverage.core_prs_total = len(report.pr_cards)
+    coverage.pr_window_days = 7
+    coverage.pr_historical_backfill_used = False
+    coverage.paper_prefiltered_count = coverage.pr_prefiltered_count = 1
+    coverage.merged_papers_count = coverage.merged_prs_count = 1
+    return report
+
+
+def _v261_merged_items(report, location):
+    return {
+        "appendix": report.appendices.merged_items,
+        "paper_card": report.paper_cards[0].merged_companions,
+        "pr_card": report.pr_cards[0].merged_companions,
+    }[location]
+
+
+@pytest.mark.parametrize("fixture_name", ["mixed_report", "tiered_full_report"])
+@pytest.mark.parametrize("by_alias", [False, True])
+def test_v261_accepts_v25_and_v26_payloads_without_new_fields(request, fixture_name, by_alias):
+    report = request.getfixturevalue(fixture_name)
+    payload = report.model_dump(by_alias=by_alias, exclude_defaults=True)
+    cards = (
+        payload["paperCards" if by_alias else "paper_cards"]
+        + payload["prCards" if by_alias else "pr_cards"]
+    )
+    assert all(("mergedCompanions" if by_alias else "merged_companions") not in c for c in cards)
+    assert ("mergedItems" if by_alias else "merged_items") not in payload["appendices"]
+    restored = ResearchReportV2.model_validate(payload)
+    assert REPORT_CONTRACT_REVISION == 3
+    assert restored == report
+    assert evaluate_delivery_gate(payload) == evaluate_delivery_gate(report)
+    assert restored.appendices.merged_items == []
+    assert all(card.merged_companions == [] for card in [*restored.paper_cards, *restored.pr_cards])
+    coverage = restored.appendices.retrieval_coverage_summary
+    for field in (
+        "pr_window_days",
+        "pr_historical_backfill_used",
+        "paper_prefiltered_count",
+        "pr_prefiltered_count",
+        "merged_papers_count",
+        "merged_prs_count",
+    ):
+        assert getattr(coverage, field) is None
+    for item in [*restored.appendices.secondary_papers, *restored.appendices.secondary_prs]:
+        assert item.triage_decision is item.impact is item.support is item.novelty is None
+
+
+def test_v261_literal_contracts():
+    assert get_args(SecondaryTriageDecision) == ("supplement", "related")
+    assert get_args(MergedSourceType) == ("paper", "pr")
+
+
+@pytest.mark.parametrize("source_type", ["paper", "pr"])
+def test_v261_merged_companion_roundtrip_and_optional_defaults(source_type):
+    snake = {
+        "source_id": "companion",
+        "source_type": source_type,
+        "title": "Companion source",
+        "url": "https://example.test/companion",
+        "repository": "vllm-project/vllm",
+        "number": 1,
+        "relation_note": "This source refines the host scheduling mechanism.",
+        "merged_into": "host",
+    }
+    camel = {
+        "sourceId": "companion",
+        "sourceType": source_type,
+        "title": "Companion source",
+        "url": "https://example.test/companion",
+        "repository": "vllm-project/vllm",
+        "number": 1,
+        "relationNote": "This source refines the host scheduling mechanism.",
+        "mergedInto": "host",
+    }
+    item = MergedCompanionItem.model_validate(snake)
+    assert item.model_dump() == snake
+    assert item.model_dump(mode="json", by_alias=True) == camel
+    assert MergedCompanionItem.model_validate(camel) == item
+    for payload in (snake, camel):
+        assert MergedCompanionItem.model_validate_json(json.dumps(payload)) == item
+    minimal = MergedCompanionItem.model_validate(
+        {key: value for key, value in snake.items() if key not in {"url", "repository", "number"}}
+    )
+    assert minimal.url is minimal.repository is minimal.number is None
+
+
+@pytest.mark.parametrize(
+    "location, field, alias",
+    [
+        ("paper_cards", "merged_companions", "mergedCompanions"),
+        ("pr_cards", "merged_companions", "mergedCompanions"),
+        ("appendices", "merged_items", "mergedItems"),
+    ],
+)
+def test_v261_nested_merged_lists_roundtrip(four_bucket_report, location, field, alias):
+    report = four_bucket_report
+    container = getattr(report, location)
+    if isinstance(container, list):
+        container = container[0]
+    items = getattr(container, field)
+    assert container.model_dump(by_alias=True)[alias] == [
+        item.model_dump(by_alias=True) for item in items
+    ]
+    for by_alias in (False, True):
+        assert type(container).model_validate(container.model_dump(by_alias=by_alias)) == container
+        assert (
+            type(container).model_validate_json(container.model_dump_json(by_alias=by_alias))
+            == container
+        )
+        assert ResearchReportV2.model_validate(report.model_dump(by_alias=by_alias)) == report
+    assert ResearchReportV2.model_validate(serialize_report_v2(report)) == report
+
+
+@pytest.mark.parametrize("collection", ["paper_cards", "pr_cards"])
+def test_v261_merged_lists_have_independent_defaults(mixed_report, collection):
+    cards = getattr(mixed_report, collection)
+    assert cards[0].merged_companions == cards[1].merged_companions == []
+    assert cards[0].merged_companions is not cards[1].merged_companions
+    first, second = ReportAppendices(), ReportAppendices()
+    assert first.merged_items == second.merged_items == []
+    assert first.merged_items is not second.merged_items
+
+
+@pytest.mark.parametrize("collection", ["secondary_papers", "secondary_prs"])
+@pytest.mark.parametrize("decision", [None, "supplement", "related"])
+def test_v261_secondary_funnel_metadata_roundtrip(tiered_full_report, collection, decision):
+    original = getattr(tiered_full_report.appendices, collection)[0]
+    metadata = {
+        "triage_decision": decision,
+        "impact": "Reduces scheduling waits.",
+        "support": "The source describes the admission policy.",
+        "novelty": "Adds a complementary workload setting.",
+    }
+    item = type(original).model_validate(original.model_dump() | metadata)
+    expected = {
+        "triageDecision" if key == "triage_decision" else key: value
+        for key, value in metadata.items()
+    }
+    encoded = item.model_dump(by_alias=True)
+    assert {key: encoded[key] for key in expected} == expected
+    for by_alias in (False, True):
+        assert type(item).model_validate(item.model_dump(by_alias=by_alias)) == item
+        assert type(item).model_validate_json(item.model_dump_json(by_alias=by_alias)) == item
+
+
+@pytest.mark.parametrize(
+    "field, alias, value",
+    [
+        ("pr_window_days", "prWindowDays", 7),
+        ("pr_historical_backfill_used", "prHistoricalBackfillUsed", False),
+        ("pr_historical_backfill_used", "prHistoricalBackfillUsed", True),
+        ("paper_prefiltered_count", "paperPrefilteredCount", 0),
+        ("pr_prefiltered_count", "prPrefilteredCount", 2),
+        ("merged_papers_count", "mergedPapersCount", 3),
+        ("merged_prs_count", "mergedPrsCount", 4),
+    ],
+)
+def test_v261_coverage_fields_are_optional_and_roundtrip(field, alias, value):
+    assert getattr(RetrievalCoverageSummary(), field) is None
+    summary = RetrievalCoverageSummary.model_validate({field: value})
+    assert summary.model_dump(by_alias=True)[alias] == value
+    assert RetrievalCoverageSummary.model_validate({alias: value}) == summary
+    for by_alias in (False, True):
+        assert (
+            RetrievalCoverageSummary.model_validate(summary.model_dump(by_alias=by_alias))
+            == summary
+        )
+        assert (
+            RetrievalCoverageSummary.model_validate_json(summary.model_dump_json(by_alias=by_alias))
+            == summary
+        )
+    assert getattr(RetrievalCoverageSummary.model_validate({alias: None}), field) is None
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "pr_window_days",
+        "paper_prefiltered_count",
+        "pr_prefiltered_count",
+        "merged_papers_count",
+        "merged_prs_count",
+    ],
+)
+@pytest.mark.parametrize("invalid", [-1, True, "1"])
+def test_v261_coverage_counts_reject_invalid_values(field, invalid):
+    with pytest.raises(ValidationError, match=field):
+        RetrievalCoverageSummary.model_validate({field: invalid})
+    minimum = 1 if field == "pr_window_days" else 0
+    assert getattr(RetrievalCoverageSummary.model_validate({field: minimum}), field) == minimum
+
+
+def test_v261_pr_window_rejects_zero_and_backfill_requires_boolean():
+    with pytest.raises(ValidationError, match="pr_window_days"):
+        RetrievalCoverageSummary(pr_window_days=0)
+    for invalid in (-1, 0, 1, "false"):
+        with pytest.raises(ValidationError, match="pr_historical_backfill_used"):
+            RetrievalCoverageSummary(pr_historical_backfill_used=invalid)
+
+
+@pytest.mark.parametrize("collection", ["secondary_papers", "secondary_prs"])
+@pytest.mark.parametrize("invalid", ["include", "merge", "ledger", "unknown", 1])
+def test_v261_secondary_triage_rejects_invalid_literals(tiered_full_report, collection, invalid):
+    item = getattr(tiered_full_report.appendices, collection)[0]
+    with pytest.raises(ValidationError, match="triage_decision"):
+        type(item).model_validate(item.model_dump() | {"triage_decision": invalid})
+    with pytest.raises(ValidationError, match="triageDecision"):
+        type(item).model_validate(item.model_dump(by_alias=True) | {"triageDecision": invalid})
+
+
+@pytest.mark.parametrize(
+    "field, invalid",
+    [
+        ("source_type", "synthesis"),
+        ("number", -1),
+        ("number", 0),
+        ("number", True),
+        ("number", "1"),
+    ],
+)
+def test_v261_merged_companion_rejects_invalid_fields(four_bucket_report, field, invalid):
+    item = four_bucket_report.appendices.merged_items[0]
+    with pytest.raises(ValidationError, match=field):
+        MergedCompanionItem.model_validate(item.model_dump() | {field: invalid})
+
+
+@pytest.mark.parametrize(
+    "field", ["source_id", "source_type", "title", "relation_note", "merged_into"]
+)
+def test_v261_merged_companion_requires_identity_and_relation(four_bucket_report, field):
+    payload = four_bucket_report.appendices.merged_items[0].model_dump()
+    del payload[field]
+    with pytest.raises(ValidationError, match="missing"):
+        MergedCompanionItem.model_validate(payload)
+
+
+def test_v261_merged_companion_forbids_extra_fields(four_bucket_report):
+    payload = four_bucket_report.appendices.merged_items[0].model_dump()
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        MergedCompanionItem.model_validate(payload | {"unexpected": "field"})
+
+
+@pytest.mark.parametrize("by_alias", [False, True])
+@pytest.mark.parametrize("triage_key", ["triageDecision", "triage_decision"])
+@pytest.mark.parametrize("merge_is_shell", [False, True])
+def test_v261_four_buckets_pass_without_inflating_shell_ratio(
+    four_bucket_report, by_alias, triage_key, merge_is_shell
+):
+    report = four_bucket_report
+    original = report.model_dump()
+    payload = report.model_dump(by_alias=by_alias)
+    payload["prProgress"] = [
+        report.pr_cards[0].to_legacy_pr_progress()
+        | {
+            "sourceId": "pr-merged",
+            "relevance": "direct",
+            "status": "metadata_only" if merge_is_shell else "reviewed",
+            triage_key: "merge",
+        }
+    ]
+    gate = evaluate_delivery_gate(payload)
+    assert gate.passed and gate.failures == []
+    assert gate == evaluate_delivery_gate(report)
+    assert len(gate.checks) == 8 and gate.route_count == 2
+    assert gate.shell_pr_ratio == 0.0
+    shell_check = next(
+        check for check in gate.checks if check.name == "shell_pr_ratio_within_limit"
+    )
+    assert "0/2 placeholder PR cards" in shell_check.detail
+    assert report.model_dump() == original
+
+
+@pytest.mark.parametrize("storage", ["both", "cards", "appendix"])
+@pytest.mark.parametrize("declared_count", [None, 0, 1])
+def test_v261_merged_sources_count_once_from_cards_or_appendix(
+    four_bucket_report, storage, declared_count
+):
+    report = four_bucket_report
+    if storage == "cards":
+        report.appendices.merged_items = []
+    elif storage == "appendix":
+        for card in [*report.paper_cards, *report.pr_cards]:
+            card.merged_companions = []
+    coverage = report.appendices.retrieval_coverage_summary
+    coverage.merged_papers_count = coverage.merged_prs_count = declared_count
+    assert evaluate_delivery_gate(report).passed
+
+
+@pytest.mark.parametrize("location", ["appendix", "paper_card", "pr_card"])
+def test_v261_dangling_merge_hosts_fail(four_bucket_report, location):
+    _v261_merged_items(four_bucket_report, location)[0].merged_into = "missing-core"
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "missing core cards" in check.detail
+    assert "exhaustive_coverage_complete" in evaluate_delivery_gate(four_bucket_report).failures
+
+
+@pytest.mark.parametrize("collection", ["paper_cards", "pr_cards"])
+def test_v261_companions_must_name_their_actual_host(four_bucket_report, collection):
+    card = getattr(four_bucket_report, collection)[0]
+    card.merged_companions[0].merged_into = four_bucket_report.paper_cards[1].paper_id
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "must name their host card" in check.detail
+
+
+@pytest.mark.parametrize("location", ["appendix", "paper_card", "pr_card"])
+@pytest.mark.parametrize("relation_note", ["", " ", "TBD", "placeholder relation", "---"])
+def test_v261_merge_relations_must_be_substantive(four_bucket_report, location, relation_note):
+    _v261_merged_items(four_bucket_report, location)[0].relation_note = relation_note
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "substantive relation notes" in check.detail
+
+
+@pytest.mark.parametrize("location", ["appendix", "paper_card", "pr_card"])
+@pytest.mark.parametrize(
+    "bucket",
+    ["core_paper", "core_pr", "secondary_paper", "secondary_pr", "excluded_paper", "excluded_pr"],
+)
+def test_v261_merged_ids_must_be_disjoint_from_other_buckets(four_bucket_report, location, bucket):
+    report = four_bucket_report
+    source_id = {
+        "core_paper": report.paper_cards[0].paper_id,
+        "core_pr": report.pr_cards[0].pr_id,
+        "secondary_paper": report.appendices.secondary_papers[0].paper_id,
+        "secondary_pr": report.appendices.secondary_prs[0].pr_id,
+        "excluded_paper": report.appendices.excluded_papers[0].source_id,
+        "excluded_pr": report.appendices.excluded_prs[0].source_id,
+    }[bucket]
+    _v261_merged_items(report, location)[0].source_id = source_id
+    check = _v26_coverage_check(report)
+    assert not check.passed and "must be disjoint" in check.detail
+
+
+@pytest.mark.parametrize("location", ["appendix", "paper_card", "pr_card"])
+def test_v261_merged_lists_reject_internal_duplicates(four_bucket_report, location):
+    items = _v261_merged_items(four_bucket_report, location)
+    items.append(items[0].model_copy(deep=True))
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "duplicate" in check.detail
+
+
+@pytest.mark.parametrize("field", ["merged_papers_count", "merged_prs_count"])
+def test_v261_declared_merge_totals_require_enough_unique_sources(four_bucket_report, field):
+    # Each source appears twice, once on its host and once in the appendix.
+    setattr(four_bucket_report.appendices.retrieval_coverage_summary, field, 2)
+    check = _v26_coverage_check(four_bucket_report)
+    assert not check.passed and "declared merged coverage is incomplete" in check.detail
+
+
+@pytest.mark.parametrize("item_count", [1, 50])
+def test_v261_merge_and_ledger_never_dilute_shell_ratio_or_require_routes(
+    four_bucket_report, item_count
+):
+    report = four_bucket_report
+    report.pr_cards[0].is_placeholder = True
+    template = report.appendices.merged_items[1]
+    merged_prs = [
+        template.model_copy(update={"source_id": f"merged-pr-{index}"}, deep=True)
+        for index in range(item_count)
+    ]
+    report.pr_cards[0].merged_companions = [item.model_copy(deep=True) for item in merged_prs]
+    report.appendices.merged_items = [report.appendices.merged_items[0], *merged_prs]
+    excluded = report.appendices.excluded_prs[0]
+    report.appendices.excluded_prs = [
+        excluded.model_copy(update={"source_id": f"ledger-pr-{index}"}, deep=True)
+        for index in range(item_count)
+    ]
+    coverage = report.appendices.retrieval_coverage_summary
+    coverage.merged_prs_count = coverage.excluded_prs_count = item_count
+    coverage.pr_prefiltered_count = item_count
+    coverage.pr_candidates_total = 3 + 2 * item_count
+    gate = evaluate_delivery_gate(report)
+    assert gate.shell_pr_ratio == 0.5
+    assert gate.failures == ["shell_pr_ratio_within_limit"]
+    assert _v26_coverage_check(report).passed
+
+
+def test_v261_funnel_identifiers_are_exempt_from_prose_checks():
+    assert not audit_prose_cleanliness(
+        {
+            key: "> Code metadata B003 |---|"
+            for key in (
+                "source_id",
+                "sourceId",
+                "merged_into",
+                "mergedInto",
+                "triage_decision",
+                "triageDecision",
+            )
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "target, field",
+    [
+        ("paper_problem", "impact"),
+        ("merged_item", "relation_note"),
+        ("secondary_paper", "impact"),
+        ("secondary_paper", "support"),
+        ("secondary_paper", "novelty"),
+        ("secondary_pr", "impact"),
+        ("secondary_pr", "support"),
+        ("secondary_pr", "novelty"),
+    ],
+)
+def test_v261_narrative_funnel_fields_remain_prose_checked(four_bucket_report, target, field):
+    report = four_bucket_report
+    item = {
+        "paper_problem": report.paper_cards[0].problem,
+        "merged_item": report.appendices.merged_items[0],
+        "secondary_paper": report.appendices.secondary_papers[0],
+        "secondary_pr": report.appendices.secondary_prs[0],
+    }[target]
+    setattr(item, field, "> Raw quote dump.")
+    for by_alias in (False, True):
+        payload = report.model_dump(by_alias=by_alias)
+        assert audit_prose_cleanliness(payload)
+        assert "prose_cleanliness" in evaluate_delivery_gate(payload).failures

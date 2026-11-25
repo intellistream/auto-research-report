@@ -1,12 +1,21 @@
 """Bounded evidence assessment, supplement planning, and independent report review."""
 
+from __future__ import annotations
+
 import json
 import math
+import os
 import re
+import threading
 import time
 import unicodedata
+from bisect import bisect_right
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Annotated, Literal
+from copy import deepcopy
+from dataclasses import dataclass, field
+from hashlib import sha256
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from pydantic.alias_generators import to_camel
@@ -15,6 +24,7 @@ from sage_vllm_daily.agents.harness import (
     ISOLATION_PROMPT,
     Budget,
     BudgetExceeded,
+    HarnessCancelled,
     HarnessError,
     ModelRateLimited,
     Trace,
@@ -24,8 +34,14 @@ from sage_vllm_daily.agents.harness import (
 from sage_vllm_daily.agents.tools import untrusted_source
 from sage_vllm_daily.daily_report.prose import PROSE_FIELDS
 
+from .numeric_evidence import _Fact as MeasurementFact
+
 MAX_SUPPLEMENT_ROUNDS = 2
 WORKFLOW_SECONDS = 720
+DEFAULT_MAX_DYNAMIC_SECONDS = 5400
+MIN_DYNAMIC_SECONDS = 3600
+MAX_DYNAMIC_SECONDS = 5400
+MAX_DYNAMIC_GRAPH_STEPS = 2048
 PR_REVIEW_BATCH_SIZE = 1
 PR_REVIEW_WORKERS = 3
 GAP_REVIEW_CONTEXT_LIMIT = 6
@@ -33,7 +49,235 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 
 class ResearchDeadline(RuntimeError):
-    pass
+    stop_reason = "hard_time_limit"
+
+
+class ResearchCancelled(ResearchDeadline):
+    stop_reason = "cancelled"
+
+
+def _batches(papers, prs, secondary):
+    return tuple(
+        math.ceil(max(0, count) / size) for count, size in ((papers, 4), (prs, 3), (secondary, 20))
+    )
+
+
+def _review_seconds(count, tokens):
+    return min(300.0, max(60.0, 60 + 1.5 * count + 5 * tokens / 1000))
+
+
+def compute_stage_budgets(
+    core_papers,
+    core_prs,
+    secondary_items=0,
+    *,
+    review_input_tokens=32000,
+    hard_limit_seconds=None,
+    explicit_max_seconds=None,
+) -> dict[str, float]:
+    bp, br, bs = _batches(core_papers, core_prs, secondary_items)
+    count = max(0, core_papers) + max(0, core_prs)
+    tokens = min(48000, max(0, review_input_tokens))
+    configured = hard_limit_seconds
+    if not configured:
+        try:
+            configured = float(
+                os.environ.get("RESEARCH_MAX_DYNAMIC_SECONDS", DEFAULT_MAX_DYNAMIC_SECONDS)
+            )
+        except ValueError:
+            configured = DEFAULT_MAX_DYNAMIC_SECONDS
+    if not math.isfinite(configured):
+        configured = DEFAULT_MAX_DYNAMIC_SECONDS
+    limit = min(MAX_DYNAMIC_SECONDS, max(MIN_DYNAMIC_SECONDS, configured))
+    budgets = {
+        "paper_seconds": float(90 + 160 * bp),
+        "pr_seconds": float(90 + 100 * br),
+        "secondary_seconds": float(15 * bs),
+        "writer_seconds": float(min(360, 120 + 2 * count)),
+        "review_seconds": _review_seconds(count, tokens),
+        "polish_seconds": 90.0,
+    }
+    needed = sum(budgets.values()) + budgets["writer_seconds"] + budgets["review_seconds"]
+    total = min(limit, max(720.0, needed))
+    if explicit_max_seconds is not None:
+        if not math.isfinite(explicit_max_seconds) or explicit_max_seconds <= 0:
+            raise ValueError("Explicit research budget must be positive")
+        total = min(explicit_max_seconds, total)
+    return {**budgets, "total_seconds": float(total), "hard_limit_seconds": float(limit)}
+
+
+def compute_dynamic_budget_seconds(
+    core_papers,
+    core_prs,
+    secondary_items=0,
+    *,
+    review_input_tokens=32000,
+    hard_limit_seconds=None,
+    explicit_max_seconds=None,
+) -> float:
+    return compute_stage_budgets(
+        core_papers,
+        core_prs,
+        secondary_items,
+        review_input_tokens=review_input_tokens,
+        hard_limit_seconds=hard_limit_seconds,
+        explicit_max_seconds=explicit_max_seconds,
+    )["total_seconds"]
+
+
+def compute_dynamic_graph_steps(
+    core_papers,
+    core_prs,
+    secondary_items=0,
+    *,
+    paper_supplements=1,
+    pr_supplements=2,
+    wait_seconds=0,
+) -> int:
+    bp, br, bs = _batches(core_papers, core_prs, secondary_items)
+    # wait_model yields back to SAGE once per five seconds.
+    wait_steps = math.ceil(max(0, wait_seconds) / 5)
+    needed = 24 + 8 * bp + 12 * br + 2 * bs + 4 * max(0, paper_supplements)
+    needed += 3 * max(0, pr_supplements) + 20 + wait_steps
+    return min(MAX_DYNAMIC_GRAPH_STEPS, max(160, math.ceil(1.2 * needed)))
+
+
+class ProgressReporter:
+    """One ordered event stream for both legacy stages and structured progress."""
+
+    def __init__(
+        self,
+        progress: Callable[[str], None] | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
+        run_id: str | None = None,
+        attempt_id: str | None = None,
+        budget_seconds: float | None = None,
+        hard_limit_seconds: float | None = None,
+        max_graph_steps: int | None = None,
+    ):
+        self.started = time.monotonic()
+        self._lock = threading.Lock()
+        self._progress_callbacks = []
+        self._on_progress_callbacks = []
+        self._event = {
+            "stage": "",
+            **{
+                channel + key: 0
+                for channel in ("papers", "prs")
+                for key in (
+                    "Fetched",
+                    "Triaged",
+                    "CoreTotal",
+                    "CoreDone",
+                    "SecondaryTotal",
+                    "SecondaryDone",
+                    "Excluded",
+                )
+            },
+            "graphSteps": 0,
+            "maxGraphSteps": max_graph_steps,
+            "elapsedSeconds": 0.0,
+            "budgetSeconds": budget_seconds,
+            "hardLimitSeconds": hard_limit_seconds,
+            "waitingFor": None,
+            "seq": 0,
+            "runId": run_id,
+            "attemptId": attempt_id,
+        }
+        self._pending = []
+        self._dispatching = False
+        self.attach(progress=progress, on_progress=on_progress)
+
+    @property
+    def progress(self):
+        with self._lock:
+            return next(iter(self._progress_callbacks), None)
+
+    @progress.setter
+    def progress(self, callback):
+        with self._lock:
+            self._progress_callbacks = [] if callback is None else [callback]
+
+    @property
+    def on_progress(self):
+        with self._lock:
+            return next(iter(self._on_progress_callbacks), None)
+
+    @on_progress.setter
+    def on_progress(self, callback):
+        with self._lock:
+            self._on_progress_callbacks = [] if callback is None else [callback]
+
+    def attach(
+        self,
+        *,
+        progress=None,
+        on_progress=None,
+        max_graph_steps=None,
+        budget_seconds=None,
+        hard_limit_seconds=None,
+    ):
+        """Add observers and refresh budgets without resetting accumulated progress."""
+        with self._lock:
+            for callbacks, callback in (
+                (self._progress_callbacks, progress),
+                (self._on_progress_callbacks, on_progress),
+            ):
+                if callback is not None and callback not in callbacks:
+                    callbacks.append(callback)
+            for key, value in (
+                ("maxGraphSteps", max_graph_steps),
+                ("budgetSeconds", budget_seconds),
+                ("hardLimitSeconds", hard_limit_seconds),
+            ):
+                if value is not None:
+                    self._event[key] = value
+
+    def __call__(self, stage: str):
+        self.emit(stage=stage, notify_legacy=True)
+
+    def stage(self, stage: str, **updates):
+        self.emit(stage=stage, notify_legacy=True, **updates)
+
+    def emit(self, stage=None, *, notify_legacy: bool = False, **updates):
+        with self._lock:
+            unknown = updates.keys() - self._event.keys()
+            if unknown or {"seq", "runId", "attemptId"} & updates.keys():
+                raise ValueError("Unknown or immutable progress event keys")
+            self._event.update(deepcopy(updates))
+            if stage is not None:
+                self._event["stage"] = stage
+            self._event["elapsedSeconds"] = max(
+                self._event["elapsedSeconds"], time.monotonic() - self.started
+            )
+            self._event["seq"] += 1
+            self._pending.append(
+                (
+                    deepcopy(self._event),
+                    bool(notify_legacy and stage is not None and bool(self._event["stage"])),
+                )
+            )
+            if self._dispatching:
+                return
+            self._dispatching = True
+        # Serialize delivery without holding the state lock during user callbacks;
+        # reentrant emits are queued and a broken callback cannot stop the run.
+        while True:
+            with self._lock:
+                if not self._pending:
+                    self._dispatching = False
+                    return
+                event, notify_legacy = self._pending.pop(0)
+                legacy_callbacks = tuple(self._progress_callbacks) if notify_legacy else ()
+                event_callbacks = tuple(self._on_progress_callbacks)
+            for callback, value in (
+                *((callback, event["stage"]) for callback in legacy_callbacks),
+                *((callback, deepcopy(event)) for callback in event_callbacks),
+            ):
+                try:
+                    callback(value)
+                except Exception:
+                    pass
 
 
 class CitationError(ValueError):
@@ -107,6 +351,8 @@ def failure_diagnostic(error, stage, *, attempt=1):
         code = error.code
     elif isinstance(error, BudgetExceeded):
         code = "step_timeout" if error.resource == "seconds" else "step_token_budget"
+    elif isinstance(error, ResearchCancelled):
+        code = "cancelled"
     elif isinstance(error, ResearchDeadline):
         code = "deadline"
     elif type(error).__name__ == "_OutputTruncated":
@@ -255,18 +501,47 @@ def failure_diagnostic(error, stage, *, attempt=1):
 
 
 class Deadline:
-    def __init__(self, seconds=WORKFLOW_SECONDS):
+    def __init__(
+        self,
+        seconds=WORKFLOW_SECONDS,
+        *,
+        hard_limit_seconds: float | None = None,
+        cancel_event: threading.Event | None = None,
+        explicit_max_seconds=None,
+    ):
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("Research deadline must be positive")
+        limit = seconds if hard_limit_seconds is None else hard_limit_seconds
+        if explicit_max_seconds is not None:
+            limit = min(limit, explicit_max_seconds)
+        if not math.isfinite(limit) or limit <= 0:
+            raise ValueError("Research hard limit must be positive")
         self.started = time.monotonic()
-        self.seconds = seconds
-        self.expires = self.started + seconds
+        self.hard_limit_seconds = limit
+        self.cancel_event = cancel_event
+        self._lock = threading.Lock()
+        self.seconds = min(seconds, limit)
+        self.expires = self.started + self.seconds
+
+    def expand_to(self, target_seconds):
+        if not math.isfinite(target_seconds) or target_seconds <= 0:
+            raise ValueError("Research deadline must be positive")
+        with self._lock:
+            self.seconds = min(self.hard_limit_seconds, max(self.seconds, target_seconds))
+            self.expires = self.started + self.seconds
+            return self.seconds
+
+    @property
+    def is_cancelled(self):
+        return self.cancel_event is not None and self.cancel_event.is_set()
 
     @property
     def remaining(self):
         return max(0.0, self.expires - time.monotonic())
 
     def check(self):
+        if self.is_cancelled:
+            raise ResearchCancelled("Research cancelled")
         if self.remaining <= 0:
             raise ResearchDeadline("Research deadline reached")
 
@@ -278,6 +553,7 @@ class Deadline:
             max_tokens=tokens,
             global_deadline=self.expires,
             deadline_remaining=lambda: self.remaining,
+            cancel_event=self.cancel_event,
         )
 
 
@@ -1075,49 +1351,77 @@ def _platform_identifiers(evidence):
     return evidence
 
 
-def _direction_issues(text, evidence, path):
-    from .operation_evidence import _NEGATED, _NOT_ONLY, direction_conflicts
+_DIRECTION_PAIRS = (
+    (r"\bencod(?:e[sd]?|ing)\b|(?<!解)编码", r"\bdecod(?:e[sd]?|ing)\b|解码"),
+    (r"\b(?:cache[- ]*)?hits?\b|(?<!未)(?<!不)命中", r"\b(?:cache[- ]*)?miss(?:es)?\b|未命中"),
+    (r"\bprefill\b|预填充", r"\bdecode\b|解码"),
+)
+_DIRECTION_OBJECTS = (
+    r"\bKV\b|键值",
+    r"\bqueries\b|\bquery\b|查询",
+    r"\bcache\b|缓存",
+    r"\btensor\b|张量",
+    r"\brequests?\b|请求",
+)
 
-    issues = [
-        f"{path}: operation direction conflict: {row['object']} "
-        f"{row['candidateOperation']} contradicts {row['sourceOperation']}"
-        for row in direction_conflicts({"optimization": text}, {"summary": evidence})
-    ]
-    # The existing guard handles quantization tensors. These additional explicit
-    # pairs cover phase/condition reversals without changing the shared guard.
-    pairs = (
-        (r"\bencod(?:e[sd]?|ing)\b|(?<!解)编码", r"\bdecod(?:e[sd]?|ing)\b|解码"),
-        (r"\b(?:cache[- ]*)?hits?\b|(?<!未)(?<!不)命中", r"\b(?:cache[- ]*)?miss(?:es)?\b|未命中"),
-        (r"\bprefill\b|预填充", r"\bdecode\b|解码"),
-    )
-    objects = (
-        r"\bKV\b|键值",
-        r"\bqueries\b|\bquery\b|查询",
-        r"\bcache\b|缓存",
-        r"\btensor\b|张量",
-        r"\brequests?\b|请求",
-    )
 
-    def affirmative_sides(prose, patterns):
-        return [
-            any(
-                not _NEGATED.search(prose[max(0, match.start() - 30) : match.start()])
-                or _NOT_ONLY.search(prose[max(0, match.start() - 30) : match.start()])
-                for match in re.finditer(pattern, prose, re.I)
+def _direction_context(text):
+    from .operation_evidence import _NEGATED, _NOT_ONLY, _claims
+
+    sides, labels = [], []
+    for patterns in _DIRECTION_PAIRS:
+        pair_sides, pair_labels = [], []
+        for pattern in patterns:
+            matches = list(re.finditer(pattern, text, re.I))
+            pair_sides.append(
+                any(
+                    not _NEGATED.search(text[max(0, match.start() - 30) : match.start()])
+                    or _NOT_ONLY.search(text[max(0, match.start() - 30) : match.start()])
+                    for match in matches
+                )
             )
-            for pattern in patterns
-        ]
+            pair_labels.append(matches[0].group() if matches else "")
+        sides.append(tuple(pair_sides))
+        labels.append(tuple(pair_labels))
+    return (
+        frozenset((name, direction) for name, direction, _ in _claims(text, source=True)),
+        tuple(sides),
+        tuple(labels),
+        frozenset(i for i, obj in enumerate(_DIRECTION_OBJECTS) if re.search(obj, text, re.I)),
+    )
 
-    for left, right in pairs:
-        source_sides = affirmative_sides(evidence, (left, right))
-        claim_sides = affirmative_sides(text, (left, right))
-        if sum(source_sides) != 1 or claim_sides != source_sides[::-1]:
+
+def _indexed_direction_issues(text, contexts, path):
+    from .operation_evidence import _claims
+
+    facts = {}
+    for context in contexts:
+        for name, direction in context[0]:
+            facts.setdefault(name, set()).add(direction)
+    issues, seen = [], set()
+    for name, direction, _ in _claims(text, source=False):
+        known = facts.get(name, set())
+        if len(known) == 1 and direction not in known and (name, direction) not in seen:
+            seen.add((name, direction))
+            issues.append(
+                f"{path}: operation direction conflict: {name} "
+                f"{direction} contradicts {next(iter(known))}"
+            )
+    claim = _direction_context(text)
+    for i in range(len(_DIRECTION_PAIRS)):
+        source_sides = tuple(any(context[1][i][j] for context in contexts) for j in (0, 1))
+        if sum(source_sides) != 1 or claim[1][i] != source_sides[::-1]:
             continue
-        if any(re.search(obj, text, re.I) and re.search(obj, evidence, re.I) for obj in objects):
-            actual = re.search((left, right)[source_sides.index(True)], evidence, re.I).group()
-            claimed = re.search((left, right)[claim_sides.index(True)], text, re.I).group()
+        if any(claim[3] & context[3] for context in contexts):
+            side = source_sides.index(True)
+            actual = next(context[2][i][side] for context in contexts if context[2][i][side])
+            claimed = claim[2][i][1 - side]
             issues.append(f"{path}: operation direction conflict: {claimed} contradicts {actual}")
     return issues
+
+
+def _direction_issues(text, evidence, path):
+    return _indexed_direction_issues(text, (_direction_context(evidence),), path)
 
 
 def _arithmetic_change_issues(text, path):
@@ -1248,10 +1552,16 @@ def _measurement_fact(number, clause):
             fact = numeric._fact(number, clause, metric=metric)
         elif fact.metric in {None, "throughput"}:
             local = prefix + suffix
-            metric = "latency" if re.search(
-                r"切换|重配置|reconfig|latency|延迟|时延|耗时|"
-                r"\btaking\s+(?:roughly|about|approximately)?\s*$", local, re.I
-            ) else None
+            metric = (
+                "latency"
+                if re.search(
+                    r"切换|重配置|reconfig|latency|延迟|时延|耗时|"
+                    r"\btaking\s+(?:roughly|about|approximately)?\s*$",
+                    local,
+                    re.I,
+                )
+                else None
+            )
             fact = replace(fact, metric=metric)
     if number.unit in {"x", "×"}:
         capacity = re.compile(
@@ -1282,11 +1592,14 @@ def _measurement_fact(number, clause):
     if number.unit == "%":
         if re.search(
             r"请求.{0,12}满足|(?:of\s+(?:the\s+)?)?requests?\b.*\b(?:meet|satisf)|"
-            r"^\s*SLO\s*(?:达成率|满足率|attainment)", suffix, re.I
+            r"^\s*SLO\s*(?:达成率|满足率|attainment)",
+            suffix,
+            re.I,
         ) or re.search(
             r"SLO\s*(?:达成率|满足率|达成|attainment)|"
             r"within\s+(?:both\s+)?latency\s+constraints\s+for\s*>=?\s*$",
-            prefix, re.I,
+            prefix,
+            re.I,
         ):
             fact = replace(fact, metric="slo_attainment")
         elif re.search(r"(?:GPU\s*)?利用率|\butilization\b", prefix + suffix, re.I):
@@ -1388,6 +1701,12 @@ def _prose_measurement_facts(text, *, source=False, with_context=False):
             and re.search(r"MB|GB|memory", paragraph, re.I)
         )
         for sentence in numeric.rules._sentences(paragraph):
+            if not re.search(r"\d", sentence):
+                continue
+            if not numeric.rules._UNIT_LABEL.search(sentence) and not any(
+                number.unit for number in numeric.rules.extract_numbers(sentence)
+            ):
+                continue
             if source and numeric._MEASUREMENT_DENIAL.search(sentence):
                 continue
             for clause in numeric.rules._assertions(sentence, numeric._PROFILE):
@@ -1435,35 +1754,34 @@ def _ordered_comparisons(text, direction):
     pair = re.compile(
         rf"(?<![\w.])(?P<a>\d+(?:\.\d+)?)\s*(?P<ua>{unit})?\s*"
         rf"(?:对|vs\.?(?![A-Za-z])|versus\b)\s*(?P<b>\d+(?:\.\d+)?)\s*(?P<ub>{unit})?"
-        r"(?![\w.])", re.I,
+        r"(?![\w.])",
+        re.I,
     )
 
     def ordered(match):
-        ua, ub = match['ua'], match['ub']
+        ua, ub = match["ua"], match["ub"]
         if not (ua or ub) or (ua and ub and ua.casefold() != ub.casefold()):
             return match[0]
-        before, after = sorted((match['a'], match['b']), key=float, reverse=direction < 0)
+        before, after = sorted((match["a"], match["b"]), key=float, reverse=direction < 0)
         return f"{before} {ua or ub} -> {after} {ub or ua}"
 
     return pair.sub(ordered, text)
 
 
-def _derived_prose_percentage_matches(claim, sentence, evidence, cache):
+def _derived_prose_percentage_matches(claim, sentence, indexes):
     from . import numeric_evidence as numeric
 
     if claim.number.unit != "%" or not claim.direction or not claim.metric:
         return False
-    key = ("ordered_pairs", evidence)
-    if key not in cache:
-        cache[key] = list(numeric._ordered_prose_pairs(evidence))
-    source_pairs = cache[key]
+    source_pairs = [pair for index in indexes for pair in index.ordered_pairs]
     if numeric._derived_percentage_matches(claim, sentence, source_pairs):
         return True
     ordered = _ordered_comparisons(sentence, claim.direction)
-    key = ("comparison_pairs", evidence, claim.direction)
-    if key not in cache:
-        cache[key] = list(numeric._ordered_prose_pairs(_ordered_comparisons(evidence, claim.direction)))
-    pairs = cache[key]
+    pairs = [
+        pair
+        for index in indexes
+        for pair in index.comparison_pairs[0 if claim.direction < 0 else 1]
+    ]
     # Re-extract offsets after rewriting; do not let a different percentage or
     # an invented pair borrow an unrelated source comparison.
     return any(
@@ -1476,48 +1794,58 @@ def _derived_prose_percentage_matches(claim, sentence, evidence, cache):
     )
 
 
-def validate_bound_prose(text, evidence, path, *, identifier_evidence=None, _fact_cache=None):
+def validate_bound_prose(
+    text,
+    evidence,
+    path,
+    *,
+    identifier_evidence=None,
+    _fact_cache=None,
+    index_cache: SourceEvidenceIndexCache | None = None,
+    bound_indexes=None,
+    _identifier_indexes=None,
+):
     """Metric, unit, rounding and direction checks against one already bound scope."""
     from . import numeric_evidence as numeric
     from .research_agent import _HARDWARE_TARGET, model_layer_counts, technical_identifiers
 
-    text, evidence = _normalized_measurements(text), _normalized_measurements(evidence)
-    identifier_evidence = (
-        evidence if identifier_evidence is None else _normalized_measurements(identifier_evidence)
-    )
-    # A disclaimer naming a device is not positive evidence of its support.
-    hardware_evidence = _platform_identifiers(
-        "\n".join(
-            unit
-            for clause in re.split(_PLATFORM_CLAUSE_BREAK, identifier_evidence, flags=re.I)
-            for unit in _platform_claim_units(clause)
-            if not _unverified_platform_claim(unit)
-        )
-    )
-    identifier_evidence = _platform_identifiers(identifier_evidence)
-    evidence = numeric._CODE.sub("", evidence)
+    text = _normalized_measurements(text)
+    if bound_indexes is None:
+        if index_cache is None:
+            if _fact_cache is None:
+                index_cache = SourceEvidenceIndexCache()
+            else:
+                index_cache = _fact_cache.setdefault("source_indexes", SourceEvidenceIndexCache())
+        bound_indexes = (index_cache.get("bound", evidence),)
+    if identifier_evidence is not None and _identifier_indexes is None:
+        index_cache = index_cache if index_cache is not None else SourceEvidenceIndexCache()
+        _identifier_indexes = (index_cache.get("identifiers", identifier_evidence),)
+    bound_indexes = tuple(bound_indexes)
+    identifier_indexes = bound_indexes if _identifier_indexes is None else _identifier_indexes
+    hardware_evidence = "\n".join(index.hardware_terms for index in identifier_indexes)
+    identifier_evidence = "\n".join(index.identifier_terms for index in identifier_indexes)
+    layers = frozenset(layer for index in bound_indexes for layer in index.model_layers)
     issues = _arithmetic_change_issues(text, path)
     claims = list(_prose_measurement_facts(text, with_context=True))
     if claims:
-        if _fact_cache is None:
-            _fact_cache = {}
-        facts = _fact_cache.get(evidence) if _fact_cache is not None else None
-        if facts is None:
-            facts = list(_source_measurement_facts(evidence))
-            if _fact_cache is not None:
-                _fact_cache[evidence] = facts
+        facts = tuple(fact for index in bound_indexes for fact in index.facts)
         for claim, sentence in claims:
             if not any(numeric._matches(claim, fact) for fact in facts) and not (
-                _derived_prose_percentage_matches(claim, sentence, evidence, _fact_cache)
+                _derived_prose_percentage_matches(claim, sentence, bound_indexes)
             ):
                 issues.append(
                     f"{path}: ungrounded measurement {claim.number.raw!r} in bound sources"
                 )
-    issues.extend(_direction_issues(text, evidence, path))
+    issues.extend(
+        _indexed_direction_issues(
+            text, tuple(index.direction_context for index in bound_indexes), path
+        )
+    )
     target_platform_title = bool(
         re.fullmatch(
             r"engineeringRoadmap\.(?:needsPortingOrValidation|hardwareBlocked|openGaps)"
-            r"\[\d+\]\.title", path,
+            r"\[\d+\]\.title",
+            path,
         )
     )
     prospective_title = (
@@ -1536,7 +1864,9 @@ def validate_bound_prose(text, evidence, path, *, identifier_evidence=None, _fac
             unsupported = [
                 token
                 for token in sorted(technical_identifiers(unit))
-                if not (prospective_title and re.fullmatch(r"Ascend|昇腾|NPU|CANN|ACL", token, re.I))
+                if not (
+                    prospective_title and re.fullmatch(r"Ascend|昇腾|NPU|CANN|ACL", token, re.I)
+                )
                 and not re.search(
                     r"(?<![A-Za-z0-9_])" + re.escape(token) + r"(?![A-Za-z0-9_])",
                     hardware_evidence if _HARDWARE_TARGET.fullmatch(token) else identifier_evidence,
@@ -1545,7 +1875,7 @@ def validate_bound_prose(text, evidence, path, *, identifier_evidence=None, _fac
             ]
             if unsupported:
                 issues.append(f"{path}: ungrounded technical identifiers: {', '.join(unsupported)}")
-            if model_layer_counts(unit) - model_layer_counts(evidence):
+            if model_layer_counts(unit) - layers:
                 issues.append(f"{path}: model layer count is unsupported by bound sources")
     return list(dict.fromkeys(issues))
 
@@ -1559,6 +1889,192 @@ def _clean_quote_for_match(text):
         line = re.sub(r"(?<!\w)B0\d{2,}(?!\w)", "", line)
         lines.append(re.sub(r"^\s*>\s?", "", line))
     return " ".join("\n".join(lines).split())
+
+
+SOURCE_EVIDENCE_PARSER_VERSION = "v26-1"
+
+
+def _identifier_terms(text):
+    from .research_agent import _HARDWARE_TARGET
+
+    # Include lower-case spellings too: the existing identifier lookup is
+    # case-insensitive, whereas extraction from a claim intentionally is not.
+    return "\n".join(
+        dict.fromkeys(
+            [
+                *re.findall(r"[A-Za-z0-9_]+|昇腾", text),
+                *(match.group() for match in _HARDWARE_TARGET.finditer(text)),
+            ]
+        )
+    )
+
+
+def _pair_candidates(text):
+    from . import numeric_evidence as numeric
+
+    # _ordered_prose_pairs accepts only explicit local comparisons. Excluding
+    # sentences with no such connector avoids the expensive metric parser for
+    # the thousands of unrelated sentences in a full paper.
+    return "\n".join(
+        sentence
+        for sentence in numeric.rules._sentences(text.replace("**", "").replace("`", ""))
+        if re.search(r"→|->|降至|降到|降为|升至|升到|\bfrom\b|从|由", sentence, re.I)
+        and len(numeric.rules.extract_numbers(sentence)) >= 2
+    )
+
+
+def _source_number_values(text):
+    from . import numeric_evidence as numeric
+
+    # Context inference changes units, never values. Only confidence-level
+    # filtering can remove a literal, so use the full parser for that case.
+    ends = sorted(match.end() for match in re.finditer(numeric._CONFIDENCE_LABEL, text, re.I))
+    suffix = re.compile(rf"\s*(?:{numeric._CONFIDENCE_LABEL}|interval\b|区间)", re.I)
+    values = set()
+    for number in numeric.rules.extract_numbers(text):
+        pos = bisect_right(ends, number.start)
+        possible = (pos and re.fullmatch(r"\s*[:：]?\s*", text[ends[pos - 1] : number.start])) or (
+            suffix.match(text, number.end)
+        )
+        if possible and not number.unit:
+            # Rare untyped confidence levels may inherit a comparison's unit.
+            return frozenset(found.value for found in numeric._numbers(text))
+        if not (possible and numeric._is_confidence_level(text, number)):
+            values.add(number.value)
+    return frozenset(values)
+
+
+@dataclass(frozen=True)
+class SourceEvidenceIndex:
+    """Immutable parsed source; only the lock-protected reference memo is mutable."""
+
+    source_id: str
+    content_hash: str
+    parser_version: str
+    raw_text: str
+    normalized_text: str
+    ws_collapsed_text: str
+    cleaned_quote_text: str
+    facts: tuple[MeasurementFact, ...]
+    ordered_pairs: tuple
+    comparison_pairs: tuple
+    identifier_text: str
+    hardware_text: str
+    identifier_terms: str
+    hardware_terms: str
+    model_layers: frozenset
+    direction_context: tuple
+    number_values: frozenset
+    ref_verifications: dict = field(default_factory=dict, compare=False, repr=False)
+    _ref_lock: Any = field(default_factory=threading.Lock, compare=False, repr=False)
+
+    @property
+    def key(self):
+        return self.source_id, self.content_hash, self.parser_version
+
+    @classmethod
+    def build(cls, source_id, raw_text, content_hash, parser_version):
+        from . import numeric_evidence as numeric
+        from .research_agent import model_layer_counts
+
+        normalized = _normalized_measurements(raw_text)
+        evidence = numeric._CODE.sub("", normalized)
+        identifiers = _platform_identifiers(normalized)
+        hardware = _platform_identifiers(
+            "\n".join(
+                unit
+                for clause in re.split(_PLATFORM_CLAUSE_BREAK, normalized, flags=re.I)
+                for unit in _platform_claim_units(clause)
+                if not _unverified_platform_claim(unit)
+            )
+        )
+        return cls(
+            source_id=source_id,
+            content_hash=content_hash,
+            parser_version=parser_version,
+            raw_text=raw_text,
+            normalized_text=normalized,
+            ws_collapsed_text=" ".join(raw_text.split()),
+            cleaned_quote_text=_clean_quote_for_match(raw_text),
+            facts=tuple(_source_measurement_facts(evidence)),
+            ordered_pairs=tuple(numeric._ordered_prose_pairs(_pair_candidates(evidence))),
+            comparison_pairs=tuple(
+                tuple(
+                    numeric._ordered_prose_pairs(
+                        _pair_candidates(_ordered_comparisons(evidence, direction))
+                    )
+                )
+                for direction in (-1, 1)
+            ),
+            identifier_text=identifiers,
+            hardware_text=hardware,
+            identifier_terms=_identifier_terms(identifiers),
+            hardware_terms=_identifier_terms(hardware),
+            model_layers=frozenset(model_layer_counts(evidence)),
+            direction_context=_direction_context(evidence),
+            number_values=_source_number_values(normalized),
+        )
+
+    def verify_ref(self, ref):
+        from .numeric_evidence import _numbers
+
+        key = (
+            ref.ref_id,
+            sha256(ref.quote_excerpt.encode()).hexdigest(),
+            sha256(json.dumps(ref.metrics, ensure_ascii=False).encode()).hexdigest(),
+        )
+        with self._ref_lock:
+            if key in self.ref_verifications:
+                return self.ref_verifications[key]
+            quote = " ".join(ref.quote_excerpt.split())
+            found = (
+                not quote
+                or quote in self.ws_collapsed_text
+                or bool(
+                    (cleaned := _clean_quote_for_match(ref.quote_excerpt))
+                    and cleaned in self.cleaned_quote_text
+                )
+            )
+            metrics = []
+            if found:
+                for metric in ref.metrics:
+                    normalized = _normalized_measurements(metric)
+                    if all(
+                        number.unit or number.value in self.number_values
+                        for number in _numbers(normalized)
+                    ) and (
+                        re.search(
+                            r"(?<![\w.])" + re.escape(normalized) + r"(?![\w.])",
+                            self.normalized_text,
+                            re.I,
+                        )
+                        or not validate_bound_prose(
+                            metric, "", "evidenceRef.metrics", bound_indexes=(self,)
+                        )
+                    ):
+                        metrics.append(metric)
+            result = found, tuple(metrics)
+            self.ref_verifications[key] = result
+            return result
+
+
+class SourceEvidenceIndexCache:
+    """Run-scoped cache, reusable across adoption, polish, review and finish."""
+
+    def __init__(self, *, parser_version=SOURCE_EVIDENCE_PARSER_VERSION):
+        self.parser_version = parser_version
+        self._indexes = {}
+        self._lock = threading.Lock()
+
+    def get(self, source_id, raw_text):
+        digest = sha256(raw_text.encode("utf-8")).hexdigest()
+        key = source_id, digest, self.parser_version
+        with self._lock:
+            if key not in self._indexes:
+                self._indexes[key] = SourceEvidenceIndex.build(
+                    *(source_id, raw_text, digest, self.parser_version)
+                )
+            return self._indexes[key]
 
 
 def _raw_evidence(value):
@@ -1601,7 +2117,8 @@ def _raw_evidence(value):
             and fulltext.get("blocks")
         ):
             parts.extend(
-                block["text"] for block in fulltext["blocks"]
+                block["text"]
+                for block in fulltext["blocks"]
                 if isinstance(block, dict) and isinstance(block.get("text"), str) and block["text"]
             )
         return "\n".join(dict.fromkeys(parts))
@@ -1693,9 +2210,7 @@ def _v2_blocks(report):
 
 
 _CITATIONS = re.compile(r"(?:\[[^\[\]\n]+\][ \t]*)+|[（(][^()（）\n]+[）)]")
-_CITATION_ID = re.compile(
-    r"P\d+-E\d+|(?:arxiv[-:]|pr-|paper-|ref-|src-)[A-Za-z0-9_.:#/-]+", re.I
-)
+_CITATION_ID = re.compile(r"P\d+-E\d+|(?:arxiv[-:]|pr-|paper-|ref-|src-)[A-Za-z0-9_.:#/-]+", re.I)
 
 
 def _cited_segments(text, known_citations=()):
@@ -1710,12 +2225,14 @@ def _cited_segments(text, known_citations=()):
             for bracket in re.findall(r"\[[^\[\]\n]+\]", marker):
                 tokens = re.split(r"[,，;；\s]+", bracket[1:-1].strip())
                 cited = [
-                    token for token in tokens
+                    token
+                    for token in tokens
                     if token.casefold() in known_citations or _CITATION_ID.fullmatch(token)
                 ]
                 refs.extend(cited)
-                explanation.extend([part for part in tokens if part not in cited] if cited
-                                   else [bracket])
+                explanation.extend(
+                    [part for part in tokens if part not in cited] if cited else [bracket]
+                )
             if not refs:
                 continue
         else:
@@ -1728,8 +2245,7 @@ def _cited_segments(text, known_citations=()):
             refs = [
                 ref
                 for ref in tokens
-                if ref.casefold() in known_citations
-                or _CITATION_ID.fullmatch(ref)
+                if ref.casefold() in known_citations or _CITATION_ID.fullmatch(ref)
             ]
             explanation = [part for part in tokens if part not in refs]
         segment = text[offset : match.start()]
@@ -1771,8 +2287,10 @@ def _title_aliases(title):
 
     aliases = set()
     system = re.match(r"([A-Z]{3,})-[A-Za-z]+", title)
-    if system and system[1].casefold() not in _GENERIC_TITLE_WORDS and (
-        system[1] not in _GENERIC_IDENTIFIERS
+    if (
+        system
+        and system[1].casefold() not in _GENERIC_TITLE_WORDS
+        and (system[1] not in _GENERIC_IDENTIFIERS)
     ):
         aliases.add(system[1])
     short = re.split(r"[:：]|\s+[—–-]\s+|[—–]", title, maxsplit=1)[0].strip()
@@ -1909,7 +2427,12 @@ def v2_abstraction_warnings(report):
     return warnings
 
 
-def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str]:
+def validate_v2_numeric_grounding(
+    v2_report,
+    raw_sources_by_id=None,
+    *,
+    index_cache: SourceEvidenceIndexCache | None = None,
+) -> list[str]:
     """Validate each measurement against its own card/ref, not a global bag of numbers."""
     from .numeric_evidence import _numbers
     from .report_schema import PaperReadingCard, ResearchReportV2
@@ -1918,12 +2441,16 @@ def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str
     raw = raw_sources_by_id or {}
     paper_ids = {card.paper_id for card in report.paper_cards}
     pr_ids = {card.pr_id for card in report.pr_cards}
-    sources, references, labels, identifiers, issues = {}, {}, {}, {}, []
-    fact_cache = {}
+    sources, references, labels, issues = {}, {}, {}, []
+    index_cache = index_cache if index_cache is not None else SourceEvidenceIndexCache()
+    indexes, identifier_indexes = {}, {}
     for card in [*report.paper_cards, *report.pr_cards]:
         source_id = card.paper_id if isinstance(card, PaperReadingCard) else card.pr_id
         labels[source_id] = _source_labels(card, source_id)
         card_refs = []
+        actual_index = (
+            index_cache.get(source_id, _raw_evidence(raw[source_id])) if source_id in raw else None
+        )
         for ref in card.evidence_refs:
             if ref.source_id not in (None, source_id):
                 issues.append(
@@ -1932,38 +2459,13 @@ def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str
                 continue
             body = "\n".join([ref.quote_excerpt, *ref.metrics])
             if source_id in raw:
-                actual = _raw_evidence(raw[source_id])
-                # A supplied raw source is authoritative, not a model's rewritten quote.
-                quote = " ".join(ref.quote_excerpt.split())
-                if quote and quote not in " ".join(actual.split()) and not (
-                    (cleaned := _clean_quote_for_match(ref.quote_excerpt))
-                    and cleaned in _clean_quote_for_match(actual)
-                ):
+                found, metrics = actual_index.verify_ref(ref)
+                if not found:
                     issues.append(
                         f"evidenceRefs.{ref.ref_id}: quote is absent from captured source {source_id}"
                     )
                     body = ""
                 else:
-                    normalized_actual = _normalized_measurements(actual)
-                    actual_numbers = _numbers(normalized_actual)
-                    metrics = [
-                        metric for metric in ref.metrics
-                        if all(
-                            number.unit or any(
-                                number.value == found.value for found in actual_numbers
-                            )
-                            for number in _numbers(_normalized_measurements(metric))
-                        )
-                        and (
-                            re.search(
-                                r"(?<![\w.])" + re.escape(_normalized_measurements(metric))
-                                + r"(?![\w.])", normalized_actual, re.I,
-                            )
-                            or not validate_bound_prose(
-                                metric, actual, "evidenceRef.metrics", _fact_cache=fact_cache
-                            )
-                        )
-                    ]
                     body = "\n".join([ref.quote_excerpt, *metrics])
             if ref.ref_id in raw:
                 body = _raw_evidence(raw[ref.ref_id])
@@ -2013,10 +2515,25 @@ def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str
         if applicability in {"ascend_native", "ascend_pr_available"}:
             metadata.extend(["Ascend 昇腾 NPU", getattr(card, "ascend_evidence", "")])
         metadata.append(card.effects_and_limits.experimental_conditions)
-        sources[source_id] = "\n".join(dict.fromkeys([sources[source_id], *card_refs]))
-        identifiers[source_id] = "\n".join(
-            [sources[source_id], *sorted(labels[source_id]), *metadata]
+        # Parse the authoritative body once. Quote/metric overlays and metadata
+        # are tiny independent indexes, never a second parse of the full paper.
+        indexes[source_id] = (
+            (
+                actual_index,
+                *(
+                    index_cache.get(source_id + ":ref", body)
+                    for body in dict.fromkeys(card_refs)
+                    if body and body != actual_index.raw_text
+                ),
+            )
+            if actual_index is not None
+            else (index_cache.get(source_id, sources[source_id]),)
         )
+        metadata_index = index_cache.get(
+            source_id + ":metadata", "\n".join([*sorted(labels[source_id]), *metadata])
+        )
+        identifier_indexes[source_id] = (*indexes[source_id], metadata_index)
+        sources[source_id] = "\n".join(dict.fromkeys([sources[source_id], *card_refs]))
     citation_owners = {
         label.casefold(): source_id
         for source_id, names in labels.items()
@@ -2050,6 +2567,7 @@ def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str
         for segment, citations in _sentence_segments(text, known_citations):
             bodies = []
             selected = set()
+            selected_order = []
             companion_ids = set()
             named = {
                 source_id
@@ -2078,6 +2596,7 @@ def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str
                         # within that same captured source.
                         if owner not in selected:
                             bodies.append(sources[owner])
+                            selected_order.append(owner)
                         selected.add(owner)
                 if (
                     named
@@ -2117,6 +2636,7 @@ def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str
                         if not any(n.unit for n in _numbers(_normalized_measurements(segment))):
                             selected |= companion_ids
                 bodies = [sources[source_id] for source_id in sorted(selected)]
+                selected_order = sorted(selected)
                 if (
                     len(selected) > 1
                     and not named
@@ -2137,12 +2657,19 @@ def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str
                         )
             diagnostics = validate_bound_prose(
                 segment,
-                "\n".join(bodies),
+                "\n".join(
+                    index.raw_text
+                    for key in selected_order
+                    for index in indexes[key]
+                    if len(index.raw_text) <= 4000
+                ),
                 path,
-                _fact_cache=fact_cache,
-                # Naming two sources never licenses a third source's hardware.
-                identifier_evidence="\n".join(
-                    identifiers[key] for key in sorted(selected | companion_ids)
+                bound_indexes=tuple(index for key in selected_order for index in indexes[key]),
+                # Companion cards establish identifiers, never measurements.
+                _identifier_indexes=tuple(
+                    index
+                    for key in sorted(selected | companion_ids)
+                    for index in identifier_indexes[key]
                 ),
             )
             issues.extend(
@@ -2151,20 +2678,486 @@ def validate_v2_numeric_grounding(v2_report, raw_sources_by_id=None) -> list[str
     return list(dict.fromkeys(issues))
 
 
+def validate_secondary_evidence(
+    v2_report,
+    raw_sources_by_id=None,
+    *,
+    index_cache=None,
+) -> list[str]:
+    """Keep all four source tiers separate; check summaries against one source."""
+    from .report_schema import (
+        _CODE_VERB,
+        _PRIVATE_SYMBOL,
+        _SOURCE_FILE,
+        ResearchReportV2,
+        _substantive,
+        audit_prose_cleanliness,
+    )
+
+    report = ResearchReportV2.model_validate(v2_report)
+    appendix = report.appendices
+    secondary = [*appendix.secondary_papers, *appendix.secondary_prs]
+    excluded = [*appendix.excluded_papers, *appendix.excluded_prs]
+    merged = list(appendix.merged_items)
+    hosted = [
+        (item, source_type, getattr(card, identity))
+        for source_type, cards, identity in (
+            ("paper", report.paper_cards, "paper_id"),
+            ("pr", report.pr_cards, "pr_id"),
+        )
+        for card in cards
+        for item in card.merged_companions
+    ]
+    merged.extend(item for item, _, _ in hosted)
+    if not secondary and not excluded and not merged:
+        return []
+    paper_ids = {card.paper_id for card in report.paper_cards}
+    pr_ids = {card.pr_id for card in report.pr_cards}
+    core_ids = paper_ids | pr_ids
+    merged_ids = {item.source_id for item in merged}
+    secondary_ids = {getattr(row, "paper_id", getattr(row, "pr_id", None)) for row in secondary}
+    excluded_ids = {row.source_id for row in excluded}
+    issues = []
+    for left, right, overlap in (
+        ("core", "merged", core_ids & merged_ids),
+        ("core", "secondary", core_ids & secondary_ids),
+        ("core", "excluded", core_ids & excluded_ids),
+        ("merged", "secondary", merged_ids & secondary_ids),
+        ("merged", "excluded", merged_ids & excluded_ids),
+        ("secondary", "excluded", secondary_ids & excluded_ids),
+    ):
+        if overlap:
+            issues.append(
+                f"appendices: {left}/{right} source IDs overlap: {', '.join(sorted(overlap))}"
+            )
+    for item in merged:
+        path = f"appendices.mergedItems.{item.source_id}"
+        if item.source_id == item.merged_into:
+            issues.append(f"{path}: source cannot merge into itself")
+        targets = paper_ids if item.source_type == "paper" else pr_ids
+        if item.merged_into not in targets:
+            issues.append(f"{path}: mergedInto must bind a core {item.source_type} card")
+        text = item.relation_note
+        if not _substantive(text):
+            issues.append(f"{path}.relationNote: empty or placeholder relation note")
+        issues.extend(audit_prose_cleanliness({f"{path}.relationNote": text}))
+        if (
+            any(pattern.search(text) for pattern in (_SOURCE_FILE, _PRIVATE_SYMBOL, _CODE_VERB))
+            or "```" in text
+        ):
+            issues.append(f"{path}.relationNote: code noise in relation note")
+    for item, source_type, card_id in hosted:
+        if item.merged_into != card_id or item.source_type != source_type:
+            issues.append(f"{card_id}.mergedCompanions.{item.source_id}: invalid host binding")
+    failed_prs = {row.source_id for row in appendix.verification_issues if row.source_type == "pr"}
+    if disguised := failed_prs & {row.pr_id for row in appendix.secondary_prs}:
+        issues.append(
+            "appendices.secondaryPRs: failed core PR cannot become secondary: "
+            + ", ".join(sorted(disguised))
+        )
+    foreign_ids = merged_ids | secondary_ids | excluded_ids
+    foreign_refs = {ref.ref_id for row in secondary for ref in row.evidence_refs}
+    foreign_refs.update(
+        ref.ref_id for ref in appendix.evidence_catalog if ref.source_id in foreign_ids
+    )
+    forbidden = foreign_ids | foreign_refs
+    for path, text, ids in _v2_blocks(report):
+        citations = set()
+        for bracket in re.findall(r"\[([^\[\]\n]+)\]", text):
+            citations.update(part.strip() for part in re.split(r"[,，;；\s]+", bracket))
+        if (set(ids) | citations) & forbidden:
+            issues.append(
+                f"{path}: main prose references secondary/excluded evidence or merged evidence"
+            )
+    # _v2_blocks narrows numeric bindings; inspect the unfiltered structural IDs too.
+    bound_rows = [
+        *report.executive_summary.decision_matrix,
+        *report.background_and_taxonomy.taxonomy_overview,
+    ]
+    for field_name in type(report.engineering_roadmap).model_fields:
+        bound_rows.extend(getattr(report.engineering_roadmap, field_name))
+    if any(set(row.source_ids) & forbidden for row in bound_rows):
+        issues.append(
+            "sourceIds: main prose references secondary/excluded evidence or merged evidence"
+        )
+
+    raw = raw_sources_by_id or {}
+    index_cache = index_cache if index_cache is not None else SourceEvidenceIndexCache()
+
+    def affirmative(text, pattern):
+        for clause in re.split(r"[。；;!！?？\n]", text):
+            for match in re.finditer(pattern, clause, re.I):
+                prefix = clause[: match.start()]
+                if not re.search(
+                    r"(?:未|无|没有|尚不|不支持|待|尚需|缺少|缺乏|not |no |without )[^，,]*$",
+                    prefix,
+                    re.I,
+                ):
+                    return True
+        return False
+
+    merge_pattern = r"已(?:经)?(?:被)?合并(?:至|到|入)?(?:主仓|主干)?|(?:has been |is |was )merged"
+    native_pattern = r"(?:昇腾|Ascend|NPU)(?:已)?(?:原生)?支持|原生支持\s*(?:昇腾|Ascend|NPU)|native (?:Ascend|NPU) support"
+    measured_pattern = r"(?:已在)?(?:昇腾|Ascend|NPU).{0,12}(?:实测|已验证|测得)|(?:tested|benchmarked|measured) on (?:Ascend|NPU)"
+    for row in secondary:
+        source_id = getattr(row, "paper_id", getattr(row, "pr_id", None))
+        path = f"appendices.secondary.{source_id}.lightSummary"
+        text = row.light_summary
+        if not _substantive(text):
+            issues.append(f"{path}: empty or placeholder light summary")
+        if len(text) > 400:
+            issues.append(f"{path}: light summary exceeds 400 characters")
+        issues.extend(audit_prose_cleanliness({path: text}))
+        if (
+            any(pattern.search(text) for pattern in (_SOURCE_FILE, _PRIVATE_SYMBOL, _CODE_VERB))
+            or "```" in text
+        ):
+            issues.append(f"{path}: code noise in light summary")
+        own_refs = []
+        for ref in row.evidence_refs:
+            if ref.source_id not in (None, source_id):
+                issues.append(f"{path}: evidence reference is bound to another source")
+            else:
+                own_refs.append(ref)
+        evidence = (
+            row.title + "\n" + _raw_evidence(raw[source_id])
+            if source_id in raw
+            else "\n".join("\n".join([ref.quote_excerpt, *ref.metrics]) for ref in own_refs)
+        )
+        lightweight = row.triage_decision == "supplement" and source_id not in raw and not own_refs
+        if lightweight:
+            evidence = "\n".join(
+                part
+                for part in (row.title, row.relevance_reason, getattr(row, "ascend_evidence", None))
+                if part
+            )
+        if list(_prose_measurement_facts(text)) and not (lightweight and not evidence.strip()):
+            source_index = index_cache.get(source_id, evidence)
+            if source_id in raw:
+                for ref in own_refs:
+                    if not source_index.verify_ref(ref)[0]:
+                        issues.append(f"{path}: quote is absent from captured source")
+            issues.extend(validate_bound_prose(text, "", path, bound_indexes=(source_index,)))
+        if affirmative(text, merge_pattern) and not (
+            getattr(row, "state", None) == "merged"
+            or getattr(row, "merged_at", None)
+            or affirmative(evidence, merge_pattern)
+        ):
+            issues.append(f"{path}: unsupported merged status")
+        platform_evidence = evidence + "\n" + (getattr(row, "ascend_evidence", None) or "")
+        if affirmative(text, native_pattern) and not (
+            getattr(row, "ascend_applicability", None) in {"ascend_native", "ascend_pr_available"}
+            or affirmative(platform_evidence, native_pattern)
+        ):
+            issues.append(f"{path}: unsupported Ascend native support")
+        if affirmative(text, measured_pattern) and not affirmative(
+            platform_evidence, measured_pattern
+        ):
+            issues.append(f"{path}: unsupported Ascend measurement status")
+    return list(dict.fromkeys(issues))
+
+
+def _estimated_input_tokens(value):
+    """Conservative mixed Chinese/English estimate, including JSON overhead."""
+    return math.ceil(len(json.dumps(value, ensure_ascii=False).encode("utf-8")) / 3)
+
+
+def _review_card(card):
+    identity = (
+        "paperId",
+        "prId",
+        "arxivId",
+        "repository",
+        "number",
+        "title",
+        "url",
+        "routeId",
+        "venueOrYear",
+        "venueName",
+        "venueTier",
+        "readDepth",
+        "publicationStatus",
+        "evidenceLevel",
+        "vllmStatus",
+        "vllmRelation",
+        "ascendRelevance",
+        "ascendApplicability",
+        "ascendEvidence",
+        "hardwareDependency",
+    )
+    result = {key: card[key] for key in identity if key in card}
+    result["problem"] = card["problem"]
+    if "method" in card:
+        result["method"] = {"keyIdea": card["method"]["keyIdea"]}
+    else:
+        result["optimization"] = card["optimization"]
+    # Keep complete conditions and denials; character slicing can reverse a claim.
+    result["effectsAndLimits"] = {
+        key: _review_summary(value) if key in {"performanceSummary", "resultSummary"} else value
+        for key, value in card["effectsAndLimits"].items()
+        if key != "engineeringApplicability"
+    }
+    result["evidenceRefs"] = [
+        {"refId": ref["refId"], "metrics": ref["metrics"]} for ref in card["evidenceRefs"]
+    ]
+    return result
+
+
+def _review_summary(text):
+    ends = list(re.finditer(r"[。！？!?]|(?<!\d)\.(?=\s|$)", text))
+    return text[: ends[1].end()] if len(ends) > 2 else text
+
+
+def _review_source_windows(raw, quotes, claims):
+    """Whole paragraphs/sentences, with adjacent conditions and complete tables."""
+    # Small paragraphs remain atomic. Oversized prose paragraphs are divided at
+    # sentence boundaries, never at a character/token cutoff.
+    units = []
+    start = 0
+    for boundary in [*re.finditer(r"\n\s*\n", raw), None]:
+        end = boundary.end() if boundary else len(raw)
+        paragraph = raw[start:end]
+        if len(paragraph) <= 4000:
+            units.append((start, end))
+        else:
+            offset = start
+            tables = list(re.finditer(r"(?:^[^\n]*\|[^\n]*(?:\n|$))+", paragraph, re.M))
+            for table in [*tables, None]:
+                prose_end = start + table.start() if table else end
+                prose_start = offset
+                for split in re.finditer(
+                    r"[。！？!?]|(?<!\d)\.(?=\s|$)|\n", raw[prose_start:prose_end]
+                ):
+                    stop = prose_start + split.end()
+                    units.append((offset, stop))
+                    offset = stop
+                if offset < prose_end:
+                    units.append((offset, prose_end))
+                offset = prose_end
+                if table:
+                    offset = start + table.end()
+                    units.append((prose_end, offset))
+        start = end
+    required, optional = set(), set()
+    cleaned_units, cleaned_spans, offset = [], [], 0
+    for a, b in units:
+        cleaned = _clean_quote_for_match(raw[a:b])
+        if cleaned and cleaned_units:
+            offset += 1
+        cleaned_spans.append((offset, offset + len(cleaned)))
+        if cleaned:
+            cleaned_units.append(cleaned)
+            offset += len(cleaned)
+    cleaned_raw = " ".join(cleaned_units)
+    for quote in dict.fromkeys(quotes):
+        if not quote.strip():
+            continue
+        match = re.search(r"\s+".join(re.escape(word) for word in quote.split()), raw)
+        if match:
+            required.update(
+                i for i, (a, b) in enumerate(units) if a < match.end() and b > match.start()
+            )
+        else:
+            cleaned = _clean_quote_for_match(quote)
+            position = cleaned_raw.find(cleaned) if cleaned else -1
+            if position >= 0:
+                required.update(
+                    i
+                    for i, (a, b) in enumerate(cleaned_spans)
+                    if a < position + len(cleaned) and b > position
+                )
+    numbers = set(re.findall(r"\d+(?:\.\d+)?", "\n".join(claims)))
+    for i, (a, b) in enumerate(units):
+        if numbers & set(re.findall(r"\d+(?:\.\d+)?", raw[a:b])):
+            optional.add(i)
+    selected = required | optional
+    if not selected and raw.strip():
+        selected.add(0)
+    windows = []
+    for i in sorted(selected, key=lambda i: (i not in required, i)):
+        # Preserve the preceding setup/table heading and following qualification.
+        left, right = max(0, i - 1), min(len(units) - 1, i + 1)
+        windows.append((i in required, left, right))
+    return units, windows
+
+
+def build_reviewer_evidence_pack(report, raw_sources_by_id, *, max_tokens=48000):
+    from .report_schema import ResearchReportV2, serialize_report_v2
+
+    report = ResearchReportV2.model_validate(report)
+    candidate = serialize_report_v2(report)
+    raw = raw_sources_by_id or {}
+    original = {"candidate": candidate, "rawSourcesById": raw}
+    has_tiered_appendices = any(
+        candidate["appendices"].get(key)
+        for key in (
+            "secondaryPapers",
+            "secondaryPrs",
+            "excludedPapers",
+            "excludedPrs",
+            "mergedItems",
+        )
+    )
+    if (
+        not has_tiered_appendices
+        and _estimated_input_tokens(original) <= max_tokens
+        and all(len(json.dumps(value, ensure_ascii=False)) <= 4000 for value in raw.values())
+    ):
+        return original
+    candidate["paperCards"] = [_review_card(card) for card in candidate["paperCards"]]
+    candidate["prCards"] = [_review_card(card) for card in candidate["prCards"]]
+    appendices = candidate["appendices"]
+    # Secondary evidence was checked in full by validate_secondary_evidence;
+    # the reviewer needs its coverage, not another copy of every source row.
+    candidate["appendices"] = {
+        "retrievalCoverageSummary": appendices["retrievalCoverageSummary"],
+        "secondaryCounts": {
+            key: len(appendices.get(key, []))
+            for key in (
+                "secondaryPapers",
+                "secondaryPrs",
+                "excludedPapers",
+                "excludedPrs",
+                "unreadPaperIndex",
+                "evidenceCatalog",
+                "verificationIssues",
+                "mergedItems",
+            )
+        },
+        "verificationIssues": [
+            {key: value[:600] if isinstance(value, str) else value for key, value in issue.items()}
+            for issue in appendices.get("verificationIssues", [])[:20]
+        ],
+    }
+    candidate["retrievalCoverageSummary"] = appendices["retrievalCoverageSummary"]
+    cards = {
+        getattr(card, "paper_id", None) or card.pr_id: card
+        for card in [*report.paper_cards, *report.pr_cards]
+    }
+    refs = {
+        ref.ref_id: (source_id, ref)
+        for source_id, card in cards.items()
+        for ref in card.evidence_refs
+    }
+    labels = {source_id: _source_labels(card, source_id) for source_id, card in cards.items()}
+    owners = {label.casefold(): source_id for source_id, names in labels.items() for label in names}
+    known = set(owners) | {ref.casefold() for ref in refs}
+    used, quoted = {}, {}
+    for path, prose, allowed in _v2_blocks(report):
+        if not prose.strip():
+            continue
+        for segment, citations in _sentence_segments(prose, known):
+            selected = set()
+            for citation in citations:
+                owner = refs[citation][0] if citation in refs else owners.get(citation.casefold())
+                if owner in allowed:
+                    selected.add(owner)
+                    if citation in refs:
+                        quoted.setdefault(owner, []).append(refs[citation][1])
+            if not citations:
+                selected = {
+                    source_id
+                    for source_id in allowed
+                    for label in labels.get(source_id, ())
+                    if len(label) >= 3
+                    and re.search(
+                        r"(?<![A-Za-z0-9_-])" + re.escape(label) + r"(?![A-Za-z0-9_-])",
+                        segment,
+                        re.I,
+                    )
+                }
+                # Explicit route/row bindings count as macro citations. Global
+                # generic introductions must not pull in every captured source.
+                if (
+                    not selected
+                    and path
+                    not in {
+                        "backgroundAndTaxonomy.problemFraming",
+                        "backgroundAndTaxonomy.bottleneckAnalysis",
+                    }
+                    and not path.startswith("executiveSummary.")
+                ):
+                    selected = allowed
+            for source_id in sorted(selected):
+                used.setdefault(source_id, []).append(segment)
+    pack = {"candidate": candidate, "rawSourcesById": {}}
+    if _estimated_input_tokens(pack) > max_tokens:
+        raise ValueError("Reviewer candidate exceeds evidence budget; macro prose was preserved")
+    # Required windows are admitted first across all sources, then optional
+    # numeric context. Keep windows atomic and deduplicate overlapping passages.
+    pending = []
+    for source_id, claims in used.items():
+        source_refs = quoted.get(source_id, cards[source_id].evidence_refs)
+        keys = [source_id, *(ref.ref_id for ref in source_refs if ref.ref_id in raw)]
+        source_body = _raw_evidence(raw.get(source_id, ""))
+        for key in dict.fromkeys(keys):
+            if key not in raw:
+                continue
+            body = _raw_evidence(raw[key])
+            if key != source_id and body in source_body:
+                continue
+            units, windows = _review_source_windows(
+                body, [ref.quote_excerpt for ref in source_refs], claims
+            )
+            pending.extend(
+                (required, key, body, units, left, right) for required, left, right in windows
+            )
+    accepted = {}
+    for required, key, body, units, left, right in sorted(pending, key=lambda row: not row[0]):
+        previous = accepted.get(key, set())
+        combined = previous | set(range(left, right + 1))
+        if combined == previous:
+            continue
+        chunks, group = [], []
+        for i in sorted(combined):
+            if group and i != group[-1] + 1:
+                chunks.append(body[units[group[0]][0] : units[group[-1]][1]].strip())
+                group = []
+            group.append(i)
+        if group:
+            chunks.append(body[units[group[0]][0] : units[group[-1]][1]].strip())
+        window = "\n\n[... evidence window ...]\n\n".join(chunks)
+        old = pack["rawSourcesById"].get(key)
+        pack["rawSourcesById"][key] = window
+        if len(window) > 8000 or _estimated_input_tokens(pack) > max_tokens:
+            if old is None:
+                pack["rawSourcesById"].pop(key)
+            else:
+                pack["rawSourcesById"][key] = old
+            if required:
+                raise ValueError(
+                    "Required reviewer evidence exceeds budget; qualifiers were preserved"
+                )
+        else:
+            accepted[key] = combined
+    return pack
+
+
 def review_v2_synthesis(
-    query, v2_report, *, query_plan=None, raw_sources_by_id=None, model=None, deadline=None
+    query,
+    v2_report,
+    *,
+    query_plan=None,
+    raw_sources_by_id=None,
+    model=None,
+    deadline=None,
+    index_cache: SourceEvidenceIndexCache | None = None,
+    fast_path: bool = False,
 ) -> dict:
     from .report_schema import (
         ResearchReportV2,
+        _substantive,
         audit_prose_cleanliness,
         evaluate_delivery_gate,
-        serialize_report_v2,
     )
     from .research_agent import make_query_plan
 
     report = ResearchReportV2.model_validate(v2_report).model_copy(deep=True)
     report.query_plan = make_query_plan(query, query_plan or report.query_plan)
-    numeric = validate_v2_numeric_grounding(report, raw_sources_by_id=raw_sources_by_id)
+    index_cache = index_cache if index_cache is not None else SourceEvidenceIndexCache()
+    numeric = validate_v2_numeric_grounding(
+        report, raw_sources_by_id=raw_sources_by_id, index_cache=index_cache
+    )
     refs = [
         *report.appendices.evidence_catalog,
         *(ref for card in [*report.paper_cards, *report.pr_cards] for ref in card.evidence_refs),
@@ -2176,7 +3169,34 @@ def review_v2_synthesis(
     if trace is not None:
         abstraction = trace.clean(abstraction)
     gate = report.delivery_gate = evaluate_delivery_gate(report)
-    deterministic = [*numeric, *prose]
+    secondary = validate_secondary_evidence(
+        report, raw_sources_by_id=raw_sources_by_id, index_cache=index_cache
+    )
+    deterministic = [*numeric, *prose, *secondary]
+    if (
+        fast_path
+        and not deterministic
+        and not abstraction
+        and gate.passed
+        and report.route_chapters
+        and _substantive(report.executive_summary.direct_answer)
+        and any(_substantive(text) for text in report.executive_summary.key_takeaways)
+    ):
+        return {
+            **V2SynthesisReview(
+                approved=True,
+                factual_and_numeric_grounded=True,
+                user_question_answered=True,
+                taxonomy_and_comparison_clear=True,
+                ascend_analysis_adequate=True,
+                issues=[],
+            ).model_dump(by_alias=True),
+            "reviewType": "deterministic_fast_path",
+            "fastPath": True,
+            "deliveryGate": gate.model_dump(by_alias=True),
+            "deterministicIssues": [],
+            "abstractionWarnings": [],
+        }
     failures = [check.model_dump(by_alias=True) for check in gate.checks if not check.passed]
     result = V2SynthesisReview(
         approved=False,
@@ -2189,24 +3209,38 @@ def review_v2_synthesis(
     diagnostics = []
     if model is not None and deadline.remaining >= 1:
         try:
+            payload = {
+                "query": query,
+                "deterministicIssues": deterministic,
+                "abstractionWarnings": abstraction,
+                "failedDeliveryGateChecks": failures,
+            }
+            payload.update(
+                build_reviewer_evidence_pack(
+                    report,
+                    raw_sources_by_id,
+                    max_tokens=max(1, 48000 - _estimated_input_tokens(payload) - 2048),
+                )
+            )
+            input_tokens = _estimated_input_tokens(payload)
+            review_seconds = _review_seconds(
+                len(report.paper_cards) + len(report.pr_cards), input_tokens
+            )
             parsed, actual_model = complete_v2(
                 model,
                 "review",
                 V2_SYNTHESIS_REVIEW_PROMPT,
-                {
-                    "query": query,
-                    "candidate": serialize_report_v2(report),
-                    "rawSourcesById": raw_sources_by_id or {},
-                    "deterministicIssues": deterministic,
-                    "abstractionWarnings": abstraction,
-                    "failedDeliveryGateChecks": failures,
-                },
+                payload,
                 V2SynthesisReview,
-                deadline.budget("research-v2-review", 35, 200000),
+                deadline.budget(
+                    "research-v2-review",
+                    review_seconds,
+                    max(200000, math.ceil(1.5 * (input_tokens + 16384))),
+                ),
             )
             result = parsed.model_dump(by_alias=True)
             result["reviewModel"] = actual_model
-        except ModelRateLimited:
+        except (ModelRateLimited, ResearchCancelled, HarnessCancelled):
             raise  # The SAGE wait_model action owns all waiting/retry edges.
         except (HarnessError, ResearchDeadline, ValueError) as error:
             diagnostics.append(failure_diagnostic(error, "review_research"))
@@ -2255,7 +3289,7 @@ def review_v2_synthesis(
         }
         for check in failures
     )
-    if numeric:
+    if numeric or secondary:
         result["factualAndNumericGrounded"] = False
     criteria = (
         "factualAndNumericGrounded",

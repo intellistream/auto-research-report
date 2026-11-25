@@ -1480,7 +1480,7 @@ def _dimensionless_facts_from_parts(table_rows, sentences):
                 yield _fact(number, sentence, metric)
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=256)
 def _index_source(raw_body: str) -> _SourceIndex:
     cleaned = _CODE.sub("", raw_body)
     expanded = _expand_flattened_table_lines(cleaned)

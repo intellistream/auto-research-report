@@ -15,6 +15,7 @@ from sage_vllm_daily.topics.reports import (
     _v2_card_sections,
     _v2_chapters,
     _v2_check_label,
+    _v2_companion_label,
     _v2_content_review,
     _v2_context,
     _v2_gate,
@@ -32,6 +33,10 @@ from sage_vllm_daily.topics.reports import (
     _v2_taxonomy_headers,
     _v2_url,
     _v2_venue_badge,
+    _v26_budget_rows,
+    _v26_coverage_rows,
+    _v26_funnel_totals,
+    _v26_metric,
     is_v2_report,
     query_evidence_groups,
     query_gap_notice,
@@ -384,6 +389,7 @@ def _render_pdf_v2(report, path, font):
         BaseDocTemplate,
         CondPageBreak,
         Frame,
+        LongTable,
         PageTemplate,
         Paragraph,
         Spacer,
@@ -392,7 +398,8 @@ def _render_pdf_v2(report, path, font):
     )
 
     context = _v2_context(report)
-    data, evidence = context["data"], context["evidence"]
+    data = context["data"]
+    evidence = context["core_evidence"] if context["is_v26"] else context["evidence"]
     chapters = _v2_chapters(data)
     v25_overview = _v2_is_v25_overview(data)
     taxonomy_details = _v2_has_taxonomy_details(data)
@@ -595,7 +602,8 @@ def _render_pdf_v2(report, path, font):
             for row in values
         ]
         oversized = any(height > A4[1] - 105 - row_heights[0] for height in row_heights[1:])
-        result = Table(
+        table_type = LongTable if context["is_v26"] and small and len(rows) > 30 else Table
+        result = table_type(
             values,
             colWidths=widths,
             repeatRows=1,
@@ -811,6 +819,15 @@ def _render_pdf_v2(report, path, font):
             rows.append(content)
         ids = dict.fromkeys(ref.get("ref_id") for ref in card.get("evidence_refs", []))
         refs = " ".join(f"[{text(key)}]" for key in ids if key in evidence)
+        if context["is_v26"]:
+            companions = context["companions_by_card"].get(
+                card.get("paper_id") or card.get("pr_id")
+            )
+            if companions:
+                merged = "；".join(link(item, _v2_companion_label(item)) for item in companions)
+                rows[-1] += (
+                    '<br/><font size="7.5" color="#64748b">同类合并项：' + merged + "</font>"
+                )
         if refs:
             footer = f'<font size="7.5" color="#64748b">溯源：{refs}</font>'
             if rows:
@@ -844,7 +861,8 @@ def _render_pdf_v2(report, path, font):
         panel(header, card_rows(card), "teal", True)
 
     title, subtitle, meta = _v2_header(context)
-    story.extend([p("RESEARCH REPORT / V2.5", "meta"), p(title, "title")])
+    edition = "V2.6" if context["is_v26"] else "V2.5"
+    story.extend([p(f"RESEARCH REPORT / {edition}", "meta"), p(title, "title")])
     if subtitle:
         story.append(p(subtitle, "meta"))
     story.append(
@@ -857,17 +875,44 @@ def _render_pdf_v2(report, path, font):
             True,
         )
     )
-    table(
-        ["章节索引", "路线速览"],
-        [
+    routes = context["routes"]
+    if context["is_v26"] or len(routes) > 6:
+        toc_rows = []
+        for index, (_, label) in enumerate(chapters, 1):
+            toc_rows.append(
+                text(f"{index}. {label}" + (f"（{len(routes)} 条路线）" if index == 3 else ""))
+            )
+            if index == 3:
+                for route_index, (route_id, route) in enumerate(routes.items(), 1):
+                    papers = [
+                        context["papers"][key]
+                        for key in dict.fromkeys(route.get("paper_ids", []))
+                        if key in context["papers"]
+                    ]
+                    prs = [
+                        context["prs"][key]
+                        for key in dict.fromkeys(route.get("pr_ids", []))
+                        if key in context["prs"]
+                    ]
+                    toc_rows.append(
+                        text(
+                            f"3.{route_index} {route.get('title', route_id)}"
+                            f"（{_v2_route_count(papers, prs)}）"
+                        )
+                    )
+        panel("章节索引 / 路线速览", toc_rows)
+    else:
+        table(
+            ["章节索引", "路线速览"],
             [
-                "<br/>".join(text(f"{i}. {label}") for i, (_, label) in enumerate(chapters, 1)),
-                "<br/>".join(route_label(key) for key in context["routes"]),
-            ]
-        ],
-        [1, 1],
-        True,
-    )
+                [
+                    "<br/>".join(text(f"{i}. {label}") for i, (_, label) in enumerate(chapters, 1)),
+                    "<br/>".join(route_label(key) for key in context["routes"]),
+                ]
+            ],
+            [1, 1],
+            True,
+        )
 
     chapter(1)
     summary = data.get("executive_summary") or {}
@@ -1005,23 +1050,104 @@ def _render_pdf_v2(report, path, font):
         panel(text(label), rows or ["本次未列出条目。"], color)
     chapter(5)
     appendices = data.get("appendices") or {}
-    table(
-        ["编号", "标题", "年份 / 来源", "引用数", "一句话相关性"],
-        [
+    if context["is_v26"]:
+        secondary_papers, secondary_prs = context["secondary_papers"], context["secondary_prs"]
+        totals = _v26_funnel_totals(context)
+        paper_excluded = totals["paper_prefiltered"] + totals["excluded_papers"]
+        pr_excluded = totals["pr_prefiltered"] + totals["excluded_prs"]
+
+        def compact(value, limit=180):
+            return text(_compact_excerpt(sanitize_prose(value), limit))
+
+        def issue_entries(items):
+            table(
+                ["来源", "阶段 / 可重试", "说明"],
+                [
+                    [
+                        link(
+                            context["sources"].get(item.get("source_id")) or item,
+                            item.get("source_id"),
+                        ),
+                        joined(
+                            [text(item.get("stage")), text(_v26_metric(item.get("retryable")))],
+                            " · ",
+                        ),
+                        compact(item.get("reason")),
+                    ]
+                    for item in items
+                ],
+                [24, 24, 52],
+                small=True,
+                break_before=False,
+            )
+
+        table(
+            ["编号 / 标题", "出处 / 路线", "一句话要点"],
             [
-                text(item.get("paper_id")),
-                link(item, item.get("title")),
-                text(item.get("venue_or_year")),
-                text(item.get("citation_count") if item.get("citation_count") is not None else "—"),
-                text(_compact_excerpt(sanitize_prose(item.get("one_line_note")), 120)),
-            ]
-            for item in appendices.get("unread_paper_index", [])
-        ],
-        [13, 28, 15, 7, 37],
-        True,
-        heading=f"附录 A：泛读 / 背景候选文献索引（{len(appendices.get('unread_paper_index', []))} 篇）",
-        break_before=False,
-    )
+                [
+                    text(item.get("paper_id")) + " · " + link(item, item.get("title")),
+                    joined(
+                        [
+                            text(item.get("venue_or_year")),
+                            route_label(item["route_id"]) if item.get("route_id") else "",
+                        ],
+                        " · ",
+                    ),
+                    compact(item.get("light_summary")),
+                ]
+                for item in secondary_papers
+            ],
+            [30, 18, 52],
+            small=True,
+            heading=f"附录 A：次要参考论文与核查说明（次要 {len(secondary_papers)} 篇 · 排除 {paper_excluded} 篇）",
+            break_before=False,
+        )
+        if context["paper_issues"]:
+            issue_entries(context["paper_issues"])
+        if context["legacy_unread"]:
+            table(
+                ["编号 / 标题", "出处", "说明"],
+                [
+                    [
+                        text(item.get("paper_id")) + " · " + link(item, item.get("title")),
+                        text(item.get("venue_or_year")),
+                        compact(item.get("one_line_note")),
+                    ]
+                    for item in context["legacy_unread"]
+                ],
+                [30, 18, 52],
+                small=True,
+                break_before=False,
+            )
+        story.append(
+            p(
+                f"论文排除汇总：预筛排除 {totals['paper_prefiltered']} 篇 · 初筛排除 {totals['excluded_papers']} 篇"
+                f" · 同类合并 {totals['merged_papers']} 篇；完整排除台账见同任务 report.json。",
+                "small",
+            )
+        )
+    else:
+        table(
+            ["编号", "标题", "年份 / 来源", "引用数", "一句话相关性"],
+            [
+                [
+                    text(item.get("paper_id")),
+                    link(item, item.get("title")),
+                    text(item.get("venue_or_year")),
+                    text(
+                        item.get("citation_count")
+                        if item.get("citation_count") is not None
+                        else "—"
+                    ),
+                    text(_compact_excerpt(sanitize_prose(item.get("one_line_note")), 120)),
+                ]
+                for item in appendices.get("unread_paper_index", [])
+            ],
+            [13, 28, 15, 7, 37],
+            True,
+            heading=f"附录 A：泛读 / 背景候选文献索引（{len(appendices.get('unread_paper_index', []))} 篇）",
+            break_before=False,
+        )
     rows = []
     for ref_id, ref in evidence.items():
         source = context["sources"].get(ref.get("source_id"), {})
@@ -1047,9 +1173,60 @@ def _render_pdf_v2(report, path, font):
         rows,
         [12, 24, 64],
         True,
-        heading=f"附录 B：证据引文溯源目录（{len(evidence)} 条）",
+        heading=f"附录 B：核心证据引文溯源目录（{len(evidence)} 条）"
+        if context["is_v26"]
+        else f"附录 B：证据引文溯源目录（{len(evidence)} 条）",
     )
-    if context["archive"]:
+    if context["is_v26"]:
+        story.append(p("仅展示核心卡片精炼溯源，完整原始引文目录见同任务 report.json。", "small"))
+        table(
+            ["PR", "标题 / 状态", "一句话要点"],
+            [
+                [
+                    link(item, f"{item.get('repository', '')}#{item.get('number', '')}"),
+                    joined(
+                        [
+                            compact(item.get("title"), 100),
+                            text(_v2_pr_state(item)) if item.get("state") else "",
+                            status(item["ascend_applicability"], _V2_ASCEND)
+                            if item.get("ascend_applicability")
+                            else "",
+                        ],
+                        " · ",
+                    ),
+                    compact(item.get("light_summary")),
+                ]
+                for item in secondary_prs
+            ],
+            [20, 32, 48],
+            small=True,
+            heading=f"附录 C：次要参考 PR 与核查说明（次要 {len(secondary_prs)} 条 · 待修 {len(context['pr_issues'])} 条 · 排除 {pr_excluded} 条）",
+        )
+        if context["pr_issues"]:
+            issue_entries(context["pr_issues"])
+        if context["legacy_archive"]:
+            table(
+                ["PR", "标题 / 状态", "说明"],
+                [
+                    [
+                        link(item),
+                        joined([compact(item.get("title"), 100), text(_v2_pr_state(item))], " · "),
+                        compact(item.get("archive_reason")),
+                    ]
+                    for item in context["legacy_archive"]
+                ],
+                [20, 32, 48],
+                small=True,
+                break_before=False,
+            )
+        story.append(
+            p(
+                f"PR 排除汇总：预筛排除 {totals['pr_prefiltered']} 条 · 初筛排除 {totals['excluded_prs']} 条"
+                f" · 同类合并 {totals['merged_prs']} 条；完整排除台账见同任务 report.json。",
+                "small",
+            )
+        )
+    elif context["archive"]:
         table(
             ["PR", "标题", "状态 / 原因"],
             [
@@ -1072,16 +1249,34 @@ def _render_pdf_v2(report, path, font):
         )
     coverage = appendices.get("retrieval_coverage_summary") or {}
     appendix_d_start = len(story)
-    table(
-        [label for _, label in _V2_COVERAGE],
-        [[text(coverage.get(key, 0)) for key, _ in _V2_COVERAGE]],
-        [1] * len(_V2_COVERAGE),
-        True,
-        heading="附录 D：检索覆盖与交付门禁核查详情",
-        break_before=False,
-    )
+    if context["is_v26"]:
+        coverage_items = [
+            *_v26_coverage_rows(coverage, context),
+            *_v26_budget_rows(coverage),
+        ]
+        coverage_rows = []
+        for index in range(0, len(coverage_items), 2):
+            row = [text(value) for item in coverage_items[index : index + 2] for value in item]
+            coverage_rows.append(row if len(row) == 4 else [*row, "", ""])
+        table(
+            ["指标", "数值", "指标", "数值"],
+            coverage_rows,
+            [28, 22, 28, 22],
+            True,
+            heading="附录 D：两级漏斗覆盖、弹性预算与交付门禁核查详情",
+            break_before=False,
+        )
+    else:
+        table(
+            [label for _, label in _V2_COVERAGE],
+            [[text(coverage.get(key, 0)) for key, _ in _V2_COVERAGE]],
+            [1] * len(_V2_COVERAGE),
+            True,
+            heading="附录 D：检索覆盖与交付门禁核查详情",
+            break_before=False,
+        )
     notes = sanitize_prose("\n".join(coverage.get("notes", [])))
-    if notes:
+    if notes and not context["is_v26"]:
         story.extend([p(notes, "small"), Spacer(1, 6)])
     gate = data.get("delivery_gate") or {}
     gate_badge = p(badge(*_v2_gate(gate)), "meta", True)
@@ -1091,7 +1286,7 @@ def _render_pdf_v2(report, path, font):
     table(
         [label for label, _ in metrics],
         [[text(value) for _, value in metrics]],
-        [1, 1, 1, 1],
+        [1] * len(metrics) if context["is_v26"] else [1, 1, 1, 1],
         True,
         heading=None,
     )
@@ -1121,6 +1316,12 @@ def _render_pdf_v2(report, path, font):
             )
         )
 
+    if context["is_v26"]:
+        if notes:
+            story.extend([p(notes, "small"), Spacer(1, 6)])
+        story.extend(p(warning, "small") for warning in context["render_warnings"])
+        story.append(p("完整排除台账与原始引文目录见同任务 report.json。", "small"))
+
     # Leave 1pt below the usable frame height to avoid a break on a fresh page.
     frame_limit = A4[1] - 106
     appendix_d_height = block_height(story[appendix_d_start:])
@@ -1135,7 +1336,7 @@ def _render_pdf_v2(report, path, font):
         required_height = min(lead_height, frame_limit)
     story.insert(appendix_d_start, CondPageBreak(required_height))
 
-    version = _compact_excerpt(sanitize_prose(data.get("version") or "V2.5"), 32)
+    version = _compact_excerpt(sanitize_prose(data.get("version") or edition), 32)
 
     def decorate(canvas, document):
         canvas.saveState()

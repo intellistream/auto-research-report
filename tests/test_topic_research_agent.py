@@ -966,13 +966,21 @@ def test_output_credentials_never_reach_receipts_trace_or_persisted_diagnostics(
 @pytest.mark.parametrize("stage_name", ["draft_research", "polish_research", "revise_research"])
 @pytest.mark.parametrize("failure", [429, 503, 402, 400, "transport", "protocol"])
 def test_opencode_writer_fallback_is_confined_to_its_stage_and_independent_review(
-    corpus, stage_name, failure
+    corpus, monkeypatch, stage_name, failure
 ):
+    writer_model, fallback_model = "glm-5.3", "glm-5.3-flash"
+    writer_path = "/openai/v1/chat/completions"
+    if failure == "protocol":
+        # Keep malformed Anthropic messages and cross-protocol recovery covered explicitly.
+        writer_model, fallback_model = "qwen4-max", "glm-5.3"
+        writer_path = "/anthropic/v1/messages"
+        monkeypatch.setenv("RESEARCH_WRITER_MODEL", writer_model)
+        monkeypatch.setenv("RESEARCH_WRITER_FALLBACK_MODEL", fallback_model)
     reviews = []
 
     def handler(payload):
         action = stage(payload)
-        if action == stage_name and payload["model"] == "qwen4-max":
+        if action == stage_name and payload["model"] == writer_model:
             if failure == "transport":
                 raise httpx.ReadError("Synthetic transport failure")
             if failure == "protocol":
@@ -994,16 +1002,16 @@ def test_opencode_writer_fallback_is_confined_to_its_stage_and_independent_revie
     result, receipt, trace, requests = execute(corpus, handler, config=config)
     assert receipt["status"] == "approved" and result["synthesisStatus"] == "generated"
     selected = [row for row in requests if row["stage"] == stage_name]
-    assert [row["body"]["model"] for row in selected] == ["qwen4-max", "glm-5.3"]
+    assert [row["body"]["model"] for row in selected] == [writer_model, fallback_model]
     assert selected[0]["task"] == selected[1]["task"]
-    assert selected[0]["url"].endswith("/anthropic/v1/messages")
+    assert selected[0]["url"].endswith(writer_path)
     assert selected[1]["url"].endswith("/openai/v1/chat/completions")
     assert len({row["session"] for row in requests}) == 1 and requests[0]["session"]
-    assert all(row["model"] == "glm-5.3" and row["temperature"] == 0 for row in reviews)
-    assert receipt["reviewModel"] == "glm-5.3"
+    assert all(row["model"] == "glm-5.3-flash" and row["temperature"] == 0 for row in reviews)
+    assert receipt["reviewModel"] == "glm-5.3-flash"
     fallback = [row for row in trace.records if row.get("fallback_used")]
     assert len(fallback) == 1 and fallback[0]["role"] == "research"
-    assert fallback[0]["model"] == "glm-5.3" and fallback[0]["fallback_from"] == "qwen4-max"
+    assert fallback[0]["model"] == fallback_model and fallback[0]["fallback_from"] == writer_model
     expected = {
         429: "http_429",
         503: "http_503",
@@ -1017,7 +1025,7 @@ def test_opencode_writer_fallback_is_confined_to_its_stage_and_independent_revie
     assert "modelRateLimits" not in receipt
     # Fallback is per request; later writer stages still start on the primary.
     assert all(
-        row["body"]["model"] == "qwen4-max"
+        row["body"]["model"] == writer_model
         for row in requests
         if row["stage"] not in {stage_name, "review_research"}
     )
@@ -1047,12 +1055,11 @@ def test_writer_fallback_never_bypasses_safety_schema_or_budget_failure(corpus, 
     assert receipt["deliveryGate"]["failures"] == ["missing_v2_report"]
     if failure == "truncated":
         assert [row["body"]["model"] for row in requests] == [
-            "qwen4-max",
             "glm-5.3",
-            "glm-5.3",
+            "glm-5.3-flash",
+            "glm-5.3-flash",
         ]
-        assert requests[0]["url"].endswith("/anthropic/v1/messages")
-        assert all(row["url"].endswith("/openai/v1/chat/completions") for row in requests[1:])
+        assert all(row["url"].endswith("/openai/v1/chat/completions") for row in requests)
         assert requests[0]["task"] == requests[1]["task"]
         assert "outputBudgetHint" not in requests[0]["task"]
         assert requests[2]["task"]["outputBudgetHint"]
@@ -1062,13 +1069,13 @@ def test_writer_fallback_never_bypasses_safety_schema_or_budget_failure(corpus, 
         ]
         revision = receipt["attempts"][-1]
         assert revision["compactMode"] is True and revision["fallbackUsed"] is True
-        assert revision["fallbackFrom"] == "qwen4-max"
+        assert revision["fallbackFrom"] == "glm-5.3"
         assert revision["fallbackReason"] == "output_truncated"
         fallback = [row for row in trace.records if row["fallback_used"]]
         assert len(fallback) == 1 and fallback[0]["fallback_reason"] == "output_truncated"
     else:
         assert len(requests) == 2
-        assert all(row["body"]["model"] == "qwen4-max" for row in requests)
+        assert all(row["body"]["model"] == "glm-5.3" for row in requests)
         assert all(not row["fallback_used"] for row in trace.records)
     assert SECRET not in json.dumps(receipt) + trace.to_jsonl()
 
@@ -1087,7 +1094,9 @@ def test_review_transport_failure_does_not_switch_to_writer_or_publish(corpus, s
     )
     assert_unpublished(result, receipt)
     assert all(
-        row["body"]["model"] == "glm-5.3" for row in requests if row["stage"] == "review_research"
+        row["body"]["model"] == "glm-5.3-flash"
+        for row in requests
+        if row["stage"] == "review_research"
     )
     assert all(not row["fallback_used"] for row in trace.records if row["role"] == "review")
 
@@ -1113,12 +1122,15 @@ def test_borrowed_writer_and_review_clients_keep_configuration_transport_and_tra
         routing.reader.model,
         routing.writer.model,
         routing.review.model,
-    ) == ("glm-5.3-flash", "glm-5.3", "qwen4-max", "glm-5.3")
+    ) == ("glm-5.3-flash", "glm-5.3", "glm-5.3", "glm-5.3-flash")
     transport = TrackedTransport(handler)
     with LLMClient(routing.reader, api_key=SECRET, transport=transport) as model:
         writer, reviewer = model.for_tier(routing.writer), model.for_tier(routing.review)
         assert writer.trace is reviewer.trace is model.trace
-        assert writer.config.fallback_model == "glm-5.3" and reviewer.config.fallback_model is None
+        assert (
+            writer.config.fallback_model == "glm-5.3-flash"
+            and reviewer.config.fallback_model is None
+        )
         with writer:
             writer.complete("research", [{"role": "user", "content": "{}"}], Budget("writer"))
         with reviewer:
@@ -1126,7 +1138,7 @@ def test_borrowed_writer_and_review_clients_keep_configuration_transport_and_tra
         assert not transport.closed and model.config == routing.reader
         model.complete("research", [{"role": "user", "content": "{}"}], Budget("reader"))
         assert [row["role"] for row in model.trace.records] == ["research", "review", "research"]
-    assert names == ["qwen4-max", "glm-5.3", "glm-5.3"] and transport.closed
+    assert names == ["glm-5.3", "glm-5.3-flash", "glm-5.3"] and transport.closed
 
 
 def test_go_plan_billing_guard_is_not_a_writer_fallback_reason():

@@ -1,7 +1,9 @@
 """Execute native SAGE feedback, repeat branches, and fail without fallback."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
+from threading import Event
 
 import pytest
 from sage.runtime import LocalEnvironment
@@ -14,6 +16,33 @@ from sage_vllm_daily.topics.feedback_controller import (
     ReaderController,
 )
 from sage_vllm_daily.topics.verification import Deadline
+
+PROGRESS_KEYS = {
+    "stage",
+    "papersFetched",
+    "papersTriaged",
+    "papersCoreTotal",
+    "papersCoreDone",
+    "papersSecondaryTotal",
+    "papersSecondaryDone",
+    "papersExcluded",
+    "prsFetched",
+    "prsTriaged",
+    "prsCoreTotal",
+    "prsCoreDone",
+    "prsSecondaryTotal",
+    "prsSecondaryDone",
+    "prsExcluded",
+    "graphSteps",
+    "maxGraphSteps",
+    "elapsedSeconds",
+    "budgetSeconds",
+    "hardLimitSeconds",
+    "waitingFor",
+    "seq",
+    "runId",
+    "attemptId",
+}
 
 
 class ScriptedController:
@@ -450,3 +479,238 @@ def test_unknown_initial_action_is_rejected_and_closed(monkeypatch):
         agent_runtime.run_research_graph(controller, [])
     assert caught.value.sage_runtime_receipt["status"] == "failed"
     assert closed == [None]
+
+
+@pytest.mark.parametrize(
+    "explicit,instance,expected", [(7, 3, 7), (None, 9, 9), (None, 9999, 2048)]
+)
+def test_v26_instance_step_limits_match_guard_and_receipt(explicit, instance, expected):
+    controller = ScriptedController(script(["collect_evidence"]), {})
+    controller.max_graph_steps = instance
+    guard = agent_runtime.GuardAction(controller, agent_runtime.GraphAudit(), explicit)
+    _, receipt = agent_runtime.run_research_graph(controller, [], max_steps=explicit)
+    assert guard.max_steps == receipt["maxSteps"] == expected
+
+
+@pytest.mark.parametrize("explicit", [None, 160])
+def test_v26_graph_expands_during_triage_and_enforces_latest_limit(explicit):
+    class ExpandingController:
+        max_graph_steps = 160
+        initial_action = "triage_papers"
+        result = {"expanded": True}
+
+        def guard(self, action):
+            return action
+
+        def step(self, action):
+            self.max_graph_steps = 387
+            return "triage_papers"
+
+    controller = ExpandingController()
+    events = []
+    with pytest.raises(agent_runtime.ResearchGraphStepLimit) as caught:
+        agent_runtime.run_research_graph(
+            controller, [], max_steps=explicit, on_progress=events.append
+        )
+    receipt = caught.value.sage_runtime_receipt
+    assert receipt["maxSteps"] == receipt["steps"] == 387
+    assert events[0]["maxGraphSteps"] == 160
+    assert all(event["maxGraphSteps"] == 387 for event in events[1:])
+    guard = agent_runtime.GuardAction(controller, agent_runtime.GraphAudit())
+    assert guard.max_steps == 387
+    controller.max_graph_steps = 9000
+    assert guard.max_steps == 2048 == agent_runtime.MAX_DYNAMIC_GRAPH_STEPS
+
+
+def test_v26_node_progress_is_complete_ordered_and_does_not_dispatch_extra_actions():
+    path = ["collect_evidence", "wait_model", "finish_research"]
+    controller = ScriptedController(script(path), {})
+    stages, events = [], []
+    _, receipt = agent_runtime.run_research_graph(
+        controller, [], progress=stages.append, on_progress=events.append
+    )
+    assert receipt["steps"] == len(path)
+    assert len(events) == 2 * len(path)
+    assert all(set(event) == PROGRESS_KEYS for event in events)
+    assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
+    assert stages == []
+    assert [event["graphSteps"] for event in events] == [0, 1, 1, 2, 2, 3]
+    assert all(event["waitingFor"] == "model" for event in events if event["stage"] == "wait_model")
+    assert events[-1]["stage"] == "complete" and events[-1]["waitingFor"] is None
+    assert [event["elapsedSeconds"] for event in events] == sorted(
+        event["elapsedSeconds"] for event in events
+    )
+
+
+@pytest.mark.parametrize(
+    "initial,finish",
+    [
+        ("triage_papers", "finish_papers"),
+        ("draft_pr", "finish_pr"),
+        ("review_research", "finish_research"),
+    ],
+)
+@pytest.mark.parametrize("explicit_event", [False, True])
+def test_v26_cancellation_runs_only_the_matching_finish(initial, finish, explicit_event):
+    event = Event()
+    event.set()
+    controller = ScriptedController(script([finish]), {"stop_reason": "cancelled"})
+    controller.initial_action = initial
+    aborted = []
+    controller.abort = aborted.append
+    if not explicit_event:
+        controller.cancel_event = event
+    result, receipt = agent_runtime.run_research_graph(
+        controller, [], cancel_event=event if explicit_event else None
+    )
+    assert aborted == ["cancelled"]
+    assert controller.calls == [finish]
+    assert result["stop_reason"] == "cancelled"
+    assert receipt["steps"] == 1 and receipt["status"] == "completed"
+
+
+def test_v26_cancellation_between_nodes_at_step_limit_still_finishes():
+    event = Event()
+
+    class CancellingController(ScriptedController):
+        def step(self, action):
+            event.set()
+            return super().step(action)
+
+    controller = CancellingController(
+        [("collect_evidence", "draft_pr"), ("finish_pr", "complete")], {}
+    )
+    reasons = []
+    controller.abort = reasons.append
+    _, receipt = agent_runtime.run_research_graph(controller, [], max_steps=1, cancel_event=event)
+    assert controller.calls == ["collect_evidence", "finish_pr"]
+    assert reasons == ["cancelled"] and receipt["steps"] == 2
+
+
+def test_v26_progress_reporter_threads_deepcopy_and_callback_isolation():
+    events, stages = [], []
+    reporter = agent_runtime.ProgressReporter(
+        stages.append,
+        events.append,
+        run_id="run",
+        attempt_id="attempt",
+        budget_seconds=720,
+        hard_limit_seconds=5400,
+        max_graph_steps=387,
+    )
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda i: reporter.emit(stage="reading", papersCoreDone=i), range(80)))
+    assert len(events) == 80
+    assert stages == []
+    assert [event["seq"] for event in events] == list(range(1, 81))
+    assert all(set(event) == PROGRESS_KEYS for event in events)
+    events[-1]["papersCoreDone"] = -123
+    reporter("reviewing")
+    reporter.stage("synthesizing")
+    assert stages == ["reviewing", "synthesizing"]
+    assert len(events) == 82
+    assert [event["stage"] for event in events[-2:]] == ["reviewing", "synthesizing"]
+    assert events[-1]["papersCoreDone"] >= 0
+    assert events[-1]["runId"] == "run" and events[-1]["attemptId"] == "attempt"
+    assert events[-1]["budgetSeconds"] == 720 and events[-1]["hardLimitSeconds"] == 5400
+
+    def broken(_):
+        raise RuntimeError("observer failed")
+
+    reporter.progress = broken
+    reporter("finishing")
+    assert events[-1]["stage"] == "finishing"
+    reporter.on_progress = broken
+    reporter("complete")
+
+
+def test_v26_controller_owned_progress_and_reentrant_callback():
+    events = []
+    reporter = agent_runtime.ProgressReporter(on_progress=events.append)
+    controller = ScriptedController(script(["collect_evidence"]), {})
+    controller.progress_reporter = reporter
+    _, receipt = agent_runtime.run_research_graph(controller, [])
+    assert len(events) == 2 and receipt["steps"] == 1
+
+    def callback(event):
+        events.append(event)
+        if event["stage"] == "outer":
+            reporter("inner")
+
+    reporter.on_progress = callback
+    reporter("outer")
+    assert [event["stage"] for event in events[-2:]] == ["outer", "inner"]
+
+
+@pytest.mark.parametrize("same_callback", [False, True])
+def test_v26_graph_reuses_accumulated_progress_and_attaches_callbacks_once(same_callback):
+    events, extra_events, stages, extra_stages = [], [], [], []
+    reporter = agent_runtime.ProgressReporter(
+        progress=stages.append,
+        on_progress=events.append,
+        max_graph_steps=160,
+        budget_seconds=720,
+        hard_limit_seconds=5400,
+    )
+    reporter.emit(papersCoreDone=25)
+    extra_cb = events.append if same_callback else extra_events.append
+    extra_stage_cb = stages.append if same_callback else extra_stages.append
+
+    class Controller(ScriptedController):
+        def step(self, action):
+            following = super().step(action)
+            self.progress_reporter.stage(action, papersCoreDone=25 + len(self.calls))
+            return following
+
+    path = ["collect_evidence", "assess_evidence", "finish_pr"]
+    controller = Controller(script(path), {})
+    controller.progress_reporter = reporter
+    controller.max_graph_steps = 387
+    for _ in range(2):
+        reporter.attach(progress=extra_stage_cb, on_progress=extra_cb)
+    _, receipt = agent_runtime.run_research_graph(
+        controller, [], progress=extra_stage_cb, on_progress=extra_cb
+    )
+
+    assert controller.progress_reporter is reporter
+    assert receipt["steps"] == len(path)
+    assert len(events) == 1 + 3 * len(path)
+    assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
+    counts = [event["papersCoreDone"] for event in events]
+    assert min(counts) >= 25 and counts == sorted(counts)
+    assert all(event["maxGraphSteps"] == 387 for event in events[1:])
+    assert all(event["budgetSeconds"] == 720 for event in events)
+    assert all(event["hardLimitSeconds"] == 5400 for event in events)
+    assert stages == path
+    if same_callback:
+        assert extra_events == extra_stages == []
+    else:
+        assert extra_events == events[1:] and extra_stages == stages
+
+
+def test_v26_progress_attach_is_thread_safe_and_properties_replace_callbacks():
+    events, stages = [], []
+    reporter = agent_runtime.ProgressReporter()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(
+            pool.map(
+                lambda _: reporter.attach(progress=stages.append, on_progress=events.append),
+                range(80),
+            )
+        )
+    reporter.attach(max_graph_steps=387, budget_seconds=1200, hard_limit_seconds=5400)
+    reporter.stage("reading", papersCoreDone=25)
+    assert stages == ["reading"] and len(events) == 1
+    assert events[0]["maxGraphSteps"] == 387
+    assert events[0]["budgetSeconds"] == 1200 and events[0]["hardLimitSeconds"] == 5400
+    assert reporter.progress == stages.append and reporter.on_progress == events.append
+
+    replacement_events, replacement_stages = [], []
+    reporter.progress = replacement_stages.append
+    reporter.on_progress = replacement_events.append
+    reporter("reviewing")
+    assert stages == ["reading"] and len(events) == 1
+    assert replacement_stages == ["reviewing"] and len(replacement_events) == 1
+    reporter.progress = reporter.on_progress = None
+    reporter("complete")
+    assert replacement_stages == ["reviewing"] and len(replacement_events) == 1
