@@ -4,6 +4,8 @@
 
 [v2.0 发布版](https://github.com/intellistream/auto-research-report/releases/tag/v2.0) · [安装与运行指南](docs/daily-report-v2.0.md) · [开发文档](docs/README.md)
 
+[项目现状、分工与验收入口](docs/project-baseline.md)
+
 需要按主题查询论文、近期 PR 和研究缺口，可使用[研究查询页面与 API](docs/research-query-api.md)。
 
 ## 快速开始

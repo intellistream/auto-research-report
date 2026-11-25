@@ -4,6 +4,8 @@
 
 生成日报请从 [v2.0 安装、运行与交付指南](daily-report-v2.0.md)开始。
 
+查阅当前主干和网站的交付范围、各项未完成验收及三组分工，见[项目基线与验收入口](project-baseline.md)。
+
 先用[项目目录与依赖边界](contributing/project-layout.md)定位代码、规范导入路径和兼容入口。
 
 新成员先看[四段工作流协作指南](contributing/workflows.md)、[职责与负责人](contributing/ownership.md)、[阶段交接契约](contracts/stages.md)和[离线全链/子流程调试](offline-debugging.md)。具体算子接口继续沿用下面的手册。
