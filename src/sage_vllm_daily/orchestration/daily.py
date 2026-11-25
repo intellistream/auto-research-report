@@ -14,6 +14,7 @@ from sage_vllm_daily.collectors.snapshot import (
 )
 from sage_vllm_daily.config import ModelConfig, personal_api_key
 from sage_vllm_daily.operators.report.save import SaveRun
+from sage_vllm_daily.operators.search.editorial import EDITORIAL_POLICIES, POLICY_V2
 from sage_vllm_daily.orchestration.analysis import build_analysis_stage
 from sage_vllm_daily.orchestration.report import build_report_stage
 from sage_vllm_daily.orchestration.review import build_card_review_graph
@@ -24,6 +25,7 @@ from sage_vllm_daily.orchestration.search import (
 from sage_vllm_daily.reporting import (
     ReportProfile,
 )
+from sage_vllm_daily.retrieval.projection import project_events
 from sage_vllm_daily.retrieval.storage import replay_collection, snapshot_v1
 from sage_vllm_daily.review.report_loop import (
     ReportComposer,
@@ -57,6 +59,8 @@ def run_pipeline(
     report_composer: ReportComposer | None = None,
     report_profile: ReportProfile | None = None,
     daily_report: bool = False,
+    direct_reader_writing: bool = False,
+    defer_reader_rework: bool = False,
     daily_report_generator=None,
     daily_report_font_files=None,
     writing_client=None,
@@ -64,10 +68,48 @@ def run_pipeline(
     screen_performance=False,
     reuse_collections=(),
     search_plan_directory=None,
+    screen_input_policy="segments",
+    screen_history=None,
+    shortlist_high_value=False,
+    recheck_archived=False,
+    recheck_mechanisms_enabled=False,
+    select_report_body=False,
+    reader_checkpoint=None,
+    verify_reader=False,
+    compact_report=False,
+    body_history=None,
     analysis_checkpoint: Path | None = None,
 ) -> Path:
+    if shortlist_high_value and screen_input_policy != POLICY_V2:
+        raise ValueError("--shortlist-high-value requires --screen-input-policy editorial-v2")
+    if recheck_archived and not shortlist_high_value:
+        raise ValueError("--recheck-archived-evidence requires --shortlist-high-value")
+    if recheck_mechanisms_enabled and not shortlist_high_value:
+        raise ValueError("--recheck-archived-mechanisms requires --shortlist-high-value")
+    if (screen_input_policy in EDITORIAL_POLICIES or screen_history is not None) and not (
+        screen_performance and daily_report and collection_request is not None
+    ):
+        raise ValueError("Editorial screening requires run --collect --daily-report with GitHub")
     if daily_report:
         report_profile = ReportProfile.inference()
+    if direct_reader_writing and (not daily_report or synthetic or snapshot_path is not None):
+        raise ValueError(
+            "Direct reader writing requires a production daily report from source archives"
+        )
+    if defer_reader_rework and (not direct_reader_writing or no_review or select_report_body):
+        raise ValueError(
+            "Reader rework deferral requires upstream review and direct source-bound reader writing without body selection"
+        )
+    if (select_report_body or body_history is not None) and not daily_report:
+        raise ValueError("Body selection requires --daily-report")
+    if compact_report and not daily_report:
+        raise ValueError("--compact-report requires --daily-report")
+    if verify_reader and not daily_report:
+        raise ValueError("--verify-reader requires --daily-report")
+    if reader_checkpoint is not None and not daily_report:
+        raise ValueError("--reader-checkpoint requires --daily-report")
+    if body_history is not None and not select_report_body:
+        raise ValueError("Body history requires --select-report-body")
     targeted_rework = daily_report and annotations_path is None
     if targeted_rework:
         continue_analysis_failures = True
@@ -122,35 +164,70 @@ def run_pipeline(
                 search_plan_directory,
                 config=config or ModelConfig.for_report(backend),
                 reuse_roots=reuse_roots,
+                input_policy=screen_input_policy,
+                history_path=screen_history,
+                shortlist_high_value=shortlist_high_value,
+                recheck_archived=recheck_archived,
+                recheck_mechanisms_enabled=recheck_mechanisms_enabled,
             )
             screening = search_plan.get("verdicts", ())
             reuse_roots.append(search_plan_directory)
-        if collector is None and reuse_roots:
-            collector = make_default_collector(reuse_roots=reuse_roots)
+        if collector is None:
+            collector = make_default_collector(
+                reuse_roots=reuse_roots, cache_dir=collection_root / ".cache" / "arxiv"
+            )
 
         collection_path = run_collection(collection_request, collection_root, collector=collector)
     collection = None
     pr_candidates = None
+    paper_only = False
     if collection_path is not None:
         collection = replay_collection(collection_path)
         if collection.status != "complete" and not (
             daily_report and collection.complete_merge_discovery
         ):
+            from sage_vllm_daily.retrieval.status import collection_status_text
+
             raise ValueError(
-                "Collection is incomplete; no normal draft will be generated. "
+                collection_status_text(collection)
+                + ". Collection is incomplete; no normal draft will be generated. "
                 f"Inspect the archive at {collection_path}"
             )
-        snapshot = snapshot_v1(collection)
+        snapshot = project_events(collection)
+        paper_only = all(source.source_type == "arxiv" for source in collection.request.sources)
+        if daily_report and direct_reader_writing and paper_only:
+            if collection.request.window != type(collection.request.window).for_day(day):
+                raise ValueError("Paper archive must match the full report day")
+            one_event_per_work = True
         if daily_report and any(
             source.source_type == "github" and source.discovery_scope == "merged"
             for source in collection.request.sources
         ):
-            from sage_vllm_daily.daily_report.production import merged_pr_inventory
+            from sage_vllm_daily.daily_report.production import (
+                audit_inventory,
+                diagnostics_note,
+                merged_pr_inventory,
+                report_diagnostics,
+            )
 
             window = collection.request.window
             if (window.start, window.end_exclusive) != (start, end):
                 raise ValueError("Merged inventory archive must match the full report day")
-            pr_candidates = merged_pr_inventory(collection, collection_path, snapshot, screening)
+            github_snapshot = snapshot_v1(collection)
+            pr_candidates = merged_pr_inventory(
+                collection, collection_path, github_snapshot, screening
+            )
+            if direct_reader_writing:
+                # Merged analysis already uses one unit per PR. Reserve each unit's
+                # evidence allowance so a busy day cannot starve later selections.
+                one_event_per_work = True
+            # Candidates whose date was never verified are reported next to the day's list,
+            # with the reason first. They are not merged PRs of this day and never become
+            # analysis inputs, but they must not vanish from the run either.
+            diagnostics = report_diagnostics(collection, collection_path, screening)
+            note = diagnostics_note(diagnostics)
+            if note:
+                snapshot.collection_notes.append(note)
             continue_analysis_failures = True
         source_digest = hashlib.sha256((collection_path / "manifest.json").read_bytes()).hexdigest()
     else:
@@ -158,9 +235,13 @@ def run_pipeline(
         source_digest = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
     if not snapshot.collection_complete:
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
-    expected = "synthetic" if synthetic else "github"
-    if any(event.provenance != expected for event in snapshot.events):
-        raise ValueError("Snapshot provenance does not match demo/run mode")
+    if direct_reader_writing and pr_candidates is None and not paper_only:
+        raise ValueError("Direct reader writing requires a paper archive or a merged PR inventory")
+    if synthetic:
+        if any(event.provenance != "synthetic" for event in snapshot.events):
+            raise ValueError("Snapshot provenance does not match demo/run mode")
+    elif any(event.provenance == "synthetic" for event in snapshot.events):
+        raise ValueError("Synthetic provenance cannot be reported as a live run")
     if annotations_path and not synthetic:
         raise ValueError("Fixture annotations are permitted only for synthetic demos")
     annotations = (
@@ -172,6 +253,11 @@ def run_pipeline(
     run_id = uuid4().hex[:12]
     mode = "fixture_demo" if annotations is not None else ("llm_demo" if synthetic else "live")
     destination = output_root.resolve() / day.isoformat() / f"{mode}-{run_id}"
+    analysis_progress = (
+        destination.with_name(destination.name + ".analysis") / "analysis.json"
+        if daily_report
+        else None
+    )
     metadata = {
         "run_id": run_id,
         "created_at": datetime.now(REPORT_TZ).isoformat(),
@@ -200,10 +286,16 @@ def run_pipeline(
         if annotations is not None
         else "rule_and_llm",
         "review_guard": guard.model_dump(),
-        "review_strategy": "targeted_rework" if targeted_rework else "standard",
-        "writing_enabled": daily_report,
+        "review_strategy": "targeted_rework_reader_handoff"
+        if defer_reader_rework
+        else "targeted_rework"
+        if targeted_rework
+        else "standard",
+        "writing_enabled": daily_report and not direct_reader_writing,
         "report_review_mode": "rule_and_llm" if report_reviewer is not None else "rule_only",
     }
+    if analysis_progress is not None:
+        metadata["analysis_progress_path"] = str(analysis_progress)
     if analysis_checkpoint is not None:
         from sage_vllm_daily.contracts.stages import AnalysisCheckpoint
 
@@ -213,7 +305,7 @@ def run_pipeline(
         metadata["initial_analysis_reuse"] = {
             "checkpoint": str(analysis_checkpoint),
             "sha256": hashlib.sha256(checkpoint_bytes).hexdigest(),
-            "reused_cards": len(prior_analysis.cards),
+            "checkpoint_cards": len(prior_analysis.cards),
             "retry_events": len(prior_analysis.failures),
             "mode": "reuse_initial_cards_new_downstream_run",
         }
@@ -222,7 +314,13 @@ def run_pipeline(
     try:
         batches = (
             build_collection_search_stage(
-                env, collection, day, max_events, one_event_per_work=one_event_per_work
+                env,
+                collection,
+                day,
+                max_events,
+                one_event_per_work=one_event_per_work,
+                overflow_path=destination.with_name(destination.name + ".failed")
+                / "search-candidates.json",
             )
             if collection is not None
             else build_search_stage(
@@ -236,6 +334,7 @@ def run_pipeline(
             guard,
             continue_analysis_failures=continue_analysis_failures,
             checkpoint_path=destination.with_name(destination.name + ".failed") / "analysis.json",
+            progress_path=analysis_progress,
             reuse_checkpoint=analysis_checkpoint,
         )
         reviewed = build_card_review_graph(
@@ -250,8 +349,9 @@ def run_pipeline(
             resources=resources,
             profile=report_profile,
             targeted_rework=targeted_rework,
+            defer_reader_rework=defer_reader_rework,
         )
-        if daily_report:
+        if daily_report and not direct_reader_writing:
             from sage_vllm_daily.operators.report.write_content import WriteReportCards
 
             reviewed = reviewed.map(
@@ -295,6 +395,7 @@ def run_pipeline(
             else snapshot.collection_complete
         )
         if pr_candidates is not None:
+            ledger_summary = audit_inventory(collection, collection_path)
             write_json(
                 destination / "pr-inventory.json",
                 {
@@ -307,6 +408,12 @@ def run_pipeline(
                     ).hexdigest(),
                     "analysis_failures": analysis_failures,
                     "candidates": [row.model_dump(mode="json") for row in pr_candidates],
+                    "diagnostics": [row.model_dump(mode="json") for row in diagnostics],
+                    "ledger": {
+                        "date_states": ledger_summary.date_states,
+                        "dispositions": ledger_summary.dispositions,
+                        "discovery_complete": ledger_summary.discovery_complete,
+                    },
                 },
             )
 
@@ -333,7 +440,16 @@ def run_pipeline(
                     writing_audit=json.loads(
                         (destination / "writing-audit.json").read_text(encoding="utf-8")
                     ),
+                    direct_reader_writing=direct_reader_writing,
                     analysis_failures=analysis_failures,
+                    source_collection_path=collection_path,
+                    reader_checkpoint=reader_checkpoint,
+                    select_report_body=select_report_body,
+                    verify_reader=verify_reader,
+                    compact_report=compact_report,
+                    body_history_path=(body_history or screen_history)
+                    if select_report_body
+                    else None,
                 )
             daily_manifest = json.loads(
                 (destination / "daily-report" / "manifest.json").read_text(encoding="utf-8")

@@ -2,6 +2,40 @@
 
 逐算子接口、输入输出与示例见[算子手册](operators/README.md)，公共对象见[数据结构索引](contracts/README.md)。
 
+## v2.0 生产日报流程
+
+图对应[启动指南](daily-report-v2.0.md)中的完整命令。核对基线为 `v2.0`（2026-11-12）。
+
+```mermaid
+%%{init: {"flowchart": {"rankSpacing": 28, "nodeSpacing": 28, "padding": 10}}}%%
+flowchart TB
+    Start["生产入口<br/>sage-daily run"]
+    Plan["当日合入检索与取材筛选<br/>SearchEvents.prepare_collection"]
+    Archive["完整取材与归档<br/>SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt"]
+    Prepare["按 PR/论文回放并绑定版本<br/>SearchEvents"]
+    Analyze["首次分析与拆卡<br/>AnalyzeEvents → ExplodeCards"]
+    Review["逐卡审查<br/>ReviewAgentNode"]
+    Rework["定向补查与修订<br/>SearchAgentNode → ResearchAgentNode"]
+    Save["汇总终态并保存卡片和回执<br/>CollectCards · RenderDraft<br/>ReportReviewLoopOperator · SaveRun"]
+    Write["三栏写作及独立原文核对<br/>run_daily_report · ModelGenerator"]
+    Export["分章、首章归纳与导出<br/>十一章 Word · Markdown · 运行台账"]
+
+    Start --> Plan --> Archive --> Prepare --> Analyze --> Review
+    Review -->|需要返工| Rework
+    Rework -. card_rework .-> Review
+    Review -->|本卡结束| Save
+    Save --> Write --> Export
+
+    classDef arrSource fill:#eff6ff,stroke:#60a5fa,color:#1e3a8a
+    classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e
+    classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46
+    class Start,Archive arrSource
+    class Analyze,Review,Rework,Write arrAgent
+    class Export arrSink
+```
+
+`SearchEvents.prepare_collection()` 在 GitHub 日报采集前生成取材计划。`run --collection` 从已有采集包开始；采集完成后的 `SearchEvents` 按 PR 聚合并确定合入版本，同时把有明确 `vN` 版本的 arXiv 首次提交投影为论文分析单元。卡片审查使用下文的 SAGE 反馈边。`--direct-reader-writing` 在 `SaveRun` 后从卡片和版本化归档起草三栏，并核对实际显示的文字，随后组装章节、首章和 Word。组稿的状态与发前复核方式见[启动与发布指南](daily-report-v2.0.md)。
+
 ## 协作实现布局
 
 目录与依赖规则见[项目结构](contributing/project-layout.md)。`workflow/` 仅保留旧协议导入兼容；协议模型在 `contracts/research.py` 与 `contracts/improvement.py`，调试和导出工具在 `devtools/`。
@@ -12,11 +46,13 @@
 
 图执行的单卡预算采用累计活动处理时间；等待其他卡不计入，token和工具调用跨轮累计。首次分析错误保存成功卡片、失败清单和trace到本次运行的.failed目录，不写正常草稿。离线阶段JSON重放会创建新预算，不是生产恢复能力。后文既有流程与产物说明在此基础上阅读。
 
-最近核对：**2026-11-06，PR 聚合与版本化 patch 交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件。`run --collection` / `run --collect` 以 PR subject 生成 v1 分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
+最近核对：**2026-11-16，PR/论文版本化首次分析交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件。`run --collection` / `run --collect` 以 PR subject 或版本化 `PaperSubject` 生成 v1 分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
-采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把GitHub采集、回放、按PR聚合、首次分析和出稿串联，并默认归档实际patch；arXiv仍未进入首次分析。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
+采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把两类来源的采集、回放和首次分析串联：GitHub 按 PR 聚合并默认归档实际 patch，arXiv 按论文版本交付归档摘要；版本缺失的论文拒绝进入首次分析。[统一研究工作流协议](operator-contracts.md) 中的其他目标节点不能视作全部已经接线。
 
-![当前算子图：主流程从左向右，旁路在上、返工循环在下](images/current-operator-graph.svg)
+## 兼容快照链的算子接线
+
+![兼容快照算子图：主流程从左向右，旁路在上、返工循环在下](images/current-operator-graph.svg)
 
 [查看高清矢量图](images/current-operator-graph.svg)
 
@@ -71,7 +107,7 @@ flowchart LR
 
 </details>
 
-上图对应以快照为输入且未开启 `--daily-report` 的执行路径。2026-10-29 的 T14 demo 在 `env.pipeline` 中记录了 16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal，ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。生产日报在 CollectCards 与 RenderDraft 之间加入 [WriteReportCards](operators/report/write-report-cards.md)，在 SaveRun 完成后使用卡片和写作凭据组装 Word。
+上图对应以快照为输入且未开启 `--daily-report` 的执行路径。2026-10-29 的 T14 demo 在 `env.pipeline` 中记录了 16 个执行算子及一个已填充的 FutureTransformation，所有并行度为 1。SnapshotSource 发出一个批次后返回 StopSignal，ExplodeCards 将批次拆为卡片消息，CollectCards 收齐后恢复同一批次结构。使用旧卡片写作路径时，CollectCards 与 RenderDraft 之间加入 [WriteReportCards](operators/report/write-report-cards.md)。v2.0 推荐的直接写作路径在 SaveRun 完成后读取卡片和版本化归档。
 
 | 算子 | 输入输出与状态 |
 | --- | --- |
@@ -393,6 +429,8 @@ report_review 和人工审核意见。没有自动发布、持久化循环恢复
 
 ## 已交付Card的独立报告链
 
-`CLI assemble-report → orchestration/daily_report.run_daily_report → daily_report.adapter/assembly/generation/diagram/render` 已实现并可离线端到端运行。新链输入为含暂定 report_content 的Card交付文件，尚未连接旧采集/分析生产者；因此上面的当前SAGE算子图不增加未接通的节点。模型生成当天章首导语、同章动态分组/标题与本日归纳；工程章导语与分组同次返回，论文章只生成导语。正文仅按交付章节收录，多图位置仅用于填号。输入0.1、报告及冻结响应0.3，程序完成排序、编号、检查和多格式导出。当前为独立入口初版，语义质量及真实上游对接仍待改进。详见[接口与运行](daily-report-assembly.md)。
+`CLI assemble-report → orchestration/daily_report.run_daily_report → daily_report.adapter/assembly/generation/diagram/render` 已实现并可离线端到端运行。新链直接接收生产 Card 交付文件，并已接入生产交接；独立入口的生成器内部调用沿用上面的既有 SAGE 算子连接。模型生成当天章首导语、同章动态分组/标题与本日归纳；工程章导语与分组同次返回，论文章只生成导语。正文按上游交付章节及待核查展示位置收录，每个展示工程条目恰好对应一个图位置。当前输入0.2、报告0.4、冻结响应0.3，程序完成排序、编号、检查和多格式导出。语义质量仍待跨日期与大样本验收。详见[接口与运行](daily-report-assembly.md)。
 
-独立日报初版输出已于2026-11-03经用户确认：Word图片/图题统一居中，导语引入当天章节关注点，第一章作为精简提要。原SAGE算子图、节点、连接和计数不变；真实上游交接和模型语义可靠性仍是后续工作。
+独立日报初版输出已于2026-11-03经用户确认：Word图片/图题统一居中，导语引入当天章节关注点，第一章作为精简提要。当时原 SAGE 算子图、节点、连接和计数保持原样，上游交接和模型语义可靠性列为后续工作。
+
+2026-11-07 核对补充。首次分类按 inference-v2 在正文分析前提议，第三至第十章为工程栏目，第十一章为论文，前两章由组稿程序生成。独立组稿现已接入生产 Card 交接，当前输入 0.2、报告 0.4、响应 0.3。导语和归纳增加独立事实核对；有证据的待核查 Card 以独立来源事实辅助原文核对，只返工失败字段，必要时缩成一句已知事实再复核。最终替换只进入展示投影，并在 responses.json 的可选 pending_prose 中冻结。既有 SAGE 算子节点、连接与数量保持原样，细节见[日报契约](contracts/daily-report.md)。

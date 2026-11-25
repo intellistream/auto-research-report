@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-research-report"
-version = "0.1.0"
+version = "2.0.0"
 description = "Evidence-grounded vLLM and vLLM-Ascend daily drafts orchestrated by SAGE"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,7 +16,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-report = ["python-docx==1.2.0", "resvg-py==0.5.0", "Pillow==13.0.0"]
+report = ["python-docx==1.2.0", "resvg-py==0.5.0", "Pillow==13.0.0", "reportlab==4.4.3"]
+api = ["fastapi==0.163.1", "uvicorn==0.54.0", "reportlab==4.4.3"]
 dev = ["pytest==9.1.1", "ruff==0.14.14"]
 
 [project.scripts]
@@ -33,6 +34,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+  "live: hits the real GitHub Search API; opt in with GITHUB_SEARCH_LIVE=1",
+]
 
 [tool.ruff]
 target-version = "py311"

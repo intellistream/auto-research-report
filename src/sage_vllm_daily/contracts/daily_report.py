@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from pydantic import Field, HttpUrl, model_validator
 
 from sage_vllm_daily.schemas import Contract, NonEmptyText, Repository
 
@@ -64,10 +64,44 @@ class PRCandidate(Contract):
         return self.repository, self.pr_number
 
 
+class CandidateDiagnostic(Contract):
+    """A candidate that is not a confirmed merge of this day.
+
+    Deliberately a different type from `PRCandidate`: this row can never be rendered as a
+    pull request of the day, and `date_state` is required so a reader is told whether the
+    date was verified before anything else about the row is read.
+    """
+
+    record_id: NonEmptyText
+    repository: Repository
+    pr_number: int = Field(gt=0)
+    title: str | None = None
+    url: HttpUrl
+    date_state: Literal["index_only_in", "index_only_out", "confirmed_out", "unresolved"]
+    disposition: Literal[
+        "confirmed_out",
+        "index_out_unverified",
+        "failed",
+        "screened_out",
+        "budget_stopped",
+        "retained",
+        "not_screened",
+        "date_unconfirmed",
+    ]
+    reason: NonEmptyText
+    evidence: list[str] = Field(default_factory=list)
+
+
 class PROutcome(Contract):
     candidate: PRCandidate
     status: Literal["included", "excluded", "pending"]
     reason: NonEmptyText
+    body_disposition: Literal["include", "merge", "supplement", "ledger"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    body_target_card_id: NonEmptyText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ReportContent(Contract):
@@ -86,11 +120,24 @@ class ReportContent(Contract):
     problem: NonEmptyText | None = None
     optimization: NonEmptyText | None = None
     effects_and_limits: NonEmptyText | None = None
+    reader_checked: bool = Field(default=False, exclude_if=lambda flag: not flag)
+    presentation: Literal["main", "brief"] = Field(
+        default="main", exclude_if=lambda lane: lane == "main"
+    )
     source_links: Annotated[list[SourceLink], Field(min_length=1)]
     diagram_nodes: list[DiagramNode]
+    location_basis: Literal[
+        "delivered_chapter", "title_hint", "default_scheduling", "reader_verified"
+    ] = Field(
+        default="delivered_chapter",
+        exclude_if=lambda basis: basis == "delivered_chapter",
+        description="Display placement only; title/default fallback is provisional, never a review receipt.",
+    )
 
     @model_validator(mode="after")
     def unique_nodes(self):
+        if self.presentation == "brief" and self.body is not None:
+            raise ValueError("a brief requires separate checked prose fields")
         if self.body is None and not all(
             (self.problem, self.optimization, self.effects_and_limits)
         ):
@@ -128,13 +175,15 @@ class DailyReportInput(Contract):
     pending_cards: list[DisplayCard] = Field(
         default_factory=list, exclude_if=lambda items: not items
     )
+    pending_in_body: bool = Field(default=True, exclude_if=lambda flag: flag)
+    pending_papers_in_body: bool = Field(default=True, exclude_if=lambda flag: flag)
 
     @model_validator(mode="after")
     def synthetic_notice(self):
         if self.synthetic and not self.coverage_notice:
             raise ValueError("synthetic batches require an explicit coverage notice")
-        if any(not card.needs_review or card.content.diagram_nodes for card in self.pending_cards):
-            raise ValueError("Draft entries require a review marker and no diagram locations")
+        if any(not card.needs_review for card in self.pending_cards):
+            raise ValueError("Draft entries require a review marker")
         return self
 
 

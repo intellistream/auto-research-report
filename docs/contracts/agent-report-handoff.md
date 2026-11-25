@@ -1,6 +1,6 @@
 # Agent Card → 报告生成：给 caozhe 的接口
 
-接口核对日期：2026-11-06。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
+接口核对日期：2026-11-07。报告生成负责人：caozhe。本文对应当前主链的 `EvidenceCard` 和 `ReviewedBatch`，不是独立的EvidenceCardV2协议。
 
 ## 固定一级栏目（已实现）
 
@@ -153,7 +153,7 @@ sage-daily assemble-report --input outputs/2026-11-01/live-ID/cards.jsonl --date
 
 安装需包含 `pip install -e '.[report]'`。`run/demo --daily-report` 强制采用 inference-v2 审查/选卡策略，图与 Word 可传 `--font-file`；未指定该选项时旧运行行为保持兼容。demo 的 Card 分析可使用 fixture，但日报导语/分组/归纳默认仍调用配置模型，需要模型凭据；没有确认栏目或没有放行 Card 时只输出明确的 `no_cards`，不推测分类。Python `run_pipeline(..., daily_report=True, daily_report_generator=...)` 可注入离线测试生成器。
 
-复用 `compose_report(..., profile=ReportProfile.inference())`（当前默认 inference-v2） 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_return→output_return、resource_reclaim→resource_reclaim、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。当前默认 inference-v2：响应/流式交付及状态更新与结束/取消后的清理和缓存保留按主要职责单选。当前运行只接受 inference-v2 分类，不读取或迁移旧分类；报告直接沿用上游已确认的一级类。已确认工程条目按类别填唯一图位置（包含合入清单入口），论文及待处理不填图。中文标题复用已有生成和检查，缺项只补标题；原题及失败状态独立保存。协议细节见 [日报契约](daily-report.md)。
+复用 `compose_report(..., profile=ReportProfile.inference())`（当前默认 inference-v2） 决定入选、同 PR 事件去重、栏目冲突及待核实。映射为 startup_model_prep→startup、request_scheduling→scheduling、prefill→prefill、pd_cache_handoff→pd_transfer、decode→decode、speculative_decoding→speculative、output_return→output_return、resource_reclaim→resource_reclaim、papers→papers。不修改 Card 审查状态；过期/未确认栏目、未放行事件链保留待处理。当前默认 inference-v2：响应/流式交付及状态更新与结束/取消后的清理和缓存保留按主要职责单选。当前运行只接受 inference-v2 分类，不读取或迁移旧分类；正常条目沿用上游已确认的一级类；待核查条目优先沿用已交付类，缺失时的临时位置显式标记。全部展示工程条目按章节填唯一图位置（包含待审核、合入清单及独立入口），论文不填图。中文标题复用已有生成和检查，缺项只补标题；原题及失败状态独立保存。协议细节见 [日报契约](daily-report.md)。
 
 生产图在 CollectCards 后执行 [WriteReportCards](../operators/report/write-report-cards.md)。写作分为主来源结果提取、中文引言、语义检查及反向来源覆盖审查。局部事实被拒绝时至多修复一次，受每卡 40000 tokens、300 秒、32000 来源字符和 10 次模型调用的默认预算约束。重复测量保留基线、候选、单位和各次读数。Python 可注入 `writing_client` 和 `writing_limits`。
 
@@ -207,3 +207,7 @@ Card.report_content / UnitPacket 的业务接口保持不变，机制账本在�
 默认上限为单卡 40000 tokens、300 秒、10 次调用及一次局部修复；单请求默认 90 秒，并受剩余总时限约束。`WritingLimits.request_timeout_seconds` 可配置；调用数可配置为 3～12。注入自有 `writing_client` 时沿用该客户端的请求配置，单卡总预算仍生效。分批增加请求数但不增加默认总 token/时间预算，超预算保留待核实。
 
 被明确拒绝的 `mechanism:<ID>:triggers/boundaries` 允许逐槽纠正条件文本及依据，不能减少条目；否则无法修正已有的错误条件。只拒绝整个 unit 不构成任意修改条件的许可，已通过字段仍冻结。程序检查条目保留不等于条件语义保留，修正结果必须重新接受来源审查。非机制条件继续使用原有包含检查。
+
+## 2026-11-07 组稿事实核对
+
+首次分类仍在 AnalyzeEvents 的正文分析前按 inference-v2 提议，第九、第十章分别为输出返回与状态更新、资源回收与缓存保留。独立组稿按原文编号核对有证据的待核查 Card。独立提取的事实仅作提示，未通过的展示字段可局部重写或简写。原 Card、审查结果和写作凭据保持原交接语义。章首导语与本日归纳生成后独立核对，归纳的测量数值与量级留在正文。冻结响应可选 pending_prose 保存最终字段替换，详见[日报契约](daily-report.md)。

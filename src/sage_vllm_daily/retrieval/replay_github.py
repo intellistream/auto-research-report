@@ -8,21 +8,34 @@ The search state machine must be replayed, not guessed:
   the split budget stays `partial`.
 * Records are re-normalized from the archived bodies, and the number of candidates
   this source reserved feeds the next source's record budget.
+* Every archived search URL is compared against the query this project would emit for
+  that trace today, through the same builder the collector calls. A replay that merely
+  parses a URL cannot prove the split tree followed the protocol; an equality check can.
 """
 
 import json
-from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from collections import Counter, defaultdict
+from datetime import timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
 
 from sage_vllm_daily.retrieval.contracts import QueryTrace, SourceOutcome
-from sage_vllm_daily.retrieval.github_normalize import candidate_queries, normalize
+from sage_vllm_daily.retrieval.github_normalize import (
+    VERDICT_CODES,
+    normalize,
+    scan_candidates,
+)
 from sage_vllm_daily.retrieval.raw_store import read_blob
 from sage_vllm_daily.retrieval.replay_dispatch import ReconstructedSource, ReplayContext
+from sage_vllm_daily.retrieval.search_query import build_query, interval_end, parse_query
 
-STAMP = "%Y-%m-%dT%H:%M:%SZ"
+ELIGIBILITY_CODES = frozenset(VERDICT_CODES.values()) | {"detail_missing"}
+
+
+def _right_end(query):
+    """The one interval end a trace carries: half-open for merged windows, else inclusive."""
+    return query.end_exclusive if query.end_exclusive is not None else query.end_inclusive
 
 
 def _payload(raw, root):
@@ -35,32 +48,8 @@ def _payload(raw, root):
 
 
 def _query_of(raw):
-    """Recover (repository, qualifier, start, end) from the archived search URL."""
-    url = httpx.URL(str(raw.url))
-    if url.path != "/search/issues":
-        return None
-    query = url.params.get("q", "")
-    head = query.split(" is:pr ", 1)
-    if len(head) != 2 or not head[0].startswith("repo:"):
-        return None
-    repository = head[0][len("repo:") :]
-    tail = head[1]
-    for qualifier in ("created", "merged", "closed", "updated"):
-        prefix = qualifier + ":"
-        if not tail.startswith(prefix):
-            continue
-        window = tail[len(prefix) :]
-        try:
-            start, end = window.split("..", 1)
-            return (
-                repository,
-                qualifier,
-                datetime.strptime(start, STAMP).replace(tzinfo=timezone.utc),
-                datetime.strptime(end, STAMP).replace(tzinfo=timezone.utc),
-            )
-        except ValueError:
-            return None
-    return None
+    """Recover (repository, qualifier, start, inclusive end) from the archived URL."""
+    return parse_query(raw.url)
 
 
 def _validate_plan(bundle, source, saved_queries, raws, failures):
@@ -68,7 +57,16 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
 
     A trace and its URL may agree with each other yet both refer to a repo
     absent from the request. Roots are therefore constructed independently.
+    A pre-half-open merged archive uses end_inclusive, whereas newer merged
+    archives use end_exclusive. Validate each archive against its own protocol,
+    never silently rewrite the interval.
     """
+    end_modes = {q.end_exclusive is not None for q in saved_queries}
+    if len(end_modes) > 1:
+        raise ValueError("GitHub query plan mixes interval protocols")
+    exclusive = next(iter(end_modes), source.discovery_scope == "merged")
+    if exclusive and source.discovery_scope != "merged":
+        raise ValueError("Activity query plan cannot use half-open merge protocol")
     if not saved_queries:
         if (
             raws
@@ -78,11 +76,11 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
             or failures[0].response_id is not None
         ):
             raise ValueError("GitHub plan has no queries and no dispatch failure")
-        return
+        return exclusive
 
     window = bundle.request.window
     start = window.start.astimezone(timezone.utc).replace(microsecond=0)
-    end = window.end_exclusive.astimezone(timezone.utc).replace(microsecond=0)
+    end = interval_end(window.end_exclusive, exclusive=exclusive)
     updated_end = (
         (source.discovery_cutoff or bundle.started_at)
         .astimezone(timezone.utc)
@@ -102,7 +100,8 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
             query.repository != repository
             or query.qualifier != qualifier
             or query.start != lower
-            or query.end_inclusive != upper
+            or _right_end(query) != upper
+            or (query.end_exclusive is not None) != exclusive
             or query.parent_id != parent_id
         ):
             raise ValueError(f"GitHub query differs from Request/split plan: {query.query_id}")
@@ -110,14 +109,14 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
             raise ValueError("GitHub query IDs do not follow collector traversal order")
         if query.status == "split":
             seconds = int((upper - lower).total_seconds())
-            if seconds < 1:
+            if seconds < (2 if exclusive else 1):
                 raise ValueError("GitHub split interval is too short")
             middle = lower + timedelta(seconds=seconds // 2)
             consume(repository, qualifier, lower, middle, query.query_id)
             consume(
                 repository,
                 qualifier,
-                middle + timedelta(seconds=1),
+                middle if exclusive else middle + timedelta(seconds=1),
                 upper,
                 query.query_id,
             )
@@ -145,9 +144,10 @@ def _validate_plan(bundle, source, saved_queries, raws, failures):
         raise ValueError("GitHub query plan has extra or detached split children")
     if sum(q.status == "split" for q in saved_queries) > bundle.request.budget.max_query_splits:
         raise ValueError("GitHub split tree exceeds the Request split budget")
+    return exclusive
 
 
-def _rebuild_trace(saved, raws, root, failures):
+def _rebuild_trace(saved, raws, root, failures, *, exclusive):
     """Reproduce parsing, page admission and shape validation in collector order."""
     rebuilt = QueryTrace(
         query_id=saved.query_id,
@@ -155,6 +155,7 @@ def _rebuild_trace(saved, raws, root, failures):
         qualifier=saved.qualifier,
         start=saved.start,
         end_inclusive=saved.end_inclusive,
+        end_exclusive=saved.end_exclusive,
         parent_id=saved.parent_id,
     )
     if not raws:
@@ -163,7 +164,12 @@ def _rebuild_trace(saved, raws, root, failures):
         rebuilt.status = "partial"
         return rebuilt, set(), True
 
-    expected = (saved.repository, saved.qualifier, saved.start, saved.end_inclusive)
+    upper = _right_end(saved)
+    # The one query string this project emits for this trace. Comparing the archived URL
+    # to it is what keeps search and replay on one protocol instead of two parsers.
+    expected_query = build_query(
+        saved.repository, saved.qualifier, saved.start, upper, exclusive=exclusive
+    )
     seen_items = set()
     broken = False
     last_offset = None
@@ -171,10 +177,19 @@ def _rebuild_trace(saved, raws, root, failures):
     for raw in raws:
         if raw.body_format != "json":
             raise ValueError("GitHub query referenced a non-JSON response")
+        # A reused response is observed at its original capture and read again later;
+        # the reuse itself must not look like a new page.
         if raw.origin == "cache" and (raw.reused_at is None or raw.reused_at < raw.captured_at):
             raise ValueError("Invalid GitHub cache observation")
-        if _query_of(raw) != expected:
+        recovered = _query_of(raw)
+        if recovered is None or recovered[:3] != (
+            saved.repository,
+            saved.qualifier,
+            saved.start,
+        ):
             raise ValueError("Archived search URL differs from the saved query")
+        if httpx.URL(str(raw.url)).params.get("q") != expected_query:
+            raise ValueError("Archived search URL differs from the collector protocol")
         if raw.page_offset != rebuilt.pages:
             raise ValueError(f"GitHub attempt offset differs from collector: {saved.query_id}")
         if raw.page_offset != last_offset:
@@ -228,7 +243,7 @@ def _rebuild_trace(saved, raws, root, failures):
     return rebuilt, seen_items, False
 
 
-def _status_of(rebuilt, seen_items, has_children, failures, split_threshold=1000):
+def _status_of(rebuilt, seen_items, has_children, failures, split_threshold):
     if has_children:
         if (
             rebuilt.pages != 1
@@ -247,12 +262,22 @@ def _status_of(rebuilt, seen_items, has_children, failures, split_threshold=1000
     return "partial"
 
 
+def _eligibility(failures):
+    """Failure multiset: order is irrelevant but forged duplicates are not."""
+    return Counter(
+        (f.source_type, f.scope, f.code, f.response_id)
+        for f in failures
+        if f.code in ELIGIBILITY_CODES
+    )
+
+
 def replay_github(bundle, root, context=None) -> ReconstructedSource:
     context = context or ReplayContext()
     sources = [s for s in bundle.request.sources if s.source_type == "github"]
     if len(sources) != 1:
         raise ValueError("Replay requires exactly one GitHub source")
     source = sources[0]
+    exclusive = source.discovery_scope == "merged"
     raws = [r for r in bundle.raw_responses if r.source_type == "github"]
     by_query = defaultdict(list)
     for raw in raws:
@@ -262,7 +287,7 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
 
     saved_queries = [q for q in bundle.queries if isinstance(q, QueryTrace)]
     failures = [f for f in bundle.failures if f.source_type == "github"]
-    _validate_plan(bundle, source, saved_queries, raws, failures)
+    query_exclusive = _validate_plan(bundle, source, saved_queries, raws, failures)
     failures_by_scope = defaultdict(list)
     for failure in failures:
         failures_by_scope[failure.scope].append(failure)
@@ -274,7 +299,11 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
     rebuilt_queries = []
     for saved in saved_queries:
         rebuilt, seen_items, terminal = _rebuild_trace(
-            saved, by_query.get(saved.query_id, []), root, failures_by_scope[saved.query_id]
+            saved,
+            by_query.get(saved.query_id, []),
+            root,
+            failures_by_scope[saved.query_id],
+            exclusive=query_exclusive,
         )
         if not terminal:
             rebuilt.status = _status_of(
@@ -282,8 +311,7 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
                 seen_items,
                 children.get(saved.query_id),
                 failures_by_scope[saved.query_id],
-                source.search_split_threshold
-                or (100 if source.candidate_policy == "performance-v1" else 1000),
+                source.split_threshold,
             )
         saved_fields = saved.model_dump()
         rebuilt_fields = rebuilt.model_dump()
@@ -299,9 +327,20 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
         request=bundle.request,
         queries=rebuilt_queries,
         raw_responses=raws,
-        failures=[f for f in bundle.failures if f.source_type == "github"],
+        failures=failures,
     )
-    records, events, materials, discoveries, _ = normalize(view, root)
+    records, events, materials, discoveries, normalized_failures = normalize(view, root)
+    if exclusive:
+        saved_invalid = [f for f in failures if f.code == "invalid_merged_at"]
+        replayed_invalid = [f for f in normalized_failures if f.code == "invalid_merged_at"]
+        if replayed_invalid != saved_invalid:
+            raise ValueError("Replay invalid merged_at failures do not match source evidence")
+        # Every candidate whose detail could not establish eligibility must be accounted
+        # for by the archive itself. A replayed verdict the source never recorded — or a
+        # recorded verdict the bytes no longer support — means the archive and its replay
+        # disagree about which candidates disappeared, and why.
+        if _eligibility(normalized_failures) != _eligibility(failures):
+            raise ValueError("Replay merge-eligibility failures do not match source evidence")
 
     by_id = {q.query_id: q for q in rebuilt_queries}
 
@@ -318,7 +357,6 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
 
     completed = sum(1 for q in rebuilt_queries if q.parent_id is None and done(q.query_id))
     planned = len(source.search_qualifiers) * len(source.repositories)
-    failures = [f for f in bundle.failures if f.source_type == "github"]
     all_done = bool(rebuilt_queries) and all(
         q.status in ("complete", "split") for q in rebuilt_queries
     )
@@ -329,13 +367,31 @@ def replay_github(bundle, root, context=None) -> ReconstructedSource:
     else:
         status = "failed"
 
-    # Candidates reserved before detail fetch: one record per unique pull request.
-    candidates = candidate_queries(view, root)
+    # Candidates reserved before the fan-out: one per unique pull request whose detail
+    # admitted it, counted in the collector's own order. This is what the next source's
+    # record budget must subtract, so it has to be recomputed, not estimated.
     from sage_vllm_daily.retrieval.candidate_policy import select_candidates
+    from sage_vllm_daily.retrieval.github_normalize import ADMITTED, detail_verdict
 
-    candidates, _ = select_candidates(view, root, candidates)
+    scan = scan_candidates(view, root)
+    ordered, _ = select_candidates(view, root, scan.admitted)
+    details = defaultdict(list)
+    for raw in raws:
+        if raw.status_code == 200 and raw.error is None and raw.body_sha256:
+            details[httpx.URL(str(raw.url)).path].append(raw)
+    admitted = 0
+    for repository, number in ordered:
+        archived = details.get(f"/repos/{repository}/pulls/{number}", [])
+        if not archived:
+            continue
+        decoded, payload = _payload(archived[-1], root)
+        if not decoded:
+            continue
+        if exclusive and detail_verdict(bundle.request.window, number, payload) != ADMITTED:
+            continue
+        admitted += 1
     remaining = max(0, bundle.request.budget.max_records - context.reserved_before)
-    reserved = min(len(candidates), remaining)
+    reserved = min(admitted, remaining)
 
     return ReconstructedSource(
         records=records,

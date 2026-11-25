@@ -32,12 +32,24 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
                 raise ValueError("unsupported origin kind for this report template")
         else:
             event = raw["event"]
-            card_id = raw.get("card_id", event["event_id"])
-            repository, number = event["repository"], event["pr_number"]
-            if type(number) is not int or number < 1:
-                raise ValueError("invalid PR identity")
-            source_type = REPOSITORIES[repository]
-            work_id = f"github:{repository}#{number}"
+            if event.get("subject_type") == "arxiv_paper" or event.get("source_type") == "arxiv":
+                from sage_vllm_daily.schemas import PaperEvent, PaperSubject
+
+                paper = (
+                    PaperSubject if event.get("subject_type") == "arxiv_paper" else PaperEvent
+                ).model_validate(event)
+                card_id = raw.get("card_id") or (
+                    paper.subject_id if isinstance(paper, PaperSubject) else paper.event_id
+                )
+                source_type = "paper"
+                work_id = "paper:" + paper.arxiv_id + (paper.version or "")
+            else:
+                card_id = raw["card_id"] if "card_id" in raw else event["event_id"]
+                repository, number = event["repository"], event["pr_number"]
+                if type(number) is not int or number < 1:
+                    raise ValueError("invalid PR identity")
+                source_type = REPOSITORIES[repository]
+                work_id = f"github:{repository}#{number}"
         if raw.get("report_section") is not None and not raw.get("display_needs_review", False):
             from sage_vllm_daily.daily_report.production import SECTION_CHAPTER
 
@@ -62,11 +74,23 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
             )
         )
     for card in result:
-        expected = (
-            [] if card.needs_review or card.source_type == "paper" else [card.content.chapter]
-        )
+        if (card.source_type == "paper") != (card.content.chapter == "papers"):
+            raise ValueError("paper identity and delivered chapter disagree")
+        if (
+            card.content.location_basis in {"title_hint", "default_scheduling"}
+            and not card.needs_review
+        ):
+            raise ValueError("provisional diagram locations require a review marker")
+        if card.content.location_basis == "reader_verified" and not card.content.reader_checked:
+            raise ValueError("reader-confirmed locations require source-checked display content")
+        if (
+            card.content.location_basis == "default_scheduling"
+            and card.content.chapter != "scheduling"
+        ):
+            raise ValueError("default diagram location must be scheduling")
+        expected = [] if card.source_type == "paper" else [card.content.chapter]
         if card.content.diagram_nodes != expected:
-            raise ValueError("current input requires a unique verified diagram location")
+            raise ValueError("current input requires a unique chapter diagram location")
     if len({c.card_id for c in result}) != len(result):
         raise ValueError("duplicate Card identity")
     if len({c.work_id for c in result}) != len(result):
@@ -84,4 +108,14 @@ def adapt_cards(batch: DailyReportInput) -> list[DisplayCard]:
         }
         if displayed != expected:
             raise ValueError("Displayed PRs do not match the candidate outcomes")
-    return sorted(result, key=lambda c: c.work_id)
+    return sorted(
+        (
+            c
+            for c in result
+            if not c.needs_review
+            or (
+                batch.pending_in_body and (c.source_type != "paper" or batch.pending_papers_in_body)
+            )
+        ),
+        key=lambda c: c.work_id,
+    )

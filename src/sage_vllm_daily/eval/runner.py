@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from sage_vllm_daily.agents.harness import Budget, LLMClient, Trace
-from sage_vllm_daily.config import ModelConfig, personal_api_key
+from sage_vllm_daily.config import BACKENDS, ModelConfig, personal_api_key
 from sage_vllm_daily.eval.metrics import calculate_metrics, compare_results, render_report
 from sage_vllm_daily.eval.seeds import (
     SEED_VERSION,
@@ -238,7 +238,7 @@ def add_eval_command(commands) -> None:
     parser.add_argument("--mode", choices=["fixture", "llm"], default="fixture")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--previous", type=Path)
-    parser.add_argument("--backend", choices=["longcat", "a100", "a6000"])
+    parser.add_argument("--backend", choices=tuple(BACKENDS))
     parser.add_argument("--max-review-rounds", type=int, default=8)
     parser.add_argument("--max-tokens-per-card", type=int, default=16384)
     parser.add_argument("--max-tool-calls-per-card", type=int, default=16)

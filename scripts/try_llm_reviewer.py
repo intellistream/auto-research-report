@@ -1,8 +1,8 @@
 """Manual live review of one T1 synthetic fixture; never invoked by CI.
 
-From the checkout, with LONGCAT_API_KEY already in the environment:
-    python scripts/try_llm_reviewer.py --fixture correct
-    python scripts/try_llm_reviewer.py --fixture overclaim
+From the checkout, with OPENCODE_GO_API_KEY already in the environment:
+    python scripts/try_llm_reviewer.py --backend opencode-go --fixture correct
+    python scripts/try_llm_reviewer.py --backend opencode-go --fixture overclaim
 This reviews synthetic text; it does not reproduce a performance experiment.
 """
 
@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from sage_vllm_daily.agents import Budget, HarnessError, LLMClient  # noqa: E402
-from sage_vllm_daily.config import ModelConfig  # noqa: E402
+from sage_vllm_daily.config import BACKENDS, ModelConfig  # noqa: E402
 from sage_vllm_daily.review.llm_reviewer import LLMReviewer  # noqa: E402
 from sage_vllm_daily.schemas import EvidenceCardV2  # noqa: E402
 
@@ -27,7 +27,7 @@ def main() -> int:
     parser.add_argument(
         "--fixture", choices=("correct", "overclaim", "number_mismatch"), default="correct"
     )
-    parser.add_argument("--backend", choices=["longcat", "a100", "a6000"])
+    parser.add_argument("--backend", choices=tuple(BACKENDS))
     parser.add_argument("--max-units-per-group", type=int, default=6)
     parser.add_argument("--max-retries", type=int, default=1)
     args = parser.parse_args()
@@ -52,7 +52,7 @@ def main() -> int:
         return 1
     except ValueError:
         print(
-            "Review configuration invalid; check model settings and LONGCAT_API_KEY.",
+            "Review configuration invalid; check the selected backend's model settings and key.",
             file=sys.stderr,
         )
         return 1

@@ -1,0 +1,479 @@
+{
+  "taxonomy_version": "inference-v2",
+  "policy_revision": "stage-role-v5",
+  "day": "2026-11-11",
+  "source_sha256": "bca2e6e132832e165e874a665134fd87322640397477630533b4dc2c016e197c",
+  "frozen_at_utc": "2026-11-24T11:29:00.715797+00:00",
+  "annotation_method": "Independent agent source-based adjudication before held-out classifier execution; report_section, report_content, and analysis.category excluded. Frozen source and analysis.problem/mechanism read, quotations checked against evidence_items. Not user-authored ground truth.",
+  "cases": [
+    {
+      "case_id": "github:pull:vllm-project/vllm:66370",
+      "section": "startup_model_prep",
+      "reason": "主要改动在 warmup/capture 后最终提交 KV 空间时重绑模型状态，恢复启动准备的一致性；首次 eager decode 只是暴露故障的位置。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66370:body:abb1d702b0b34213a12a6fd6b9d0c2aaf779b02483d44fa3a70737380cdd63e0",
+          "quote": "After warmup and capture, `extend_kv_cache` commits the measured size."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66370:body:abb1d702b0b34213a12a6fd6b9d0c2aaf779b02483d44fa3a70737380cdd63e0",
+          "quote": "`KimiK3ModelState` overrides it to re-run `prepare_kv()`."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:62345",
+      "section": "output_return",
+      "reason": "主要改动是流式工具调用输出的解析触发及已发出调用游标，属于响应交付和相应状态更新。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:62345:body:0db70062c22693fa65ef46a5e36802b398558b17edb5c1d1bd6fba6a60baaf05",
+          "quote": "Bound Muse's ATEM attribute scans to a single tag and avoid reparsing tool calls on streaming deltas that cannot complete an invocation."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:62345:body:0db70062c22693fa65ef46a5e36802b398558b17edb5c1d1bd6fba6a60baaf05",
+          "quote": "The emitted-call cursor never moves backwards between invocations."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66605",
+      "section": "startup_model_prep",
+      "reason": "外部 connector 声明注册需求，使启动定容阶段用单一物理分配创建 KV 段；没有改变 P/D 两端的缓存传输或交接。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66605:body:d749aa5a0ec2701beafd7f217b0714cf52e2bc5465eb7471217fac0806a09243",
+          "quote": "Lets out-of-tree KV connectors (loaded through `kv_connector_module_path`) declare that they register the device KV cache for RDMA."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66605:body:d749aa5a0ec2701beafd7f217b0714cf52e2bc5465eb7471217fac0806a09243",
+          "quote": "The extensible KV cache (#56492) then backs each segment with a single physical allocation for them too"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66605:body:d749aa5a0ec2701beafd7f217b0714cf52e2bc5465eb7471217fac0806a09243",
+          "quote": "`registers_kv_cache_memory()` is called by the worker when it sizes and commits the extensible KV cache"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:64152",
+      "section": "decode",
+      "reason": "扩展既有 Mono 模型计算内核的 TP8 tuned K1 门控，目标与草稿共用；并非专用草稿算法，也没有当前 Prefill 主导证据。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:64152:body:d80d7b7417fbc3c98f9df58c72f6c20677e4e2f7253be552e6c1105e00eaffe7",
+          "quote": "This PR widens the gate to `self.tp in (4, 8)`."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:64152:body:d80d7b7417fbc3c98f9df58c72f6c20677e4e2f7253be552e6c1105e00eaffe7",
+          "quote": "The one code change is the gate in `mono/layer.py`."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:64152:body:d80d7b7417fbc3c98f9df58c72f6c20677e4e2f7253be552e6c1105e00eaffe7",
+          "quote": "test_mono_decode_layer_matches_vllm"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:63838",
+      "section": "prefill",
+      "reason": "本次直接把每个 Prefill forward 的 AttnRes block bank 分配改为持久 workspace，来源明确给出当前输入计算阶段。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:63838:body:f71c428294ce42a14e1c5882ec31f0307814b92b7780f695403dadf0bf366705",
+          "quote": "Kimi-K3 on ROCm allocates two ~1.8 GB buffers on every prefill step, each sized by the step's token count."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:63838:body:f71c428294ce42a14e1c5882ec31f0307814b92b7780f695403dadf0bf366705",
+          "quote": "This PR fixes one of the two buffers: the AttnRes block bank in `KimiLinearModel` now comes from the workspace manager as one persistent buffer, sized for `max_num_batched_tokens`, instead of a fresh allocation per forward."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:65217",
+      "section": "speculative_decoding",
+      "reason": "专用 drafter 模式直接关闭草稿生成、lookahead 块、草稿图与无用草稿权重；部署在 Prefill 实例是使用场景，没有改 P/D 传输职责。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:65217:body:c0a99a019673c5f1deae9d592166c8c955e330f98e2004a4064902c3e1777fd9",
+          "quote": "This PR adds `prefill_context_kv_only` to the speculative config."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:65217:body:c0a99a019673c5f1deae9d592166c8c955e330f98e2004a4064902c3e1777fd9",
+          "quote": "Set on the prefill instance, it makes the drafter schedule no drafts, reserve no lookahead KV slots, capture no draft CUDA graphs and, for draft models that name their context K/V modules, free the draft weights that only drafting reads."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:65704",
+      "section": "speculative_decoding",
+      "reason": "直接修改 MTP 专用草稿层的 eh_proj 低延迟 GEMM 计划构建条件；启动时编译计划不是主要功能职责。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:65704:body:38e5d31c7d72a4a0a88e900c781a35ae7229c8ef597b3d3e1067b53d4b819b9b",
+          "quote": "`DeepseekV32MultiTokenPredictorLayer` (the MTP draft layer for `glm_moe_dsa` checkpoints such as GLM-5.2 and GLM-5.3) never builds its `eh_proj` low-latency GEMM plan"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:65704:body:38e5d31c7d72a4a0a88e900c781a35ae7229c8ef597b3d3e1067b53d4b819b9b",
+          "quote": "Gate on the target model type instead"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:58986",
+      "section": "decode",
+      "reason": "实际新增已有 Triton MoE 路径的 H20 计算配置，读取嵌套配置是配套 benchmark 支持；没有当前主导 Prefill 的证据，按常规模型计算归类。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:58986:body:9bd902de1c6773d590cec515a36581be1538e293bdb0f4a336aeb954c4726446",
+          "quote": "Add the H20 block-FP8 Triton MoE configuration for GLM-5.3-Flash at TP4"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:58986:body:9bd902de1c6773d590cec515a36581be1538e293bdb0f4a336aeb954c4726446",
+          "quote": "The bundled configuration tunes the existing Triton MoE path for the stated H20 shape. It does not change backend selection."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66073",
+      "section": "request_scheduling",
+      "reason": "直接选择视频输入的关键帧位置以减少媒体解码工作，属于请求接入预处理；这里 video decode 不指语言模型 Decode。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66073:body:4e97edacec4fec816485ddb90c45b558c1feaa6aa34231126a7f25092c7d0355",
+          "quote": "This PR adds a `keyframe_sampling=\"nearest\"` option to the PyNvVideoCodec video backend."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66073:body:4e97edacec4fec816485ddb90c45b558c1feaa6aa34231126a7f25092c7d0355",
+          "quote": "It moves the frame positions chosen by the existing loader to nearby keyframes, which decode without walking their GOP:"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:61498",
+      "section": "decode",
+      "reason": "本次明确增加无推测配置的普通自回归 decode 路径，原推测验证保持不变，排除 Prefill 与 mixed batch。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:61498:body:75d6b9472335ed8ee1119a275d16a2396c99fb6de3e3503e995aac5131efa1fa",
+          "quote": "Extend Kimi-K3's MI355X MonoKernel"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:61498:body:75d6b9472335ed8ee1119a275d16a2396c99fb6de3e3503e995aac5131efa1fa",
+          "quote": "to support ordinary autoregressive decode without speculative decoding."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:61498:body:75d6b9472335ed8ee1119a275d16a2396c99fb6de3e3503e995aac5131efa1fa",
+          "quote": "Preserves the existing speculative-verification path."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:61498:body:75d6b9472335ed8ee1119a275d16a2396c99fb6de3e3503e995aac5131efa1fa",
+          "quote": "Continues routing prefill, mixed batches, unsupported graph modes, and widths above 16 through standard vLLM layers."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:63383",
+      "section": "decode",
+      "reason": "一个通用 attention 后端同时替换 Prefill 与 Decode 内核，来源未指定当前变更以 Prefill 为主；按通用模型计算归 decode，不能按任一阶段出现的速度比大小替代主职责。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:63383:body:683ebfa14b232bd59003dad7bd7aa6fb4f38faf2950f888664d2ac430eef9bc2",
+          "quote": "New opt-in attention backend `ROCM_RDNA_ATTN`: HIP decode and prefill kernels for gfx1151 (RDNA3.5), for one sequence per step and for batches of any size"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:63383:body:683ebfa14b232bd59003dad7bd7aa6fb4f38faf2950f888664d2ac430eef9bc2",
+          "quote": "batched decode, batched and chunked prefill, mixed batches"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:63724",
+      "section": "prefill",
+      "reason": "当前变更新增 gfx942 路由 GEMM tile 并启用 bf16x3，来源给出本次每个 8k Prefill step 的约 10ms 节省及当前 TTFT 对照，支持主要收益在 Prefill。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:63724:body:16a302b1b1241447a67be5e827dd070869900842aad3abfc36dcacf76b28641a",
+          "quote": "This PR adds a CDNA3 tile table tuned on MI300X, selects the table with `get_cdna_version()`, and opens the gate on gfx942/CDNA3."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:63724:body:16a302b1b1241447a67be5e827dd070869900842aad3abfc36dcacf76b28641a",
+          "quote": "At 8,192 tokens: 448 → 289 µs per layer, about 10 ms per 8k prefill step over 62 layers."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:65943",
+      "section": "startup_model_prep",
+      "reason": "实际改动是 worker/store 在初始化时复用已有 TransferEngine 并跳过第二次 RDMA/KV 注册；PD 名字与部署是背景，未改缓存交接数据路径。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:65943:body:a320191f5e68d786bbe2ff1e38b2b1b8a31a0dada170740a1c26d735fa987c0e",
+          "quote": "Opt-in `reuse_pd_transfer_engine` lets `MooncakeStoreConnector` attach to the TransferEngine `MooncakeConnector` already created in the same worker, instead of initializing a second one."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:65943:body:a320191f5e68d786bbe2ff1e38b2b1b8a31a0dada170740a1c26d735fa987c0e",
+          "quote": "One TransferEngine per worker serves both PD and KV-store traffic: no second RDMA init, GPU KV registration, P2P handshake endpoint or CPU segment mount."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:65755",
+      "section": "decode",
+      "reason": "主要修复模型流水线边界 FP32 残差缓冲精度和张量接收检查，属于常规模型执行；不是 P/D KV 交接，也无主导 Prefill 证据。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:65755:body:df6490cd9cc5cac283fbfea3f064f5127386c5165b852207b0c9ecda41644c7d",
+          "quote": "Fix silent FP32-to-BF16 rounding at Step5 pipeline boundaries by allocating the NVIDIA implementation's intermediate buffer in FP32 when `fp32_residual_connection` is enabled."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:65755:body:df6490cd9cc5cac283fbfea3f064f5127386c5165b852207b0c9ecda41644c7d",
+          "quote": "Add a one-time MRV2 check of the tensors each non-first PP stage receives against its persistent receive buffers."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm-ascend:20454",
+      "section": "prefill",
+      "reason": "直接重叠 PCP Prefill 模型计算中的 AllGather 与 query 投影并改 KDA 输出归约，来源明确当前输入阶段；不是 P/D 缓存传输。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm-ascend:20454:body:f10c5488649f745fe291980e6f8ef181f526e067a0e0fed514e09de16830dbea",
+          "quote": "PCP prefill needs to exchange main-KV and KPool inputs across ranks."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm-ascend:20454:body:f10c5488649f745fe291980e6f8ef181f526e067a0e0fed514e09de16830dbea",
+          "quote": "launch the PCP AllGather before MLA query projections and wait when the gathered values are needed for the cache write."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm-ascend:20454:body:f10c5488649f745fe291980e6f8ef181f526e067a0e0fed514e09de16830dbea",
+          "quote": "replace AllReduce followed by local row selection with ReduceScatter"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:61501",
+      "section": "prefill",
+      "reason": "新增 Mamba2 Prefill 专用 SSD scan 是明确主要改动；每步 seed 共享虽同时用于 decode graph，属于配套通用减启动，不改草稿算法。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:61501:body:240e84b67a6811cb4f3d32a780c306957f5dca460ab6daf688e83146d57c48b0",
+          "quote": "Adds an opt-in FlashInfer fused SSD scan for Mamba2 prefills (`--mamba-prefill-backend flashinfer`)"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:61501:body:240e84b67a6811cb4f3d32a780c306957f5dca460ab6daf688e83146d57c48b0",
+          "quote": "The FlashInfer scan takes 2 launches per layer instead of 5"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:61501:body:240e84b67a6811cb4f3d32a780c306957f5dca460ab6daf688e83146d57c48b0",
+          "quote": "One seed launch per step instead of one per ReplaySSM layer"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm-ascend:18613",
+      "section": "decode",
+      "reason": "直接优化通用采样 penalties 设备内核的程序网格和标量开销，属于常规生成计算；不是响应输出，也没有专用草稿验证改动。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm-ascend:18613:body:04fb5abd0020d41a4f5023e84ced3d94da8374f24a01979251ec1e356d022f47",
+          "quote": "This PR replaces the 2-D grid with a 1-D grid of `get_vectorcore_num()` programs, each owning a contiguous range of the flattened `(token, vocab_tile)` work space."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm-ascend:18613:body:04fb5abd0020d41a4f5023e84ced3d94da8374f24a01979251ec1e356d022f47",
+          "quote": "It is a sampling-stage kernel"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66552",
+      "section": null,
+      "reason": "来源明确列出两项独立主要改动：大型 lookup tile 的当前 Prefill 性能优化，以及启动时跨引擎 GPU 表分片和内存布局。没有说明两者哪一个主导整项变更，不能将单项 Prefill 测量外推为整项唯一职责，需人工核定。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66552:body:459b2e535e7816b07e5f1fc479d835d1e10972a771ffdcc6a69faddd83a30c74",
+          "quote": "Two Engram changes for DeepSeek-V4.1:"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66552:body:459b2e535e7816b07e5f1fc479d835d1e10972a771ffdcc6a69faddd83a30c74",
+          "quote": "The engines meet once, at startup, through a torch `FileStore` at `peer_group_store`"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66552:body:459b2e535e7816b07e5f1fc479d835d1e10972a771ffdcc6a69faddd83a30c74",
+          "quote": "Tiles: DeepSeek-V4.1-Flash prefill, DEP2 on GB300"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66552:body:459b2e535e7816b07e5f1fc479d835d1e10972a771ffdcc6a69faddd83a30c74",
+          "quote": "12-33% faster per step"
+        }
+      ],
+      "manual_uncertain": true,
+      "expected_outcome": "needs_review"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:61797",
+      "section": "resource_reclaim",
+      "reason": "直接从 GPU 空闲队列选择可复用前缀块并延迟卸载、保留和归还，主要职责是释放后的缓存保留策略；不是 P/D，也不是仅因 scheduler 字样归调度。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:61797:body:7a7413cfd3a2802191009481f53863924cffc3ed4aa2c74a2bbc54470a4dfa1a",
+          "quote": "Select reusable prefix blocks from the GPU free queue for optional lazy offload."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:61797:body:7a7413cfd3a2802191009481f53863924cffc3ed4aa2c74a2bbc54470a4dfa1a",
+          "quote": "keep source blocks pinned until the transfer finishes."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:61797:body:7a7413cfd3a2802191009481f53863924cffc3ed4aa2c74a2bbc54470a4dfa1a",
+          "quote": "Return completed lazy blocks the scan found behind the empty blocks at the front of the free queue, in their original order, and free prefix blocks it pulled in from elsewhere normally."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66007",
+      "section": "startup_model_prep",
+      "reason": "本次修复按 PP 阶段只加载/构造本地 decoder 层，以解除权重加载失败和随后首次 forward 失败，主要属于模型准备。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66007:body:4d7dd4c29c7ddc362f603a08907f052e7fd4ad9d5eef1146ab5eee1901b144ba",
+          "quote": "Fix GraniteMoeHybrid startup under pipeline parallelism by loading and executing only the decoder layers assigned to each stage."
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66007:body:4d7dd4c29c7ddc362f603a08907f052e7fd4ad9d5eef1146ab5eee1901b144ba",
+          "quote": "This resolves the weight-loading failure in #50961 and the forward-pass failure that follows it."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66986",
+      "section": "speculative_decoding",
+      "reason": "直接替换 DSpark 读取的辅助 target hidden-state 归一化后端，修复 NaN 进入 draft context KV/logits；来源明确 target-only 使用另一内核且不受影响，支持专用草稿职责。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66986:body:e0a716504f12fe8a65101fbcb244d7f3dd6bb33051e666b897f25c7a63e413a5",
+          "quote": "DSpark reads 5 auxiliary target hidden states through `norm_then_gated_residual`"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66986:body:e0a716504f12fe8a65101fbcb244d7f3dd6bb33051e666b897f25c7a63e413a5",
+          "quote": "The NaN flows through the draft's context K/V into its logits:"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66986:body:e0a716504f12fe8a65101fbcb244d7f3dd6bb33051e666b897f25c7a63e413a5",
+          "quote": "The target's own boundary uses `gated_residual_next_rmsnorm`, whose Cake programs have no PDL, so target-only serving is unaffected."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66809",
+      "section": "decode",
+      "reason": "直接融合模型 GLU 激活和 down projection 的输入量化，属于通用模型算子，没有当前主导 Prefill 证据。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66809:body:6586b5daf028f2611d4a037f564ff5c42a98da0433b7e94ab8a1dc1bcf143458",
+          "quote": "Let the Transformers modeling backend fuse a GLU activation with its down projection's input quantization"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66809:body:6586b5daf028f2611d4a037f564ff5c42a98da0433b7e94ab8a1dc1bcf143458",
+          "quote": "The GLU fuser rewrites `down(act(gate_up(x)))` to `down(act(gate_up(x), down))`"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66827",
+      "section": "decode",
+      "reason": "直接迁移常规模型执行后端并给共享 MLP 加入融合激活/输入量化，属于模型计算；模型名称注册本身不是本标签依据。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66827:body:4ffce640f03a0e29e4f70047dd03757a8ec136c1e4035a61d3de449288d7744a",
+          "quote": "Serve Qwen2-MoE with the Transformers modeling backend and delete the native implementation"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66827:body:4ffce640f03a0e29e4f70047dd03757a8ec136c1e4035a61d3de449288d7744a",
+          "quote": "the fused activation + input quantization (`maybe_fused_act_quant`), so `Qwen3MoeMLP` gains those"
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66833",
+      "section": "request_scheduling",
+      "reason": "直接准备图执行所需的位置输入，把每步新分配改为固定地址/连续布局的持久缓冲；主要职责是图输入整理，不是模型内核计算或启动编译。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66833:body:cf039c139e1511b5b09531c7d05a759258c91428f7a28fff13cf836c25e8377d",
+          "quote": "The backend made that with `positions[:, None].contiguous()` outside the compiled region"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66833:body:cf039c139e1511b5b09531c7d05a759258c91428f7a28fff13cf836c25e8377d",
+          "quote": "The positions are now copied into a persistent flat buffer of `3 * max_num_batched_tokens` and viewed as a contiguous `[3, 1, num_tokens]` prefix, so the address is fixed and the layout stays contiguous."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    },
+    {
+      "case_id": "github:pull:vllm-project/vllm:66834",
+      "section": "startup_model_prep",
+      "reason": "直接清理加载/配置传递中的遗留 Attention 参数，恢复 checkpoint 启动；来源明确无关的 Prefill DualChunkSwap 保持不变。",
+      "evidence": [
+        {
+          "item_id": "github:pull:vllm-project/vllm:66834:body:190a31a5847db6fd3533036ef0acf8caf5c3ebca9c8a5fe27f1f77fbc9035e77",
+          "quote": "Checkpoints with `dual_chunk_attention_config`"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66834:body:190a31a5847db6fd3533036ef0acf8caf5c3ebca9c8a5fe27f1f77fbc9035e77",
+          "quote": "load again, with standard attention. On `main` they fail at startup because models still pass `layer_idx` and `dual_chunk_attention_config` to `Attention`"
+        },
+        {
+          "item_id": "github:pull:vllm-project/vllm:66834:body:190a31a5847db6fd3533036ef0acf8caf5c3ebca9c8a5fe27f1f77fbc9035e77",
+          "quote": "`DualChunkSwap` (prefill context parallelism) is unrelated and stays."
+        }
+      ],
+      "manual_uncertain": false,
+      "expected_outcome": "confirmed"
+    }
+  ]
+}

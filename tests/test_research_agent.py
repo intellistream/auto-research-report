@@ -87,7 +87,7 @@ def rewrite(card, text="Revised claim.", **kwargs):
     }
 
 
-def agent_for(response, *, max_retries=0, sequence=None, **kwargs):
+def agent_for(response, *, max_retries=0, sequence=None, finish_reasons=None, **kwargs):
     requests = []
 
     def handle(request):
@@ -101,7 +101,9 @@ def agent_for(response, *, max_retries=0, sequence=None, **kwargs):
                         "message": {
                             "content": output if isinstance(output, str) else json.dumps(output)
                         },
-                        "finish_reason": "stop",
+                        "finish_reason": finish_reasons[len(requests) - 1]
+                        if finish_reasons
+                        else "stop",
                     }
                 ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
@@ -230,17 +232,52 @@ def test_initial_guard_normalizes_common_chinese_quantities(word, literal):
 
 
 @pytest.mark.parametrize(
+    ("written", "source"),
+    [
+        ("seq_len - 4*(k-1-j)", "seq_len - 4 * (k - 1 - j)"),
+        ("offset - stride*(tile_count-16+row)", "offset - stride * (tile_count - 16 + row)"),
+        ("运行波动为 ±15%", "run-to-run spread (+-15%)"),
+        ("误差在 ±2.5% 内", "error band +/-2.5%"),
+    ],
+)
+def test_initial_guard_preserves_numeric_identity_under_formula_spacing_and_uncertainty_notation(
+    written, source
+):
+    from sage_vllm_daily.agents.research import _numbers
+
+    assert _numbers(written) == _numbers(source)
+    assert _numbers("吞吐 -15%") != _numbers("吞吐 +15%")
+    assert _numbers("报错码 -1") != _numbers("报错码 1")
+    assert _numbers("(GLM-5.3-Flash)") == {"-5.3"}
+    assert _numbers("matrix entries +-1") == {"-1"}
+
+
+def test_initial_analysis_retries_truncated_output_with_same_evidence(snapshot, annotation):
+    agent, requests = agent_for(
+        None,
+        max_retries=1,
+        sequence=["{", annotation],
+        finish_reasons=["length", "stop"],
+    )
+    result = agent.analyze(snapshot.events[0], [])
+    assert result.analysis.problem == annotation["problem"]
+    assert requests[0]["messages"][1] == requests[1]["messages"][1]
+    assert requests[0]["max_tokens"] == 2560
+    assert "到达输出上限" in requests[1]["messages"][-1]["content"]
+    assert agent.trace.records[0]["status"] == "output_truncated"
+
+
+@pytest.mark.parametrize(
     "text", ["Latency: 81 us across 2 runs.", "吞吐提升两倍。", "共 3 台机器。"]
 )
-def test_analyze_still_rejects_invented_numbers_after_metadata_allowance(
-    snapshot, annotation, text
-):
-    annotation["limitations"] = [text]
-    agent, requests = agent_for(None, sequence=[annotation, {"limitations": [text]}])
-    with pytest.raises(ValueError, match="numbers"):
-        agent.analyze(snapshot.events[0], [])
-    assert len(requests) == 2
-    assert agent.trace.records[-1]["status"] == "rejected"
+def test_analyze_drops_only_unresolved_numeric_limitation(snapshot, annotation, text):
+    safe = "仅验证了当前路径。"
+    annotation["limitations"] = [text, safe]
+    agent, requests = agent_for(None, sequence=[annotation, *[{"limitations": [text, safe]}] * 2])
+    result = agent.analyze(snapshot.events[0], [])
+    assert len(requests) == 3
+    assert result.analysis.limitations == [safe]
+    assert agent.trace.records[-1]["discarded_limitations"] == 1
 
 
 @pytest.mark.parametrize(
@@ -282,8 +319,8 @@ def test_analyze_does_not_treat_diff_sha_digits_as_numeric_evidence(
         evidence_quotes=[quote],
     )
     agent, _ = agent_for(annotation)
-    with pytest.raises(ValueError, match="numbers"):
-        agent.analyze(event, [diff])
+    result = agent.analyze(event, [diff])
+    assert all("1234567890" not in item for item in result.analysis.limitations)
 
 
 def test_verbatim_diff_citation_can_include_sha_without_authorizing_numeric_claims(snapshot):
@@ -1540,6 +1577,27 @@ def test_initial_short_span_ids_are_resolved_to_exact_original_quotes(snapshot, 
     assert "evidence_span_ids" not in result.analysis.model_dump()
 
 
+def test_initial_analysis_sends_only_screening_states_to_the_model(snapshot, annotation):
+    agent, requests = agent_for(annotation)
+    screening = {
+        "verdict": "relevant",
+        "outcome": "judged",
+        "reason": "Later capture reports 999 tokens per second.",
+        "citations": [{"quote": "Full results from later capture."}],
+        "report_selection": {"status": "increment", "reason": "Later measurement 999."},
+        "shortlist": {"status": "selected", "citations": [{"quote": "Another later result."}]},
+    }
+    agent.analyze(snapshot.events[0], screening=screening)
+    payload = json.loads(requests[0]["messages"][-1]["content"].splitlines()[1])
+    assert payload["screening"] == {
+        "verdict": "relevant",
+        "outcome": "judged",
+        "report_selection": {"status": "increment"},
+    }
+    assert "999" not in json.dumps(payload)
+    assert screening["report_selection"]["reason"] == "Later measurement 999."
+
+
 def test_unrecognized_model_is_not_evidence_of_absence(card):
     card.evidence_items[0].text = "Model-level A/B with `novel/Unknown-Checkpoint` on 8 devices."
     response = {"issue_id": "issue", "action": "record_undisclosed", "condition": "model"}
@@ -1566,6 +1624,56 @@ def test_numeric_spellings_keep_signed_changes_distinct():
     assert _numbers("-10.3%") != _numbers("+10.3%")
     assert _numbers("1-3次") == _numbers("1–3次") == {"1", "3"}
     assert _numbers("三次") == _numbers("three runs") == {"3"}
+
+
+def test_numeric_lexing_keeps_model_identifiers_and_chinese_clauses_separate():
+    from sage_vllm_daily.agents.research import _numbers
+
+    readings = {"3", "512", "128"}
+    assert _numbers("Kimi-K3，512/128") == readings
+    assert _numbers("Kimi-K3,512/128") == readings
+    assert _numbers("并发 8，128 个输出词元") == {"8", "128"}
+    assert _numbers("使用 1,024 个词元") == {"1024"}
+
+
+def test_numeric_guard_distinguishes_compact_shapes_from_grouped_thousands():
+    from sage_vllm_daily.agents.research import _numbers
+
+    assert _numbers("shape {4,8448,16,128}") == {"4", "8448", "16", "128"}
+    assert _numbers("shape [4,8448,16,128]") == {"4", "8448", "16", "128"}
+    assert _numbers("tokens 1,024; samples 1,024,128") == {"1024", "1024128"}
+    assert not _numbers("8449") <= _numbers("shape {4,8448,16,128}")
+
+
+def test_numeric_guard_model_size_hyphen_is_not_a_negative_measurement():
+    from sage_vllm_daily.agents.research import _numbers
+
+    assert _numbers("OPT-13B, OPT-66B, OPT-175B") == _numbers("OPT-13B/66B/175B")
+    assert _numbers("Model-1.5B") == {"1.5"}
+    assert _numbers("-66B") == {"-66"}
+    assert _numbers("change -66%") != _numbers("change 66%")
+
+
+def test_initial_analysis_accepts_real_shape_and_model_size_spellings(snapshot, annotation):
+    source = (
+        "Input shape {batch,seqlen,nheads,hdim}={4,8448,16,128}. "
+        "Models OPT-13B, OPT-66B and OPT-175B. "
+        "Experiments report latency 100 us."
+    )
+    event = snapshot.events[0].model_copy(update={"body": source})
+    annotation.update(
+        problem="算子计算时间较长。",
+        mechanism="使用对应输入形状运行算子。",
+        relevance_reason="该实验直接测量模型算子时延。",
+        evidence_level="microbenchmark",
+        performance_summary="在 OPT-13B/66B/175B 和序列长度 8448 下，报告时延为 100 us。",
+        limitations=[],
+        evidence_quotes=[source],
+    )
+    agent, requests = agent_for(annotation)
+    result = agent.analyze(event)
+    assert result.analysis.performance_summary == annotation["performance_summary"]
+    assert len(requests) == 1
 
 
 def test_table_span_keeps_settings_units_and_caveat_without_crossing_section(card):
@@ -1612,6 +1720,29 @@ def test_revision_batches_keep_one_conflict_ledger(card):
     assert result.analysis.performance_summary == "Consistent revision."
     assert result.revision_notes["i2"].status == "cannot_fix"
     assert all(len(request_payload(r)["issues"]) <= 2 for r in requests)
+
+
+def test_shared_numeric_diagnostics_use_one_rewrite_and_keep_each_receipt(card):
+    problems = [
+        issue(
+            card,
+            issue_id=f"i{index}",
+            source="rule",
+            issue_type="number_mismatch",
+            claim=f"数字或单位无证据支持 [{value}]：已有耗时对照。",
+        )
+        for index, value in enumerate((12, 8, 6, 4))
+    ]
+    agent, requests = agent_for({"rewrites": [rewrite(card, "按原文保留对照。", issue_id="i0")]})
+    revised = agent.revise(card, problems, card.evidence_items)
+    assert len(requests) == 1
+    (diagnostic,) = request_payload(requests[0])["issues"]
+    assert diagnostic["issue_id"] == "i0"
+    assert [item["claim"] for item in diagnostic["same_unit_diagnostics"]] == [
+        problem.claim for problem in problems[1:]
+    ]
+    assert revised.analysis.performance_summary == "按原文保留对照。"
+    assert all(revised.revision_notes[problem.issue_id].status == "fixed" for problem in problems)
 
 
 def test_numeric_guard_handles_hash_exponents_without_rounding_or_expansion():

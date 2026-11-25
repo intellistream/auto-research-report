@@ -1,0 +1,1021 @@
+{
+  "schema_version": "arxiv-topic-reference/1",
+  "window": {
+    "start": "2024-01-18T16:00:00Z",
+    "end_exclusive": "2024-01-19T16:00:00Z",
+    "timezone": "Asia/Shanghai"
+  },
+  "queries": [
+    "all:\"KV cache\"",
+    "all:\"LLM serving\"",
+    "all:\"attention\"",
+    "((ti:\"large language model\" OR ti:\"large language models\" OR abs:\"large models\" OR abs:\"LLM\" OR abs:\"LLMs\") AND (abs:\"inference\" OR abs:\"serving\" OR abs:\"accelerators\"))",
+    "((abs:\"inference\" OR abs:\"generation\" OR abs:\"synthesis\" OR abs:\"synthesize\") AND (abs:\"memory\" OR abs:\"throughput\" OR abs:\"real-time\" OR abs:\"real time\"))"
+  ],
+  "categories": [
+    "cs.DC",
+    "cs.LG",
+    "cs.PF"
+  ],
+  "inclusion_rule": "Directly studies LLM or generative-model inference, serving, attention computation or KV management; exclude application-only use of LLMs or Transformers and general object cache policies without a direct inference contribution.",
+  "provenance": [
+    "Category-only Atom census, 110 papers in two pages in Beijing day 2024-01-19. The first four topic queries and the inclusion rule were fixed on the preceding day. The fifth query was added after inspecting the January 19 misses. Development labels by Codex; current versions. Category collection manifest SHA256 5a91210a9f8fab7f85029fa51b1800c012a7c1f5dcaf510cff6694e1289ca25e"
+  ],
+  "label_status": "development",
+  "reviewed_by": null,
+  "exhaustive": false,
+  "papers": [
+    {
+      "identifier": "2401.10095",
+      "title": "Learning shallow quantum circuits",
+      "include": false,
+      "reason": "浅层量子电路的学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10095v1"
+      ]
+    },
+    {
+      "identifier": "2401.10107",
+      "title": "Comparison analysis between standard polysomnographic data and in-ear-EEG signals: A preliminary study",
+      "include": false,
+      "reason": "睡眠监测信号对比",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10107v4"
+      ]
+    },
+    {
+      "identifier": "2401.10118",
+      "title": "Techniques for Authenticating Quantile Digests",
+      "include": false,
+      "reason": "分位数摘要的认证",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10118v2"
+      ]
+    },
+    {
+      "identifier": "2401.10119",
+      "title": "Towards Principled Graph Transformers",
+      "include": false,
+      "reason": "图分类与图网络表达能力",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10119v4"
+      ]
+    },
+    {
+      "identifier": "2401.10134",
+      "title": "Spatial-Temporal Large Language Model for Traffic Prediction",
+      "include": false,
+      "reason": "用语言模型预测交通状况",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10134v4"
+      ]
+    },
+    {
+      "identifier": "2401.10148",
+      "title": "Explicitly Disentangled Representations in Object-Centric Learning",
+      "include": false,
+      "reason": "物体表征解耦",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10148v2"
+      ]
+    },
+    {
+      "identifier": "2401.10149",
+      "title": "Multi-Agent Reinforcement Learning for Maritime Operational Technology Cyber Security",
+      "include": false,
+      "reason": "海事系统安全中的强化学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10149v1"
+      ]
+    },
+    {
+      "identifier": "2401.10176",
+      "title": "Comprehensive OOD Detection Improvements",
+      "include": false,
+      "reason": "分布外样本检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10176v1"
+      ]
+    },
+    {
+      "identifier": "2401.10185",
+      "title": "Transfer Learning in Human Activity Recognition: A Survey",
+      "include": false,
+      "reason": "人体活动识别的迁移学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10185v1"
+      ]
+    },
+    {
+      "identifier": "2401.10187",
+      "title": "Fast Kronecker Matrix-Matrix Multiplication on GPUs",
+      "include": false,
+      "reason": "通用 Kronecker 矩阵乘法，无直接生成推理实验对象",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10187v3"
+      ]
+    },
+    {
+      "identifier": "2401.10189",
+      "title": "Chem-FINESE: Validating Fine-Grained Few-shot Entity Extraction through Text Reconstruction",
+      "include": false,
+      "reason": "少样本化学实体抽取",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10189v4"
+      ]
+    },
+    {
+      "identifier": "2401.10190",
+      "title": "A Kaczmarz-inspired approach to accelerate the optimization of neural network wavefunctions",
+      "include": false,
+      "reason": "优化量子波函数的训练",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10190v2"
+      ]
+    },
+    {
+      "identifier": "2401.10191",
+      "title": "Divide and not forget: Ensemble of selectively trained experts in Continual Learning",
+      "include": false,
+      "reason": "持续学习中专家模型的遗忘",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10191v3"
+      ]
+    },
+    {
+      "identifier": "2401.10207",
+      "title": "Eclectic Rule Extraction for Explainability of Deep Neural Network based Intrusion Detection Systems",
+      "include": false,
+      "reason": "入侵检测模型的可解释性",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10207v1"
+      ]
+    },
+    {
+      "identifier": "2401.10216",
+      "title": "Enabling Efficient Equivariant Operations in the Fourier Basis via Gaunt Tensor Products",
+      "include": false,
+      "reason": "加速三维等变网络的张量积",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10216v2"
+      ]
+    },
+    {
+      "identifier": "2401.10220",
+      "title": "AutoFT: Learning an Objective for Robust Fine-Tuning",
+      "include": false,
+      "reason": "鲁棒微调的目标函数",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10220v2"
+      ]
+    },
+    {
+      "identifier": "2401.10225",
+      "title": "ChatQA: Surpassing GPT-4 on Conversational QA and RAG",
+      "include": false,
+      "reason": "针对问答和检索增强的训练与回答质量",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10225v5"
+      ]
+    },
+    {
+      "identifier": "2401.10227",
+      "title": "A Simple Latent Diffusion Approach for Panoptic Segmentation and Mask Inpainting",
+      "include": false,
+      "reason": "使用扩散模型分割或补全掩码，考察分割结果",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10227v2"
+      ]
+    },
+    {
+      "identifier": "2401.10313",
+      "title": "Hacking Predictors Means Hacking Cars: Using Sensitivity Analysis to Identify Trajectory Prediction Vulnerabilities for Autonomous Driving Security",
+      "include": false,
+      "reason": "自动驾驶轨迹预测的鲁棒性",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10313v2"
+      ]
+    },
+    {
+      "identifier": "2401.10314",
+      "title": "LangProp: A code optimization framework using Large Language Models applied to driving",
+      "include": false,
+      "reason": "用语言模型改进驾驶程序",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10314v2"
+      ]
+    },
+    {
+      "identifier": "2401.10316",
+      "title": "Improving One-class Recommendation with Multi-tasking on Various Preference Intensities",
+      "include": false,
+      "reason": "推荐任务的用户偏好",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10316v1"
+      ]
+    },
+    {
+      "identifier": "2401.10337",
+      "title": "Noise Contrastive Estimation-based Matching Framework for Low-Resource Security Attack Pattern Recognition",
+      "include": false,
+      "reason": "安全模式识别",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10337v5"
+      ]
+    },
+    {
+      "identifier": "2401.10338",
+      "title": "MELODY: Robust Semi-Supervised Hybrid Model for Entity-Level Online Anomaly Detection with Multivariate Time Series",
+      "include": false,
+      "reason": "时间序列异常检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10338v2"
+      ]
+    },
+    {
+      "identifier": "2401.10354",
+      "title": "Towards providing reliable job completion time predictions using PCS",
+      "include": false,
+      "reason": "通用云作业完成时间预测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10354v1"
+      ]
+    },
+    {
+      "identifier": "2401.10355",
+      "title": "Intelligent Optimization and Machine Learning Algorithms for Structural Anomaly Detection using Seismic Signals",
+      "include": false,
+      "reason": "基于地震信号的结构异常检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10355v1"
+      ]
+    },
+    {
+      "identifier": "2401.10360",
+      "title": "Excuse me, sir? Your language model is leaking (information)",
+      "include": false,
+      "reason": "语言模型的信息泄漏",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10360v1"
+      ]
+    },
+    {
+      "identifier": "2401.10361",
+      "title": "Hierarchical Federated Learning in Multi-hop Cluster-Based VANETs",
+      "include": false,
+      "reason": "车联网联邦学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10361v1"
+      ]
+    },
+    {
+      "identifier": "2401.10364",
+      "title": "Using LLM such as ChatGPT for Designing and Implementing a RISC Processor: Execution,Challenges and Limitations",
+      "include": false,
+      "reason": "用语言模型辅助处理器设计",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10364v1"
+      ]
+    },
+    {
+      "identifier": "2401.10367",
+      "title": "gFaaS: Enabling Generic Functions in Serverless Computing",
+      "include": false,
+      "reason": "通用无服务器函数的跨平台部署",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10367v1"
+      ]
+    },
+    {
+      "identifier": "2401.10369",
+      "title": "Autobahn: Seamless high speed BFT",
+      "include": false,
+      "reason": "分布式共识协议",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10369v4"
+      ]
+    },
+    {
+      "identifier": "2401.10370",
+      "title": "Deep Generative Modeling for Financial Time Series with Application in VaR: A Comparative Review",
+      "include": false,
+      "reason": "金融时间序列生成的建模效果",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10370v1"
+      ]
+    },
+    {
+      "identifier": "2401.10371",
+      "title": "Langevin Unlearning: A New Perspective of Noisy Gradient Descent for Machine Unlearning",
+      "include": false,
+      "reason": "模型遗忘算法",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10371v7"
+      ]
+    },
+    {
+      "identifier": "2401.10373",
+      "title": "Harmonized Spatial and Spectral Learning for Robust and Generalized Medical Image Segmentation",
+      "include": false,
+      "reason": "医学图像分割",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10373v2"
+      ]
+    },
+    {
+      "identifier": "2401.10375",
+      "title": "Foundation Models in Federated Learning: Assessing Backdoor Vulnerabilities",
+      "include": false,
+      "reason": "联邦学习基础模型的安全性",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10375v3"
+      ]
+    },
+    {
+      "identifier": "2401.10383",
+      "title": "Cooperative Multi-Agent Graph Bandits: UCB Algorithm and Regret Analysis",
+      "include": false,
+      "reason": "多智能体图赌博机的遗憾分析",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10383v2"
+      ]
+    },
+    {
+      "identifier": "2401.10385",
+      "title": "Approximation of Solution Operators for High-dimensional PDEs",
+      "include": false,
+      "reason": "高维偏微分方程的解算子",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10385v1"
+      ]
+    },
+    {
+      "identifier": "2401.10386",
+      "title": "Noninvasive Acute Compartment Syndrome Diagnosis Using Random Forest Machine Learning",
+      "include": false,
+      "reason": "医疗诊断分类",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10386v3"
+      ]
+    },
+    {
+      "identifier": "2401.10393",
+      "title": "Natural Mitigation of Catastrophic Interference: Continual Learning in Power-Law Learning Environments",
+      "include": false,
+      "reason": "持续学习的灾难性干扰",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10393v3"
+      ]
+    },
+    {
+      "identifier": "2401.10394",
+      "title": "Distribution Consistency based Self-Training for Graph Neural Networks with Sparse Labels",
+      "include": false,
+      "reason": "半监督图学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10394v1"
+      ]
+    },
+    {
+      "identifier": "2401.10396",
+      "title": "Deep Dict: Deep Learning-based Lossy Time Series Compressor for IoT Data",
+      "include": false,
+      "reason": "物联网时间序列压缩",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10396v1"
+      ]
+    },
+    {
+      "identifier": "2401.10405",
+      "title": "Differentially Private and Adversarially Robust Machine Learning: An Empirical Evaluation",
+      "include": false,
+      "reason": "差分隐私与对抗鲁棒性",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10405v1"
+      ]
+    },
+    {
+      "identifier": "2401.10419",
+      "title": "M3BUNet: Mobile Mean Max UNet for Pancreas Segmentation on CT-Scans",
+      "include": false,
+      "reason": "胰腺 CT 分割",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10419v1"
+      ]
+    },
+    {
+      "identifier": "2401.10432",
+      "title": "A2Q+: Improving Accumulator-Aware Weight Quantization",
+      "include": false,
+      "reason": "量化累加器实验面向分类等视觉网络，未直接评测生成推理",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10432v1",
+        "https://arxiv.org/html/2401.10432v1"
+      ]
+    },
+    {
+      "identifier": "2401.10442",
+      "title": "Path Choice Matters for Clear Attribution in Path Methods",
+      "include": false,
+      "reason": "解释预测的路径归因",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10442v1"
+      ]
+    },
+    {
+      "identifier": "2401.10446",
+      "title": "Large Language Models are Efficient Learners of Noise-Robust Speech Recognition",
+      "include": false,
+      "reason": "改善带噪语音识别的纠错率",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10446v1"
+      ]
+    },
+    {
+      "identifier": "2401.10447",
+      "title": "Investigating Training Strategies and Model Robustness of Low-Rank Adaptation for Language Modeling in Speech Recognition",
+      "include": false,
+      "reason": "语音识别的微调与鲁棒性",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10447v1"
+      ]
+    },
+    {
+      "identifier": "2401.10451",
+      "title": "Learning-assisted Stochastic Capacity Expansion Planning: A Bayesian Optimization Approach",
+      "include": false,
+      "reason": "随机产能扩张规划",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10451v4"
+      ]
+    },
+    {
+      "identifier": "2401.10458",
+      "title": "Contrastive Unlearning: A Contrastive Approach to Machine Unlearning",
+      "include": false,
+      "reason": "机器遗忘的对比学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10458v1"
+      ]
+    },
+    {
+      "identifier": "2401.10460",
+      "title": "Ultra-lightweight Neural Differential DSP Vocoder For High Quality Speech Synthesis",
+      "include": true,
+      "reason": "直接优化语音波形合成的推理成本并测量单线程实时率",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10460v1"
+      ]
+    },
+    {
+      "identifier": "2401.10463",
+      "title": "Critical Data Size of Language Models from a Grokking Perspective",
+      "include": false,
+      "reason": "语言模型训练数据规模和泛化",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10463v3"
+      ]
+    },
+    {
+      "identifier": "2401.10467",
+      "title": "Learning Backdoors for Mixed Integer Linear Programs with Contrastive Learning",
+      "include": false,
+      "reason": "混合整数线性规划",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10467v2"
+      ]
+    },
+    {
+      "identifier": "2401.10474",
+      "title": "LDReg: Local Dimensionality Regularized Self-Supervised Learning",
+      "include": false,
+      "reason": "自监督学习的局部维度正则",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10474v2"
+      ]
+    },
+    {
+      "identifier": "2401.10478",
+      "title": "Budgeted Online Model Selection and Fine-Tuning via Federated Learning",
+      "include": false,
+      "reason": "联邦训练的模型选择与微调",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10478v1"
+      ]
+    },
+    {
+      "identifier": "2401.10490",
+      "title": "Generalization Error Guaranteed Auto-Encoder-Based Nonlinear Model Reduction for Operator Learning",
+      "include": false,
+      "reason": "降阶建模的泛化误差",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10490v1"
+      ]
+    },
+    {
+      "identifier": "2401.10495",
+      "title": "Causal Layering via Conditional Entropy",
+      "include": false,
+      "reason": "因果层次结构",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10495v1"
+      ]
+    },
+    {
+      "identifier": "2401.10510",
+      "title": "When Large Language Models Meet Evolutionary Algorithms: Potential Enhancements and Challenges",
+      "include": false,
+      "reason": "进化算法与语言模型的微调及应用",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10510v3"
+      ]
+    },
+    {
+      "identifier": "2401.10516",
+      "title": "Episodic Reinforcement Learning with Expanded State-reward Space",
+      "include": false,
+      "reason": "强化学习的状态奖励表示",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10516v1"
+      ]
+    },
+    {
+      "identifier": "2401.10518",
+      "title": "Spatial-temporal Forecasting for Regions without Observations",
+      "include": false,
+      "reason": "无观察区域时空预测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10518v1"
+      ]
+    },
+    {
+      "identifier": "2401.10522",
+      "title": "FARe: Fault-Aware GNN Training on ReRAM-based PIM Accelerators",
+      "include": false,
+      "reason": "故障感知的图网络训练",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10522v1"
+      ]
+    },
+    {
+      "identifier": "2401.10529",
+      "title": "Mementos: A Comprehensive Benchmark for Multimodal Large Language Model Reasoning over Image Sequences",
+      "include": false,
+      "reason": "多模态模型对图像序列的推理能力测评，考察答题质量",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10529v2"
+      ]
+    },
+    {
+      "identifier": "2401.10535",
+      "title": "The \"Colonial Impulse\" of Natural Language Processing: An Audit of Bengali Sentiment Analysis Tools and Their Identity-based Biases",
+      "include": false,
+      "reason": "情绪分析工具的语言与身份偏差",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10535v1"
+      ]
+    },
+    {
+      "identifier": "2401.10541",
+      "title": "I-SplitEE: Image classification in Split Computing DNNs with Early Exits",
+      "include": false,
+      "reason": "图像分类网络的提前退出",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10541v1"
+      ]
+    },
+    {
+      "identifier": "2401.10545",
+      "title": "Understanding Biases in ChatGPT-based Recommender Systems: Provider Fairness, Temporal Stability, and Recency",
+      "include": false,
+      "reason": "推荐系统偏差",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10545v3"
+      ]
+    },
+    {
+      "identifier": "2401.10547",
+      "title": "PhoGAD: Graph-based Anomaly Behavior Detection with Persistent Homology Optimization",
+      "include": false,
+      "reason": "图上的异常行为检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10547v1"
+      ]
+    },
+    {
+      "identifier": "2401.10549",
+      "title": "Unified View Imputation and Feature Selection Learning for Incomplete Multi-view Data",
+      "include": false,
+      "reason": "缺失多视图数据的特征选择",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10549v1"
+      ]
+    },
+    {
+      "identifier": "2401.10559",
+      "title": "OrchMoE: Efficient Multi-Adapter Learning with Task-Skill Synergy",
+      "include": false,
+      "reason": "多适配器的任务迁移、参数和样本效率",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10559v1"
+      ]
+    },
+    {
+      "identifier": "2401.10566",
+      "title": "ROME: Robust Multi-Modal Density Estimator",
+      "include": false,
+      "reason": "多模态概率密度估计",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10566v3"
+      ]
+    },
+    {
+      "identifier": "2401.10586",
+      "title": "PuriDefense: Randomized Local Implicit Adversarial Purification for Defending Black-box Query-based Attacks",
+      "include": false,
+      "reason": "对抗样本防御",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10586v2"
+      ]
+    },
+    {
+      "identifier": "2401.10590",
+      "title": "Adversarial Robustness of Link Sign Prediction in Signed Graphs",
+      "include": false,
+      "reason": "图链接符号预测的鲁棒性",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10590v3"
+      ]
+    },
+    {
+      "identifier": "2401.10603",
+      "title": "ZnTrack -- Data as Code",
+      "include": false,
+      "reason": "数据处理过程的跟踪",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10603v1"
+      ]
+    },
+    {
+      "identifier": "2401.10620",
+      "title": "Polytopic Autoencoders with Smooth Clustering for Reduced-order Modelling of Flows",
+      "include": false,
+      "reason": "流动系统的降阶建模",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10620v1"
+      ]
+    },
+    {
+      "identifier": "2401.10632",
+      "title": "Interventional Fairness on Partially Known Causal Graphs: A Constrained Optimization Approach",
+      "include": false,
+      "reason": "因果图中的公平性",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10632v2"
+      ]
+    },
+    {
+      "identifier": "2401.10637",
+      "title": "Towards Universal Unsupervised Anomaly Detection in Medical Imaging",
+      "include": false,
+      "reason": "医学影像异常检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10637v1"
+      ]
+    },
+    {
+      "identifier": "2401.10643",
+      "title": "A Comprehensive Survey on Deep-Learning-based Vehicle Re-Identification: Models, Data Sets and Challenges",
+      "include": false,
+      "reason": "车辆重识别",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10643v1"
+      ]
+    },
+    {
+      "identifier": "2401.10646",
+      "title": "Empowering HWNs with Efficient Data Labeling: A Clustered Federated Semi-Supervised Learning Approach",
+      "include": false,
+      "reason": "联邦半监督学习的数据标注",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10646v1"
+      ]
+    },
+    {
+      "identifier": "2401.10648",
+      "title": "Area Modeling using Stay Information for Large-Scale Users and Analysis for Influence of COVID-19",
+      "include": false,
+      "reason": "人群停留信息的空间建模",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10648v1"
+      ]
+    },
+    {
+      "identifier": "2401.10652",
+      "title": "AutoChunk: Automated Activation Chunk for Memory-Efficient Long Sequence Inference",
+      "include": true,
+      "reason": "编译器在推理时分块降低激活显存，实验包括 GPT 的预填充和扩散模型的 UNet",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10652v3",
+        "https://arxiv.org/html/2401.10652v1"
+      ]
+    },
+    {
+      "identifier": "2401.10653",
+      "title": "Attentive Fusion: A Transformer-based Approach to Multimodal Hate Speech Detection",
+      "include": false,
+      "reason": "多模态仇恨言论检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10653v1"
+      ]
+    },
+    {
+      "identifier": "2401.10657",
+      "title": "FIMBA: Evaluating the Robustness of AI in Genomics via Feature Importance Adversarial Attacks",
+      "include": false,
+      "reason": "基因组机器学习模型的鲁棒性评估",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10657v1"
+      ]
+    },
+    {
+      "identifier": "2401.10674",
+      "title": "Deep Learning-based Embedded Intrusion Detection System for Automotive CAN",
+      "include": false,
+      "reason": "汽车网络的入侵检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10674v1"
+      ]
+    },
+    {
+      "identifier": "2401.10685",
+      "title": "Towards End-to-End GPS Localization with Neural Pseudorange Correction",
+      "include": false,
+      "reason": "GPS 定位校正",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10685v2"
+      ]
+    },
+    {
+      "identifier": "2401.10686",
+      "title": "Manipulating Sparse Double Descent",
+      "include": false,
+      "reason": "稀疏模型的双降现象",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10686v1"
+      ]
+    },
+    {
+      "identifier": "2401.10689",
+      "title": "A Lightweight Multi-Attack CAN Intrusion Detection System on Hybrid FPGAs",
+      "include": false,
+      "reason": "汽车网络的入侵检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10689v1"
+      ]
+    },
+    {
+      "identifier": "2401.10690",
+      "title": "Beyond RMSE and MAE: Introducing EAUC to unmask hidden bias and unfairness in dyadic regression models",
+      "include": false,
+      "reason": "双元回归的公平性指标",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10690v5"
+      ]
+    },
+    {
+      "identifier": "2401.10700",
+      "title": "Safe Offline Reinforcement Learning with Feasibility-Guided Diffusion Model",
+      "include": false,
+      "reason": "离线强化学习的安全约束",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10700v1"
+      ]
+    },
+    {
+      "identifier": "2401.10710",
+      "title": "Classification with neural networks with quadratic decision functions",
+      "include": false,
+      "reason": "二次决策网络的分类",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10710v2"
+      ]
+    },
+    {
+      "identifier": "2401.10721",
+      "title": "Generative Model for Constructing Reaction Path from Initial to Final States",
+      "include": false,
+      "reason": "用生成模型预测化学反应路径",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10721v2"
+      ]
+    },
+    {
+      "identifier": "2401.10724",
+      "title": "Real-Time Zero-Day Intrusion Detection System for Automotive Controller Area Network on FPGAs",
+      "include": false,
+      "reason": "汽车网络的入侵检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10724v1"
+      ]
+    },
+    {
+      "identifier": "2401.10726",
+      "title": "Empowering Aggregators with Practical Data-Driven Tools: Harnessing Aggregated and Disaggregated Flexibility for Demand Response",
+      "include": false,
+      "reason": "聚合能源需求响应",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10726v4"
+      ]
+    },
+    {
+      "identifier": "2401.10746",
+      "title": "A Systematic Evaluation of Euclidean Alignment with Deep Learning for EEG Decoding",
+      "include": false,
+      "reason": "脑电解码的对齐",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10746v4"
+      ]
+    },
+    {
+      "identifier": "2401.10753",
+      "title": "BoolGebra: Attributed Graph-learning for Boolean Algebraic Manipulation",
+      "include": false,
+      "reason": "布尔代数的图学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10753v1"
+      ]
+    },
+    {
+      "identifier": "2401.10754",
+      "title": "Data Augmentation for Traffic Classification",
+      "include": false,
+      "reason": "流量分类数据增强",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10754v2"
+      ]
+    },
+    {
+      "identifier": "2401.10765",
+      "title": "Starlit: Privacy-Preserving Federated Learning to Enhance Financial Fraud Detection",
+      "include": false,
+      "reason": "金融欺诈检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10765v2"
+      ]
+    },
+    {
+      "identifier": "2401.10774",
+      "title": "Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads",
+      "include": true,
+      "reason": "多解码头并行预测与验证以加速大语言模型生成",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10774v3"
+      ]
+    },
+    {
+      "identifier": "2401.10949",
+      "title": "The Synergy Between Optimal Transport Theory and Multi-Agent Reinforcement Learning",
+      "include": false,
+      "reason": "最优输运与多智能体强化学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10949v2"
+      ]
+    },
+    {
+      "identifier": "2401.10962",
+      "title": "One Step Learning, One Step Review",
+      "include": false,
+      "reason": "学习与复习的训练方法",
+      "provenance": [
+        "https://arxiv.org/abs/2401.10962v2"
+      ]
+    },
+    {
+      "identifier": "2401.12167",
+      "title": "Dynamic Semantic Compression for CNN Inference in Multi-access Edge Computing: A Graph Reinforcement Learning-based Autoencoder",
+      "include": false,
+      "reason": "边缘设备上的卷积网络推理压缩，未直接研究生成推理",
+      "provenance": [
+        "https://arxiv.org/abs/2401.12167v1"
+      ]
+    },
+    {
+      "identifier": "2401.12174",
+      "title": "IoT-Based Wireless Networkingfor Seismic Applications",
+      "include": false,
+      "reason": "地震监测的物联网网络",
+      "provenance": [
+        "https://arxiv.org/abs/2401.12174v1"
+      ]
+    },
+    {
+      "identifier": "2401.12232",
+      "title": "Machine Learning Modeling Of SiRNA Structure-Potency Relationship With Applications Against Sars-Cov-2 Spike Gene",
+      "include": false,
+      "reason": "生物数据的回归预测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.12232v1"
+      ]
+    },
+    {
+      "identifier": "2401.12233",
+      "title": "Memorization in Self-Supervised Learning Improves Downstream Generalization",
+      "include": false,
+      "reason": "自监督表征的泛化",
+      "provenance": [
+        "https://arxiv.org/abs/2401.12233v3"
+      ]
+    },
+    {
+      "identifier": "2401.12234",
+      "title": "A Lightweight FPGA-based IDS-ECU Architecture for Automotive CAN",
+      "include": false,
+      "reason": "汽车网络的入侵检测",
+      "provenance": [
+        "https://arxiv.org/abs/2401.12234v1"
+      ]
+    },
+    {
+      "identifier": "2401.12235",
+      "title": "Stochastic Dynamic Power Dispatch with High Generalization and Few-Shot Adaption via Contextual Meta Graph Reinforcement Learning",
+      "include": false,
+      "reason": "电力调度的强化学习",
+      "provenance": [
+        "https://arxiv.org/abs/2401.12235v1"
+      ]
+    },
+    {
+      "identifier": "2401.12236",
+      "title": "The Surprising Harmfulness of Benign Overfitting for Adversarial Robustness",
+      "include": false,
+      "reason": "良性过拟合与对抗鲁棒性",
+      "provenance": [
+        "https://arxiv.org/abs/2401.12236v2"
+      ]
+    },
+    {
+      "identifier": "2401.12996",
+      "title": "A Comparison of Veterans with Problematic Opioid Use Identified through Natural Language Processing of Clinical Notes versus Using Diagnostic Codes",
+      "include": false,
+      "reason": "用临床记录识别疾病",
+      "provenance": [
+        "https://arxiv.org/abs/2401.12996v1"
+      ]
+    },
+    {
+      "identifier": "2401.16429",
+      "title": "Combining topic modelling and citation network analysis to study case law from the European Court on Human Rights on the right to respect for private and family life",
+      "include": false,
+      "reason": "法院判例的主题和引文分析",
+      "provenance": [
+        "https://arxiv.org/abs/2401.16429v1"
+      ]
+    },
+    {
+      "identifier": "2402.06633",
+      "title": "MDGNN: Multi-Relational Dynamic Graph Neural Network for Comprehensive and Dynamic Stock Investment Prediction",
+      "include": false,
+      "reason": "股票投资预测",
+      "provenance": [
+        "https://arxiv.org/abs/2402.06633v1"
+      ]
+    },
+    {
+      "identifier": "2402.06634",
+      "title": "SocraSynth: Multi-LLM Reasoning with Conditional Statistics",
+      "include": false,
+      "reason": "多模型协作的回答质量",
+      "provenance": [
+        "https://arxiv.org/abs/2402.06634v1"
+      ]
+    },
+    {
+      "identifier": "2402.09419",
+      "title": "Multidimensional Gabor-Like Filters Derived from Gaussian Functions on Logarithmic Frequency Axes",
+      "include": false,
+      "reason": "多维信号滤波器",
+      "provenance": [
+        "https://arxiv.org/abs/2402.09419v1"
+      ]
+    },
+    {
+      "identifier": "2402.16854",
+      "title": "Attention Based Molecule Generation via Hierarchical Variational Autoencoder",
+      "include": false,
+      "reason": "改善生成分子的有效性和表示质量",
+      "provenance": [
+        "https://arxiv.org/abs/2402.16854v1"
+      ]
+    },
+    {
+      "identifier": "2405.00003",
+      "title": "TALICS$^3$: Tape Library Cloud Storage System Simulator",
+      "include": false,
+      "reason": "磁带库云存储仿真",
+      "provenance": [
+        "https://arxiv.org/abs/2405.00003v2"
+      ]
+    }
+  ]
+}

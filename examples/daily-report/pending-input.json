@@ -1,0 +1,134 @@
+{
+  "schema_version": "daily-report-input/0.2",
+  "day": "2026-11-03",
+  "synthetic": true,
+  "coverage_notice": "【合成测试材料，不是真实性能结果】已通过、待核查与缺少分类的条目共同展示。",
+  "cards": [
+    {
+      "card_id": "p-1",
+      "origin": {
+        "kind": "paper",
+        "identifier": "synthetic:chunked-context",
+        "version": "v1",
+        "url": "https://example.invalid/paper"
+      },
+      "report_content": {
+        "chapter": "papers",
+        "title_zh": "分块处理长输入",
+        "problem": "长输入的临时分数占用过大。",
+        "optimization": "按块计算并只保存候选。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 p-1",
+            "url": "https://example.invalid/source/p-1"
+          }
+        ],
+        "diagram_nodes": [],
+        "original_title": "分块处理长输入",
+        "title_status": "reused"
+      },
+      "display_needs_review": true
+    },
+    {
+      "event": {
+        "event_id": "s-v",
+        "repository": "vllm-project/vllm",
+        "pr_number": 2,
+        "title": "[合成] 复用已交付的权重张量",
+        "url": "https://example.invalid/pr/2",
+        "event_type": "opened",
+        "occurred_at": "2026-11-02T16:00:00Z",
+        "observed_at": "2026-11-03T01:00:00Z",
+        "status": "open",
+        "body": "Synthetic fixture only.",
+        "provenance": "synthetic"
+      },
+      "analysis_source": "fixture",
+      "analysis": {
+        "relevant": true,
+        "category": "other",
+        "problem": "加载器已独立持有张量，调用方仍再复制一次。",
+        "mechanism": "支持独立持有时直接接收，旧格式保留复制。",
+        "evidence_level": "proposal",
+        "performance_summary": null,
+        "limitations": [
+          "合成演示，没有真实测量。"
+        ],
+        "evidence_quotes": [
+          "Synthetic fixture only."
+        ]
+      },
+      "report_content": {
+        "chapter": "startup",
+        "title_zh": "复用已交付的权重张量",
+        "problem": "加载器已独立持有张量，调用方仍再复制一次。",
+        "optimization": "支持独立持有时直接接收，旧格式保留复制。",
+        "effects_and_limits": "合成演示；尚无设备或端到端测量，不据此宣称实际性能收益。",
+        "source_links": [
+          {
+            "label": "合成来源 s-v",
+            "url": "https://example.invalid/source/s-v"
+          }
+        ],
+        "diagram_nodes": [
+          "startup"
+        ],
+        "original_title": "[合成] 复用已交付的权重张量",
+        "title_status": "reused"
+      }
+    }
+  ],
+  "pending_cards": [
+    {
+      "card_id": "pending-101",
+      "work_id": "github:vllm-project/vllm-ascend#101",
+      "source_type": "ascend",
+      "content": {
+        "chapter": "startup",
+        "title_zh": "修复启动加载",
+        "body": null,
+        "body_source": "analysis_projection",
+        "problem": "现有材料尚不足以概括原有问题。",
+        "optimization": "原始条目描述的改动为「修复启动加载」。",
+        "effects_and_limits": "现有材料尚不足以确认效果和适用边界。",
+        "source_links": [
+          {
+            "label": "Ascend #101",
+            "url": "https://github.com/vllm-project/vllm-ascend/pull/101"
+          }
+        ],
+        "diagram_nodes": [
+          "startup"
+        ],
+        "location_basis": "title_hint"
+      },
+      "needs_review": true
+    },
+    {
+      "card_id": "pending-102",
+      "work_id": "github:vllm-project/vllm-ascend#102",
+      "source_type": "ascend",
+      "content": {
+        "chapter": "scheduling",
+        "title_zh": "修复未知行为",
+        "body": null,
+        "body_source": "analysis_projection",
+        "problem": "现有材料尚不足以概括原有问题。",
+        "optimization": "原始条目描述的改动为「修复未知行为」。",
+        "effects_and_limits": "现有材料尚不足以确认效果和适用边界。",
+        "source_links": [
+          {
+            "label": "Ascend #102",
+            "url": "https://github.com/vllm-project/vllm-ascend/pull/102"
+          }
+        ],
+        "diagram_nodes": [
+          "scheduling"
+        ],
+        "location_basis": "default_scheduling"
+      },
+      "needs_review": true
+    }
+  ]
+}

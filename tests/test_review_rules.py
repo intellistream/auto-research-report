@@ -12,6 +12,8 @@ from sage_vllm_daily.review import ReportProfile, extract_numbers, rule_review
 from sage_vllm_daily.review.loop import CompositeReviewer
 from sage_vllm_daily.review.rules import (
     _CONDITIONS,
+    _number_supported,
+    _table_cells,
     condition_absence_confirmed,
     condition_is_undisclosed,
 )
@@ -40,6 +42,32 @@ def missing_condition(card, name, *, full=True):
     )
     card.sources[0].scope = "full_text" if full else "selected_excerpt"
     return card
+
+
+def test_explicit_paper_rate_headers_keep_units_and_split_dual_references():
+    table = (
+        "Table 6\nTable 6: Training and inference rates.\n"
+        "Size | Training (K tokens/s) [colspan=2] | Inference (tokens/s) [colspan=2]\n"
+        "Size | Baseline | Proposed | Baseline/window | Proposed\n"
+        "2.8B | 396 | 295 ×74.5% | 151/164 | 133 ×87.9%/81.1%\n"
+    )
+    matched = {
+        (cell.value, cell.unit)
+        for row in _table_cells(table, ReportProfile())
+        for _, cell, _ in row
+        if cell.unit == "tok/s"
+    }
+    assert matched == {(151, "tok/s"), (164, "tok/s"), (133, "tok/s")}
+
+
+def test_latexml_zero_width_separator_preserves_original_compression_unit():
+    source = "The two codecs share a compression ratio of 64\u200bx."
+    original = extract_numbers(source)[0]
+    assert original.raw == "64\u200bx" and original.unit == "x"
+    claim = "两个方法都以 64x 压缩比运行。"
+    number = extract_numbers(claim)[0]
+    assert _number_supported(number, claim, [source], ReportProfile())
+    assert not _number_supported(number, claim, [source.replace("64", "32")], ReportProfile())
 
 
 @pytest.mark.parametrize("name", list(_CONDITIONS))
@@ -245,6 +273,28 @@ def test_extract_numbers_table(text, expected):
     assert extract_numbers(text) == found
 
 
+@pytest.mark.parametrize("unit", [r"$\times$", r"$\\times$", r"\times", r"\times$"])
+def test_latex_multiplier_keeps_unit_value_and_original_offsets(unit):
+    text = "Measured speedup 2.6" + unit
+    (number,) = extract_numbers(text)
+    assert (number.value, number.unit) == (Decimal("2.6"), "x")
+    assert text[number.start : number.end].strip() == number.raw
+
+
+def test_latex_ratio_source_supports_only_its_own_value_and_unit():
+    from sage_vllm_daily.review.rules import _number_supported
+
+    source = r"The measured attention-kernel speedup is 2.0$\times$."
+    for claim, supported in [
+        ("Kernel speedup 2.0×", True),
+        ("Kernel speedup 2.6×", False),
+        ("Kernel speedup -2.0×", False),
+        ("Kernel speedup 2.0%", False),
+    ]:
+        (number,) = extract_numbers(claim)
+        assert _number_supported(number, claim, [source], ReportProfile()) is supported
+
+
 @pytest.mark.parametrize(
     ("filename", "kind", "severity"),
     [
@@ -304,6 +354,41 @@ def test_missing_item_never_falls_back_to_snapshot(card):
 def test_numbers_and_units(card, claim, supported):
     effect(card, claim)
     assert bool(issues_of(card, "number_mismatch")) is not supported
+
+
+def test_cache_counter_does_not_inherit_latency_from_another_clause(card):
+    evidence(
+        card,
+        "Hardware: GB200. Model: DeepSeek-V4. Workload: replay. "
+        "CPU tier: 32 GiB. Load counter: 1.31 GB. p50 latency: 0.490 s.",
+    )
+    no_measurements(card)
+    claim = (
+        "DeepSeek-V4 重放负载，默认（逐出）时 CPU 缓存为 32 GiB，加载量 1.31 GB，p50 延迟 0.490 s。"
+    )
+    effect(card, claim)
+    assert not issues_of(card, "number_mismatch")
+    assert not issues_of(card, "condition_missing")
+
+    effect(card, claim.replace("1.31 GB", "1.30 GB"))
+    assert any("1.30 GB" in issue.claim for issue in issues_of(card, "number_mismatch"))
+    effect(card, claim.replace("默认（逐出）时", "默认"))
+    assert any("baseline" in issue.claim for issue in issues_of(card, "condition_missing"))
+
+
+def test_zero_byte_counter_is_bound_to_its_own_table_row(card):
+    evidence(
+        card,
+        "| replay | default | retained |\n|---|---|---|\n"
+        "| `kv_offload_load_bytes_total` | 0 | **1.31 GB** |\n"
+        "| `kv_offload_store_bytes_total` | 2 GB | 3 GB |",
+    )
+    no_measurements(card)
+    claim = "`kv_offload_load_bytes_total` 为 0 → 1.31 GB。"
+    effect(card, claim)
+    assert not issues_of(card, "number_mismatch")
+    effect(card, claim.replace("_load_", "_store_"))
+    assert any("[0]" in issue.claim for issue in issues_of(card, "number_mismatch"))
 
 
 @pytest.mark.parametrize(
@@ -587,6 +672,138 @@ def test_legacy_card_uses_quotes_to_select_items(card, snapshot):
     assert {"overclaim", "number_mismatch"} <= kinds
 
 
+@pytest.mark.parametrize(
+    ("setup", "claim", "missing_model"),
+    (
+        ("Microbenchmark, hidden=5120, BF16.", "算子微基准的耗时从 40 降至 30 毫秒。", False),
+        ("Microbenchmark, tensor shape: 64x128.", "算子微基准的耗时从 40 降至 30 毫秒。", False),
+        (
+            "## Changes\nDeepSeek uses this operator.\n\n## Validation\nMicrobenchmark, hidden=5120.",
+            "算子微基准的耗时从 40 降至 30 毫秒。",
+            False,
+        ),
+        (
+            "Microbenchmark, hidden=5120, BF16.\n\nModel: Qwen3.",
+            "算子微基准的耗时从 40 降至 30 毫秒。",
+            True,
+        ),
+        (
+            "Microbenchmark, hidden=5120, BF16.",
+            "算子微基准的端到端服务时延从 40 降至 30 毫秒。",
+            True,
+        ),
+    ),
+)
+def test_legacy_review_checks_model_condition_at_the_measured_scope(
+    snapshot, setup, claim, missing_model
+):
+    raw = setup + "\n\nOn H100, baseline operator latency was 40 ms and optimized was 30 ms."
+    event = snapshot.events[0].model_copy(update={"body": raw})
+    legacy = EvidenceCard(
+        event=event,
+        analysis=Analysis(
+            relevant=True,
+            category="kernel",
+            problem="旧算子多次读写显存。",
+            mechanism="把相邻算子融合成一次读写。",
+            evidence_level="microbenchmark",
+            performance_summary=claim,
+            limitations=["Hardware: H100; workload: fixed shape; baseline: old operator."],
+            evidence_quotes=[raw],
+        ),
+        analysis_source="fixture",
+        evidence_items=[
+            EvidenceItem(
+                item_id="body",
+                source_type="pr_body",
+                locator=str(event.url),
+                text=raw,
+                retrieved_at=event.observed_at,
+                retrieved_round=0,
+            )
+        ],
+    )
+    issues = issues_of(legacy, "condition_missing")
+    assert any(issue.claim.endswith("model") for issue in issues) == missing_model
+
+
+@pytest.mark.parametrize(
+    "setup,level,claim,missing_model",
+    [
+        (
+            "We ablate non-causal FP16 with fixed parameters "
+            "{batch,seqlen,nheads,hdim}={4,8448,16,128}. Time: 3.538 ms.",
+            "microbenchmark",
+            "耗时为 3.538 ms。",
+            False,
+        ),
+        (
+            "We measure runtime for head dimension 64 or 128. Time: 3.538 ms.",
+            "microbenchmark",
+            "耗时为 3.538 ms。",
+            False,
+        ),
+        (
+            "We measure runtime for head dimension 64. Time: 3.538 ms.",
+            "end_to_end",
+            "耗时为 3.538 ms。",
+            True,
+        ),
+        (
+            "We measure runtime for head dimension 64. Time: 3.538 ms.",
+            "microbenchmark",
+            "端到端服务时延为 3.538 ms。",
+            True,
+        ),
+        (
+            "We measure runtime. Time: 3.538 ms.",
+            "microbenchmark",
+            "耗时为 3.538 ms。",
+            True,
+        ),
+        (
+            "We plan to measure runtime for head dimension 64.",
+            "microbenchmark",
+            "耗时为 3.538 ms。",
+            True,
+        ),
+    ],
+)
+def test_operator_scope_in_limitations_uses_measured_inputs_without_requiring_a_full_model(
+    snapshot, setup, level, claim, missing_model
+):
+    event = snapshot.events[0]
+    card = EvidenceCard(
+        event=event,
+        analysis=Analysis(
+            relevant=True,
+            category="kernel",
+            problem="注意力反复读写显存。",
+            mechanism="重叠矩阵计算和数据搬运。",
+            evidence_level=level,
+            performance_summary=claim,
+            limitations=[
+                "实验为注意力算子级 microbenchmark，未提供完整模型或服务级端到端吞吐、时延或 SLO 结果。",
+                "Hardware: H100; workload: fixed shape; baseline: old attention operator.",
+            ],
+            evidence_quotes=[setup],
+        ),
+        analysis_source="fixture",
+        evidence_items=[
+            EvidenceItem(
+                item_id="setup",
+                source_type="arxiv_section",
+                locator="https://arxiv.org/html/2407.08608v2#S4.SS2",
+                text=setup,
+                retrieved_at=event.observed_at,
+                retrieved_round=0,
+            )
+        ],
+    )
+    issues = issues_of(card, "condition_missing")
+    assert any(issue.claim.endswith("model") for issue in issues) is missing_model
+
+
 def test_legacy_card_cannot_use_diff_alone_as_performance_evidence(card, snapshot):
     raw = "@@ -1 +1 @@\n-old_path()\n+fast_path()\n# benchmark reports 20%"
     legacy = EvidenceCard(
@@ -792,6 +1009,62 @@ def test_table_header_is_column_specific(card, unit, bad):
     assert bool(issues_of(card, "number_mismatch")) == bad
 
 
+@pytest.mark.parametrize(
+    ("claim", "supported"),
+    [
+        ("TTFT 从 1,150 ms 降至 956 ms，p99 从 3,807 ms 降至 3,696 ms。", True),
+        ("TPOT 从 34.91 ms 降至 32.66 ms。", True),
+        ("输出吞吐从 140.06 tok/s 升至 148.23 tok/s。", True),
+        ("TPOT 从 34.91 us 降至 32.66 us。", False),
+        ("TTFT 从 34.91 ms 降至 32.66 ms。", False),
+        ("输出吞吐从 140.06 req/s 升至 148.23 req/s。", False),
+    ],
+)
+def test_table_values_bind_to_their_metric_row(card, claim, supported):
+    evidence(
+        card,
+        (
+            "vllm bench serve.\n\n"
+            "| Setup | Metric | Base | This PR |\n"
+            "| --- | --- | --- | --- |\n"
+            "| short | TTFT mean / p99 (ms) | 1,150 / 3,807 | 956 / 3,696 |\n"
+            "| long | Mean TPOT (ms) | 34.91 | 32.66 |\n"
+            "| long | Output token throughput (tok/s) | 140.06 | 148.23 (+5.8%) |"
+        ),
+    )
+    no_measurements(card)
+    effect(card, claim)
+    assert bool(issues_of(card, "number_mismatch")) is not supported
+
+
+@pytest.mark.parametrize(("unit", "bad"), [("ms", False), ("us", True)])
+def test_measurement_quote_keeps_units_from_the_metric_row(card, unit, bad):
+    evidence(
+        card, "| Metric | Before | After |\n| --- | --- | --- |\n| TPOT (ms) | 34.91 | 32.66 |"
+    )
+    card.evidence[0].quote = "34.91 | 32.66"
+    effect(card, "报告逐词元耗时的局部对照。")
+    m = card.measurements[0]
+    m.metric, m.unit, m.baseline, m.optimized = "TPOT", unit, Decimal("34.91"), Decimal("32.66")
+    assert bool(issues_of(card, "number_mismatch")) == bad
+
+
+def test_serving_benchmark_does_not_apply_to_a_later_microbenchmark(card):
+    source = (
+        "Hardware: H100. Model: Qwen3. Workload: fixed batch.\n\n"
+        "An earlier test used vllm bench serve.\n\n"
+        "## Kernel microbenchmark\n\n"
+        "| Metric | Before | After |\n| --- | --- | --- |\n"
+        "| TPOT (ms) | 34.91 | 32.66 |"
+    )
+    evidence(card, source)
+    no_measurements(card)
+    effect(card, "TPOT 从 34.91 ms 降至 32.66 ms。")
+    assert any("服务级结论" in issue.claim for issue in issues_of(card, "overclaim"))
+    evidence(card, source.replace("## Kernel microbenchmark", "## Serving results"))
+    assert not any("服务级结论" in issue.claim for issue in issues_of(card, "overclaim"))
+
+
 def test_missing_table_header_cannot_borrow_another_source(card):
     evidence(card, "Latency (ms)\n100 | 80")
     card.evidence[0].quote = "100 | 80"
@@ -964,6 +1237,158 @@ def test_legacy_table_header_supplies_only_its_own_unit():
         assert _number_supported(number, text, [source], profile) is expected
 
 
+def test_device_capacity_keeps_its_metric_inside_a_latency_claim(card):
+    source = "Each node has 8 NVIDIA SXM A100-80GB GPUs connected with NVLINK."
+    evidence(card, source)
+    no_measurements(card)
+    effect(card, "在 A100-80GB 上，系统使请求满足时延约束。")
+    assert not issues_of(card, "number_mismatch")
+    for unsupported in ("A100-96GB", "A100-80ms", "A100 -80GB", "A100-80GB/s"):
+        effect(card, f"在 {unsupported} 上，系统使请求满足时延约束。")
+        assert issues_of(card, "number_mismatch"), unsupported
+
+
+@pytest.mark.parametrize("mask_options", ["without / with", "with/without"])
+def test_spaced_gpu_capacity_is_supported_in_benchmark_condition_alternatives(card, mask_options):
+    source = (
+        "We measure runtime on an H100 80GB SXM5 GPU for different settings "
+        f"({mask_options} causal mask, head dimension 64 or 128)."
+    )
+    evidence(card, source)
+    no_measurements(card)
+    effect(card, "在 H100 80GB SXM5 GPU 上，系统使请求满足时延约束。")
+    assert not issues_of(card, "number_mismatch")
+    for unsupported in ("H100 96GB", "H100 -80GB", "H100 80ms", "H100 80GB/s"):
+        effect(card, f"在 {unsupported} SXM5 GPU 上，系统使请求满足时延约束。")
+        assert issues_of(card, "number_mismatch"), unsupported
+    effect(card, "p99 latency 80GB。")
+    assert issues_of(card, "number_mismatch")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Without evidence, runtime improved by 2.0x.",
+        "No measurements on H100 80GB GPUs.",
+        "We did not measure runtime with/without causal mask.",
+    ],
+)
+def test_condition_alternatives_do_not_erase_real_measurement_denials(text):
+    from sage_vllm_daily.review.rules import _negated
+
+    assert _negated(text)
+
+
+def test_arxiv_multilevel_header_preserves_request_rate_column_units():
+    from sage_vllm_daily.review.rules import _number_supported
+
+    # DistServe Table 2: the first header spans two rows, while each system
+    # spans its real-system and simulator columns. Rates are input conditions.
+    source = (
+        "Table 2: Comparison of SLO attainment reported by simulator and real system.\n"
+        "Rate (req/s) [rowspan=2] | vLLM [colspan=2] | DistServe-Low [colspan=2]\n"
+        "Real System | Simulator | Real System | Simulator\n"
+        "2.0 | 52.8% | 51.0% | 99.3% | 99.3%\n"
+        "4.0 | 23.6% | 24.1% | 70.0% | 68.9%\n"
+        "Another table\nKey | Value\nother | 8.0"
+    )
+    for literal, expected in [
+        ("2.0 req/s", True),
+        ("4.0 req/s", True),
+        ("-2.0 req/s", False),
+        ("2.25 req/s", False),
+        ("52.8 req/s", False),
+        ("2.0 ms", False),
+        ("2.0 tokens/s", False),
+        ("8.0 req/s", False),
+    ]:
+        (number,) = extract_numbers(literal)
+        assert _number_supported(number, literal, [source], ReportProfile()) is expected
+
+
+def test_spanned_header_never_borrows_a_neighbouring_columns_unit():
+    from sage_vllm_daily.review.rules import _number_supported
+
+    source = (
+        "Rate (req/s) [rowspan=2] | Measurements [colspan=2]\n"
+        "Latency (ms) | Memory (GB)\n"
+        "2.0 | 52.8 | 51.0"
+    )
+    for literal, expected in [
+        ("2.0 req/s", True),
+        ("Latency 52.8 ms", True),
+        ("Memory 51.0 GB", True),
+        ("Latency 51.0 ms", False),
+        ("Memory 52.8 GB", False),
+        ("2.0 ms", False),
+    ]:
+        (number,) = extract_numbers(literal)
+        assert _number_supported(number, literal, [source], ReportProfile()) is expected
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["complete", "partial", "different_value", "other_document", "uncited", "caption_only"],
+)
+def test_legacy_cited_section_recovers_only_its_complete_same_document_table(snapshot, variant):
+    rows = (
+        "Rate (req/s) [rowspan=2] | vLLM [colspan=2] | DistServe-Low [colspan=2]\n"
+        "Real System | Simulator | Real System | Simulator\n"
+        "2.0 | 52.8% | 51.0% | 99.3% | 99.3%\n"
+        "4.0 | 23.6% | 24.1% | 70.0% | 68.9%"
+    )
+    flat = (
+        "Rate (req/s) vLLM DistServe-Low Real System Simulator Real System Simulator "
+        "2.0 52.8% 51.0% 99.3% 99.3% 4.0 23.6% 24.1% 70.0% 68.9%"
+    )
+    if variant == "partial":
+        flat = flat.split(" 4.0")[0]
+    if variant == "different_value":
+        flat = flat.replace("2.0", "2.5")
+    source = "6.3 Latency Breakdown. " + flat + ". Table 2: SLO attainment."
+    event = snapshot.events[0]
+    url = "https://arxiv.org/html/2401.09670v3"
+    section = EvidenceItem(
+        item_id="section",
+        source_type="arxiv_section",
+        locator=url + "#S6.SS3",
+        text=source,
+        retrieved_at=event.observed_at,
+        retrieved_round=0,
+    )
+    table = section.model_copy(
+        update={
+            "item_id": "table",
+            "source_type": "arxiv_table",
+            "locator": (url + "-other" if variant == "other_document" else url) + "#T2",
+            "text": "Table caption: throughput 99 req/s.\n" + rows,
+        }
+    )
+    abstract = section.model_copy(
+        update={"item_id": "abstract", "source_type": "arxiv_abstract", "text": "Study."}
+    )
+    card = EvidenceCard(
+        event=event,
+        analysis=Analysis(
+            relevant=True,
+            category="scheduling",
+            problem="请求不能满足服务时延要求。",
+            mechanism="分离预填充与解码。",
+            evidence_level="end_to_end",
+            performance_summary=(
+                "吞吐 99 req/s。"
+                if variant == "caption_only"
+                else "在 2.0 req/s 时，SLO 达成率为 52.8%；在 4.0 req/s 时为 23.6%。"
+            ),
+            limitations=["其他负载需要验证。"],
+            evidence_quotes=["Study." if variant == "uncited" else source],
+        ),
+        analysis_source="fixture",
+        evidence_items=[section, table, abstract],
+    )
+    assert bool(issues_of(card, "number_mismatch")) is (variant != "complete")
+
+
 def test_unicode_minus_retains_sign_and_original_offsets():
     text = "Latency change −10.3%"
     n = extract_numbers(text)[0]
@@ -1012,3 +1437,28 @@ def test_latency_label_gap_does_not_become_false_number_mismatch(card):
     assert any(
         i.issue_type == "number_mismatch" for i in rule_review(card, profile=ReportProfile())
     )
+
+
+def test_table_rate_inherits_only_explicit_throughput_label_for_comparison_arms():
+    from sage_vllm_daily.review.rules import _number_supported, extract_numbers
+
+    source = (
+        "**Prefill-only throughput** (total tokens/s; mean of 3 reps).\n"
+        "Measured on one engine after warm-up.\n\n"
+        "| Method | main | this PR | step time saved |\n"
+        "|---|---|---|---|\n"
+        "| EAGLE3 | 33,834 | 34,473 | 0.3 ms |\n\n"
+        "| Method | main | this PR |\n"
+        "|---|---|---|\n"
+        "| Test | 12,345 | 23,456 |\n"
+    )
+    for literal, expected in (
+        ("33,834 tokens/s", True),
+        ("34,473 tokens/s", True),
+        ("34,473 req/s", False),
+        ("0.3 tokens/s", False),
+        ("23,456 tokens/s", False),
+    ):
+        sentence = "吞吐 " + literal
+        (number,) = extract_numbers(sentence)
+        assert _number_supported(number, sentence, [source], ReportProfile()) is expected

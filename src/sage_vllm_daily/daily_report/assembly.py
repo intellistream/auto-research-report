@@ -20,6 +20,8 @@ CHAPTERS = {
 }
 NODE_CHAPTER = {k: k for k in CHAPTERS if k != "papers"}
 PREFIX = {"ascend": "A", "upstream": "V", "paper": "P"}
+GROUP_FALLBACK_INTRO = "本章组稿生成待核查，以下按原卡片保留本次已收录条目。"
+GROUP_FALLBACK_TITLE = "已收录更新（分组待核查）"
 
 
 class ReportCheckFailed(ValueError):
@@ -86,7 +88,7 @@ def prose_payload(content):
     return {k: getattr(content, k) for k in ("problem", "optimization", "effects_and_limits")}
 
 
-def assemble(batch, generator, *, checkpoint=None):
+def assemble(batch, generator, *, checkpoint=None, reader_mode=False, summary_methods=None):
     from sage_vllm_daily.daily_report.titles import prepare_batch
 
     batch = prepare_batch(batch, getattr(generator, "polish_title", None))
@@ -149,22 +151,32 @@ def assemble(batch, generator, *, checkpoint=None):
         chapters.append(DailyChapter(key=key, title=title, groups=rendered_groups, intro=intro))
     entries = [e for chapter in chapters for group in chapter.groups for e in group.entries]
     summary = ""
-    if any(not e.card.needs_review for e in entries):
+    if entries:
         if checkpoint:
             checkpoint("phase", "summary")
-        summary = generator.summarize(
-            [
-                {
-                    "chapter": chapter.title,
-                    "title": e.card.content.title_zh,
-                    **prose_payload(e.card.content),
-                }
-                for chapter in chapters
-                for group in chapter.groups
-                for e in group.entries
-                if not e.card.needs_review
-            ]
+        inputs = [
+            {
+                "chapter": chapter.title,
+                "title": e.card.content.title_zh,
+                **prose_payload(e.card.content),
+                **((summary_methods or {}).get(e.card.card_id, {}) if reader_mode else {}),
+            }
+            for chapter in chapters
+            for group in chapter.groups
+            for e in group.entries
+        ]
+        summarize = (
+            getattr(generator, "summarize_reader", generator.summarize)
+            if reader_mode
+            else generator.summarize
         )
+        summary = summarize(inputs)
+        from sage_vllm_daily.daily_report.reader import PLACEHOLDER, compact_overview_source
+
+        if not summary or PLACEHOLDER.search(summary):
+            if getattr(generator, "reader_projection", False):
+                raise ReportCheckFailed("reader_summary_unconfirmed", {})
+            summary = compact_overview_source(inputs)
         validate_summary(summary)
         if checkpoint:
             checkpoint("summary", summary)
@@ -210,11 +222,9 @@ def validate_report(report, cards):
         card = entry.card
         if card != originals[card.card_id] or chapter.key != card.content.chapter:
             raise ValueError("original text, sources, or chapter changed")
-        expected_nodes = (
-            [] if card.needs_review or card.source_type == "paper" else [card.content.chapter]
-        )
+        expected_nodes = [] if card.source_type == "paper" else [card.content.chapter]
         if card.content.diagram_nodes != expected_nodes:
-            raise ValueError("current report requires a unique verified diagram location")
+            raise ValueError("current report requires a unique chapter diagram location")
         if card.content.title_status is None or card.content.original_title is None:
             raise ValueError("current report requires explicit title completion status")
         prefix = PREFIX[card.source_type]
@@ -231,7 +241,7 @@ def validate_report(report, cards):
             validate_intro(chapter.intro)
         elif chapter.intro:
             raise ValueError("empty chapter must not invent an introduction")
-    if any(not card.needs_review for card in cards):
+    if cards:
         validate_summary(report.summary)
     elif report.summary:
         raise ValueError("empty report must not invent a summary")

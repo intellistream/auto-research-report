@@ -15,6 +15,7 @@ from pydantic import Field, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 
 from sage_vllm_daily.agents import AgentHarness, Budget, HarnessError, LLMClient
+from sage_vllm_daily.agents.paper_policy import PAPER_RELEVANCE_POLICY
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.schemas import (
     ClaimCheck,
@@ -24,6 +25,7 @@ from sage_vllm_daily.schemas import (
     NonEmptyText,
     ReviewIssue,
     ReviewVerdict,
+    is_paper_source,
 )
 
 Card = EvidenceCard | EvidenceCardV2
@@ -384,6 +386,7 @@ class LLMReviewer:
         max_retries: int = 1,
         max_units_per_group: int = 6,
         check_positive_relevance: bool = False,
+        compact_legacy_groups: bool = False,
     ):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
@@ -394,6 +397,7 @@ class LLMReviewer:
         self.max_retries = max_retries
         self.max_units_per_group = max_units_per_group
         self.check_positive_relevance = check_positive_relevance
+        self.compact_legacy_groups = compact_legacy_groups
 
     def review(self, card: Card, *, budget: Budget) -> ReviewVerdict:
         if not isinstance(card, (EvidenceCard, EvidenceCardV2)):
@@ -413,27 +417,37 @@ class LLMReviewer:
         issues = []
         reasons = []
         groups = _groups(payload["units"], self.max_units_per_group)
+        compact_legacy = (
+            self.compact_legacy_groups and isinstance(card, EvidenceCard) and card.analysis.relevant
+        )
+        if compact_legacy:
+            # The three legacy prose fields share the same evidence payload. Keep
+            # each unit independently checked while avoiding a source resend per field.
+            units = payload["units"]
+            size = self.max_units_per_group
+            groups = [
+                (f"F{offset // size + 1}", units[offset : offset + size])
+                for offset in range(0, len(units), size)
+            ]
         analysis = card.analysis if isinstance(card, EvidenceCard) else card
         if self.check_positive_relevance and analysis.relevant:
-            groups.insert(
-                0,
-                (
-                    "R1",
-                    [
-                        {
-                            "unit_id": "relevance",
-                            "field": "relevance",
-                            "content": {
-                                "relevant": True,
-                                "relevance_reason": analysis.relevance_reason,
-                            },
-                        }
-                    ],
-                ),
-            )
+            relevance = {
+                "unit_id": "relevance",
+                "field": "relevance",
+                "content": {"relevant": True, "relevance_reason": analysis.relevance_reason},
+            }
+            if compact_legacy:
+                group, first = groups[0]
+                groups[0] = (group, [relevance, *first])
+            else:
+                groups.insert(0, ("R1", [relevance]))
         for group, units in groups:
             group_input = {**payload, "units": units} if group == "R1" else payload
             group_system = system + f"\nReview group {group}: cover only the supplied units."
+            if is_paper_source(card) and any(unit["unit_id"] == "relevance" for unit in units):
+                group_system += "\nPaper relevance policy (apply to the relevance unit):\n" + (
+                    PAPER_RELEVANCE_POLICY
+                )
             group_client = copy(self.client)
             group_client.trace = _GroupTrace(self.client.trace, group)
             harness = AgentHarness(group_client, max_retries=0)
@@ -535,7 +549,7 @@ class LLMReviewer:
                     )
                     if problem.target == "human":
                         reasons.append(problem.reason)
-            if group == "R1" and issues:
+            if any(issue.field == "relevance" for issue in issues):
                 break
         return ReviewVerdict(
             card_id=card.card_id,

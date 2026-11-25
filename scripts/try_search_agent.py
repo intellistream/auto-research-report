@@ -1,7 +1,7 @@
 """Manual one-PR lookup; uses the network and is never run by CI.
 
-Set LONGCAT_API_KEY in the environment (never on the command line), then run:
-    python scripts/try_search_agent.py --repo vllm-project/vllm --number 63444
+Set OPENCODE_GO_API_KEY in the environment (never on the command line), then run:
+    python scripts/try_search_agent.py --backend opencode-go --repo vllm-project/vllm --number 63444
 Use --as-of with an aware ISO timestamp to test historical evidence filtering.
 """
 
@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from sage_vllm_daily.agents import Budget, HarnessError, Trace  # noqa: E402
 from sage_vllm_daily.agents.search import SearchAgent  # noqa: E402
-from sage_vllm_daily.config import ModelConfig, personal_api_key  # noqa: E402
+from sage_vllm_daily.config import BACKENDS, ModelConfig, personal_api_key  # noqa: E402
 from sage_vllm_daily.lookup.github import REPOSITORIES, GitHubEvidenceError  # noqa: E402
 from sage_vllm_daily.schemas import Analysis, EvidenceCard, RawEvent, ReviewIssue  # noqa: E402
 
@@ -31,7 +31,7 @@ def main() -> int:
     parser.add_argument("--as-of", type=datetime.fromisoformat)
     parser.add_argument("--max-tool-calls", type=int, default=3)
     parser.add_argument("--max-tokens", type=int, default=16384)
-    parser.add_argument("--backend", choices=["longcat", "a100", "a6000"])
+    parser.add_argument("--backend", choices=tuple(BACKENDS))
     args = parser.parse_args()
     try:
         config = ModelConfig.from_env(args.backend)

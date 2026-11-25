@@ -31,7 +31,7 @@ class ReportProfile(BaseModel):
         default_factory=lambda: {
             "ttft": ("ttft", "time to first token", "首 token 时延", "首字时延"),
             "tpot": ("tpot", "time per output token", "每 token 时延"),
-            "latency": ("latency", "latencies", "时延", "延迟", "耗时"),
+            "latency": ("latency", "latencies", "e2el", "时延", "延迟", "耗时"),
             "throughput": ("throughput", "吞吐"),
             "memory": ("memory", "显存", "内存"),
             "kv_cache": ("kv cache", "kv 缓存", "历史计算结果缓存"),

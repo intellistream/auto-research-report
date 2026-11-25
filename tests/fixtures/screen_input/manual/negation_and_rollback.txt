@@ -1,0 +1,20 @@
+## What this PR does
+
+Adds a fused rotary-embedding kernel for decode so the two elementwise passes stop reading
+the query and key tensors twice per step.
+
+## Implementation
+
+The fused kernel applies the rotation in place on the register tile before the attention
+launch and writes the result back once. The previous path normalised the cos/sin table,
+copied q and k into a staging buffer, applied the rotation and copied the result out again.
+Fusing the two passes removes the staging buffer entirely and halves the traffic over q and
+k for small batches, which is where the decode step spends most of its time. The kernel is
+selected only when the head dimension is a multiple of eight and the dtype is fp16 or bf16.
+
+The fused path is not used for padded batches, where the two-pass loop still wins.
+
+## Limitations
+
+It falls back to the original two-pass loop on devices without the fused op, and the
+rotation table is recomputed when the rope scaling changes.

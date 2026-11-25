@@ -15,16 +15,18 @@ from decimal import Decimal
 from urllib.parse import urldefrag
 
 from sage_vllm_daily.review.profile import ReportProfile
-from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue
+from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, ReviewIssue, card_paper
 
 _VALUE = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"
+_LATEX_MULTIPLIER = r"(?:\$[ \t]*)?\\+times(?:[ \t]*\$)?"
 _UNIT = (
     r"tokens?\s*/\s*s|toks?\s*/\s*s|requests?\s*/\s*s|req\s*/\s*s|"
+    r"(?:词元|令牌|请求)\s*/\s*秒|"
     r"[kmgt]i?b\s*/\s*s|[numμµ]?s|毫秒|微秒|纳秒|秒|"
-    r"[kmgt]i?b|bytes?|%|％|倍|[x×]|qps|rps"
+    rf"[kmgt]i?b|bytes?|%|％|倍|{_LATEX_MULTIPLIER}|[x×]|qps|rps"
 )
 _NUMBER = re.compile(
-    rf"(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})\s*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
+    rf"(?<![a-zA-Z0-9_.])(?P<value>{_VALUE})[\s\u200b\u2060]*(?P<unit>{_UNIT})(?![a-zA-Z0-9_])"
     rf"|(?<![a-zA-Z0-9_.])(?P<bare>{_VALUE})(?![a-zA-Z0-9_.])",
     re.I,
 )
@@ -33,6 +35,7 @@ _TIME_RUNS = re.compile(
     r"[ \t]*(?P<unit>ns|us|μs|µs|ms|s|纳秒|微秒|毫秒|秒)(?![a-zA-Z0-9_])",
     re.I,
 )
+_BYTE_COUNTER = re.compile(r"\bkv_offload_(?:load|store)_bytes_total\b", re.I)
 _ALIASES = {
     "μs": "us",
     "µs": "us",
@@ -46,8 +49,11 @@ _ALIASES = {
     "token/s": "tok/s",
     "tokens/s": "tok/s",
     "toks/s": "tok/s",
+    "词元/秒": "tok/s",
+    "令牌/秒": "tok/s",
     "request/s": "req/s",
     "requests/s": "req/s",
+    "请求/秒": "req/s",
     "qps": "req/s",
     "rps": "req/s",
     "byte": "b",
@@ -87,6 +93,8 @@ class ExtractedNumber:
 
 def _unit_name(unit: str) -> str:
     unit = re.sub(r"\s+", "", unit).lower()
+    if re.fullmatch(_LATEX_MULTIPLIER, unit):
+        return "x"
     return _ALIASES.get(unit, unit)
 
 
@@ -132,6 +140,9 @@ def _sentences(text: str) -> list[str]:
 
 
 def _negated(text: str) -> bool:
+    # "without / with causal mask" enumerates benchmark configurations; it
+    # does not deny the measurement or the hardware described in that sentence.
+    text = re.sub(r"\b(?:without\s*/\s*with|with\s*/\s*without)\b", "with", text, flags=re.I)
     return bool(
         re.search(
             r"未(?:提供|给出|测量|测得|测试|验证|报告|证实|证明|知)|尚无|无(?:数据|实验|测量|收益)|"
@@ -151,13 +162,25 @@ def _assertions(text: str, profile: ReportProfile) -> list[str]:
         metrics = {_metric(part, profile) for part in clauses} - {None}
         if _negated(sentence) or len(metrics) > 1:
             result.extend(part.strip() for part in clauses if part.strip())
-        else:
-            result.append(sentence)
+            continue
+        if len(clauses) > 1:
+            # A later latency label cannot qualify a cache counter or a size
+            # in another clause. Keep same-unit comparisons together.
+            dimensions = {
+                frozenset(
+                    _canonical(n)[0] for n in extract_numbers(part) if n.unit not in {"", "%", "x"}
+                )
+                for part in clauses
+            } - {frozenset()}
+            if len(dimensions) > 1:
+                result.extend(part.strip() for part in clauses if part.strip())
+                continue
+        result.append(sentence)
     return result
 
 
 def _metric(text: str, profile: ReportProfile) -> str | None:
-    hits = []
+    hits = [(match.start(), match[0].lower()) for match in _BYTE_COUNTER.finditer(text)]
     for kind in ("latency", "throughput", "memory", "ttft", "tpot"):
         for alias in profile.glossary.get(kind, ()):
             for match in re.finditer(re.escape(alias), text, re.I):
@@ -166,6 +189,17 @@ def _metric(text: str, profile: ReportProfile) -> str | None:
 
 
 def _metric_at(text: str, number: ExtractedNumber, profile: ReportProfile) -> str | None:
+    # A capacity suffix (A100-80GB or H100 80GB) describes that device,
+    # even if the same sentence later discusses latency or throughput.
+    identifier = re.search(
+        r"\b[A-Za-z][A-Za-z0-9_]*\d[A-Za-z0-9_]*(?:-|[ \t]+)$", text[: number.start]
+    )
+    if (
+        _canonical(number)[0] == "bytes"
+        and identifier
+        and (identifier[0].endswith("-") or _has_condition(identifier[0], "hardware"))
+    ):
+        return "memory"
     return _metric(text[: number.start], profile) or _metric(text[number.end :], profile)
 
 
@@ -202,18 +236,117 @@ class _Pair:
     metric: str | None
 
 
+_TABLE_BASELINE = re.compile(r"main|base|baseline|before|old", re.I)
+_TABLE_PATCH = re.compile(r"after|patched|this PR|optimized|new", re.I)
+_TABLE_METRIC = re.compile(r"metric|measurement|指标|测量项", re.I)
+_STATISTIC_LIST = re.compile(
+    r"(?<![A-Za-z])(?:mean|avg|median|p\d{1,3})(?:\s*/\s*(?:mean|avg|median|p\d{1,3}))+(?![A-Za-z])",
+    re.I,
+)
+_CELL_DELTA = re.compile(r"\s+\([+-]?\d+(?:\.\d+)?\s*[%％]\)\s*$")
+_RATE_WITH_RATIO = re.compile(
+    rf"(?P<rate>{_VALUE})\s+[×x]\s*\d+(?:\.\d+)?\s*%(?:\s*/\s*\d+(?:\.\d+)?\s*%)?",
+    re.I,
+)
+_SCALED_RATE_HEADER = re.compile(r"(?<![\w.])[KMG]\s*(?:tokens?|toks?|requests?)\s*/\s*s\b", re.I)
+_HEADER_SPAN = re.compile(r"\s*\[((?:rowspan|colspan)=\d+(?:,\s*(?:rowspan|colspan)=\d+)*)\]\s*$")
+
+
+def _spanned_header(lines: list[str], start: int) -> tuple[list[str], int] | None:
+    """Expand explicit arXiv HTML header spans without guessing data-cell units."""
+    if not any(_HEADER_SPAN.search(cell) for cell in lines[start].split("|")):
+        return None
+    grid = {}
+    depth, width, row = 1, 0, 0
+    while row < depth:
+        if start + row >= len(lines) or "|" not in lines[start + row]:
+            return None
+        cells = [c.strip() for c in lines[start + row].strip().strip("|").split("|")]
+        column = 0
+        for cell in cells:
+            span = _HEADER_SPAN.search(cell)
+            label = cell[: span.start()].strip() if span else cell
+            numbers = extract_numbers(label)
+            if len(numbers) == 1 and numbers[0].raw == label:
+                return None  # A header span must not absorb numeric data rows.
+            sizes = dict(re.findall(r"(rowspan|colspan)=(\d+)", span[1])) if span else {}
+            height, length = int(sizes.get("rowspan", 1)), int(sizes.get("colspan", 1))
+            if not (1 <= height <= 8 and 1 <= length <= 128):
+                return None
+            while (row, column) in grid:
+                column += 1
+            if row and (column + length > width or row + height > depth):
+                return None
+            depth = max(depth, row + height)
+            for ri in range(row, row + height):
+                for ci in range(column, column + length):
+                    if (ri, ci) in grid:
+                        return None
+                    grid[ri, ci] = label
+            column += length
+        if not row:
+            width = column
+        if any((row, ci) not in grid for ci in range(width)):
+            return None
+        row += 1
+    return [
+        " ".join(dict.fromkeys(grid[ri, ci] for ri in range(depth) if grid[ri, ci]))
+        for ci in range(width)
+    ], depth
+
+
+def _row_measurement(header, cells, profile):
+    label = next(
+        (
+            cells[i]
+            for i, heading in enumerate(header)
+            if i < len(cells) and _TABLE_METRIC.fullmatch(heading.strip("`* "))
+        ),
+        "",
+    )
+    units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(label)}
+    metric = _metric(label, profile)
+    if metric is None and units in ({"tok/s"}, {"req/s"}):
+        metric = "throughput"
+    return metric, units, _STATISTIC_LIST.search(label)
+
+
 def _table_cells(text: str, profile: ReportProfile):
     """Literal cells with units from their own column, never a neighbouring one.
 
     Retain the complete row/header context for downstream semantic review. Blank
     lines in archived CRLF text are harmless; other text ends the table. No unit
-    is inferred from a card, and ambiguous/multivalue cells are left unresolved.
+    is inferred from a card. Explicit metric rows can bind their unit to the
+    baseline and patch cells, including a labelled list of latency statistics.
     """
     header = None
     caption = None
-    for line in text.replace("\r", "").splitlines():
+    throughput_unit = None
+    lines = text.replace("\r", "").splitlines()
+    skip = 0
+    for index, line in enumerate(lines):
+        if skip:
+            skip -= 1
+            continue
+        if header is not None and "|" not in line:
+            throughput_unit = None
+            if line.strip():
+                header = None
         if line.lstrip().startswith("#"):
             caption = None
+            throughput_unit = None
+        # Bind only an explicit rate in a bold table label such as
+        # "**Prefill-only throughput** (total tokens/s; mean of 3 reps)".
+        # Never inherit this hint into a later table or other metric column.
+        if re.match(r"\s*\*\*[^*]+\*\*", line) and "|" not in line:
+            throughput = re.match(r"\s*\*\*[^*]*\bthroughput\b[^*]*\*\*\s*\(([^)]*)\)", line, re.I)
+            rates = (
+                {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(throughput[1])}
+                & {"tok/s", "req/s"}
+                if throughput
+                else set()
+            )
+            throughput_unit = next(iter(rates)) if len(rates) == 1 else None
         declaration = re.search(
             r"\b(TTFT|TPOT|latency)\s+in\s+(seconds|milliseconds|microseconds|ms|us|s)\b",
             line,
@@ -235,12 +368,20 @@ def _table_cells(text: str, profile: ReportProfile):
         if all(re.fullmatch(r":?-+:?", c) for c in cells):
             continue
         if header is None:
-            header = cells
+            expanded = _spanned_header(lines, index)
+            if expanded:
+                header, count = expanded
+                skip = count - 1
+            else:
+                header = cells
             continue
         if len(cells) != len(header):
             header = None
+            throughput_unit = None
             continue
         row = []
+        byte_counter = _BYTE_COUNTER.fullmatch(cells[0].strip("`* "))
+        row_metric, row_units, statistics = _row_measurement(header, cells, profile)
         # An importtime table can declare its shared unit in the row-label
         # header. Only recognize its slash-separated lists of repeat runs.
         import_table = bool(
@@ -250,6 +391,19 @@ def _table_cells(text: str, profile: ReportProfile):
             cell = cell.strip("*")
             units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(header[column])}
             cell_metric = _metric(header[column], profile)
+            role = header[column].strip("`* ")
+            comparison = bool(_TABLE_BASELINE.fullmatch(role) or _TABLE_PATCH.fullmatch(role))
+            labelled_row = comparison and row_metric is not None and len(row_units) == 1
+            if labelled_row:
+                if units and units != row_units:
+                    continue
+                units = row_units
+                cell_metric = row_metric
+                cell = _CELL_DELTA.sub("", cell)
+            if byte_counter and column:
+                cell_metric = byte_counter[0].lower()
+                if not units and cell.strip() == "0":
+                    units = {"b"}
             if import_table and column and not units:
                 units = {
                     unit
@@ -263,11 +417,31 @@ def _table_cells(text: str, profile: ReportProfile):
             ):
                 cell_metric, caption_unit = caption
                 units = {caption_unit}
+            if (
+                not units
+                and throughput_unit
+                and re.fullmatch(r"main|this pr|before|after|baseline", header[column], re.I)
+            ):
+                cell_metric, units = "throughput", {throughput_unit}
+            # Some original HTML result tables print a through­put reading and
+            # its relative comparison in one cell. Only the former follows the
+            # explicit rate unit in the header. A scaled header (K tokens/s)
+            # cannot supply the unscaled rate unit to a bare data cell.
+            rate_column = units in ({"tok/s"}, {"req/s"})
+            if rate_column and _SCALED_RATE_HEADER.search(header[column]):
+                units = set()
+                rate_column = False
+            if rate_column and (rate := _RATE_WITH_RATIO.fullmatch(cell)):
+                cell = rate["rate"]
             values = (
                 [part.strip() for part in cell.split("/")]
-                if import_table and column
+                if (import_table and column)
+                or (labelled_row and statistics)
+                or (rate_column and re.fullmatch(rf"{_VALUE}(?:\s*/\s*{_VALUE})+", cell))
                 else [cell.strip()]
             )
+            if labelled_row and statistics and len(values) != statistics[0].count("/") + 1:
+                continue
             parsed = [extract_numbers(value) for value in values]
             if any(
                 len(numbers) != 1 or numbers[0].raw != value
@@ -320,8 +494,18 @@ def _pairs(text: str, profile: ReportProfile) -> list[_Pair]:
                 _Pair(before, after, _metric(prefix, profile) or _metric(sentence, profile))
             )
     for row in _table_cells(text, profile):
-        before = [(n, m) for h, n, m in row if re.search(r"\bbefore\b|\bbaseline\b", h, re.I)]
-        after = [(n, m) for h, n, m in row if re.search(r"\bafter\b|\bpatched\b", h, re.I)]
+        before = [
+            (n, m)
+            for h, n, m in row
+            if _TABLE_BASELINE.fullmatch(h.strip("`* "))
+            or re.search(r"\bbefore\b|\bbaseline\b", h, re.I)
+        ]
+        after = [
+            (n, m)
+            for h, n, m in row
+            if _TABLE_PATCH.fullmatch(h.strip("`* "))
+            or re.search(r"\bafter\b|\bpatched\b", h, re.I)
+        ]
         if len(before) == len(after) == 1:
             b, bm = before[0]
             a, am = after[0]
@@ -414,6 +598,24 @@ _HIGH_LEVEL = re.compile(
     r"end.to.end|端到端|服务吞吐|(?:serv(?:ing|ice)|request) throughput|(?<![a-z])(?:ttft|tpot)(?![a-z])|首字时延",
     re.I,
 )
+_SERVICE_BENCHMARK = re.compile(
+    r"\bvllm\s+bench\s+serve\b|\baiperf\s+profile\b|"
+    r"\b(?:e2e|end.to.end|serving|service)\s+benchmark\b",
+    re.I,
+)
+_MICRO_HEADING = re.compile(
+    r"(?im)^\s*(?:#{1,6}\s+|\*\*)[^\r\n]*(?:micro.?benchmark|kernel.benchmark|算子|微基准)"
+)
+_COMPONENT_BENCHMARK = re.compile(
+    r"\bmicro[- ]?benchmark\b|operator.level|微基准|算子级(?:测试|对照|测量)", re.I
+)
+_COMPONENT_INPUT = re.compile(
+    r"\b(?:hidden(?:[ _-]size)?|(?:input|tensor|matrix) shape|matrix dimensions|"
+    r"elements|vector length|head[ _-]dim(?:ension)?)\s*(?:[:=]|\d)|张量形状|隐藏维度|"
+    r"\{[^{}\n]*(?:shape|seqlen|nheads|hdim|head_dim)[^{}\n]*\}\s*=\s*\{[^{}\n]*\d",
+    re.I,
+)
+_MARKDOWN_TABLE = re.compile(r"(?:^[^\n]*\|[^\n]*\n?)+", re.M)
 _ASCEND = re.compile(r"ascend|(?<![a-z])npu(?![a-z])|昇腾|升腾|(?<!\d)910[abc]?(?!\d)", re.I)
 _CONDITIONS = {
     "hardware": r"hardware|硬件|cpu|gpu|npu|ascend|昇腾|accelerator|a100|h100|h200|b200|910|v100|a6000",
@@ -427,8 +629,30 @@ _CONDITIONS = {
         r"|\b(?!(?:the|a|an|this|that|so|our|its|each|every|no)\b)\w+\s+model\s*(?:[;；]|$)"
     ),
     "workload": r"workload|负载|batch|并发|concurrency|sequence|prompt|input.length|output.length|elements|tokens|shape|bs\s*=",
-    "baseline": r"baseline|基线|before|旧版本|原始|对照|相比|compared (?:with|to)",
+    "baseline": (
+        r"baseline|基线|before|旧版本|原始|对照|相比|compared (?:with|to)"
+        r"|默认[（(][^）)]+[）)]\s*(?:时|下)"
+    ),
 }
+_PAPER_QUALITY = re.compile(
+    r"准确率|正确率|困惑度|音质|重建质量|验证损失|accuracy|perplexity|validation loss|"
+    r"\bfad(?:clap)?\b|\bvisqol\b|\bsi-sdr\b",
+    re.I,
+)
+_PAPER_RUNTIME = re.compile(
+    r"吞吐|时延|延迟|加速|提速|速度|耗时|每秒|显存|运行时间|"
+    r"latency|throughput|speed|runtime|memory|tokens/s",
+    re.I,
+)
+_PAPER_WORKLOAD = re.compile(
+    r"数据集|评测集|评估集|评价集|基准测试集|词元|样本|推理步|\bdatasets?\b|\binference steps?\b",
+    re.I,
+)
+_TESTED_ARCHITECTURES = re.compile(
+    r"\b(?:untrained |pretrained )?models? with (?P<models>[A-Za-z][A-Za-z0-9+.-]*"
+    r"(?:/[A-Za-z][A-Za-z0-9+.-]*)?) architecture",
+    re.I,
+)
 
 
 def _has_condition(text: str, name: str) -> bool:
@@ -519,9 +743,13 @@ def _has_complete_sources(card: EvidenceCard | EvidenceCardV2) -> bool:
     qualify by themselves; a section may itself be a selected excerpt.
     """
     if isinstance(card, EvidenceCard):
+        body = getattr(card.event, "body", None)
+        if body is None:
+            # An arXiv abstract or selected HTML section is not the complete paper.
+            return False
         return any(
             item.source_type == "pr_body"
-            and item.text == card.event.body
+            and item.text == body
             and urldefrag(item.locator)[0] == urldefrag(str(card.event.url))[0]
             for item in card.evidence_items
         )
@@ -576,6 +804,21 @@ def _has_data(text: str, profile: ReportProfile, metric: str | None = None) -> b
     )
 
 
+def _service_table_has_data(text, profile, metric):
+    for match in _MARKDOWN_TABLE.finditer(text):
+        context = text[max(0, match.start() - 1600) : match.start()]
+        bench = next(reversed(list(_SERVICE_BENCHMARK.finditer(context))), None)
+        if not bench or _MICRO_HEADING.search(context[bench.end() :]):
+            continue
+        if any(
+            label is not None and _compatible(metric, label)
+            for row in _table_cells(match.group(), profile)
+            for _, _, label in row
+        ):
+            return True
+    return False
+
+
 def _low_level_evidence(text: str, profile: ReportProfile) -> bool:
     """A kernel launch in a mechanism is not the scope of the experiment."""
     return any(
@@ -587,6 +830,28 @@ def _low_level_evidence(text: str, profile: ReportProfile) -> bool:
             or re.search(r"benchmark|测量", sentence, re.I)
         )
         for sentence in _assertions(text, profile)
+    )
+
+
+def _standalone_component_benchmark(claim, texts, profile):
+    """A source with operator inputs can define a test without naming a model."""
+    if not _COMPONENT_BENCHMARK.search(claim) or any(
+        _HIGH_LEVEL.search(sentence) and not _negated(sentence)
+        for sentence in _assertions(claim, profile)
+    ):
+        return False
+    return any(
+        (
+            _COMPONENT_BENCHMARK.search(setup)
+            or re.search(r"\b(?:benchmark(?:ing|s)?|measur\w*|runtime|ablat\w*)\b", setup, re.I)
+            and _has_data(setup, profile)
+        )
+        and _COMPONENT_INPUT.search(setup)
+        and not _SERVICE_BENCHMARK.search(setup)
+        for text in texts
+        for section in re.split(r"(?m)^#{1,6}[ \t]+", text)
+        if not _has_condition(section, "model")
+        for setup in re.split(r"\r?\n[ \t]*\r?\n", section)
     )
 
 
@@ -638,6 +903,7 @@ def _table_number_supported(number, metric, excerpts, profile) -> bool:
             if found.unit:
                 continue
             units = set()
+            incompatible_row = False
             for line in context.splitlines():
                 # Inline units and headers elsewhere for a different metric do
                 # not supply units to this cell (e.g. kernel us vs token/s).
@@ -664,10 +930,18 @@ def _table_number_supported(number, metric, excerpts, profile) -> bool:
                                 break
                             cells = header.split("|")
                             if column < len(cells):
+                                role = cells[column].strip("`* ")
                                 labels = {
                                     _unit_name(m.group())
                                     for m in _UNIT_LABEL.finditer(cells[column])
                                 }
+                                if _TABLE_BASELINE.fullmatch(role) or _TABLE_PATCH.fullmatch(role):
+                                    row_metric, row_units, _ = _row_measurement(
+                                        cells, line.split("|"), profile
+                                    )
+                                    if row_metric is not None:
+                                        incompatible_row |= not _compatible(metric, row_metric)
+                                        labels.update(row_units)
                                 if labels:
                                     units.update(labels)
                                     break
@@ -678,7 +952,7 @@ def _table_number_supported(number, metric, excerpts, profile) -> bool:
                     ):
                         units.update(_unit_name(m.group()) for m in _UNIT_LABEL.finditer(previous))
             # Conflicting/ambiguous headers must not be resolved using the card.
-            if len(units) > 1:
+            if incompatible_row or len(units) > 1:
                 continue
             unit = next(iter(units), number.unit)
             if _equal(number, replace(found, unit=unit)):
@@ -691,6 +965,8 @@ def _unit_matches(metric: str | None, unit: str) -> bool:
         return True
     dimension = _SCALES.get(unit, (unit, None))[0]
     expected = {"latency": "time", "ttft": "time", "tpot": "time", "memory": "bytes"}.get(metric)
+    if metric and _BYTE_COUNTER.fullmatch(metric):
+        expected = "bytes"
     if expected is not None:
         return dimension == expected
     return metric != "throughput" or dimension in {"tok/s", "req/s", "bandwidth"}
@@ -764,7 +1040,7 @@ def performance_signal(text: str) -> str | None:
             if any(n.unit for n in numbers) or (numbers and _PERF_CONCLUSION.search(sentence)):
                 return sentence.strip()[:240]
     # Markdown tables put the metric/unit in the header and numbers in rows.
-    for match in re.finditer(r"(?:^[^\n]*\|[^\n]*\n?)+", text, re.M):
+    for match in _MARKDOWN_TABLE.finditer(text):
         table = match.group()
         rows = table.strip().splitlines()
         # Tables sometimes name only 'main' / 'This PR'; the immediately
@@ -925,7 +1201,39 @@ def rule_review(
             add("format", f"引用不属于声明的 source {span.source_id}：{span.quote}", "unsupported")
 
     def texts_for(ids):
-        return [items[key] for key in ids if key in items and key not in invalid_ids]
+        texts = [items[key] for key in ids if key in items and key not in invalid_ids]
+        if legacy:
+            # HTML sections flatten embedded tables. Recover only the layout
+            # whose COMPLETE header and data already occur in a cited section
+            # from the same document. No uncited caption or value is imported.
+            sections = [
+                item
+                for item in card.evidence_items
+                if item.item_id in ids
+                and item.item_id not in invalid_ids
+                and item.source_type == "arxiv_section"
+            ]
+            for item in card.evidence_items:
+                if item.source_type != "arxiv_table" or item.item_id in invalid_ids:
+                    continue
+                rows = [line for line in item.text.splitlines() if "|" in line]
+                if len(rows) < 2:
+                    continue
+                flat = " ".join(
+                    " ".join(
+                        _HEADER_SPAN.sub("", cell).strip()
+                        for cell in line.strip().strip("|").split("|")
+                    )
+                    for line in rows
+                )
+                flat = " ".join(flat.split())
+                if flat and any(
+                    urldefrag(section.locator)[0] == urldefrag(item.locator)[0]
+                    and flat in " ".join(section.text.split())
+                    for section in sections
+                ):
+                    texts.append("\n".join(rows))
+        return texts
 
     def valid_citations(ids):
         if not ids or any(key not in items or key in invalid_ids for key in ids):
@@ -973,7 +1281,65 @@ def rule_review(
             if import_time
             else []
         )
+        paper = card_paper(card) is not None
+        quality_only = paper and _PAPER_QUALITY.search(label) and not _PAPER_RUNTIME.search(label)
+        quality_models = {
+            model
+            for item in card.evidence_items
+            if quality_only
+            and item.source_type == "arxiv_table"
+            and _PAPER_QUALITY.search(item.text)
+            for line in item.text.splitlines()
+            if "|" in line
+            and (model := line.split("|", 1)[0].strip())
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]+", model)
+            and model.casefold()
+            not in {"model", "method", "name", "algorithm", "codec", "baseline"}
+        }
+        tested_architectures = (
+            {
+                model
+                for source in items.values()
+                for match in _TESTED_ARCHITECTURES.finditer(source)
+                for model in match["models"].split("/")
+            }
+            if paper
+            else set()
+        )
+
+        def has_condition(text, name):
+            if (
+                paper
+                and name == "workload"
+                and any(_PAPER_WORKLOAD.search(s) and not _negated(s) for s in _sentences(text))
+            ):
+                return True
+            if name == "baseline" and len(quality_models) > 1:
+                present_models = {
+                    model
+                    for model in quality_models
+                    if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(model)}(?![A-Za-z0-9_-])", text)
+                }
+                if len(present_models) > 1 and any(
+                    re.search(
+                        rf"(?:优于|低于|高于|落后于)\s*[（(“「]?{re.escape(model)}(?![A-Za-z0-9_-])",
+                        text,
+                    )
+                    for model in present_models
+                ):
+                    return True
+            if name == "model" and any(
+                re.search(rf"(?<![A-Za-z0-9_-]){re.escape(model)}(?![A-Za-z0-9_-])", text)
+                for model in quality_models | tested_architectures
+            ):
+                return True
+            return _has_condition(text, name)
+
         for name in _CONDITIONS:
+            if name == "hardware" and quality_only:
+                # Score comparisons need the same models/data and metric. A
+                # missing GPU SKU does not invalidate an accuracy comparison.
+                continue
             if import_commands and (
                 name == "model"
                 or (name == "workload" and any(command in written for command in import_commands))
@@ -990,11 +1356,21 @@ def rule_review(
             if (
                 name == "model"
                 and (measurement_level or level) == "microbenchmark"
-                and any(
-                    re.search(
-                        r"\bno model evaluation\b|\bmodel.free\b|不涉及模型|无需模型", text, re.I
+                and (
+                    (
+                        legacy
+                        and _standalone_component_benchmark(
+                            label + " " + " ".join(limitations), texts, profile
+                        )
                     )
-                    for text in texts
+                    or any(
+                        re.search(
+                            r"\bno model evaluation\b|\bmodel.free\b|不涉及模型|无需模型",
+                            text,
+                            re.I,
+                        )
+                        for text in texts
+                    )
                 )
             ):
                 continue
@@ -1029,11 +1405,11 @@ def rule_review(
                 present = _present(value) and any(
                     part.strip() and not _negated(part) for part in parts
                 )
-            if not present and not not_applicable and _has_condition(written, name):
+            if not present and not not_applicable and has_condition(written, name):
                 present = True
             if present:
                 continue
-            in_evidence = any(_has_condition(text, name) for text in items.values())
+            in_evidence = any(has_condition(text, name) for text in items.values())
             if condition_absence_confirmed(card, name):
                 disclosed = any(condition_is_undisclosed(t, name) for t in limitations)
                 add(
@@ -1054,7 +1430,11 @@ def rule_review(
                 "research" if in_evidence else "search",
                 None
                 if in_evidence
-                else f"PR diff 中 benchmark 脚本参数或论文实验设置：补查 {name}",
+                else (
+                    f"paper_tables paper_sections 主实验 benchmark 结果与实验设置：补查 {name}"
+                    if paper
+                    else f"PR diff 中 benchmark 脚本参数或论文实验设置：补查 {name}"
+                ),
             )
 
     for field, text, ids in claims:
@@ -1119,22 +1499,24 @@ def rule_review(
                             f"数字或单位无证据支持 [{number.raw}]：{sentence}",
                             "number_mismatch",
                         )
-            high_evidence = any(
-                _HIGH_LEVEL.search(s)
-                and not _negated(s)
-                and _compatible(_metric(sentence, profile), _metric(s, profile))
-                and _has_data(s, profile)
-                for t in texts
-                for s in _assertions(t, profile)
-            )
             denied_scope = any(_denies_scope(t, _metric(sentence, profile), profile) for t in texts)
-            if (
-                (low_level or denied_scope)
-                and not high_evidence
-                and _HIGH_LEVEL.search(sentence)
-                and not _negated(sentence)
-            ):
-                add(field, f"算子/微基准证据不能支持服务级结论：{sentence}", "overclaim", "major")
+            if (low_level or denied_scope) and _HIGH_LEVEL.search(sentence):
+                metric = _metric(sentence, profile)
+                high_evidence = any(
+                    _HIGH_LEVEL.search(s)
+                    and not _negated(s)
+                    and _compatible(metric, _metric(s, profile))
+                    and _has_data(s, profile)
+                    for t in texts
+                    for s in _assertions(t, profile)
+                ) or any(_service_table_has_data(t, profile, metric) for t in texts)
+                if not high_evidence:
+                    add(
+                        field,
+                        f"算子/微基准证据不能支持服务级结论：{sentence}",
+                        "overclaim",
+                        "major",
+                    )
             if _gain(sentence, profile):
                 if _ASCEND.search(sentence) and not any(
                     _ascend_experiment(t, profile) for t in texts

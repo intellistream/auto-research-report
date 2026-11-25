@@ -56,13 +56,13 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 | --- | --- | --- | --- |
 | [SnapshotSource](input/snapshot-source.md) | `SnapshotSource` | 读入快照 | 发送已解析的快照批次 |
 | [SelectDailyEvents](input/select-daily-events.md) | `SelectDailyEvents` | 筛选 · 去重 | 筛选当日事件、去重与数量检查 |
-| [SearchEvents](input/search-events.md) | `run --collection`，未入默认图 | 采集包 → 首次分析输入 | 用事件筛 PR、同批次每 PR 聚合一次、绑定版本并选择证据 |
+| [SearchEvents](input/search-events.md) | `run --collection`，未入兼容快照图 | 采集包 → 首次分析输入 | 用事件筛 PR/论文；PR 按工作聚合并绑定代码版本，论文绑定 arXiv 版本与摘要证据 |
 
 ## 事件分析与卡片生成
 
 | 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
 | --- | --- | --- | --- |
-| [AnalyzeEvents](analysis/analyze-events.md) | `AnalyzeEvents` | 首次分析 | 采集包按 PR、旧快照按事件完成首次分析 |
+| [AnalyzeEvents](analysis/analyze-events.md) | `AnalyzeEvents` | 首次分析 | 采集包按 PR/论文版本、旧快照按事件完成首次分析 |
 | [ExplodeCards](analysis/explode-cards.md) | `ExplodeCards` | 拆成单卡 | 拆为单卡消息，空批次也保留标记 |
 
 ## 卡片审查与修订

@@ -57,6 +57,389 @@ def legacy_input(*args, **kwargs):
     return production_input(*args, allow_legacy_analysis=True, **kwargs)
 
 
+def test_atomic_checkpoint_retries_a_transient_windows_sharing_error(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from sage_vllm_daily.orchestration.daily_report import write_json
+
+    target = tmp_path / "checkpoint.json"
+    target.write_text("{}", encoding="utf-8")
+    replace = Path.replace
+    attempts = []
+
+    def replace_after_reader_closes(path, destination):
+        attempts.append(destination)
+        if len(attempts) == 1:
+            error = PermissionError("sharing violation")
+            error.winerror = 32
+            raise error
+        return replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", replace_after_reader_closes)
+    write_json(target, {"verified": 3})
+    assert attempts == [target, target]
+    assert json.loads(target.read_bytes()) == {"verified": 3}
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from sage_vllm_daily.agents.harness import LLMClient
+    from sage_vllm_daily.config import ModelConfig
+    from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
+    from sage_vllm_daily.daily_report.reader import reader_source_hash
+    from sage_vllm_daily.daily_report.reader_delivery import bind_reader_review, review_passages
+    from sage_vllm_daily.retrieval.contracts import Window
+
+    source_text = "Only missing cache blocks are sent, and existing blocks are reused."
+    card.evidence_items[0].text = source_text
+    source = tmp_path / "cards.jsonl"
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "manifest.json").write_text("{}", encoding="utf-8")
+    collection = SimpleNamespace(
+        request=SimpleNamespace(
+            window=Window.for_day(DAY), sources=[SimpleNamespace(source_type="github")]
+        ),
+        records=[],
+        materials=[],
+    )
+    monkeypatch.setattr("sage_vllm_daily.retrieval.storage.replay_collection", lambda _: collection)
+    fields = {
+        "title_zh": "只传输缺失的缓存块",
+        "problem": "每轮会反复传输已经保存的缓存块。",
+        "optimization": "发送端只传输接收端缺失的缓存块。",
+        "effects_and_limits": "接收端可以直接复用已有缓存块。",
+    }
+
+    class ReaderGenerator(Generator):
+        reader_projection = reader_view = plain_chinese = True
+
+        def __init__(self):
+            super().__init__()
+            self.written = self.reviewed = 0
+            self.resumed_fields = None
+
+        def write_reader_entry(self, card_id, sources):
+            self.written += 1
+            return fields
+
+        def draft_reader_entry(self, card_id, sources, *, existing):
+            self.resumed_fields = existing
+            return {**existing, "optimization": fields["optimization"]}
+
+        def audit_reader_entry(self, card_id, draft, sources):
+            self.reviewed += 1
+            _, catalog = review_passages(sources)
+            receipt = bind_reader_review(
+                {
+                    "fields": {key: {"ok": True, "citations": ["p1"]} for key in fields},
+                    "key_facts": [
+                        {
+                            "kind": "result",
+                            "present": True,
+                            "fact": "接收端可以复用已有块。",
+                            "citations": ["p1"],
+                            "display_quote": fields["effects_and_limits"],
+                        }
+                    ],
+                },
+                fields,
+                sources,
+                catalog=catalog,
+            )
+            return fields, receipt
+
+    first = ReaderGenerator()
+    previous = run_daily_report(
+        source,
+        tmp_path / "first",
+        first,
+        day=DAY,
+        source_collection_path=archive,
+        compact_report=True,
+    )
+    assert first.written == first.reviewed == 1
+    assert not (previous / "report-layout.json").exists()
+    second = ReaderGenerator()
+    resumed = run_daily_report(
+        source,
+        tmp_path / "resumed",
+        second,
+        day=DAY,
+        source_collection_path=archive,
+        reader_checkpoint=previous,
+    )
+    assert second.written == second.reviewed == 0
+    manifest = json.loads((resumed / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["reader_reused_drafts"] == manifest["reader_reused_reviews"] == 1
+    assert manifest["reader_delivery"]["verified"] == 1
+    cached = json.loads((previous / "reader-delivery.json").read_text(encoding="utf-8"))
+    record = next(iter(cached.values()))
+    record["receipt"]["fields"]["problem"]["citations"][0]["end"] -= 1
+    (previous / "reader-delivery.json").write_text(json.dumps(cached), encoding="utf-8")
+    calls = []
+
+    def overloaded(request):
+        calls.append(request.content)
+        return httpx.Response(429, headers={"Retry-After": "0"})
+
+    interrupted = tmp_path / "interrupted"
+    config = ModelConfig.for_report("opencode-go")
+    with LLMClient(
+        config, transport=httpx.MockTransport(overloaded), api_key="offline-go-key"
+    ) as client:
+        with pytest.raises(DailyReportFailed, match="reader_projection"):
+            run_daily_report(
+                source,
+                interrupted,
+                ModelGenerator(client),
+                day=DAY,
+                source_collection_path=archive,
+                reader_checkpoint=previous,
+            )
+    assert len(calls) == 2 and calls[0] == calls[1]
+    interruption = json.loads((interrupted / "manifest.json").read_text(encoding="utf-8"))
+    assert interruption["error_code"] == "model_rate_limited"
+    assert interruption["retry_after_seconds"] == 0
+    assert not (interrupted / "report.docx").exists()
+    assert json.loads((interrupted / "reader-delivery.json").read_text(encoding="utf-8")) == cached
+
+    invalidated = ReaderGenerator()
+    run_daily_report(
+        source,
+        tmp_path / "invalidated",
+        invalidated,
+        day=DAY,
+        source_collection_path=archive,
+        reader_checkpoint=interrupted,
+    )
+    assert invalidated.written == 0 and invalidated.reviewed == 1
+    entry_file = previous / "reader-entries.json"
+    entries = json.loads(entry_file.read_text(encoding="utf-8"))
+    next(iter(entries.values()))["fields"].pop("optimization")
+    entry_file.write_text(json.dumps(entries), encoding="utf-8")
+    partial = ReaderGenerator()
+    repaired = run_daily_report(
+        source,
+        tmp_path / "repaired",
+        partial,
+        day=DAY,
+        source_collection_path=archive,
+        reader_checkpoint=previous,
+    )
+    assert partial.resumed_fields == {
+        key: value for key, value in fields.items() if key != "optimization"
+    }
+    assert partial.written == 0 and partial.reviewed == 1
+    assert json.loads((repaired / "manifest.json").read_bytes())["reader_reused_fields"] == 3
+    card.evidence_items[0].text += " Only one receiver was tested."
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    changed = ReaderGenerator()
+    run_daily_report(
+        source,
+        tmp_path / "changed",
+        changed,
+        day=DAY,
+        source_collection_path=archive,
+        reader_checkpoint=previous,
+    )
+    assert changed.written == changed.reviewed == 1
+
+    passed(card)
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    with pytest.raises(DailyReportFailed, match="input"):
+        run_daily_report(
+            source,
+            tmp_path / "unbound-direct",
+            ReaderGenerator(),
+            day=DAY,
+            source_collection_path=archive,
+            direct_reader_writing=True,
+        )
+    source.with_name("pr-inventory.json").write_text(
+        json.dumps(
+            {
+                "day": DAY.isoformat(),
+                "cards_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "collection_manifest_sha256": hashlib.sha256(
+                    (archive / "manifest.json").read_bytes()
+                ).hexdigest(),
+                "collection_complete": True,
+                "analysis_failures": [],
+                "candidates": [
+                    {
+                        "repository": card.event.repository,
+                        "pr_number": card.event.pr_number,
+                        "title": card.event.title,
+                        "event_id": card.card_id,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    direct = ReaderGenerator()
+    directory = run_daily_report(
+        source,
+        tmp_path / "direct",
+        direct,
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+    )
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    assert manifest["handoff_mode"] == "source_bound_reader"
+    assert (
+        manifest["candidate_coverage"]["included"] == manifest["reader_delivery"]["verified"] == 1
+    )
+    assert manifest["semantic_quality"] == "reader_overview_needs_review"
+    assert manifest["status"] == "partial_draft"
+    assert direct.written == direct.reviewed == 1
+    assert (directory / "report.docx").is_file()
+
+    card.review_status, card.final_status = "needs_review", "pending"
+    card.report_section = None
+    source.write_text(card.model_dump_json() + "\n", encoding="utf-8")
+    inventory = source.with_name("pr-inventory.json")
+    saved = json.loads(inventory.read_bytes())
+    saved["cards_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    inventory.write_text(json.dumps(saved), encoding="utf-8")
+    recovered = ReaderGenerator()
+    recovered.reader_summary_review = [
+        {
+            "text": "合成测试归纳，不是真实性能结果。",
+            "source_ids": ["s1"],
+        }
+    ]
+
+    def confirmed_location(card_id, title, sources, *, candidate):
+        assert card_id == card.card_id
+        return {
+            "source_sha256": reader_source_hash(sources),
+            "section_id": "pd_cache_handoff",
+            "source_id": next(iter(sources)),
+            "quote": source_text,
+            "reason": "原文说明缓存块交接。",
+        }
+
+    monkeypatch.setattr(recovered, "confirm_reader_section", confirmed_location, raising=False)
+    directory = run_daily_report(
+        source,
+        tmp_path / "recovered-direct",
+        recovered,
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+    )
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    assert manifest["upstream_pending_cards"] == 1
+    assert manifest["candidate_coverage"] == {
+        "total": 1,
+        "included": 1,
+        "pending": 0,
+        "excluded": 0,
+    }
+    assert manifest["status"] == "completed_program_checks"
+    assert manifest["reader_placements_verified"] == 1 and manifest["provisional_locations"] == 0
+    normalized = json.loads((directory / "normalized-cards.json").read_bytes())
+    assert normalized[0]["content"]["chapter"] == "pd_transfer"
+    assert normalized[0]["content"]["diagram_nodes"] == ["pd_transfer"]
+    assert normalized[0]["content"]["location_basis"] == "reader_verified"
+    receipt = json.loads((directory / "reader-delivery.json").read_bytes())[card.card_id][
+        "placement"
+    ]
+    assert receipt["quote"] == source_text
+    verified_checkpoint = directory
+    assert (
+        json.loads((directory / "input.json").read_bytes())["pr_outcomes"][0]["status"] == "pending"
+    )
+    assert (
+        json.loads((directory / "candidate-outcomes.json").read_bytes())[0]["status"] == "included"
+    )
+
+    subset = ReaderGenerator()
+    subset.reader_summary_review = recovered.reader_summary_review
+    subset.fallbacks = [{"stage": "daily-summary:bound", "reason": "summary_verified_subset"}]
+    monkeypatch.setattr(subset, "confirm_reader_section", confirmed_location, raising=False)
+    directory = run_daily_report(
+        source,
+        tmp_path / "verified-overview-subset",
+        subset,
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+    )
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    assert manifest["candidate_coverage"]["pending"] == 0
+    assert manifest["checks"]["reader_overview_theme_sentences"] == "passed"
+    assert manifest["semantic_quality"] == "reader_overview_needs_review"
+    assert manifest["status"] == "partial_draft"
+    assert (directory / "report.docx").is_file()
+
+    unresolved = ReaderGenerator()
+    unresolved.reader_summary_review = recovered.reader_summary_review
+    monkeypatch.setattr(
+        unresolved, "confirm_reader_section", lambda *_args, **_kwargs: None, raising=False
+    )
+    original = run_daily_report(
+        source,
+        tmp_path / "unresolved-location",
+        unresolved,
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+    )
+    response = json.loads((original / "responses.json").read_bytes())
+    replay = run_daily_report(
+        source,
+        tmp_path / "replay-unresolved-location",
+        ReplayGenerator(response),
+        day=DAY,
+        source_collection_path=archive,
+        direct_reader_writing=True,
+    )
+    for checked in (original, replay):
+        manifest = json.loads((checked / "manifest.json").read_bytes())
+        assert manifest["status"] == "partial_draft"
+        assert manifest["semantic_quality"] == "reader_locations_need_review"
+        assert manifest["provisional_locations"] == 1
+
+    def reject(card_id, draft, sources):
+        return draft, {"status": "needs_revision"}
+
+    incomplete = ReaderGenerator()
+    monkeypatch.setattr(incomplete, "audit_reader_entry", reject)
+    checkpoint_file = verified_checkpoint / "reader-delivery.json"
+    checkpoint = json.loads(checkpoint_file.read_bytes())
+    checkpoint[card.card_id]["receipt"]["status"] = "needs_revision"
+    checkpoint_file.write_text(json.dumps(checkpoint), encoding="utf-8")
+    directory = tmp_path / "incomplete-direct"
+    with pytest.raises(DailyReportFailed, match="reader_projection"):
+        run_daily_report(
+            source,
+            directory,
+            incomplete,
+            day=DAY,
+            source_collection_path=archive,
+            direct_reader_writing=True,
+            reader_checkpoint=verified_checkpoint,
+        )
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    assert manifest["error_code"] == "direct_reader_verification_incomplete"
+    assert manifest["check_details"]["entries"] == {card.card_id: "needs_revision"}
+    assert (
+        json.loads((directory / "reader-delivery.json").read_bytes())[card.card_id]["placement"]
+        == receipt
+    )
+    assert (directory / "candidate-outcomes.json").is_file()
+    assert not (directory / "report.docx").exists()
+
+
 def passed(card, section="request_scheduling"):
     card.review_status, card.final_status = "auto_passed", "passed"
     card.report_section = ReportSectionAssignment(
@@ -244,7 +627,7 @@ def test_merged_inventory_keeps_all_outcomes_in_strict_word(card, tmp_path, writ
         chapters["prefill"]["groups"][0]["entries"][0]["card"]["content"]["title_zh"]
         == "prefill 内核切分"
     )
-    assert "本条现有的问题说明。" not in json.dumps(
+    assert "本条现有的问题说明。" in json.dumps(
         [row for row in generator.payloads if "chapter" in row], ensure_ascii=False
     )
     assert "文档变更" not in text
@@ -403,9 +786,7 @@ def test_single_production_graph_to_word(
         number for values in report_value["diagram_numbers"].values() for number in values
     ]
     verified_numbers = [
-        entry["number"]
-        for entry in report_entries
-        if not entry["card"].get("needs_review") and entry["card"]["source_type"] != "paper"
+        entry["number"] for entry in report_entries if entry["card"]["source_type"] != "paper"
     ]
     assert sorted(diagram_numbers) == sorted(verified_numbers)
     assert len(diagram_numbers) == len(set(diagram_numbers))
@@ -532,8 +913,24 @@ def test_fixed_pr_keeps_supported_prose_through_word(
         elif "draft" in payload:
             assert all(payload["draft"][field] == text for field, text in plain.items())
             output = {key: {"ok": True, "reason": "忠实于底稿"} for key in payload["draft"]}
+        elif set(payload) == {"sources"}:
+            output = {
+                "facts": [{"fact": plain["problem"], "source_id": next(iter(payload["sources"]))}]
+            }
+        elif "claims" in payload:
+            output = {
+                key: {
+                    "source_fact": "来源事实",
+                    "claim_fact": "草稿事实",
+                    "ok": True,
+                    "source_ids": [next(iter(payload["sources"]))],
+                }
+                for key in payload["claims"]
+            }
         elif "fields" in payload:
             output = {"title_zh": title, **fields}
+        elif "entries" in payload:
+            output = "采样模块修正了导入路径，避免加载时找不到对应函数。"
         else:
             assert [row["card_id"] for row in payload["cards"]] == [event.event_id]
             output = {
@@ -543,7 +940,14 @@ def test_fixed_pr_keeps_supported_prose_through_word(
         return httpx.Response(
             200,
             json={
-                "choices": [{"message": {"content": json.dumps(output)}, "finish_reason": "stop"}],
+                "choices": [
+                    {
+                        "message": {
+                            "content": output if isinstance(output, str) else json.dumps(output)
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
             },
         )
@@ -615,6 +1019,54 @@ def test_pending_effect_review_is_not_rewritten_as_missing_material(card):
     (entry,) = batch.pending_cards
     assert entry.content.effects_and_limits == "现有结果与适用条件仍待核对。"
     assert entry.needs_review
+
+
+@pytest.mark.parametrize("retain_source_term", [False, True])
+def test_pending_source_correction_reaches_word_and_replays_without_changing_card(
+    card, tmp_path, retain_source_term
+):
+    from sage_vllm_daily.daily_report.generation import ReplayGenerator
+
+    passed(card, "resource_reclaim")
+    card.review_status, card.final_status = "escalated", "escalated"
+    card.analysis.problem = "已经转存的块先被淘汰。"
+    card.evidence_items[0].text = "The CPU-held blocks outlive the blocks not held by the CPU."
+    corrected = "已经转存的块保留更久，尚未转存的块先被淘汰。"
+    if retain_source_term:
+        card.evidence_items[0].text += " Block release uses free_blocks."
+        corrected += "释放操作通过 free_blocks 执行。"
+    original = card.model_dump(mode="json")
+
+    class SourceGenerator(Generator):
+        reader_view = True
+        plain_chinese = True
+
+        def polish_entry(self, _id, _material):
+            return None
+
+        def ground_pending(self, _id, fields, sources):
+            assert fields["problem"] == card.analysis.problem
+            assert card.evidence_items[0].text in sources
+            return {"problem": corrected}
+
+    out = export(tmp_path, [card], SourceGenerator(), legacy=False)
+    assert json.loads((out / "cards.jsonl").read_text("utf-8")) == original
+    assert card.model_dump(mode="json") == original
+    responses = json.loads((out / "responses.json").read_text("utf-8"))
+    assert responses["pending_prose"][card.card_id] == {"problem": corrected}
+    replay = run_daily_report(
+        tmp_path / "cards.jsonl",
+        tmp_path / "replay",
+        ReplayGenerator(responses),
+        day=DAY,
+        synthetic=True,
+    )
+    assert (out / "report.md").read_bytes() == (replay / "report.md").read_bytes()
+    for output in (out, replay):
+        with ZipFile(output / "report.docx") as archive:
+            word = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
+        assert corrected in word and card.analysis.problem not in word
+        assert word.count("需要人工核查。") == 1
 
 
 def test_body_is_plain_prose_with_paragraph_boundaries(card):
@@ -841,6 +1293,63 @@ def test_failed_receipt_never_reuses_existing_body(card, writing_client):
     assert batch["cards"][0].report_content is not None
 
 
+@pytest.mark.parametrize("subject", [False, True], ids=["paper-event", "paper-subject"])
+def test_polished_paper_uses_three_fields_without_pr_merge_status(card, writing_client, subject):
+    from sage_vllm_daily.operators.report.write_content import WriteReportCards
+    from sage_vllm_daily.schemas import EvidenceCard, PaperEvent, PaperSubject
+
+    activity = PaperEvent(
+        event_id="arxiv:2610.00001:first_submission",
+        arxiv_id="2610.00001",
+        version="v1",
+        title="Synthetic kernel paper",
+        url="https://arxiv.org/abs/2610.00001v1",
+        event_type="first_submission",
+        occurred_at=card.event.occurred_at,
+        observed_at=card.event.observed_at,
+        abstract=card.evidence_items[0].text,
+        provenance="synthetic",
+    )
+    card.event = (
+        PaperSubject(
+            subject_id="arxiv:2610.00001@v1",
+            arxiv_id=activity.arxiv_id,
+            version=activity.version,
+            title=activity.title,
+            url=activity.url,
+            observed_at=activity.observed_at,
+            provenance="synthetic",
+            activity_events=[activity],
+        )
+        if subject
+        else activity
+    )
+    card.evidence_items[0].source_type = "arxiv_abstract"
+    card.evidence_items[0].locator = str(activity.url)
+    card.analysis.mechanism = "Key idea：复用缓冲区。\nDesign：\n1. 减少重复拷贝。"
+    card = EvidenceCard.model_validate(card.model_dump(mode="json"))
+    batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card, "papers")]})
+    assert batch["writing_audit"][0]["status"] == "written", [
+        (attempt["stage"], attempt.get("validation_errors"), attempt.get("error_type"))
+        for attempt in batch["writing_audit"][0]["attempts"]
+    ]
+    original = batch["cards"][0].model_dump(mode="json")
+    delivered, _ = production_input(
+        batch["cards"],
+        DAY,
+        writing_audit=batch["writing_audit"],
+        reader_view=True,
+        polish_entry=lambda _id, material: {
+            "problem": material["fields"]["problem"].replace("\n", "")
+        },
+    )
+    content = delivered.cards[0]["display_content"]
+    assert content["chapter"] == "papers"
+    assert all(content[key] for key in ("problem", "optimization", "effects_and_limits"))
+    assert "已合入" not in content["effects_and_limits"]
+    assert batch["cards"][0].model_dump(mode="json") == original
+
+
 def test_adjacent_receipt_discovery_and_cli_default(card, writing_client, tmp_path):
     import argparse
 
@@ -969,7 +1478,7 @@ def test_legacy_typed_input_discloses_initial_failure_count(examples, tmp_path, 
 
 
 @pytest.mark.parametrize("pending", [False, True])
-def test_complete_collection_keeps_sample_scope_in_report_and_both_exports(
+def test_complete_collection_keeps_scope_notes_only_in_diagnostics(
     card, writing_client, tmp_path, pending
 ):
     from sage_vllm_daily.operators.report.write_content import WriteReportCards
@@ -995,10 +1504,9 @@ def test_complete_collection_keeps_sample_scope_in_report_and_both_exports(
     md = (out / "report.md").read_text("utf-8")
     with ZipFile(out / "report.docx") as archive:
         word = "".join(ET.fromstring(archive.read("word/document.xml")).itertext())
+    assert json.loads((out / "diagnostics.json").read_text("utf-8"))["collection_notes"] == notes
     for note in notes:
-        assert note in report["coverage_notice"] and note in md and note in word
-        assert md.index(note) < md.index("## 一 本日归纳")
-        assert word.index(note) < word.index("一 本日归纳")
+        assert note not in (report["coverage_notice"] or "") and note not in md and note not in word
     assert written["cards"][0].model_dump(mode="json") == original
     entries = [
         entry
@@ -1007,3 +1515,96 @@ def test_complete_collection_keeps_sample_scope_in_report_and_both_exports(
         for entry in group["entries"]
     ]
     assert len(entries) == 1 and entries[0]["card"].get("needs_review", False) == pending
+
+
+def test_body_selection_changes_body_membership_not_candidate_coverage(
+    card, tmp_path, writing_client
+):
+    from pydantic import HttpUrl
+
+    from sage_vllm_daily.operators.report.write_content import WriteReportCards
+
+    cards = []
+    dispositions = ["include", "merge", "supplement", "ledger"]
+    for offset, action in enumerate(dispositions):
+        clone = passed(card.model_copy(deep=True))
+        clone.event.event_id = action
+        clone.event.pr_number += offset
+        clone.event.url = HttpUrl(
+            f"https://github.com/{clone.event.repository}/pull/{clone.event.pr_number}"
+        )
+        cards.append(clone)
+    batch = WriteReportCards(client=writing_client).execute({"cards": cards})
+    assert all(row["status"] == "written" for row in batch["writing_audit"])
+    source = tmp_path / "cards.jsonl"
+    source.write_text("".join(c.model_dump_json() + "\n" for c in batch["cards"]), encoding="utf-8")
+    candidates = [
+        {
+            "repository": c.event.repository,
+            "pr_number": c.event.pr_number,
+            "title": c.event.title,
+            "event_id": c.card_id,
+        }
+        for c in cards
+    ]
+
+    class BodyGenerator(Generator):
+        def judge_body(self, phase, payload):
+            if phase == "body-evidence":
+                return {
+                    "decisions": [
+                        {
+                            "id": row["id"],
+                            "action": "consider",
+                            "reason": "已有运行行为证据。",
+                            "claim": "在调度场景下限制待加载的请求数，测试验证了分配边界。",
+                            "evidence": [row["evidence"][0]["id"]],
+                        }
+                        for row in payload
+                    ]
+                }
+            assert {row["id"] for row in payload["catalog"]} == set(dispositions)
+            return {
+                "decisions": [
+                    {
+                        "id": card_id,
+                        "action": card_id,
+                        "reason": "正文取舍。",
+                        "target": "include" if card_id == "merge" else "",
+                    }
+                    for card_id in payload["decide_ids"]
+                ]
+            }
+
+    generator = BodyGenerator()
+    output = run_daily_report(
+        source,
+        tmp_path / "selected-report",
+        generator,
+        day=DAY,
+        synthetic=True,
+        writing_audit=batch["writing_audit"],
+        pr_candidates=candidates,
+        select_report_body=True,
+    )
+    report = json.loads((output / "report.json").read_text("utf-8"))
+    assert report["numbers"].keys() == {"include", "supplement"}
+    entries = [
+        entry
+        for chapter in report["chapters"]
+        for group in chapter["groups"]
+        for entry in group["entries"]
+    ]
+    entries_by_card = {entry["card"]["card_id"]: entry["card"] for entry in entries}
+    assert len(entries_by_card["include"]["content"]["source_links"]) == 2
+    assert entries_by_card["supplement"]["needs_review"]
+    outcomes = json.loads((output / "candidate-outcomes.json").read_text("utf-8"))
+    assert [row["body_disposition"] for row in outcomes] == dispositions
+    assert [row["status"] for row in outcomes] == ["included", "excluded", "pending", "excluded"]
+    assert outcomes[1]["body_target_card_id"] == "include"
+    plan = json.loads((output / "body-selection.json").read_text("utf-8"))
+    cited = next(row for row in plan["decisions"] if row["id"] == "include")["evidence"][0]
+    evidence = next(
+        item.text for item in cards[0].evidence_items if item.item_id == cited["source_id"]
+    )
+    assert evidence[cited["start"] : cited["end"]] == cited["text"]

@@ -10,5 +10,9 @@
 共用计算只有本次可归因的 Prefill 主负载证据才归 Prefill，不能采用历史 profiling。
 依据不足时 section_id 和 primary_span_id 可以为 null；不得编造段 ID 或省略内容。
 输入中的 omitted/truncated 表示材料视图不完整。保留来源的否定、阶段和共享范围。
+若有 rejected_candidate，它是上一位复核者对候选的拒绝解释，引用坐标已核对，
+解释本身仍须对照 source_spans 核实，不是新事实或禁止选择原栏目的指令。
+逐项检查其主要改动与附带场景之分，避免重复同一误读；若原文支持原栏目可保留，
+证据不足则返回 null，不能仅为了服从拒绝意见而改坏原有候选。
 
 当前 inference-v2：响应、流式交付和相应状态更新归 output_return；结束或取消后的释放、清理和缓存保留归 resource_reclaim。涉及两者时按主要改动职责单选，主要职责证据不足不得确认。

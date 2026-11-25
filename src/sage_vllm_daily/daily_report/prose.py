@@ -11,23 +11,31 @@ _STANDALONE_NUMBER = re.compile(
 )
 PROSE_FIELDS = ("problem", "optimization", "effects_and_limits")
 PLAIN_FIELDS = ("problem", "optimization")
+UNWRITTEN_READER_FIELD = "这一栏的中文说明尚未整理完成，具体内容见来源。"
 PLAIN_TERMS = frozenset(
     "CPU GPU NPU KV Prefill Decode FP8 FP16 FP32 BF16 INT4 INT8 LoRA CUDA ROCm CANN "
     "Triton PyTorch Python Rust JSON HCCL PCIe NVLink SSD TCP HTTP API RoPE Mamba PLE "
-    "vLLM Ascend DeepSeek Qwen GLM Gemma Llama GPT OpenAI MoE KDA GDN DFlash".split()
+    "vLLM vLLM-Ascend Ascend DeepSeek Qwen GLM Gemma Llama GPT OpenAI MoE KDA GDN DFlash "
+    "Mooncake NIXL MiniMax Kimi".split()
 )
+_PLAIN_TERM_SPELLINGS = frozenset(term.casefold() for term in PLAIN_TERMS)
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")
-_MODEL_OR_HARDWARE = re.compile(
-    r"(?:DeepSeek|Qwen|GLM|Gemma|Llama|GPT)[-0-9][A-Za-z0-9.-]*|"
-    r"(?:TP|DP|PP|EP|PCP|DCP)\d+|[ABHL]\d{1,3}|GB\d{2,3}|\d{3}[ABP]|"
-    r"V\d+(?:\.\d+)*|\d+(?:\.\d+)?(?:K|B|KiB|MiB|GiB|KB|MB|GB|ms|us)|W\d+A\d+"
+_PAPER_LATIN_TERM = re.compile(
+    r"[A-Za-zÀ-ÖØ-öø-ɏ0-9_](?:[A-Za-zÀ-ÖØ-öø-ɏ0-9_.-]*[A-Za-zÀ-ÖØ-öø-ɏ0-9_])?"
 )
+_MODEL_OR_HARDWARE = re.compile(
+    r"(?:DeepSeek|Qwen|GLM|Gemma|Llama|GPT|MiniMax|Kimi)[-0-9][A-Za-z0-9.-]*|"
+    r"(?:TP|DP|PP|EP|DEP|PCP|DCP)\d+|[ABHL]\d{1,3}|GB\d{2,3}|\d{3}[ABP]|"
+    r"V\d+(?:\.\d+)*|\d+(?:\.\d+)?(?:K|B|KiB|MiB|GiB|KB|MB|GB|ms|us)|W\d+A\d+|(?:FP|BF)\d+x\d+",
+    re.I,
+)
+_ARCHITECTURE_NAME = re.compile(r"MI\d{3}[A-Za-z]{0,2}|gfx\d{2,4}[a-z]?|SM\d{2,3}[a-z]?", re.I)
+_BYTE_READING = re.compile(r"(?<![A-Za-z0-9_.])\d[\d,.]*[ \t]*(?:[KMGT](?:i)?B)(?![A-Za-z0-9_./-])")
 _FILE_PATH = re.compile(r"(?:[A-Za-z_][\w.-]*[/\\])+([A-Za-z_][\w.-]*\.[A-Za-z]+)\b")
 _QUALIFIED_NAME = re.compile(r"\b(?:[A-Za-z_]\w*\.){2,}([A-Za-z_]\w*)\b")
 _EXCEPTION_DETAIL = re.compile(
     r"\b([A-Z][A-Za-z]*(?:Error|Exception)):\s*[^\u3400-\u9fff，。；：\n]+"
 )
-_CODE_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _NO_TEST_PERFORMED = re.compile(
     r"未测|没(?:有)?测(?:过|量)|"
     r"(?:未|没有)(?:在[^。；，]{1,36})?(?:(?:执行|进行|开展|做)(?:过)?[^。；，]{0,12})?(?:测试|测量|验证)"
@@ -44,20 +52,71 @@ def unexplained_english(text):
     return sorted(
         {
             term
-            for term in _LATIN_TERM.findall(text)
+            for term in _LATIN_TERM.findall(_BYTE_READING.sub(" ", text))
             if re.search(r"[A-Za-z_]", term)
-            and term not in PLAIN_TERMS
+            and term.casefold() not in _PLAIN_TERM_SPELLINGS
             and not _MODEL_OR_HARDWARE.fullmatch(term)
         }
     )
 
 
+def paper_result_names(text, sources):
+    # A numbered original paper table carries method names and metric labels.
+    # Keep those labels verbatim so the reader can identify the reported values.
+    # Generic English prose and names absent from the evidence still count.
+    table_labels = set()
+    tables = [source for source in sources if re.match(r"Table [1-9]\d*\r?\n", source)]
+    for source in tables:
+        for index, line in enumerate(line for line in source.splitlines() if "|" in line):
+            cells = line.split("|")
+            for cell in cells if index == 0 else cells[:1]:
+                label = re.sub(r"\s*(?:[↑↓]|\[colspan=[^\]]+\]).*$", "", cell).strip()
+                if _PAPER_LATIN_TERM.fullmatch(label) and not label.islower():
+                    table_labels.add(label)
+    if tables:
+        # Mixed-case, acronyms and model identifier spellings can also occur in
+        # the prose around figures. Match complete literal tokens in the source.
+        declared = {name for source in sources for name in _LATIN_TERM.findall(source)}
+        table_labels.update(
+            name
+            for name in unexplained_english(text)
+            if name in declared
+            and name[0].isupper()
+            and (any(char.isupper() or char.isdecimal() for char in name[1:]) or "-" in name)
+        )
+    return table_labels
+
+
+def without_paper_result_names(text, sources):
+    labels = paper_result_names(text, sources)
+    return _PAPER_LATIN_TERM.sub(lambda match: "" if match[0] in labels else match[0], text)
+
+
+def source_terms_readable(text, sources):
+    """Allow a short list of literal source names in otherwise Chinese pending prose."""
+    sources = tuple(sources)
+    terms = unexplained_english(without_paper_result_names(text, sources))
+    architectures = {term for term in terms if _ARCHITECTURE_NAME.fullmatch(term)}
+    if not terms:
+        return True
+    other = set(terms) - architectures
+    return (
+        len(other) <= 2
+        and re.search(r"[\u4e00-\u9fff]", text) is not None
+        and _FILE_PATH.search(text) is None
+        and all(any(term in source for source in sources) for term in other)
+        and all(
+            any(
+                re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", source, re.I | re.ASCII)
+                for source in sources
+            )
+            for term in architectures
+        )
+    )
+
+
 def plain_chinese_fallback(fields):
-    return {
-        key: "这一栏的中文说明尚未整理完成，具体内容见来源。"
-        for key in PLAIN_FIELDS
-        if unexplained_english(fields[key])
-    }
+    return {key: UNWRITTEN_READER_FIELD for key in PLAIN_FIELDS if unexplained_english(fields[key])}
 
 
 def entry_writer_material(material):
@@ -81,7 +140,7 @@ def dense_prose_fields(draft):
     return {
         key: draft[key]
         for key in ("problem", "optimization")
-        if key in draft and len(draft[key]) > 120 and len(_CODE_WORD.findall(draft[key])) >= 7
+        if key in draft and len(draft[key]) > 120
     }
 
 
@@ -246,8 +305,8 @@ def three_field_prose(content, mechanisms, *, select_effects=None):
             if (
                 field == "effects_and_limits"
                 and select_effects
-                and len(units) > 5
-                and len(assembly.text) > 600
+                and len(units) > 3
+                and len(assembly.text) > 400
             ):
                 contexts = {context.context_id: context for context in packet.contexts}
                 by_id = {unit.unit_id: unit for unit in units}
@@ -256,9 +315,10 @@ def three_field_prose(content, mechanisms, *, select_effects=None):
                     for unit in units
                     if unit.kind != "statement"
                     or roles.get(unit.unit_id) in {"unchanged", "workaround"}
+                    or unit.caveats
                     or (
                         roles.get(unit.unit_id) not in {"validation", "existing_behavior"}
-                        and (unit.caveats or contexts[unit.context_id].version_boundary)
+                        and contexts[unit.context_id].version_boundary
                     )
                 }
                 if required != by_id.keys():

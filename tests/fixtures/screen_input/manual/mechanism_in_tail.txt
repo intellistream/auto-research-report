@@ -1,0 +1,33 @@
+## Summary
+
+This pull request reworks how the attention backend is selected during decode. It has been
+on our list for a while: the current selector was written when there were two backends, and
+it has grown a chain of conditionals as we added a third and then a fourth. Every call walks
+the chain from the top, re-reading the same configuration values, and several of the branches
+were added by people who no longer work on this code. The selector runs once per decode step,
+so the cost is paid on every token of every request, and it shows up in profiles as a flat
+band rather than a spike, which is why it went unnoticed for so long.
+
+We also took the opportunity to remove a duplicated availability check that was performed both
+when the batch was formed and again inside the selector itself. Nothing about the emitted
+tokens changes; this is a scheduling and dispatch change only, and the numerical results are
+bit-identical in the runs we compared.
+
+The rest of this description is background for reviewers who are not familiar with the decode
+path. A decode step takes the current sequence lengths, forms a batch, selects a backend,
+prepares the attention metadata for that backend and then launches. The preparation step is
+cheap; the selection step is not, because it recomputes a capability table on every call
+instead of caching it. That is the specific thing this pull request changes.
+
+## Implementation
+
+The selector now computes the capability table once per process and keeps it on the backend
+registry; each decode step does a dictionary lookup instead of rebuilding the table and
+walking the conditional chain. The table is invalidated when the device or the dtype changes,
+which is the only time the answer can change.
+
+## Limitations
+
+The cached table is keyed by device and dtype only, so a runtime that changes its attention
+backend in place without changing either of those would keep using the stale entry until the
+process restarts.

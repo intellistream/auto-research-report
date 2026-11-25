@@ -39,7 +39,13 @@ from sage_vllm_daily.retrieval.pipeline import (
 from sage_vllm_daily.review.fakes import FixtureSearcher, ScriptedResearcher
 from sage_vllm_daily.review.loop import CompositeReviewer
 from sage_vllm_daily.runtime.card import EmptyBatch
-from sage_vllm_daily.schemas import EvidenceCardV2, EvidenceItem, LoopGuardConfig, ReviewIssue
+from sage_vllm_daily.schemas import (
+    EvidenceCardV2,
+    EvidenceItem,
+    LoopGuardConfig,
+    PaperSubject,
+    ReviewIssue,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
@@ -340,6 +346,130 @@ def synthetic_collection():
     )
 
 
+def synthetic_paper_collection():
+    """Extend the offline collection with one version-pinned arXiv paper."""
+    from sage_vllm_daily.retrieval.contracts import (
+        ArxivMetadata,
+        ArxivQueryTrace,
+        ArxivSource,
+        Material,
+        RawResponse,
+        SourceEvent,
+        SourceOutcome,
+        SourceRecord,
+    )
+
+    base = synthetic_collection()
+    captured = datetime(2026, 10, 25, 1, tzinfo=timezone.utc)
+    published = datetime(2026, 10, 24, 9, tzinfo=timezone.utc)
+    identifier, version = "2610.00001", "v1"
+    record_id = f"arxiv:{identifier}"
+    abstract = (
+        "Multi-round LLM serving moves later requests to idle nodes while historical KV "
+        "cache remains on the original node, so transfer and loading increase response latency. "
+        "We introduce advisory requests that start KV transfer before dispatch. A scheduler "
+        "selects the node and a node manager arranges KV movement. Experiments show lower "
+        "response latency under the evaluated workloads."
+    )
+    response_id = "example:arxiv:response:1"
+    material = Material.create(
+        record_id=record_id,
+        object_id=f"abstract:{version}",
+        kind="paper_abstract",
+        url=f"https://arxiv.org/abs/{identifier}{version}",
+        created_at=published,
+        updated_at=published,
+        captured_at=captured,
+        content=abstract,
+        response_id=response_id,
+        locator="/feed/entry[1]/atom:summary",
+        temporality="versioned_record",
+    )
+    record = SourceRecord(
+        record_id=record_id,
+        source_type="arxiv",
+        canonical_url=f"https://arxiv.org/abs/{identifier}",
+        title="Synthetic advisory KV transfer",
+        content=abstract,
+        content_temporality="versioned_record",
+        observed_at=captured,
+        material_ids=[material.material_id],
+        metadata=ArxivMetadata(
+            identifier=identifier,
+            version=version,
+            atom_id=f"https://arxiv.org/abs/{identifier}{version}",
+            primary_category="cs.DC",
+            authors=["Synthetic Author"],
+            categories=["cs.DC"],
+            published=published,
+            updated=published,
+            pdf_url=f"https://arxiv.org/pdf/{identifier}{version}",
+        ),
+    )
+    event = SourceEvent(
+        event_id=f"{record_id}:first_submission:{published.isoformat()}",
+        record_id=record_id,
+        source_type="arxiv",
+        event_type="first_submission",
+        occurred_at=published,
+        date_membership="in_window",
+        time_basis="arxiv_api.published",
+        response_id=response_id,
+        locator="/feed/entry[1]/atom:published",
+        material_ids=[material.material_id],
+        date_note="Synthetic version-pinned paper example.",
+    )
+    query = ArxivQueryTrace(
+        query_id="example-arxiv-query",
+        expression='all:"LLM serving"',
+        start=base.request.window.start,
+        end_exclusive=base.request.window.end_exclusive,
+        total_count=1,
+        pages=1,
+        fetched=1,
+        response_ids=[response_id],
+        status="complete",
+    )
+    raw = RawResponse(
+        source_type="arxiv",
+        body_format="atom",
+        query_id=query.query_id,
+        response_id=response_id,
+        url="https://export.arxiv.org/api/query?search_query=all%3A%22LLM%20serving%22",
+        captured_at=captured,
+        status_code=200,
+        body_sha256=hashlib.sha256(b"<feed/>").hexdigest(),
+        body_bytes=7,
+    )
+    request = base.request.model_copy(
+        update={"sources": [*base.request.sources, ArxivSource(queries=[query.expression])]}
+    )
+    return CollectionBundle.model_validate(
+        {
+            **base.model_dump(mode="python"),
+            "request": request,
+            "records": [*base.records, record],
+            "events": [*base.events, event],
+            "materials": [*base.materials, material],
+            "queries": [*base.queries, query],
+            "raw_responses": [*base.raw_responses, raw],
+            "source_outcomes": [
+                *base.source_outcomes,
+                SourceOutcome(
+                    source_type="arxiv",
+                    status="complete",
+                    planned_scopes=1,
+                    completed_scopes=1,
+                    useful_records=1,
+                    requests=1,
+                    pages=1,
+                    raw_bytes=7,
+                ),
+            ],
+        }
+    )
+
+
 def search_events():
     empty = CollectionBundle.model_validate_json(
         (EXAMPLES / "workflow/CollectionBundle.1.1-single.example.json").read_text(encoding="utf-8")
@@ -355,12 +485,17 @@ def search_events():
     assert batch["subjects"][0].version.patch.files_with_patch == 1
     assert batch["evidence_gaps"] == []
     assert len(batch["omitted"]) == 1 and "Unsupported" in batch["omitted"][0].cause
+    mixed = SearchEvents(synthetic_paper_collection(), DAY, 20).execute()
+    papers = [subject for subject in mixed["subjects"] if isinstance(subject, PaperSubject)]
+    assert len(papers) == 1 and papers[0].subject_id == "arxiv:2610.00001@v1"
+    assert any(item.item.source_type == "arxiv_abstract" for item in mixed["evidence"])
     guard = expect_error(ValueError, lambda: SearchEvents(example_bundle(), DAY, 20).execute())
     return {
         "events_in_1_1_example": 0,
         "evidence_in_1_1_example": 0,
         "events_with_evidence": len(batch["events"]),
         "pr_cards": len(batch["subjects"]),
+        "paper_cards": len(papers),
         "evidence_items": len(batch["evidence"]),
         "evidence_kinds": kinds,
         "omitted_non_evidence_materials": len(batch["omitted"]),
@@ -429,6 +564,53 @@ def analyze_events():
     assert len(pr_result["cards"]) == 1
     assert pr_result["cards"][0].card_id == subject.subject_id
     assert len(pr_result["cards"][0].event.activity_events) == 2
+    paper_batch = SearchEvents(synthetic_paper_collection(), DAY, 20).execute()
+    paper = next(
+        subject for subject in paper_batch["subjects"] if isinstance(subject, PaperSubject)
+    )
+    paper_abstract = next(
+        item.item.text
+        for item in paper_batch["evidence"]
+        if item.event_id == paper.subject_id and item.item.source_type == "arxiv_abstract"
+    )
+    paper_annotations = {
+        subject.subject_id: pr_annotations[subject.subject_id],
+        paper.subject_id: {
+            "relevant": True,
+            "relevance_reason": "论文处理多轮推理服务中的 KV Cache 迁移延迟。",
+            "category": "kv_cache",
+            "problem": (
+                "多轮 LLM 服务中，后续请求会被调度至空闲节点，但历史 KV Cache 仍位于"
+                "原节点，跨节点传输和加载会延长等待时间并增加响应延迟。"
+            ),
+            "mechanism": (
+                "Key idea：利用 advisory request，在正式调度前提前启动 KV Cache 传输。\n"
+                "Design：\n"
+                "1. 调度器选择后续请求的执行节点。\n"
+                "2. 节点管理器提前安排 KV Cache 搬运。"
+            ),
+            "evidence_level": "end_to_end",
+            "performance_summary": "摘要报告该方法在所评估工作负载下降低了响应延迟。",
+            "limitations": ["首次分析只有摘要证据，尚未取得完整实验配置。"],
+            "evidence_quotes": [paper_abstract],
+        },
+    }
+    paper_result = AnalyzeEvents(paper_annotations, None, guard()).execute(paper_batch)
+    paper_card = next(card for card in paper_result["cards"] if card.card_id == paper.subject_id)
+    assert not paper_card.analysis.problem.endswith("？")
+    assert paper_card.analysis.mechanism.startswith("Key idea：")
+    from sage_vllm_daily.agents import Budget
+    from sage_vllm_daily.agents.section import SectionClassifier
+    from sage_vllm_daily.config import ModelConfig
+    from sage_vllm_daily.contracts.report_sections import valid_section_verification
+
+    classifier = SectionClassifier(
+        ModelConfig(base_url="https://offline.invalid/v1", model="offline"),
+        budget=Budget(paper.subject_id),
+    )
+    paper_card.report_section = classifier.propose(paper, paper_card.evidence_items)
+    assert valid_section_verification(classifier.verify(paper_card))
+    assert classifier.budget.tokens == 0
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
@@ -439,6 +621,9 @@ def analyze_events():
         "handed_off_evidence_items": len(with_evidence["cards"][0].evidence_items),
         "events_grouped_into_pr_card": len(pr_result["cards"][0].event.activity_events),
         "pr_cards": len(pr_result["cards"]),
+        "paper_cards": 1,
+        "paper_problem_is_declarative": True,
+        "paper_mechanism_is_structured": True,
         "missing_annotation": error,
     }
 
@@ -806,10 +991,19 @@ def save_run():
         assert SaveRun(destination, {"run_id": "example"}).execute(batch) is None
         manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["review_status"] == "needs_review"
+        assert manifest["analysis_accounting"] == {
+            "complete": True,
+            "inputs": 0,
+            "succeeded": 0,
+            "reused": 0,
+            "failed": 0,
+            "untracked": 0,
+        }
         files = sorted(p.name for p in destination.iterdir())
-        assert len(files) == 12
+        assert len(files) == 13
         assert {
             "analysis-failures.json",
+            "analysis-receipts.json",
             "writing-audit.json",
             "search.json",
             "snapshot.json",

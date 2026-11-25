@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from sage_vllm_daily.agents.harness import LLMClient, RoleConfig
-from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.config import REPORT_BACKENDS, ModelConfig, personal_api_key
 from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
 from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
 
@@ -26,6 +26,35 @@ def add_command(commands):
         "--synthetic", action="store_true", help="Explicitly label synthetic production cards"
     )
     parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument(
+        "--source-collection", type=Path, help="Verified source collection for reader prose"
+    )
+    parser.add_argument(
+        "--reader-checkpoint",
+        type=Path,
+        help="Reuse source-matched reader drafts and verified receipts from an earlier run",
+    )
+    parser.add_argument(
+        "--select-report-body",
+        action="store_true",
+        help="Select independent contributions for today's report body",
+    )
+    parser.add_argument(
+        "--body-history", type=Path, help="Prior-report JSON index for body selection"
+    )
+    parser.add_argument(
+        "--compact-report", action="store_true", help="Compatibility alias for --verify-reader"
+    )
+    parser.add_argument(
+        "--verify-reader",
+        action="store_true",
+        help="Independently check the displayed prose against its archived sources",
+    )
+    parser.add_argument(
+        "--direct-reader-writing",
+        action="store_true",
+        help="Write from the source archive with independent reader checks; PRs also require their original merged inventory",
+    )
     parser.add_argument(
         "--writing-audit",
         type=Path,
@@ -61,7 +90,7 @@ def add_command(commands):
         type=Path,
         help="CJK font file for the fixed diagram; repeat to load multiple fonts",
     )
-    parser.add_argument("--backend", choices=["longcat"])
+    parser.add_argument("--backend", choices=REPORT_BACKENDS)
 
 
 def run_command(args):
@@ -79,6 +108,13 @@ def run_command(args):
                 if args.writing_audit
                 else None,
                 allow_legacy_analysis=args.allow_legacy_analysis,
+                direct_reader_writing=args.direct_reader_writing,
+                select_report_body=args.select_report_body,
+                verify_reader=args.verify_reader,
+                compact_report=args.compact_report,
+                body_history_path=args.body_history,
+                source_collection_path=args.source_collection,
+                reader_checkpoint=args.reader_checkpoint,
                 analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
                 if args.analysis_failures
                 else None,
@@ -86,6 +122,7 @@ def run_command(args):
         else:
             try:
                 config = replace(ModelConfig.for_report(args.backend), max_tokens=8192)
+                api_key = personal_api_key(config)
             except ValueError as error:
                 print(str(error), file=sys.stderr)
                 return 2
@@ -108,7 +145,10 @@ def run_command(args):
                 proxy=args.model_proxy or config.proxy,
             ) as transport:
                 with LLMClient(
-                    config, client=transport, roles={"research": RoleConfig(temperature=0)}
+                    config,
+                    client=transport,
+                    api_key=api_key,
+                    roles={"research": RoleConfig(temperature=0)},
                 ) as client:
                     result = run_daily_report(
                         args.input,
@@ -121,6 +161,13 @@ def run_command(args):
                         if args.writing_audit
                         else None,
                         allow_legacy_analysis=args.allow_legacy_analysis,
+                        direct_reader_writing=args.direct_reader_writing,
+                        select_report_body=args.select_report_body,
+                        verify_reader=args.verify_reader,
+                        compact_report=args.compact_report,
+                        body_history_path=args.body_history,
+                        source_collection_path=args.source_collection,
+                        reader_checkpoint=args.reader_checkpoint,
                         analysis_failures=json.loads(
                             args.analysis_failures.read_text(encoding="utf-8-sig")
                         )
@@ -136,9 +183,20 @@ def run_command(args):
             file=sys.stderr,
         )
         return 2
-    status = json.loads((result / "manifest.json").read_text(encoding="utf-8"))["status"]
-    if status == "no_cards":
+    manifest = json.loads((result / "manifest.json").read_text(encoding="utf-8"))
+    if manifest["status"] == "no_cards":
         print(f"No eligible cards; coverage and pending diagnostics: {result}")
         return 0
-    print(f"Program checks completed: {result / 'report.md'}; semantic quality was not assessed.")
+    if manifest["status"] == "partial_draft":
+        print(f"Draft generated; see quality diagnostics: {result / 'manifest.json'}")
+    else:
+        print(f"Program checks completed: {result / 'report.md'}")
+    if "reader_delivery" in manifest:
+        counts = manifest["reader_delivery"]
+        print(
+            f"Reader verification: {counts['verified']} verified, "
+            f"{counts['needs_revision']} need revision, {counts['unverified']} unverified."
+        )
+    else:
+        print("Semantic quality was not assessed.")
     return 0

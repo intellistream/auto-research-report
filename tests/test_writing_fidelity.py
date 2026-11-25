@@ -429,6 +429,12 @@ def test_source_bound_command_labels_do_not_count_as_untranslated_prose():
     content.intro = "pytest tests/reasoning（main）"
     content.packet.sources["test"] = "```bash\npytest tests/reasoning\n```"
     validate_chinese_narrative(content)
+    content.intro = '`tests/quantization/test_quark.py -k "moe or fp8"`、--data-parallel-size 4 --enable-expert-parallel'
+    content.packet.sources["script"] = content.intro.replace("、", "\n  vllm serve example/model ")
+    validate_chinese_narrative(content)
+    content.intro = content.intro.replace("size 4", "size 8")
+    with pytest.raises(ValueError, match="untranslated_narrative"):
+        validate_chinese_narrative(content)
     content.intro = commands.replace("--files", "--all-files")
     with pytest.raises(ValueError, match="untranslated_narrative"):
         validate_chinese_narrative(content)

@@ -12,7 +12,12 @@ from sage_vllm_daily.contracts.stages import PreparedInput
 def collapse_work_events(events):
     chains = {}
     for event in events:
-        chains.setdefault((event.repository, event.pr_number), []).append(event)
+        identity = (
+            ("github", event.repository, event.pr_number)
+            if hasattr(event, "repository")
+            else ("arxiv", event.arxiv_id, event.version)
+        )
+        chains.setdefault(identity, []).append(event)
     chosen, audit = [], {}
     for chain in chains.values():
         chain = sorted(chain, key=lambda event: (event.occurred_at, event.event_id))

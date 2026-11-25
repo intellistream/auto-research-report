@@ -152,6 +152,38 @@
           "pattern": "\\S",
           "title": "Reason",
           "type": "string"
+        },
+        "body_disposition": {
+          "anyOf": [
+            {
+              "enum": [
+                "include",
+                "merge",
+                "supplement",
+                "ledger"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body Disposition"
+        },
+        "body_target_card_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body Target Card Id"
         }
       },
       "required": [
@@ -303,6 +335,20 @@
           "default": null,
           "title": "Effects And Limits"
         },
+        "reader_checked": {
+          "default": false,
+          "title": "Reader Checked",
+          "type": "boolean"
+        },
+        "presentation": {
+          "default": "main",
+          "enum": [
+            "main",
+            "brief"
+          ],
+          "title": "Presentation",
+          "type": "string"
+        },
         "source_links": {
           "items": {
             "$ref": "#/$defs/SourceLink"
@@ -327,6 +373,18 @@
           },
           "title": "Diagram Nodes",
           "type": "array"
+        },
+        "location_basis": {
+          "default": "delivered_chapter",
+          "description": "Display placement only; title/default fallback is provisional, never a review receipt.",
+          "enum": [
+            "delivered_chapter",
+            "title_hint",
+            "default_scheduling",
+            "reader_verified"
+          ],
+          "title": "Location Basis",
+          "type": "string"
         }
       },
       "required": [
@@ -420,6 +478,16 @@
       },
       "title": "Pending Cards",
       "type": "array"
+    },
+    "pending_in_body": {
+      "default": true,
+      "title": "Pending In Body",
+      "type": "boolean"
+    },
+    "pending_papers_in_body": {
+      "default": true,
+      "title": "Pending Papers In Body",
+      "type": "boolean"
     }
   },
   "required": [

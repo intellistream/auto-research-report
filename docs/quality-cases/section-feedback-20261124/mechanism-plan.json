@@ -1,0 +1,40 @@
+{
+  "schema_version": "section-feedback-mechanism-plan-1",
+  "purpose": "Conditional mechanism probe isolating the reproposal after the same actual baseline rejection; not a new population/generalization estimate.",
+  "paired_source": "issue29-feedback-paired-20261124-run02",
+  "baseline": "f152e56b4e88f5d705d4c2f00f291d57004ff649",
+  "selection": {
+    "population": "Every one of the 53 preregistered baseline-arm inputs, including failures and the ambiguous reference.",
+    "eligible": "An existing non-null initial candidate; the first actual baseline auditor response is supported=false; it was accepted by the frozen _Approval schema and _assignment source-reference checks, with a non-null selected primary_span_id included in nonempty evidence_span_ids; the baseline trace records the corresponding rejection.",
+    "exclude_with_receipt": "Initial empty placement, no actual first response, non-rejection, parse/coordinate failure, or rejection without primary source evidence. Preserve each in the selection ledger with its reason.",
+    "forbidden_selection_inputs": ["new-arm results", "whether the new arm succeeded", "expected labels", "which side won"],
+    "freeze_before_requests": "After run02 completes, freeze the complete eligibility ledger, every eligible raw response/source hash, shared budget snapshot, variant source hashes and configuration before any fresh mechanism call."
+  },
+  "shared_rejection": {
+    "delivery": "Each frozen classifier receives the same archived _Approval through its first verify _run call. That replay makes no model request and is not charged twice. Existing source-reference validation executes normally in both variants.",
+    "token_snapshot": "Original initial_usage.tokens plus the actual baseline first-audit trace token charge; tool calls remain original.",
+    "seconds_snapshot": "Original initial_usage.seconds plus recorded baseline first-audit llm elapsed_seconds, identically restored for both arms. The reconstruction excludes unrecorded pre/post-call local overhead; this is an explicit common snapshot, not an exact replay of the original wall clock.",
+    "limits": {"tokens": 16384, "seconds": 120, "tool_calls": 16},
+    "exhausted_budget": "Do not enlarge or reset; keep the failed reproposal and protected fallback in the denominator."
+  },
+  "fresh_calls": {
+    "backend": "opencode-go",
+    "model": "deepseek-v4.1-flash",
+    "temperature": 0,
+    "max_output_tokens": 512,
+    "per_variant": "Only the remaining reproposal call; no new auditor draw or additional confirmation. The resulting replacement stays proposed.",
+    "concurrency": 3,
+    "global_start_interval_seconds": 6,
+    "order": "Eligible identities sorted; alternate old/new order per case.",
+    "retries": "Existing production Retry-After handling only; no evaluator resampling."
+  },
+  "outcomes": [
+    "category correct under the already frozen definite labels",
+    "original correct candidate retained, changed to wrong/null, or fallback due to failed reproposal",
+    "reproposal failure and missing Card output reported separately",
+    "ambiguous-reference outcomes remain separate and stay in all cost/failure counts",
+    "fresh proposal token cost, shared audited budget, model attempts/responses and elapsed seconds",
+    "all non-section fields, including prose, numbers, conditions and evidence, byte-equivalent as structured JSON",
+    "complete source-request and frozen-receipt audit with sanitized raw HTTP/trace and original/new driver hashes"
+  ]
+}

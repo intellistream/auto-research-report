@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, TypeVar
+from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -76,6 +77,16 @@ class _InvalidFinalJSON(HarnessError):
     def __init__(self):
         super().__init__("Model output failed JSON or protocol validation")
         self.trace_index: int | None = None
+
+
+class _OutputTruncated(HarnessError):
+    """The service reached its generation limit before returning a complete result."""
+
+
+class ModelRateLimited(HarnessError):
+    def __init__(self, retry_after: int | None = None):
+        self.retry_after = retry_after
+        super().__init__("Model request failed with HTTP 429")
 
 
 @dataclass
@@ -315,6 +326,7 @@ class LLMClient:
         trace: Trace | None = None,
     ):
         self.config = config
+        self._opencode_session = uuid4().hex if config.provider == "opencode-go" else None
         self._key = personal_api_key(config) if api_key is None else api_key
         if not self._key:
             raise ValueError("API key is missing")
@@ -362,11 +374,37 @@ class LLMClient:
         *,
         tools: list[dict] | None = None,
         require_json: bool = True,
+        retry_rate_limit: bool = True,
+    ) -> LLMResponse:
+        try:
+            return self._complete(role, messages, budget, tools=tools, require_json=require_json)
+        except ModelRateLimited as error:
+            delay = error.retry_after
+            if (
+                not retry_rate_limit
+                or delay is None
+                or delay > 45
+                or delay + 1 >= budget.remaining_seconds
+            ):
+                raise
+            time.sleep(delay)
+        return self._complete(role, messages, budget, tools=tools, require_json=require_json)
+
+    def _complete(
+        self,
+        role: Role,
+        messages: list[dict],
+        budget: Budget,
+        *,
+        tools: list[dict] | None,
+        require_json: bool,
     ) -> LLMResponse:
         if role not in self.roles:
             raise ValueError("Unknown agent role")
         budget.before_llm()
         settings = self.roles[role]
+        if self._opencode_session and settings.model not in (None, self.config.model):
+            raise ValueError("OpenCode Go report trials require the configured paid model")
         payload = {
             "model": settings.model or self.config.model,
             "messages": messages,
@@ -380,6 +418,8 @@ class LLMClient:
         if self.config.provider == "longcat":
             payload["thinking"] = {"type": "enabled" if self.config.thinking else "disabled"}
             payload["temperature"] = 1.0 if self.config.thinking else 0.7
+        elif self._opencode_session:
+            payload["reasoning_effort"] = "high" if self.config.thinking else "none"
         else:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
@@ -394,19 +434,36 @@ class LLMClient:
         estimated = False
         status = "error"
         model = payload["model"]
+        headers = {
+            "Authorization": "Bearer " + self._key,
+            "User-Agent": "sage-vllm-daily/0.1",
+        }
+        opencode_usage = {}
+        if self._opencode_session:
+            headers["x-opencode-session"] = self._opencode_session
         invalid_json_error = None
         try:
             response = self._client.post(
                 self.config.base_url.rstrip("/") + "/chat/completions",
-                headers={
-                    "Authorization": "Bearer " + self._key,
-                    "User-Agent": "sage-vllm-daily/0.1",
-                },
+                headers=headers,
                 json=payload,
                 follow_redirects=False,
                 timeout=min(self.config.timeout_seconds, budget.remaining_seconds),
             )
             if response.status_code != 200:
+                if self._opencode_session:
+                    opencode_usage["http_status"] = response.status_code
+                if response.status_code == 429:
+                    retry_after = (
+                        response.headers.get("Retry-After", "").strip()
+                        if self._opencode_session
+                        else ""
+                    )
+                    delay = None
+                    if re.fullmatch(r"[0-9]{1,8}", retry_after):
+                        delay = int(retry_after)
+                        opencode_usage["retry_after_seconds"] = delay
+                    raise ModelRateLimited(delay)
                 budget.check()
                 # Only explicit function-calling capability failures permit fallback.
                 unsupported = re.search(
@@ -440,6 +497,19 @@ class LLMClient:
             budget.add_tokens(tokens)
             if self.trace.contains_secret(data):
                 raise HarnessError("Model response contains a credential; output was discarded")
+            if self._opencode_session and isinstance(billing := usage.get("opencode"), dict):
+                source = billing.get("billing_source")
+                if source in ("free", "balance", "byok", "go", "go-plus", "go-teams"):
+                    opencode_usage["billing_source"] = source
+                if source in ("free", "balance", "byok"):
+                    raise HarnessError("OpenCode response was not billed to a Go plan")
+                allowance = billing.get("allowance")
+                if type(allowance) in (int, float) and 0 <= allowance < math.inf:
+                    opencode_usage["go_allowance_usd"] = allowance
+                if isinstance(details := billing.get("tokens"), dict):
+                    reasoning = details.get("reasoning")
+                    if type(reasoning) is int and reasoning >= 0:
+                        opencode_usage["reasoning_tokens"] = reasoning
             reported_model = data.get("model")
             if reported_model is not None and not isinstance(reported_model, str):
                 raise ValueError("Invalid model identifier")
@@ -472,6 +542,11 @@ class LLMClient:
                     ids.add(call["id"])
                 message = {"role": "assistant", "content": None, "tool_calls": calls}
             else:
+                if choice.get("finish_reason") == "length":
+                    status = "output_truncated"
+                    raise _OutputTruncated(
+                        "Model response did not finish normally: generation limit reached"
+                    )
                 if choice.get("finish_reason") != "stop":
                     raise HarnessError(
                         "Model response did not finish normally; draft was not produced"
@@ -529,6 +604,7 @@ class LLMClient:
                 elapsed_seconds=time.monotonic() - started,
                 model=model,
                 status=status,
+                **opencode_usage,
             )
             if invalid_json_error is not None:
                 invalid_json_error.trace_index = index
@@ -536,13 +612,21 @@ class LLMClient:
 
 
 class AgentHarness:
-    def __init__(self, client: LLMClient, *, max_retries: int = 1, retry_schema: bool = True):
+    def __init__(
+        self,
+        client: LLMClient,
+        *,
+        max_retries: int = 1,
+        retry_schema: bool = True,
+        retry_truncated: bool = False,
+    ):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
         self.client = client
         self.trace = client.trace
         self.max_retries = max_retries
         self.retry_schema = retry_schema
+        self.retry_truncated = retry_truncated
 
     def _messages(self, system: str, user: str, schema: type[Result], budget: Budget) -> list[dict]:
         return [
@@ -592,6 +676,17 @@ class AgentHarness:
         for attempt in range(self.max_retries + 1):
             try:
                 response = self.client.complete(role, messages, budget)
+            except _OutputTruncated:
+                if not self.retry_truncated or attempt >= self.max_retries:
+                    raise
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "上一稿到达输出上限。保持同一结构和原文依据，重新输出完整 JSON。"
+                        "问题、机制各一句，效果只保留关键对照或定性结果。限制最多两条，引用使用段 ID。",
+                    }
+                )
+                continue
             except _InvalidFinalJSON as error:
                 self._retry_invalid_json(error, messages, attempt)
                 continue
@@ -679,7 +774,11 @@ class AgentHarness:
         for _ in range(max_steps):
             try:
                 response = self.client.complete(
-                    role, messages, budget, tools=definitions if native and not final_only else None
+                    role,
+                    messages,
+                    budget,
+                    tools=definitions if native and not final_only else None,
+                    retry_rate_limit=False,
                 )
             except _InvalidFinalJSON as error:
                 self._retry_invalid_json(error, messages, retries)

@@ -27,6 +27,155 @@ EventKind = Literal[
 ]
 
 
+class ScreenCitation(Contract):
+    """An exact quote the judgment rests on, located in the original body by code.
+
+    Offsets and the digest are computed from the archived text. For supplementary
+    evidence, source_field is a JSON Pointer into the response in the search plan.
+    """
+
+    segment_id: Text
+    quote: Text
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    sha256: Digest
+    response_id: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    source_field: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def located(self):
+        if self.end < self.start or self.end - self.start != len(self.quote):
+            raise ValueError("Citation range must span exactly the quote")
+        if hashlib.sha256(self.quote.encode("utf-8")).hexdigest() != self.sha256:
+            raise ValueError("Citation sha256 does not match the quote")
+        return self
+
+
+class ReportSelection(Contract):
+    status: Literal["new", "increment", "duplicate", "review"]
+    reason: Text
+    prior_record_ids: list[Text] = Field(default_factory=list)
+    evidence: ScreenCitation | None = None
+
+    @model_validator(mode="after")
+    def require_comparison(self):
+        if self.status in ("increment", "duplicate") and (
+            not self.prior_record_ids or self.evidence is None
+        ):
+            raise ValueError("A report comparison needs prior work and current evidence")
+        return self
+
+
+class ShortlistDecision(Contract):
+    status: Literal["selected", "reserve", "deferred"]
+    reason: Text
+    citations: list[ScreenCitation] = Field(default_factory=list, max_length=3)
+    input_sha256: Digest
+    outcome: Literal["judged", "failed"] = "judged"
+
+    @model_validator(mode="after")
+    def require_evidence(self):
+        if self.status in {"selected", "deferred"} and (
+            not self.citations or self.outcome != "judged"
+        ):
+            raise ValueError("A shortlist selection or deferral needs a judged evidence citation")
+        return self
+
+
+class ScreeningReceipt(Contract):
+    """Auditable relevance decision retained with the collection request.
+
+    The reason is routing context, not source evidence.  Keeping the hashes here
+    lets downstream analysis identify the exact screen without copying source
+    bodies or model configuration into every card.
+
+    ``verdict`` and ``outcome`` are orthogonal. The verdict answers "what did the screen
+    say"; the outcome answers "did the screen actually run". A judged receipt may
+    exclude an irrelevant candidate or a relevant candidate with an evidenced duplicate.
+
+    * ``judged`` — the model answered and the answer passed validation.
+    * ``failed`` — the call or the validation failed. The candidate is kept.
+    * ``budget_stopped`` — the run ran out of screening budget. The candidate is kept.
+    * ``legacy_unknown`` — written before outcomes existed (the default). Kept, because an
+      archive cannot be retroactively declared verified.
+    """
+
+    record_id: Text
+    verdict: Literal["relevant", "irrelevant", "uncertain"]
+    reason: Text
+    stage: Literal["initial", "bounded_review"] = "initial"
+    input_sha256: Digest
+    policy_version: Text
+    prompt_sha256: Digest | None = None
+    model: Text | None = None
+    inference_sha256: Digest | None = None
+    # --- S4 additions: all optional, so a 1.1 archive keeps validating unchanged --------
+    outcome: Literal["judged", "failed", "budget_stopped", "legacy_unknown"] = "legacy_unknown"
+    attempt: int = Field(default=1, ge=1)
+    citations: list[ScreenCitation] = Field(default_factory=list)
+    #: What the screen could not decide from the material it had; required for `uncertain`.
+    gap: str | None = None
+    #: The object and action the judgment is about, in the author's words where possible.
+    object: str = ""
+    action: str = ""
+    #: Completeness of the material the screen actually saw, and the rule that built it.
+    material_state: Literal[
+        "absent",
+        "template_only",
+        "budget_truncated",
+        "source_truncated",
+        "source_unknown",
+        "unstructured",
+        "complete",
+    ] = "complete"
+    input_rule_version: Text = "screen-input-v0"
+    report_selection: ReportSelection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    shortlist: ShortlistDecision | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def excludes(self) -> bool:
+        """The relevance gate and the optional shortlist both control detailed fetch."""
+        return self.relevance_excludes or (
+            self.shortlist is not None and self.shortlist.status != "selected"
+        )
+
+    @property
+    def relevance_excludes(self) -> bool:
+        return self.outcome == "judged" and (
+            self.verdict == "irrelevant"
+            or (
+                self.verdict == "relevant"
+                and self.report_selection is not None
+                and self.report_selection.status == "duplicate"
+            )
+        )
+
+    @model_validator(mode="after")
+    def exclusions_carry_evidence(self):
+        # ReportSelection validates the evidence for a duplicate separately.
+        # `custom-*` policies are the injection point for an alternative screen. That screen
+        # never sees segments and cannot cite them, so it keeps its own contract; it is
+        # marked as such in `policy_version` rather than being silently treated as validated.
+        if (
+            self.verdict == "irrelevant"
+            and self.relevance_excludes
+            and not self.policy_version.startswith("custom-")
+        ):
+            if not self.citations:
+                raise ValueError("A judged irrelevant receipt must cite the text that excludes it")
+            if self.material_state not in {"complete", "unstructured"}:
+                raise ValueError("An incomplete source cannot support a verified exclusion")
+        if self.shortlist is not None and self.relevance_excludes:
+            raise ValueError(
+                "A PR already excluded by relevance must not have a shortlist decision"
+            )
+        return self
+
+
 class Window(Contract):
     start: AwareDatetime
     end_exclusive: AwareDatetime
@@ -62,9 +211,14 @@ class GitHubSource(Contract):
     # Off by default: one extra request per PR, and the payload can be large.
     archive_pull_files: bool = False
     versioned_patch_evidence: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    # The single discovery axis. "activity" keeps the original four-qualifier sweep;
+    # "merged" restricts discovery to pull requests merged inside the window and makes
+    # the detail `merged_at` the admission authority. candidate_policy is the single
+    # candidate filter for both scopes — see docs/contracts/collection.md.
     candidate_policy: Literal["all", "performance-v1", "selected-v1"] = "all"
     candidate_limit: int = Field(default=24, ge=1)
     selected_records: list[str] | None = None
+    screening_receipts: list[ScreeningReceipt] = Field(default_factory=list)
     discovery_cutoff: AwareDatetime | None = None
     search_split_threshold: Literal[100, 1000] | None = None
     discovery_scope: Literal["activity", "merged"] = Field(
@@ -79,6 +233,13 @@ class GitHubSource(Contract):
             else ("created", "merged", "closed", "updated")
         )
 
+    @property
+    def split_threshold(self) -> int:
+        """Page count above which one query is split. Search and replay must agree."""
+        return self.search_split_threshold or (
+            100 if self.candidate_policy == "performance-v1" else 1000
+        )
+
     @model_validator(mode="after")
     def unique(self):
         if self.discovery_scope == "merged" and self.candidate_policy == "performance-v1":
@@ -89,6 +250,32 @@ class GitHubSource(Contract):
             self.selected_records
         ):
             raise ValueError("Duplicate selected records")
+        receipt_ids = [receipt.record_id for receipt in self.screening_receipts]
+        if len(receipt_ids) != len(set(receipt_ids)):
+            raise ValueError("Duplicate screening receipt")
+        if self.screening_receipts and self.candidate_policy != "selected-v1":
+            raise ValueError("Screening receipts require selected-v1")
+        if self.screening_receipts:
+            if any(r.shortlist is not None for r in self.screening_receipts) and (
+                self.discovery_scope != "merged"
+                or any(
+                    r.shortlist is None and not r.relevance_excludes
+                    for r in self.screening_receipts
+                )
+            ):
+                raise ValueError("The shortlist must cover the entire retained merged cohort")
+            # A receipt that never ran must not be excluded, so the retained set is "not a
+            # verified exclusion" rather than "not irrelevant". Archives written before
+            # `outcome` existed recorded the old rule; replay preserves what they recorded
+            # instead of re-judging them, but never promotes them to verified.
+            tracked = any(r.outcome != "legacy_unknown" for r in self.screening_receipts)
+            retained = {
+                receipt.record_id
+                for receipt in self.screening_receipts
+                if not (receipt.excludes if tracked else receipt.verdict == "irrelevant")
+            }
+            if retained != set(self.selected_records or ()):
+                raise ValueError("Screening receipts disagree with selected records")
         if len(set(self.repositories)) != len(self.repositories):
             raise ValueError("Duplicate repositories")
         if self.versioned_patch_evidence and not self.archive_pull_files:
@@ -291,7 +478,12 @@ class QueryTrace(Contract):
     repository: Repository
     qualifier: Literal["created", "merged", "closed", "updated"]
     start: AwareDatetime
-    end_inclusive: AwareDatetime
+    end_inclusive: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    end_exclusive: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     parent_id: str | None = None
     total_count: int | None = None
     incomplete_results: bool = False
@@ -299,6 +491,12 @@ class QueryTrace(Contract):
     fetched: int = 0
     response_ids: list[str] = Field(default_factory=list)
     status: Literal["pending", "complete", "split", "partial"] = "pending"
+
+    @model_validator(mode="after")
+    def exactly_one_end(self):
+        if (self.end_inclusive is None) == (self.end_exclusive is None):
+            raise ValueError("Query requires exactly one interval end")
+        return self
 
 
 class ArxivQueryTrace(Contract):
@@ -395,6 +593,7 @@ class CollectionBundle(Contract):
     def complete_merge_discovery(self) -> bool:
         """A full merge cohort can survive failures fetching individual details."""
         source = next((s for s in self.request.sources if s.source_type == "github"), None)
+        complete_sources = {o.source_type for o in self.source_outcomes if o.status == "complete"}
         return (
             source is not None
             and source.discovery_scope == "merged"
@@ -403,15 +602,14 @@ class CollectionBundle(Contract):
                 and o.completed_scopes == o.planned_scopes == len(source.repositories)
                 for o in self.source_outcomes
             )
-            and all(
-                o.status == "complete" for o in self.source_outcomes if o.source_type != "github"
-            )
+            and all(s.source_type in complete_sources for s in self.request.sources if s != source)
         )
 
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_queries(cls, value):
-        # 1.0 queries were GitHub-only and had no discriminator.
+        # 1.0 queries were GitHub-only and had no discriminator. The discovery scope is
+        # not injected: "activity" is the default, which is what every 1.0 archive used.
         if isinstance(value, dict) and value.get("schema_version", "1.0") == "1.0":
             value = dict(value)
             value["queries"] = [

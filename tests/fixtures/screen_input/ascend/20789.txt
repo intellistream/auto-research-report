@@ -1,0 +1,29 @@
+### What this PR does / why we need it?
+TBD.
+
+### Does this PR introduce _any_ user-facing change?
+N/A
+
+### How was this patch tested?
+by ci
+
+---
+
+### Checklist
+
+#### Testing
+
+- [ ] **Boundary / edge-case coverage**: I reviewed whether this change involves
+  boundary conditions (e.g. empty input, single/zero element, min/max values,
+  off-by-one, sequence-length limits, integer overflow). Where applicable, I
+  added unit tests covering these edge cases in `tests/ut/` or `tests/e2e/`.
+- [ ] **Regression test**: If this PR fixes a bug, I added a regression test
+  that would fail without the fix.
+- [ ] **Error / failure path coverage**: I covered abnormal paths (exceptions,
+  timeouts, out-of-range, division by zero) in addition to the happy path.
+- [ ] **Meaningful & reliable tests**: New tests assert real behavior and are
+  not written merely to satisfy CI.
+- [ ] **Performance impact**: If this PR touches a performance-sensitive path,
+  I attached benchmark results and added performance regression tests.
+
+- vLLM main: https://github.com/vllm-project/vllm/commit/24420b7a341af37a9bc3186e6fc6062512e0aa58

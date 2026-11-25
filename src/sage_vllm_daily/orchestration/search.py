@@ -21,6 +21,7 @@ def build_collection_search_stage(
     max_chars_per_event=8000,
     max_total_chars=60000,
     one_event_per_work=False,
+    overflow_path=None,
 ):
     """Issue #8 seam: a verified collection replaces snapshot + day selection."""
     return env.from_batch(
@@ -31,4 +32,5 @@ def build_collection_search_stage(
         max_chars_per_event=max_chars_per_event,
         max_total_chars=max_total_chars,
         one_event_per_work=one_event_per_work,
+        overflow_path=overflow_path,
     )

@@ -131,6 +131,57 @@ def test_real_table_retains_number_caption_headers_cells_and_anchor(reader_facto
     assert "No GEMM-Softmax Pipelining, Warp-Specialization | 4.021 ms | 582" in table.text
 
 
+def test_default_sections_keep_main_performance_before_long_methods(reader_factory):
+    body = b"""<article>
+    <section id="S4"><h2>Method</h2><p>Long algorithm details.</p></section>
+    <section id="S6.SS1"><h3>Experiments Setup</h3><p>FP16 on A100.</p></section>
+    <section id="S6.SS2"><h3>End-to-end Serving Performance</h3>
+      <p>ShareGPT compares the per-GPU request rate against two baselines.</p></section>
+    <section id="S6.SS4"><h3>Ablations</h3><p>This separate experiment uses simulation.</p></section>
+    </article>"""
+    reader, _, requests = reader_factory(lambda _: httpx.Response(200, content=body))
+    sections = reader.paper_sections(PAPER, 2)
+    assert [item.locator.rsplit("#", 1)[1] for item in sections] == [
+        "S6.SS1",
+        "S6.SS2",
+        "S6.SS4",
+        "S4",
+    ]
+    assert "two baselines" in sections[1].text
+    assert "uses simulation" in sections[2].text
+    assert [
+        item.locator.rsplit("#", 1)[1] for item in reader.paper_sections(PAPER, 2, want=("method",))
+    ] == ["S4"]
+    assert len(requests) == 1
+
+
+def test_requested_table_explanation_precedes_unrelated_sections(reader_factory):
+    body = b"""<article>
+    <section id="S3"><h2>Method</h2><p>Long unrelated design.</p></section>
+    <section id="S6"><h2>Validation</h2>
+      <section id="S6.SS4"><h3>Simulator consistency</h3>
+        <p>Requests use batch 32 on H100. Real and simulated columns must be compared.</p>
+        <figure class="ltx_table" id="S6.T2"><figcaption>Table 2: SLO attainment</figcaption>
+          <table><tr><th>Real</th><th>Simulated</th></tr><tr><td>99</td><td>98</td></tr></table>
+        </figure>
+      </section>
+    </section></article>"""
+    reader, _, requests = reader_factory(lambda _: httpx.Response(200, content=body))
+    sections = reader.paper_sections(PAPER, 2, table_numbers=[2])
+    assert sections[0].locator.endswith("#S6.SS4")
+    assert "batch 32 on H100" in sections[0].text
+    assert "Real and simulated" in sections[0].text
+    assert any(item.locator.endswith("#S3") for item in sections)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("numbers", [[], [0], [True]])
+def test_table_context_numbers_are_validated(reader_factory, numbers):
+    reader, _, _ = reader_factory()
+    with pytest.raises(ValueError, match="positive integers"):
+        reader.paper_sections(PAPER, 2, table_numbers=numbers)
+
+
 def test_multiple_tabulars_and_merged_headers_do_not_drop_cells(reader_factory):
     body = b"""<article><section id="S1"><h2>Evaluation</h2>
     <table class="ltx_equation"><tr><td>x = 1</td></tr></table>

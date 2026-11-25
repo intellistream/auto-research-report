@@ -10,7 +10,7 @@ from pydantic import Field
 
 from sage_vllm_daily.agents import AgentHarness, Budget, LLMClient, RoleConfig, Trace
 from sage_vllm_daily.agents.editorial import EditorialAgent
-from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.config import REPORT_BACKENDS, ModelConfig
 from sage_vllm_daily.editorial.presentation import reading_view
 from sage_vllm_daily.editorial.render import render_document
 from sage_vllm_daily.schemas import Contract, EvidenceCard, EvidenceItem, NonEmptyText
@@ -119,7 +119,7 @@ def add_editorial_command(commands):
         required=True,
         help="A new directory for all inputs, attempts and draft",
     )
-    command.add_argument("--backend", choices=["longcat"])
+    command.add_argument("--backend", choices=REPORT_BACKENDS)
     command.add_argument("--max-tokens", type=int, default=36000)
     command.add_argument("--max-seconds", type=int, default=150)
     command.add_argument("--max-groups", type=int, default=4)

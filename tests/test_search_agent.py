@@ -447,6 +447,158 @@ def test_arxiv_routes_version_and_unavailable(paper, historical, unavailable):
         assert not http.is_closed
 
 
+@pytest.mark.parametrize(
+    "hint", ["Table 3 hardware batch size latency", "第3张表里的硬件、batch size 和延迟"]
+)
+@pytest.mark.parametrize("mode", ["found", "missing", "oversized"])
+def test_requested_table_selected_before_context_budget(paper, hint, mode):
+    first = (
+        '<table id="T1"><caption>Table 1 unrelated</caption><tr><td>'
+        + "x" * 20000
+        + "</td></tr></table>"
+    )
+    third = '<table id="T3"><caption>Table 3 results</caption><tr><th>Hardware</th><th>batch size</th><th>latency</th></tr><tr><td>A100</td><td>32</td><td>12 ms</td></tr></table>'
+    if mode == "missing":
+        third = ""
+    elif mode == "oversized":
+        third = third.replace("12 ms", "12 ms " + "x" * 3000)
+    page = "<section><h2>Evaluation</h2>" + first + third + "</section>"
+    clock = [0.0]
+    pacer = arxiv.RequestPacer(
+        clock=lambda: clock[0], sleep=lambda n: clock.__setitem__(0, clock[0] + n)
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, text=page))
+    ) as http:
+        reader = arxiv.ArxivClient(client=http, pacer=pacer)
+        search = agent(paper, arxiv_client=reader, max_evidence_chars_per_round=1000)
+        items, outcomes = search.search(paper, [issue(paper, hint)], 3)
+        assert outcomes[0].found == (mode == "found")
+        if mode == "found":
+            assert len(items) == 1 and items[0].locator.endswith("#T3")
+            assert all(
+                value in items[0].text
+                for value in ["Hardware", "batch size", "latency", "A100", "32", "12 ms"]
+            )
+        else:
+            assert items == []
+            assert any(
+                row.get("unavailable") or row.get("omitted_by_context_budget")
+                for record in search.trace.records
+                for row in record.get("observations", [])
+            ) or any(
+                record.get("kind") in {"search_context_limit", "search_unavailable"}
+                for record in search.trace.records
+            )
+
+
+def test_target_table_context_survives_unrelated_earlier_method(paper):
+    page = (
+        '<article><section id="S3"><h2>Method</h2><p>'
+        + "Unrelated design. " * 35
+        + '</p></section><section id="S6"><h2>Evaluation</h2>'
+        '<section id="S6.SS4"><h3>Simulator consistency</h3>'
+        "<p>Batch 32 on H100; compare real and simulated results at 2 requests/s.</p>"
+        '<figure class="ltx_table" id="S6.T2"><figcaption>Table 2: SLO attainment</figcaption>'
+        "<table><tr><th>Real</th><th>Simulated</th></tr>"
+        "<tr><td>99</td><td>98</td></tr></table></figure></section></section></article>"
+    )
+    clock = [0.0]
+    pacer = arxiv.RequestPacer(
+        clock=lambda: clock[0], sleep=lambda n: clock.__setitem__(0, clock[0] + n)
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, text=page))
+    ) as http:
+        reader = arxiv.ArxivClient(client=http, pacer=pacer)
+        search = agent(
+            paper,
+            arxiv_client=reader,
+            max_tool_calls_per_round=2,
+            max_evidence_chars_per_round=1000,
+        )
+        items, outcomes = search.search(paper, [issue(paper, "Table 2 experiment conditions")], 3)
+    assert outcomes[0].found
+    assert any(item.locator.endswith("#T2") for item in items)
+    context = next(item for item in items if item.locator.endswith("#S6.SS4"))
+    assert "Batch 32 on H100" in context.text
+    assert "compare real and simulated" in context.text
+    assert sum(len(item.text) for item in items) <= 1000
+
+
+@pytest.mark.parametrize(
+    "hint,numbers",
+    [("Table 2 experiment", [2]), ("第3张表实验条件", [3]), ("第2次实验的方法", None)],
+)
+def test_section_context_only_uses_explicit_table_numbers(paper, monkeypatch, hint, numbers):
+    calls = []
+
+    def sections(**kwargs):
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(arxiv, "paper_sections", sections)
+    search = agent(paper, arxiv_client=object())
+    search._read_paper(
+        {"arxiv_id": "2407.08608", "version": 2},
+        "paper_sections",
+        3,
+        query=hint,
+        as_of=None,
+    )
+    assert calls[0].get("table_numbers") == numbers
+
+
+def test_broad_paper_conditions_share_reads_and_keep_figure_text(paper, monkeypatch):
+    requests = []
+    host = "https://arxiv.org/html/2407.08608v2"
+
+    def tables(**kwargs):
+        requests.append("tables")
+        return [
+            item(
+                "configs",
+                source_type="arxiv_table",
+                locator=host + "#T1",
+                text="Table 1\nTable 1: Specifications\n" + "x" * 300,
+            ),
+            item(
+                "results",
+                source_type="arxiv_table",
+                locator=host + "#T6",
+                text="Table 6\nTable 6: Inference speed\nMethod | tokens/s\nNew | 450",
+            ),
+        ]
+
+    def sections(**kwargs):
+        requests.append("sections")
+        return [
+            item(
+                "result-figure",
+                source_type="arxiv_section",
+                locator=host + "#S5",
+                text="Figure 9 compares Mixtral against Megatron-LM and shows lower wall-clock latency.",
+            )
+        ]
+
+    monkeypatch.setattr(arxiv, "paper_tables", tables)
+    monkeypatch.setattr(arxiv, "paper_sections", sections)
+    search = agent(
+        paper, arxiv_client=object(), max_tool_calls_per_round=2, max_evidence_chars_per_round=300
+    )
+    issues = [
+        issue(paper, "Experiment tables and sections: identify the tested model", "model"),
+        issue(
+            paper, "Experiment tables and sections: identify the comparison baseline", "baseline"
+        ),
+    ]
+    items, outcomes = search.search(paper, issues, 3)
+    assert requests == ["tables", "sections"]
+    assert {i.item_id for i in items} == {"results", "result-figure"}
+    assert all(o.found and set(o.new_item_ids) == {"results", "result-figure"} for o in outcomes)
+    assert search.budget.tool_calls == 2
+
+
 def test_arxiv_cutoff_blocks_later_version_before_html(paper):
     requests = []
 

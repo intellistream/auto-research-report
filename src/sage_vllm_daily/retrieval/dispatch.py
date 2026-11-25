@@ -77,6 +77,9 @@ class SourceSession:
 
 
 def collect_sources(request, root: Path, *, adapters: dict[str, Callable], now=None, ledger=None):
+    # Collected citations are rebound to collection-local response IDs. Keep the
+    # caller's selection plan and its original source locators immutable.
+    request = request.model_copy(deep=True)
     now = now or (lambda: datetime.now(timezone.utc))
     started = now()
     if request.window.end_exclusive > started:

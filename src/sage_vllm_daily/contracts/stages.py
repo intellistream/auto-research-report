@@ -7,11 +7,14 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 
 from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.reporting import StructuredReport
+from sage_vllm_daily.retrieval.contracts import ScreeningReceipt
 from sage_vllm_daily.schemas import (
+    AnalysisSubject,
     EvidenceCard,
     EvidenceItem,
+    InputEvent,
+    PaperSubject,
     PullRequestSubject,
-    RawEvent,
     Snapshot,
 )
 
@@ -136,8 +139,8 @@ class PreparedInput(Handoff):
     snapshot: Snapshot
     # Compatibility event projection. Collection-backed analysis uses `subjects`
     # as the card units while retaining these dated events for older consumers.
-    events: list[RawEvent]
-    subjects: list[PullRequestSubject] = Field(default_factory=list)
+    events: list[InputEvent]
+    subjects: list[AnalysisSubject] = Field(default_factory=list)
     # Explicit for intraday pilots; legacy snapshots may omit it. Search and
     # analysis must share this material cutoff, never silently advance it.
     evidence_as_of: AwareDatetime | None = None
@@ -145,6 +148,9 @@ class PreparedInput(Handoff):
     evidence: list[EvidenceAttachment] = Field(default_factory=list)
     evidence_gaps: list[EvidenceGap] = Field(default_factory=list)
     omitted: list[OmittedMaterial] = Field(default_factory=list)
+    # Only retained decisions cross this boundary.  The complete inventory and
+    # irrelevant receipts remain in the archived selection plan/request.
+    screening: list[ScreeningReceipt] = Field(default_factory=list)
     # `event.body` is a verbatim single material only on the legacy snapshot path;
     # `snapshot_v1` joins several materials into one string.
     body_semantics: Literal["single_material", "flattened_summary"] = "single_material"
@@ -174,17 +180,24 @@ class PreparedInput(Handoff):
             for subject in self.subjects:
                 for activity in subject.activity_events:
                     event = selected_events[activity.event_id]
-                    if (event.repository, event.pr_number) != (
-                        subject.repository,
-                        subject.pr_number,
-                    ):
-                        raise ValueError("PR subject contains an event from another pull request")
-                    if event.occurred_at != activity.occurred_at:
-                        raise ValueError("PR activity timestamp does not match the selected event")
+                    if isinstance(subject, PullRequestSubject):
+                        if not hasattr(event, "repository") or (
+                            event.repository,
+                            event.pr_number,
+                        ) != (subject.repository, subject.pr_number):
+                            raise ValueError(
+                                "PR subject contains an event from another pull request"
+                            )
+                        if event.occurred_at != activity.occurred_at:
+                            raise ValueError(
+                                "PR activity timestamp does not match the selected event"
+                            )
+                    elif isinstance(subject, PaperSubject) and event != activity:
+                        raise ValueError("Paper subject event does not match the selected event")
         return self
 
-    def analysis_inputs(self) -> list[RawEvent | PullRequestSubject]:
-        """Return the card units: PR subjects for collection input, events otherwise."""
+    def analysis_inputs(self) -> list[InputEvent | AnalysisSubject]:
+        """Return collection subjects, or legacy events when no subjects exist."""
         return list(self.subjects or self.events)
 
     def analysis_ids(self) -> set[str]:
@@ -200,7 +213,7 @@ class PreparedInput(Handoff):
             if attachment.event_id not in selected:
                 raise ValueError("Evidence belongs to an unselected event")
             subject = subjects.get(attachment.event_id)
-            if subject is not None:
+            if isinstance(subject, PullRequestSubject):
                 if attachment.record_id != subject.subject_id:
                     raise ValueError("Evidence record does not match the PR subject")
                 patch = subject.version.patch
@@ -208,6 +221,11 @@ class PreparedInput(Handoff):
                     patch is None or attachment.material_id != patch.material_id
                 ):
                     raise ValueError("Evidence diff does not match the selected PR version")
+            elif isinstance(subject, PaperSubject):
+                if attachment.record_id != f"arxiv:{subject.arxiv_id}":
+                    raise ValueError("Evidence record does not match the paper subject")
+                if attachment.item.source_type != "arxiv_abstract":
+                    raise ValueError("Initial paper evidence must be the archived abstract")
             key = (attachment.event_id, attachment.item.locator)
             if key in locators:
                 raise ValueError("Duplicate evidence locator for one event")
@@ -256,6 +274,29 @@ class PreparedInput(Handoff):
                 raise ValueError("An event with a gap already lists what it lacks")
         return self
 
+    @model_validator(mode="after")
+    def screening_accounted(self):
+        if not self.screening:
+            return self  # Legacy snapshots and collections have no receipt field.
+        selected = (
+            {
+                subject.subject_id
+                for subject in self.subjects
+                if isinstance(subject, PullRequestSubject)
+            }
+            if self.subjects
+            else {event.event_id for event in self.events if hasattr(event, "repository")}
+        )
+        ids = [receipt.record_id for receipt in self.screening]
+        if len(ids) != len(set(ids)) or set(ids) != selected:
+            raise ValueError("Screening receipts must cover every PR analysis input exactly once")
+        # Only a verified exclusion is barred here. A receipt whose screen failed or never
+        # ran is retained on purpose, so its conservative verdict may still be "irrelevant"
+        # in an archive that predates outcomes; that one is analysed rather than dropped.
+        if any(receipt.excludes for receipt in self.screening):
+            raise ValueError("A verified irrelevant receipt cannot enter analysis")
+        return self
+
     def evidence_index(self) -> dict[str, list[EvidenceItem]]:
         """Internal index: event -> its evidence items, in declared order."""
         index: dict[str, list[EvidenceItem]] = {}
@@ -267,11 +308,41 @@ class PreparedInput(Handoff):
         """Internal index: event -> why its evidence is incomplete."""
         return {gap.event_id: gap for gap in self.evidence_gaps}
 
+    def screening_index(self) -> dict[str, ScreeningReceipt]:
+        """Internal index: analysis unit -> its auditable routing decision."""
+        return {receipt.record_id: receipt for receipt in self.screening}
+
+
+class AnalysisUsage(Handoff):
+    tokens: int = Field(default=0, ge=0, strict=True)
+    tool_calls: int = Field(default=0, ge=0, strict=True)
+    seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
+
+
+class AnalysisReceipt(Handoff):
+    """One current-run outcome for one initial-analysis input."""
+
+    event_id: str = Field(min_length=1)
+    status: Literal["succeeded", "failed", "reused"]
+    input_sha256: Digest
+    analysis_fingerprint: Digest
+    usage: AnalysisUsage = Field(default_factory=AnalysisUsage)
+    error_type: str | None = None
+    retryable: bool | None = None
+
+    @model_validator(mode="after")
+    def outcome_matches(self):
+        failed = self.status == "failed"
+        if failed != (self.error_type is not None) or failed != (self.retryable is not None):
+            raise ValueError("Only failed analysis receipts carry failure metadata")
+        return self
+
 
 class AnalysisFailure(Handoff):
     event_id: str
     stage: Literal["analysis"] = "analysis"
     error_type: str
+    retryable: bool = False
     report_section: ReportSectionAssignment | None = None
 
 
@@ -279,6 +350,8 @@ class AnalyzedBatch(PreparedInput):
     cards: list[EvidenceCard]
 
     analysis_failures: list[AnalysisFailure] = Field(default_factory=list)
+    analysis_fingerprint: Digest | None = None
+    analysis_receipts: list[AnalysisReceipt] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def cards_match(self):
@@ -293,6 +366,19 @@ class AnalyzedBatch(PreparedInput):
             raise ValueError("Card IDs must match successful analysis inputs in order")
         if any(card.event != inputs[card.card_id] for card in self.cards):
             raise ValueError("Card input does not match prepared input")
+        if self.analysis_receipts:
+            receipts = {receipt.event_id: receipt for receipt in self.analysis_receipts}
+            if len(receipts) != len(self.analysis_receipts) or set(receipts) != set(inputs):
+                raise ValueError("Analysis receipts must partition the analysis inputs")
+            if self.analysis_fingerprint is None or any(
+                receipt.analysis_fingerprint != self.analysis_fingerprint
+                for receipt in receipts.values()
+            ):
+                raise ValueError("Analysis receipts require one matching fingerprint")
+            if any(receipts[key].status == "failed" for key in success):
+                raise ValueError("Successful cards cannot carry failed receipts")
+            if any(receipts[key].status != "failed" for key in failed):
+                raise ValueError("Analysis failures require failed receipts")
         return self
 
 
@@ -326,19 +412,37 @@ class ReportBatch(RenderedBatch):
 
 
 class AnalysisCheckpoint(PreparedInput):
-    status: Literal["failed"] = "failed"
+    status: Literal["running", "failed", "complete"] = "failed"
     cards: list[EvidenceCard]
     failures: list[AnalysisFailure]
+    analysis_fingerprint: Digest | None = None
+    analysis_receipts: list[AnalysisReceipt] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def accounted_results(self):
         success = [card.card_id for card in self.cards]
         failed = [failure.event_id for failure in self.failures]
-        if not failed or len(set(success + failed)) != len(success + failed):
-            raise ValueError("Failure checkpoint requires unique disjoint results and failures")
+        accounted = set(success + failed)
         inputs = {item.event_id: item for item in self.analysis_inputs()}
-        if set(success + failed) != set(inputs):
-            raise ValueError("Failure checkpoint must account for every analysis input")
+        if len(accounted) != len(success + failed) or not accounted <= inputs.keys():
+            raise ValueError("Checkpoint requires unique results and failures for known inputs")
+        if self.status != "running" and accounted != inputs.keys():
+            raise ValueError("Terminal checkpoint must account for every analysis input")
+        if (self.status == "failed" and not failed) or (self.status == "complete" and failed):
+            raise ValueError("Checkpoint status conflicts with analysis failures")
         if any(card.event != inputs[card.card_id] for card in self.cards):
             raise ValueError("Checkpoint card does not match analysis input")
+        if self.analysis_receipts or self.status != "failed":
+            receipts = {receipt.event_id: receipt for receipt in self.analysis_receipts}
+            if len(receipts) != len(self.analysis_receipts) or receipts.keys() != accounted:
+                raise ValueError("Checkpoint receipts must cover every completed attempt")
+            if self.analysis_fingerprint is None or any(
+                receipt.analysis_fingerprint != self.analysis_fingerprint
+                for receipt in receipts.values()
+            ):
+                raise ValueError("Checkpoint receipts require one matching fingerprint")
+            if any(receipts[key].status == "failed" for key in success):
+                raise ValueError("Checkpoint cards cannot carry failed receipts")
+            if any(receipts[key].status != "failed" for key in failed):
+                raise ValueError("Checkpoint failures require failed receipts")
         return self

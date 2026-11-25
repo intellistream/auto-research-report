@@ -1,3 +1,5 @@
+import base64
+import gzip
 import json
 from pathlib import Path
 
@@ -8,6 +10,7 @@ from sage_vllm_daily.agents import Budget, HarnessError
 from sage_vllm_daily.agents.section import SectionClassifier, compact_section_input
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.contracts.report_sections import (
+    SECTION_DEFINITIONS,
     ReportSectionAssignment,
     valid_section_verification,
 )
@@ -97,7 +100,8 @@ def role_response(section_id="papers", primary="s1", refs=None):
 
 
 @pytest.mark.parametrize("missing", ["absent", "null"])
-def test_empty_candidate_uses_proposal_then_review_without_status_protocol(card, missing):
+def test_empty_candidate_uses_proposal_then_review_without_status_protocol(pr_card, missing):
+    card = pr_card
     card.report_section = (
         None
         if missing == "absent"
@@ -105,13 +109,13 @@ def test_empty_candidate_uses_proposal_then_review_without_status_protocol(card,
             section_id=None, reason="Placement missing", status="needs_review"
         )
     )
-    agent, requests = classifier(card, [role_response(), response()])
+    agent, requests = classifier(card, [role_response("prefill"), response(section_id="prefill")])
     result = agent.verify(card)
     assert valid_section_verification(result)
     first = json.loads(requests[0]["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
     second = json.loads(requests[1]["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
     assert "candidate" not in first
-    assert second["candidate"] == {"section_id": "papers"}
+    assert second["candidate"] == {"section_id": "prefill"}
     assert "decision" not in requests[0]["messages"][0]["content"]
     assert agent.budget.tokens == 40
 
@@ -123,6 +127,66 @@ def test_primary_evidence_must_be_selected_and_cited(pr_card):
     result = agent.verify(pr_card)
     assert not valid_section_verification(result)
     assert len(requests) == 1
+
+
+def test_archived_placement_uses_an_independent_approval_and_binds_the_original_hunk(pr_card):
+    source = "model/attention.py\n@@ -1,2 +1,2 @@\n-old projection\n+batched projection"
+    agent, requests = classifier(pr_card, [role_response("decode"), role_response("decode")])
+    before = pr_card.model_dump()
+    receipt = agent.confirm_archived("Batch attention projection", {"diff:head": source})
+    assert receipt["section_id"] == "decode"
+    assert receipt["source_id"] == "diff:head"
+    assert receipt["quote"] == source
+    assert len(requests) == 2
+    assert "独立栏目复核" in requests[1]["messages"][0]["content"]
+    assert pr_card.model_dump() == before
+
+
+def test_archived_reclassification_checks_alternative_without_hinting_at_first(pr_card):
+    agent, requests = classifier(pr_card, [role_response("decode"), response(section_id="decode")])
+    receipt = agent.confirm_archived(
+        "Improve projection", {"body": "Projection changes."}, candidate="prefill"
+    )
+    assert receipt["section_id"] == "decode"
+    first, second = (
+        json.loads(req["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
+        for req in requests
+    )
+    assert "candidate" not in first
+    assert second["candidate"] == {"section_id": "decode"}
+
+
+@pytest.mark.parametrize("supports_original", [True, False])
+def test_archived_reclassification_checks_the_original_only_after_the_alternative_is_rejected(
+    pr_card,
+    supports_original,
+):
+    source = "Input preparation builds and reuses indices for queued prompts."
+    agent, requests = classifier(
+        pr_card,
+        [
+            role_response("decode"),
+            response("reclassify", "decode"),
+            response("supported" if supports_original else "reclassify", "request_scheduling"),
+        ],
+    )
+    receipt = agent.confirm_archived(
+        "Reuse input preparation", {"body": source}, candidate="request_scheduling"
+    )
+    if supports_original:
+        assert receipt["section_id"] == "request_scheduling"
+        assert receipt["source_id"] == "body" and receipt["quote"] == source
+    else:
+        assert receipt is None
+    payloads = [
+        json.loads(req["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
+        for req in requests
+    ]
+    assert "candidate" not in payloads[0]
+    assert [item["candidate"]["section_id"] for item in payloads[1:]] == [
+        "decode",
+        "request_scheduling",
+    ]
 
 
 def test_review_cannot_anchor_on_old_rationale(pr_card):
@@ -143,6 +207,111 @@ def test_rejected_existing_class_is_reproposed_not_immediately_confirmed(pr_card
     assert result.report_section.status == "proposed"
     assert not valid_section_verification(result)
     assert len(requests) == 2
+
+
+def test_reproposal_receives_source_checked_rejection_without_treating_it_as_fact(pr_card):
+    denied = response("reclassify", "prefill")
+    denied.update(
+        primary_change="The change prepares shared graph indices before execution",
+        context_only="Speculation is a supported caller, not the modified algorithm",
+        reason="Prefill is an execution context, not the primary change",
+    )
+    before = pr_card.model_dump(exclude={"report_section"})
+    agent, requests = classifier(pr_card, [denied, role_response("request_scheduling")])
+    result = agent.verify(pr_card)
+    proposal = json.loads(
+        requests[1]["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
+    )
+    feedback = proposal["rejected_candidate"]
+    assert feedback == {
+        "section_id": "prefill",
+        **{k: v for k, v in denied.items() if k != "supported"},
+    }
+    assert "candidate" not in proposal
+    assert feedback["primary_span_id"] in {s["span_id"] for s in proposal["source_spans"]}
+    assert "不是新事实" in requests[1]["messages"][0]["content"]
+    assert result.report_section.section_id == "request_scheduling"
+    assert result.report_section.status == "proposed"
+    assert not valid_section_verification(result)
+    assert result.model_dump(exclude={"report_section"}) == before
+    assert pr_card.report_section.section_id == "prefill"
+    assert len(requests) == 2
+
+
+def test_reproposal_may_preserve_the_original_candidate_after_a_false_rejection(pr_card):
+    agent, requests = classifier(
+        pr_card, [response("reclassify", "prefill"), role_response("prefill")]
+    )
+    result = agent.verify(pr_card)
+    assert result.report_section.section_id == "prefill"
+    assert result.report_section.status == "proposed"
+    assert not valid_section_verification(result)
+    assert len(requests) == 2
+
+
+def test_empty_reproposal_preserves_existing_candidate_without_confirmation(pr_card):
+    approved, _ = classifier(pr_card, [response(section_id="prefill")])
+    card = approved.verify(pr_card)
+    assert valid_section_verification(card)
+    before = card.model_dump(exclude={"report_section"})
+    original_reason = card.report_section.reason
+    agent, requests = classifier(
+        card, [response("reclassify", "prefill"), role_response(None, primary=None)]
+    )
+    result = agent.verify(card)
+    assert result.report_section.section_id == "prefill"
+    assert result.report_section.reason == original_reason
+    assert result.report_section.status == "proposed"
+    assert result.report_section.verification is None
+    assert not valid_section_verification(result)
+    assert result.model_dump(exclude={"report_section"}) == before
+    assert valid_section_verification(card), "the input Card is not mutated"
+    assert len(requests) == 2
+    assert agent.trace.records[-1]["reason"] == "reproposal_without_supported_replacement"
+
+
+def test_initially_empty_candidate_can_remain_empty(pr_card):
+    pr_card.report_section = None
+    agent, requests = classifier(pr_card, [role_response(None, primary=None)])
+    result = agent.verify(pr_card)
+    assert result.report_section.section_id is None
+    assert result.report_section.status == "needs_review"
+    assert not valid_section_verification(result)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("probe", [1, 2, 3])
+def test_empty_reproposal_keeps_nonempty_archived_reader_prose(probe):
+    archive = Path(
+        "docs/quality-cases/section-primary-role-20261104/preservation-artifacts.json.gz"
+    )
+    files = json.loads(gzip.decompress(archive.read_bytes()))["files"]
+    row = json.loads(base64.b64decode(files[f"cases/card-{probe}/input.json"]))
+    card = EvidenceCard.model_validate(row["initial"])
+    assert card.report_content is not None
+    card.report_section = ReportSectionAssignment(
+        section_id="prefill",
+        reason="Existing unconfirmed candidate",
+        evidence_item_ids=[card.evidence_items[0].item_id],
+    )
+    before = card.model_dump(mode="json", exclude={"report_section"})
+    agent, requests = classifier(card, [response("reclassify"), role_response(None, primary=None)])
+    agent.api_key = "offline-prose-fixture-credential"
+    result = agent.verify(card)
+    assert result.report_section.section_id == "prefill"
+    assert result.report_section.status == "proposed"
+    assert result.report_section.verification is None
+    assert result.model_dump(mode="json", exclude={"report_section"}) == before
+    assert len(requests) == 2
+
+
+def test_rejection_with_fabricated_source_never_reaches_a_reproposal(pr_card):
+    denied = response("reclassify", "prefill", refs=["fabricated"])
+    agent, requests = classifier(pr_card, [denied])
+    result = agent.verify(pr_card)
+    assert len(requests) == 1
+    assert result.report_section.section_id == "prefill"
+    assert not valid_section_verification(result)
 
 
 def test_approval_cannot_select_a_different_class(pr_card):
@@ -168,8 +337,9 @@ def test_rejected_candidate_survives_reproposal_budget_failure(pr_card):
 
 
 @pytest.mark.parametrize("unsupported_boolean", ["false", 1, None])
-def test_approval_requires_real_boolean(card, unsupported_boolean):
-    raw = response()
+def test_approval_requires_real_boolean(pr_card, unsupported_boolean):
+    card = pr_card
+    raw = response(section_id="prefill")
     raw["supported"] = unsupported_boolean
     agent, requests = classifier(card, [raw])
     with pytest.raises(HarnessError):
@@ -185,14 +355,14 @@ def test_receipt_and_only_placement_changes(card):
         exclude={"report_section"}
     )
     assert result is not card
-    assert requests[0]["max_tokens"] == 512
-    wire = json.dumps(requests[0])
-    assert "performance_summary" not in wire
-    assert "category" not in wire
+    assert requests == []
+    assert agent.budget.tokens == 0
+    assert result.report_section.verification.model == "source-kind-rule"
 
 
-def test_approval_repairs_invalid_json_once(card):
-    agent, requests = classifier(card, ["{invalid json", response()])
+def test_approval_repairs_invalid_json_once(pr_card):
+    card = pr_card
+    agent, requests = classifier(card, ["{invalid json", response(section_id="prefill")])
     assert valid_section_verification(agent.verify(card))
     assert len(requests) == 2
     assert agent.budget.tokens == 40
@@ -243,12 +413,17 @@ def test_proposal_short_schema_and_shared_budget(pr_card):
     agent, requests = classifier(pr_card, [raw])
     result = agent.propose(pr_card.event, pr_card.evidence_items)
     assert result.status == "proposed"
+    assert result.taxonomy_version == "inference-v2"
     assert result.evidence_item_ids == ["body"]
     assert agent.budget.tokens == 20
     assert len(requests) == 1
     system = requests[0]["messages"][0]["content"]
     assert "category" not in system and "performance_summary" not in system
-    assert '"papers"' not in system
+    schema = json.loads(system.split("\nFinal JSON schema:\n", 1)[1])
+    section_options = schema["properties"]["section_id"]["anyOf"][0]["enum"]
+    assert set(section_options) == {key for key, _ in SECTION_DEFINITIONS if key != "papers"}
+    assert {"output_return", "resource_reclaim"} <= set(section_options)
+    assert "output_reclamation" not in section_options
 
 
 def test_second_reclassification_cannot_confirm(pr_card):
@@ -319,18 +494,19 @@ def test_nonempty_report_content_unchanged(pr_card):
     assert valid_section_verification(result)
 
 
-def test_second_transport_failure_retains_candidate(card):
+def test_second_transport_failure_retains_candidate(pr_card):
+    card = pr_card
     card.report_section = None
     agent, _ = classifier(card, [])
     calls = []
 
     def run(payload, **kwargs):
-        from sage_vllm_daily.agents.section import _PaperProposal
+        from sage_vllm_daily.agents.section import _Proposal
 
         calls.append(payload)
         if len(calls) == 2:
             raise httpx.ReadTimeout("offline failure")
-        return _PaperProposal(**role_response())
+        return _Proposal(**role_response("prefill"))
 
     agent._run = run
     result = agent.verify(card)
@@ -339,19 +515,21 @@ def test_second_transport_failure_retains_candidate(card):
     assert agent.trace.records[-1]["reason"] == "ReadTimeout"
 
 
-def test_missing_candidate_requires_independent_support(card):
+def test_missing_candidate_requires_independent_support(pr_card):
+    card = pr_card
     card.report_section = None
-    agent, requests = classifier(card, [role_response(), response()])
+    agent, requests = classifier(card, [role_response("prefill"), response(section_id="prefill")])
     result = agent.verify(card)
     assert valid_section_verification(result)
     assert len(requests) == 2
 
 
-def test_second_call_budget_failure_retains_proposal(card):
+def test_second_call_budget_failure_retains_proposal(pr_card):
+    card = pr_card
     card.report_section = None
-    agent, requests = classifier(card, [role_response()], max_tokens=20)
+    agent, requests = classifier(card, [role_response("prefill")], max_tokens=20)
     result = agent.verify(card)
-    assert result.report_section.section_id == "papers"
+    assert result.report_section.section_id == "prefill"
     assert result.report_section.status == "proposed"
     assert not valid_section_verification(result)
     assert len(requests) == 1

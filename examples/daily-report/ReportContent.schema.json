@@ -164,6 +164,20 @@
       "default": null,
       "title": "Effects And Limits"
     },
+    "reader_checked": {
+      "default": false,
+      "title": "Reader Checked",
+      "type": "boolean"
+    },
+    "presentation": {
+      "default": "main",
+      "enum": [
+        "main",
+        "brief"
+      ],
+      "title": "Presentation",
+      "type": "string"
+    },
     "source_links": {
       "items": {
         "$ref": "#/$defs/SourceLink"
@@ -188,6 +202,18 @@
       },
       "title": "Diagram Nodes",
       "type": "array"
+    },
+    "location_basis": {
+      "default": "delivered_chapter",
+      "description": "Display placement only; title/default fallback is provisional, never a review receipt.",
+      "enum": [
+        "delivered_chapter",
+        "title_hint",
+        "default_scheduling",
+        "reader_verified"
+      ],
+      "title": "Location Basis",
+      "type": "string"
     }
   },
   "required": [

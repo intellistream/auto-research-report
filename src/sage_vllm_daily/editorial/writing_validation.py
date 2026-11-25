@@ -14,9 +14,29 @@ class WritingValidationError(ValueError):
 
 
 _COMMAND_LABEL = re.compile(
-    r"(?:ruff (?:check|format)|pre-commit run|pytest tests/[A-Za-z0-9_./-]+"
-    r"|python3? tests/[A-Za-z0-9_./-]+\.py)(?: --[a-z-]+)*"
+    r"(?:ruff (?:check|format)|pre-commit run|(?:pytest |python3? )?tests/[A-Za-z0-9_./-]+)"
+    r"(?: -k (?:[\w.-]+|\"[\w .()-]+\"|'[\w .()-]+'))?(?: --[a-z-]+)*"
 )
+_OPTION_LABEL = re.compile(
+    r"(?:--[a-z][a-z0-9-]*(?:[ =][\d.]+)?)(?: --[a-z][a-z0-9-]*(?:[ =][\d.]+)?)*"
+)
+
+
+def _source_bound_command(command, sources):
+    if not (_COMMAND_LABEL.fullmatch(command) or _OPTION_LABEL.fullmatch(command)):
+        return False
+    for source in sources:
+        if f"`{command}`" in source:
+            return True
+        for raw in source.splitlines():
+            line = raw.strip()
+            if line == command or (
+                command.startswith("--")
+                and line.startswith("vllm serve ")
+                and line.endswith(" " + command)
+            ):
+                return True
+    return False
 
 
 class SourceCheck(Contract):
@@ -158,11 +178,7 @@ def validate_chinese_narrative(content, mechanisms=()):
                 for value in text.split("、")
             ]
             if all(
-                _COMMAND_LABEL.fullmatch(command)
-                and any(
-                    f"`{command}`" in source or command in source.splitlines()
-                    for source in content.packet.sources.values()
-                )
+                _source_bound_command(command, content.packet.sources.values())
                 for command in commands
             ):
                 continue

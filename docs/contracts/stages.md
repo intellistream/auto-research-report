@@ -4,18 +4,22 @@
 
 | 阶段 | 输入 | 输出 | 关键约束 |
 | --- | --- | --- | --- |
-| 搜索与输入准备 | Snapshot 或已验证采集包、日期、事件上限 | PreparedInput | 采集完整；事件唯一且与原快照一致；采集包入口把同一 PR 的入选事件聚合为一个 `PullRequestSubject`，绑定分析版本，再执行取材与字符预算 |
-| 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 有 `subjects` 时每个 PR 一张卡，否则保持旧快照的每事件一卡；卡片身份、顺序及首轮证据与分析输入相符 |
+| 搜索与输入准备 | Snapshot 或已验证采集包、日期、事件上限 | PreparedInput | 采集完整；事件唯一且与原快照一致；采集包入口把同一 PR 聚合为 `PullRequestSubject`，把版本化 arXiv 论文投影为 `PaperSubject`，再执行取材与字符预算 |
+| 首次分析 | PreparedInput、分析依赖 | AnalyzedBatch | 有 `subjects` 时每个 PR 或论文版本一张卡，否则保持旧快照的每事件一卡；卡片身份、顺序及首轮证据与分析输入相符 |
 | 审查与修订 | AnalyzedBatch、审查配置 | ReviewedBatch | 卡片终结或显式关闭审查；保留逐轮记录；关闭审查不代表通过 |
 | 报告 | ReviewedBatch、报告配置 | ReportBatch | 结构报告、Markdown、报告审查状态与日志齐全 |
 
-每个阶段输出继承前段必要的业务字段。PreparedInput 包含兼容用 `snapshot/events`、可选的 PR 分析单元 `subjects`、首轮证据 `evidence`、缺口 `evidence_gaps` 与正文语义 `body_semantics`；AnalyzedBatch 增加 cards；ReviewedBatch 增加 review_log/review_disabled；ReportBatch 增加 report_structured、report、report_review、report_review_issues、report_review_reason、report_review_log。
+每个阶段输出继承前段必要的业务字段。PreparedInput 包含兼容用 `snapshot/events`、可选的 PR/论文分析单元 `subjects`、首轮证据 `evidence`、缺口 `evidence_gaps`、保留项筛选回执 `screening` 与正文语义 `body_semantics`；AnalyzedBatch 增加 cards、`analysis_fingerprint`、`analysis_receipts` 与失败分区；ReviewedBatch 增加 review_log/review_disabled；ReportBatch 增加 report_structured、report、report_review、report_review_issues、report_review_reason、report_review_log。
 
-## PR 分析单元与版本
+## PR/论文分析单元与版本
+
+栏目提议与卡片校验共用 `is_paper_source`，同时识别 PaperEvent、PaperSubject 与 v2 paper origin；论文只能归 `papers`，PR 不能归 `papers`。论文栏目通过来源身份确定，无证据时不确认；确认回执绑定当前输入摘要，证据或正文改变后需要重新确认。
 
 `SearchEvents` 仍用 `events` 保留当天发生了什么，但以 `subjects: list[PullRequestSubject]` 指定真正的分析/卡片单元。同一批次内按 `repository + pr_number` 只生成一个 subject；其 `activity_events` 保留事件 ID、精确类型、发生时间、来源定位、时间依据及与选定 head 的关系。`subject_id` 固定为 `github:pull:<repository>:<pr_number>`，也是卡片 ID。
 
 `PullRequestVersion` 必须给出 `base_sha`、`head_sha` 和选择原因。存在可归因到截止时间的归档 diff 时选择最新 head，附 `PatchCoverage(material_id,total_files,files_with_patch,unavailable)`；该字段描述归档覆盖，不等于分析实际收到全文，交付范围仍以卡内EvidenceItem及其truncated为准。没有归档 patch 时仍明确记录观察到的版本，但 `selection=observed_record_without_patch` 且 `patch=null`，不得伪装成已检查代码。同一 PR 出现多个版本也只生成一张卡，旧版本 diff 记入 `omitted`，事件列表仍完整保留。旧 `run --input` 快照没有 `subjects`，继续逐事件分析，保持兼容。
+
+arXiv 记录必须带 `vN` 才能进入首次分析。`PaperSubject.subject_id` 固定为 `arxiv:<identifier>@<version>`，同时保存 versioned abs URL、归档摘要、观察时间和唯一 `first_submission` 活动。首次附件必须来自同一 `arxiv:<identifier>` 记录且 `source_type=arxiv_abstract`；没有版本或摘要证据时失败关闭，不能把当前页面当成历史版本证据。
 
 报告阶段内部用 RenderedBatch 表示 ReviewedBatch 加 report_structured/report；它是 RenderDraft 的直接输出。ReportBatch 继承 RenderedBatch 并增加报告审查字段。RenderDraft 在组稿前校验 ReviewedBatch，非法未终结卡不能先触发报告工作、到保存时才被拒绝。
 
@@ -29,18 +33,19 @@
 | `evidence_gaps: list[EvidenceGap]` | 分析没收到什么、为什么。`reason` 为闭集：`record_missing`、`no_materials`、`material_excluded`、`char_budget`；`cause` 保留选择判定的原文；`material_excluded` 与 `char_budget` 必须列出被排除的材料及各自原因 |
 | `evidence_as_of` | 可选的带时区材料截止时间；日内实验必须明确写入。旧快照默认 null。后续 Search 使用该值与运行限制中较早者，不将补查扩展到新时间。 |
 | `body_semantics` | `single_material`（默认，`event.body` 是单一材料原文）或 `flattened_summary`（`event.body` 是多材料拼接摘要）。为 `flattened_summary` 时，无证据的事件不得回退到 `event.body` |
+| `screening: list[ScreeningReceipt]` | 仅包含进入分析的 relevant/uncertain 项，记录理由、阶段、筛选输入摘要和策略/Prompt/模型配置摘要。完整候选及 irrelevant 回执保留在 Collection request 与 selection-plan；筛选理由是路由上下文，不是事实证据 |
 
 约束：有 `subjects` 时证据、缺口和 omitted 的 `event_id` 字段承载 `subject_id`；旧快照输入仍承载事件 ID。每个分析单元至多一条缺口，单元内 locator 唯一；同一 `material_id` 重复出现时必须文本与摘要完全一致；缺口声明“没有证据”时该单元不得同时存在附件。
 
-首轮优先交付 PR 正文和行内评审，再选版本匹配的 patch 和普通讨论。材料尽量整份交付，放不下时保留前缀并置 `truncated`，不足 200 字符的前缀整份丢弃。版本化卡片的附件必须来自同一 PR 记录，diff 必须与选定版本的材料 ID 一致。
+首轮优先交付 PR 正文和行内评审，再选版本匹配的 patch 和普通讨论；论文首轮交付归档的完整摘要。材料尽量整份交付，放不下时保留前缀并置 `truncated`，不足 200 字符的前缀整份丢弃。版本化卡片的附件必须来自同一记录，PR diff 必须与选定版本的材料 ID 一致。
 
 `evidence_gaps` 只表示**该分析单元没有任何可用首轮证据**；已有证据、但部分材料因预算、截止时间、版本隔离或资格规则没有交付时，记入 `omitted`（`OmittedMaterial`：event_id、material_id、cause）。两者互斥，避免把“有一些证据”读成“证据已经完整”。
 
 缺口会阻止卡片自动通过：审查节点在本卡存在缺口、且卡上没有属于同一 PR 的补查证据（`retrieved_round>0` 且 locator 与仓库/编号一致）时把 `pass` 改为 `escalate`；补查成功后才解除。每轮 review_log 的 `evidence_completeness` 记录 `{gap, truncated, omitted, backfilled}`。截断与被舍弃材料只记录，不阻止通过。
 
-采集包入口的卡片是**PR 级**：当天事件只负责选入 PR，并说明当天发生了什么；代码结论对应 `version.base_sha → version.head_sha`，不能归因到其中某一事件的发生时刻。实际 patch 可支持机制解释，不能单独证明性能收益。旧快照入口仍是事件级，不能把两种输入语义混用。
+采集包入口的卡片是**工作单元级**：PR 当天事件只负责选入 PR 并说明当天发生了什么，代码结论对应 `version.base_sha → version.head_sha`；论文卡绑定一个 arXiv 版本。实际 patch 可支持机制解释，不能单独证明性能收益；论文效果声明必须能在摘要、实验或结论材料中定位。旧快照入口仍是事件级，不能把不同输入语义混用。
 
-`evidence_index()` 与 `gap_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据与缺口随阶段自动下传，失败检查点也保留。
+`evidence_index()`、`gap_index()` 与 `screening_index()` 是算子内部索引，不进入传输格式。`AnalyzedBatch`、`ReviewedBatch`、`AnalysisCheckpoint` 继承 `PreparedInput`，所以证据、缺口与筛选回执随阶段自动下传，失败检查点也保留。旧快照与旧 Collection 可不含筛选回执；一旦提供，必须恰好覆盖全部分析单元，且不能夹带 irrelevant 项。
 
 `AnalyzeEvents` 在 fixture 与模型路径都把当前分析单元的附件写入卡片。模型代理收到的是附件副本；若返回的卡片改写、删去或增加了已交接的首轮证据，该单元分析失败。`flattened_summary` 且无附件时，卡片必须保持零证据。PR subject 的提示包含事件列表与选定版本，正文和 patch 仍只从所选 `EvidenceItem.text` 进入。
 
@@ -52,11 +57,13 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 ## 首次分析失败
 
-首次分析失败由 InitialAnalysisFailed 携带 AnalysisCheckpoint，保留输入事件/PR subject、成功卡片与 AnalysisFailure 列表。失败记录字段名仍为 `event_id` 以兼容旧检查点；PR 输入时其值是 `subject_id`。记录另含 stage=analysis、error_type，不保存任意异常正文。
+首次分析失败由 InitialAnalysisFailed 携带 AnalysisCheckpoint，保留输入事件/PR subject、成功卡片与 AnalysisFailure 列表。失败记录字段名仍为 `event_id` 以兼容旧检查点；PR 输入时其值是 `subject_id`。记录另含 stage=analysis、error_type、retryable，不保存任意异常正文。
+
+`analysis_fingerprint` 摘要覆盖分析策略版本、Analysis schema、Research Prompt、数字修复 Prompt、模型配置、预算配置、fixture annotation 与 agent 类型。恢复要求指纹、材料语义和证据截止点一致。有逐条回执时按输入摘要、事件与附件核对成功结果，无逐条回执的旧检查点要求 PreparedInput 完全一致。`analysis_receipts` 记录每次已完成的尝试、模型输入摘要、分析指纹、token/tool/active seconds 及安全失败类型。运行中的检查点可以保留尚未尝试的输入，终态必须逐项对账。SaveRun 将该分区汇总为 manifest 的 `analysis_accounting`，没有回执的兼容输入以 `untracked` 记录。
 
 数字校验允许针对失败字段修正一次，修正使用原材料与本卡预算。若仅性能字段仍无依据，移除该结论并保留卡片进入审查。若其他字段仍有无依据的数字，`AnalysisFailure.error_type` 记录 `InitialNumericError`。运行追踪记录受影响字段与修正状态，交接字段和 Schema 沿用现有定义。
 
-完整运行把检查点保存到本次运行对应的 `.failed/analysis.json`，另有 `analysis.trace.jsonl` 和 status=failed 的 manifest.json。失败不会生成正常 report.md 或 draft_ready manifest。单独分析阶段把失败检查点保存到输出文件名对应的 `.failed/analysis.json`，正常交接 JSON 不生成。
+整日报在相邻的 `<运行名>.analysis/analysis.json` 保存分析进度，允许显式传入 `--analysis-checkpoint` 恢复。发生分析失败时仍保存 `.failed/analysis.json`、`analysis.trace.jsonl` 和失败清单。允许部分草稿的运行在正常清单中保留分析失败，其他运行停止在分析阶段。单独分析阶段把失败检查点保存到输出文件名对应的 `.failed/analysis.json`，正常交接 JSON 不生成。
 
 缺少 fixture annotation 也属于明确分析失败，不能被看作空结果。对于配置类型错误和不完整输入应在运行前或边界验证时拒绝；不能用失败空卡替代合法 EvidenceCard。
 
@@ -70,4 +77,4 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 离线阶段只接受 synthetic provenance，日期必须与筛选事件一致。分析阶段必须提供 fixture annotations；报告阶段不能接受尚未终结且未显式关闭审查的卡片。阶段输出可按顺序作为下一阶段输入，具体命令见[离线调试](../offline-debugging.md)。
 
-搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认快照链不变。仍只投影 GitHub 事件，arXiv 材料尚未进入首次分析；论文与来源的映射需要来源和分析维护者共同完成，不能把此页理解为已经完成多来源主链。
+搜索交接已能接受 `CollectionBundle`：`SearchEvents` 从已验证归档筛事件并选材料（`run --collection`），默认旧快照链不变。GitHub 与版本化 arXiv 事件都会进入首次分析；arXiv 当前只交付摘要，正文/章节/表格仍由后续定向补查获取，不应把摘要覆盖描述成全文分析。

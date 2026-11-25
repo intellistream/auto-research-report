@@ -30,6 +30,8 @@ def valid_title(title, material):
 
 
 def finalize_title(content, card_id, original=None, polish_title=None):
+    if content.reader_checked:
+        return content
     original = content.original_title or original or content.title_zh
     material = title_material(content, original)
     # A failed placeholder is not a completed Chinese title. Do not retry it

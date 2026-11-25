@@ -1,0 +1,23 @@
+## What this PR does / why we need it?
+
+Reduce decode step latency for long-context requests by keeping the paged KV index resident
+instead of rebuilding it per step.
+
+<details>
+<summary>Benchmark results</summary>
+
+H800, Qwen3-32B, 32K context, batch 16, greedy decode:
+
+| metric | before | after |
+| --- | --- | --- |
+| TPOT (ms) | 41.8 | 35.2 |
+| peak HBM (GiB) | 61.4 | 61.6 |
+
+</details>
+
+<details>
+<summary>Reviewer notes</summary>
+
+The index rebuild was introduced in #41207 to work around a stale-cache bug; the cache is
+now keyed by block table version, so the rebuild is no longer needed.
+</details>

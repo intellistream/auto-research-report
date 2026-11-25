@@ -55,6 +55,7 @@ def writing_recovery(card, error_code):
         "JSONDecodeError",
         "semantic_coverage_missing",
         "unknown_source_alias",
+        "unseen_review_span",
         "semantic_source_binding",
         "source_coverage_protocol",
         "source_coverage_unknown_unit",

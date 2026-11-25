@@ -48,13 +48,13 @@ def execute(self, batch):
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
 | Python返回值 | None，Sink不向下游输出业务消息 |
-| 目录产物 | 12 个文件，包括快照、搜索摘要、分析失败及写作凭据。manifest.review_status 固定为 needs_review |
+| 目录产物 | 13 个文件，包括快照、搜索摘要、分析失败、逐项分析回执及写作凭据。manifest.review_status 固定为 needs_review |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
 
 ## 异常与限制
 
-落盘前先校验 ReportBatch。路径冲突、序列化或磁盘错误可能留下 `.pending` 暂存目录。首次分析阶段可留存独立检查点，SaveRun 也将本批失败写入 `analysis-failures.json`。分析或写作有失败时 manifest 记录 `partial_draft`。
+落盘前先校验 ReportBatch。路径冲突、序列化或磁盘错误可能留下 `.pending` 暂存目录。首次分析阶段可留存独立检查点，SaveRun 将本批失败写入 `analysis-failures.json`，并把每项 succeeded/failed/reused、输入/策略摘要及 token/tool/active seconds 写入 `analysis-receipts.json`。manifest 的 `analysis_accounting` 分别记录输入、成功、复用、失败和未追踪数量；`complete` 只有在回执恰好覆盖全部分析输入时为 true。旧产物没有回执时以 `untracked` 明示，不能作为分析完成。分析或写作有失败时 manifest 记录 `partial_draft`。
 
 ## 状态与副作用
 
@@ -80,8 +80,8 @@ def save_run():
         manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["review_status"] == "needs_review"
         files = sorted(p.name for p in destination.iterdir())
-        assert len(files) == 12
-        assert {"analysis-failures.json", "writing-audit.json", "search.json", "snapshot.json"} <= set(
+        assert len(files) == 13
+        assert {"analysis-failures.json", "analysis-receipts.json", "writing-audit.json", "search.json", "snapshot.json"} <= set(
             files
         )
         destination.with_name(destination.name + ".pending").mkdir()
@@ -99,6 +99,7 @@ def save_run():
 {
   "files": [
     "analysis-failures.json",
+    "analysis-receipts.json",
     "cards.jsonl",
     "events.jsonl",
     "manifest.json",
@@ -127,4 +128,4 @@ def save_run():
 
 ## 2026-11-06 分类与展示交接核对
 
-当前日报使用 inference-v2 一级分类、输入0.2与报告0.4。输出返回/状态更新与结束后回收/缓存保留由上游按主要职责单选，证据不足保留待确认；开发阶段仅接受新版分类、输入和报告，不保留旧分类读取或升级路径。原 Card 正文、证据与审查结果保持原交接语义。最终展示标题在独立投影中统一补齐，标题专用生成不重写正文；失败保留原题并显式记录。SaveRun 后的正常组稿与独立入口共用唯一图位置规则，论文和待处理不填执行图。详见[当前日报契约](../../contracts/daily-report.md)及[本轮维护清单](../../daily-display-v2-maintenance.md)。
+当前日报使用 inference-v2 一级分类、输入0.2与报告0.4。输出返回/状态更新与结束后回收/缓存保留由上游按主要职责单选，证据不足保留待确认；开发阶段仅接受新版分类、输入和报告，不保留旧分类读取或升级路径。原 Card 正文、证据与审查结果保持原交接语义。最终展示标题在独立投影中统一补齐，标题专用生成不重写正文；失败保留原题并显式记录。SaveRun 后的正常组稿与独立入口共用唯一图位置规则，待审核工程条目同样填入唯一位置，论文不填执行图。详见[当前日报契约](../../contracts/daily-report.md)及[本轮维护清单](../../daily-display-v2-maintenance.md)。

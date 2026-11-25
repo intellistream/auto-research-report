@@ -7,7 +7,15 @@ from dataclasses import replace
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictBool, create_model, model_validator
+from markdown_it import MarkdownIt
+from pydantic import (
+    Field,
+    StrictBool,
+    ValidationError,
+    ValidationInfo,
+    create_model,
+    model_validator,
+)
 from sage.foundation import MapFunction
 
 from sage_vllm_daily.agents import Budget, LLMClient, RoleConfig
@@ -36,7 +44,6 @@ from sage_vllm_daily.editorial.object_review import (
     expand_review,
     field_target,
     object_groups,
-    object_schema,
     reusable_groups,
     review_chunks,
 )
@@ -61,7 +68,7 @@ from sage_vllm_daily.editorial.writing_validation import (
     validate_source_coverage,
 )
 from sage_vllm_daily.review.writing_recovery import writing_recovery
-from sage_vllm_daily.schemas import EvidenceCard
+from sage_vllm_daily.schemas import EvidenceCard, PaperEvent, PaperSubject
 
 
 class WritingLimits(Contract):
@@ -98,7 +105,14 @@ class WritingUnit(Contract):
 
 
 class WireValue(Contract):
-    value: Decimal = Field(allow_inf_nan=False)
+    value: Decimal = Field(
+        allow_inf_nan=False,
+        description=(
+            "单个可核对的十进制数，如20；百分号和单位放unit。"
+            "禁止填基线、约100、50%至525%、8P+8D、输出形状或状态。"
+            "只有相对提升时记录提升幅度的单值观测，不编造基线为0的比较。"
+        ),
+    )
     unit: NonEmptyText
     origin: Literal["observed", "calculated", "author_estimate"]
     operands: list["WireValue"] = Field(default_factory=list, max_length=16)
@@ -165,6 +179,68 @@ class WireExtraction(Extraction):
         data = self.model_dump(mode="json")
         data["mechanisms"] = [m.mechanism().model_dump(mode="json") for m in self.mechanisms]
         return Extraction.model_validate(data)
+
+
+class PaperExtraction(WireExtraction):
+    @model_validator(mode="after")
+    def three_paragraph_roles(self, info: ValidationInfo):
+        roles = {frame.behavior_role for frame in self.mechanisms}
+        required = (info.context or {}).get("paper_required_fields", set())
+        if ("problem" in required and "prior_behavior" not in roles) or (
+            "method" in required and not roles.intersection({"pr_change", "proposal"})
+        ):
+            raise ValueError("paper_three_paragraph_roles_missing")
+        return self
+
+
+def _paper_required_fields(card):
+    """Only require roles for claims the prior independent review actually supported."""
+    if not card.review_history or card.review_history[-1].decision != "pass":
+        return []
+    evidence_ids = {item.item_id for item in card.evidence_items}
+    return [
+        label
+        for field, label, text in (
+            ("problem", "problem", card.analysis.problem),
+            ("mechanism", "method", card.analysis.mechanism),
+        )
+        if any(
+            check.field == field
+            and check.claim == text
+            and check.verdict == "supported"
+            and evidence_ids.intersection(check.evidence_item_ids)
+            for check in card.review_history[-1].claim_checks
+        )
+    ]
+
+
+PAPER_WRITING_GUIDANCE = (
+    "\n当前输入是论文，目标成稿只有研究问题、优化方法、效果与边界三段。"
+    "writing_focus只用于安排重点，不能作为证据；每个事实仍须引用原文span_id。"
+    "来源明确说明原有瓶颈或失败行为时，研究问题用mechanisms中的prior_behavior保留；"
+    "论文已实现的方法用pr_change保留动作，不能全放入qualitative_findings或existing_behavior。"
+    "这里pr_change表示论文作者实际实现的方法，不要求本项目有代码修改；"
+    "proposal仅用于作者明确尚未实现的设想，已实现但未公开代码不等于proposal。"
+    "required_fields列出的问题/方法已获上游来源审查支持，必须分配对应角色；"
+    "仍须逐字引用来源，不得根据栏目要求编造来源未说明的问题或动作。"
+    "实验数值和限制进入效果与边界。通常合计10至16个单元，合并重复摘要、正文和表格对同一事实的引用。"
+    "硬件、模型、数据集、实例数、SLO阈值是各自实验的conditions，不要每个配置数字建一个数值结果。"
+    "辅助表可以用一个完整statement保留其行列、数值和适用条件，避免每个单元格都建一个结果；"
+    "主要对照、反例、限制与不同实验口径必须保留，不得用精简为由删掉。"
+    "原文仅说相对基线提升20%时，用numeric_measurements记录20、单位%、指标写相对基线的提升，"
+    "并在subject/conditions保留基线；绝不改成从0%到20%的comparison。"
+    "范围如50%至525%用完整statement保留上下限与条件，不塞入Decimal也不擅取一个端点。"
+    "近似值的数值字段只填数字，约/大约/最高等限定放caveats；不能丢失限定。"
+    "所有label和描述用中文短句（模型名加中文角色，如模型名+基线），无需翻译的技术名称保留。"
+    "介绍称本文或本研究，不称本PR。"
+)
+
+
+def _validation_issues(error):
+    return [
+        {"path": ".".join(map(str, issue["loc"])), "type": issue["type"], "message": issue["msg"]}
+        for issue in error.errors(include_input=False, include_url=False)
+    ]
 
 
 class QualitativeExtraction(WireExtraction):
@@ -361,11 +437,22 @@ def content_digest(content):
 
 _TEST_COMMAND = re.compile(r"(?:python3? tests/[A-Za-z0-9_./-]+\.py|pytest tests/[A-Za-z0-9_./-]+)")
 _TEST_UNIT_PREFIX = "source-test:"
+BOUNDED_DIFF_EXCLUSION = "bounded_diff_view"
+_PR_MARKDOWN = MarkdownIt("commonmark")
 
 
-def _measurement_prose(item, table_lines):
+def _measurement_prose(item, table_lines, *, protect_commands, group_paragraphs=False):
     """Keep verbatim source blocks and leave PR form metadata outside the narrative."""
     lines = item.text.splitlines(keepends=True)
+    blocks = (
+        {
+            token.map[0]: token.map[1]
+            for token in _PR_MARKDOWN.parse(item.text)
+            if token.type in {"paragraph_open", "code_block"} and token.map
+        }
+        if group_paragraphs
+        else {}
+    )
     rows, exclusions, commands = [], [], []
     index = 0
     while index < len(lines):
@@ -377,6 +464,8 @@ def _measurement_prose(item, table_lines):
         fenced = False
         if first.casefold().startswith("ai assistance:"):
             reason = "pr_authoring_disclosure"
+        elif group_paragraphs and re.fullmatch(r"Original author: @[\w-]+", first, re.I):
+            reason = "cherry_pick_author_metadata"
         elif (
             first.casefold() == "<details>"
             and index < len(lines)
@@ -399,6 +488,19 @@ def _measurement_prose(item, table_lines):
             if close is not None and not table_lines.intersection(range(number, close + 2)):
                 index = close + 1
                 fenced = True
+        elif (end := blocks.get(number - 1)) and not table_lines.intersection(
+            range(number, end + 1)
+        ):
+            # Preserve wrapped prose and indented code as one exact source span.
+            # Keep cherry-pick author metadata as its own auditable exclusion.
+            index = next(
+                (
+                    i
+                    for i in range(index, end)
+                    if re.fullmatch(r"Original author: @[\w-]+", lines[i].strip(), re.I)
+                ),
+                end,
+            )
         if reason:
             exclusions.append(
                 {
@@ -420,7 +522,8 @@ def _measurement_prose(item, table_lines):
                 row["fenced"] = True
                 body = [line.strip() for line in lines[number : index - 1] if line.strip()]
                 if (
-                    first == "```bash"
+                    protect_commands
+                    and first == "```bash"
                     and body
                     and all(_TEST_COMMAND.fullmatch(line) for line in body)
                 ):
@@ -451,6 +554,38 @@ def primary_material(card, limits, *, protect_repeated=True):
     primary_types = {"pr_body", "diff", "arxiv_abstract", "arxiv_section", "arxiv_table"}
     excluded = [item for item in card.evidence_items if bot.search(item.text)]
     items = [item for item in card.evidence_items if not bot.search(item.text)]
+    bounded_diffs = []
+    if any(item.source_type == "diff" and item.truncated for item in items):
+        # An initial-analysis patch prefix is neither a complete diff nor a
+        # prerequisite to writing from an independently reviewed full PR body.
+        body_ids = {
+            item.item_id
+            for item in items
+            if item.source_type == "pr_body"
+            and not item.truncated
+            and item.text == card.event.body
+            and item.locator == str(card.event.url)
+        }
+        checks = card.review_history[-1].claim_checks if card.review_history else []
+        body_claims = {
+            (check.field, check.claim)
+            for check in checks
+            if check.verdict == "supported" and body_ids.intersection(check.evidence_item_ids)
+        }
+        required = {
+            (field, claim)
+            for field, claim in (
+                ("problem", card.analysis.problem),
+                ("mechanism", card.analysis.mechanism),
+                ("performance", card.analysis.performance_summary),
+            )
+            if claim and claim.strip()
+        }
+        if body_ids and required and required <= body_claims:
+            bounded_diffs = [
+                item for item in items if item.source_type == "diff" and item.truncated
+            ]
+            items = [item for item in items if item not in bounded_diffs]
     if any(item.truncated for item in items):
         raise WritingFailure("incomplete_evidence")
     if not any(item.source_type in primary_types for item in items):
@@ -459,8 +594,32 @@ def primary_material(card, limits, *, protect_repeated=True):
         raise WritingFailure("source_budget_exceeded")
     catalog = catalog_from_items(items)
     compiled = compile_tables(items, catalog)
-    if compiled.issues or any(not table.supported for table in compiled.tables):
+    # A rectangular, source-bound Markdown grid can be reviewed as literal
+    # evidence even when the numeric adapter cannot assign semantics to cells.
+    # Structural errors, unit conflicts and protected repetitions still fail closed.
+    literal_tables = {issue.message.split(": ", 1)[0] for issue in compiled.issues}
+    readable_tables = {
+        table.table_id
+        for table in compiled.tables
+        if table.format == "markdown" and table.header_cells and table.rows and table.evidence
+    }
+    if (
+        not literal_tables <= readable_tables
+        or any(
+            issue.code not in {"table_unknown_layout", "table_unparsed_value"}
+            for issue in compiled.issues
+        )
+        or any(
+            not table.supported and table.table_id not in literal_tables
+            for table in compiled.tables
+        )
+    ):
         raise WritingFailure("unsupported_table")
+    compiled.observations = [
+        observation
+        for observation in compiled.observations
+        if observation.table_id not in literal_tables
+    ]
     repeated = repeated_import_results(compiled) if protect_repeated else {}
     table_lines = {}
     for table in compiled.tables:
@@ -469,9 +628,12 @@ def primary_material(card, limits, *, protect_repeated=True):
         )
     prose, prose_exclusions, commands = [], [], []
     for item in items:
-        if repeated and item.source_type == "pr_body":
+        if (repeated or bounded_diffs) and item.source_type == "pr_body":
             rows, omitted, source_commands = _measurement_prose(
-                item, table_lines.get(item.item_id, set())
+                item,
+                table_lines.get(item.item_id, set()),
+                protect_commands=bool(repeated),
+                group_paragraphs=bool(bounded_diffs),
             )
             prose.extend(rows)
             prose_exclusions.extend(omitted)
@@ -506,8 +668,19 @@ def primary_material(card, limits, *, protect_repeated=True):
             }
             for item in excluded
         ]
+        + [
+            {
+                "source_id": item.item_id,
+                "source_type": item.source_type,
+                "locator": item.locator,
+                "reason": BOUNDED_DIFF_EXCLUSION,
+            }
+            for item in bounded_diffs
+        ]
         + prose_exclusions,
     }
+    if literal_tables:
+        material["tables"]["literal_table_ids"] = sorted(literal_tables)
     if repeated:
         material["repeated_measurements"] = {
             table_id: [unit.model_dump(mode="json") for unit in units]
@@ -547,6 +720,111 @@ def make_reference_protocol(sources, material, *, short_ids=True):
     return ReferenceProtocol(
         {aliases[key]: text for key, text in sources.items()}, aliased, short_ids=short_ids
     )
+
+
+def _compact_source(protocol):
+    """Use literal Markdown grids without sending their parsed cells again."""
+    source = protocol.material
+    compilation = source["tables"]
+    markdown = {
+        table["table_id"] for table in compilation["tables"] if table["format"] == "markdown"
+    }
+    tables = []
+    for table in compilation["tables"]:
+        if table["table_id"] not in markdown:
+            tables.append(table)
+            continue
+        lines = []
+        for ref in table["evidence"]:
+            span_id = ref["span_id"]
+            lines.append({**ref, "text": protocol.spans[protocol.wire_to_span[span_id]]["quote"]})
+        tables.append(
+            {
+                **{
+                    key: table[key]
+                    for key in (
+                        "table_id",
+                        "item_id",
+                        "format",
+                        "line_start",
+                        "line_end",
+                        "heading_path",
+                        "column_paths",
+                        "caption",
+                        "notes",
+                        "supported",
+                    )
+                },
+                "grid": lines,
+            }
+        )
+    return {
+        **source,
+        "tables": {
+            "tables": tables,
+            "observations": [
+                o for o in compilation["observations"] if o["table_id"] not in markdown
+            ],
+            "literal_table_ids": compilation.get("literal_table_ids", []),
+        },
+    }
+
+
+def _span_ids(value):
+    if isinstance(value, list):
+        return set().union(*(_span_ids(child) for child in value))
+    if isinstance(value, dict):
+        if "span_id" in value:
+            return {value["span_id"]}
+        return set().union(*(_span_ids(child) for child in value.values()))
+    return set()
+
+
+def _review_source(source, wire_groups):
+    """Keep cited paragraphs, nearby scope and whole tables for local review."""
+    if any(not group["target"].startswith("unit:") for group in wire_groups):
+        return source
+    cited = _span_ids(wire_groups)
+    compilation = source["tables"]
+    tables = [table for table in compilation["tables"] if _span_ids(table) & cited]
+    ids = {table["table_id"] for table in tables}
+    related = cited | _span_ids(tables)
+    secondary = {row["source_id"] for row in source["source_roles"] if row["role"] == "secondary"}
+    paragraphs = source["prose"]
+    kept = set()
+    heading = {}
+    if sum(len(row["text"]) for row in paragraphs) > 2200:
+        for index, row in enumerate(paragraphs):
+            origin = row["source_id"]
+            if row["text"].startswith("#"):
+                heading[origin] = index
+            if row["span_id"] in related:
+                kept.update(
+                    nearby
+                    for nearby in range(max(0, index - 1), min(len(paragraphs), index + 2))
+                    if paragraphs[nearby]["source_id"] == origin
+                )
+                if origin in heading:
+                    kept.add(heading[origin])
+            if origin in secondary or re.search(
+                r"\b(?:only|except|limitation|regression|unchanged|not tested|out of scope)\b|仅|未覆盖|限制|退化",
+                row["text"],
+                re.I,
+            ):
+                kept.add(index)
+        paragraphs = [row for index, row in enumerate(paragraphs) if index in kept]
+    scoped = {
+        **source,
+        "prose": paragraphs,
+        "tables": {
+            "tables": tables,
+            "observations": [o for o in compilation["observations"] if o["table_id"] in ids],
+            "literal_table_ids": [
+                key for key in compilation.get("literal_table_ids", []) if key in ids
+            ],
+        },
+    }
+    return scoped if cited and cited <= _span_ids(scoped) else source
 
 
 def validate_semantics(review, content, mechanisms=(), *, scoped=False, relations=False):
@@ -595,6 +873,10 @@ def valid_writing_receipt(card, receipt):
             card, receipt.limits, protect_repeated=receipt.policy == "object-relations-v6"
         )
         if card.report_content.packet.sources != sources:
+            return False
+        if [r for r in receipt.source_exclusions if r.get("reason") == BOUNDED_DIFF_EXCLUSION] != [
+            r for r in material["source_exclusions"] if r["reason"] == BOUNDED_DIFF_EXCLUSION
+        ]:
             return False
         relation_policy = receipt.policy in {"object-relations-v5", "object-relations-v6"}
         actual_protected = [
@@ -681,7 +963,18 @@ class WriteReportCards(MapFunction):
             self.client.close()
 
     def call(
-        self, role, schema, instruction, material, budget, receipt, *, protocol=None, scoped=False
+        self,
+        role,
+        schema,
+        instruction,
+        material,
+        budget,
+        receipt,
+        *,
+        protocol=None,
+        scoped=False,
+        visible_spans=None,
+        validation_context=None,
     ):
         budget.before_llm()
         if receipt.calls >= self.limits.max_calls:
@@ -717,7 +1010,10 @@ class WriteReportCards(MapFunction):
                         "role": "system",
                         "content": system,
                     },
-                    {"role": "user", "content": json.dumps(material, ensure_ascii=False)},
+                    {
+                        "role": "user",
+                        "content": json.dumps(material, ensure_ascii=False, separators=(",", ":")),
+                    },
                 ],
                 budget,
             )
@@ -727,16 +1023,18 @@ class WriteReportCards(MapFunction):
             attempt["response"] = self.client.trace.clean(parsed)
             budget.check()
             if protocol is not None:
-                parsed = protocol.resolve(parsed)
+                parsed = protocol.resolve(parsed, visible_spans=visible_spans)
             if scoped:
                 parsed = restore_scopes(parsed, relations=True)
             attempt["resolved_response"] = self.client.trace.clean(parsed)
-            result = schema.model_validate(parsed)
+            result = schema.model_validate(parsed, context=validation_context)
             attempt["status"] = "validated"
             return result
         except Exception as error:
             attempt["status"] = "failed"
             attempt["error_type"] = type(error).__name__
+            if isinstance(error, ValidationError):
+                attempt["validation_errors"] = _validation_issues(error)
             raise
         finally:
             # Harness trace is safe metadata, not HTTP bodies or exception text.
@@ -809,6 +1107,9 @@ class WriteReportCards(MapFunction):
                 receipt.span_catalog_digest = protocol.digest()
                 coverage_targets = source_targets(material)
                 receipt.source_exclusions = material["source_exclusions"]
+                scoped_source = any(
+                    row["reason"] == BOUNDED_DIFF_EXCLUSION for row in receipt.source_exclusions
+                )
                 if self.client is None:
                     if self.config is None:
                         raise WritingFailure("missing_writer_config")
@@ -844,7 +1145,7 @@ class WriteReportCards(MapFunction):
                         }
                     return value
 
-                material = protocol.material
+                material = _compact_source(protocol)
                 extraction_material = material
                 if repeated_units:
                     extraction_material = {
@@ -868,11 +1169,26 @@ class WriteReportCards(MapFunction):
                             for unit in repeated_units
                         ],
                     }
-                extracted = self.call(
-                    "research",
-                    RepeatedMeasurementNarrative
+                extraction_type = (
+                    PaperExtraction
+                    if isinstance(card.event, (PaperEvent, PaperSubject))
+                    else RepeatedMeasurementNarrative
                     if repeated_units and not extraction_material["tables"]["tables"]
-                    else extraction_schema(extraction_material),
+                    else extraction_schema(extraction_material)
+                )
+                is_paper = isinstance(card.event, (PaperEvent, PaperSubject))
+                if is_paper:
+                    extraction_material = {
+                        **extraction_material,
+                        "writing_focus": {
+                            "required_fields": _paper_required_fields(card),
+                            "problem": card.analysis.problem,
+                            "method": card.analysis.mechanism,
+                            "results": card.analysis.performance_summary,
+                            "limits": card.analysis.limitations,
+                        },
+                    }
+                extraction_instruction = (
                     "从原始材料提取完整的中文事实。所有描述字段（含mechanisms.text）用中文，"
                     "仅代码标识符、单位和逐字引文保留原文。不要用英文句子填描述。\n"
                     "1. 按不同对象与阶段分开写机制：对象subject、触发triggers、动作action、边界boundaries。"
@@ -890,6 +1206,10 @@ class WriteReportCards(MapFunction):
                     "绝不能放进数值value。无计时不等于提案；已观察的正确性结果保持已观察。\n"
                     "3. 只有精确数值结果才可使用comparisons/numeric_measurements；若schema限制maxItems=0，"
                     "这两个数组必须为空。表格按编译结构逐行读，保留数值、单位、基线、条件，不新增计算。\n"
+                    "Markdown 表的 grid 按原始行列展示，列名和表注绑定到同一张表。"
+                    "literal_table_ids 对应保留原行列的表，程序未判定单元格语义。"
+                    "仅在表头、行标签和注释明确支持时写量化比较，并引用这些原始行；"
+                    "描述性单元格保留原有验证对象、通过或失败及其限定，不从位置推断单位或比较方向。\n"
                     "4. 按来源段落检查覆盖，尤其是测试中每个对象各自的结果、否定、未改变行为、版本区别、"
                     "开关是否仍存在和未覆盖的路径。不能用一句笼统总结代替这些事实。条件只作用于所属对象。"
                     "先找对象在原文各段的位置，再核对哪个限定词修饰哪个动作；"
@@ -899,6 +1219,18 @@ class WriteReportCards(MapFunction):
                     "所有conditions、triggers和行为说明使用中文短句；只保留代码/模型/后端标识符，"
                     "不要把完整英文句子放进中文字段。一个action只表达当前subject的一个动作或结果；"
                     "若需描述另一对象保持不变，建立该对象的独立机制，禁止用逗号拼到当前对象结果后。"
+                    "\n先列出与旧问题、本次动作、实测和限制有关的独立事实，通常用 8 至 14 个单元。"
+                    "同一对象、同一阶段、同一行为在描述、示例或测试中重复出现时只建一个单元，引用合并。"
+                    "命令和日志是引用或验证条件，只有实际验证行为和结果需要单独建单元。"
+                    "只在同一对照中两侧都有明确单值时填comparisons；Reference、N/A、斜线读数、通过或失败属于文字事实。"
+                    + (
+                        "\n同一行为只建一个单元。若多个来源段落或代码块共同说明该行为，"
+                        "在该单元引用每个相关段落的span_id，避免反向覆盖检查失去绑定。"
+                        "代码块作为整体取证，只说明能验证的行为，省略号和命令本身不是结果。"
+                        "若原文是分支回移，明确保留目标分支、原PR和当前适用范围。"
+                        if scoped_source
+                        else ""
+                    )
                     + (
                         "\nprogram_owned_measurements 中的重复计时表已由程序独立入稿。"
                         "不要重新提取这些计时的数值或近似范围，也不要把斜线读数写入单值字段。"
@@ -911,13 +1243,50 @@ class WriteReportCards(MapFunction):
                         else ""
                     )
                     + f"所有数组合计最多{MAX_WRITING_UNITS - len(protected_units)}个单元；避免重复列出同一事实。"
-                    + SOURCE_ROLE_RULES,
-                    extraction_material,
-                    budget,
-                    receipt,
-                    protocol=protocol,
-                    scoped=True,
+                    + SOURCE_ROLE_RULES
                 )
+                if is_paper:
+                    extraction_instruction += PAPER_WRITING_GUIDANCE
+                for attempt in range(2):
+                    try:
+                        extracted = self.call(
+                            "research",
+                            extraction_type,
+                            extraction_instruction,
+                            extraction_material,
+                            budget,
+                            receipt,
+                            protocol=protocol,
+                            scoped=True,
+                            validation_context={
+                                "paper_required_fields": _paper_required_fields(card)
+                            }
+                            if is_paper
+                            else None,
+                        )
+                        break
+                    except ValidationError as error:
+                        if attempt:
+                            raise
+                        oversized = [
+                            f"{issue['loc'][0]} 至多 {issue['ctx']['max_length']} 项"
+                            for issue in error.errors(include_input=False, include_url=False)
+                            if issue["type"] == "too_long"
+                            and len(issue["loc"]) == 1
+                            and issue["loc"][0] in extraction_type.model_fields
+                        ]
+                        extraction_instruction += (
+                            "\n上一稿未通过字段校验。从同一份原文重新提取。数值 value 只填单个十进制数，"
+                            "单位单列；成功、失败、异常名和输出形状归定性事实，斜线读数不能填入单值。"
+                            "各数组严格遵守 schema 的条数限制，用精简条件表达，保留不同对象和实质边界。"
+                            + (
+                                "超限项为 " + "、".join(oversized) + "。先合并重复事实和命令细节。"
+                                if oversized
+                                else ""
+                            )
+                            + "具体字段错误："
+                            + json.dumps(_validation_issues(error)[:8], ensure_ascii=False)
+                        )
                 extracted = extracted.normalized()
                 translated_literals, receipt.literal_translations = translate_literals(
                     extracted.model_dump(mode="json")
@@ -968,11 +1337,11 @@ class WriteReportCards(MapFunction):
                     else (
                         "只写简短中文引言，说明问题与修改目的。机制细节由冻结单元呈现，不再次改写前后行为；"
                         "不重复结果数值，不宣称结果以外收益，不改变提案/已测量状态。保留必要范围和限定词。"
+                        + ("当前是论文，写本研究，不写本PR。" if is_paper else "")
                         + SOURCE_ROLE_RULES
                     ),
                     (
                         {
-                            "source": extraction_material,
                             "translation_targets": [
                                 {
                                     "target": t["target"],
@@ -991,7 +1360,7 @@ class WriteReportCards(MapFunction):
                     ),
                     budget,
                     receipt,
-                    protocol=protocol,
+                    protocol=None if slots else protocol,
                 )
                 if slots:
                     extracted = Extraction.model_validate(
@@ -1013,9 +1382,9 @@ class WriteReportCards(MapFunction):
                         frames[0].subject.text if frames else None,
                     )
                     intro = Introduction(
-                        text=f"本PR涉及{main_actor}。"
+                        text=f"{'本研究' if is_paper else '本PR'}涉及{main_actor}。"
                         if main_actor
-                        else "本PR的结果与适用条件如下。"
+                        else f"{'本研究' if is_paper else '本PR'}的结果与适用条件如下。"
                     )
                 candidate = assemble_report_card(card, intro=intro.text, packet=packet)
                 protected_checks = [
@@ -1053,22 +1422,12 @@ class WriteReportCards(MapFunction):
                             }
                         )
                     reviews = []
-                    for chunk in review_chunks(
-                        [g for g in narrative_groups if g["target"] not in reused_ids],
-                        size=6 if repeated_units else 4,
-                    ):
-                        ids = {
-                            g["target"].removeprefix("unit:")
-                            for g in chunk
-                            if g["target"].startswith("unit:")
-                        }
-                        chunk_units = [u for u in wire_packet["units"] if u["unit_id"] in ids]
-                        chunk_packet = {
-                            **wire_packet,
-                            "units": chunk_units,
-                        }
+                    unchecked = [g for g in narrative_groups if g["target"] not in reused_ids]
+                    for chunk in review_chunks(unchecked, size=10 if len(unchecked) > 8 else 4):
                         wire_chunk = alias_refs(chunk)
-                        review_material = extraction_material
+                        review_material = _review_source(
+                            extraction_material, protocol.project(wire_chunk)
+                        )
                         if repeated_units:
                             if all(g["target"].startswith("unit:") for g in chunk):
                                 cited = {
@@ -1077,23 +1436,23 @@ class WriteReportCards(MapFunction):
                                     for ref in group["source_refs"]
                                 }
                                 review_material = {
-                                    **extraction_material,
+                                    **review_material,
                                     "prose": [
                                         r for r in material["prose"] if r["span_id"] in cited
                                     ],
                                 }
                         result = self.call(
                             "review",
-                            ObjectReview if repeated_units else object_schema(chunk),
+                            ObjectReview,
                             OBJECT_REVIEW_PROMPT + SOURCE_ROLE_RULES,
                             {
                                 "source": review_material,
                                 "required_groups": wire_chunk,
-                                **({} if repeated_units else {"packet": chunk_packet}),
                             },
                             budget,
                             receipt,
                             protocol=protocol,
+                            visible_spans=_span_ids(review_material),
                         )
                         result = ObjectReview.model_validate(
                             restore_refs(result.model_dump(mode="json"))
@@ -1203,24 +1562,49 @@ class WriteReportCards(MapFunction):
                 narrative_targets = [
                     target for target in coverage_targets if target["target"] not in covered_targets
                 ]
+                versions = {
+                    c.context_id: c.version_boundary for c in packet.contexts if c.version_boundary
+                }
                 coverage = self.call(
                     "review",
                     coverage_schema(narrative_targets),
                     COVERAGE_PROMPT + SOURCE_ROLE_RULES,
                     {
                         "source": extraction_material,
-                        "source_targets": alias_refs(narrative_targets),
+                        "source_targets": alias_refs(
+                            [
+                                {
+                                    k: v
+                                    for k, v in target.items()
+                                    if k not in {"text", "source_quotes"}
+                                }
+                                if target.get("table")
+                                else target
+                                for target in narrative_targets
+                            ]
+                        ),
                         "packet": alias_refs(
                             {
-                                "contexts": [c.model_dump(mode="json") for c in packet.contexts],
                                 "units": [
-                                    u.model_dump(mode="json")
-                                    for u in packet.units
-                                    if u.unit_id not in protected_unit_ids
-                                ],
+                                    {
+                                        "unit_id": span.unit_id,
+                                        "source_refs": [
+                                            ref.model_dump(mode="json") for ref in span.source_refs
+                                        ],
+                                        "text": candidate.report_content.text[
+                                            span.start : span.end
+                                        ],
+                                        **(
+                                            {"version_boundary": versions[span.context_id]}
+                                            if span.context_id in versions
+                                            else {}
+                                        ),
+                                    }
+                                    for span in candidate.report_content.spans
+                                    if span.unit_id not in protected_unit_ids
+                                ]
                             }
                         ),
-                        "rendered": candidate.report_content.text,
                     },
                     budget,
                     receipt,

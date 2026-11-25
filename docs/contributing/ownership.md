@@ -1,6 +1,6 @@
 # 工作流职责与负责人登记
 
-2026-11-07 按项目负责人最新安排更新：**采集组：明轩、世文；Agent 组：李昶吾、王子澳、张睿诚；网站组：曹哲。** 当前组别替代旧的三组分工；没有在本次安排中指定新组长或个人节点责任。项目事实、需求和待决事项见[项目基线 v1](../project-baseline.md)。
+项目负责人于 2026-11-07 确认当前分组。**采集组为明轩、世文，Agent 组为李昶吾、王子澳、张睿诚，网站组为曹哲。** 具体节点的责任在组内登记。当前交付、验收和待决事项见[项目基线与验收入口](../project-baseline.md)。
 
 帐号沿用已有任务记录：明轩 @sad-and-bad1231、世文 @YWHUTER（#2 / #8）；李昶吾 @Li-changwu、张睿诚 @KimmoZAG、曹哲 @xmdhb（#9–#11）；王子澳 @ZeroJustMe（#12）。这些对应关系不代表 GitHub 审批权限已经配置。
 
@@ -10,11 +10,11 @@
 
 | 团队 | 开发目标 | 交接要求 |
 | --- | --- | --- |
-| MingXuan Kuang、shiwen（Slack 显示名 yao） | 共同设计 SearchEvents 与 AnalyzeEvents，使首次结构化分析准确贴合 PR 的实际改动 | 联合确定取材范围、输入输出与证据字段；分析结论可追溯到原始材料，区分事实、推断和缺失信息；与审查组共同验收初始卡片 |
+| MingXuan Kuang、shiwen（Slack 显示名 yao） | 共同设计 SearchEvents 与 AnalyzeEvents，使首次结构化分析准确贴合 PR 的实际改动或固定版本的论文 | 联合确定取材范围、输入输出与证据字段；分析结论可追溯到原始材料，区分事实、推断和缺失信息；与审查组共同验收初始卡片 |
 | 李昶吾、王子澳、张睿诚（Agent 组） | 承接 ReviewAgent、SearchAgent、ResearchAgent 的环路质量；个人节点和报告生产分工待阶段 issue 登记 | 补查、修订与复审使用一致接口，提供正常和失败交接；不得由环路或网站隐式替代最终人工审核 |
-| 曹哲（网站组） | 规划和实现网页设置、内容展示与报告接收；具体页面、技术栈和发布方案待设计 | 与采集组、Agent 组确认可展示字段、来源、状态和版本；未经确认不改变正文、审核状态或公开范围 |
+| 曹哲（网站组） | 维护独立网站、报告导入和固定版本展示 | 与采集组、Agent 组确认原文定位、全候选状态和版本。内容保持可追溯，公开范围及最终发布责任见 #55。 |
 
-以上是分工与交接边界，不代表功能已经验收。主干已有快照和采集包入口，当前十一章分类以 inference-v2 / stage-role-v5 为准；论文主链接入及有证据的相关工作关联仍须分别验收。网站不能把现有日报格式等同于已经确定的网页设计。
+主干支持快照和采集包，生产日报采用十一章结构。固定版本的论文已接入分析、补查、审查和三段成稿。PR 与论文的有证据关联继续由 #12 承接。[论文接入验收](../integration/arxiv-production-acceptance.md)
 
 SearchEvents 负责主流程入口的事件发现与取材；SearchAgent 负责评审环路中的定向补查，两者分别由上述第一组、第二组负责。共用来源适配器时共同评审接口，避免两套互不兼容的证据结构。
 
@@ -25,13 +25,13 @@ SearchEvents 负责主流程入口的事件发现与取材；SearchAgent 负责�
 | 子流程 | 主责 | 主要代码范围 | 对外交付 | 接收评审方 |
 | --- | --- | --- | --- | --- |
 | 搜索与输入准备 | MingXuan、shiwen 共同负责 | orchestration/search.py、operators/search/；来源实现仍在 retrieval/、lookup/ | 快照、筛选后事件、PR聚合、所选代码版本、patch覆盖与完整性信息 | MingXuan、shiwen 联合验收分析输入 |
-| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | orchestration/analysis.py、operators/analysis/ | 采集包每PR一张初始卡、旧快照每事件一卡；失败时已完成卡片及安全错误记录 | Agent 组 |
+| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | orchestration/analysis.py、operators/analysis/ | 采集包每 PR 或论文版本一张初始卡、旧快照每事件一卡；失败时保存已完成卡片及安全错误记录 | Agent 组 |
 | 审查与修订 | Agent 组；个人分工待登记 | orchestration/review.py、operators/review/、review/；模型策略在 agents/ | 已终结卡片、逐轮记录和升级原因 | 报告生产接收方待确认；网站组参与展示交接 |
 | 汇总与报告 | 新分工下细分主责待阶段 issue 确认（历史维护：ziao） | orchestration/report.py、operators/report/、reporting.py | 顺序恢复后的卡片、报告草稿与运行清单；后续扩展相关工作关联和两层分类 | 主流程协调人和最终发布审核人（均待定） |
 
 SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards 属于分析；六种审查节点属于审查；CollectCards/RenderDraft/ReportReviewLoopOperator/SaveRun 属于报告。反馈子图负责连接拆卡与汇总节点，节点实现仍由对应主责维护，构图调用不改变代码所有权。
 
-搜索阶段接受标准快照或已验证采集包：`SearchEvents` 已接入 `run --collection` / `run --collect`，并负责同批次按PR聚合、版本选择及首轮patch交接，仍由 MingXuan、shiwen 共同负责。定向补查的外部查询实现由来源维护者评审，何时补查、如何进入修订由 Agent 组评审。arXiv 主链接入属于另一开发线，本次不实现或宣称完成。
+搜索阶段接受标准快照或已验证采集包。`SearchEvents` 接入 `run --collection` 和 `run --collect`，负责同批次 PR 聚合、版本选择及改动证据交接，并将带 `vN` 的 arXiv 论文和归档摘要交给首次分析。定向补查的外部查询由来源维护者评审，补查时机、范围和修订由 Agent 组评审。
 
 ## 共享部分
 
