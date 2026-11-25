@@ -21,9 +21,16 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 REPORT_SCHEMA_VERSION = "research-report-v2"
-REPORT_CONTRACT_REVISION = 2
+REPORT_CONTRACT_REVISION = 3
 MAX_ENGINEERING_APPLICABILITY_CHARS = 85
 
+ReportAudience = Literal["human", "agent"]
+CheckingMode = Literal["tiered_full", "legacy"]
+PaperCheckScope = Literal["abstract", "fulltext_excerpt", "metadata"]
+PRCheckScope = Literal["pr_body", "metadata"]
+CheckStatus = Literal["verified", "unchecked_limit"]
+ExcludedSourceType = Literal["paper", "pr"]
+VerificationIssueSourceType = Literal["paper", "pr", "synthesis"]
 ReadDepth = Literal["fulltext", "abstract_only"]
 VenueTier = Literal["ccf_a", "top_venue", "peer_reviewed", "preprint", "unknown"]
 PublicationStatus = Literal["accepted", "preprint"]
@@ -359,6 +366,63 @@ class UnreadPaperIndexItem(_ReportModel):
     url: str | None = None
 
 
+class SecondaryPaperItem(_ReportModel):
+    paper_id: str
+    arxiv_id: str | None = None
+    title: str
+    venue_or_year: str = ""
+    venue_name: str = ""
+    venue_tier: VenueTier = "unknown"
+    publication_status: PublicationStatus = "preprint"
+    citation_count: int | None = Field(default=None, ge=0)
+    route_id: str | None = None
+    url: str | None = None
+    check_scope: PaperCheckScope = "abstract"
+    check_status: CheckStatus = "verified"
+    relevance_reason: str = ""
+    light_summary: str
+    evidence_refs: list[EvidenceRef] = Field(default_factory=list)
+
+
+class SecondaryPRItem(_ReportModel):
+    pr_id: str
+    repository: str
+    number: int = Field(ge=1)
+    title: str
+    url: str | None = None
+    state: str = "open"
+    merged_at: str | None = None
+    route_id: str | None = None
+    vllm_status: VllmStatus | None = None
+    ascend_applicability: AscendApplicability | None = None
+    ascend_evidence: str | None = None
+    hardware_dependency: str | None = None
+    check_scope: PRCheckScope = "pr_body"
+    check_status: CheckStatus = "verified"
+    relevance_reason: str = ""
+    light_summary: str
+    evidence_refs: list[EvidenceRef] = Field(default_factory=list)
+
+
+class ExcludedEvidenceItem(_ReportModel):
+    source_id: str
+    source_type: ExcludedSourceType
+    title: str
+    url: str | None = None
+    repository: str | None = None
+    number: int | None = Field(default=None, ge=1)
+    reason_code: str
+    reason: str
+
+
+class VerificationIssueItem(_ReportModel):
+    source_id: str
+    source_type: VerificationIssueSourceType
+    stage: str
+    reason: str
+    retryable: bool = False
+
+
 class RetrievalCoverageSummary(_ReportModel):
     academic_classic_fetched: int = Field(default=0, ge=0)
     academic_recent_fetched: int = Field(default=0, ge=0)
@@ -372,6 +436,26 @@ class RetrievalCoverageSummary(_ReportModel):
     direct_pr_total: int | None = Field(default=None, ge=0)
     dropped_shell_pr_count: int | None = Field(default=None, ge=0)
     notes: list[str] = Field(default_factory=list)
+    checking_mode: CheckingMode | None = None
+    uncapped_mode: bool | None = None
+    verification_complete: bool | None = None
+    paper_candidates_total: int | None = Field(default=None, ge=0)
+    core_papers_total: int | None = Field(default=None, ge=0)
+    core_papers_read: int | None = Field(default=None, ge=0)
+    secondary_papers_total: int | None = Field(default=None, ge=0)
+    secondary_papers_verified: int | None = Field(default=None, ge=0)
+    excluded_papers_count: int | None = Field(default=None, ge=0)
+    pr_candidates_total: int | None = Field(default=None, ge=0)
+    core_prs_total: int | None = Field(default=None, ge=0)
+    core_prs_carded: int | None = Field(default=None, ge=0)
+    secondary_prs_total: int | None = Field(default=None, ge=0)
+    secondary_prs_verified: int | None = Field(default=None, ge=0)
+    excluded_prs_count: int | None = Field(default=None, ge=0)
+    budget_seconds_allocated: float | None = Field(default=None, ge=0)
+    budget_seconds_used: float | None = Field(default=None, ge=0)
+    max_graph_steps_allocated: int | None = Field(default=None, ge=0)
+    max_graph_steps_used: int | None = Field(default=None, ge=0)
+    stop_reason: str | None = None
 
 
 class ReportAppendices(_ReportModel):
@@ -380,6 +464,11 @@ class ReportAppendices(_ReportModel):
     retrieval_coverage_summary: RetrievalCoverageSummary = Field(
         default_factory=RetrievalCoverageSummary
     )
+    secondary_papers: list[SecondaryPaperItem] = Field(default_factory=list)
+    secondary_prs: list[SecondaryPRItem] = Field(default_factory=list)
+    excluded_papers: list[ExcludedEvidenceItem] = Field(default_factory=list)
+    excluded_prs: list[ExcludedEvidenceItem] = Field(default_factory=list)
+    verification_issues: list[VerificationIssueItem] = Field(default_factory=list)
 
 
 class DeliveryGateCheck(_ReportModel):
@@ -400,6 +489,8 @@ class DeliveryGate(_ReportModel):
 
 class ResearchReportV2(_ReportModel):
     schema_version: Literal["research-report-v2"] = REPORT_SCHEMA_VERSION
+    report_contract_revision: int | None = Field(default=None, ge=1)
+    audience: ReportAudience | None = None
     query: str
     query_plan: QueryPlan | None = None
     executive_summary: ExecutiveSummary
@@ -458,6 +549,21 @@ _PROVENANCE_FIELDS = {
     "ascendApplicability",
     "evidence_level",
     "evidenceLevel",
+    "check_scope",
+    "checkScope",
+    "check_status",
+    "checkStatus",
+    "reason_code",
+    "reasonCode",
+    "stop_reason",
+    "stopReason",
+    "checking_mode",
+    "checkingMode",
+    "audience",
+    "report_contract_revision",
+    "reportContractRevision",
+    "stage",
+    "retryable",
 }
 _BLOCK_ALIAS = re.compile(
     r"(?<![A-Za-z0-9_])B0\d{2,}(?![A-Za-z0-9_])"
@@ -659,6 +765,8 @@ def audit_pr_macro_readability(
 class _GateComponents(_ReportModel):
     """Accept report components before a complete report or a gate exists."""
 
+    report_contract_revision: int | None = Field(default=None, ge=1)
+    audience: ReportAudience | None = None
     query_plan: QueryPlan | None = None
     executive_summary: ExecutiveSummary
     background_and_taxonomy: BackgroundAndTaxonomy
@@ -746,7 +854,7 @@ def evaluate_delivery_gate(
     direct_pr_total: int | None = None,
     dropped_shell_pr_count: int | None = None,
 ) -> DeliveryGate:
-    """Recompute seven checks, including direct PR shells dropped before card building.
+    """Recompute seven checks, plus exhaustive coverage for tiered-full reports.
 
     The route minimum is capped by the number of distinct report sources. No
     sources still requires one populated chapter. Fulltext depth applies when
@@ -945,7 +1053,16 @@ def evaluate_delivery_gate(
     )
     evidence = [
         *data.appendices.evidence_catalog,
-        *(ref for card in [*data.paper_cards, *data.pr_cards] for ref in card.evidence_refs),
+        *(
+            ref
+            for card in [
+                *data.paper_cards,
+                *data.pr_cards,
+                *data.appendices.secondary_papers,
+                *data.appendices.secondary_prs,
+            ]
+            for ref in card.evidence_refs
+        ),
     ]
     prose_issues = audit_prose_cleanliness(data, evidence_refs=evidence)
     check(
@@ -999,6 +1116,77 @@ def evaluate_delivery_gate(
         if ascend_required
         else "Ascend analysis was not requested.",
     )
+    if coverage.checking_mode == "tiered_full":
+        secondary_papers = data.appendices.secondary_papers
+        secondary_prs = data.appendices.secondary_prs
+        sec_paper_ids = {item.paper_id for item in secondary_papers}
+        sec_pr_ids = {item.pr_id for item in secondary_prs}
+        exc_paper_ids = {item.source_id for item in data.appendices.excluded_papers}
+        exc_pr_ids = {item.source_id for item in data.appendices.excluded_prs}
+        secondary_ids = sec_paper_ids | sec_pr_ids
+        excluded_ids = exc_paper_ids | exc_pr_ids
+        core_ids = paper_ids | pr_ids
+        coverage_issues: list[str] = []
+        if coverage.verification_complete is False or coverage.stop_reason == "hard_time_limit":
+            coverage_issues.append("Verification was incomplete or stopped at the hard time limit")
+        for name, ids, items in (
+            ("secondary_papers", sec_paper_ids, secondary_papers),
+            ("secondary_prs", sec_pr_ids, secondary_prs),
+            ("excluded_papers", exc_paper_ids, data.appendices.excluded_papers),
+            ("excluded_prs", exc_pr_ids, data.appendices.excluded_prs),
+        ):
+            if len(ids) != len(items):
+                coverage_issues.append(f"{name}: duplicate source IDs")
+        if core_ids & secondary_ids or core_ids & excluded_ids or secondary_ids & excluded_ids:
+            coverage_issues.append("Core, secondary and excluded source IDs must be disjoint")
+        if any(
+            item.check_status != "verified" or not _substantive(item.light_summary)
+            for item in [*secondary_papers, *secondary_prs]
+        ):
+            coverage_issues.append("Secondary items need verified checks and substantive summaries")
+        for name, items, total, verified in (
+            (
+                "secondary_papers",
+                secondary_papers,
+                coverage.secondary_papers_total,
+                coverage.secondary_papers_verified,
+            ),
+            (
+                "secondary_prs",
+                secondary_prs,
+                coverage.secondary_prs_total,
+                coverage.secondary_prs_verified,
+            ),
+        ):
+            if total is not None and (
+                len(items) < total or (verified is not None and verified < total)
+            ):
+                coverage_issues.append(f"{name}: declared verification coverage is incomplete")
+        core_paper_issue_ids = {
+            item.source_id
+            for item in data.appendices.verification_issues
+            if item.source_type == "paper"
+        }
+        core_pr_issue_ids = {
+            item.source_id
+            for item in data.appendices.verification_issues
+            if item.source_type == "pr"
+        }
+        if (
+            coverage.core_papers_total is not None
+            and len(paper_ids | core_paper_issue_ids) < coverage.core_papers_total
+        ):
+            coverage_issues.append("Some core papers have neither cards nor verification issues")
+        if (
+            coverage.core_prs_total is not None
+            and len(pr_ids | core_pr_issue_ids) < coverage.core_prs_total
+        ):
+            coverage_issues.append("Some core PRs have neither cards nor verification issues")
+        check(
+            "exhaustive_coverage_complete",
+            not coverage_issues,
+            "; ".join(coverage_issues) or "All core and secondary candidates are accounted for.",
+        )
     return DeliveryGate(
         passed=all(item.passed for item in checks),
         checks=checks,

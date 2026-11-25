@@ -1,5 +1,7 @@
 """Research model identity and report reuse follow independent reader configuration."""
 
+from threading import Event
+
 import pytest
 
 from sage_vllm_daily.config import OPENCODE_GO_MODEL, ModelConfig, ResearchModelRouting
@@ -131,3 +133,60 @@ def test_cache_requires_research_synthesis_approval_but_keeps_legacy_reports(
     assert reused is cacheable
     assert second["cached"] is cacheable
     assert (second["id"] == first["id"]) is cacheable
+
+
+def test_live_query_forwards_v26_explicit_parameters(monkeypatch):
+    captured = {}
+    cancellation = Event()
+
+    def on_progress(event):
+        pass
+
+    def capture_query(
+        query,
+        *,
+        days,
+        backend,
+        progress,
+        channel,
+        on_progress,
+        cancel_event,
+        max_dynamic_seconds,
+    ):
+        captured.update(
+            channel=channel,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+            max_dynamic_seconds=max_dynamic_seconds,
+        )
+        return {"query": query}
+
+    monkeypatch.setattr(api, "run_query", capture_query)
+    result = api._live_query(
+        "KV cache",
+        days=30,
+        progress=lambda stage: None,
+        channel="agent",
+        on_progress=on_progress,
+        cancel_event=cancellation,
+        max_dynamic_seconds=600,
+    )
+    assert result == {"query": "KV cache"}
+    assert captured == {
+        "channel": "agent",
+        "on_progress": on_progress,
+        "cancel_event": cancellation,
+        "max_dynamic_seconds": 600,
+    }
+
+
+def test_live_query_does_not_inject_new_arguments_into_kwargs_wrappers(monkeypatch):
+    captured = {}
+
+    def wrapped(query, **channel):
+        captured.update(channel)
+        return {"query": query}
+
+    monkeypatch.setattr(api, "run_query", wrapped)
+    api._live_query("KV cache", days=30, progress=None, channel="agent", max_dynamic_seconds=600)
+    assert set(captured) == {"days", "backend", "progress"}

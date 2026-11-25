@@ -570,6 +570,18 @@ def test_server_config_accepts_v2_settings_and_legacy_keys(tmp_path, monkeypatch
         "GITHUB_TOKEN",
     }
     assert legacy | V2_ROUTING_SETTINGS.keys() <= server["CONFIG_KEYS"]
+    assert {
+        "RESEARCH_AGENT_API_KEYS",
+        "RESEARCH_AGENT_MAX_ACTIVE",
+        "RESEARCH_AGENT_MAX_HOURLY",
+        "RESEARCH_MAX_DYNAMIC_SECONDS",
+        "RESEARCH_WEBHOOK_TIMEOUT_SECONDS",
+        "RESEARCH_FAST_CONCURRENCY",
+        "RESEARCH_READER_CONCURRENCY",
+        "RESEARCH_WRITER_CONCURRENCY",
+        "RESEARCH_MAX_INFLIGHT",
+        "OPENALEX_API_KEY",
+    } <= server["CONFIG_KEYS"]
     config = dict.fromkeys(legacy, "fixture-value") | V2_ROUTING_SETTINGS
     config.update(
         RESEARCH_DATA_DIR=str(tmp_path),
@@ -627,7 +639,7 @@ def test_cache_version_covers_each_active_v2_prompt(monkeypatch, prompt_name):
     payload = eval(expression, vars(api))
     assert payload["version"] == api.AGENT_VERSION
     assert payload["reportSchemaVersion"] == api.REPORT_SCHEMA_VERSION
-    assert payload["reportContractRevision"] == api.REPORT_CONTRACT_REVISION == 2
+    assert payload["reportContractRevision"] == api.REPORT_CONTRACT_REVISION == 3
     assert api.digest(payload) == api.CACHE_VERSION
     monkeypatch.setattr(api, prompt_name, getattr(api, prompt_name) + "\nPrompt revision fixture.")
     changed_version = api.digest(eval(expression, vars(api)))
@@ -648,9 +660,9 @@ def test_cache_version_changes_when_report_contract_revision_is_bumped(monkeypat
         )
     )
     expression = compile(ast.Expression(assignment.value), "<cache-contract-revision>", "eval")
-    assert api.REPORT_CONTRACT_REVISION == 2
+    assert api.REPORT_CONTRACT_REVISION == 3
     assert eval(expression, vars(api)) == api.CACHE_VERSION
-    monkeypatch.setattr(api, "REPORT_CONTRACT_REVISION", 3)
+    monkeypatch.setattr(api, "REPORT_CONTRACT_REVISION", 4)
     changed_version = eval(expression, vars(api))
     assert changed_version != api.CACHE_VERSION
     now = datetime(2026, 11, 24, tzinfo=timezone.utc)
