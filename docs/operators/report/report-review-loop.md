@@ -1,5 +1,7 @@
 # ReportReviewLoopOperator：审查整篇报告并修订
 
+2026-11-24：论文直接写作在原有审查后额外请求独立关系核对，检查步骤、结果归属和比较双方；回执绑定完整稿件栏位与精确原文，旧检查点缺失时重新核对。引用缺口只补选引文，保留事实和原有引文再完整校验，最多一次。失败保留待审核原因，下一动作为 review_paper_relations 或 repair_evidence_plan，不生成成稿。此处属于 `orchestration/daily_report.py` 和 `daily_report/` 的独立组稿实现，不由本算子执行；本算子接口、示例和接线已核对无变化。详见[组稿说明](../../daily-report-assembly.md)、[回执契约](../../contracts/daily-report.md)和[后续核对](../../pr68-followup-20261124.md)。
+
 当前实现：[operators/report/review.py](../../../src/sage_vllm_daily/operators/report/review.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：汇总与报告输出。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。

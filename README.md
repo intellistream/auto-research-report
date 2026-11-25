@@ -1,6 +1,6 @@
 # Auto Research Report
 
-基于 SAGE 编排，按北京时间自然日追踪 vLLM 和 vLLM Ascend 当天合入的 PR，生成十一章推理性能优化日报。每条入稿 PR 分「问题、优化方法、效果与边界」三段，首章按当天入稿内容归纳主要工程主题。
+基于 SAGE 编排，按北京时间自然日追踪 vLLM、vLLM Ascend 当天合入的 PR 及指定 arXiv 查询的新论文，生成十一章推理性能优化日报。每条入稿 PR 或论文分「问题、优化方法、效果与边界」三段，首章按当天入稿内容归纳主要工程主题。
 
 [v2.0 发布版](https://github.com/intellistream/auto-research-report/releases/tag/v2.0) · [安装与运行指南](docs/daily-report-v2.0.md) · [开发文档](docs/README.md)
 
@@ -9,6 +9,8 @@
 ## 快速开始
 
 按[安装指南](docs/daily-report-v2.0.md#安装)检出 `v2.0`，用 Python 3.11–3.13 创建虚拟环境并安装 `.[report]`。在运行终端配置 `GITHUB_TOKEN` 和 `OPENCODE_GO_API_KEY`。下面的生产配置使用 OpenCode Go 付费版 DeepSeek V4.1 Flash，关闭思考模式。
+
+当前开发分支的分析、补查、审查、三栏写作和组稿均默认使用 `deepseek-v4.1-flash`；省略 `--backend` 时读取 `SAGE_DAILY_BACKEND`，未设置则选择 `opencode-go`。如果终端留有旧后端设置，请改为 `opencode-go`，或使用下面命令中的显式参数。
 
 在项目目录运行以下 PowerShell 命令，把日期改为北京时间已经结束的一天。
 
@@ -38,7 +40,7 @@ flowchart TB
     Start["生产入口<br/>sage-daily run"]
     Plan["当日合入检索与取材筛选<br/>SearchEvents.prepare_collection"]
     Archive["完整取材与归档<br/>SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt"]
-    Prepare["按 PR 回放并绑定版本<br/>SearchEvents"]
+    Prepare["按 PR/论文回放并绑定版本<br/>SearchEvents"]
     Analyze["首次分析与拆卡<br/>AnalyzeEvents → ExplodeCards"]
     Review["逐卡审查<br/>ReviewAgentNode"]
     Rework["定向补查与修订<br/>SearchAgentNode → ResearchAgentNode"]
@@ -60,7 +62,7 @@ flowchart TB
     class Export arrSink
 ```
 
-检索与筛选按运行影响、证据和往期增量决定完整取材名单。分析与审查以归档绑定的 PR 版本为依据，需返工的卡片走定向补查。组稿读取卡片和同批归档，独立核对实际入稿文字，再按入稿条目写首章。
+检索与筛选按运行影响、证据和往期增量决定完整取材名单。分析与审查以归档绑定的 PR 版本或 arXiv 版本为依据，需返工的卡片走定向补查。论文首次分析以归档摘要为必需证据：问题写成陈述句，优化方法按 `Key idea` 与编号 `Design` 组织，效果只引用实验或结论材料。组稿读取卡片和同批归档，独立核对实际入稿文字，再按入稿条目写首章。
 
 [筛选配置与历史索引](docs/operators/input/search-events.md) · [架构与数据契约](docs/architecture.md) · [日报组稿接口](docs/daily-report-assembly.md)
 

@@ -15,6 +15,7 @@ from pydantic import Field, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 
 from sage_vllm_daily.agents import AgentHarness, Budget, HarnessError, LLMClient
+from sage_vllm_daily.agents.paper_policy import PAPER_RELEVANCE_POLICY
 from sage_vllm_daily.review.profile import ReportProfile
 from sage_vllm_daily.schemas import (
     ClaimCheck,
@@ -24,6 +25,7 @@ from sage_vllm_daily.schemas import (
     NonEmptyText,
     ReviewIssue,
     ReviewVerdict,
+    is_paper_source,
 )
 
 Card = EvidenceCard | EvidenceCardV2
@@ -442,6 +444,10 @@ class LLMReviewer:
         for group, units in groups:
             group_input = {**payload, "units": units} if group == "R1" else payload
             group_system = system + f"\nReview group {group}: cover only the supplied units."
+            if is_paper_source(card) and any(unit["unit_id"] == "relevance" for unit in units):
+                group_system += "\nPaper relevance policy (apply to the relevance unit):\n" + (
+                    PAPER_RELEVANCE_POLICY
+                )
             group_client = copy(self.client)
             group_client.trace = _GroupTrace(self.client.trace, group)
             harness = AgentHarness(group_client, max_retries=0)

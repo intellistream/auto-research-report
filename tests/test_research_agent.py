@@ -1636,6 +1636,46 @@ def test_numeric_lexing_keeps_model_identifiers_and_chinese_clauses_separate():
     assert _numbers("使用 1,024 个词元") == {"1024"}
 
 
+def test_numeric_guard_distinguishes_compact_shapes_from_grouped_thousands():
+    from sage_vllm_daily.agents.research import _numbers
+
+    assert _numbers("shape {4,8448,16,128}") == {"4", "8448", "16", "128"}
+    assert _numbers("shape [4,8448,16,128]") == {"4", "8448", "16", "128"}
+    assert _numbers("tokens 1,024; samples 1,024,128") == {"1024", "1024128"}
+    assert not _numbers("8449") <= _numbers("shape {4,8448,16,128}")
+
+
+def test_numeric_guard_model_size_hyphen_is_not_a_negative_measurement():
+    from sage_vllm_daily.agents.research import _numbers
+
+    assert _numbers("OPT-13B, OPT-66B, OPT-175B") == _numbers("OPT-13B/66B/175B")
+    assert _numbers("Model-1.5B") == {"1.5"}
+    assert _numbers("-66B") == {"-66"}
+    assert _numbers("change -66%") != _numbers("change 66%")
+
+
+def test_initial_analysis_accepts_real_shape_and_model_size_spellings(snapshot, annotation):
+    source = (
+        "Input shape {batch,seqlen,nheads,hdim}={4,8448,16,128}. "
+        "Models OPT-13B, OPT-66B and OPT-175B. "
+        "Experiments report latency 100 us."
+    )
+    event = snapshot.events[0].model_copy(update={"body": source})
+    annotation.update(
+        problem="算子计算时间较长。",
+        mechanism="使用对应输入形状运行算子。",
+        relevance_reason="该实验直接测量模型算子时延。",
+        evidence_level="microbenchmark",
+        performance_summary="在 OPT-13B/66B/175B 和序列长度 8448 下，报告时延为 100 us。",
+        limitations=[],
+        evidence_quotes=[source],
+    )
+    agent, requests = agent_for(annotation)
+    result = agent.analyze(event)
+    assert result.analysis.performance_summary == annotation["performance_summary"]
+    assert len(requests) == 1
+
+
 def test_table_span_keeps_settings_units_and_caveat_without_crossing_section(card):
     from sage_vllm_daily.agents.research import _initial_spans
 

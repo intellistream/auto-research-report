@@ -166,6 +166,16 @@ def run_daily_report(
             encoding="utf-8",
         )
 
+    def save_pending_papers(batch):
+        pending = [
+            item.model_dump(mode="json")
+            for item in batch.pending_cards
+            if item.source_type == "paper"
+        ]
+        if pending:
+            manifest["pending_papers"] = len(pending)
+            write_json(output / "pending-papers.json", pending)
+
     try:
         save_diagnostics()
         from sage_vllm_daily.contracts.stages import AnalysisFailure
@@ -200,6 +210,21 @@ def run_daily_report(
         write_json(output / "analysis-failures.json", [f.model_dump(mode="json") for f in failures])
         manifest["analysis_failures"] = len(failures)
         raw = raw_input.decode("utf-8-sig")
+        originals = None
+        paper_only = False
+        if input_path.suffix == ".jsonl":
+            from sage_vllm_daily.schemas import (
+                EvidenceCard,
+                EvidenceCardV2,
+                card_paper,
+                is_paper_source,
+            )
+
+            values = [json.loads(line) for line in raw.splitlines() if line.strip()]
+            originals = [
+                (EvidenceCardV2 if "origin" in value else EvidenceCard).model_validate(value)
+                for value in values
+            ]
         reader_writer = getattr(generator, "write_reader_entry", None)
         if not getattr(generator, "reader_projection", False) or allow_legacy_analysis or synthetic:
             reader_writer = None
@@ -213,15 +238,48 @@ def run_daily_report(
             if inventory is not None and inventory.get("collection_manifest_sha256") != digest:
                 raise ValueError("Reader source archive differs from the original collection")
             source_collection = replay_collection(source_collection_path)
+            paper_only = all(
+                source.source_type == "arxiv" for source in source_collection.request.sources
+            )
             diagnostics["reader_source_sha256"] = digest
         else:
             source_collection = None
         from sage_vllm_daily.daily_report.generation import ReplayGenerator
 
-        if direct_reader_writing and (inventory is None or source_collection is None):
+        if direct_reader_writing and (
+            (inventory is None and not paper_only) or source_collection is None
+        ):
             raise ValueError(
-                "Direct reader writing requires the original merged inventory and source archive"
+                "Direct reader writing requires the source archive and, for PR inputs, the original merged inventory"
             )
+        if (
+            direct_reader_writing
+            and paper_only
+            and (
+                day is None
+                or source_collection.status != "complete"
+                or source_collection.request.window
+                != type(source_collection.request.window).for_day(day)
+                or originals is None
+                or any(not is_paper_source(card) for card in originals)
+            )
+        ):
+            raise ValueError("Direct paper writing requires the complete paper archive for the day")
+        if direct_reader_writing and originals is not None:
+            paper_versions = {
+                (record.metadata.identifier, record.metadata.version)
+                for record in source_collection.records
+                if record.source_type == "arxiv"
+            }
+            if any(
+                is_paper_source(card) and card_paper(card) not in paper_versions
+                for card in originals
+            ):
+                raise ValueError(
+                    "Paper card identifier or version does not match the source archive"
+                )
+            if paper_only and collection_complete is None:
+                collection_complete = True
         verify_reader = (
             verify_reader
             or reader_checkpoint is not None
@@ -253,7 +311,7 @@ def run_daily_report(
             raise ValueError("Body history requires body selection")
         if input_path.suffix == ".jsonl":
             from sage_vllm_daily.daily_report.production import production_input
-            from sage_vllm_daily.schemas import EvidenceCard, EvidenceCardV2, RawEvent
+            from sage_vllm_daily.schemas import PaperEvent, RawEvent
 
             (output / "cards.jsonl").write_bytes(raw_input)
             if writing_audit is None:
@@ -266,7 +324,9 @@ def run_daily_report(
             write_json(output / "writing-audit.json", writing_audit)
             manifest["writing_failures"] = sum(r.get("status") == "failed" for r in writing_audit)
             manifest["handoff_mode"] = (
-                "source_bound_reader"
+                "paper_source_bound_reader"
+                if direct_reader_writing and paper_only
+                else "source_bound_reader"
                 if direct_reader_writing
                 else "legacy_analysis"
                 if allow_legacy_analysis
@@ -282,27 +342,29 @@ def run_daily_report(
                 responses["plain_chinese"] = True
             if day is None:
                 raise ValueError("production cards.jsonl requires --date")
-            values = [json.loads(line) for line in raw.splitlines() if line.strip()]
-            originals = [
-                (EvidenceCardV2 if "origin" in value else EvidenceCard).model_validate(value)
-                for value in values
-            ]
             failed_events = []
             events_path = input_path.with_name("events.jsonl")
-            if (
-                failures
-                and pr_candidates is None
-                and not allow_legacy_analysis
-                and events_path.is_file()
-            ):
+            if failures and not allow_legacy_analysis and events_path.is_file():
                 failed_ids = {failure.event_id for failure in failures}
+                seen_failures = set()
                 for line in events_path.read_text("utf-8-sig").splitlines():
                     if line.strip():
                         event = json.loads(line)
-                        if event["event_id"] in failed_ids:
-                            failed_events.append(RawEvent.model_validate(event))
+                        if event.get("source_type") == "arxiv":
+                            paper_event = PaperEvent.model_validate(event)
+                            subject_id = f"arxiv:{paper_event.arxiv_id}@{paper_event.version}"
+                            failure_id = (
+                                subject_id if subject_id in failed_ids else paper_event.event_id
+                            )
+                            if failure_id in failed_ids and failure_id not in seen_failures:
+                                failed_events.append((failure_id, paper_event))
+                                seen_failures.add(failure_id)
+                        elif pr_candidates is None and event["event_id"] in failed_ids:
+                            failed_events.append(
+                                (event["event_id"], RawEvent.model_validate(event))
+                            )
                 (output / events_path.name).write_text(
-                    "".join(event.model_dump_json() + "\n" for event in failed_events),
+                    "".join(event.model_dump_json() + "\n" for _, event in failed_events),
                     encoding="utf-8",
                 )
             body_history = {}
@@ -369,6 +431,7 @@ def run_daily_report(
             )
             manifest["selected_cards"] = len(batch.cards)
             manifest["review_status"] = "needs_review"
+            save_pending_papers(batch)
         else:
             batch = DailyReportInput.model_validate_json(raw)
             manifest["handoff_mode"] = "legacy_typed_input"
@@ -400,8 +463,10 @@ def run_daily_report(
                 repeated_method,
             )
             from sage_vllm_daily.daily_report.reader_delivery import (
+                checkpoint_reader_evidence,
                 rejected_reader_claims,
                 replay_reader_review,
+                validate_reader_evidence,
             )
 
             stage("reader_projection")
@@ -437,6 +502,29 @@ def run_daily_report(
                 getattr(generator, "draft_reader_entry", None) if audit_reader is not None else None
             )
             resume_review = getattr(generator, "resume_reader_review", None)
+            paper_plans = {}
+
+            def paper_evidence(card_id, sources):
+                card = original_cards.get(card_id)
+                if (
+                    not direct_reader_writing
+                    or not isinstance(card, EvidenceCard)
+                    or not is_paper_source(card)
+                    or not isinstance(generator, ModelGenerator)
+                ):
+                    return None
+                digest = reader_source_hash(sources)
+                saved = paper_plans.get(card_id)
+                if saved is None or saved[0] != digest:
+                    evidence, _ = checkpoint_reader_evidence(cached_reviews.get(card_id), sources)
+                    if evidence is not None:
+                        evidence = validate_reader_evidence(evidence, sources)
+                    else:
+                        evidence = generator.plan_reader_evidence(card_id, sources)
+                    saved = (digest, evidence)
+                    paper_plans[card_id] = saved
+                return saved[1]
+
             cached_entries, cached_reviews = {}, {}
             if reader_checkpoint is not None:
                 if source_collection is None or audit_reader is None:
@@ -469,6 +557,14 @@ def run_daily_report(
                 try:
                     if record["receipt"]["status"] != "verified":
                         return None
+                    from sage_vllm_daily.schemas import is_paper_source
+
+                    if (
+                        direct_reader_writing
+                        and is_paper_source(original_cards.get(card_id))
+                        and "paper_relations" not in record["receipt"]
+                    ):
+                        return None
                     fields = record["final"]
                     replay_reader_review(
                         record["receipt"],
@@ -486,6 +582,16 @@ def run_daily_report(
                 return record
 
             def write_reader(card_id, sources):
+                def draft(*, existing=None):
+                    evidence = paper_evidence(card_id, sources)
+                    if evidence is not None:
+                        return generator.draft_reader_entry(
+                            card_id, sources, existing=existing, evidence=evidence
+                        )
+                    if existing is not None and isinstance(generator, ModelGenerator):
+                        return reader_writer(card_id, sources, existing=existing)
+                    return reader_writer(card_id, sources)
+
                 cached = reusable_review(card_id, sources)
                 checkpoint = cached_reviews.get(card_id)
                 previous = checkpoint.get("receipt") if isinstance(checkpoint, dict) else None
@@ -505,7 +611,7 @@ def run_daily_report(
                 ):
                     # Restart writing after an exhausted local repair, while keeping the
                     # failed review available to the independent audit below.
-                    fields = dict(reader_writer(card_id, sources))
+                    fields = dict(draft())
                     manifest["reader_regenerated_after_rejection"] = (
                         manifest.get("reader_regenerated_after_rejection", 0) + 1
                     )
@@ -525,19 +631,23 @@ def run_daily_report(
                     if len(seed) == len(FIELDS):
                         fields, reused = seed, True
                     elif seed and resume_writer is not None:
-                        fields = dict(resume_writer(card_id, sources, existing=seed))
+                        fields = dict(
+                            draft(existing=seed)
+                            if paper_evidence(card_id, sources) is not None
+                            else resume_writer(card_id, sources, existing=seed)
+                        )
                         if not all(fields.get(key) for key in FIELDS):
                             if isinstance(generator, ModelGenerator):
-                                fields = dict(reader_writer(card_id, sources, existing=fields))
+                                fields = dict(draft(existing=fields))
                             else:
-                                fields = dict(reader_writer(card_id, sources)) | fields
+                                fields = dict(draft()) | fields
                         manifest["reader_reused_fields"] += sum(
                             fields.get(key) == text for key, text in seed.items()
                         )
                     else:
-                        fields = dict(reader_writer(card_id, sources))
+                        fields = dict(draft())
                 else:
-                    fields = dict(reader_writer(card_id, sources))
+                    fields = dict(draft())
                 if reused:
                     manifest["reader_reused_drafts"] = manifest.get("reader_reused_drafts", 0) + 1
                 if (benchmark := protected_benchmark(sources)) and (
@@ -566,12 +676,56 @@ def run_daily_report(
                 if cached is not None and fields == cached["final"]:
                     final, receipt = dict(cached["final"]), cached["receipt"]
                     manifest["reader_reused_reviews"] += 1
-                elif resume_review is not None and card_id in cached_reviews:
+                elif (
+                    resume_review is not None
+                    and card_id in cached_reviews
+                    and paper_evidence(card_id, sources) is None
+                ):
                     final, receipt = resume_review(
                         card_id, fields, sources, cached_reviews[card_id]
                     )
                 else:
-                    final, receipt = audit_reader(card_id, fields, sources)
+                    evidence = paper_evidence(card_id, sources)
+                    final, receipt = (
+                        audit_reader(
+                            card_id,
+                            fields,
+                            sources,
+                            evidence=evidence,
+                            prior_claims=rejected_reader_claims(
+                                cached_reviews.get(card_id), sources
+                            ),
+                        )
+                        if evidence is not None
+                        else audit_reader(card_id, fields, sources)
+                    )
+                from sage_vllm_daily.schemas import is_paper_source
+
+                if (
+                    direct_reader_writing
+                    and is_paper_source(original_cards.get(card_id))
+                    and receipt["status"] == "verified"
+                ):
+                    from sage_vllm_daily.daily_report.relation_audit import (
+                        DIMENSIONS,
+                        RelationAuditError,
+                        validate_relation_audit,
+                    )
+
+                    relation = receipt.get("paper_relations")
+                    if relation is None:
+                        if not isinstance(generator, ModelGenerator):
+                            raise RelationAuditError("paper_relation_missing_receipt")
+                        relation = generator.audit_paper_relations(card_id, final, sources)
+                    validate_relation_audit(relation, final, sources)
+                    receipt["paper_relations"] = relation
+                    if relation["status"] != "verified":
+                        receipt["status"] = "needs_revision"
+                        for key, check in relation["checks"].items():
+                            if check["verdict"] != "supported":
+                                field = DIMENSIONS[key]
+                                receipt["fields"][field]["ok"] = False
+                                receipt["fields"][field]["note"] = check["reason"]
                 responses["reader_delivery"][card_id] = {
                     "draft_sha256": reader_source_hash(fields),
                     "final": final,
@@ -600,6 +754,17 @@ def run_daily_report(
                 write_reader,
                 protect_benchmarks=protect_benchmarks,
                 audit=audit_entry if audit_reader is not None else None,
+                isolate_paper_failures=direct_reader_writing
+                and paper_only is False
+                and pr_candidates is not None,
+                replayed_paper_failures={
+                    card_id: {
+                        "source_sha256": entry["source_sha256"],
+                        "error_code": entry["error_code"],
+                    }
+                    for card_id, entry in replayed.get("reader_entries", {}).items()
+                    if isinstance(entry, dict) and "error_code" in entry
+                },
             )
             diagnostics["reader_blockers"] = blockers
             if blockers:
@@ -608,15 +773,49 @@ def run_daily_report(
                     for row in getattr(generator, "fallbacks", [])
                     if row.get("stage", "").removeprefix("reader-entry:") in blockers
                 ]
-            save_diagnostics()
-            write_json(output / "reader-entries.json", responses["reader_entries"])
-            if audit_reader is not None:
-                write_json(output / "reader-delivery.json", responses["reader_delivery"])
             unverified = {
                 card_id: entry["receipt"]["status"]
                 for card_id, entry in responses.get("reader_delivery", {}).items()
                 if direct_reader_writing and entry["receipt"]["status"] != "verified"
             }
+            if direct_reader_writing and not paper_only and pr_candidates is not None:
+                deferred = {
+                    card_id
+                    for card_id in blockers.keys() | unverified.keys()
+                    if is_paper_source(original_cards.get(card_id))
+                }
+                if deferred:
+                    from sage_vllm_daily.daily_report.production import pending_display_card
+
+                    diagnostics["deferred_reader_papers"] = {}
+                    for card_id in sorted(deferred):
+                        record = blockers.get(card_id, {})
+                        if "error_code" in record:
+                            fields = responses["reader_entries"].get(card_id, {}).get("fields", {})
+                            responses["reader_entries"][card_id] = {**record, "fields": fields}
+                        diagnostics["deferred_reader_papers"][card_id] = record or {
+                            "review_status": unverified[card_id]
+                        }
+                        batch.pending_cards.append(
+                            pending_display_card(card=original_cards[card_id])
+                        )
+                    batch.cards = [item for item in batch.cards if item["card_id"] not in deferred]
+                    batch.pending_papers_in_body = False
+                    manifest["selected_cards"] = len(batch.cards)
+                    manifest["pending_cards"] = len(batch.pending_cards)
+                    save_pending_papers(batch)
+                    blockers = {
+                        card_id: row for card_id, row in blockers.items() if card_id not in deferred
+                    }
+                    unverified = {
+                        card_id: status
+                        for card_id, status in unverified.items()
+                        if card_id not in deferred
+                    }
+            save_diagnostics()
+            write_json(output / "reader-entries.json", responses["reader_entries"])
+            if audit_reader is not None:
+                write_json(output / "reader-delivery.json", responses["reader_delivery"])
             if blockers or unverified:
                 if batch.pr_outcomes is not None:
                     write_json(
@@ -624,9 +823,23 @@ def run_daily_report(
                         [r.model_dump(mode="json") for r in batch.pr_outcomes],
                     )
             if blockers:
-                raise ValueError("Reader prose could not be sourced for all displayed entries")
+                manifest["next_action"] = "review_reader_entry"
+                raise ReportCheckFailed(
+                    "reader_fields_incomplete",
+                    {"entries": {card_id: row["fields"] for card_id, row in blockers.items()}},
+                )
             if unverified:
                 manifest["semantic_quality"] = "reader_entries_need_review"
+                if any(
+                    responses["reader_delivery"][card_id]["receipt"]
+                    .get("paper_relations", {})
+                    .get("status")
+                    == "needs_revision"
+                    for card_id in unverified
+                ):
+                    from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
+
+                    raise RelationAuditError("paper_relations_unverified")
                 raise ReportCheckFailed(
                     "direct_reader_verification_incomplete", {"entries": unverified}
                 )
@@ -705,6 +918,9 @@ def run_daily_report(
                 if placements or unresolved_locations or confirm_location is not None:
                     diagnostics["reader_placement_unresolved"] = sorted(unresolved_locations)
                     manifest["reader_placements_verified"] = len(placements)
+        if direct_reader_writing and manifest.get("pending_papers"):
+            notice = f"{manifest['pending_papers']} 篇论文列入待核清单。"
+            batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, notice]))
         batch = prepare_batch(batch, polish_title if hasattr(generator, "polish_title") else None)
         if replay_layout is not None:
             from sage_vllm_daily.daily_report.layout import FIELDS as BRIEF_FIELDS
@@ -808,7 +1024,9 @@ def run_daily_report(
                     for status in ("included", "pending", "excluded")
                 },
             }
-            manifest["pending_cards"] = manifest["candidate_coverage"]["pending"]
+            manifest["pending_cards"] = manifest["candidate_coverage"]["pending"] + manifest.get(
+                "pending_papers", 0
+            )
         manifest["synthetic"] = batch.synthetic
         fingerprint = input_hash(batch)
         manifest["input_sha256"] = fingerprint
@@ -982,14 +1200,12 @@ def run_daily_report(
                 if failures or generation_fallbacks or batch.pending_cards
                 else "completed_program_checks"
             )
-            if cards
+            if cards or batch.pending_cards or failures
             else "no_cards"
         )
         if batch.pr_outcomes is not None:
             manifest["status"] = (
-                "complete_with_pending"
-                if manifest["candidate_coverage"]["pending"]
-                else "completed_program_checks"
+                "complete_with_pending" if manifest["pending_cards"] else "completed_program_checks"
             )
         if manifest["title_failures"] or manifest["semantic_quality"] in {
             "reader_overview_needs_review",
@@ -999,6 +1215,26 @@ def run_daily_report(
     except Exception as error:
         manifest["status"] = "failed"
         manifest["error_type"] = type(error).__name__
+        from sage_vllm_daily.daily_report.reader_delivery import ReaderReviewProtocol
+        from sage_vllm_daily.daily_report.relation_audit import RelationAuditError
+
+        if isinstance(error, RelationAuditError):
+            manifest["review_status"] = "needs_review"
+            manifest["error_code"] = str(error)
+            manifest["next_action"] = "review_paper_relations"
+
+        if isinstance(error, ReaderReviewProtocol):
+            manifest["review_status"] = "needs_review"
+            manifest["error_code"] = (
+                str(error)
+                if re.fullmatch(r"reader_[a-z_]+", str(error))
+                else "reader_evidence_binding_failed"
+            )
+            manifest["next_action"] = (
+                "repair_evidence_plan"
+                if str(error).startswith(("reader_evidence_", "reader_citation_repair_"))
+                else "review_reader_entry"
+            )
         from pydantic import ValidationError
 
         from sage_vllm_daily.daily_report.production import WritingHandoffError

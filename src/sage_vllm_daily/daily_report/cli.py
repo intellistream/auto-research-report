@@ -53,7 +53,7 @@ def add_command(commands):
     parser.add_argument(
         "--direct-reader-writing",
         action="store_true",
-        help="Write from the original merged inventory and source archive with independent reader checks",
+        help="Write from the source archive with independent reader checks; PRs also require their original merged inventory",
     )
     parser.add_argument(
         "--writing-audit",

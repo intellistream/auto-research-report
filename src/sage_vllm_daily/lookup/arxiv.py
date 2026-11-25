@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from typing import Callable
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
@@ -37,9 +37,9 @@ DEFAULT_WANT = ("method", "experiment", "evaluation", "limitation")
 _ID = re.compile(r"(?P<base>(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7}))(?P<v>v[1-9]\d*)?\Z")
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _ALIASES = {
-    "method": r"\b(method\w*|approach\w*|algorithm\w*|design)\b",
+    "method": r"\b(method\w*|approach\w*|algorithm\w*|design|architecture|formulation)\b",
     "experiment": r"\b(experiment\w*|empirical|benchmark\w*)\b",
-    "evaluation": r"\b(evaluat\w*|validation|results)\b",
+    "evaluation": r"\b(evaluat\w*|validation|results|performance|ablation\w*|end[ -]to[ -]end)\b",
     "limitation": r"\blimitation\w*\b",
 }
 
@@ -321,6 +321,24 @@ def _tables(root: _Node, url: str):
         yield url + "#" + table_id, "\n".join(line for line in lines if line)
 
 
+def _table_context_locators(root: _Node, url: str, table_numbers) -> set[str]:
+    """Locate the containing sections of explicitly requested evidence tables."""
+    by_id = {node.attrs["id"]: node for node in root.walk() if node.attrs.get("id")}
+    selected = set(table_numbers)
+    locators = set()
+    for locator, text in _tables(root, url):
+        if int(locator.rsplit("#T", 1)[1]) not in selected:
+            continue
+        match = re.search(r"^HTML anchor: (\S+)$", text, re.M)
+        node = by_id.get(unquote(urlsplit(match[1]).fragment)) if match else None
+        if node is None:
+            continue
+        section = next((parent for parent in node.ancestors() if parent.tag == "section"), None)
+        if section is not None and section.attrs.get("id"):
+            locators.add(url + "#" + quote(section.attrs["id"], safe="."))
+    return locators
+
+
 class ArxivClient:
     """A bounded card/session reader. Close owned HTTP clients via ``with``.
 
@@ -524,29 +542,71 @@ class ArxivClient:
         ]
 
     def paper_sections(
-        self, arxiv_id: str, version: int | str, *, want=DEFAULT_WANT, retrieved_round: int = 0
+        self,
+        arxiv_id: str,
+        version: int | str,
+        *,
+        want=DEFAULT_WANT,
+        table_numbers=None,
+        retrieved_round: int = 0,
     ) -> list[EvidenceItem]:
         if isinstance(want, str) or any(
             not isinstance(term, str) or not term.strip() for term in want
         ):
             raise ValueError("want must be a sequence of nonempty heading keywords; () selects all")
+        if table_numbers is not None and (
+            not table_numbers or any(type(n) is not int or n < 1 for n in table_numbers)
+        ):
+            raise ValueError("table_numbers must contain positive integers")
         url, root = self._html(arxiv_id, version)
         if root is None:
             return self._unavailable(url, "arxiv_section", retrieved_round)
-        return [
-            _item("arxiv_section", loc, text, retrieved_round)
-            for loc, text in _sections(root, url, tuple(want))
-        ]
+        sections = list(_sections(root, url, tuple(want)))
+        if tuple(want) == DEFAULT_WANT:
+            # A long algorithm section must not use the caller's evidence budget
+            # before we reach the measured results and their testing conditions.
+            measured = {
+                loc for loc, _ in _sections(root, url, ("experiment", "evaluation", "limitation"))
+            }
+            sections.sort(key=lambda item: item[0] not in measured)
+        if table_numbers:
+            targets = _table_context_locators(root, url, table_numbers)
+            # Keep the target's explanation before unrelated early sections can
+            # consume the caller's context budget. Include it even when its
+            # heading does not use our generic method/evaluation vocabulary.
+            context = [(loc, text) for loc, text in _sections(root, url, ()) if loc in targets]
+            sections = context + [(loc, text) for loc, text in sections if loc not in targets]
+        return [_item("arxiv_section", loc, text, retrieved_round) for loc, text in sections]
 
     def paper_tables(
-        self, arxiv_id: str, version: int | str, *, retrieved_round: int = 0
+        self, arxiv_id: str, version: int | str, *, table_numbers=None, retrieved_round: int = 0
     ) -> list[EvidenceItem]:
+        if table_numbers is not None and (
+            not table_numbers or any(type(n) is not int or n < 1 for n in table_numbers)
+        ):
+            raise ValueError("table_numbers must contain positive integers")
         url, root = self._html(arxiv_id, version)
         if root is None:
             return self._unavailable(url, "arxiv_table", retrieved_round)
-        return [
-            _item("arxiv_table", loc, text, retrieved_round) for loc, text in _tables(root, url)
+        items = [
+            _item("arxiv_table", loc, text, retrieved_round)
+            for loc, text in _tables(root, url)
+            if table_numbers is None or int(loc.rsplit("#T", 1)[1]) in table_numbers
         ]
+        if table_numbers is not None:
+            found = {int(item.locator.rsplit("#T", 1)[1]) for item in items}
+            for number in table_numbers:
+                if number not in found:
+                    items.append(
+                        _item(
+                            "arxiv_table",
+                            url + f"#T{number}",
+                            f"[arxiv_unavailable:table_not_found] Table {number} not found in this version.",
+                            retrieved_round,
+                            unavailable=True,
+                        )
+                    )
+        return items
 
     def search_in_paper(
         self, arxiv_id: str, version: int | str, query: str, *, retrieved_round: int = 0
@@ -589,11 +649,18 @@ def paper_sections(
     version: int | str,
     *,
     want=DEFAULT_WANT,
+    table_numbers=None,
     client: ArxivClient | None = None,
     retrieved_round: int = 0,
 ) -> list[EvidenceItem]:
     return _call(
-        "paper_sections", client, arxiv_id, version, want=want, retrieved_round=retrieved_round
+        "paper_sections",
+        client,
+        arxiv_id,
+        version,
+        want=want,
+        table_numbers=table_numbers,
+        retrieved_round=retrieved_round,
     )
 
 
@@ -601,10 +668,18 @@ def paper_tables(
     arxiv_id: str,
     version: int | str,
     *,
+    table_numbers=None,
     client: ArxivClient | None = None,
     retrieved_round: int = 0,
 ) -> list[EvidenceItem]:
-    return _call("paper_tables", client, arxiv_id, version, retrieved_round=retrieved_round)
+    return _call(
+        "paper_tables",
+        client,
+        arxiv_id,
+        version,
+        table_numbers=table_numbers,
+        retrieved_round=retrieved_round,
+    )
 
 
 def search_in_paper(
@@ -660,10 +735,26 @@ TOOL_SPECS = [
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
                 "default": list(DEFAULT_WANT),
+            },
+            "table_numbers": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "integer", "minimum": 1},
+                "description": "Prioritize the sections explaining these tables.",
+            },
+        },
+    ),
+    _spec(
+        paper_tables,
+        "Read numbered HTML tables with captions, headers and original anchors.",
+        {
+            "table_numbers": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "integer", "minimum": 1},
             }
         },
     ),
-    _spec(paper_tables, "Read numbered HTML tables with captions, headers and original anchors."),
     _spec(
         search_in_paper,
         "Find literal query snippets in all fixed-version sections/tables.",

@@ -156,6 +156,25 @@ def test_code_only_receipt_keeps_unversioned_card_comments_out_of_the_source_pac
     )
 
 
+def test_written_diff_reference_keeps_the_independently_selected_patch_excerpt():
+    quote = "+new()"
+    sections = _CodeOnlySources({"diff:worker.py": "vllm/worker.py\n" + quote})
+    card = SimpleNamespace(
+        evidence_items=[
+            SimpleNamespace(item_id="diff", source_type="diff", text=quote + "\n+unselected()")
+        ],
+        report_content=SimpleNamespace(
+            packet=SimpleNamespace(
+                units=[
+                    SimpleNamespace(source_refs=[SimpleNamespace(source_id="diff", quote=quote)])
+                ]
+            )
+        ),
+    )
+    assert reader_sources(card, sections) == dict(sections)
+    assert reader_sources(card, dict(sections)) == dict(sections)
+
+
 def test_workflow_only_comment_cannot_reenter_from_the_analysis_card():
     notice = (
         "This pull request has merge conflicts that must be resolved before it can be\n"

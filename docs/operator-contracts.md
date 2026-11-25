@@ -14,7 +14,7 @@ sage-daily export-workflow-contracts --output examples/workflow
 
 | 算子 | 固定输入 | 固定输出 | 本批次状态 |
 |---|---|---|---|
-| SourceRetrieval | RetrievalRequest | CollectionBundle | GitHub / arXiv采集及SAGE独立链已实现；`run --collect` 已把GitHub结果接入日报，arXiv尚未进入首次分析 |
+| SourceRetrieval | RetrievalRequest | CollectionBundle | GitHub / arXiv 采集及 SAGE 独立链已实现；`run --collect` / `run --collection` 已把 GitHub PR 与版本化 arXiv 摘要接入首次分析 |
 | PersistCollectionCheckpoint | CollectionBundle | CollectionCheckpoint | SAGE Map 已实现，保存后继续传递 |
 | RequireComplete | CollectionCheckpoint | CollectionCheckpoint | SAGE Map 已实现；不完整时抛错，采集文件已保存 |
 | BuildResearchTasks | CollectionBundle | TaskBatch | 聚合函数已实现；P2 接入研究子图 |
@@ -162,7 +162,7 @@ sage-daily collect --config examples/workflow/RetrievalRequest.example.json --ou
 
 `replay-collection` 是归档完整性验证 + 原始响应重新规范化，不模拟 HTTP 时延、重试调度或重新调用模型。回放保留原 observed_at/captured_at；发现规范化结果不同会失败。
 
-snapshot-v1.json 为兼容投影：仅确定窗口内 GitHub 事件，其他细分进展映射为 updated，当前材料的抓取时间和语义提示写入 body。该投影不能替代原始采集包和 v2 研究协议。v2 暂未支持的材料类型将在 P2 做显式映射，不能声称所有 Material 已可无损转换成 SourceSnapshot。
+归档内的 snapshot-v1.json 仍是旧兼容投影，只包含确定窗口内的 GitHub 事件；日报从完整 CollectionBundle 进入 `SearchEvents` 时使用另一层强类型投影，额外保留版本化 arXiv 论文事件。两者都不能替代原始采集包和 v2 研究协议，也不能声称所有 Material 已可无损转换成 SourceSnapshot。
 
 ## 验证命令
 

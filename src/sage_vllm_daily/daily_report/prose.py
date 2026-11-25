@@ -20,6 +20,9 @@ PLAIN_TERMS = frozenset(
 )
 _PLAIN_TERM_SPELLINGS = frozenset(term.casefold() for term in PLAIN_TERMS)
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")
+_PAPER_LATIN_TERM = re.compile(
+    r"[A-Za-zÀ-ÖØ-öø-ɏ0-9_](?:[A-Za-zÀ-ÖØ-öø-ɏ0-9_.-]*[A-Za-zÀ-ÖØ-öø-ɏ0-9_])?"
+)
 _MODEL_OR_HARDWARE = re.compile(
     r"(?:DeepSeek|Qwen|GLM|Gemma|Llama|GPT|MiniMax|Kimi)[-0-9][A-Za-z0-9.-]*|"
     r"(?:TP|DP|PP|EP|DEP|PCP|DCP)\d+|[ABHL]\d{1,3}|GB\d{2,3}|\d{3}[ABP]|"
@@ -57,14 +60,46 @@ def unexplained_english(text):
     )
 
 
+def paper_result_names(text, sources):
+    # A numbered original paper table carries method names and metric labels.
+    # Keep those labels verbatim so the reader can identify the reported values.
+    # Generic English prose and names absent from the evidence still count.
+    table_labels = set()
+    tables = [source for source in sources if re.match(r"Table [1-9]\d*\r?\n", source)]
+    for source in tables:
+        for index, line in enumerate(line for line in source.splitlines() if "|" in line):
+            cells = line.split("|")
+            for cell in cells if index == 0 else cells[:1]:
+                label = re.sub(r"\s*(?:[↑↓]|\[colspan=[^\]]+\]).*$", "", cell).strip()
+                if _PAPER_LATIN_TERM.fullmatch(label) and not label.islower():
+                    table_labels.add(label)
+    if tables:
+        # Mixed-case, acronyms and model identifier spellings can also occur in
+        # the prose around figures. Match complete literal tokens in the source.
+        declared = {name for source in sources for name in _LATIN_TERM.findall(source)}
+        table_labels.update(
+            name
+            for name in unexplained_english(text)
+            if name in declared
+            and name[0].isupper()
+            and (any(char.isupper() or char.isdecimal() for char in name[1:]) or "-" in name)
+        )
+    return table_labels
+
+
+def without_paper_result_names(text, sources):
+    labels = paper_result_names(text, sources)
+    return _PAPER_LATIN_TERM.sub(lambda match: "" if match[0] in labels else match[0], text)
+
+
 def source_terms_readable(text, sources):
     """Allow a short list of literal source names in otherwise Chinese pending prose."""
-    terms = unexplained_english(text)
+    sources = tuple(sources)
+    terms = unexplained_english(without_paper_result_names(text, sources))
     architectures = {term for term in terms if _ARCHITECTURE_NAME.fullmatch(term)}
-    other = set(terms) - architectures
     if not terms:
         return True
-    sources = tuple(sources)
+    other = set(terms) - architectures
     return (
         len(other) <= 2
         and re.search(r"[\u4e00-\u9fff]", text) is not None

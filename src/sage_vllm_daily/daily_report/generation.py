@@ -355,7 +355,7 @@ class ModelGenerator:
             receipts.update({key: verdict[key]["source_ids"] for key in passed})
         return passed
 
-    def draft_reader_entry(self, card_id, source_texts, *, existing=None):
+    def draft_reader_entry(self, card_id, source_texts, *, existing=None, evidence=None):
         """Draft locally valid prose for the separate source-bound whole-entry review."""
         from sage_vllm_daily.daily_report.environment_scope import environment_default_witnesses
         from sage_vllm_daily.daily_report.reader import (
@@ -367,7 +367,10 @@ class ModelGenerator:
             reader_field_issue,
             repeated_method,
         )
+        from sage_vllm_daily.daily_report.reader_delivery import validate_reader_evidence
 
+        if evidence is not None:
+            evidence = validate_reader_evidence(evidence, source_texts)
         original = _numbered_sources(source_texts.values())
         sources = compact_reader_sources(original)
         dispatch = (
@@ -418,6 +421,13 @@ class ModelGenerator:
                         for key in requested
                     },
                 }
+            if evidence is not None:
+                payload["bound_result"] = next(
+                    fact for fact in evidence["key_facts"] if fact["kind"] == "result"
+                )
+                payload["bound_boundary"] = next(
+                    (fact for fact in evidence["key_facts"] if fact["kind"] == "boundary"), None
+                )
             correction = ""
             if dispatch and "optimization" in requested:
                 payload["runtime_dispatch"] = dispatch
@@ -425,6 +435,23 @@ class ModelGenerator:
                     "\n按 runtime_dispatch 标出的代码找到改动的分流和实际判断。"
                     "方法把必须同时成立的条件与新动作放在同一句。保留会改变分流的硬件、开关、数据格式和阈值。"
                     "用中文解释，省去内部变量及单纯的测试设置；其余情况确实回退时，交代走哪条路径。"
+                )
+            if evidence is not None:
+                correction += (
+                    "\nbound_result和bound_boundary是本次共用的、已绑定原文的结果与边界计划。"
+                    "先据此确定三段的同一主题，标题、问题和方法须解释这组结果对应的系统或路径。"
+                    "不能把全系统收益归因于一个未被单独测量的子策略，也不能换成另一组实验。"
+                    "涉及整模型对照时，标题和方法先交代整套方法；关键局部动作可以作为其中一步。"
+                    "问题段只写作者提出的原有瓶颈。结果中用 may、likely 等提出的解释仍是推测，不提前写成已得到因果验证。"
+                    "若原文明示方法有几个阶段，交代每一阶段作用和顺序。放置策略改变通信路径时，别写成改了模型的路由选择。"
+                    "写并行配置时，分别核对专家并行度、张量并行度和总设备数所对应的条件。"
+                    "必要的论文表头指标与参评模型可以保留原名，首次出现时用中文说明指标含义。"
+                    "结果段限180字，只写 bound_result 的一个主指标及适用范围。"
+                    "端到端主实验与分项延迟、质量实验与下游评测，不要在这一段并列。"
+                    "单机、跨机的硬件或并行设置有区别时，把设备、对照和对应读数写在同一句。"
+                    "这些事实仍须根据citations中的原文核对，不代表本次草稿已通过独立审查。"
+                    "正文只写自然中文；s/p等取证编号与审查意见不能写进正文。"
+                    "dummy model用替代模型表述，保留原文明确给出的模型架构和实验条件。"
                 )
             if requested == ["optimization"] and "effects_and_limits" in accepted:
                 correction += _METHOD_WITH_RETAINED_EFFECT
@@ -765,23 +792,154 @@ class ModelGenerator:
             self.fallbacks.append({"stage": "reader-entry:" + card_id, "unresolved": feedback})
         return accepted
 
+    def audit_paper_relations(self, card_id, fields, sources):
+        from sage_vllm_daily.daily_report.reader_delivery import review_passages
+        from sage_vllm_daily.daily_report.relation_audit import (
+            RelationAuditError,
+            bind_relation_audit,
+        )
+
+        passages, catalog = review_passages(sources)
+        method = fields["optimization"]
+        iteration_hint = ""
+        if re.search(r"当前|本轮|本块|\bcurrent\b", method, re.I) and re.search(
+            r"下一|下轮|下块|\bnext\b", method, re.I
+        ):
+            iteration_hint = (
+                "\n稿件明确提到当前和下一项。若原文描述相邻迭代，先按原文列出每个动作属于 j 还是 j+1，"
+                "再独立列出稿件中的对应项。允许交换描述顺序，每个动作所属的迭代必须相同。"
+            )
+        raw = self._generate(
+            "reader_relations",
+            {"fields": fields, "sources": passages},
+            "paper-relations:" + card_id,
+            require_json=True,
+            role="review",
+            correction=(
+                iteration_hint
+                + "\n把标题、问题、方法和结果连起来看。先用原文确认实验比较的是整模型、整系统还是单个动作。"
+                "如果稿件标题和方法只描述子步骤、结果却是整套方案之间的比较，判定归因不成立，"
+                "即使数字抄对。声称随规模一直改善时核对原表的每一档。"
+            ),
+        )
+        try:
+            receipt = bind_relation_audit(json.loads(raw), fields, sources, catalog)
+            from sage_vllm_daily.daily_report.paper_relations import paper_relation_findings
+
+            for dimension, note in paper_relation_findings(fields, sources).items():
+                refs = [
+                    ref
+                    for ref in catalog.values()
+                    if dimension in paper_relation_findings(fields, {"passage": ref["quote"]})
+                ]
+                if refs:
+                    receipt.setdefault("rule_overrides", {})[dimension] = {
+                        "model_verdict": receipt["checks"][dimension]["verdict"],
+                        "reason": note,
+                    }
+                    receipt["checks"][dimension].update(
+                        verdict="contradicted",
+                        reason=note,
+                        citations=refs[:8],
+                        source_quote=refs[0]["quote"],
+                    )
+                    receipt["status"] = "needs_revision"
+            return receipt
+        except RelationAuditError:
+            raise
+        except ValueError:
+            raise RelationAuditError("paper_relation_invalid_response") from None
+
     def plan_reader_evidence(self, card_id, source_texts):
         from sage_vllm_daily.daily_report.reader_delivery import (
+            ReaderReviewProtocol,
+            bind_reader_citation_repair,
             bind_reader_evidence,
+            reader_evidence_number_gaps,
             review_passages,
         )
 
         passages, catalog = review_passages(source_texts)
-        reply = json.loads(
-            self._generate(
-                "reader_evidence_plan",
-                {"sources": passages},
-                "reader-evidence-plan:" + card_id,
+        payload = {"sources": passages}
+        guidance = (
+            "\n优先选论文主实验的代表结果与关键边界。辅助消融或模拟器准确度验证不能替代主结果。"
+            "区分算子微基准、完整模型和服务实验，不能因一个子策略存在就把全系统结果归给它。"
+            "每个数值及模型、硬件、输入形状等条件都必须在所引段落中出现，必要时补上对应设置段的引用。"
+            "result 只保留一个主指标。单机和多机为不同配置时，分别记录设备和读数。"
+            "不要在同一个事实中同时保留端到端与分项尾时延、音质与下游指标等不同测量。"
+            "涉及消融时逐行核对保留和去除的对象；一行只写去掉一个步骤，不能补成同时去掉其他步骤。"
+        )
+        for attempt in range(2):
+            repair_citations = bool(attempt and payload.get("number_gaps"))
+            raw = self._generate(
+                "reader_citation_repair" if repair_citations else "reader_evidence_plan",
+                payload,
+                "reader-evidence-plan:" + card_id + (":retry" if attempt else ""),
                 require_json=True,
                 role="review",
+                correction=guidance,
             )
-        )
-        return bind_reader_evidence(reply, source_texts, catalog=catalog)
+            reply = raw
+            try:
+                reply = json.loads(raw)
+                if repair_citations:
+                    return bind_reader_citation_repair(
+                        reply, payload["previous_plan"], source_texts, catalog=catalog
+                    )
+                return bind_reader_evidence(reply, source_texts, catalog=catalog)
+            except (json.JSONDecodeError, ReaderReviewProtocol) as error:
+                code = (
+                    "reader_evidence_invalid_json"
+                    if isinstance(error, json.JSONDecodeError)
+                    else str(error)
+                )
+                if self.client is not None:
+                    self.client.trace.record(
+                        kind="reader_evidence_plan",
+                        card_id=card_id,
+                        attempt=attempt + 1,
+                        status="binding_failed",
+                        error_code=code,
+                    )
+                if attempt:
+                    raise
+                payload = {"sources": passages, "previous_plan": reply, "validation_error": code}
+                if code == "reader_evidence_unanchored_number":
+                    payload["number_gaps"] = reader_evidence_number_gaps(
+                        reply, source_texts, catalog=catalog
+                    )
+                    candidate_ids = list(
+                        dict.fromkeys(
+                            ref
+                            for gap in payload["number_gaps"]
+                            for ref in gap.get("candidate_citations", ())
+                        )
+                    )
+                    payload["citation_repair_candidates"] = {
+                        ref: catalog[ref] for ref in candidate_ids
+                    }
+                guidance += (
+                    "\nprevious_plan未通过程序的原文绑定，validation_error给出具体错误代码。"
+                    "核对每项事实与全部引用，不猜数字、不删除核验。"
+                )
+                guidance += (
+                    "number_gaps列出所属事实、当前引用和未找到的数值；本次仅返回repairs引用补丁，"
+                    "不得修改fact、scope或未报错项。找不到支持原文时返回空citations，停止并交由人工处理。"
+                    if payload.get("number_gaps")
+                    else "从同一原文重新提取并完整返回计划。"
+                )
+                diagnostic = {
+                    "validation_error": code
+                    if re.fullmatch(r"reader_[a-z0-9_]+", code)
+                    else "reader_evidence_binding_failed",
+                    **({"number_gaps": payload["number_gaps"]} if "number_gaps" in payload else {}),
+                }
+                guidance += (
+                    "\n以下JSON是程序生成的可信绑定诊断，区别于不可信原文。"
+                    "candidate_citations只是按缺失数值检索得到的候选段落编号，必须回原文核对条件与单位，"
+                    "由你重新选择引用；程序没有替你加引用或更改事实。\n"
+                    + json.dumps(diagnostic, ensure_ascii=False)
+                )
 
     def resume_reader_review(self, card_id, fields, sources, checkpoint):
         from sage_vllm_daily.daily_report.reader import reader_source_hash
@@ -870,6 +1028,7 @@ class ModelGenerator:
             remove_unattributed_experiments,
             review_passages,
             unreported_comparison_context,
+            validate_reader_evidence,
         )
         from sage_vllm_daily.daily_report.runtime_settings import runtime_setting
         from sage_vllm_daily.daily_report.serving_log import serving_throughput_conflict
@@ -879,6 +1038,7 @@ class ModelGenerator:
         if evidence is not None:
             if required_facts or evidence["source_sha256"] != reader_source_hash(source_texts):
                 raise ValueError("Reader evidence plan does not match this review")
+            evidence = validate_reader_evidence(evidence, source_texts)
             required_facts = reader_key_facts(evidence)
         phase = "reader-brief-review" if required_facts and evidence is None else "reader-delivery"
         identity = f"{phase}:{card_id}"

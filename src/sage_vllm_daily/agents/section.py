@@ -19,6 +19,7 @@ from sage_vllm_daily.contracts.report_sections import (
     classification_rules,
     section_input_digest,
 )
+from sage_vllm_daily.schemas import is_paper_source
 
 PRSectionId = Literal[tuple(section for section in get_args(SectionId) if section != "papers")]
 
@@ -65,8 +66,7 @@ def compact_section_input(event_or_card, evidence=None):
     card = event_or_card if hasattr(event_or_card, "evidence_items") else None
     event = getattr(card, "event", None) if card is not None else event_or_card
     items = list(card.evidence_items if card is not None else evidence or ())
-    origin = getattr(card, "origin", None)
-    kind = "paper" if getattr(origin, "kind", None) == "paper" else "pr"
+    kind = "paper" if is_paper_source(event_or_card) else "pr"
     title = getattr(card, "title", None) or getattr(event, "title", "")
     return _compact_section_input(title, kind, [(item.item_id, item.text) for item in items])
 
@@ -242,6 +242,8 @@ class SectionClassifier:
         if self.budget.card_id != event.event_id:
             raise ValueError("Section budget belongs to another card")
         self.budget.round = round
+        if is_paper_source(event):
+            return self._paper_assignment(evidence)
         payload, owners = compact_section_input(event, evidence)
         raw = self._run(payload)
         if not owners:
@@ -251,6 +253,16 @@ class SectionClassifier:
                 status="needs_review",
             )
         return self._assignment(raw, owners)
+
+    @staticmethod
+    def _paper_assignment(evidence):
+        refs = list(dict.fromkeys(item.item_id for item in evidence if item.text.strip()))
+        return ReportSectionAssignment(
+            section_id="papers" if refs else None,
+            reason="Explicit paper source identity" if refs else "No paper evidence available",
+            evidence_item_ids=refs,
+            status="proposed" if refs else "needs_review",
+        )
 
     def confirm_archived(self, title, sources, *, candidate=None):
         """Independently confirm a display location using the report's original sources."""
@@ -296,6 +308,17 @@ class SectionClassifier:
             raise ValueError("Section budget belongs to another card")
         self.budget.round = card.round
         result = card.model_copy(deep=True)
+        if is_paper_source(card):
+            assignment = self._paper_assignment(card.evidence_items)
+            result.report_section = assignment
+            if assignment.section_id is not None:
+                assignment.status = "confirmed"
+                assignment.verification = SectionVerification(
+                    policy_revision=SECTION_POLICY_REVISION,
+                    model="source-kind-rule",
+                    input_digest=section_input_digest(result, assignment),
+                )
+            return result
         payload, owners = compact_section_input(card)
         candidate = result.report_section
         if candidate is None:

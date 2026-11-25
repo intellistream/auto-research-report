@@ -10,6 +10,8 @@ import httpx
 import pytest
 
 from sage_vllm_daily.agents import Budget, BudgetExceeded, HarnessError, LLMClient, RoleConfig
+from sage_vllm_daily.agents.paper_policy import PAPER_RELEVANCE_POLICY
+from sage_vllm_daily.agents.research import PAPER_PROMPT
 from sage_vllm_daily.config import ModelConfig
 from sage_vllm_daily.eval.seeds import load_gold
 from sage_vllm_daily.review.llm_reviewer import LLMReviewer, _input, llm_review
@@ -19,6 +21,8 @@ from sage_vllm_daily.schemas import (
     Analysis,
     EvidenceCard,
     EvidenceCardV2,
+    EvidenceItem,
+    PaperEvent,
     ReviewVerdict,
     RevisionNote,
 )
@@ -138,6 +142,52 @@ def test_report_reviews_positive_relevance_before_body(card):
     assert units[0]["unit_id"] == "relevance" and units[0]["content"]["relevant"] is True
     assert verdict.decision == "revise"
     assert [issue.field for issue in verdict.issues] == ["relevance"]
+    assert PAPER_RELEVANCE_POLICY.strip() in requests[0]["messages"][0]["content"]
+
+
+def test_paper_analysis_and_reviewer_use_the_same_relevance_policy(snapshot):
+    stamp = snapshot.events[0].observed_at
+    paper = PaperEvent(
+        event_id="arxiv:2408.06500@v1",
+        arxiv_id="2408.06500",
+        version="v1",
+        title="Audio reconstruction",
+        url="https://arxiv.org/abs/2408.06500v1",
+        event_type="first_submission",
+        occurred_at=stamp,
+        observed_at=stamp,
+        abstract="A consistency decoder replaces iterative sampling with single-step reconstruction.",
+        provenance="arxiv",
+    )
+    card = EvidenceCard(
+        event=paper,
+        analysis=Analysis(
+            relevant=False,
+            relevance_reason="Only reconstruction quality is affected.",
+            category="other",
+            problem="",
+            mechanism="",
+            performance_summary=None,
+            evidence_level="none",
+            limitations=[],
+            evidence_quotes=[],
+        ),
+        analysis_source="fixture",
+        evidence_items=[
+            EvidenceItem(
+                item_id="excerpt",
+                source_type="arxiv_abstract",
+                locator=str(paper.url),
+                text=paper.abstract,
+                retrieved_at=stamp,
+                retrieved_round=0,
+            )
+        ],
+    )
+    _, requests = run(card, [{"units": [disputed("relevance")]}])
+    shared_policy = PAPER_RELEVANCE_POLICY.strip()
+    assert shared_policy in PAPER_PROMPT
+    assert shared_policy in requests[0]["messages"][0]["content"]
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -168,6 +218,8 @@ def test_irrelevant_uses_one_binary_relevance_unit(examples, snapshot, legacy, v
     result, requests = run(card, [{"units": [check]}])
     assert len(requests) == 1
     payload = request_payload(requests[0])
+    if legacy:
+        assert PAPER_RELEVANCE_POLICY.strip() not in requests[0]["messages"][0]["content"]
     assert payload["units"] == [
         {
             "unit_id": "relevance",

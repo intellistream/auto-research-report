@@ -125,15 +125,28 @@ def test_selection_uses_only_declared_effective_attempt(evaluator, tmp_path):
 
 @pytest.mark.parametrize("completion_tokens,content", [(20000, "{}"), (1, "not-json")])
 def test_worker_archives_http200_before_rejection_without_retry(
-    evaluator, tmp_path, monkeypatch, completion_tokens, content
+    evaluator, tmp_path, monkeypatch, completion_tokens, content, snapshot, annotation
 ):
     import httpx
 
     import sage_vllm_daily.config as configuration
-    from sage_vllm_daily.schemas import EvidenceCardV2
+    from sage_vllm_daily.schemas import Analysis, EvidenceCard, EvidenceItem
 
-    card = EvidenceCardV2.model_validate_json(
-        Path("examples/review/correct.json").read_text("utf-8")
+    event = snapshot.events[0]
+    card = EvidenceCard(
+        event=event,
+        analysis=Analysis.model_validate(annotation),
+        analysis_source="fixture",
+        evidence_items=[
+            EvidenceItem(
+                item_id="body",
+                source_type="pr_body",
+                locator=str(event.url),
+                text=event.body,
+                retrieved_at=event.observed_at,
+                retrieved_round=0,
+            )
+        ],
     )
     case = tmp_path / "cases/card"
     evaluator.write_json(

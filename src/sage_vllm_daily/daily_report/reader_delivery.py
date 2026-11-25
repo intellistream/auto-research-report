@@ -31,6 +31,7 @@ from sage_vllm_daily.daily_report.measurement_hints import (
 from sage_vllm_daily.daily_report.merged_method import method_proof_issues
 from sage_vllm_daily.daily_report.method_scope import parallel_scope_conflict
 from sage_vllm_daily.daily_report.observed_comparisons import observed_comparison_issues
+from sage_vllm_daily.daily_report.paper_relations import paper_relation_issues
 from sage_vllm_daily.daily_report.prose import _ARCHITECTURE_NAME
 from sage_vllm_daily.daily_report.reader import (
     FIELDS,
@@ -309,6 +310,15 @@ class ReaderEvidence(Contract):
     boundary: EvidenceFact | None
 
 
+class CitationPatch(Contract):
+    kind: Literal["result", "boundary"]
+    citations: list[NonEmptyText] = Field(min_length=1, max_length=8)
+
+
+class CitationRepair(Contract):
+    repairs: list[CitationPatch] = Field(min_length=1, max_length=2)
+
+
 class ReaderReviewProtocol(ValueError):
     """Stable diagnostic without model response text."""
 
@@ -387,10 +397,10 @@ def _bound_headline_reviews(clauses, decisions, method, catalog, groups):
     return verdicts
 
 
-def _fact_numbers_anchored(fact, excerpts):
+def _unanchored_fact_numbers(fact, excerpts):
     missing = _numbers(fact) - _numbers(excerpts)
     if not missing:
-        return True
+        return missing
     declines = {
         number.value
         for number in extract_numbers(excerpts)
@@ -401,7 +411,11 @@ def _fact_numbers_anchored(fact, excerpts):
         amount = match["amount"]
         if Decimal(amount.replace(",", "")).copy_negate() in declines:
             missing.difference_update(_numbers(amount))
-    return not missing
+    return missing
+
+
+def _fact_numbers_anchored(fact, excerpts):
+    return not _unanchored_fact_numbers(fact, excerpts)
 
 
 def _bind_fact_metric(text, citations, catalog, *, preserve=False):
@@ -430,6 +444,150 @@ def bind_reader_evidence(reply, sources, *, catalog):
             raise ReaderReviewProtocol("reader_evidence_unanchored_number")
         facts.append({"kind": kind, "scope": fact.scope, "fact": text, "citations": citations})
     return {"source_sha256": reader_source_hash(sources), "key_facts": facts}
+
+
+def _citation_repair_hints(missing, fact, catalog, *, limit=5):
+    """Cover distinct missing numbers before spending hints on repeated common values."""
+    tokens = set(re.findall(r"[a-z][a-z0-9_-]*", fact.lower()))
+    candidates = []
+    for index, (ref, locator) in enumerate(catalog.items()):
+        covered = missing.intersection(_numbers(locator["quote"]))
+        if covered:
+            words = set(re.findall(r"[a-z][a-z0-9_-]*", locator["quote"].lower()))
+            candidates.append((ref, covered, len(tokens & words), index))
+    selected, uncovered = {}, set(missing)
+    while candidates and len(selected) < limit:
+        best = max(
+            candidates, key=lambda row: (len(row[1] & uncovered), row[2], len(row[1]), -row[3])
+        )
+        selected[best[0]] = _diagnostic_numbers(best[1])
+        uncovered -= best[1]
+        candidates.remove(best)
+    return selected, _diagnostic_numbers(uncovered)
+
+
+def _diagnostic_numbers(values):
+    # The binder uses canonical identities (e.g. 8E+1). Show ordinary hardware
+    # capacities as printed in papers, without expanding arbitrary exponents.
+    return sorted(
+        format(Decimal(value), "f")
+        if re.fullmatch(r"-?\d(?:\.\d+)?E\+(?:[1-9]|1[0-2])", value)
+        else value
+        for value in values
+    )
+
+
+def reader_evidence_number_gaps(reply, sources, *, catalog):
+    """Describe failed numeric bindings; never add a citation or change a fact."""
+    evidence = ReaderEvidence.model_validate(reply)
+    groups = _single_passage_groups(sources, catalog)
+    gaps = []
+    for kind in ("result", "boundary"):
+        fact = getattr(evidence, kind)
+        if fact is None:
+            continue
+        try:
+            refs = _bind_citations(fact.citations, catalog, groups)
+        except ReaderReviewProtocol:
+            continue
+        missing = _unanchored_fact_numbers(fact.fact, "\n".join(ref["quote"] for ref in refs))
+        if missing:
+            hints, unhinted = _citation_repair_hints(missing, fact.fact, catalog)
+            gaps.append(
+                {
+                    "kind": kind,
+                    "missing_numbers": _diagnostic_numbers(missing),
+                    "citations": fact.citations,
+                    **(
+                        {"candidate_citations": list(hints), "candidate_number_matches": hints}
+                        if hints
+                        else {}
+                    ),
+                    **({"unhinted_numbers": unhinted} if unhinted else {}),
+                }
+            )
+    return gaps
+
+
+def bind_reader_citation_repair(reply, previous, sources, *, catalog):
+    """Repair only citations on facts with diagnosed numeric gaps, then rebind all facts."""
+    try:
+        repair = CitationRepair.model_validate(reply)
+    except ValueError:
+        raise ReaderReviewProtocol("reader_citation_repair_shape") from None
+    required = {
+        gap["kind"] for gap in reader_evidence_number_gaps(previous, sources, catalog=catalog)
+    }
+    if (
+        not required
+        or len(repair.repairs) != len(required)
+        or {r.kind for r in repair.repairs} != required
+    ):
+        raise ReaderReviewProtocol("reader_citation_repair_scope")
+    patched = ReaderEvidence.model_validate(previous).model_dump()
+    for row in repair.repairs:
+        refs = list(dict.fromkeys([*patched[row.kind]["citations"], *row.citations]))
+        if len(refs) > 8:
+            raise ReaderReviewProtocol("reader_citation_repair_budget")
+        patched[row.kind]["citations"] = refs
+    return bind_reader_evidence(patched, sources, catalog=catalog)
+
+
+def validate_reader_evidence(evidence, sources):
+    """Revalidate a stored plan before either drafting or independently reviewing it."""
+    if not isinstance(evidence, dict) or evidence.get("source_sha256") != reader_source_hash(
+        sources
+    ):
+        raise ReaderReviewProtocol("reader_evidence_plan_source_mismatch")
+    facts = evidence.get("key_facts")
+    if (
+        not isinstance(facts, list)
+        or not 1 <= len(facts) <= 3
+        or any(not isinstance(fact, dict) for fact in facts)
+        or any(not isinstance(fact.get("fact"), str) for fact in facts)
+        or sum(fact.get("kind") == "result" for fact in facts) != 1
+        or any(fact.get("kind") not in {"result", "boundary"} for fact in facts)
+        or len({fact.get("fact") for fact in facts}) != len(facts)
+    ):
+        raise ReaderReviewProtocol("reader_evidence_plan_shape")
+    _, catalog = review_passages(sources)
+    bound = []
+    for fact in facts:
+        refs = []
+        try:
+            citations = fact["citations"]
+            if not isinstance(citations, list) or not 1 <= len(citations) <= 8:
+                raise ValueError("Missing evidence citations")
+            for citation in citations:
+                if not _source_anchor_is_valid(citation, sources):
+                    raise ValueError("Evidence citation does not match original text")
+                ref = f"validated-{len(catalog) + 1}"
+                catalog[ref] = citation
+                refs.append(ref)
+            if "scope" not in fact and evidence.get("scope") == "prior_reader_review":
+                # Historical source-bound review receipts predate the per-fact
+                # scope field. Validate their anchors without inventing a scope.
+                text = _bind_fact_metric(fact["fact"], citations, catalog, preserve=True)
+                if not _fact_numbers_anchored(text, "\n".join(ref["quote"] for ref in citations)):
+                    raise ValueError("Evidence numbers do not match cited original text")
+                checked = dict(fact)
+            else:
+                checked = bind_reader_evidence(
+                    {
+                        "result": {"scope": fact["scope"], "fact": fact["fact"], "citations": refs},
+                        "boundary": None,
+                    },
+                    sources,
+                    catalog=catalog,
+                )["key_facts"][0]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ReaderReviewProtocol("reader_evidence_plan_binding") from error
+        bound.append({**checked, "kind": fact["kind"]})
+    return {
+        "source_sha256": evidence["source_sha256"],
+        "key_facts": bound,
+        **({"scope": evidence["scope"]} if "scope" in evidence else {}),
+    }
 
 
 def _supported_display(kind, fact, quote, fields):
@@ -1782,6 +1940,9 @@ def bind_reader_review(
             and _reference_only_measurement(fact, key_facts, fields["effects_and_limits"])
         ]
         key_facts = [fact for fact in key_facts if fact not in reference_facts]
+    for field, note in paper_relation_issues(fields, sources).items():
+        checks[field]["ok"] = False
+        checks[field]["note"] = note
     status = (
         "verified"
         if all(check["ok"] for check in checks.values())
@@ -1812,6 +1973,14 @@ def bind_reader_review(
 def replay_reader_review(
     receipt, fields, sources, *, current_provenance_check=False, headline_actions=False
 ):
+    if "paper_relations" in receipt:
+        from sage_vllm_daily.daily_report.relation_audit import validate_relation_audit
+
+        relation = validate_relation_audit(receipt["paper_relations"], fields, sources)
+        if receipt["status"] == "verified" and relation["status"] != "verified":
+            raise ValueError("Reader review has unresolved paper relationships")
+    if receipt["status"] == "verified" and paper_relation_issues(fields, sources):
+        raise ValueError("Reader review checkpoint conflicts with source relationships")
     if (
         receipt["source_sha256"] != reader_source_hash(sources)
         or receipt["fields_sha256"] != reader_source_hash(fields)

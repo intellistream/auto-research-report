@@ -3,6 +3,29 @@ import pytest
 from sage_vllm_daily.daily_report.reader import paragraph, reader_field_issue
 
 
+def test_paper_table_labels_keep_source_metric_and_baseline_names():
+    sources = (
+        "Table 2\nTable 2: Audio quality\n | FADclap ↓ | ViSQOL ↑\n"
+        "Musika | 0.103 | 3.80\nLatMusic | 0.050 | 3.95\nMusic2Latent | 0.036 | 3.84",
+    )
+    draft = (
+        "音频分布距离 FADclap 越低越好，Music2Latent 为 0.036，Musika 为 0.103，LatMusic 为 0.050。"
+    )
+    assert reader_field_issue("effects_and_limits", draft, sources) is None
+    assert reader_field_issue("effects_and_limits", draft.replace("FADclap", "FakeScore"), sources)
+
+
+def test_paper_table_preserves_exact_accented_baseline_identifiers():
+    sources = (
+        "Table 2\nTable 2: Audio quality\n | FAD ↓\nMusic2Latent | 1.176\nMoûsai_v2 | 4.687",
+    )
+    draft = "在同压缩率下，Music2Latent 的音质指标 FAD 为 1.176，低于 Moûsai_v2 的 4.687。"
+    assert reader_field_issue("effects_and_limits", draft, sources) is None
+    assert reader_field_issue(
+        "effects_and_limits", draft.replace("Moûsai_v2", "Moûsai_v9"), sources
+    )
+
+
 @pytest.mark.parametrize(
     ("field", "draft", "expected"),
     [
@@ -95,4 +118,66 @@ def test_score_term_repair_requires_matching_object_and_leaves_logarithmic_quant
     assert paragraph(draft, (source,)) == draft
     assert paragraph(draft, ("The sampling step takes cu_num_logits.",)) == (
         "保留累计对数和、累计对数概率及累计分数数量。"
+    )
+
+
+def test_serving_latency_terms_are_translated_without_changing_the_readings():
+    draft = "TTFT 不超过 30 秒、TBT 不超过 0.1 秒/Token时满足 SLO。"
+    assert paragraph(draft) == (
+        "首词元等待时间不超过 30 秒、每个输出词元间隔不超过 0.1 秒/词元时满足时延目标。"
+    )
+    assert paragraph("SLOPE 和 TBTree 并非这两个时延术语。") == (
+        "SLOPE 和 TBTree 并非这两个时延术语。"
+    )
+    assert paragraph("保留目录 cache/Token 和 Tokenizer 名称。") == (
+        "保留目录 cache/Token 和 Tokenizer 名称。"
+    )
+
+
+@pytest.mark.parametrize("layout", ["3P1D", "3P+1D", "3P + 1D"])
+def test_named_prefill_decode_counts_remain_two_instance_pools(layout):
+    assert paragraph(f"Mooncake-[{layout}] 分别部署两个阶段。") == (
+        "Mooncake（3 个预填充实例配 1 个解码实例） 分别部署两个阶段。"
+    )
+    assert paragraph(f"采用 {layout} 部署。") == "采用 3 个预填充实例配 1 个解码实例部署。"
+
+
+def test_vllm_m_instance_label_requires_source_proof_of_instances_and_coupling():
+    sources = (
+        "We use 12 instances of vLLM, referred to as vLLM-[12M], to replay real request traces.",
+        "vLLM's design couples the prefill and decoding stages of inference requests.",
+    )
+    draft = "Mooncake-[6P+6D] 与 vLLM-[12M] 比较。"
+    expected = "Mooncake（6 个预填充实例配 6 个解码实例） 与 12 个未拆分的 vLLM 实例比较。"
+    assert paragraph(draft, sources) == expected
+    assert reader_field_issue("effects_and_limits", expected, sources) is None
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        (),
+        ("The vLLM-[12M] label is a configuration identifier.",),
+        ("We use 12 instances of vLLM, referred to as vLLM-[12M].",),
+        ("vLLM's design couples the prefill and decoding stages.",),
+        (
+            "We use 12 instances of vLLM, referred to as vLLM-[12M].",
+            "vLLM no longer couples the prefill and decoding stages.",
+        ),
+    ],
+)
+def test_vllm_layout_label_is_retained_when_its_meaning_is_not_established(sources):
+    draft = "对照采用 vLLM-[12M] 配置。"
+    assert paragraph(draft, sources) == draft
+
+
+def test_instance_translation_does_not_reinterpret_other_m_units_or_model_names():
+    source = (
+        "We use 12 instances of vLLM, referred to as vLLM-[12M]. "
+        "vLLM's design couples the prefill and decoding stages."
+    )
+    draft = "Other-[12M]、模型 Model-12M、12M 参数和 12MB 缓存保持不变。"
+    assert paragraph(draft, (source,)) == draft
+    assert paragraph("保留 Mooncake-[H100] 和 3P×1D 两个原始标签。", (source,)) == (
+        "保留 Mooncake-[H100] 和 3P×1D 两个原始标签。"
     )

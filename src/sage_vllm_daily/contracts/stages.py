@@ -9,10 +9,12 @@ from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.reporting import StructuredReport
 from sage_vllm_daily.retrieval.contracts import ScreeningReceipt
 from sage_vllm_daily.schemas import (
+    AnalysisSubject,
     EvidenceCard,
     EvidenceItem,
+    InputEvent,
+    PaperSubject,
     PullRequestSubject,
-    RawEvent,
     Snapshot,
 )
 
@@ -137,8 +139,8 @@ class PreparedInput(Handoff):
     snapshot: Snapshot
     # Compatibility event projection. Collection-backed analysis uses `subjects`
     # as the card units while retaining these dated events for older consumers.
-    events: list[RawEvent]
-    subjects: list[PullRequestSubject] = Field(default_factory=list)
+    events: list[InputEvent]
+    subjects: list[AnalysisSubject] = Field(default_factory=list)
     # Explicit for intraday pilots; legacy snapshots may omit it. Search and
     # analysis must share this material cutoff, never silently advance it.
     evidence_as_of: AwareDatetime | None = None
@@ -178,17 +180,24 @@ class PreparedInput(Handoff):
             for subject in self.subjects:
                 for activity in subject.activity_events:
                     event = selected_events[activity.event_id]
-                    if (event.repository, event.pr_number) != (
-                        subject.repository,
-                        subject.pr_number,
-                    ):
-                        raise ValueError("PR subject contains an event from another pull request")
-                    if event.occurred_at != activity.occurred_at:
-                        raise ValueError("PR activity timestamp does not match the selected event")
+                    if isinstance(subject, PullRequestSubject):
+                        if not hasattr(event, "repository") or (
+                            event.repository,
+                            event.pr_number,
+                        ) != (subject.repository, subject.pr_number):
+                            raise ValueError(
+                                "PR subject contains an event from another pull request"
+                            )
+                        if event.occurred_at != activity.occurred_at:
+                            raise ValueError(
+                                "PR activity timestamp does not match the selected event"
+                            )
+                    elif isinstance(subject, PaperSubject) and event != activity:
+                        raise ValueError("Paper subject event does not match the selected event")
         return self
 
-    def analysis_inputs(self) -> list[RawEvent | PullRequestSubject]:
-        """Return the card units: PR subjects for collection input, events otherwise."""
+    def analysis_inputs(self) -> list[InputEvent | AnalysisSubject]:
+        """Return collection subjects, or legacy events when no subjects exist."""
         return list(self.subjects or self.events)
 
     def analysis_ids(self) -> set[str]:
@@ -204,7 +213,7 @@ class PreparedInput(Handoff):
             if attachment.event_id not in selected:
                 raise ValueError("Evidence belongs to an unselected event")
             subject = subjects.get(attachment.event_id)
-            if subject is not None:
+            if isinstance(subject, PullRequestSubject):
                 if attachment.record_id != subject.subject_id:
                     raise ValueError("Evidence record does not match the PR subject")
                 patch = subject.version.patch
@@ -212,6 +221,11 @@ class PreparedInput(Handoff):
                     patch is None or attachment.material_id != patch.material_id
                 ):
                     raise ValueError("Evidence diff does not match the selected PR version")
+            elif isinstance(subject, PaperSubject):
+                if attachment.record_id != f"arxiv:{subject.arxiv_id}":
+                    raise ValueError("Evidence record does not match the paper subject")
+                if attachment.item.source_type != "arxiv_abstract":
+                    raise ValueError("Initial paper evidence must be the archived abstract")
             key = (attachment.event_id, attachment.item.locator)
             if key in locators:
                 raise ValueError("Duplicate evidence locator for one event")
@@ -264,10 +278,18 @@ class PreparedInput(Handoff):
     def screening_accounted(self):
         if not self.screening:
             return self  # Legacy snapshots and collections have no receipt field.
-        selected = self.analysis_ids()
+        selected = (
+            {
+                subject.subject_id
+                for subject in self.subjects
+                if isinstance(subject, PullRequestSubject)
+            }
+            if self.subjects
+            else {event.event_id for event in self.events if hasattr(event, "repository")}
+        )
         ids = [receipt.record_id for receipt in self.screening]
         if len(ids) != len(set(ids)) or set(ids) != selected:
-            raise ValueError("Screening receipts must cover every analysis input exactly once")
+            raise ValueError("Screening receipts must cover every PR analysis input exactly once")
         # Only a verified exclusion is barred here. A receipt whose screen failed or never
         # ran is retained on purpose, so its conservative verdict may still be "irrelevant"
         # in an archive that predates outcomes; that one is analysed rather than dropped.

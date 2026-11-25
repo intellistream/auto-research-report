@@ -15,10 +15,13 @@ from sage_vllm_daily.eval.runner import add_eval_command, run_eval_command
 from sage_vllm_daily.evidence_io import read_evidence_cards
 from sage_vllm_daily.operators.search.planning import INPUT_POLICIES
 from sage_vllm_daily.orchestration.daily import run_pipeline
-from sage_vllm_daily.retrieval.arxiv_mapping import keyword_expression
-from sage_vllm_daily.retrieval.cli import COMMANDS, add_commands, run_command
+from sage_vllm_daily.retrieval.cli import (
+    COMMANDS,
+    add_commands,
+    arxiv_source_from_options,
+    run_command,
+)
 from sage_vllm_daily.retrieval.contracts import (
-    ArxivSource,
     Budget,
     GitHubSource,
     RetrievalRequest,
@@ -44,9 +47,11 @@ def collection_request_for_run(args):
         raise ValueError(
             "--performance-candidates requires --collect --repository and a positive limit"
         )
+    query = getattr(args, "query", None)
+    arxiv_inference = getattr(args, "arxiv_inference", False)
     if not getattr(args, "collect", False):
-        if args.repository or args.keyword or args.category:
-            raise ValueError("--repository, --keyword and --category require --collect")
+        if args.repository or args.keyword or query or args.category or arxiv_inference:
+            raise ValueError("Source options require --collect")
         return None
     sources = []
     if args.repository:
@@ -64,17 +69,14 @@ def collection_request_for_run(args):
                 ),
             )
         )
-    if args.category and not args.keyword:
-        raise ValueError("--category requires --keyword")
-    if args.keyword:
+    if args.category and not (args.keyword or query or arxiv_inference):
+        raise ValueError("--category requires --keyword, --query or --arxiv-inference")
+    if args.keyword or query or arxiv_inference:
         sources.append(
-            ArxivSource(
-                queries=[keyword_expression(keyword) for keyword in args.keyword],
-                categories=list(args.category or []),
-            )
+            arxiv_source_from_options(args.keyword, query, args.category, inference=arxiv_inference)
         )
     if not sources:
-        raise ValueError("--collect requires --repository, --keyword or --category")
+        raise ValueError("--collect requires --repository, --keyword, --query or --arxiv-inference")
     return RetrievalRequest(
         window=Window.for_day(args.date),
         sources=sources,
@@ -122,6 +124,10 @@ def main() -> int:
         "--repository", action="append", choices=["vllm-project/vllm", "vllm-project/vllm-ascend"]
     )
     live.add_argument("--keyword", action="append", help='arXiv phrase; encoded as all:"..."')
+    live.add_argument("--query", action="append", help="arXiv API query expression, repeatable")
+    live.add_argument(
+        "--arxiv-inference", action="store_true", help="Collect daily inference-performance papers"
+    )
     live.add_argument("--category", action="append", help="arXiv category, repeatable")
     live.add_argument(
         "--performance-candidates",
@@ -177,7 +183,7 @@ def main() -> int:
     live.add_argument(
         "--direct-reader-writing",
         action="store_true",
-        help="Write from the merged source archive with independent reader checks",
+        help="Write from the source archive with independent reader checks (PRs or papers)",
     )
     validate = commands.add_parser(
         "validate-evidence", help="Validate v2 cards without model calls"
@@ -218,9 +224,7 @@ def main() -> int:
         command.add_argument("--font-file", type=Path, action="append")
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
-        command.add_argument(
-            "--backend", choices=REPORT_BACKENDS if command is live else ("longcat",)
-        )
+        command.add_argument("--backend", choices=REPORT_BACKENDS)
         command.add_argument("--max-events", type=int)
         command.add_argument(
             "--one-event-per-work",
@@ -281,8 +285,6 @@ def main() -> int:
     try:
         from sage_vllm_daily.reporting import ReportProfile
 
-        if args.backend == "opencode-go" and not args.daily_report:
-            raise ValueError("--backend opencode-go requires --daily-report")
         if annotations is None and not args.daily_report:
             ModelConfig.for_report(args.backend)
         destination = run_pipeline(
@@ -354,12 +356,13 @@ def main() -> int:
     if args.daily_report:
         import json
 
-        status = json.loads((report_path.parent / "manifest.json").read_text(encoding="utf-8"))[
-            "status"
-        ]
+        manifest = json.loads((report_path.parent / "manifest.json").read_text(encoding="utf-8"))
+        status = manifest["status"]
         if status == "no_cards":
             print(f"No eligible cards; coverage and pending diagnostics: {report_path.parent}")
             return 0
+        if status in {"partial_draft", "complete_with_pending"}:
+            print(f"Partial draft; unresolved items and coverage: {report_path.parent}")
     print(f"Draft ready for review: {report_path}")
     if args.daily_report:
         print(f"Word draft: {report_path.with_suffix('.docx')}")

@@ -1,5 +1,9 @@
 # SearchAgentNode：按审查问题补充证据
 
+2026-11-24：补查提示中的 `Table 3` 或 `第3张表` 会作为 `table_numbers` 传入 arXiv 取表接口，先选表，再使用整轮字符预算。模型工具也接受正整数数组 `table_numbers`；省略时从所关联问题的提示解析。保留目标表的表题、表头和完整行；找不到目标表时记录 `search_unavailable`，表本身过长时记录 `search_context_limit`，不拿其他表替代。离线反例见 `tests/test_search_agent.py::test_requested_table_selected_before_context_budget`。
+
+指定表号时，同一问题的章节读取也使用 `table_numbers`，优先返回该表所在章节的解释和条件，再交付其他方法与实验段落。这样保留原整轮长度上限，同时避免早到的无关段落挤掉目标表的正文。没有指定表号时继续使用原章节筛选；“第 2 次实验”等次数表述不当作表号。相关回归见 `test_target_table_context_survives_unrelated_earlier_method`。
+
 当前实现：[operators/review/search.py](../../../src/sage_vllm_daily/operators/review/search.py)；顶层接线见 [orchestration/daily.py](../../../src/sage_vllm_daily/orchestration/daily.py)。旧导入路径保留兼容导出，下方带提交号的源码链接为重构前基线。跨阶段交接使用[强类型业务契约](../../contracts/stages.md)。
 
 分类：卡片审查与修订。SAGE类型：_AgentNode（继承MapFunction）。主责与交接评审方见[负责人表](../../contributing/ownership.md)。

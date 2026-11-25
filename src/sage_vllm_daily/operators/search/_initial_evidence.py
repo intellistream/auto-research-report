@@ -19,10 +19,18 @@ from sage_vllm_daily.contracts.stages import (
     SourceExcerpt,
 )
 from sage_vllm_daily.retrieval.storage import replay_collection
-from sage_vllm_daily.schemas import EvidenceItem
+from sage_vllm_daily.schemas import EvidenceItem, PullRequestSubject
 
-# Only these material kinds carry text that initial analysis may quote.
-EVIDENCE_KINDS = ("pr_body", "issue_comment", "review_comment")
+# Only these material kinds carry text that initial analysis may quote. The
+# collection currently archives a paper's abstract, not its PDF or full text.
+EVIDENCE_KINDS = ("pr_body", "issue_comment", "review_comment", "paper_abstract")
+EVIDENCE_SOURCE_TYPES = {
+    "pr_body": "pr_body",
+    "issue_comment": "issue_comment",
+    "review_comment": "review_comment",
+    "paper_abstract": "arxiv_abstract",
+    "code_diff": "diff",
+}
 
 # A prefix shorter than this is noise, not evidence: drop the material instead.
 MIN_PREFIX_CHARS = 200
@@ -80,8 +88,10 @@ def _eligible_event(bundle, event_id, as_of):
     if bundle.status != "complete" and not bundle.complete_merge_discovery:
         raise ValueError("Incomplete collection cannot enter initial analysis")
     events = [event for event in bundle.events if event.event_id == event_id]
-    if len(events) != 1 or events[0].source_type != "github":
-        raise ValueError("Expected one GitHub event in the collection")
+    if len(events) != 1:
+        raise ValueError(
+            "Expected exactly one GitHub event or arXiv paper event in the collection for this ID"
+        )
     event = events[0]
     if event.date_membership != "in_window" or event.occurred_at > as_of:
         raise ValueError("Event is not eligible at the cutoff")
@@ -225,7 +235,13 @@ def _sort_key(material):
     # Do not promote that duplicate merely because it was called a review.
     if kind == "review_comment" and "#issuecomment-" in str(material.url):
         kind = "issue_comment"
-    group = {"pr_body": 0, "review_comment": 1, "issue_comment": 2, "code_diff": 3}[kind]
+    group = {
+        "pr_body": 0,
+        "paper_abstract": 0,
+        "review_comment": 1,
+        "issue_comment": 2,
+        "code_diff": 3,
+    }[kind]
     stamp = material.created_at.timestamp() if material.created_at else 0.0
     return (group, stamp, material.material_id)
 
@@ -376,26 +392,29 @@ def plan_evidence(bundle, event_ids, *, as_of, max_chars, max_total_chars):
 
 
 def _subject_record(bundle, subject, as_of):
-    """Validate that a PR subject is exactly a grouping of eligible collection events."""
-    records = [record for record in bundle.records if record.record_id == subject.subject_id]
-    if len(records) != 1 or records[0].source_type != "github":
+    """Validate a subject as an exact grouping of eligible collection events."""
+    paper = not isinstance(subject, PullRequestSubject)
+    record_id = f"arxiv:{subject.arxiv_id}" if paper else subject.subject_id
+    expected_source = "arxiv" if paper else "github"
+    records = [record for record in bundle.records if record.record_id == record_id]
+    if len(records) != 1 or records[0].source_type != expected_source:
         return None
     by_event = {event.event_id: event for event in bundle.events}
     for activity in subject.activity_events:
         event = by_event.get(activity.event_id)
         if (
             event is None
-            or event.source_type != "github"
-            or event.record_id != subject.subject_id
+            or event.source_type != expected_source
+            or event.record_id != record_id
             or event.date_membership != "in_window"
             or event.occurred_at > as_of
         ):
-            raise ValueError("PR subject contains an ineligible source event")
+            raise ValueError("Analysis subject contains an ineligible source event")
     return records[0]
 
 
 def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars):
-    """Choose one evidence set per PR card, restricted to its selected code version."""
+    """Choose one evidence set per source subject and selected source version."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
     for name, value in (("max_chars", max_chars), ("max_total_chars", max_total_chars)):
@@ -412,7 +431,7 @@ def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars
                     event_id=subject.subject_id,
                     record_id=subject.subject_id,
                     reason="record_missing",
-                    cause="PR analysis record is missing or duplicated in the collection",
+                    cause="Analysis record is missing or duplicated in the collection",
                 )
             )
             continue
@@ -427,10 +446,16 @@ def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars
             )
             continue
         eligible, excluded = _split_materials(record, by_id, as_of)
-        selected_diff = subject.version.patch.material_id if subject.version.patch else None
+        selected_diff = (
+            subject.version.patch.material_id
+            if isinstance(subject, PullRequestSubject) and subject.version.patch
+            else None
+        )
         filtered = []
         for material in eligible:
-            if material.kind != "code_diff" or material.material_id == selected_diff:
+            if not isinstance(subject, PullRequestSubject):
+                filtered.append(material)
+            elif material.kind != "code_diff" or material.material_id == selected_diff:
                 filtered.append(material)
             else:
                 cause = (
@@ -455,7 +480,10 @@ def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars
             continue
         # Preserve the body and inline reviews first, but keep general discussion
         # from exhausting the remaining budget before the selected code patch.
-        filtered.sort(key=lambda material: (0, 1, 3, 2)[_sort_key(material)[0]])
+        if isinstance(subject, PullRequestSubject):
+            filtered.sort(key=lambda material: (0, 1, 3, 2)[_sort_key(material)[0]])
+        else:
+            filtered.sort(key=_sort_key)
         chosen = _dedupe_by_locator(filtered)
         selected, dropped, used = _budget_materials(
             chosen, min(max_chars, max_total_chars - total), limits, excerpts
@@ -467,7 +495,7 @@ def plan_subject_evidence(bundle, subjects, *, as_of, max_chars, max_total_chars
                     event_id=subject.subject_id,
                     record_id=record.record_id,
                     reason="char_budget",
-                    cause="Character budget left no usable evidence for this PR",
+                    cause="Character budget left no usable evidence for this subject",
                     excluded=[
                         ExcludedMaterial(material_id=material_id, cause=cause)
                         for material_id, cause in dropped
@@ -510,8 +538,8 @@ def _items_for(bundle, event_id, material_ids, *, as_of, limits=None):
         items.append(
             EvidenceItem(
                 item_id=material.material_id,
-                # EvidenceItem calls a patch "diff"; the material calls it code_diff.
-                source_type="diff" if material.kind == "code_diff" else material.kind,
+                # Public evidence names differ from collection material names.
+                source_type=EVIDENCE_SOURCE_TYPES[material.kind],
                 locator=locator,
                 text=text,
                 retrieved_at=material.captured_at,
@@ -632,19 +660,24 @@ def evidence_attachments(
 def subject_evidence_attachments(
     bundle, subjects, selections, *, as_of, max_chars, max_total_chars, limits=None, excerpts=None
 ):
-    """Build one attachment set per PR subject while preserving material identity."""
+    """Build one attachment set per source subject while preserving material identity."""
     by_subject = {subject.subject_id: subject for subject in subjects}
     by_id = {material.material_id: material for material in bundle.materials}
     source_events = {}
     for subject_id, material_ids in selections.items():
         subject = by_subject.get(subject_id)
         if subject is None:
-            raise ValueError("Evidence selection belongs to an unknown PR subject")
-        selected_diff = subject.version.patch.material_id if subject.version.patch else None
+            raise ValueError("Evidence selection belongs to an unknown analysis subject")
+        selected_diff = (
+            subject.version.patch.material_id
+            if isinstance(subject, PullRequestSubject) and subject.version.patch
+            else None
+        )
         for material_id in material_ids:
             material = by_id.get(material_id)
             if (
                 material is not None
+                and isinstance(subject, PullRequestSubject)
                 and material.kind == "code_diff"
                 and material_id != selected_diff
             ):

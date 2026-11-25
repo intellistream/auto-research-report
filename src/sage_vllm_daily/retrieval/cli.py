@@ -7,6 +7,7 @@ from pathlib import Path
 
 from sage_vllm_daily.devtools.export_contracts import export_contracts
 from sage_vllm_daily.retrieval.arxiv_mapping import keyword_expression
+from sage_vllm_daily.retrieval.arxiv_topics import INFERENCE_CATEGORIES, INFERENCE_QUERIES
 from sage_vllm_daily.retrieval.contracts import (
     ArxivSource,
     Budget,
@@ -46,6 +47,9 @@ def add_commands(commands):
     )
     collect.add_argument("--keyword", action="append", help='Phrase; encoded as all:"..."')
     collect.add_argument("--query", action="append", help="Raw arXiv API expression")
+    collect.add_argument(
+        "--arxiv-inference", action="store_true", help="Collect daily inference-performance papers"
+    )
     collect.add_argument("--category", action="append", help="arXiv category, repeatable")
     collect.add_argument(
         "--performance-candidates",
@@ -75,7 +79,14 @@ def add_commands(commands):
     export.add_argument("--output", type=Path, required=True)
 
 
-def _arxiv_source(args, keywords, queries):
+def arxiv_source_from_options(keywords, queries, categories, *, inference=False):
+    if inference:
+        if keywords or queries:
+            raise ValueError("--arxiv-inference cannot be combined with --keyword or --query")
+        return ArxivSource(
+            queries=list(INFERENCE_QUERIES),
+            categories=list(categories or INFERENCE_CATEGORIES),
+        )
     if keywords and queries:
         raise ValueError("--keyword and --query are different interfaces; use one of them")
     if keywords:
@@ -86,7 +97,7 @@ def _arxiv_source(args, keywords, queries):
         raise ValueError("arXiv collection requires --keyword, --query or a --config file")
     return ArxivSource(
         queries=expressions,
-        categories=[category for category in (args.category or [])],
+        categories=list(categories or []),
     )
 
 
@@ -95,7 +106,10 @@ def collection_request(args):
         key: getattr(args, key) for key in Budget.model_fields if getattr(args, key) is not None
     }
     performance = getattr(args, "performance_candidates", None)
-    requested = args.source or ["github"]
+    inference = getattr(args, "arxiv_inference", False)
+    requested = args.source or (["arxiv"] if inference else ["github"])
+    if inference and "arxiv" not in requested:
+        raise ValueError("--arxiv-inference requires an arXiv source")
     if performance is not None and (performance < 1 or "github" not in requested):
         raise ValueError("--performance-candidates requires GitHub and a positive limit")
     if args.config:
@@ -108,6 +122,7 @@ def collection_request(args):
             or args.source
             or args.keyword
             or args.query
+            or inference
             or args.category
         ):
             raise ValueError(
@@ -140,7 +155,11 @@ def collection_request(args):
                 )
             )
         else:
-            sources.append(_arxiv_source(args, args.keyword, args.query))
+            sources.append(
+                arxiv_source_from_options(
+                    args.keyword, args.query, args.category, inference=inference
+                )
+            )
     if performance:
         overrides = {
             "max_requests": 2000,
@@ -184,6 +203,11 @@ def run_command(args):
             page_size=args.page_size,
         )
         manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+        from sage_vllm_daily.retrieval.contracts import CollectionBundle
+        from sage_vllm_daily.retrieval.status import collection_status_text
+
+        bundle = CollectionBundle.model_validate_json((path / "collection.json").read_bytes())
+        print(collection_status_text(bundle))
         print(
             f"Collection {manifest['status']}: {path}; "
             f"{manifest['record_count']} records / {manifest['event_count']} events"

@@ -100,7 +100,8 @@ def role_response(section_id="papers", primary="s1", refs=None):
 
 
 @pytest.mark.parametrize("missing", ["absent", "null"])
-def test_empty_candidate_uses_proposal_then_review_without_status_protocol(card, missing):
+def test_empty_candidate_uses_proposal_then_review_without_status_protocol(pr_card, missing):
+    card = pr_card
     card.report_section = (
         None
         if missing == "absent"
@@ -108,13 +109,13 @@ def test_empty_candidate_uses_proposal_then_review_without_status_protocol(card,
             section_id=None, reason="Placement missing", status="needs_review"
         )
     )
-    agent, requests = classifier(card, [role_response(), response()])
+    agent, requests = classifier(card, [role_response("prefill"), response(section_id="prefill")])
     result = agent.verify(card)
     assert valid_section_verification(result)
     first = json.loads(requests[0]["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
     second = json.loads(requests[1]["messages"][-1]["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
     assert "candidate" not in first
-    assert second["candidate"] == {"section_id": "papers"}
+    assert second["candidate"] == {"section_id": "prefill"}
     assert "decision" not in requests[0]["messages"][0]["content"]
     assert agent.budget.tokens == 40
 
@@ -336,8 +337,9 @@ def test_rejected_candidate_survives_reproposal_budget_failure(pr_card):
 
 
 @pytest.mark.parametrize("unsupported_boolean", ["false", 1, None])
-def test_approval_requires_real_boolean(card, unsupported_boolean):
-    raw = response()
+def test_approval_requires_real_boolean(pr_card, unsupported_boolean):
+    card = pr_card
+    raw = response(section_id="prefill")
     raw["supported"] = unsupported_boolean
     agent, requests = classifier(card, [raw])
     with pytest.raises(HarnessError):
@@ -353,14 +355,14 @@ def test_receipt_and_only_placement_changes(card):
         exclude={"report_section"}
     )
     assert result is not card
-    assert requests[0]["max_tokens"] == 512
-    wire = json.dumps(requests[0])
-    assert "performance_summary" not in wire
-    assert "category" not in wire
+    assert requests == []
+    assert agent.budget.tokens == 0
+    assert result.report_section.verification.model == "source-kind-rule"
 
 
-def test_approval_repairs_invalid_json_once(card):
-    agent, requests = classifier(card, ["{invalid json", response()])
+def test_approval_repairs_invalid_json_once(pr_card):
+    card = pr_card
+    agent, requests = classifier(card, ["{invalid json", response(section_id="prefill")])
     assert valid_section_verification(agent.verify(card))
     assert len(requests) == 2
     assert agent.budget.tokens == 40
@@ -492,18 +494,19 @@ def test_nonempty_report_content_unchanged(pr_card):
     assert valid_section_verification(result)
 
 
-def test_second_transport_failure_retains_candidate(card):
+def test_second_transport_failure_retains_candidate(pr_card):
+    card = pr_card
     card.report_section = None
     agent, _ = classifier(card, [])
     calls = []
 
     def run(payload, **kwargs):
-        from sage_vllm_daily.agents.section import _PaperProposal
+        from sage_vllm_daily.agents.section import _Proposal
 
         calls.append(payload)
         if len(calls) == 2:
             raise httpx.ReadTimeout("offline failure")
-        return _PaperProposal(**role_response())
+        return _Proposal(**role_response("prefill"))
 
     agent._run = run
     result = agent.verify(card)
@@ -512,19 +515,21 @@ def test_second_transport_failure_retains_candidate(card):
     assert agent.trace.records[-1]["reason"] == "ReadTimeout"
 
 
-def test_missing_candidate_requires_independent_support(card):
+def test_missing_candidate_requires_independent_support(pr_card):
+    card = pr_card
     card.report_section = None
-    agent, requests = classifier(card, [role_response(), response()])
+    agent, requests = classifier(card, [role_response("prefill"), response(section_id="prefill")])
     result = agent.verify(card)
     assert valid_section_verification(result)
     assert len(requests) == 2
 
 
-def test_second_call_budget_failure_retains_proposal(card):
+def test_second_call_budget_failure_retains_proposal(pr_card):
+    card = pr_card
     card.report_section = None
-    agent, requests = classifier(card, [role_response()], max_tokens=20)
+    agent, requests = classifier(card, [role_response("prefill")], max_tokens=20)
     result = agent.verify(card)
-    assert result.report_section.section_id == "papers"
+    assert result.report_section.section_id == "prefill"
     assert result.report_section.status == "proposed"
     assert not valid_section_verification(result)
     assert len(requests) == 1

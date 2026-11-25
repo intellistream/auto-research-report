@@ -10,8 +10,10 @@ from sage_vllm_daily.schemas import (
     EvidenceCard,
     EvidenceCardV2,
     PullRequestSubject,
+    ReviewIssue,
     ReviewVerdict,
     card_content_hash,
+    card_paper,
 )
 
 
@@ -67,6 +69,8 @@ class ReviewAgentNode(_AgentNode):
         elif self.profile is not None:
             reviewer = CompositeReviewer(reviewer.llm, profile=self.profile)
         verdict = reviewer.review(message.card, message.round)
+        if self.targeted_rework:
+            verdict = _request_paper_body(message.card, verdict)
         message.verdict = ReviewVerdict.model_validate(verdict.model_dump())
         message.record["review_verdict"] = message.verdict.model_dump(mode="json")
         message.budget.check()
@@ -106,6 +110,33 @@ class ReviewAgentNode(_AgentNode):
             return _finish_round(message, reason)
         message.seen_content.add(content)
         return message
+
+
+def _request_paper_body(card, verdict):
+    """A relevant abstract starts analysis; the report can use measured results."""
+    if (
+        verdict.decision == "escalate"
+        or not isinstance(card, EvidenceCard)
+        or card_paper(card) is None
+        or not card.analysis.relevant
+        or any(item.source_type in {"arxiv_section", "arxiv_table"} for item in card.evidence_items)
+    ):
+        return verdict
+    if any(issue.target == "search" and issue.needs_evidence for issue in verdict.issues):
+        # The planned evidence search already reads experiment tables and text.
+        return verdict
+    issue = ReviewIssue(
+        issue_id="paper-primary-experiment",
+        card_id=card.card_id,
+        field="performance",
+        claim="摘要无法单独核对论文主结果、对照和实验条件；补查原文。",
+        issue_type="evidence_gap",
+        severity="major",
+        target="search",
+        source="rule",
+        search_hint="paper_tables paper_sections 论文主实验、效果图正文及实验设置",
+    )
+    return verdict.model_copy(update={"decision": "revise", "issues": [*verdict.issues, issue]})
 
 
 def _targeted_rework_reason(message):

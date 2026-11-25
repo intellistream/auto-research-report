@@ -14,7 +14,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-from sage_vllm_daily.config import ModelConfig
+from sage_vllm_daily.config import BACKENDS, DEFAULT_BACKEND, ModelConfig
 from sage_vllm_daily.editorial.card_output import assemble_report_card
 from sage_vllm_daily.editorial.protected_results import UnitPacket
 from sage_vllm_daily.operators.report import write_content
@@ -63,7 +63,7 @@ def unpublished(module, card, receipt):
 
 
 def run(args):
-    args.backend = args.backend or os.getenv("SAGE_DAILY_BACKEND", "longcat")
+    args.backend = args.backend or os.getenv("SAGE_DAILY_BACKEND", DEFAULT_BACKEND)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     raw = args.cards.read_bytes()
@@ -244,7 +244,7 @@ def main():
     online.add_argument("--cards", type=Path, required=True)
     online.add_argument("--output", type=Path, required=True)
     online.add_argument("--baseline-ref", default="7a3d3cf")
-    online.add_argument("--backend", choices=["longcat", "a100", "a6000"], default=None)
+    online.add_argument("--backend", choices=tuple(BACKENDS), default=None)
     scoring = sub.add_parser("score")
     scoring.add_argument("--run", type=Path, required=True)
     scoring.add_argument("--assessments", type=Path, required=True)
@@ -253,7 +253,7 @@ def main():
     internal.add_argument("--cards", type=Path, required=True)
     internal.add_argument("--output", type=Path, required=True)
     internal.add_argument("--source-root", type=Path, required=True)
-    internal.add_argument("--backend", choices=["longcat", "a100", "a6000"], default=None)
+    internal.add_argument("--backend", choices=tuple(BACKENDS), default=None)
     args = parser.parse_args()
     {"run": run, "score": score, "_worker": worker}[args.command](args)
 

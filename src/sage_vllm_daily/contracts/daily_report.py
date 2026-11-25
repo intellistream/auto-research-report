@@ -176,6 +176,7 @@ class DailyReportInput(Contract):
         default_factory=list, exclude_if=lambda items: not items
     )
     pending_in_body: bool = Field(default=True, exclude_if=lambda flag: flag)
+    pending_papers_in_body: bool = Field(default=True, exclude_if=lambda flag: flag)
 
     @model_validator(mode="after")
     def synthetic_notice(self):

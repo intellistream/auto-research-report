@@ -398,12 +398,14 @@ def run(input_path, output, config, guard, workers):
 
 
 def main():
+    from sage_vllm_daily.config import BACKENDS
+
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     execute = sub.add_parser("run")
     execute.add_argument("input", type=Path)
     execute.add_argument("output", type=Path)
-    execute.add_argument("--backend", choices=["longcat", "a100", "a6000"], default=None)
+    execute.add_argument("--backend", choices=tuple(BACKENDS), default=None)
     execute.add_argument("--workers", type=int, choices=[1, 2], default=2)
     score = sub.add_parser("score")
     score.add_argument("run", type=Path)

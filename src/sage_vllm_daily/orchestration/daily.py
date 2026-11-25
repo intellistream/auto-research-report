@@ -25,6 +25,7 @@ from sage_vllm_daily.orchestration.search import (
 from sage_vllm_daily.reporting import (
     ReportProfile,
 )
+from sage_vllm_daily.retrieval.projection import project_events
 from sage_vllm_daily.retrieval.storage import replay_collection, snapshot_v1
 from sage_vllm_daily.review.report_loop import (
     ReportComposer,
@@ -93,7 +94,7 @@ def run_pipeline(
         report_profile = ReportProfile.inference()
     if direct_reader_writing and (not daily_report or synthetic or snapshot_path is not None):
         raise ValueError(
-            "Direct reader writing requires a production daily report from merged archives"
+            "Direct reader writing requires a production daily report from source archives"
         )
     if defer_reader_rework and (not direct_reader_writing or no_review or select_report_body):
         raise ValueError(
@@ -171,22 +172,33 @@ def run_pipeline(
             )
             screening = search_plan.get("verdicts", ())
             reuse_roots.append(search_plan_directory)
-        if collector is None and reuse_roots:
-            collector = make_default_collector(reuse_roots=reuse_roots)
+        if collector is None:
+            collector = make_default_collector(
+                reuse_roots=reuse_roots, cache_dir=collection_root / ".cache" / "arxiv"
+            )
 
         collection_path = run_collection(collection_request, collection_root, collector=collector)
     collection = None
     pr_candidates = None
+    paper_only = False
     if collection_path is not None:
         collection = replay_collection(collection_path)
         if collection.status != "complete" and not (
             daily_report and collection.complete_merge_discovery
         ):
+            from sage_vllm_daily.retrieval.status import collection_status_text
+
             raise ValueError(
-                "Collection is incomplete; no normal draft will be generated. "
+                collection_status_text(collection)
+                + ". Collection is incomplete; no normal draft will be generated. "
                 f"Inspect the archive at {collection_path}"
             )
-        snapshot = snapshot_v1(collection)
+        snapshot = project_events(collection)
+        paper_only = all(source.source_type == "arxiv" for source in collection.request.sources)
+        if daily_report and direct_reader_writing and paper_only:
+            if collection.request.window != type(collection.request.window).for_day(day):
+                raise ValueError("Paper archive must match the full report day")
+            one_event_per_work = True
         if daily_report and any(
             source.source_type == "github" and source.discovery_scope == "merged"
             for source in collection.request.sources
@@ -201,7 +213,10 @@ def run_pipeline(
             window = collection.request.window
             if (window.start, window.end_exclusive) != (start, end):
                 raise ValueError("Merged inventory archive must match the full report day")
-            pr_candidates = merged_pr_inventory(collection, collection_path, snapshot, screening)
+            github_snapshot = snapshot_v1(collection)
+            pr_candidates = merged_pr_inventory(
+                collection, collection_path, github_snapshot, screening
+            )
             if direct_reader_writing:
                 # Merged analysis already uses one unit per PR. Reserve each unit's
                 # evidence allowance so a busy day cannot starve later selections.
@@ -220,11 +235,13 @@ def run_pipeline(
         source_digest = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
     if not snapshot.collection_complete:
         raise ValueError("Snapshot collection is incomplete; no normal draft will be generated")
-    if direct_reader_writing and pr_candidates is None:
-        raise ValueError("Direct reader writing requires a merged inventory")
-    expected = "synthetic" if synthetic else "github"
-    if any(event.provenance != expected for event in snapshot.events):
-        raise ValueError("Snapshot provenance does not match demo/run mode")
+    if direct_reader_writing and pr_candidates is None and not paper_only:
+        raise ValueError("Direct reader writing requires a paper archive or a merged PR inventory")
+    if synthetic:
+        if any(event.provenance != "synthetic" for event in snapshot.events):
+            raise ValueError("Snapshot provenance does not match demo/run mode")
+    elif any(event.provenance == "synthetic" for event in snapshot.events):
+        raise ValueError("Synthetic provenance cannot be reported as a live run")
     if annotations_path and not synthetic:
         raise ValueError("Fixture annotations are permitted only for synthetic demos")
     annotations = (
@@ -297,7 +314,13 @@ def run_pipeline(
     try:
         batches = (
             build_collection_search_stage(
-                env, collection, day, max_events, one_event_per_work=one_event_per_work
+                env,
+                collection,
+                day,
+                max_events,
+                one_event_per_work=one_event_per_work,
+                overflow_path=destination.with_name(destination.name + ".failed")
+                / "search-candidates.json",
             )
             if collection is not None
             else build_search_stage(

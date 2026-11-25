@@ -4,13 +4,15 @@
 # CI/日常开发：不读模型密钥、不联网、不消耗 token
 sage-daily eval --suite examples/eval --mode fixture
 
-# 仅手动触发；预先在进程环境配置 SAGE_CODEX_API_KEY
-sage-daily eval --suite examples/eval --mode llm --backend a100
+# 仅手动触发；预先在进程环境配置 OPENCODE_GO_API_KEY
+sage-daily eval --suite examples/eval --mode llm --backend opencode-go
 
 # 默认与同一输出目录的上次结果比较，也可指定基线
 sage-daily eval --suite examples/eval --mode fixture --output outputs/eval/check \
   --previous outputs/eval/fixture/eval_results.jsonl
 ```
+
+当前默认模型是 OpenCode Go 的 `deepseek-v4.1-flash`。需要复现旧 Qwen 对照时，显式使用 `--backend a100` 或 `--backend a6000` 并配置 `SAGE_CODEX_API_KEY`；历史样例里的模型名、测量条件和已保存结果保持原样。
 
 默认输出目录为 `outputs/eval/<mode>/`，包含：
 

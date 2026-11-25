@@ -45,8 +45,36 @@ def reply(content):
     )
 
 
-def test_defaults_and_legacy_backend_credentials(monkeypatch):
+def test_defaults_use_opencode_without_falling_back_to_other_provider_keys(monkeypatch):
     config = ModelConfig.from_env()
+    assert config == ModelConfig.for_report()
+    assert (config.model, config.base_url, config.provider, config.api_key_env) == (
+        "deepseek-v4.1-flash",
+        "https://opencode.ai/inference/go/openai/v1",
+        "opencode-go",
+        "OPENCODE_GO_API_KEY",
+    )
+    monkeypatch.setenv("LONGCAT_API_KEY", "wrong-longcat-key")
+    monkeypatch.setenv("SAGE_CODEX_API_KEY", "wrong-sage-key")
+    with pytest.raises(ValueError, match="OPENCODE_GO_API_KEY is missing"):
+        personal_api_key(config)
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "go-offline-key")
+    assert personal_api_key(config) == "go-offline-key"
+
+
+@pytest.mark.parametrize("entry", [ModelConfig.from_env, ModelConfig.for_report])
+def test_opencode_backend_environment_uses_fixed_paid_route(entry, monkeypatch):
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "opencode-go")
+    monkeypatch.setenv("SAGE_DAILY_MODEL", "LongCat-2.5")
+    monkeypatch.setenv("SAGE_DAILY_BASE_URL", "https://api.longcat.chat/openai/v1")
+    config = entry()
+    assert config.provider == "opencode-go"
+    assert config.model == "deepseek-v4.1-flash"
+    assert config.base_url == "https://opencode.ai/inference/go/openai/v1"
+
+
+def test_explicit_longcat_and_legacy_backend_credentials(monkeypatch):
+    config = ModelConfig.from_env("longcat")
     assert (config.model, config.base_url, config.api_key_env) == (
         "LongCat-2.5",
         "https://api.longcat.chat/openai/v1",
@@ -63,6 +91,12 @@ def test_defaults_and_legacy_backend_credentials(monkeypatch):
         assert personal_api_key(legacy) == "sage-only-offline"
 
 
+def test_explicit_longcat_report_rejects_model_from_another_provider(monkeypatch):
+    monkeypatch.setenv("SAGE_DAILY_MODEL", "deepseek-v4.1-flash")
+    with pytest.raises(ValueError, match="LongCat model"):
+        ModelConfig.for_report("longcat")
+
+
 def test_sdk_base_is_normalized_and_cross_provider_overrides_rejected(monkeypatch):
     monkeypatch.setenv("SAGE_DAILY_BASE_URL", "https://api.longcat.chat/openai/")
     assert ModelConfig.from_env("longcat").base_url == "https://api.longcat.chat/openai/v1"
@@ -73,11 +107,18 @@ def test_sdk_base_is_normalized_and_cross_provider_overrides_rejected(monkeypatc
         ModelConfig.from_env("longcat")
 
 
-def test_report_go_trial_uses_paid_model_and_stable_session(monkeypatch):
+@pytest.mark.parametrize("entry", ["explicit_report", "default_report", "default_analysis"])
+def test_go_uses_paid_model_and_stable_session(entry, monkeypatch):
     monkeypatch.setenv("SAGE_DAILY_MODEL", "deepseek-v4.1-flash-free")
     monkeypatch.setenv("SAGE_DAILY_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("LONGCAT_API_KEY", "longcat-only-key")
-    config = ModelConfig.for_report("opencode-go")
+    config = (
+        ModelConfig.for_report("opencode-go")
+        if entry == "explicit_report"
+        else ModelConfig.for_report()
+        if entry == "default_report"
+        else ModelConfig.from_env()
+    )
     with pytest.raises(ValueError, match="OPENCODE_GO_API_KEY is missing"):
         personal_api_key(config)
     monkeypatch.setenv("OPENCODE_GO_API_KEY", "go-offline-key")
@@ -110,6 +151,44 @@ def test_report_go_trial_uses_paid_model_and_stable_session(monkeypatch):
         assert client.trace.records[0]["go_allowance_usd"] == 0.001
         assert client.trace.records[0]["reasoning_tokens"] == 0
     assert sessions[0] and sessions[0] == sessions[1]
+
+
+@pytest.mark.parametrize("backend", [None, "opencode-go"])
+def test_run_analysis_accepts_default_and_explicit_opencode(backend, monkeypatch, tmp_path):
+    from sage_vllm_daily import cli
+
+    seen = []
+
+    def run(*args, **kwargs):
+        seen.append(ModelConfig.from_env(kwargs["backend"]))
+        return tmp_path / "result"
+
+    argv = ["sage-daily", "run", "--input", "input.json", "--date", "2026-11-24"]
+    if backend:
+        argv.extend(["--backend", backend])
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(cli, "run_pipeline", run)
+    assert cli.main() == 0
+    assert len(seen) == 1
+    assert seen[0].provider == "opencode-go"
+    assert seen[0].model == "deepseek-v4.1-flash"
+
+
+def test_editorial_and_evaluation_accept_opencode():
+    import argparse
+
+    from sage_vllm_daily.editorial.cli import add_editorial_command
+    from sage_vllm_daily.eval.runner import add_eval_command
+
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    add_editorial_command(commands)
+    add_eval_command(commands)
+    editorial = parser.parse_args(
+        ["write-entry", "--input", "card.json", "--output", "out", "--backend", "opencode-go"]
+    )
+    evaluation = parser.parse_args(["eval", "--backend", "opencode-go"])
+    assert editorial.backend == evaluation.backend == "opencode-go"
 
 
 @pytest.mark.parametrize(
@@ -165,17 +244,10 @@ def test_go_rate_limit_obeys_service_delay_budget_and_one_retry(
         assert all(call == calls[0] for call in calls)
 
 
-@pytest.mark.parametrize(
-    "setting,value",
-    [
-        ("SAGE_DAILY_BACKEND", "a6000"),
-        ("SAGE_DAILY_MODEL", "Qwen/Qwen3.5-35B-A3B"),
-    ],
-)
-def test_report_entry_rejects_legacy_model_environment(setting, value, monkeypatch, tmp_path):
+def test_report_entry_rejects_legacy_backend_environment(monkeypatch, tmp_path):
     from sage_vllm_daily.cli import main
 
-    monkeypatch.setenv(setting, value)
+    monkeypatch.setenv("SAGE_DAILY_BACKEND", "a6000")
     monkeypatch.setenv("LONGCAT_API_KEY", "offline-key")
     monkeypatch.setenv("SAGE_CODEX_API_KEY", "offline-legacy-key")
     monkeypatch.setattr(
@@ -217,7 +289,7 @@ def test_longcat_payload_and_strict_schema(monkeypatch, thinking, temperature, r
         return reply('{"answer": "bad"}' if len(requests) == 1 else '{"answer": 7}')
 
     with LLMClient(
-        ModelConfig.from_env(),
+        ModelConfig.from_env("longcat"),
         transport=httpx.MockTransport(handler),
         roles={role: RoleConfig(temperature=0, json_object=True)},
     ) as client:
@@ -256,7 +328,9 @@ def test_longcat_search_uses_registered_json_tools_without_capability_probe(monk
             else '{"answer":7}'
         )
 
-    with LLMClient(ModelConfig.from_env(), transport=httpx.MockTransport(handler)) as client:
+    with LLMClient(
+        ModelConfig.from_env("longcat"), transport=httpx.MockTransport(handler)
+    ) as client:
         result = AgentHarness(client).run_tool_loop(
             "search", "Find original evidence", "gap", registry, Answer, Budget("test"), max_steps=2
         )
@@ -303,7 +377,9 @@ def test_longcat_native_tools_use_the_same_registered_gate(monkeypatch):
         return reply('{"answer":7}')
 
     budget = Budget("test")
-    with LLMClient(ModelConfig.from_env(), transport=httpx.MockTransport(handler)) as client:
+    with LLMClient(
+        ModelConfig.from_env("longcat"), transport=httpx.MockTransport(handler)
+    ) as client:
         result = AgentHarness(client).run_tool_loop(
             "search", "Find original evidence", "gap", registry, Answer, budget, max_steps=2
         )
@@ -314,7 +390,7 @@ def test_missing_longcat_key_fails_before_http(monkeypatch):
     monkeypatch.setenv("SAGE_CODEX_API_KEY", "must-not-use-this-key")
     with pytest.raises(ValueError, match="LONGCAT_API_KEY"):
         LLMClient(
-            ModelConfig.from_env(),
+            ModelConfig.from_env("longcat"),
             transport=httpx.MockTransport(lambda _: pytest.fail("Must fail before HTTP")),
         )
 
@@ -370,7 +446,7 @@ def test_explicit_model_proxy_configuration(monkeypatch, proxy):
 def test_model_proxy_rejects_unsafe_or_invalid_urls(monkeypatch, proxy):
     monkeypatch.setenv("SAGE_DAILY_MODEL_PROXY", proxy)
     with pytest.raises(ValueError, match="proxy"):
-        ModelConfig.from_env()
+        ModelConfig.from_env("longcat")
 
 
 @pytest.mark.parametrize("injected_transport", [False, True])
@@ -396,7 +472,7 @@ def test_owned_model_client_uses_explicit_proxy_and_keeps_offline_transport(
 
     monkeypatch.setattr(harness.httpx, "Client", create)
     with LLMClient(
-        ModelConfig.for_report(), transport=transport if injected_transport else None
+        ModelConfig.for_report("longcat"), transport=transport if injected_transport else None
     ) as client:
         result = AgentHarness(client, max_retries=0).run_structured(
             "research", "Extract", "source", Answer, Budget("test")

@@ -35,6 +35,7 @@ Agent与报告生成的最新对接：[给caozhe的Card正文接口](contracts/a
 | 评估 | [examples/eval](../examples/eval/README.md) |
 | 旧采集入口与迁移 | [Collect 兼容说明](compatibility/collect.md)；SearchEvents 接入前的命令和完整性边界 |
 | 采集验证记录 | [retrieval-validation](retrieval-validation-20261028.md) |
+| arXiv 主题质量对照 | [固定参考清单、全候选评估和断点续跑](arxiv-topic-evaluation.md)；未标注和请求失败不计为负例 |
 | 历史分工 | [student-tasks](student-tasks.md)；当前文档维护认领填负责人表 |
 
 现有专题保持原路径；按算子使用时从手册进入，共享字段引用公共结构说明。生产日报使用 `run --collect` 或 `run --collection`，已有快照可用 `run --input` 回放。

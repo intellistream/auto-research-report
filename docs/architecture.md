@@ -12,7 +12,7 @@ flowchart TB
     Start["生产入口<br/>sage-daily run"]
     Plan["当日合入检索与取材筛选<br/>SearchEvents.prepare_collection"]
     Archive["完整取材与归档<br/>SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt"]
-    Prepare["按 PR 回放并绑定版本<br/>SearchEvents"]
+    Prepare["按 PR/论文回放并绑定版本<br/>SearchEvents"]
     Analyze["首次分析与拆卡<br/>AnalyzeEvents → ExplodeCards"]
     Review["逐卡审查<br/>ReviewAgentNode"]
     Rework["定向补查与修订<br/>SearchAgentNode → ResearchAgentNode"]
@@ -34,7 +34,7 @@ flowchart TB
     class Export arrSink
 ```
 
-`SearchEvents.prepare_collection()` 在采集前生成取材计划。`run --collection` 从已有采集包开始；采集完成后的 `SearchEvents` 按 PR 聚合并确定合入版本。卡片审查使用下文的 SAGE 反馈边。`--direct-reader-writing` 在 `SaveRun` 后从卡片和版本化归档起草三栏，并核对实际显示的文字，随后组装章节、首章和 Word。组稿的状态与发前复核方式见[启动与发布指南](daily-report-v2.0.md)。
+`SearchEvents.prepare_collection()` 在 GitHub 日报采集前生成取材计划。`run --collection` 从已有采集包开始；采集完成后的 `SearchEvents` 按 PR 聚合并确定合入版本，同时把有明确 `vN` 版本的 arXiv 首次提交投影为论文分析单元。卡片审查使用下文的 SAGE 反馈边。`--direct-reader-writing` 在 `SaveRun` 后从卡片和版本化归档起草三栏，并核对实际显示的文字，随后组装章节、首章和 Word。组稿的状态与发前复核方式见[启动与发布指南](daily-report-v2.0.md)。
 
 ## 协作实现布局
 
@@ -46,9 +46,9 @@ flowchart TB
 
 图执行的单卡预算采用累计活动处理时间；等待其他卡不计入，token和工具调用跨轮累计。首次分析错误保存成功卡片、失败清单和trace到本次运行的.failed目录，不写正常草稿。离线阶段JSON重放会创建新预算，不是生产恢复能力。后文既有流程与产物说明在此基础上阅读。
 
-最近核对：**2026-11-06，PR 聚合与版本化 patch 交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件。`run --collection` / `run --collect` 以 PR subject 生成 v1 分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
+最近核对：**2026-11-16，PR/论文版本化首次分析交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件。`run --collection` / `run --collect` 以 PR subject 或版本化 `PaperSubject` 生成 v1 分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
-采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把GitHub采集、回放、按PR聚合、首次分析和出稿串联，并默认归档实际patch；arXiv仍未进入首次分析。[统一研究工作流协议](operator-contracts.md) 中的目标节点不能视作全部已经接线。
+采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把两类来源的采集、回放和首次分析串联：GitHub 按 PR 聚合并默认归档实际 patch，arXiv 按论文版本交付归档摘要；版本缺失的论文拒绝进入首次分析。[统一研究工作流协议](operator-contracts.md) 中的其他目标节点不能视作全部已经接线。
 
 ## 兼容快照链的算子接线
 

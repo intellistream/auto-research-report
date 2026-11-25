@@ -1,5 +1,7 @@
 # Card 动态聚类与日报组装初版
 
+2026-11-24：论文关系审查及选证修订进展见 [PR68后续核对](pr68-followup-20261124.md)。独立交付检查会拒绝已知的步骤反转、全系统收益局部归因和模拟/实测比较对象错误；该规则覆盖有限，发布前仍需人工核对。选证失败只局部重试一次，最终manifest保留needs_review、具体绑定错误及next_action=repair_evidence_plan。
+
 本页描述2026-11-03用户确认的初版基准：包含图片与图题居中、当天动态章首导语和精简的第一章归纳。目标Card交付文件到固定十一章日报的入口已实现。2026-11-04 已接通生产 EvidenceCard，详见[生产链集成接口与命令](contracts/agent-report-handoff.md#2026-11-04-生产链集成)。当前输入为0.2，报告为0.4，冻结响应保持0.3；只接受当前输入和报告版本。
 
 本阶段新增实际可执行入口 `sage-daily assemble-report`，将已交付的 Card 按上游章节归集，章内动态分组，程序组装固定十一章并导出 Markdown、Word 与复用母版的 SVG/PNG。输入目标结构及依据见[接口说明](contracts/daily-report.md)。它直接调用生产领域实现，不是只生成一份展示计划。
@@ -23,7 +25,7 @@ sage-daily assemble-report --input examples/daily-report/input.json --responses 
 sage-daily assemble-report --input delivered-cards.json --model --output outputs/daily-report-model
 ```
 
-组稿默认使用 LongCat，通过环境变量 `LONGCAT_API_KEY` 配置凭据。Word 条目使用「问题」「优化方法」「效果与边界」三段式。生产组稿可直接从同批归档为上游待审条目写出实际内容，分析和核对失败原因写入运行台账。归档不足以生成可用正文时，运行结束在读者稿阶段并保留诊断。已生成内容仍有待核对的事实时，运行清单记录待审状态。
+组稿默认使用 OpenCode Go 的 `deepseek-v4.1-flash`，通过环境变量 `OPENCODE_GO_API_KEY` 配置凭据。Word 条目使用「问题」「优化方法」「效果与边界」三段式。生产组稿可直接从同批归档为上游待审条目写出实际内容，分析和核对失败原因写入运行台账。归档不足以生成可用正文时，运行结束在读者稿阶段并保留诊断。已生成内容仍有待核对的事实时，运行清单记录待审状态。
 
 章首导语和本日归纳对照实际展示正文核对。首章读取当天全部展示条目，按共同问题和代表做法组织。测量读数留在条目正文。首章用词与正文沿用同一份术语转换，并在核对前作用于实际展示文字。
 
@@ -63,7 +65,13 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 代码补证纳入的条目会把已引用的差异片段重新定位到本次采集的版本后优先送稿。没有符合截止时间的 PR 正文、且所有代码引文均能重新定位时，读者稿使用该版本的代码说明机制和边界。
 
-`run --daily-report --direct-reader-writing` 从当日合入来源包直接写读者稿，初析和卡片审查照常执行。已有卡片也可以用 `assemble-report --direct-reader-writing --source-collection` 续跑，需要保留卡片旁边原有的 `pr-inventory.json`。所有展示条目须通过独立原文核对才进入组稿。复核区分代码实现、测试覆盖和实际运行结果。旧回执的结果若只引用测试代码差异，会重新核对。仍需修订时保存逐条回执和候选台账，可用 `--reader-checkpoint` 继续。
+`run --daily-report --direct-reader-writing` 从来源包直接写读者稿，初析和卡片审查照常执行。已有卡片也可以用 `assemble-report --direct-reader-writing --source-collection` 续跑。PR 输入需要保留卡片旁边原有的 `pr-inventory.json`；全部输入都是已通过独立审查的论文时，只需原始采集包，无需 PR 清单。论文先从固定版本原文选定代表结果和关键边界，再围绕同一组证据写“研究问题、优化方法、效果与边界”，最后独立核对三段与标题；不再先拆成代码 PR 的大量中间事实。论文来源总量限 32,000 字符，超限明确报错，不会静默丢掉后面的实验章节。所有展示条目须通过独立原文核对才进入组稿。复核区分代码实现、测试覆盖、作者报告的实验和本项目实际复现。旧回执的结果若只引用测试代码差异，会重新核对。仍需修订时保存逐条回执和候选台账，可用 `--reader-checkpoint` 继续。
+
+论文直接写作在原有稿件审查通过后，额外请求一次独立关系核对，分别检查方法步骤、效果归属、比较双方。模型指定完整栏位，程序绑定该栏全部文字、原文精确引文及两侧哈希；三个维度均支持才能继续。矛盾或证据不足保留 `paper_relations` 回执并停止导出，manifest 的下一动作为 `review_paper_relations`。旧检查点缺少关系回执时保留合格草稿并重新核对；显式冻结响应重放不能跳过该要求。回执有效时可直接复用，不重复请求。该检查使用 review 角色的独立请求，不保证与写作模型相互独立，仍需人工发布审核。
+
+证据计划若仅缺数字条件引用，第二次请求改为只选择缺口事实的引用补丁；事实、scope、原有引文和未报错项保留。程序只合并模型明确选择的引文并重新校验全部事实，每项仍限八条。模型不能删掉硬件条件来使检查通过。一次补引后仍缺证据、补丁越界或引用超限，保留 `needs_review` 和 `repair_evidence_plan`，不重跑整条写作流程。
+
+数字缺口的候选提示优先覆盖不同缺失值，再参考硬件等英文名称的重合，避免前五段都命中同一个常见数字。提示仍至多五段；未覆盖数字列入 `unhinted_numbers`，不自动选择引用或放宽绑定。`scripts/check_paper_citations.py --case fa3|mooncake` 可以用归档的固定版本HTML复跑两种受控漏引场景，仍属于开发检查。
 
 首章从全部展示条目提炼主题。每句复核只读取该句允许引用的正文。例子都通过时只重写未通过的主题句。主题已通过且修订仍使用该主题的来源时，保留已核对的例句，单独复核补写的例子。主题未完成来源核对时，运行清单将 Word 标为验收稿。
 
@@ -71,7 +79,7 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 
 初稿和修订稿的核对回执均检查引文编号、稿件定位及字段结构。仅有附加字段时，取原合同字段并继续核对。必要字段或引文无效时，对同一稿件做一次定向重核。保留原表读数时，在对应结果处注明会改变判断的被测版本、部分缓存口径或替代权重条件。相邻的独立试验按各自条件核对。旧回执也复放这些检查，条件缺失时进入定向修订。修订稿通过复核后才替换原稿，修订和复核的记录见 `reader-delivery.json`。
 
-对照模型时，在独立组稿命令上加 `--backend opencode-go`，并在进程环境设置 `OPENCODE_GO_API_KEY`。该选项固定请求 OpenCode Go 的付费 `deepseek-v4.1-flash`，发送关闭思考的请求参数。组稿使用 LongCat 作为默认后端。若工作区限制了 DeepSeek，在 OpenCode Console 的 Settings › Privacy 中检查 Regions 是否允许 Global。若希望只消耗 Go 套餐额度，在 Go 页面关闭 Extra Usage。参见 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)。
+默认后端与 `--backend opencode-go` 均固定请求 OpenCode Go 的付费 `deepseek-v4.1-flash`，发送关闭思考的请求参数，凭据为 `OPENCODE_GO_API_KEY`。需要保留旧模型对照时显式选择 `--backend longcat`。若工作区限制了 DeepSeek，在 OpenCode Console 的 Settings › Privacy 中检查 Regions 是否允许 Global。若希望只消耗 Go 套餐额度，在 Go 页面关闭 Extra Usage。参见 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)。
 
 ## 输出、失败与检查边界
 

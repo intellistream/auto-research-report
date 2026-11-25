@@ -1,6 +1,8 @@
 # LongCat 模型接入
 
-日报使用 `longcat` 后端，默认模型为 `LongCat-2.5`。SearchEvents 相关性筛选、AnalyzeEvents、Review/Search/Research Agent、正文写作、分类和报告生成共用此配置。生产入口遇到旧后端或非 LongCat 模型会在发起请求前报错。历史对照工具仍可读取既有记录。
+日报默认使用 OpenCode Go 的 `deepseek-v4.1-flash`，凭据为 `OPENCODE_GO_API_KEY`。首次分析、补查、审查、正文写作和组稿共用这个默认后端；缺少 Go 凭据时直接报错，不会回退到 LongCat。
+
+本页保留显式选择 `--backend longcat` 时的配置说明，模型为 `LongCat-2.5`。只有主动选择该后端时，下面的 LongCat 配置才生效；历史对照工具仍可读取旧记录。
 
 ## 本机配置
 

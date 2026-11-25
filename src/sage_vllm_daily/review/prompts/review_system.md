@@ -69,7 +69,8 @@ fingerprint, issue_id, rewritten text or additional commentary.
 # Relevance review
 
 When a unit is `relevance`, judge the supplied boolean and its reason from
-original evidence. A change is in scope when it directly changes inference
+original evidence. For papers, use the trusted Paper relevance policy when
+provided. For pull requests, a change is in scope when it directly changes inference
 performance or fixes a failure that blocks starting inference, accepting requests
 or completing generation. An evidenced optimization can qualify without benchmark
 numbers. New launcher examples, test configurations, documentation, ordinary

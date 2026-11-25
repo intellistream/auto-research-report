@@ -260,7 +260,9 @@ def finish(output, manifest):
 
 
 def run(archive, output, backend=None):
-    backend = backend or os.getenv("SAGE_DAILY_BACKEND", "longcat")
+    from sage_vllm_daily.config import DEFAULT_BACKEND
+
+    backend = backend or os.getenv("SAGE_DAILY_BACKEND", DEFAULT_BACKEND)
     rows = select_initials(archive)
     manifest = start(output, "paired", backend, archive / "production/implementation")
     manifest["selection_sha256"] = digest((archive / "effective-assessment.json").read_bytes())
@@ -296,7 +298,9 @@ def run(archive, output, backend=None):
 
 def production(inputs, output, backend=None):
     """Separate cohort; executes existing production run_case with paced HTTP clients."""
-    backend = backend or os.getenv("SAGE_DAILY_BACKEND", "longcat")
+    from sage_vllm_daily.config import DEFAULT_BACKEND
+
+    backend = backend or os.getenv("SAGE_DAILY_BACKEND", DEFAULT_BACKEND)
     manifest = start(output, "production", backend)
     source_raw = (inputs / "manifest.json").read_bytes()
     source = json.loads(source_raw)
@@ -502,7 +506,9 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("input", type=Path)
         p.add_argument("output", type=Path)
-        p.add_argument("--backend", default=None, choices=["longcat", "a100", "a6000"])
+        # The worker validates via its frozen ModelConfig after selecting its
+        # isolated source tree; importing backend choices here would break that.
+        p.add_argument("--backend", default=None, help="Backend validated by ModelConfig")
         if name == "worker":
             p.add_argument("variant", choices=("old", "new"))
     p = sub.add_parser("score")

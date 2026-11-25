@@ -102,7 +102,11 @@ def test_reader_checkpoint_reuses_only_unchanged_source_bound_receipts(card, tmp
     archive.mkdir()
     (archive / "manifest.json").write_text("{}", encoding="utf-8")
     collection = SimpleNamespace(
-        request=SimpleNamespace(window=Window.for_day(DAY)), records=[], materials=[]
+        request=SimpleNamespace(
+            window=Window.for_day(DAY), sources=[SimpleNamespace(source_type="github")]
+        ),
+        records=[],
+        materials=[],
     )
     monkeypatch.setattr("sage_vllm_daily.retrieval.storage.replay_collection", lambda _: collection)
     fields = {
@@ -1287,6 +1291,63 @@ def test_failed_receipt_never_reuses_existing_body(card, writing_client):
     assert not delivered.cards
     assert selected.pending_entries[0].body is None
     assert batch["cards"][0].report_content is not None
+
+
+@pytest.mark.parametrize("subject", [False, True], ids=["paper-event", "paper-subject"])
+def test_polished_paper_uses_three_fields_without_pr_merge_status(card, writing_client, subject):
+    from sage_vllm_daily.operators.report.write_content import WriteReportCards
+    from sage_vllm_daily.schemas import EvidenceCard, PaperEvent, PaperSubject
+
+    activity = PaperEvent(
+        event_id="arxiv:2610.00001:first_submission",
+        arxiv_id="2610.00001",
+        version="v1",
+        title="Synthetic kernel paper",
+        url="https://arxiv.org/abs/2610.00001v1",
+        event_type="first_submission",
+        occurred_at=card.event.occurred_at,
+        observed_at=card.event.observed_at,
+        abstract=card.evidence_items[0].text,
+        provenance="synthetic",
+    )
+    card.event = (
+        PaperSubject(
+            subject_id="arxiv:2610.00001@v1",
+            arxiv_id=activity.arxiv_id,
+            version=activity.version,
+            title=activity.title,
+            url=activity.url,
+            observed_at=activity.observed_at,
+            provenance="synthetic",
+            activity_events=[activity],
+        )
+        if subject
+        else activity
+    )
+    card.evidence_items[0].source_type = "arxiv_abstract"
+    card.evidence_items[0].locator = str(activity.url)
+    card.analysis.mechanism = "Key idea：复用缓冲区。\nDesign：\n1. 减少重复拷贝。"
+    card = EvidenceCard.model_validate(card.model_dump(mode="json"))
+    batch = WriteReportCards(client=writing_client).execute({"cards": [passed(card, "papers")]})
+    assert batch["writing_audit"][0]["status"] == "written", [
+        (attempt["stage"], attempt.get("validation_errors"), attempt.get("error_type"))
+        for attempt in batch["writing_audit"][0]["attempts"]
+    ]
+    original = batch["cards"][0].model_dump(mode="json")
+    delivered, _ = production_input(
+        batch["cards"],
+        DAY,
+        writing_audit=batch["writing_audit"],
+        reader_view=True,
+        polish_entry=lambda _id, material: {
+            "problem": material["fields"]["problem"].replace("\n", "")
+        },
+    )
+    content = delivered.cards[0]["display_content"]
+    assert content["chapter"] == "papers"
+    assert all(content[key] for key in ("problem", "optimization", "effects_and_limits"))
+    assert "已合入" not in content["effects_and_limits"]
+    assert batch["cards"][0].model_dump(mode="json") == original
 
 
 def test_adjacent_receipt_discovery_and_cli_default(card, writing_client, tmp_path):
