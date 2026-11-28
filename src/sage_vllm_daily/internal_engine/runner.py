@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging.config
 import os
 import stat
 from pathlib import Path
@@ -73,6 +74,7 @@ def main():
         os.environ.clear()
         os.environ.update(env)
         from .app import create_app
+        from .logging import log_configuration
 
         options = {
             "data_dir": settings["ENGINE_DATA_DIR"],
@@ -100,8 +102,12 @@ def main():
     os.umask(0o077)
     import uvicorn
 
+    logging.config.dictConfig(log_configuration())
+    logging.captureWarnings(True)
+
     uvicorn.run(
         app,
+        log_config=log_configuration(),
         host="127.0.0.1",
         port=args.port,
         workers=1,

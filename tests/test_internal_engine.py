@@ -273,3 +273,22 @@ def test_cancel_before_acceptance_reserves_tombstone_against_late_submit(tmp_pat
     store.acknowledge(identity, payload["requestDigest"])
     with pytest.raises(EngineError, match="execution_gone"):
         store.accept(identity, payload)
+
+
+def test_engine_formatter_drops_private_library_urls_and_tracebacks():
+    import io
+    import logging
+
+    from sage_vllm_daily.internal_engine.logging import MetadataOnlyFormatter
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(MetadataOnlyFormatter())
+    logger = logging.Logger("controlled-private-check")
+    logger.addHandler(handler)
+    logger.warning("HTTP request query=%s authorization=%s", "PRIVATE_QUESTION", "PRIVATE_TOKEN")
+    try:
+        raise RuntimeError("PRIVATE_EXCEPTION")
+    except RuntimeError:
+        logger.exception("PRIVATE_BODY")
+    assert "PRIVATE_" not in stream.getvalue() and "runtime_event" in stream.getvalue()
