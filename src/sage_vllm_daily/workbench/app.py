@@ -7,9 +7,10 @@ import shutil
 import sqlite3
 import stat
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
 from time import time
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException
@@ -75,9 +76,11 @@ def _live_query(query, *, days, progress):
 
 
 def _model_identity():
-    from sage_vllm_daily.config import ModelConfig
+    from sage_vllm_daily.config import DEFAULT_BACKEND, ModelConfig
 
-    backend = os.getenv("RESEARCH_MODEL_BACKEND") or os.getenv("SAGE_DAILY_BACKEND", "longcat")
+    backend = os.getenv("RESEARCH_MODEL_BACKEND") or os.getenv(
+        "SAGE_DAILY_BACKEND", DEFAULT_BACKEND
+    )
     try:
         model = ModelConfig.for_report(backend)
         return {
@@ -157,7 +160,7 @@ def create_app(
     *, config=None, auth_config=None, github=None, query=None, pdf_renderer=None, clock=time
 ):
     """Constructor injection is for controlled tests; no fake-identity environment mode exists."""
-    from .auth import AuthSecurityMiddleware
+    from .auth import AuthSecurityMiddleware, require_admin
 
     config = config or WorkbenchConfig.from_env()
     auth_config = auth_config or authentication_config(config)
@@ -245,6 +248,7 @@ def create_app(
         worker = getattr(application.state, "research_worker", None)
         if (
             config.maintenance
+            or getattr(application.state, "maintenance_failed", False)
             or not worker
             or not worker.ready()
             or shutil.disk_usage(config.data_dir).free < config.minimum_free_bytes
@@ -280,6 +284,41 @@ def create_app(
         ):
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成，请稍后重试。")
         return await call_next(request)
+
+    @application.get("/api/admin/audit")
+    def audit(
+        user=Depends(require_admin),
+        limit: int = Query(default=50, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=1000000),
+    ):
+        with sqlite3.connect(config.database) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """SELECT event_id AS id, actor_user_id AS userId, action,
+                   NULL AS studyId,NULL AS jobId,created_at AS at,result
+                   FROM wb_auth_audit
+                   UNION ALL
+                   SELECT 'research:' || sequence,actor_user_id,action,
+                   study_id,job_id,at,result FROM wb_research_audit
+                   ORDER BY at DESC,id LIMIT ? OFFSET ?""",
+                (limit, offset),
+            ).fetchall()
+            total = connection.execute(
+                "SELECT (SELECT COUNT(*) FROM wb_auth_audit) + (SELECT COUNT(*) FROM wb_research_audit)"
+            ).fetchone()[0]
+        return {
+            "events": [
+                {
+                    **{k: row[k] for k in ("id", "userId", "action", "studyId", "jobId", "result")},
+                    "createdAt": datetime.fromtimestamp(row["at"], timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                }
+                for row in rows
+            ],
+            "total": total,
+            "next_offset": offset + limit if offset + limit < total else None,
+        }
 
     @application.get("/research", include_in_schema=False)
     async def research_page():

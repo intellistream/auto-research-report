@@ -210,7 +210,7 @@ def main():
                 source_commit=args.source_commit,
                 execute=args.execute,
             )
-    except (ValueError, OSError, sqlite3.Error):
+    except (ValueError, OSError, RuntimeError, sqlite3.Error):
         # Do not print database content or an exception's potentially private text.
         parser.exit(
             2, "Operation refused: verify explicit paths, role, permissions and integrity.\n"

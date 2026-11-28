@@ -11,7 +11,7 @@ MAX_BODY_SECONDS = 10
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: https://avatars.githubusercontent.com; "
-    "connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; "
+    "connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; "
     "form-action 'self'; frame-ancestors 'self'"
 )
 

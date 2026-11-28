@@ -53,14 +53,57 @@ def _private_json(path, value):
         stream.write("\n")
 
 
+def _validate_current_journal(current, journal):
+    facts = set()
+    for line in journal.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        fact = json.loads(line)
+        facts.add(
+            (
+                fact["kind"],
+                fact["objectId"],
+                fact["ownerUserId"],
+                fact["studyId"],
+                fact["at"],
+                fact["reason"],
+            )
+        )
+    for row in current.execute(
+        "SELECT kind,object_id,owner_user_id,study_id,deleted_at,reason FROM wb_research_tombstones"
+    ):
+        if tuple(row) not in facts:
+            raise ValueError("deletion journal is stale or incomplete")
+
+
 def _newer_research_exists(current, restored):
     for table in ("wb_research_studies", "wb_research_jobs"):
         old = {row["id"]: row for row in _rows(restored, table)}
         for row in _rows(current, table):
-            # Current deletion/expiry facts are replayed separately. Rows absent
-            # in current are intentionally not evidence of newer online content.
-            if row["id"] not in old or row["updated_at"] > old[row["id"]]["updated_at"]:
+            if row["id"] not in old:
                 return True
+            original = old[row["id"]]
+            if row == original:
+                continue
+            if table == "wb_research_jobs" and row["report_json"] is None:
+                fact = current.execute(
+                    "SELECT 1 FROM wb_research_tombstones WHERE kind='report' AND object_id=?",
+                    (row["id"],),
+                ).fetchone()
+                removed_fields = {
+                    "report_json",
+                    "html",
+                    "pdf",
+                    "report_expires_at",
+                    "status",
+                    "stage",
+                    "error_code",
+                    "retryable",
+                }
+                if fact and all(row[k] == original[k] for k in row if k not in removed_fields):
+                    continue
+            # Compare real fields too: a later write may share the same timestamp.
+            return True
     return False
 
 
@@ -75,6 +118,10 @@ def stage_restore(
     study_days=180,
     clock=None,
 ):
+    from .config import integer
+
+    report_days = integer(report_days, "report_days", 1, 3650)
+    study_days = integer(study_days, "study_days", 1, 3650)
     backup = _receipt(receipt_file)
     current = explicit_path(current_db, exists=True)
     journal = explicit_path(deletion_journal, exists=True)
@@ -99,6 +146,7 @@ def stage_restore(
         current_origin = latest.execute(
             "SELECT value FROM wb_runtime_meta WHERE key='origin'"
         ).fetchone()
+        _validate_current_journal(latest, journal)
         if not old_origin or old_origin != current_origin:
             raise ValueError("restore identities must belong to the same deployment")
     plan = {
@@ -121,7 +169,7 @@ def stage_restore(
     os.umask(0o077)
     # The current service must be stopped first. Never modify its DB or journal.
     with InstanceLock(current.parent):
-        private_directory(target)
+        target.mkdir(mode=0o700, parents=True, exist_ok=False)
         _private_json(
             target / "restore-pending.json",
             {
@@ -135,6 +183,7 @@ def stage_restore(
         with read_only_database(backup) as source, sqlite3.connect(destination) as restored:
             source.backup(restored)
         with read_only_database(current) as latest, sqlite3.connect(destination) as restored:
+            _validate_current_journal(latest, journal)
             if _newer_research_exists(latest, restored):
                 raise ValueError("newer research exists; reconcile it before any restore promotion")
             members = _rows(latest, "wb_auth_members")
