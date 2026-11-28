@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,9 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="POSIX configuration-file permissions; Linux/WSL deployment"
+)
 def test_runner_requires_private_explicit_config_and_model(tmp_path):
     path = tmp_path / "service.json"
     config = {

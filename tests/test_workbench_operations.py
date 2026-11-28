@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 import stat
 from pathlib import Path
@@ -24,6 +25,9 @@ def legacy_database(path):
     return connection
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="Private runtime verifies POSIX modes under Linux/WSL"
+)
 def test_archive_dry_run_and_consistent_wal_backup(tmp_path):
     live = tmp_path / "live"
     live.mkdir()
@@ -51,6 +55,9 @@ def test_archive_dry_run_and_consistent_wal_backup(tmp_path):
         assert connection.execute("SELECT count(*) FROM jobs").fetchone()[0] == 2
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="Private runtime verifies POSIX modes under Linux/WSL"
+)
 def test_archive_refuses_ambiguous_paths_roles_and_overwrite(tmp_path):
     live = tmp_path / "live"
     live.mkdir()

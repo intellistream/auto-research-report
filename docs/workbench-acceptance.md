@@ -69,3 +69,16 @@ T04对外PR仅含自身差异；网站PR堆叠在T03真实分支上。
 
 真实OAuth、固定HTTPS域名、正式A/B名单、最终额度/期限、生产运行位置、
 日志策略和切换窗口仍是上线前条件。所有PR保留Draft；未合并、发布或操作生产。
+
+## GitHub CI回读
+
+网站PR88在最终网站head上Website工作流已实际success。上游PR86的首次CI运行
+46107565050显示三个平台failure，但三个job没有任何步骤。只读check-run注释均为：
+
+> The job was not started because recent account payments have failed or your spending limit needs to be increased.
+
+因此该次上游CI没有执行代码，不能称CI通过或代码测试失败。日志下载返回BlobNotFound，
+连接器没有返回步骤；随后通过已授权本机Git Credential Manager的标准凭据协议，
+仅在内存向GitHub只读API认证，读取上述注释，未输出/写入令牌或改动计费。
+需组织管理员处理GitHub计费/额度后重跑。POSIX权限与符号链接夹具只在Linux/WSL运行；
+Windows CI将明确跳过这几项权限专用测试，不降低实际生产的权限检查。

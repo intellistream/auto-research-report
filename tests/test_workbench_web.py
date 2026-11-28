@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 
 import httpx
 import pytest
@@ -59,6 +60,9 @@ def test_static_files_require_receipt_and_do_not_serve_unlisted_files(tmp_path):
         WorkbenchStaticFiles(tmp_path)
 
 
+@pytest.mark.skipif(
+    os.name != "posix", reason="POSIX symlink fixture; private deployment runs in Linux/WSL"
+)
 def test_static_files_reject_symlinks_and_public_modes(tmp_path):
     receipt(tmp_path)
     path = tmp_path / "workbench-release.json"
