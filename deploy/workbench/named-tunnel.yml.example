@@ -1,0 +1,12 @@
+# Fixed Named Tunnel only. This file does not create a tunnel or DNS record.
+tunnel: REPLACE_WITH_REVIEWED_TUNNEL_UUID
+credentials-file: /etc/research-workbench/REPLACE_WITH_REVIEWED_TUNNEL_UUID.json
+loglevel: error
+ingress:
+  - hostname: workbench.example.invalid
+    service: http://127.0.0.1:8767
+    originRequest:
+      httpHostHeader: workbench.example.invalid
+  - service: http_status:404
+# Do not start the old Quick Tunnel or dynamic endpoint publisher alongside this.
+# Inspect platform/tunnel diagnostic logging before granting member access.

@@ -1,0 +1,11 @@
+[
+  {
+    "name": "REVIEW_EACH_ACTUAL_LEGACY_ENTRY",
+    "baseUrl": "https://legacy.example.invalid",
+    "service": "REVIEW service supervisor/process and version",
+    "tunnel": "REVIEW every old public or private tunnel",
+    "publisher": "REVIEW dynamic endpoint publisher and config consumers",
+    "directPort": "REVIEW host and container listening ports",
+    "dataDirectory": "REVIEW actual source path; never infer ownership"
+  }
+]
