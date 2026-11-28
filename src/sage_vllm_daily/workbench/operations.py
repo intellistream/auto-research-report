@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import stat
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -42,8 +43,15 @@ def private_directory(path):
         raise ValueError("operation directory must be private (mode 0700)")
 
 
+@contextmanager
 def read_only_database(path):
-    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)) as connection:
+        yield connection
+
+
+def file_sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def schema_role(connection):
@@ -97,7 +105,11 @@ def consistent_backup(source_db, output_dir, *, role, source_commit, execute=Fal
     descriptor = os.open(artifact, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.close(descriptor)
     try:
-        with read_only_database(source) as live, sqlite3.connect(artifact) as backup:
+        with (
+            read_only_database(source) as live,
+            closing(sqlite3.connect(artifact)) as backup,
+            backup,
+        ):
             live.backup(backup, pages=256, sleep=0.05)
             if backup.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("backup integrity check failed")
@@ -109,7 +121,7 @@ def consistent_backup(source_db, output_dir, *, role, source_commit, execute=Fal
             "role": role,
             "sourceCommit": source_commit,
             "createdAt": datetime.now(timezone.utc).isoformat(),
-            "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
+            "sha256": file_sha256(artifact),
             "integrity": "ok",
             "restorableWithoutCurrentRevocations": False,
         }

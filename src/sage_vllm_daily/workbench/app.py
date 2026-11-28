@@ -6,7 +6,7 @@ import os
 import shutil
 import sqlite3
 import stat
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, closing, suppress
 from datetime import datetime, timezone
 from time import time
 
@@ -35,9 +35,11 @@ def _prepare_directory(config):
     config.revocation_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     if stat.S_IMODE(config.revocation_dir.stat().st_mode) & 0o077:
         raise ValueError("revocation directory must be private (mode 0700)")
+    if (config.data_dir / ".workbench-initialized").exists() and not config.database.is_file():
+        raise ValueError("initialized persistent database is missing; restore review is required")
     if config.database.is_symlink():
         raise ValueError("workbench database must not be a symlink")
-    with sqlite3.connect(config.database) as connection:
+    with closing(sqlite3.connect(config.database)) as connection, connection:
         tables = {
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -135,7 +137,7 @@ def _maintenance(config, store, clock):
     store.prune()
     now = clock()
     retention = config.audit_days * 86400
-    with sqlite3.connect(config.database) as connection:
+    with closing(sqlite3.connect(config.database)) as connection, connection:
         for table in ("wb_auth_oauth", "wb_auth_invitations", "wb_auth_notices"):
             connection.execute(f"DELETE FROM {table} WHERE expires_at<=?", (now,))
         connection.execute("DELETE FROM wb_auth_audit WHERE created_at<=?", (now - retention,))
@@ -182,6 +184,12 @@ def create_app(
                 pdf_renderer or _pdf_renderer,
                 clock,
             )
+            descriptor = os.open(
+                config.data_dir / ".workbench-initialized",
+                os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+            os.close(descriptor)
             application.state.workbench_auth = auth
             application.state.research_store = store
             application.state.research_worker = worker
@@ -255,8 +263,8 @@ def create_app(
         ):
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
         try:
-            with sqlite3.connect(
-                config.database.as_uri() + "?mode=rw", uri=True, timeout=1
+            with closing(
+                sqlite3.connect(config.database.as_uri() + "?mode=rw", uri=True, timeout=1)
             ) as connection:
                 marker = connection.execute(
                     "SELECT value FROM wb_runtime_meta WHERE key='audience'"
@@ -291,7 +299,7 @@ def create_app(
         limit: int = Query(default=50, ge=1, le=100),
         offset: int = Query(default=0, ge=0, le=1000000),
     ):
-        with sqlite3.connect(config.database) as connection:
+        with closing(sqlite3.connect(config.database)) as connection, connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 """SELECT event_id AS id, actor_user_id AS userId, action,

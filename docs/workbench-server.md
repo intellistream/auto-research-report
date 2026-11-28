@@ -27,7 +27,7 @@ Use a dedicated service account, read-only code/web releases and persistent,
 private data and revocation directories (0700, database/journal/config 0600).
 Do not put a database, journal, config, private report, diagnostic or test state
 under the public website repository or static artifact. Preserve the SQLite
-WAL/SHM files during normal running. Backups use SQLite's online backup API.
+WAL/SHM files during normal running. Preserve the private initialized marker too: a missing database after successful initialization is refused rather than replaced with an empty history. Backups use SQLite's online backup API.
 
 `WORKBENCH_REVOCATION_DIR/research-deletions.jsonl` is the latest write-ahead,
 body-free deletion/expiry record. Preserve it separately from old database
@@ -139,7 +139,7 @@ PYTHONPATH=src python -m sage_vllm_daily.workbench.operations archive-legacy --s
 
 Inspect the plan; append `--execute` only in the separately approved operating
 window. Sources are read-only and outputs exclusively created. The backup
-contains WAL-visible data, an integrity result, hash, role and source version.
+contains WAL-visible data, an integrity result, streaming hash, role and source version. Hashing and restore comparison avoid loading the whole report database into memory.
 Legacy archive requires its existing explicit public audience marker; internal,
 unmarked or mixed databases are refused and require separate review. No new
 member receives a legacy job. Current reports are stored in the SQLite blobs;

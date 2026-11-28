@@ -370,3 +370,16 @@ def test_expired_session_does_not_cancel_generation_and_second_process_is_reject
             with TestClient(duplicate, base_url=ORIGIN):
                 pass
         assert env.admin.get("/readyz").status_code == 200
+
+
+def test_missing_initialized_database_cannot_silently_create_an_empty_history(tmp_path):
+    from sage_vllm_daily.workbench.app import _prepare_directory
+
+    with acceptance(tmp_path) as env:
+        study(env.alice)
+        config = env.config
+    assert (config.data_dir / ".workbench-initialized").is_file()
+    config.database.unlink()
+    with pytest.raises(ValueError, match="persistent database is missing"):
+        _prepare_directory(config)
+    assert not config.database.exists()

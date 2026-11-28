@@ -1,15 +1,21 @@
 """Restore into a new offline staging directory, never over a live database."""
 
-import hashlib
 import json
 import os
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
 from sage_vllm_daily.topics.jobs import InstanceLock
 
-from .operations import explicit_path, private_directory, read_only_database, schema_role
+from .operations import (
+    explicit_path,
+    file_sha256,
+    private_directory,
+    read_only_database,
+    schema_role,
+)
 
 TRANSIENT_TABLES = ("wb_auth_sessions", "wb_auth_oauth", "wb_auth_invitations", "wb_auth_notices")
 MEMBER_COLUMNS = (
@@ -37,7 +43,7 @@ def _receipt(path):
     ):
         raise ValueError("only verified workbench backups can be restored")
     database = explicit_path(path.parent / receipt["database"], exists=True)
-    if hashlib.sha256(database.read_bytes()).hexdigest() != receipt.get("sha256"):
+    if file_sha256(database) != receipt.get("sha256"):
         raise ValueError("backup checksum mismatch")
     return database
 
@@ -77,12 +83,17 @@ def _validate_current_journal(current, journal):
 
 
 def _newer_research_exists(current, restored):
+    current.row_factory = sqlite3.Row
+    restored.row_factory = sqlite3.Row
     for table in ("wb_research_studies", "wb_research_jobs"):
-        old = {row["id"]: row for row in _rows(restored, table)}
-        for row in _rows(current, table):
-            if row["id"] not in old:
+        for record in current.execute(f"SELECT * FROM {table}"):
+            row = dict(record)
+            original = restored.execute(
+                f"SELECT * FROM {table} WHERE id=?", (row["id"],)
+            ).fetchone()
+            if original is None:
                 return True
-            original = old[row["id"]]
+            original = dict(original)
             if row == original:
                 continue
             if table == "wb_research_jobs" and row["report_json"] is None:
@@ -102,7 +113,6 @@ def _newer_research_exists(current, restored):
                 }
                 if fact and all(row[k] == original[k] for k in row if k not in removed_fields):
                     continue
-            # Compare real fields too: a later write may share the same timestamp.
             return True
     return False
 
@@ -180,9 +190,17 @@ def stage_restore(
         destination = target / "workbench.sqlite3"
         descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(descriptor)
-        with read_only_database(backup) as source, sqlite3.connect(destination) as restored:
+        with (
+            read_only_database(backup) as source,
+            closing(sqlite3.connect(destination)) as restored,
+            restored,
+        ):
             source.backup(restored)
-        with read_only_database(current) as latest, sqlite3.connect(destination) as restored:
+        with (
+            read_only_database(current) as latest,
+            closing(sqlite3.connect(destination)) as restored,
+            restored,
+        ):
             _validate_current_journal(latest, journal)
             if _newer_research_exists(latest, restored):
                 raise ValueError("newer research exists; reconcile it before any restore promotion")
@@ -225,9 +243,10 @@ def stage_restore(
             for table in TRANSIENT_TABLES:
                 restored.execute(f"DELETE FROM {table}")
             # A restore cannot reset the member's accepted generation ledger.
-            usage = _rows(latest, "wb_research_usage")
+            usage = latest.execute("SELECT * FROM wb_research_usage")
             restored.execute("DELETE FROM wb_research_usage")
-            for row in usage:
+            for record in usage:
+                row = dict(record)
                 columns = ",".join(row)
                 restored.execute(
                     f"INSERT INTO wb_research_usage ({columns}) VALUES ({','.join('?' for _ in row)})",
@@ -255,7 +274,7 @@ def stage_restore(
         research.replay_deletions()
         research.prune()
         research.recover_interrupted()
-        with sqlite3.connect(destination) as restored:
+        with closing(sqlite3.connect(destination)) as restored, restored:
             if restored.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("restored database integrity failed")
             if restored.execute("SELECT count(*) FROM wb_auth_sessions").fetchone()[0]:
