@@ -9,6 +9,7 @@ class MetadataOnlyFormatter(logging.Formatter):
     # httpx request URLs, Uvicorn tracebacks and OAuth callback queries are dropped.
     EVENTS = {
         "Workbench request failed (%s)": "request_failed",
+        "Workbench maintenance failed (%s)": "maintenance_failed",
         "Research worker stopped (%s)": "worker_stopped",
         "Research job %s failed (%s)": "generation_failed",
         "Research PDF unavailable (%s); HTML is available": "pdf_unavailable",

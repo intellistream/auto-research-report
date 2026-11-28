@@ -6,7 +6,7 @@ import os
 import shutil
 import sqlite3
 import stat
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from time import time
 
 from fastapi import FastAPI, Request
@@ -58,6 +58,11 @@ def _prepare_directory(config):
                 raise ValueError("workbench data directory belongs to another deployment")
             connection.execute("INSERT OR IGNORE INTO wb_runtime_meta VALUES (?, ?)", (key, value))
     config.database.chmod(0o600)
+    journal = config.revocation_dir / "research-deletions.jsonl"
+    descriptor = os.open(
+        journal, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600
+    )
+    os.close(descriptor)
 
 
 def _live_query(query, *, days, progress):
@@ -106,6 +111,7 @@ def _services(config, auth_config, github, query, pdf_renderer, clock):
             study_retention_seconds=config.study_days * 86400,
             max_active_jobs=config.global_active_limit,
             deletion_journal=config.revocation_dir / "research-deletions.jsonl",
+            audit_retention_seconds=config.audit_days * 86400,
         ),
         clock=clock,
     )
@@ -120,6 +126,31 @@ def _services(config, auth_config, github, query, pdf_renderer, clock):
         model_identity=_model_identity,
     )
     return auth, research, worker, service
+
+
+def _maintenance(config, store, clock):
+    store.prune()
+    now = clock()
+    retention = config.audit_days * 86400
+    with sqlite3.connect(config.database) as connection:
+        for table in ("wb_auth_oauth", "wb_auth_invitations", "wb_auth_notices"):
+            connection.execute(f"DELETE FROM {table} WHERE expires_at<=?", (now,))
+        connection.execute("DELETE FROM wb_auth_audit WHERE created_at<=?", (now - retention,))
+        connection.execute(
+            "DELETE FROM wb_auth_sessions WHERE expires_at<=? OR (revoked_at IS NOT NULL AND revoked_at<=?)",
+            (now - retention, now - retention),
+        )
+
+
+async def _maintenance_loop(application, config, store, clock):
+    while True:
+        await asyncio.sleep(300)
+        try:
+            await asyncio.to_thread(_maintenance, config, store, clock)
+            application.state.maintenance_failed = False
+        except Exception as exc:
+            application.state.maintenance_failed = True
+            LOG.error("Workbench maintenance failed (%s)", type(exc).__name__)
 
 
 def create_app(
@@ -157,10 +188,18 @@ def create_app(
             application.include_router(research.router)
             if static is not None:
                 application.mount("/", static, name="workbench-static")
+            _maintenance(config, store, clock)
+            application.state.maintenance_failed = False
             worker.start()
+            maintenance_task = asyncio.create_task(
+                _maintenance_loop(application, config, store, clock)
+            )
             try:
                 yield
             finally:
+                maintenance_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await maintenance_task
                 await asyncio.to_thread(worker.stop)
                 application.state.workbench_auth = None
                 application.state.research_worker = None
@@ -212,8 +251,14 @@ def create_app(
         ):
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
         try:
-            with sqlite3.connect(config.database, timeout=1) as connection:
-                connection.execute("SELECT 1").fetchone()
+            with sqlite3.connect(
+                config.database.as_uri() + "?mode=rw", uri=True, timeout=1
+            ) as connection:
+                marker = connection.execute(
+                    "SELECT value FROM wb_runtime_meta WHERE key='audience'"
+                ).fetchone()
+                if marker != ("private-workbench",):
+                    raise sqlite3.OperationalError("invalid database role")
         except sqlite3.Error:
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
         return {"status": "ready", "service": "private-research-workbench"}
@@ -228,6 +273,7 @@ def create_app(
         )
         if generation and (
             config.maintenance
+            or getattr(application.state, "maintenance_failed", False)
             or not getattr(application.state, "research_worker", None)
             or not application.state.research_worker.ready()
             or shutil.disk_usage(config.data_dir).free < config.minimum_free_bytes

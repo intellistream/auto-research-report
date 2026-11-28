@@ -37,6 +37,7 @@ class WorkbenchConfig:
     global_active_limit: int = 10
     minimum_free_bytes: int = 256 * 1024 * 1024
     maintenance: bool = False
+    audit_days: int = 90
 
     def __post_init__(self):
         parsed = urlsplit(self.origin)
@@ -78,6 +79,7 @@ class WorkbenchConfig:
             ("study_days", 1, 3650),
             ("global_active_limit", 1, 10000),
             ("minimum_free_bytes", 0, 10**15),
+            ("audit_days", 1, 3650),
         ):
             object.__setattr__(self, name, integer(getattr(self, name), name, lo, hi))
 
@@ -116,6 +118,7 @@ class WorkbenchConfig:
                 10**15,
             ),
             maintenance=flags["WORKBENCH_MAINTENANCE"],
+            audit_days=integer(env.get("WORKBENCH_AUDIT_DAYS", "90"), "audit_days", 1, 3650),
         )
 
 
