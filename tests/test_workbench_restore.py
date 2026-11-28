@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("sage_vllm_daily.workbench.auth", reason="Requires T01 PR #84")
-pytest.importorskip("sage_vllm_daily.workbench.research", reason="Requires T02 PR #85")
+pytest.importorskip("sage_vllm_daily.workbench.auth.service", reason="Requires T01 PR #84")
+pytest.importorskip("sage_vllm_daily.workbench.research.storage", reason="Requires T02 PR #85")
 from fastapi.testclient import TestClient
 from workbench_acceptance_support import (
     ORIGIN,

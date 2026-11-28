@@ -39,7 +39,7 @@ def test_check_mode_validates_complete_config_without_opening_database_or_echoin
     import subprocess
     import sys
 
-    pytest.importorskip("sage_vllm_daily.workbench.auth", reason="Requires T01 PR #84")
+    pytest.importorskip("sage_vllm_daily.workbench.auth.service", reason="Requires T01 PR #84")
     web = tmp_path / "web"
     web.mkdir()
     content = b"<html>controlled artifact</html>"
