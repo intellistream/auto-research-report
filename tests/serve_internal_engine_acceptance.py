@@ -1,6 +1,8 @@
 """Explicit loopback-only controlled engine for cross-service acceptance; not production."""
 
 import argparse
+import hashlib
+import json
 import os
 import stat
 import sys
@@ -46,12 +48,9 @@ def main():
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--token-file", required=True, type=Path)
     parser.add_argument("--port", type=int, default=18780)
+    parser.add_argument("--resume-isolated", action="store_true")
     args = parser.parse_args()
-    if (
-        not args.state_dir.is_absolute()
-        or args.state_dir.exists()
-        or not 1024 <= args.port <= 65535
-    ):
+    if not args.state_dir.is_absolute() or not 1024 <= args.port <= 65535:
         parser.error("new explicit isolated state directory and loopback port required")
     if (
         not args.token_file.is_absolute()
@@ -62,6 +61,20 @@ def main():
     if stat.S_IMODE(args.token_file.stat().st_mode) & 0o077:
         parser.error("token file must be mode 0600")
     token = args.token_file.read_text().strip()
+    marker = args.state_dir / "controlled-engine.json"
+    fingerprint = hashlib.sha256(token.encode()).hexdigest()
+    if args.resume_isolated:
+        if not marker.is_file() or json.loads(marker.read_text()) != {
+            "testOnly": True,
+            "tokenHash": fingerprint,
+        }:
+            parser.error("only a matching controlled engine may resume")
+    else:
+        if args.state_dir.exists():
+            parser.error("use a new isolated state directory")
+        args.state_dir.mkdir(mode=0o700, parents=True)
+        marker.write_text(json.dumps({"testOnly": True, "tokenHash": fingerprint}))
+        marker.chmod(0o600)
 
     def query(text, *, days, progress):
         progress("synthesizing")
