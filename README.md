@@ -1,4 +1,6 @@
-\n## 网站与内部研究执行
+# Auto Research Report
+
+## 网站与内部研究执行
 
 v4.0网站的GitHub登录、准入、个人用量和研究/报告权限由
 [auto-research-report-website](https://github.com/intellistream/auto-research-report-website)
@@ -6,8 +8,6 @@ v4.0网站的GitHub登录、准入、个人用量和研究/报告权限由
 不保存网站白名单、GitHub会话或个人额度。运行方式见
 [内部研究执行服务](docs/internal-research-engine.md)。此调整不迁移或替换日报流水线；
 不要把旧匿名topics API作为网站鉴权后的回退入口。
-
-# Auto Research Report
 
 基于 SAGE 编排，按北京时间自然日追踪 vLLM、vLLM Ascend 当天合入的 PR 及指定 arXiv 查询的新论文，生成十一章推理性能优化日报。每条入稿 PR 或论文分「问题、优化方法、效果与边界」三段，首章按当天入稿内容归纳主要工程主题。
 
