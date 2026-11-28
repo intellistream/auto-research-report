@@ -7,7 +7,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -19,6 +19,17 @@ from sage_vllm_daily.workbench.app import create_app
 from sage_vllm_daily.workbench.auth import AuthConfig
 from sage_vllm_daily.workbench.config import WorkbenchConfig
 from sage_vllm_daily.workbench.logging import log_configuration
+
+
+class BrowserAuthConfig(AuthConfig):
+    """Keep concurrent local preview ports from replacing each other's cookies."""
+
+    @property
+    def cookie_prefix(self):
+        port = urlsplit(self.workbench_origin).port
+        if not self.development_http or port is None:
+            raise ValueError("browser acceptance cookies require an explicit loopback HTTP port")
+        return f"workbench_acceptance_{port}_"
 
 
 def main():
@@ -43,7 +54,7 @@ def main():
     config = WorkbenchConfig(
         origin, args.state_dir, web_dir=args.web_dir, allow_loopback_http=True, minimum_free_bytes=0
     )
-    auth = AuthConfig(
+    auth = BrowserAuthConfig(
         origin,
         "controlled-browser-client",
         "controlled-browser-secret",

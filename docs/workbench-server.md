@@ -217,3 +217,14 @@ harness taking a new state directory and reviewed web artifact. It offers
 clearly labeled controlled A/B/M identities and is never a production login
 setting. Stop it after QA. Browser/HTTP test success does not certify real
 GitHub OAuth, a fixed public HTTPS origin or production cutover.
+
+
+### Concurrent local acceptance previews
+
+The local-only browser harness uses port-specific cookie names. Browsers scope
+cookies by host, not TCP port; using the same names in several preview ports
+can otherwise replace a live session or consume another preview's login notice.
+Keep each preview's explicit origin, immutable web artifact and isolated state
+directory together. Existing pre-isolation previews may still conflict with
+each other; a new harness process has its own names without changing or
+deleting their state. This test configuration is not imported by production.
