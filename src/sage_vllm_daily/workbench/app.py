@@ -7,7 +7,6 @@ import shutil
 import sqlite3
 import stat
 from contextlib import asynccontextmanager, closing, suppress
-from datetime import datetime, timezone
 from time import time
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -17,6 +16,7 @@ from starlette.exceptions import HTTPException
 
 from sage_vllm_daily.topics.jobs import InstanceLock, ResearchWorker
 
+from .admin import audit_page, with_member_logins
 from .config import WorkbenchConfig, authentication_config
 from .security import RequestBoundary, error_response
 from .web import WorkbenchStaticFiles
@@ -105,10 +105,20 @@ def _services(config, auth_config, github, query, pdf_renderer, clock):
     from .auth import AuthService, AuthStore, require_admin, require_member
     from .research import ResearchConfig, ResearchService, ResearchStore
 
+    class AdminDisplayResearchStore(ResearchStore):
+        # The research module still owns authorization, ordering, timing and accounting.
+        def admin_queue(self, user, *, limit=20, offset=0):
+            payload = super().admin_queue(user, limit=limit, offset=offset)
+            return with_member_logins(config.database, payload, "jobs")
+
+        def admin_usage(self, user, *, day=None):
+            payload = super().admin_usage(user, day=day)
+            return with_member_logins(config.database, payload, "usage")
+
     auth_store = AuthStore(config.database, clock=clock)
     auth = AuthService(auth_config, auth_store, github=github)
     auth.initialize()
-    research = ResearchStore(
+    research = AdminDisplayResearchStore(
         config.database,
         member_resolver=auth_store.require_active_member,
         config=ResearchConfig(
@@ -299,34 +309,7 @@ def create_app(
         limit: int = Query(default=50, ge=1, le=100),
         offset: int = Query(default=0, ge=0, le=1000000),
     ):
-        with closing(sqlite3.connect(config.database)) as connection, connection:
-            connection.row_factory = sqlite3.Row
-            rows = connection.execute(
-                """SELECT event_id AS id, actor_user_id AS userId, action,
-                   NULL AS studyId,NULL AS jobId,created_at AS at,result
-                   FROM wb_auth_audit
-                   UNION ALL
-                   SELECT 'research:' || sequence,actor_user_id,action,
-                   study_id,job_id,at,result FROM wb_research_audit
-                   ORDER BY at DESC,id LIMIT ? OFFSET ?""",
-                (limit, offset),
-            ).fetchall()
-            total = connection.execute(
-                "SELECT (SELECT COUNT(*) FROM wb_auth_audit) + (SELECT COUNT(*) FROM wb_research_audit)"
-            ).fetchone()[0]
-        return {
-            "events": [
-                {
-                    **{k: row[k] for k in ("id", "userId", "action", "studyId", "jobId", "result")},
-                    "createdAt": datetime.fromtimestamp(row["at"], timezone.utc)
-                    .isoformat()
-                    .replace("+00:00", "Z"),
-                }
-                for row in rows
-            ],
-            "total": total,
-            "next_offset": offset + limit if offset + limit < total else None,
-        }
+        return audit_page(config.database, limit=limit, offset=offset)
 
     @application.get("/research", include_in_schema=False)
     async def research_page():
