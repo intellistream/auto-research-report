@@ -8,7 +8,7 @@
 
 ## 图中位置
 
-[生产日报](../../../README.md#v20-生产日报算子架构)通过 `run --collect` 或 `run --collection` 进入 `SearchEvents`，由它产出 `PreparedInput` 批次。`run --input` 走[兼容快照链](../../architecture.md#兼容快照链的算子接线)，由 `SnapshotSource → SelectDailyEvents` 准备输入。
+[生产日报](../../../README.md#v30-生产日报算子架构)通过 `run --collect` 或 `run --collection` 进入 `SearchEvents`，由它产出 `PreparedInput` 批次。`run --input` 走[兼容快照链](../../architecture.md#兼容快照链的算子接线)，由 `SnapshotSource → SelectDailyEvents` 准备输入。
 
 | 接入方式 | 输入 | 下游 |
 | --- | --- | --- |
