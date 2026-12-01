@@ -36,6 +36,48 @@ flowchart TB
 
 `SearchEvents.prepare_collection()` 在 GitHub 日报采集前生成取材计划。`run --collection` 从已有采集包开始；采集完成后的 `SearchEvents` 按 PR 聚合并确定合入版本，同时把有明确 `vN` 版本的 arXiv 首次提交投影为论文分析单元。卡片审查使用下文的 SAGE 反馈边。`--direct-reader-writing` 在 `SaveRun` 后从卡片和版本化归档起草三栏，并核对实际显示的文字，随后组装章节、首章和 Word。组稿的状态与发前复核方式见[启动与发布指南](daily-report-v2.0.md)。
 
+## 智能查询处理架构
+
+核对日期：2026-12-01，对照 main `0fdf0d9` 的 `topics/api.py`、`topics/jobs.py`、`topics/query.py` 与 `topics/storage.py`。图展示新查询任务的生成路径；组内命中可复用报告时可直接返回已有任务。
+
+```mermaid
+%%{init: {"flowchart": {"rankSpacing": 24, "nodeSpacing": 24, "padding": 10}}}%%
+flowchart TB
+    Query["关键词与时间范围<br/>POST /api/research/jobs"]
+    Queue["持久入队与领取任务<br/>ResearchStore.enqueue · ResearchWorker"]
+    Search["关键词规划与并行检索<br/>_search_terms · _collect"]
+    Draft["逐 PR 筛选、三段总结与研究缺口<br/>_draft · _synthesize"]
+    Review["引用检查与独立审稿<br/>validate_citations · _review"]
+    Supplement["缺证时定向补查<br/>_supplement · _collect"]
+    Revise["根据审稿意见修订<br/>_draft(previous, issues)"]
+    Report["保留已核对内容、来源与局限<br/>_publish_supported · _assemble_report"]
+    Render["渲染 HTML 与可选中文 PDF<br/>html_report · render_pdf"]
+    Save["保存报告与完成状态<br/>ResearchStore.complete"]
+
+    Query --> Queue --> Search --> Draft --> Review
+    Search -. 初稿前材料不足时有界补查 .-> Search
+    Review -->|实质缺证且有剩余额度| Supplement
+    Supplement --> Revise
+    Review -->|其他修订问题| Revise
+    Revise -. 最多修订一次后复审 .-> Review
+    Review -->|通过或保留已核对部分| Report
+    Search -. 模型不可用时保留材料 .-> Report
+    Report --> Render --> Save
+
+    classDef arrSource fill:#eff6ff,stroke:#60a5fa,color:#1e3a8a
+    classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e
+    classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46
+    class Query,Queue arrSource
+    class Search,Draft,Review,Supplement,Revise arrAgent
+    class Render,Save arrSink
+```
+
+智能查询由 [`topics/`](../src/sage_vllm_daily/topics/) 中的 API、持久任务队列和工作流函数驱动。初稿前补查与审稿后补查共用最多两轮额度，审稿后最多修订一次。报告完成保存与审稿通过分别记录；来源或模型不完整时保留材料和局限说明。
+
+任务先由 `ResearchStore.enqueue()` 写入持久队列，`ResearchWorker` 领取后执行 `run_query()`。`_collect()` 并行检索 arXiv 和两个 GitHub 仓库，合并去重后进入逐 PR 筛选、三段写作与研究缺口归纳。`_review()` 检查引用并独立核对结论，实质证据缺口使用剩余补查额度，随后至多修订并复审一次。`_publish_supported()` 保留获得支持的内容，`_assemble_report()` 补齐来源、覆盖与局限；工作线程完成 HTML 和可选 PDF 渲染后，才通过 `ResearchStore.complete()` 在同一事务中保存报告与完成状态。PDF 失败仍保留 HTML 和 JSON。
+
+[查询功能与本地运行](research-query-api.md) · [服务器与持久化](research-query-server.md)
+
 ## 协作实现布局
 
 目录与依赖规则见[项目结构](contributing/project-layout.md)。`workflow/` 仅保留旧协议导入兼容；协议模型在 `contracts/research.py` 与 `contracts/improvement.py`，调试和导出工具在 `devtools/`。

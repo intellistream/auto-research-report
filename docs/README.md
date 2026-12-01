@@ -4,6 +4,8 @@
 
 生成日报请从 [v2.0 安装、运行与交付指南](daily-report-v2.0.md)开始。
 
+按主题查询近期 PR、论文与研究缺口，见[研究查询 API 与页面接入](research-query-api.md)；两部分的处理节点见[生产日报架构](architecture.md#v20-生产日报流程)和[智能查询处理架构](architecture.md#智能查询处理架构)。
+
 查阅当前主干和网站的交付范围、各项未完成验收及三组分工，见[项目基线与验收入口](project-baseline.md)。
 
 先用[项目目录与依赖边界](contributing/project-layout.md)定位代码、规范导入路径和兼容入口。
