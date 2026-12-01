@@ -2,7 +2,7 @@
 
 基于 [SAGE](https://github.com/RIDE-Lab/SAGE) 的推理性能研究报告工具。支持按日生成 vLLM / vLLM-Ascend 优化日报，也支持围绕自定义主题检索近期 PR 和 arXiv 论文，整理相关进展与待验证的研究缺口。分析、补查、审查和写作保留来源与运行记录，报告交付前仍需人工复核。
 
-[日报网站](https://lab.sage.org.ai/auto-research-report-website/) · [研究查询 API](docs/research-query-api.md) · [开发文档](docs/README.md) · [项目现状与验收入口](docs/project-baseline.md)
+[日报网站](https://workbench.sage.org.ai/) · [研究查询 API](docs/research-query-api.md) · [开发文档](docs/README.md) · [项目现状与验收入口](docs/project-baseline.md)
 
 ## 算子架构
 
