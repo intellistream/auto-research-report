@@ -1,4 +1,4 @@
-# Auto Research Report
+# Auto Research Report v3.0
 
 基于 [SAGE](https://github.com/RIDE-Lab/SAGE) 的推理性能研究报告工具。支持按日生成 vLLM / vLLM-Ascend 优化日报，也支持围绕自定义主题检索近期 PR 和 arXiv 论文，整理相关进展与待验证的研究缺口。分析、补查、审查和写作保留来源与运行记录，报告交付前仍需人工复核。
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ## 快速开始
 
-以下命令使用最新 `main`。需要 Python 3.11 或以上，CI 覆盖 Python 3.11 / 3.13、Linux / Windows；不需要 GPU 或 NPU。复现历史发布版请使用 [v2.0 标签](https://github.com/intellistream/auto-research-report/releases/tag/v2.0)和[对应安装指南](docs/daily-report-v2.0.md)。
+以下命令面向当前 **v3.0**，使用最新 `main`。需要 Python 3.11 或以上，CI 覆盖 Python 3.11 / 3.13、Linux / Windows；不需要 GPU 或 NPU。复现历史发布版请使用 [v2.0 标签](https://github.com/intellistream/auto-research-report/releases/tag/v2.0)和[对应安装指南](docs/daily-report-v2.0.md)。
 
 ```powershell
 git clone --branch main https://github.com/intellistream/auto-research-report.git
