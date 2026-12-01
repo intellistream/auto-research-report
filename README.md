@@ -1,40 +1,14 @@
-# Auto Research Report
+# Auto Research Report v3.0
 
-基于 SAGE 编排，按北京时间自然日追踪 vLLM、vLLM Ascend 当天合入的 PR 及指定 arXiv 查询的新论文，生成十一章推理性能优化日报。每条入稿 PR 或论文分「问题、优化方法、效果与边界」三段，首章按当天入稿内容归纳主要工程主题。
+基于 [SAGE](https://github.com/RIDE-Lab/SAGE) 的推理性能研究报告工具。支持按日生成 vLLM / vLLM-Ascend 优化日报，也支持围绕自定义主题检索近期 PR 和 arXiv 论文，整理相关进展与待验证的研究缺口。分析、补查、审查和写作保留来源与运行记录，报告交付前仍需人工复核。
 
-[v2.0 发布版](https://github.com/intellistream/auto-research-report/releases/tag/v2.0) · [安装与运行指南](docs/daily-report-v2.0.md) · [开发文档](docs/README.md)
+[日报网站](https://lab.sage.org.ai/auto-research-report-website/) · [研究查询 API](docs/research-query-api.md) · [开发文档](docs/README.md) · [项目现状与验收入口](docs/project-baseline.md)
 
-[项目现状、分工与验收入口](docs/project-baseline.md)
+## 算子架构
 
-需要按主题查询论文、近期 PR 和研究缺口，可使用[研究查询页面与 API](docs/research-query-api.md)。
+<a id="v30-生产日报算子架构"></a>
 
-## 快速开始
-
-按[安装指南](docs/daily-report-v2.0.md#安装)检出 `v2.0`，用 Python 3.11–3.13 创建虚拟环境并安装 `.[report]`。在运行终端配置 `GITHUB_TOKEN` 和 `OPENCODE_GO_API_KEY`。下面的生产配置使用 OpenCode Go 付费版 DeepSeek V4.1 Flash，关闭思考模式。
-
-当前开发分支的分析、补查、审查、三栏写作和组稿均默认使用 `deepseek-v4.1-flash`；省略 `--backend` 时读取 `SAGE_DAILY_BACKEND`，未设置则选择 `opencode-go`。如果终端留有旧后端设置，请改为 `opencode-go`，或使用下面命令中的显式参数。
-
-在项目目录运行以下 PowerShell 命令，把日期改为北京时间已经结束的一天。
-
-```powershell
-$reportDate = '2026-10-22'
-$runRoot = "outputs/daily-$reportDate-$(Get-Date -Format 'yyyyMMdd-HHmmssfff')"
-& .\.venv\Scripts\sage-daily.exe run --collect --date $reportDate `
-    --repository vllm-project/vllm --repository vllm-project/vllm-ascend `
-    --backend opencode-go --daily-report --direct-reader-writing --one-event-per-work `
-    --screen-input-policy editorial-v2 --shortlist-high-value --recheck-archived-evidence `
-    --search-plan-directory "$runRoot/plan" --collection-root "$runRoot/collections" --output $runRoot
-```
-
-有往期定稿时，加 `--screen-history history.json` 识别重复报道和新增贡献。已有采集归档或卡片时，可从相应阶段续跑。详见[完整运行与交付步骤](docs/daily-report-v2.0.md)。
-
-## 查看并交付日报
-
-从终端打印的 `Word draft` 路径打开 `daily-report/report.docx`。同目录保存 Markdown、记录出稿状态的 `manifest.json` 和逐项记录候选去向的 `candidate-outcomes.json`。
-
-发送前核对首章是否覆盖当天重点、是否漏选重要 PR，以及正文关键数字对应的版本、指标和测试条件。若运行状态为 `partial_draft`，先根据清单和诊断处理缺项。
-
-## v2.0 生产日报算子架构
+### 日报生成算子架构
 
 ```mermaid
 %%{init: {"flowchart": {"rankSpacing": 28, "nodeSpacing": 28, "padding": 10}}}%%
@@ -68,15 +42,183 @@ flowchart TB
 
 [筛选配置与历史索引](docs/operators/input/search-events.md) · [架构与数据契约](docs/architecture.md) · [日报组稿接口](docs/daily-report-assembly.md)
 
-## 开发与维护
+### 智能查询处理架构
 
-在已激活的虚拟环境中安装 `.[dev,report]` 后，可用合成输入离线试跑，无需模型或 GitHub 密钥。
+```mermaid
+%%{init: {"flowchart": {"rankSpacing": 24, "nodeSpacing": 24, "padding": 10}}}%%
+flowchart TB
+    Query["关键词与时间范围<br/>POST /api/research/jobs"]
+    Queue["持久入队与领取任务<br/>ResearchStore.enqueue · ResearchWorker"]
+    Search["关键词规划与并行检索<br/>_search_terms · _collect"]
+    Draft["逐 PR 筛选、三段总结与研究缺口<br/>_draft · _synthesize"]
+    Review["引用检查与独立审稿<br/>validate_citations · _review"]
+    Supplement["缺证时定向补查<br/>_supplement · _collect"]
+    Revise["根据审稿意见修订<br/>_draft(previous, issues)"]
+    Report["保留已核对内容、来源与局限<br/>_publish_supported · _assemble_report"]
+    Render["渲染 HTML 与可选中文 PDF<br/>html_report · render_pdf"]
+    Save["保存报告与完成状态<br/>ResearchStore.complete"]
+
+    Query --> Queue --> Search --> Draft --> Review
+    Search -. 初稿前材料不足时有界补查 .-> Search
+    Review -->|实质缺证且有剩余额度| Supplement
+    Supplement --> Revise
+    Review -->|其他修订问题| Revise
+    Revise -. 最多修订一次后复审 .-> Review
+    Review -->|通过或保留已核对部分| Report
+    Search -. 模型不可用时保留材料 .-> Report
+    Report --> Render --> Save
+
+    classDef arrSource fill:#eff6ff,stroke:#60a5fa,color:#1e3a8a
+    classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e
+    classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46
+    class Query,Queue arrSource
+    class Search,Draft,Review,Supplement,Revise arrAgent
+    class Render,Save arrSink
+```
+
+智能查询由 [`topics/`](src/sage_vllm_daily/topics/) 中的 API、持久任务队列和工作流函数驱动。初稿前补查与审稿后补查共用最多两轮额度，审稿后最多修订一次。报告完成保存与审稿通过分别记录；来源或模型不完整时保留材料和局限说明。
+
+## 快速开始
+
+以下命令面向当前 **v3.0**，使用最新 `main`。需要 Python 3.11 或以上，CI 覆盖 Python 3.11 / 3.13、Linux / Windows；不需要 GPU 或 NPU。复现历史发布版请使用 [v2.0 标签](https://github.com/intellistream/auto-research-report/releases/tag/v2.0)和[对应安装指南](docs/daily-report-v2.0.md)。
+
+```powershell
+git clone --branch main https://github.com/intellistream/auto-research-report.git
+Set-Location auto-research-report
+python -m venv .venv
+& .\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[report,api]"
+```
+
+Linux / macOS 激活虚拟环境使用 `source .venv/bin/activate`。Linux 生成中文图和报告需安装 Noto CJK 字体，例如 Debian / Ubuntu 的 `fonts-noto-cjk`。私有仓库需先配置 GitHub 访问权限。
+
+先用合成数据离线试跑，无需密钥、不调用模型：
 
 ```powershell
 sage-daily demo --date 2026-10-24
 ```
 
-[开发文档索引](docs/README.md) · [算子接口手册](docs/operators/README.md) · [协作与检查清单](CONTRIBUTING.md)
+### 模型与凭据
+
+在当前终端通过环境变量配置 `GITHUB_TOKEN` 和 `OPENCODE_GO_API_KEY`。CLI 不自动读取 `.env`，[`.env.example`](.env.example)仅用于说明配置项。
+
+日报默认使用 OpenCode Go 付费版 `deepseek-v4.1-flash`，关闭思考模式。省略 `--backend` 时读取 `SAGE_DAILY_BACKEND`，未设置则选择 `opencode-go`；下面显式指定后端。也可选择 `longcat`，使用独立的 `LONGCAT_API_KEY`，详见 [LongCat 配置](docs/longcat.md)。
+
+## 日报生成
+
+### 功能
+
+日报按北京时间自然日追踪 vLLM、vLLM-Ascend 当天合入的 PR，以及指定查询下当天首次提交的 arXiv 论文，支持纯 PR、纯论文和混合输入。每条入稿内容按「问题、优化方法、效果与边界」组织，十一章报告的首章根据实际入稿内容归纳当天重点。
+
+系统先筛选候选并归档取材，再逐卡分析与审查。需要返工的卡片经过定向补查、修订和复审；无法确认的内容保留待核状态。候选去向、版本身份、来源证据和审查记录可供追溯。
+
+### 使用方法
+
+在项目目录运行以下 PowerShell 命令，把日期改为北京时间已经结束的一天。
+
+```powershell
+$reportDate = '2026-11-30'
+$runRoot = "outputs/daily-$reportDate-$(Get-Date -Format 'yyyyMMdd-HHmmssfff')"
+sage-daily run --collect --date $reportDate `
+    --repository vllm-project/vllm --repository vllm-project/vllm-ascend `
+    --backend opencode-go --daily-report --direct-reader-writing --one-event-per-work `
+    --screen-input-policy editorial-v2 --shortlist-high-value --recheck-archived-evidence `
+    --search-plan-directory "$runRoot/plan" --collection-root "$runRoot/collections" --output $runRoot
+```
+
+在上面的命令中加 `--arxiv-inference`，可同时采集预设推理性能主题的论文。只生成论文日报可使用：
+
+```powershell
+sage-daily run --collect --date $reportDate --arxiv-inference `
+    --backend opencode-go --daily-report --direct-reader-writing `
+    --collection-root "$runRoot/papers/collections" --output "$runRoot/papers"
+```
+
+自定义论文检索可用 `--query` 或 `--keyword` 替换 `--arxiv-inference`，三种入口不能混用。论文使用固定版本来源；历史日报不会把无法归属于当日截止时间的新版本当作当日证据。见[论文接入与验收记录](docs/integration/arxiv-production-acceptance.md)。
+
+有往期定稿时，加 `--screen-history history.json` 识别重复报道和新增贡献。已有材料时可按阶段复用：
+
+| 参数 / 命令 | 用途 |
+| --- | --- |
+| `run --reuse-collection PATH` | 复用已有或中断采集包中成功取得的 GitHub 响应 |
+| `run --collection PATH` | 从已验证的采集归档重新进入分析链 |
+| `run --analysis-checkpoint PATH` | 复用来源与配置匹配的首次分析 |
+| `assemble-report --source-collection PATH --reader-checkpoint PATH` | 配合 `--input cards.jsonl`，从卡片和同批来源归档继续组稿与核对 |
+
+完整参数、历史索引和续跑命令见[运行与交付指南](docs/daily-report-v2.0.md)、[SearchEvents 接口](docs/operators/input/search-events.md)及[组稿接口](docs/daily-report-assembly.md)。
+
+### 查看与交付
+
+从终端打印的 `Word draft` 路径打开 `daily-report/report.docx`。同目录保存 `report.md`、`report.json`、优化位置图、记录出稿状态的 `manifest.json` 和逐项记录候选去向的 `candidate-outcomes.json`；来源归档和分析、审查记录保存在相应运行目录。
+
+发送前核对当天重点是否漏选，正文数字对应的版本、指标、比较对象和测试条件是否准确，并检查 Word 实际分页。`completed_program_checks` 表示程序检查通过；`complete_with_pending`、`partial_draft` 或 `no_cards` 需结合清单与诊断核对待处理项或空结果。程序检查、模型核对、人工审批与发布分别记录。
+
+## 智能查询
+
+### 功能
+
+输入研究关键词和 7–365 天范围，查询两仓近期 PR 与 arXiv 论文。系统逐条判断 PR 的相关性，为直接相关的变更生成「问题、优化方法、效果与边界」三段总结，再结合相关论文提出待验证的研究缺口。
+
+智能查询围绕指定主题追踪近期创建、更新、关闭或合入的 PR。报告支持 HTML、JSON 和可选中文 PDF；组内模式保留查询历史、运行阶段及审稿回执。
+
+### 启动与调用 API
+
+在已安装依赖的虚拟环境中，显式选择模型后启动 API 服务：
+
+```powershell
+$env:RESEARCH_MODEL_BACKEND = 'opencode-go'
+python -m uvicorn sage_vllm_daily.topics.api:app --host 127.0.0.1 --port 8765
+```
+
+服务沿用启动终端中的 `OPENCODE_GO_API_KEY`；`GITHUB_TOKEN` 用于提高检索配额。打开 [本地 API 文档](http://127.0.0.1:8765/docs)，或另开一个 PowerShell 终端提交查询：
+
+```powershell
+$job = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8765/api/research/jobs' `
+    -ContentType 'application/json' -Body '{"query":"KV cache","days":30}'
+```
+
+接口返回任务 ID。在提交查询的终端执行下面的命令查看进度，可重复查询直到 `status` 为 `complete` 或 `failed`。完成后返回的 `report` 字段提供 HTML、JSON 和可用的 PDF 地址，`reviewStatus` 单独记录审稿结果。
+
+```powershell
+Invoke-RestMethod -Uri ("http://127.0.0.1:8765/api/research/jobs/{0}" -f $job.id)
+```
+
+### 使用查询页面
+
+查询页面位于独立的 [auto-research-report-website](https://github.com/intellistream/auto-research-report-website) 仓库。另开终端，在该网站仓库根目录运行：
+
+```powershell
+npm ci
+$env:RESEARCH_API_PROXY = 'http://127.0.0.1:8765'
+npm run dev -- --host 127.0.0.1 --port 5178
+```
+
+打开 [本地查询页面](http://127.0.0.1:5178/#/research)，输入主题和时间范围，提交后查看进度并下载报告。服务端保留模型密钥，前端通过代理调用 API。
+
+### 输出与运行边界
+
+组内模式支持持久任务、历史记录和已通过审稿报告的一小时复用，服务使用单个 Uvicorn worker。公开部署使用独立数据库，并关闭组内历史、删除和共享缓存。详见[查询 API 与前端接入](docs/research-query-api.md)和[服务器部署说明](docs/research-query-server.md)。
+
+研究查询使用有数量上限的 PR 描述摘录、论文摘要和元数据，检索、来源或审稿不完整时会保留局限说明。研究缺口是基于本次材料提出的待验证问题。中文 PDF 依赖可用字体，生成失败时仍可提供 HTML 和 JSON。
+
+## 开发与维护
+
+安装全部开发依赖后，在仓库根目录执行检查。测试与默认演示使用离线样例和模拟响应，不需要个人密钥。
+
+```powershell
+python -m pip install -e ".[dev,report,api]"
+python -m pytest
+ruff check .
+ruff format --check .
+python examples/operators/run_examples.py --all
+sage-daily demo --date 2026-10-24
+```
+
+代码主要位于 `src/sage_vllm_daily/`：`orchestration/` 组装 SAGE 流程，`operators/` 实现处理节点，`contracts/` 定义阶段数据，`retrieval/` 采集与归档，`daily_report/` 组稿导出，`topics/` 提供研究查询服务。前端及日报网站部署在独立网站仓库维护。
+
+当前仍需持续验收全候选覆盖、成稿保真、独立日期端到端运行及发布恢复。具体证据、责任和待交付项见[项目基线](docs/project-baseline.md)。
+
+[开发文档索引](docs/README.md) · [算子接口手册](docs/operators/README.md) · [阶段契约](docs/contracts/stages.md) · [离线调试](docs/offline-debugging.md) · [协作与检查清单](CONTRIBUTING.md)
 
 ### 当前算子图
 
