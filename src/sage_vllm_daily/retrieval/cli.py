@@ -34,6 +34,11 @@ def add_commands(commands):
     window.add_argument("--date", type=date.fromisoformat)
     window.add_argument("--start", type=datetime.fromisoformat)
     window.add_argument("--config", type=Path)
+    window.add_argument(
+        "--resume-collection",
+        type=Path,
+        help="Recover the original failed announcement source, keeping GitHub selection fixed",
+    )
     collect.add_argument("--end", type=datetime.fromisoformat)
     collect.add_argument("--timezone", choices=["UTC", "Asia/Shanghai"], default="Asia/Shanghai")
     collect.add_argument("--source", action="append", choices=list(SOURCE_TYPES))
@@ -189,20 +194,44 @@ def run_command(args):
                 + (f" ({outcomes})" if outcomes else "")
             )
             return 0 if bundle.status == "complete" else 2
-        request = collection_request(args)
-        if not 1 <= args.page_size <= 2000:
-            raise ValueError("--page-size must be between 1 and 2000")
-        cache_dir = args.cache_dir
-        if cache_dir is None and any(source.source_type == "arxiv" for source in request.sources):
-            cache_dir = args.output / ".cache" / "arxiv"
-        path = run_collection(
-            request,
-            args.output,
-            cache_dir=cache_dir,
-            cache_ttl_seconds=args.cache_ttl,
-            offline=args.offline_cache,
-            page_size=args.page_size,
-        )
+        if args.resume_collection:
+            if (
+                args.end
+                or args.source
+                or args.repository
+                or args.archive_pull_files
+                or args.keyword
+                or args.query
+                or args.arxiv_inference
+                or args.category
+                or args.performance_candidates is not None
+                or args.cache_dir is not None
+                or args.cache_ttl != 3600.0
+                or args.offline_cache
+                or args.page_size != 100
+                or any(getattr(args, key) is not None for key in Budget.model_fields)
+            ):
+                raise ValueError("Collection recovery cannot override the original request")
+            from sage_vllm_daily.retrieval.recovery import recover_collection
+
+            path = recover_collection(args.resume_collection, args.output)
+        else:
+            request = collection_request(args)
+            if not 1 <= args.page_size <= 2000:
+                raise ValueError("--page-size must be between 1 and 2000")
+            cache_dir = args.cache_dir
+            if cache_dir is None and any(
+                source.source_type == "arxiv" for source in request.sources
+            ):
+                cache_dir = args.output / ".cache" / "arxiv"
+            path = run_collection(
+                request,
+                args.output,
+                cache_dir=cache_dir,
+                cache_ttl_seconds=args.cache_ttl,
+                offline=args.offline_cache,
+                page_size=args.page_size,
+            )
         manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
         from sage_vllm_daily.retrieval.contracts import CollectionBundle
         from sage_vllm_daily.retrieval.status import collection_status_text

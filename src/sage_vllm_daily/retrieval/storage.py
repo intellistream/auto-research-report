@@ -104,7 +104,7 @@ def save_collection(bundle: CollectionBundle, staging: Path, destination: Path) 
     files = {
         path.relative_to(staging).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(staging.rglob("*"))
-        if path.is_file() and path.name != "manifest.json"
+        if path.is_file() and path != staging / "manifest.json"
     }
     manifest = dict(
         schema_version=bundle.schema_version,
@@ -136,6 +136,13 @@ def save_collection(bundle: CollectionBundle, staging: Path, destination: Path) 
         },
         review_status="needs_review",
     )
+    recovery = staging / "collection-recovery.json"
+    if recovery.is_file():
+        receipt = json.loads(recovery.read_bytes())
+        manifest["source_recovery"] = {
+            "schema_version": receipt["schema_version"],
+            "parent_manifest_sha256": receipt["parent_manifest_sha256"],
+        }
     (staging / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -159,6 +166,20 @@ def replay_collection(directory: Path) -> CollectionBundle:
     bundle = CollectionBundle.model_validate_json(
         (root / "collection.json").read_text(encoding="utf-8")
     )
+    recovery = root / "collection-recovery.json"
+    if ("source_recovery" in manifest) != recovery.is_file() or recovery.is_file() != (
+        "collection-recovery.json" in manifest["files"]
+    ):
+        raise ValueError("Manifest and collection recovery receipt disagree")
+    if recovery.is_file():
+        from sage_vllm_daily.retrieval.recovery import verify_recovery
+
+        receipt = verify_recovery(root, bundle)
+        if manifest["source_recovery"] != {
+            "schema_version": receipt["schema_version"],
+            "parent_manifest_sha256": receipt["parent_manifest_sha256"],
+        }:
+            raise ValueError("Collection recovery manifest binding differs")
     # The manifest version governs replay; never guess from the archive contents.
     if bundle.schema_version != version:
         raise ValueError("Manifest and collection versions disagree")
