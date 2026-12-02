@@ -453,6 +453,60 @@ def verified_collection(day_root: Path, day: str) -> Path | None:
     return found[0] if found else None
 
 
+def partial_collection(day_root: Path, day: str) -> Path | None:
+    """Route a unique failed-source lineage to native validation, never re-screen it.
+
+    The generator validates the complete archive before any source operation.
+    The controller only selects its same-day immutable lineage leaf.
+    """
+    candidates, superseded = {}, set()
+    for manifest in (day_root / "collections" / day).glob("*/manifest.json"):
+        if manifest.parent.name.endswith(".pending"):
+            continue
+        value = read_json(manifest)
+        if value.get("status") != "partial":
+            continue
+        candidates[digest(manifest)] = manifest.parent.resolve()
+        recovery = value.get("source_recovery")
+        if recovery:
+            superseded.add(recovery["parent_manifest_sha256"])
+    leaves = [path for checksum, path in candidates.items() if checksum not in superseded]
+    if len(leaves) > 1:
+        raise ValueError("Multiple partial source lineages require an explicit operator choice")
+    return leaves[0] if leaves else None
+
+
+def collection_failure(day_root: Path, day: str, started_at: str) -> dict | None:
+    """Keep a new attempt's sealed source failure ahead of absent report errors."""
+    found = []
+    for manifest in (day_root / "collections" / day).glob("*/manifest.json"):
+        value = read_json(manifest)
+        if value.get("status") not in {"partial", "failed"}:
+            continue
+        collection = manifest.with_name("collection.json")
+        if digest(collection) != value.get("files", {}).get("collection.json"):
+            raise ValueError("Failed source collection hash differs")
+        bundle = read_json(collection)
+        if datetime.fromisoformat(bundle["started_at"]) < datetime.fromisoformat(started_at):
+            continue
+        failures = [
+            {key: row.get(key) for key in ("source_type", "scope", "code")}
+            for row in bundle.get("failures", [])
+        ]
+        found.append(
+            {
+                "stage": "collection",
+                "collection": str(manifest.parent.resolve()),
+                "manifest_sha256": digest(manifest),
+                "status": value["status"],
+                "source_errors": failures,
+            }
+        )
+    if len(found) > 1:
+        raise ValueError("Multiple failed collections belong to this attempt")
+    return found[0] if found else None
+
+
 def candidate_paths(output: Path, day: str) -> dict[str, Any]:
     reports = [
         p
@@ -743,7 +797,23 @@ class Scheduler:
                 record.pop("retry_after", None)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 # Delivered reader/placement drafts require source review, not a blind rerun.
-                self._failure(record, str(error), now, review=bool(record.get("candidate")))
+                failure_message = str(error)
+                failure = collection_failure(day_root, day, record["started_at"])
+                if failure is not None:
+                    record["collection_failure"] = failure
+                    if record.get("attempts"):
+                        record["attempts"][-1]["collection_failure"] = failure
+                    summary = ", ".join(
+                        str(row["source_type"]) + ":" + str(row["code"])
+                        for row in failure["source_errors"]
+                    )
+                    failure_message = (
+                        "Source collection incomplete ("
+                        + summary
+                        + "); archive: "
+                        + failure["collection"]
+                    )
+                self._failure(record, failure_message, now, review=bool(record.get("candidate")))
             return
         start_path = job_dir / "started.json"
         started = read_json(start_path) if start_path.is_file() else {}
@@ -866,6 +936,13 @@ class Scheduler:
         ]
         if collection is not None:
             args += ["--collection", str(collection)]
+        elif (parent := partial_collection(day_root, day)) is not None:
+            args += [
+                "--resume-collection",
+                str(parent),
+                "--collection-root",
+                str(day_root / "collections"),
+            ]
         else:
             args += [
                 "--collect",

@@ -113,6 +113,11 @@ def main() -> int:
     source.add_argument("--input", type=Path, help="Standardized snapshot JSON")
     source.add_argument("--collection", type=Path, help="Verified 1.1 collection archive")
     source.add_argument(
+        "--resume-collection",
+        type=Path,
+        help="Recover a sealed partial source archive without rerunning PR selection",
+    )
+    source.add_argument(
         "--collect",
         action="store_true",
         help=(
@@ -303,6 +308,7 @@ def main() -> int:
             args.date,
             args.output,
             collection_path=collection_path,
+            collection_resume=getattr(args, "resume_collection", None),
             collection_request=None if synthetic else collection_request_for_run(args),
             collection_root=getattr(args, "collection_root", Path("collections")),
             screen_performance=(

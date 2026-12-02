@@ -16,6 +16,18 @@ CollectionCheckpoint 当前定义在 [contracts/research.py](../../src/sage_vllm
 
 examples/workflow/CollectionBundle.example.json是status=failed的合成空包。CollectionCheckpoint.example中的路径与哈希是占位值，不能不落盘就传给Receipt声称可用。本手册示例先实际保存，再取得真实manifest哈希；RequireComplete示例的手工complete对象只演示门控，不代表真实采集成功。
 
+### 失败的公告来源恢复
+
+原 `scheduler.py run-once --date D --retry` 在没有完整采集包、但存在唯一同日 partial 谱系时，改走原 `run --resume-collection PARENT`，不再运行 planning、editorial 或 shortlist。下游仍使用原分析、reader、导出和覆盖检查。
+
+当前恢复合同只接受：1.1 归档，GitHub merged/selected-v1 来源完整，announcement arXiv 的所有类别列表均在接收语义页之前失败，且没有成功 arXiv 记录或事件。HTTP 200 的完整原文不等于已接受的语义页。同一 arXiv 来源部分成功、其他来源组合或多条不相接的 partial 谱系会明确拒绝。
+
+恢复先核父 manifest 的全部 SHA、typed graph 和原 GitHub 独立回放，原 request、selected_records、screening_receipts、GitHub 对象及 raw 身份保持相同。当前严格日期/类别 parser 接受的原 HTTP 200 列表通过原 ArxivCache 复用，保留 captured_at，新观察标记 cache/reused_at；只请求缺失的同日、同类别页或固定 v1 元数据。正常零结果不追加检索或回退 first_submission。
+
+输出是新归档，旧归档和 plan 不修改。`recovery-parent/` 原字节保留父 manifest、失败及 raw；子 manifest 包含嵌套父 manifest 的 SHA，并用 `source_recovery` 和 `collection-recovery.json` 绑定父 manifest SHA、原统计及新增真实用量。完整子档须通过原 replay；若仍 partial，则保留失败并阻止后续生成。
+
+底层 collect-only 入口为 `collect --resume-collection PARENT --output NEW_ROOT`，不能同时覆盖原日期、来源或预算。该入口不运行模型；正常定时任务继续使用上述 scheduler 原入口。
+
 ### RetrievalRequest
 
 定义：[RetrievalRequest(Contract)](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/retrieval/contracts.py#L91)。以下保留源码字段、默认值和Field约束；继承字段参照基类。

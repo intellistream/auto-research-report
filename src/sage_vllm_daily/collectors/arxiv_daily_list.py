@@ -130,8 +130,12 @@ def parse_daily_list(body, day, page_number, *, category):
     parser = DailyList()
     parser.feed(body.decode("utf-8"))
     parser.close()
-    stamp = day.strftime("%a, %d %b %Y").replace(", 0", ", ")
     heading = normalized("".join(parser.heading))
+    stamp = day.strftime("%a, %d %b %Y")
+    # Official pages use both "02 Dec" and "2 Dec". Bind either spelling to
+    # the same requested calendar date, then keep the remaining checks exact.
+    if not heading.endswith(" on " + stamp):
+        stamp = stamp.replace(", 0", ", ")
     if not heading.startswith("Catchup results for ") or not heading.endswith(" on " + stamp):
         raise ValueError("Announcement page does not name the exact requested date")
     if category in CATEGORY_NAMES:

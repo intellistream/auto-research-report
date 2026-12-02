@@ -41,6 +41,7 @@ def run_pipeline(
     output_root: Path,
     *,
     collection_path: Path | None = None,
+    collection_resume: Path | None = None,
     collection_request=None,
     collection_root: Path = Path("collections"),
     collector=None,
@@ -134,16 +135,33 @@ def run_pipeline(
         snapshot_path is not None,
         collection_path is not None,
         collection_request is not None,
+        collection_resume is not None,
     ]
     if sum(given) != 1:
         raise ValueError(
-            "Provide exactly one of a snapshot path, a verified collection, or a collection request"
+            "Provide exactly one of a snapshot, collection, collection request, or recovery parent"
         )
     collected = collection_request is not None
     screening = ()
     config = None
     if annotations_path is None and daily_report:
         config = ModelConfig.for_report(backend)
+    if collection_resume is not None:
+        if (
+            not daily_report
+            or synthetic
+            or screen_performance
+            or shortlist_high_value
+            or recheck_archived
+            or recheck_mechanisms_enabled
+            or reuse_collections
+            or search_plan_directory is not None
+            or collector is not None
+        ):
+            raise ValueError("Collection recovery uses only the sealed original source selection")
+        from sage_vllm_daily.retrieval.recovery import recover_collection
+
+        collection_path = recover_collection(collection_resume, collection_root, day=day)
     if collected:
         # A collection can take minutes; never spend it on a run that cannot analyze.
         if annotations_path is None:
@@ -271,6 +289,8 @@ def run_pipeline(
         "source_sha256": source_digest,
         "source_mode": "collected"
         if collected
+        else "source_recovery"
+        if collection_resume is not None
         else "collection"
         if collection is not None
         else "snapshot",
