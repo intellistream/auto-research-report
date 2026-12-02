@@ -84,6 +84,7 @@ def arxiv_source_from_options(keywords, queries, categories, *, inference=False)
         if keywords or queries:
             raise ValueError("--arxiv-inference cannot be combined with --keyword or --query")
         return ArxivSource(
+            date_basis="announcement",
             queries=list(INFERENCE_QUERIES),
             categories=list(categories or INFERENCE_CATEGORIES),
         )

@@ -21,7 +21,7 @@ def project_events(bundle: CollectionBundle, *, include_merged_activity: bool = 
     for source_event in bundle.events:
         if source_event.source_type != "arxiv" or source_event.date_membership != "in_window":
             continue
-        if source_event.event_type not in {"first_submission", "version_update"}:
+        if source_event.event_type not in {"first_submission", "version_update", "publication"}:
             continue
         if source_event.occurred_at is None:
             raise ValueError("arXiv event has no occurrence time")
@@ -44,6 +44,9 @@ def project_events(bundle: CollectionBundle, *, include_merged_activity: bool = 
                 observed_at=record.observed_at,
                 abstract=record.content,
                 provenance="arxiv",
+                date_note=source_event.date_note
+                if source_event.event_type == "publication"
+                else None,
             )
         )
     arxiv_requested = any(source.source_type == "arxiv" for source in bundle.request.sources)

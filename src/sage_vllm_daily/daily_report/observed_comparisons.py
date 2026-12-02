@@ -5,6 +5,7 @@ from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 from typing import NamedTuple
 
+from sage_vllm_daily.operators.search.screen_input import measurement_comparisons
 from sage_vllm_daily.review.rules import extract_numbers
 
 _SENTENCE = re.compile(r"[^。！？；\r\n]+")
@@ -91,6 +92,189 @@ _PAIRED_DURATION = re.compile(
     re.I,
 )
 _DISPLAY_DURATION_UNITS = {"秒": "s", "毫秒": "ms", "微秒": "us"}
+_POSITIVE_MULTIPLIER = re.compile(
+    rf"(?<![\w.])\+\s*(?P<low>{_FACTOR})(?:\s*[x×]?\s*{_BETWEEN}\s*\+?\s*"
+    rf"(?P<high>{_FACTOR}))?\s*[x×](?![A-Za-z])",
+    re.I,
+)
+_DISPLAY_MULTIPLIER = re.compile(
+    rf"(?:达到|达到了|为|是|提升|提高|增加|增长|增至|快)[^，。；！？\r\n\d]{{0,24}}"
+    rf"(?P<low>{_FACTOR})(?:\s*{_BETWEEN}\s*(?P<high>{_FACTOR}))?\s*倍"
+)
+_MULTIPLIER_METRIC = re.compile(
+    r"(?P<tpot>\b(?:TPOT|time per output token)\b(?:\s+latency)?|每(?:个)?(?:输出)?词元(?:的)?耗时)"
+    r"|(?P<ttft>\b(?:TTFT|time to first token)\b|首(?:字|词元)(?:等待|延迟|时延)(?:时间)?)"
+    r"|(?P<throughput>\b(?:throughput|QPS)\b|吞吐(?:量|率)?)"
+    r"|(?P<latency>\blatency\b|延迟|时延)",
+    re.I,
+)
+_MULTIPLIER_UNCERTAIN = re.compile(
+    r"口径(?:不明|待核|有歧义)|含义(?:不明|待核)|无法确定|不能确定|未作换算"
+)
+_MULTIPLIER_BEFORE = re.compile(r"\b(?:baseline|before|main|stock|old|control)\b", re.I)
+_MULTIPLIER_AFTER = re.compile(r"\b(?:after|new|this PR|optimized|candidate|patched)\b", re.I)
+
+
+def _multiplier_metric(text, start, end):
+    left = max((text.rfind(mark, 0, start) for mark in "\n。；;!?"), default=-1) + 1
+    right = min(
+        (position for mark in "\n。；;!?" if (position := text.find(mark, end)) >= 0),
+        default=len(text),
+    )
+    matches = list(_MULTIPLIER_METRIC.finditer(text, max(left, start - 80), min(right, end + 80)))
+    if not matches:
+        return None
+    nearest = min(matches, key=lambda match: max(start - match.end(), match.start() - end, 0))
+    if nearest.lastgroup == "throughput":
+        prefix = text[max(left, nearest.start() - 30) : nearest.start()]
+        for scope, pattern in (
+            ("e2e", r"(?:\be2e|end.to.end|端到端)[ -]*(?:token |词元)?$"),
+            ("output", r"(?:\boutput|\bgeneration|\bgenerated|输出|生成)[ -]*(?:token |词元)?$"),
+            ("total", r"(?:\btotal|总|合计)[ -]*(?:token |词元)?$"),
+            ("request", r"(?:\brequest|请求)[ -]*(?:处理)?$"),
+            ("gpu", r"(?:per.GPU|单卡|每卡|每张卡)[ -]*(?:token |词元)?$"),
+        ):
+            if re.search(pattern, prefix, re.I):
+                return scope + "_throughput"
+        if nearest[0].casefold() == "qps":
+            return "request_throughput"
+    return nearest.lastgroup
+
+
+def _same_multiplier_metric(first, second):
+    return first == second or (
+        first is not None
+        and second is not None
+        and "throughput" in {first, second}
+        and first.endswith("throughput")
+        and second.endswith("throughput")
+    )
+
+
+def _raw_multiplier_pair(first, second):
+    before, after = extract_numbers(first.strip()), extract_numbers(second.strip())
+    if len(before) != 1 or len(after) != 1:
+        return None
+    a, b = before[0], after[0]
+    if a.unit != b.unit or a.unit in {"%", "x", "倍"} or a.value <= 0 or b.value <= 0:
+        return None
+    return b.value / a.value
+
+
+def _paired_multiplier_factors(sources, metric):
+    for source in sources:
+        for comparison in measurement_comparisons(source, 0):
+            text = comparison["text"].replace("*", "").replace("`", "")
+            if comparison["kind"] == "table":
+                rows = [
+                    [cell.strip() for cell in line.strip().strip("|").split("|")]
+                    for line in text.splitlines()
+                ]
+                header, data = rows[0], rows[2:]
+                before = [i for i, cell in enumerate(header) if _MULTIPLIER_BEFORE.search(cell)]
+                after = [i for i, cell in enumerate(header) if _MULTIPLIER_AFTER.search(cell)]
+                if len(before) == len(after) == 1:
+                    for row in data:
+                        if len(row) == len(header) and _same_multiplier_metric(
+                            metric, _multiplier_metric(row[0], 0, len(row[0]))
+                        ):
+                            if factor := _raw_multiplier_pair(row[before[0]], row[after[0]]):
+                                yield factor
+                elif (
+                    len(data) == 2
+                    and _MULTIPLIER_BEFORE.search(data[0][0])
+                    and _MULTIPLIER_AFTER.search(data[1][0])
+                ):
+                    for i, label in enumerate(header[1:], 1):
+                        if len(data[0]) == len(data[1]) == len(header) and _same_multiplier_metric(
+                            metric, _multiplier_metric(label, 0, len(label))
+                        ):
+                            if factor := _raw_multiplier_pair(data[0][i], data[1][i]):
+                                yield factor
+            else:
+                # Absolute readings, attached to this metric, are distinct from x/% summaries.
+                readings = [
+                    value
+                    for value in comparison["values"]
+                    if value["unit"].casefold() not in {"x", "×", "%", "％", "倍"}
+                    and _same_multiplier_metric(
+                        metric, _multiplier_metric(source, value["start"], value["end"])
+                    )
+                ]
+                if len(readings) == 2 and re.search(
+                    r"\bfrom\b|\bbaseline\b|\bbefore\b", text, re.I
+                ):
+                    if factor := _raw_multiplier_pair(
+                        readings[0]["number"] + readings[0]["unit"],
+                        readings[1]["number"] + readings[1]["unit"],
+                    ):
+                        yield factor
+
+
+def _ambiguous_positive_multipliers(display, catalog):
+    sources = tuple(row["quote"] for row in catalog.values())
+    for claim in _DISPLAY_MULTIPLIER.finditer(display):
+        left = (
+            max((display.rfind(mark, 0, claim.start()) for mark in "。；;！？\n"), default=-1) + 1
+        )
+        right = min(
+            (
+                position
+                for mark in "。；;！？\n"
+                if (position := display.find(mark, claim.end())) >= 0
+            ),
+            default=len(display),
+        )
+        clause = display[left:right]
+        if _MULTIPLIER_UNCERTAIN.search(clause):
+            continue
+        metric = _multiplier_metric(display, claim.start(), claim.end())
+        if metric is None:
+            continue
+        low, high = _factor_range(claim)
+        ambiguous = []
+        ambiguous_metrics = set()
+        for row in catalog.values():
+            source = row["quote"].replace("*", "")
+            for match in _POSITIVE_MULTIPLIER.finditer(source):
+                source_low, source_high = _factor_range(match)
+                source_metric = _multiplier_metric(source, match.start(), match.end())
+                if _same_multiplier_metric(metric, source_metric) and any(
+                    source_low + offset <= low <= high <= source_high + offset for offset in (0, 1)
+                ):
+                    ambiguous.append(row)
+                    ambiguous_metrics.add(
+                        metric if source_metric == "throughput" else source_metric
+                    )
+                    break
+        if not ambiguous:
+            continue
+        if all(
+            all(
+                any(
+                    value.quantize(
+                        Decimal(1).scaleb(target.as_tuple().exponent), rounding=ROUND_HALF_UP
+                    )
+                    == target
+                    for value in _paired_multiplier_factors(sources, paired_metric)
+                )
+                for target in {low, high}
+            )
+            for paired_metric in ambiguous_metrics
+        ):
+            continue
+        yield ObservationIssue(
+            "原文的正号倍数（+…x）未说明是增幅还是相对原值，且没有同一指标的成对原始读数支持。"
+            "不要确定换算成原来的几倍；保留无歧义的实测指标，或明确标出口径待核。",
+            ambiguous,
+        )
+
+
+def ambiguous_positive_multiplier(display, sources):
+    """Return a targeted repair note without choosing an interpretation of +Nx."""
+    catalog = {str(i): {"quote": source} for i, source in enumerate(sources)}
+    issue = next(_ambiguous_positive_multipliers(display, catalog), None)
+    return issue.note if issue else None
 
 
 class ObservationIssue(NamedTuple):
@@ -339,4 +523,5 @@ def observed_comparison_issues(display, catalog):
         *_awake_comparisons(display, catalog),
         *_paired_score_scope(display, catalog),
         *_request_timing_scope(display, catalog),
+        *_ambiguous_positive_multipliers(display, catalog),
     ]

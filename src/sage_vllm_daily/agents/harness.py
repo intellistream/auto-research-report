@@ -77,6 +77,7 @@ class _InvalidFinalJSON(HarnessError):
     def __init__(self):
         super().__init__("Model output failed JSON or protocol validation")
         self.trace_index: int | None = None
+        self.message: dict | None = None
 
 
 class _OutputTruncated(HarnessError):
@@ -327,6 +328,9 @@ class LLMClient:
     ):
         self.config = config
         self._opencode_session = uuid4().hex if config.provider == "opencode-go" else None
+        self._kimi_reasoning = bool(self._opencode_session) and config.model.startswith("kimi-")
+        if self._kimi_reasoning and config.reasoning_effort not in (None, "high", "max"):
+            raise ValueError("Kimi reasoning effort must be high or max")
         self._key = personal_api_key(config) if api_key is None else api_key
         if not self._key:
             raise ValueError("API key is missing")
@@ -419,7 +423,11 @@ class LLMClient:
             payload["thinking"] = {"type": "enabled" if self.config.thinking else "disabled"}
             payload["temperature"] = 1.0 if self.config.thinking else 0.7
         elif self._opencode_session:
-            payload["reasoning_effort"] = "high" if self.config.thinking else "none"
+            if self._kimi_reasoning:
+                payload["reasoning_effort"] = self.config.reasoning_effort or "high"
+                del payload["temperature"], payload["top_p"]
+            else:
+                payload["reasoning_effort"] = "high" if self.config.thinking else "none"
         else:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
@@ -438,7 +446,9 @@ class LLMClient:
             "Authorization": "Bearer " + self._key,
             "User-Agent": "sage-vllm-daily/0.1",
         }
-        opencode_usage = {}
+        opencode_usage = (
+            {"reasoning_effort": payload["reasoning_effort"]} if self._opencode_session else {}
+        )
         if self._opencode_session:
             headers["x-opencode-session"] = self._opencode_session
         invalid_json_error = None
@@ -516,6 +526,9 @@ class LLMClient:
             model = reported_model or model
             choice = data["choices"][0]
             message = choice["message"]
+            reasoning_content = message.get("reasoning_content") if self._kimi_reasoning else None
+            if reasoning_content is not None and not isinstance(reasoning_content, str):
+                raise ValueError("Invalid reasoning content")
             calls = message.get("tool_calls")
             if calls:
                 if not tools or choice.get("finish_reason") != "tool_calls":
@@ -566,18 +579,28 @@ class LLMClient:
                     except ValueError:
                         status = "invalid_json"
                         invalid_json_error = _InvalidFinalJSON()
+                        if reasoning_content is not None:
+                            invalid_json_error.message = {
+                                "role": "assistant",
+                                "content": content,
+                                "reasoning_content": reasoning_content,
+                            }
                         raise invalid_json_error from None
                     if self.trace.contains_secret(parsed):
                         raise HarnessError(
                             "Model response contains a credential; output was discarded"
                         )
                 message = {"role": "assistant", "content": content}
+            if reasoning_content is not None:
+                message["reasoning_content"] = reasoning_content
             budget.check()
             status = "ok"
         except BudgetExceeded:
             status = "budget_exceeded"
             raise
-        except httpx.HTTPError:
+        except httpx.HTTPError as error:
+            if self._opencode_session:
+                opencode_usage["transport_error"] = type(error).__name__
             try:
                 budget.check()
             except BudgetExceeded:
@@ -586,7 +609,9 @@ class LLMClient:
             raise HarnessError(
                 "Model transport failed; retry the run after checking connectivity"
             ) from None
-        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
+            if self._opencode_session:
+                opencode_usage["protocol_error"] = type(error).__name__
             raise HarnessError("Model output failed JSON or protocol validation") from None
         finally:
             index = self.trace.record(
@@ -658,6 +683,8 @@ class AgentHarness:
                     "Model output failed schema validation after bounded retries",
                     details=details,
                 ) from None
+            if "reasoning_content" in response.message:
+                messages.append(response.message)
             messages.append(
                 {
                     "role": "user",
@@ -703,7 +730,10 @@ class AgentHarness:
             raise HarnessError(str(error)) from None
         assert error.trace_index is not None
         self.trace.status(error.trace_index, "invalid_json_retry")
-        # Keep existing evidence, but never put the invalid response back into context.
+        # Kimi requires the original assistant reasoning on continued turns.
+        # Other providers retain only evidence, never the invalid response.
+        if error.message is not None:
+            messages.append(error.message)
         messages.append(
             {
                 "role": "user",

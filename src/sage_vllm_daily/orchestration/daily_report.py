@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -105,6 +106,8 @@ def run_daily_report(
         "checks": {},
         "timings_seconds": {},
     }
+    if release_id := os.getenv("SAGE_DAILY_MODEL_RELEASE"):
+        manifest["model_release"] = release_id
     started = time.monotonic()
     stage_started = started
     responses = {"schema_version": "daily-report-responses/0.3", "groups": {}, "summary": ""}
@@ -217,6 +220,7 @@ def run_daily_report(
                 EvidenceCard,
                 EvidenceCardV2,
                 card_paper,
+                card_pull_request,
                 is_paper_source,
             )
 
@@ -447,6 +451,29 @@ def run_daily_report(
                 warning = f"初始分析失败 {len(failures)} 项；仅覆盖本次输入材料，不代表全量更新，仍需人工审核。"
                 batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, warning]))
         from sage_vllm_daily.daily_report.titles import prepare_batch
+
+        if prepare_models := getattr(generator, "prepare", None):
+            stage("model_routing")
+            # Keep arXiv writing on Flash and reserve priority slots for visible PRs.
+            # Typed JSON already delivers prose, so it needs synthesis only.
+            visible_ids = {card.card_id for card in adapt_cards(batch)}
+            candidates = (
+                [
+                    raw_card
+                    for original, raw_card in zip(originals, values, strict=True)
+                    if original.card_id in visible_ids and card_pull_request(original) is not None
+                ]
+                if input_path.suffix == ".jsonl"
+                else []
+            )
+            prepare_models(candidates)
+            write_json(
+                output / "model-routing.json",
+                {
+                    "priority_plan": generator.priority_plan,
+                    "requests": generator.routes,
+                },
+            )
 
         reader_audit_sources = {}
         unresolved_locations = set()
@@ -1279,6 +1306,15 @@ def run_daily_report(
         manifest["elapsed_seconds"] = round(now - started, 6)
         if hasattr(generator, "client"):
             generator.client.trace.write_jsonl(output / "model.trace.jsonl")
+        if hasattr(generator, "priority_plan"):
+            write_json(
+                output / "model-routing.json",
+                {
+                    "policy": "flash-kimi",
+                    "priority_plan": generator.priority_plan,
+                    "requests": generator.routes,
+                },
+            )
         manifest["artifacts"] = {
             p.name: hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(output.iterdir())

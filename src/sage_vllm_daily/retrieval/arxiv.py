@@ -70,6 +70,18 @@ def collect_arxiv_source(
     offline: bool = False,
 ):
     """Run every planned query for this session; never raises CollectionError."""
+    if session.source.date_basis == "announcement":
+        from sage_vllm_daily.retrieval.arxiv_announcements import collect_announcements
+
+        return collect_announcements(
+            session,
+            client=client,
+            now=now,
+            sleep=sleep,
+            cache_dir=cache_dir,
+            cache_ttl_seconds=cache_ttl_seconds,
+            offline=offline,
+        )
     own_client = client is None
     http_client = client or httpx.Client()
     cache = (

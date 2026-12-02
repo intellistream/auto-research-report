@@ -333,10 +333,23 @@
         "event_type": {
           "enum": [
             "first_submission",
-            "version_update"
+            "version_update",
+            "publication"
           ],
           "title": "Event Type",
           "type": "string"
+        },
+        "date_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Note"
         },
         "occurred_at": {
           "format": "date-time",

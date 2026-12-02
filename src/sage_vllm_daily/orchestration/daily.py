@@ -47,6 +47,8 @@ def run_pipeline(
     annotations_path: Path | None = None,
     synthetic: bool = False,
     backend: str | None = None,
+    model_policy: str = "flash-kimi",
+    model_state_dir: Path | None = None,
     max_events: int = 20,
     one_event_per_work: bool = False,
     continue_analysis_failures: bool = False,
@@ -382,8 +384,7 @@ def run_pipeline(
         from contextlib import ExitStack
         from dataclasses import replace
 
-        from sage_vllm_daily.agents.harness import LLMClient, RoleConfig
-        from sage_vllm_daily.daily_report.generation import ModelGenerator
+        from sage_vllm_daily.daily_report.model_setup import report_generator
         from sage_vllm_daily.orchestration.daily_report import run_daily_report, write_json
 
         analysis_failures = json.loads(
@@ -424,10 +425,12 @@ def run_pipeline(
                     report_config = replace(
                         config or ModelConfig.for_report(backend), max_tokens=8192
                     )
-                    client = stack.enter_context(
-                        LLMClient(report_config, roles={"research": RoleConfig(temperature=0)})
+                    generator = report_generator(
+                        stack,
+                        report_config,
+                        policy=model_policy,
+                        state_dir=model_state_dir,
                     )
-                    generator = ModelGenerator(client)
                 run_daily_report(
                     destination / "cards.jsonl",
                     destination / "daily-report",

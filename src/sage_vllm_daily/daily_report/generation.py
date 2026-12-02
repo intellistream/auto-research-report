@@ -102,6 +102,9 @@ class ModelGenerator:
         self.reader_summary_review = None
         self.source_bound_overview = False
 
+    def _request_client(self, prompt, payload, identity, role):
+        return self.client
+
     def _generate(self, prompt, payload, identity, *, require_json, correction="", role="research"):
         template = (
             "summary_day_structured"
@@ -109,8 +112,9 @@ class ModelGenerator:
             else prompt
         )
         system = (Path(__file__).parent / (template + ".md")).read_text(encoding="utf-8")
+        client = self._request_client(prompt, payload, identity, role)
         try:
-            response = self.client.complete(
+            response = client.complete(
                 role,
                 [
                     {"role": "system", "content": system + correction},
@@ -125,7 +129,7 @@ class ModelGenerator:
                     identity,
                     max_tokens=1000000,
                     max_tool_calls=0,
-                    max_seconds=self.client.config.timeout_seconds,
+                    max_seconds=client.config.timeout_seconds,
                 ),
                 require_json=require_json,
             )

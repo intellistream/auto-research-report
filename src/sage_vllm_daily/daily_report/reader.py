@@ -15,6 +15,7 @@ from sage_vllm_daily.daily_report.environment_scope import (
 )
 from sage_vllm_daily.daily_report.measurement_hints import table_measurement_hints
 from sage_vllm_daily.daily_report.observed_comparisons import (
+    ambiguous_positive_multiplier,
     ambiguous_speedup_direction,
     repair_speedup_direction,
 )
@@ -429,6 +430,8 @@ def reader_field_issue(key, text, sources):
     if any(float(ratio) > 1 for ratio in _INCREASE_AS_DECREASE.findall(text)):
         return "核对倍数和增减方向。原耗时与新耗时的比值不能写成新耗时是原来的倍数。"
     sources = tuple(sources)
+    if issue := ambiguous_positive_multiplier(text, sources):
+        return issue
     if _EXPERT_PADDING.search(text):
         if not any(_EXPERT_PADDING.search(source) for source in sources):
             return "原文不支持专家填充区这一改动对象。按来源描述实际涉及的组件。"
