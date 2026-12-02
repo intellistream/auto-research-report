@@ -111,6 +111,12 @@ def replay_arxiv(bundle, root, context=None) -> ReconstructedSource:
     if len(sources) != 1:
         raise ValueError("Replay requires exactly one arXiv source")
     source = sources[0]
+    if source.date_basis == "announcement" and any(
+        q.source_type == "arxiv" for q in bundle.queries
+    ):
+        from sage_vllm_daily.retrieval.arxiv_announcements import replay_announcements
+
+        return replay_announcements(bundle, root, context)
     window = bundle.request.window
     budget = bundle.request.budget
     raws = [r for r in bundle.raw_responses if r.source_type == "arxiv"]

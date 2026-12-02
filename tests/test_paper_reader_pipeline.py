@@ -428,6 +428,11 @@ def test_mixed_reader_delivers_verified_pr_with_failed_paper_pending(
     }
 
     class MixedGenerator(PaperGenerator):
+        def prepare(self, candidates):
+            assert [candidate["event"]["event_id"] for candidate in candidates] == [pr.card_id]
+            self.priority_plan = {}
+            self.routes = []
+
         def plan_reader_evidence(self, card_id, sources):
             if mode == "protocol":
                 raise ReaderReviewProtocol("reader_evidence_unanchored_number")

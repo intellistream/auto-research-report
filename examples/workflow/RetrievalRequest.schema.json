@@ -3,6 +3,15 @@
     "ArxivSource": {
       "additionalProperties": false,
       "properties": {
+        "date_basis": {
+          "default": "first_submission",
+          "enum": [
+            "first_submission",
+            "announcement"
+          ],
+          "title": "Date Basis",
+          "type": "string"
+        },
         "source_type": {
           "const": "arxiv",
           "default": "arxiv",

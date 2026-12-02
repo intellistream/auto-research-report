@@ -224,7 +224,8 @@ class PaperEvent(Contract):
     version: NonEmptyText | None = None
     title: NonEmptyText
     url: HttpUrl
-    event_type: Literal["first_submission", "version_update"]
+    event_type: Literal["first_submission", "version_update", "publication"]
+    date_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
     occurred_at: AwareDatetime
     observed_at: AwareDatetime
     abstract: NonEmptyText

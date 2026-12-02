@@ -112,7 +112,11 @@ def save_collection(bundle: CollectionBundle, staging: Path, destination: Path) 
         status=bundle.status,
         api_version=SOURCE_PROTOCOLS["github"],
         source_protocols={
-            source.source_type: SOURCE_PROTOCOLS[source.source_type]
+            source.source_type: (
+                "arxiv-daily-announcement-v1"
+                if source.source_type == "arxiv" and source.date_basis == "announcement"
+                else SOURCE_PROTOCOLS[source.source_type]
+            )
             for source in bundle.request.sources
         },
         files=files,

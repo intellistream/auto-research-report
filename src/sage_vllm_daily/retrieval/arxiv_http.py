@@ -137,6 +137,12 @@ class ArxivHTTP:
         self.now, self.sleep = now, sleep
         self.minimum_interval = minimum_interval
 
+    body_format = "atom"
+    invalid_body_code = "invalid_atom"
+
+    def validate_body(self, body):
+        parse_arxiv_feed(body)
+
     def url_for(self, query, offset) -> str:
         return canonical_url(query.expression, query.page_size, offset)
 
@@ -144,7 +150,7 @@ class ArxivHTTP:
         if self.cache is None:
             return None
         hit = self.cache.lookup(self.cache.key(url))
-        if hit is None:
+        if hit is None or hit.get("url") != url:
             return None
         body = hit["body"]
         if len(body) > self.ledger.remaining_bytes():
@@ -156,7 +162,7 @@ class ArxivHTTP:
             status=200,
             headers=hit.get("headers", {}),
             body=body,
-            body_format="atom",
+            body_format=self.body_format,
             query_id=query.query_id,
             page_offset=offset,
             origin="cache",
@@ -191,10 +197,9 @@ class ArxivHTTP:
             )
             request = self.client.build_request(
                 "GET",
-                API_URL,
-                params=query_params(query, offset),
+                url,
                 headers={
-                    "Accept": "application/atom+xml",
+                    "Accept": "application/atom+xml" if self.body_format == "atom" else "text/html",
                     "User-Agent": "auto-research-report/0.1 (arxiv collection)",
                 },
                 timeout=min(self.request.retry.timeout_seconds, self.ledger.remaining_seconds()),
@@ -235,7 +240,7 @@ class ArxivHTTP:
                 headers={k: v for k, v in headers.items() if k.lower() in SAVED_HEADERS},
                 body=body,
                 error=error or (None if status == 200 else f"http_{status}"),
-                body_format="atom",
+                body_format=self.body_format,
                 query_id=query.query_id,
                 page_offset=offset,
                 retry_index=attempt,
@@ -244,10 +249,10 @@ class ArxivHTTP:
                 raise CollectionError(error, raw.response_id)
             if error is None and status == 200:
                 try:
-                    parse_arxiv_feed(body)
+                    self.validate_body(body)
                 except ValueError:
                     # Malformed XML is archived but never cached.
-                    raise CollectionError("invalid_atom", raw.response_id) from None
+                    raise CollectionError(self.invalid_body_code, raw.response_id) from None
                 return body, raw
             code = error or f"http_{status}"
             retryable = error == "transport_error" or status in RETRYABLE_STATUS

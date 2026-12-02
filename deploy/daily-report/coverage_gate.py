@@ -1,0 +1,893 @@
+"""Reconcile confirmed candidates separately from the selected report scope.
+
+This gate never changes native outcomes, counts, screening decisions or QA.
+Call validate_coverage_files on the full run archive, not a three-file web bundle.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+
+class CoverageError(ValueError):
+    pass
+
+
+def _require(condition, message):
+    if not condition:
+        raise CoverageError(message)
+
+
+def _sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _canonical(repository, number):
+    _require(
+        isinstance(repository, str) and re.fullmatch(r"[^/:\s]+/[^/:\s]+", repository),
+        "Invalid candidate repository",
+    )
+    _require(type(number) is int and number > 0, "Invalid candidate PR number")
+    return f"github:pull:{repository}:{number}"
+
+
+def candidate_identity(candidate):
+    identity = _canonical(candidate.get("repository"), candidate.get("pr_number"))
+    _require(
+        candidate.get("event_id") in (None, identity),
+        "Candidate event_id contradicts its repository/number",
+    )
+    return identity
+
+
+def _unique(values, label):
+    _require(len(values) == len(set(values)), "Duplicate " + label)
+    return set(values)
+
+
+def _decision(value):
+    # Collection reuse rebinds archive-local response IDs. Quote/range/hash and
+    # source field must remain exact; verify the sealed receipt's new ID below.
+    return {
+        "status": value.get("status"),
+        "reason": value.get("reason"),
+        "input_sha256": value.get("input_sha256"),
+        "outcome": value.get("outcome", "judged"),
+        "citations": [
+            {key: item for key, item in citation.items() if key != "response_id"}
+            for citation in value.get("citations", [])
+        ],
+    }
+
+
+def _time(value):
+    _require(isinstance(value, str), "Missing candidate date evidence")
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    _require(result.utcoffset() is not None, "Candidate date must include a timezone")
+    return result
+
+
+def _pointer(value, pointer):
+    _require(
+        isinstance(pointer, str) and pointer.startswith("/"),
+        "Citation needs an original JSON pointer",
+    )
+    for part in pointer[1:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        value = value[int(part)] if isinstance(value, list) else value[part]
+    return value
+
+
+def _citations(citations, identity, ledger_row, raw_by_id, source_responses):
+    _require(
+        isinstance(citations, list) and bool(citations), "Excluded candidate has no source citation"
+    )
+    for citation in citations:
+        quote, start, end = citation.get("quote"), citation.get("start"), citation.get("end")
+        _require(
+            isinstance(quote, str)
+            and bool(quote)
+            and type(start) is int
+            and type(end) is int
+            and 0 <= start <= end
+            and end - start == len(quote)
+            and citation.get("sha256") == _sha(quote.encode()),
+            "Invalid exclusion quote/range/hash",
+        )
+        response_id = citation.get("response_id")
+        _require(
+            response_id in raw_by_id and response_id in source_responses,
+            "Exclusion citation has no archived response",
+        )
+        raw = raw_by_id[response_id]
+        _require(
+            raw.get("status_code") == 200 and not raw.get("error"),
+            "Exclusion cites a failed response",
+        )
+        path = urlsplit(raw["url"]).path
+        repo, number = ledger_row["repository"], ledger_row["number"]
+        own_pull = f"/repos/{repo}/pulls/{number}"
+        pointer = citation.get("source_field")
+        data = source_responses[response_id]
+        if response_id in ledger_row.get("index_response_ids", []) and path == "/search/issues":
+            match = re.match(r"^/items/(\d+)(?:/|$)", pointer or "")
+            _require(match is not None, "Search citation is not bound to a candidate item")
+            item = data["items"][int(match[1])]
+            _require(
+                item.get("number") == number
+                and urlsplit(item.get("html_url", "")).path == f"/{repo}/pull/{number}",
+                "Search citation belongs to another PR",
+            )
+        else:
+            _require(
+                path in (own_pull, own_pull + "/files"), "Exclusion citation belongs to another PR"
+            )
+        text = _pointer(data, pointer)
+        _require(
+            isinstance(text, str) and text[start:end] == quote,
+            "Exclusion quote does not match its archived source",
+        )
+
+
+def validate_candidate_coverage(
+    manifest, report_ids, outcomes, collection, ledger, plan, *, source_responses=None
+):
+    """Pure reconciliation; source_responses maps raw response IDs to verified JSON."""
+    source_responses = source_responses or {}
+    _require(
+        collection.get("status") == "complete" and not collection.get("failures"),
+        "Collection is incomplete or has failures",
+    )
+    _require(
+        ledger.get("discovery_complete") is True
+        and not ledger.get("budget_truncated")
+        and not ledger.get("unreadable_responses"),
+        "Candidate ledger discovery is incomplete",
+    )
+    rows = ledger.get("entries", [])
+    ledger_ids = [_canonical(row.get("repository"), row.get("number")) for row in rows]
+    _unique(ledger_ids, "ledger identity")
+    _require(
+        all(row.get("record_id") == identity for row, identity in zip(rows, ledger_ids)),
+        "Ledger record_id contradicts its repository/number",
+    )
+    by_id = dict(zip(ledger_ids, rows))
+    confirmed = {
+        identity for identity, row in by_id.items() if row.get("date_state") == "confirmed_in"
+    }
+    window = collection["request"]["window"]
+    start, end = _time(window["start"]), _time(window["end_exclusive"])
+    _require(
+        start < end
+        and all(
+            start <= _time(by_id[identity].get("detail_merged_at")) < end for identity in confirmed
+        ),
+        "Confirmed ledger date is outside its collection window",
+    )
+    retained = {
+        identity for identity in confirmed if by_id[identity].get("disposition") == "retained"
+    }
+    screened = {
+        identity for identity in confirmed if by_id[identity].get("disposition") == "screened_out"
+    }
+    _require(
+        confirmed == retained | screened and not retained & screened,
+        "Confirmed candidate has an unresolved ledger disposition",
+    )
+    outcome_ids = [candidate_identity(row["candidate"]) for row in outcomes]
+    _require(
+        _unique(outcome_ids, "outcome identity") == confirmed,
+        "Outcomes must cover every confirmed ledger candidate exactly once",
+    )
+    _require(
+        all(row.get("status") in {"included", "excluded"} for row in outcomes),
+        "Pending or unknown outcome remains",
+    )
+    included = {
+        identity for identity, row in zip(outcome_ids, outcomes) if row["status"] == "included"
+    }
+    excluded = set(outcome_ids) - included
+    records = collection.get("records", [])
+    record_ids = [row["record_id"] for row in records]
+    actual = _unique(list(report_ids), "report identity")
+    decisions = plan.get("decisions", {})
+    _require(
+        isinstance(decisions, dict) and set(decisions) <= set(by_id),
+        "Shortlist contains an unknown candidate",
+    )
+    selected = {identity for identity, row in decisions.items() if row.get("status") == "selected"}
+    _require(
+        actual
+        == included
+        == _unique(record_ids, "collection record identity")
+        == selected
+        == retained,
+        "Report, included outcomes, collection records, final shortlist and retained ledger differ",
+    )
+    _require(
+        excluded == screened and not excluded & selected,
+        "Excluded candidates are unknown or selected work was excluded",
+    )
+    receipts, requested = {}, []
+    for source in collection["request"]["sources"]:
+        if source.get("source_type") != "github":
+            continue
+        requested.extend(source.get("selected_records", []))
+        for receipt in source.get("screening_receipts", []):
+            identity = receipt["record_id"]
+            _require(
+                identity not in receipts and identity in by_id,
+                "Duplicate or unknown screening receipt",
+            )
+            receipts[identity] = receipt
+    _require(
+        _unique(requested, "selected request identity") == included,
+        "Collection request selects a different report scope",
+    )
+    _require(set(receipts) == set(by_id), "Screening receipts do not cover the complete ledger")
+    raw_by_id = {raw["response_id"]: raw for raw in collection.get("raw_responses", [])}
+    _require(
+        len(raw_by_id) == len(collection.get("raw_responses", [])),
+        "Duplicate raw response identity",
+    )
+    kinds = Counter()
+    exclusions = []
+    for identity, outcome in zip(outcome_ids, outcomes):
+        candidate, receipt = outcome["candidate"], receipts[identity]
+        _require(
+            candidate.get("screening")
+            == (receipt.get("verdict") if receipt.get("outcome") == "judged" else "uncertain"),
+            "Outcome screening verdict differs from the archived receipt",
+        )
+        shortlist = receipt.get("shortlist")
+        decision = decisions.get(identity)
+        if shortlist is not None:
+            _require(
+                isinstance(decision, dict) and _decision(shortlist) == _decision(decision),
+                "Final shortlist differs from the sealed collection receipt",
+            )
+        else:
+            _require(decision is None, "Unplanned screening exclusion gained a shortlist decision")
+        if identity in included:
+            _require(
+                shortlist is not None
+                and shortlist.get("status") == "selected"
+                and not candidate.get("exclusion_reason"),
+                "Included candidate is not finally selected",
+            )
+            continue
+        _require(
+            receipt.get("outcome") == "judged"
+            and receipt.get("policy_version") == "editorial-v2"
+            and not candidate.get("source_issue"),
+            "Exclusion lacks a verified screening basis",
+        )
+        if shortlist is not None:
+            status = shortlist.get("status")
+            _require(
+                status in {"reserve", "deferred"}
+                and shortlist.get("outcome", "judged") == "judged",
+                "Exclusion shortlist judgment is unresolved or selected",
+            )
+            label = "候补待核" if status == "reserve" else "暂不取材"
+            reason = f"高价值初选（{label}）：{shortlist.get('reason', '')}"
+            proof, kind = shortlist.get("citations"), "shortlist_" + status
+        elif receipt.get("verdict") == "irrelevant":
+            _require(
+                receipt.get("material_state") in {"complete", "unstructured"},
+                "Incomplete relevance evidence cannot exclude a candidate",
+            )
+            reason, proof, kind = receipt.get("reason"), receipt.get("citations"), "irrelevant"
+        else:
+            selection = receipt.get("report_selection") or {}
+            _require(
+                receipt.get("verdict") == "relevant"
+                and selection.get("status") == "duplicate"
+                and selection.get("prior_record_ids"),
+                "Excluded candidate has no legitimate exclusion route",
+            )
+            reason, proof, kind = selection.get("reason"), [selection.get("evidence")], "duplicate"
+        _require(
+            isinstance(reason, str)
+            and reason.strip()
+            and outcome.get("reason") == candidate.get("exclusion_reason") == reason,
+            "Exclusion reason differs from its recorded decision",
+        )
+        _citations(proof, identity, by_id[identity], raw_by_id, source_responses)
+        kinds[kind] += 1
+        exclusions.append({"record_id": identity, "basis": kind, "reason": reason})
+    coverage = {
+        "total": len(confirmed),
+        "included": len(included),
+        "pending": 0,
+        "excluded": len(excluded),
+    }
+    _require(
+        manifest.get("candidate_coverage") == coverage
+        and all(type(value) is int for value in manifest["candidate_coverage"].values())
+        and coverage["total"] == sum(coverage[key] for key in ("included", "pending", "excluded")),
+        "Native coverage counts disagree with the identity reconciliation",
+    )
+    _require(
+        type(manifest.get("pending_cards")) is int and manifest["pending_cards"] == 0,
+        "Pending cards remain",
+    )
+    return {
+        "coverage": coverage,
+        "confirmed_ids": sorted(confirmed),
+        "included_ids": sorted(included),
+        "excluded_ids": sorted(excluded),
+        "exclusion_bases": dict(kinds),
+        "exclusions": exclusions,
+    }
+
+
+def _read_verified(root, name, files):
+    root, path = Path(root).resolve(), Path(root) / name
+    _require(
+        not path.is_symlink() and path.resolve().is_relative_to(root) and path.is_file(),
+        "Missing or unsafe evidence file: " + name,
+    )
+    raw = path.read_bytes()
+    _require(files.get(name) == _sha(raw), "Evidence file checksum mismatch: " + name)
+    return raw
+
+
+PAPER_FIELDS = {"title_zh", "problem", "optimization", "effects_and_limits"}
+PAPER_RELATIONS = {
+    "sequence": "optimization",
+    "attribution": "effects_and_limits",
+    "comparison": "effects_and_limits",
+}
+
+
+def _paper_link(url, versioned_id, kinds=("abs", "html", "pdf")):
+    if not isinstance(url, str):
+        return False
+    locator = urlsplit(url)
+    kind, _, identifier = unquote(locator.path).lstrip("/").partition("/")
+    return (
+        locator.scheme in {"http", "https"}
+        and locator.hostname in {"arxiv.org", "www.arxiv.org"}
+        and not locator.username
+        and not locator.password
+        and kind in kinds
+        and identifier.removesuffix(".pdf") == versioned_id
+    )
+
+
+def _announcement_abstract_locator(collection, record, source, start):
+    """Bind announcement membership and the fixed-version abstract to archived HTTP evidence."""
+    metadata = record["metadata"]
+    day = start.astimezone(timezone(timedelta(hours=8))).date().isoformat()
+    versioned_id = metadata["identifier"] + metadata["version"]
+    locator = "https://arxiv.org/abs/" + versioned_id
+    _require(
+        metadata.get("announcement_date") == day and metadata["version"] == "v1",
+        "Paper announcement date or first version differs from the report day",
+    )
+    events = [
+        row for row in collection.get("events", []) if row.get("record_id") == record["record_id"]
+    ]
+    _require(len(events) == 1, "Paper announcement has no unique source event")
+    event = events[0]
+    _require(
+        event.get("event_id") == f"{record['record_id']}:publication:{day}"
+        and event.get("source_type") == "arxiv"
+        and event.get("event_type") == "publication"
+        and event.get("date_membership") == "in_window"
+        and event.get("time_basis") == "arxiv.catchup.announcement_date"
+        and _time(event.get("occurred_at")) == start,
+        "Paper announcement event has an invalid date basis",
+    )
+    raws = {row["response_id"]: row for row in collection.get("raw_responses", [])}
+    queries = {row["query_id"]: row for row in collection.get("queries", [])}
+    _require(
+        len(raws) == len(collection.get("raw_responses", []))
+        and len(queries) == len(collection.get("queries", [])),
+        "Paper announcement has duplicate raw or query identities",
+    )
+
+    def response(response_id):
+        raw = raws.get(response_id, {})
+        _require(
+            raw.get("source_type") == "arxiv"
+            and raw.get("method") == "GET"
+            and raw.get("status_code") == 200
+            and raw.get("error") is None
+            and raw.get("body_format") == "binary"
+            and re.fullmatch(r"[0-9a-f]{64}", raw.get("body_sha256") or "")
+            and raw.get("body_bytes", 0) > 0,
+            "Paper announcement references missing or unsuccessful raw evidence",
+        )
+        query = queries.get(raw.get("query_id"), {})
+        try:
+            spec = json.loads(query.get("expression", ""))
+        except (ValueError, TypeError):
+            spec = {}
+        _require(
+            spec.get("protocol") == "arxiv-daily-announcement-v1"
+            and _time(query.get("start")) == start
+            and _time(query.get("end_exclusive"))
+            == _time(collection["request"]["window"]["end_exclusive"]),
+            "Paper announcement query is not bound to the requested window",
+        )
+        return raw, spec
+
+    listing, spec = response(event.get("response_id"))
+    offset = listing.get("page_offset")
+    _require(
+        spec.get("kind") == "list"
+        and spec.get("day") == day
+        and spec.get("category") in source.get("categories", [])
+        and spec.get("category") in metadata.get("categories", [])
+        and type(offset) is int
+        and offset >= 0
+        and offset % 2000 == 0
+        and listing.get("url")
+        == f"https://arxiv.org/catchup/{spec['category']}/{day}?abs=True&page={offset // 2000 + 1}"
+        and re.fullmatch(r"/html/dl/dt\[[1-9]\d*\]", event.get("locator", "")),
+        "Paper announcement list URL, category or locator differs from the requested day",
+    )
+    materials = [
+        row
+        for row in collection.get("materials", [])
+        if row.get("material_id") in record.get("material_ids", [])
+    ]
+    _require(
+        len(materials) == 1 and event.get("material_ids") == record.get("material_ids"),
+        "Paper announcement abstract material is missing or ambiguous",
+    )
+    material = materials[0]
+    digest = _sha(record["content"].encode("utf-8"))
+    _require(
+        material.get("record_id") == record["record_id"]
+        and material.get("object_id") == "abstract:" + metadata["version"]
+        and material.get("material_id")
+        == f"{record['record_id']}:abstract:{metadata['version']}:{digest}"
+        and material.get("kind") == "paper_abstract"
+        and material.get("url") == locator
+        and material.get("content") == record["content"]
+        and material.get("sha256") == digest
+        and material.get("temporality") == "versioned_record"
+        and material.get("locator") == "/html/blockquote.abstract",
+        "Paper announcement abstract is not bound to its archived version",
+    )
+    raw, spec = response(material.get("response_id"))
+    _require(
+        spec.get("kind") == "metadata"
+        and spec.get("identifier") == metadata["identifier"]
+        and raw.get("page_offset") == 0
+        and raw.get("url") == locator
+        and _time(raw.get("captured_at"))
+        == _time(material.get("captured_at"))
+        == _time(record.get("observed_at"))
+        and _time(material.get("created_at")) == _time(metadata.get("published"))
+        and _time(material.get("updated_at")) == _time(metadata.get("updated"))
+        and _time(metadata.get("published"))
+        <= _time(metadata.get("updated"))
+        <= _time(raw.get("captured_at")),
+        "Paper announcement abstract raw URL, version or capture differs",
+    )
+    return locator
+
+
+def _verify_announcement_raw_files(collection, collection_manifest, collection_dir):
+    if not any(
+        source.get("source_type") == "arxiv" and source.get("date_basis") == "announcement"
+        for source in collection["request"]["sources"]
+    ):
+        return
+    _require(
+        collection_manifest.get("source_protocols", {}).get("arxiv")
+        == "arxiv-daily-announcement-v1",
+        "Announcement collection protocol differs from its requested date basis",
+    )
+    for raw in collection["raw_responses"]:
+        if raw.get("source_type") != "arxiv":
+            continue
+        digest = raw.get("body_sha256") or ""
+        _require(
+            raw.get("body_format") == "binary" and re.fullmatch(r"[0-9a-f]{64}", digest),
+            "Announcement raw evidence has no original HTML body",
+        )
+        blob = _read_verified(
+            collection_dir, f"raw/sha256/{digest}.bin", collection_manifest["files"]
+        )
+        _require(
+            _sha(blob) == digest and len(blob) == raw.get("body_bytes"),
+            "Announcement raw evidence digest or byte count differs",
+        )
+
+
+def _paper_sources(card, record, *, abstract_locator=None):
+    # Same source IDs, order and deduplication as the native paper reader.
+    sources, seen = {}, set()
+    metadata = record["metadata"]
+    versioned_id = metadata["identifier"] + metadata["version"]
+    has_archived_abstract = False
+    for item in card["evidence_items"]:
+        if item["item_id"].startswith("arxiv_unavailable:") or not item["text"].strip():
+            continue
+        kind, locator, body = item["source_type"], item["locator"], item["text"]
+        _require(
+            kind in {"arxiv_abstract", "arxiv_section", "arxiv_table"}
+            and _paper_link(locator, versioned_id),
+            "Paper reader source uses a different paper or version: " + card["event"]["subject_id"],
+        )
+        if (
+            kind == "arxiv_abstract"
+            and locator == (abstract_locator or metadata["atom_id"])
+            and body == record["content"]
+        ):
+            has_archived_abstract = True
+        if (kind, locator, body) in seen:
+            continue
+        seen.add((kind, locator, body))
+        source_id = f"{item['item_id']} | {locator}"
+        _require(source_id not in sources, "Duplicate paper reader source ID: " + source_id)
+        sources[source_id] = body
+    _require(
+        has_archived_abstract,
+        "Paper card has no matching archived abstract: " + card["event"]["subject_id"],
+    )
+    return sources
+
+
+def _reader_hash(value):
+    return _sha(json.dumps(value, ensure_ascii=False).encode())
+
+
+def _paper_citations(refs, sources):
+    return bool(refs) and all(
+        type(ref["start"]) is int
+        and type(ref["end"]) is int
+        and 0 <= ref["start"] < ref["end"] <= len(sources.get(ref["source_id"], ""))
+        and sources[ref["source_id"]][ref["start"] : ref["end"]] == ref["quote"]
+        for ref in refs
+    )
+
+
+def _validate_paper_delivery(identity, published, delivery, record, sources):
+    content, final = published["content"], delivery.get("final", {})
+    metadata = record["metadata"]
+    versioned_id = metadata["identifier"] + metadata["version"]
+    _require(
+        published.get("work_id") == "paper:" + versioned_id
+        and content.get("chapter") == "papers"
+        and content.get("reader_checked") is True
+        and set(final) == PAPER_FIELDS
+        and all(
+            isinstance(value, str) and value.strip() and content.get(key) == value
+            for key, value in final.items()
+        ),
+        "Published paper fields differ from the verified native reader: " + identity,
+    )
+    links = content.get("source_links", [])
+    _require(
+        bool(links)
+        and all(_paper_link(link["url"], versioned_id) for link in links)
+        and any(_paper_link(link["url"], versioned_id, ("abs",)) for link in links),
+        "Published paper source link points to a different paper or version: " + identity,
+    )
+    receipt = delivery.get("receipt", {})
+    source_sha, fields_sha = _reader_hash(sources), _reader_hash(final)
+    _require(
+        receipt.get("status") == "verified"
+        and receipt.get("source_sha256") == source_sha
+        and receipt.get("fields_sha256") == fields_sha,
+        "Paper reader receipt is pending or uses different sources or text: " + identity,
+    )
+    checks, facts = receipt.get("fields", {}), receipt.get("key_facts", [])
+    _require(
+        set(checks) == PAPER_FIELDS
+        and all(
+            check.get("ok") is True and _paper_citations(check.get("citations"), sources)
+            for check in checks.values()
+        )
+        and any(fact.get("kind") == "result" for fact in facts)
+        and all(
+            fact.get("present") is True and _paper_citations(fact.get("citations"), sources)
+            for fact in facts
+        ),
+        "Paper reader receipt lacks original-source citations: " + identity,
+    )
+    relation = receipt.get("paper_relations", {})
+    checks = relation.get("checks", {})
+    _require(
+        relation.get("policy") == "paper-relations/1"
+        and relation.get("status") == "verified"
+        and relation.get("source_sha256") == source_sha
+        and relation.get("fields_sha256") == fields_sha
+        and set(checks) == set(PAPER_RELATIONS)
+        and all(
+            check["verdict"] == "supported"
+            and check["display_quote"] == final[PAPER_RELATIONS[key]]
+            and _paper_citations(check["citations"], sources)
+            and check["source_quote"].strip()
+            and any(check["source_quote"] in ref["quote"] for ref in check["citations"])
+            for key, check in checks.items()
+        ),
+        "Paper relationship receipt lacks verified sequence, attribution or comparison: "
+        + identity,
+    )
+
+
+def _paper_coverage(collection, report, cards, deliveries, manifest):
+    request, records = collection["request"], {}
+    window = request["window"]
+    start, end = _time(window["start"]), _time(window["end_exclusive"])
+    requested = [row for row in request["sources"] if row.get("source_type") == "arxiv"]
+    _require(len(requested) == 1, "arXiv collection must have one requested source")
+    basis = requested[0].get("date_basis", "first_submission")
+    _require(basis in {"first_submission", "announcement"}, "Unknown arXiv date basis")
+    abstract_locators = {}
+    for record in collection["records"]:
+        if record.get("source_type") != "arxiv":
+            continue
+        metadata = record["metadata"]
+        arxiv_id, version = metadata.get("identifier", ""), metadata.get("version") or ""
+        record_id, identity = f"arxiv:{arxiv_id}", f"arxiv:{arxiv_id}@{version}"
+        _require(
+            re.fullmatch(r"(?:\d{4}\.\d{4,5}|[A-Za-z.-]+/\d{7})", arxiv_id)
+            and re.fullmatch(r"v[1-9]\d*", version)
+            and record["record_id"] == record_id
+            and metadata.get("kind") == "arxiv_paper"
+            and record.get("content_temporality") == "versioned_record"
+            and identity not in records,
+            "Paper collection has a duplicate, invalid date, identity or version: " + identity,
+        )
+        if basis == "announcement":
+            abstract_locators[identity] = _announcement_abstract_locator(
+                collection, record, requested[0], start
+            )
+        else:
+            _require(
+                _paper_link(metadata.get("atom_id"), arxiv_id + version, ("abs",))
+                and start <= _time(metadata.get("published")) < end,
+                "Paper collection has an invalid submission date or Atom identity: " + identity,
+            )
+        records[identity] = record
+    outcome = [
+        row for row in collection.get("source_outcomes", []) if row.get("source_type") == "arxiv"
+    ]
+    _require(
+        len(requested) == len(outcome) == 1
+        and outcome[0].get("status") == "complete"
+        and outcome[0].get("planned_scopes") == outcome[0].get("completed_scopes")
+        and outcome[0].get("useful_records") == len(records),
+        "arXiv collection is incomplete",
+    )
+    _require(not manifest.get("pending_papers"), "Pending paper remains in the native report")
+    native = {}
+    for card in cards:
+        event = card.get("event", {})
+        identity = event.get("subject_id", "")
+        if not identity.startswith("arxiv:"):
+            continue
+        _require(
+            identity in records and identity not in native,
+            "Unknown or duplicate native paper: " + identity,
+        )
+        record = records[identity]
+        metadata = record["metadata"]
+        _require(
+            event.get("subject_type") == "arxiv_paper"
+            and event.get("provenance") == "arxiv"
+            and event.get("arxiv_id") == metadata["identifier"]
+            and event.get("version") == metadata["version"]
+            and event.get("title") == record["title"]
+            and _paper_link(event["url"], metadata["identifier"] + metadata["version"], ("abs",)),
+            "Native paper card identity or version differs from collection: " + identity,
+        )
+        native[identity] = card
+    _require(set(native) == set(records), "Collected paper has no native decision")
+    included, excluded = set(), set()
+    for identity, card in native.items():
+        analysis = card.get("analysis", {})
+        relevant = analysis.get("relevant")
+        _require(
+            card.get("final_status") == "passed"
+            and card.get("review_status") == "auto_passed"
+            and type(relevant) is bool,
+            "Paper review is pending: " + identity,
+        )
+        sources = _paper_sources(
+            card, records[identity], abstract_locator=abstract_locators.get(identity)
+        )
+        if not relevant:
+            history = card.get("review_history", [])
+            _require(
+                bool(history)
+                and history[-1].get("decision") == "pass"
+                and bool(analysis.get("relevance_reason", "").strip()),
+                "Paper exclusion has no verified relevance decision: " + identity,
+            )
+            excluded.add(identity)
+            continue
+        classification = card.get("report_section") or {}
+        _require(
+            identity in report
+            and identity in deliveries
+            and classification.get("status") == "confirmed"
+            and classification.get("section_id") == "papers",
+            "Relevant paper is missing from the report or native reader delivery: " + identity,
+        )
+        _validate_paper_delivery(
+            identity, report[identity], deliveries[identity], records[identity], sources
+        )
+        included.add(identity)
+    delivery_ids = {identity for identity in deliveries if identity.startswith("arxiv:")}
+    _require(
+        included == set(report) == delivery_ids, "Published and native paper identities differ"
+    )
+    return {
+        "paper_counts": {
+            "total": len(records),
+            "included": len(included),
+            "excluded": len(excluded),
+            "pending": 0,
+        },
+        "paper_ids": sorted(included),
+        "paper_excluded_ids": sorted(excluded),
+    }
+
+
+def validate_coverage_files(report_dir, day_root, collection_dir):
+    """Verify sealed full-run evidence before applying the pure identity gate."""
+    report_dir, day_root, collection_dir = map(Path, (report_dir, day_root, collection_dir))
+    _require(
+        not (report_dir / "manifest.json").is_symlink()
+        and not (collection_dir / "manifest.json").is_symlink(),
+        "Manifest cannot be a symlink",
+    )
+    manifest_raw = (report_dir / "manifest.json").read_bytes()
+    manifest = json.loads(manifest_raw)
+    artifacts = manifest.get("artifacts", {})
+    values = {
+        name: json.loads(_read_verified(report_dir, name, artifacts))
+        for name in ("report.json", "candidate-outcomes.json", "pr-inventory.json")
+    }
+    collection_manifest_raw = (collection_dir / "manifest.json").read_bytes()
+    collection_manifest = json.loads(collection_manifest_raw)
+    _require(collection_manifest.get("status") == "complete", "Collection manifest is incomplete")
+    files = collection_manifest.get("files", {})
+    blobs = {
+        name: _read_verified(collection_dir, name, files)
+        for name in (
+            "collection.json",
+            "candidate-ledger.json",
+            "records.jsonl",
+            "request.json",
+            "failures.jsonl",
+        )
+    }
+    collection = json.loads(blobs["collection.json"])
+    _verify_announcement_raw_files(collection, collection_manifest, collection_dir)
+    ledger = json.loads(blobs["candidate-ledger.json"])
+    _require(
+        json.loads(blobs["request.json"]) == collection["request"],
+        "Collection request sidecar differs",
+    )
+    _require(
+        [json.loads(line) for line in blobs["records.jsonl"].splitlines() if line.strip()]
+        == collection["records"],
+        "Collection records sidecar differs",
+    )
+    _require(not blobs["failures.jsonl"].strip(), "Collection failure ledger is nonempty")
+    report, inventory = values["report.json"], values["pr-inventory.json"]
+    _require(
+        inventory.get("collection_manifest_sha256") == _sha(collection_manifest_raw)
+        and inventory.get("day") == report.get("day")
+        and inventory.get("collection_complete") is True,
+        "Report inventory is not bound to this complete collection",
+    )
+    inventory_rows = {candidate_identity(row): row for row in inventory["candidates"]}
+    _require(
+        len(inventory_rows) == len(inventory["candidates"])
+        and len(values["candidate-outcomes.json"]) == len(inventory_rows)
+        and all(
+            inventory_rows.get(candidate_identity(row["candidate"])) == row["candidate"]
+            for row in values["candidate-outcomes.json"]
+        ),
+        "Outcomes differ from the sealed PR inventory",
+    )
+    local_day = datetime.fromisoformat(report["day"]).replace(tzinfo=timezone(timedelta(hours=8)))
+    window = collection["request"]["window"]
+    _require(
+        window.get("timezone") == "Asia/Shanghai"
+        and datetime.fromisoformat(window["start"].replace("Z", "+00:00")) == local_day
+        and datetime.fromisoformat(window["end_exclusive"].replace("Z", "+00:00"))
+        == local_day + timedelta(days=1),
+        "Collection window differs from the report's closed Beijing day",
+    )
+    responses = {}
+    raw_by_id = {row["response_id"]: row for row in collection["raw_responses"]}
+    needed = set()
+    excluded = {
+        candidate_identity(row["candidate"])
+        for row in values["candidate-outcomes.json"]
+        if row["status"] == "excluded"
+    }
+    for source in collection["request"]["sources"]:
+        for receipt in source.get("screening_receipts", []):
+            if receipt["record_id"] not in excluded:
+                continue
+            evidence = (
+                receipt.get("shortlist", {}).get("citations", [])
+                if receipt.get("shortlist")
+                else receipt.get("citations", [])
+            )
+            if (receipt.get("report_selection") or {}).get("evidence"):
+                evidence = [*evidence, receipt["report_selection"]["evidence"]]
+            needed.update(row.get("response_id") for row in evidence if isinstance(row, dict))
+    for response_id in needed:
+        _require(response_id in raw_by_id, "Exclusion references an unknown raw response")
+        raw = raw_by_id[response_id]
+        name = f"raw/sha256/{raw['body_sha256']}.json"
+        blob = _read_verified(collection_dir, name, files)
+        _require(_sha(blob) == raw["body_sha256"], "Raw response content digest mismatch")
+        responses[response_id] = json.loads(blob)
+    plan_path = day_root / "plan" / "high-value-shortlist.json"
+    _require(not plan_path.is_symlink(), "Shortlist path is a symlink")
+    plan_raw = plan_path.read_bytes()
+    pr_ids, papers = [], {}
+    for chapter in report["chapters"]:
+        for group in chapter["groups"]:
+            for entry in group["entries"]:
+                card = entry["card"]
+                identity = card["card_id"]
+                if card.get("source_type") == "paper":
+                    _require(
+                        chapter.get("key") == "papers" and identity not in papers,
+                        "Duplicate paper or paper outside the papers chapter: " + identity,
+                    )
+                    papers[identity] = card
+                else:
+                    pr_ids.append(identity)
+    mixed = any(source.get("source_type") == "arxiv" for source in collection["request"]["sources"])
+    _require(mixed or not papers, "Published arXiv entries have no native arXiv collection")
+    paper_proof = {}
+    if mixed:
+        paper_files = {
+            name: _read_verified(report_dir, name, artifacts)
+            for name in ("cards.jsonl", "reader-delivery.json")
+        }
+        cards = [
+            json.loads(line) for line in paper_files["cards.jsonl"].splitlines() if line.strip()
+        ]
+        paper_proof = _paper_coverage(
+            collection, papers, cards, json.loads(paper_files["reader-delivery.json"]), manifest
+        )
+        blobs.update(paper_files)
+    pr_collection = (
+        {
+            **collection,
+            "records": [row for row in collection["records"] if row.get("source_type") != "arxiv"],
+        }
+        if mixed
+        else collection
+    )
+    result = validate_candidate_coverage(
+        manifest,
+        pr_ids,
+        values["candidate-outcomes.json"],
+        pr_collection,
+        ledger,
+        json.loads(plan_raw),
+        source_responses=responses,
+    )
+    result.update(paper_proof)
+    result["evidence_sha256"] = {
+        "run_manifest": _sha(manifest_raw),
+        "collection_manifest": _sha(collection_manifest_raw),
+        "shortlist": _sha(plan_raw),
+        **{name: _sha(raw) for name, raw in blobs.items()},
+    }
+    return result

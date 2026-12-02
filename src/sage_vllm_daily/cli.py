@@ -225,6 +225,17 @@ def main() -> int:
         command.add_argument("--date", type=date.fromisoformat, required=True)
         command.add_argument("--output", type=Path, default=Path("outputs"))
         command.add_argument("--backend", choices=REPORT_BACKENDS)
+        command.add_argument(
+            "--model-policy",
+            choices=("flash", "flash-kimi"),
+            default="flash-kimi",
+            help="Go report model split; discovery and initial screening stay on Flash",
+        )
+        command.add_argument(
+            "--model-state-dir",
+            type=Path,
+            help="Shared per-day model budget and exact Kimi response cache across retries",
+        )
         command.add_argument("--max-events", type=int)
         command.add_argument(
             "--one-event-per-work",
@@ -309,6 +320,8 @@ def main() -> int:
             annotations_path=annotations,
             synthetic=synthetic,
             backend=args.backend,
+            model_policy=args.model_policy,
+            model_state_dir=args.model_state_dir,
             max_events=args.max_events
             if args.max_events is not None
             else (5000 if args.daily_report and not synthetic else 20),

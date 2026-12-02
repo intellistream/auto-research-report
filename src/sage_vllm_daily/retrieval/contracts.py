@@ -23,6 +23,7 @@ EventKind = Literal[
     "review_comment_edited",
     "code_revision",
     "first_submission",
+    "publication",
     "version_update",
 ]
 
@@ -284,6 +285,9 @@ class GitHubSource(Contract):
 
 
 class ArxivSource(Contract):
+    date_basis: Literal["first_submission", "announcement"] = Field(
+        default="first_submission", exclude_if=lambda value: value == "first_submission"
+    )
     source_type: Literal["arxiv"] = "arxiv"
     queries: list[Text] = Field(min_length=1)
     categories: list[Text] = Field(default_factory=list)
@@ -349,6 +353,7 @@ class ArxivMetadata(Contract):
     published: AwareDatetime
     updated: AwareDatetime
     pdf_url: HttpUrl | None
+    announcement_date: date | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SourceRecord(Contract):

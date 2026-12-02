@@ -2,16 +2,15 @@
 
 import json
 import sys
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
-
-from sage_vllm_daily.agents.harness import LLMClient, RoleConfig
 from sage_vllm_daily.config import REPORT_BACKENDS, ModelConfig, personal_api_key
-from sage_vllm_daily.daily_report.generation import ModelGenerator, ReplayGenerator
+from sage_vllm_daily.daily_report.generation import ReplayGenerator
+from sage_vllm_daily.daily_report.model_setup import MODEL_POLICIES, report_generator
 from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
 
 
@@ -91,6 +90,17 @@ def add_command(commands):
         help="CJK font file for the fixed diagram; repeat to load multiple fonts",
     )
     parser.add_argument("--backend", choices=REPORT_BACKENDS)
+    parser.add_argument(
+        "--model-policy",
+        choices=MODEL_POLICIES,
+        default="flash-kimi",
+        help="Go: Flash for routine work, Kimi for up to three priority entries and synthesis",
+    )
+    parser.add_argument(
+        "--model-state-dir",
+        type=Path,
+        help="Shared per-day model budget and exact Kimi response cache across retries",
+    )
 
 
 def run_command(args):
@@ -137,43 +147,39 @@ def run_command(args):
                     or proxy.fragment
                 ):
                     raise ValueError("invalid proxy URL")
-            # One owned transport; same existing credential protection and safe trace.
-            with httpx.Client(
-                trust_env=False,
-                follow_redirects=False,
-                timeout=config.timeout_seconds,
-                proxy=args.model_proxy or config.proxy,
-            ) as transport:
-                with LLMClient(
+            config = replace(config, proxy=args.model_proxy or config.proxy)
+            with ExitStack() as stack:
+                generator = report_generator(
+                    stack,
                     config,
-                    client=transport,
+                    policy=args.model_policy,
                     api_key=api_key,
-                    roles={"research": RoleConfig(temperature=0)},
-                ) as client:
-                    result = run_daily_report(
-                        args.input,
-                        args.output,
-                        ModelGenerator(client),
-                        font_files=args.font_file,
-                        day=args.date,
-                        synthetic=args.synthetic,
-                        writing_audit=json.loads(args.writing_audit.read_text("utf-8-sig"))
-                        if args.writing_audit
-                        else None,
-                        allow_legacy_analysis=args.allow_legacy_analysis,
-                        direct_reader_writing=args.direct_reader_writing,
-                        select_report_body=args.select_report_body,
-                        verify_reader=args.verify_reader,
-                        compact_report=args.compact_report,
-                        body_history_path=args.body_history,
-                        source_collection_path=args.source_collection,
-                        reader_checkpoint=args.reader_checkpoint,
-                        analysis_failures=json.loads(
-                            args.analysis_failures.read_text(encoding="utf-8-sig")
-                        )
-                        if args.analysis_failures
-                        else None,
+                    state_dir=args.model_state_dir,
+                )
+                result = run_daily_report(
+                    args.input,
+                    args.output,
+                    generator,
+                    font_files=args.font_file,
+                    day=args.date,
+                    synthetic=args.synthetic,
+                    writing_audit=json.loads(args.writing_audit.read_text("utf-8-sig"))
+                    if args.writing_audit
+                    else None,
+                    allow_legacy_analysis=args.allow_legacy_analysis,
+                    direct_reader_writing=args.direct_reader_writing,
+                    select_report_body=args.select_report_body,
+                    verify_reader=args.verify_reader,
+                    compact_report=args.compact_report,
+                    body_history_path=args.body_history,
+                    source_collection_path=args.source_collection,
+                    reader_checkpoint=args.reader_checkpoint,
+                    analysis_failures=json.loads(
+                        args.analysis_failures.read_text(encoding="utf-8-sig")
                     )
+                    if args.analysis_failures
+                    else None,
+                )
     except DailyReportFailed as error:
         print(str(error), file=sys.stderr)
         return 2

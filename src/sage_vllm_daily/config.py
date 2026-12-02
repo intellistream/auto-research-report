@@ -32,6 +32,7 @@ class ModelConfig:
     thinking: bool = False
     longcat_native_tools: bool = False
     proxy: str | None = None
+    reasoning_effort: str | None = None
 
     @property
     def supports_native_tools(self) -> bool:
