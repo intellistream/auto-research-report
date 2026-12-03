@@ -1,5 +1,7 @@
 """CLI wiring for the report-only entry; production upstream is a separate handoff."""
 
+import argparse
+import hashlib
 import json
 import sys
 from contextlib import ExitStack
@@ -33,6 +35,12 @@ def add_command(commands):
         type=Path,
         help="Reuse source-matched reader drafts and verified receipts from an earlier run",
     )
+    parser.add_argument(
+        "--source-review",
+        type=Path,
+        help="Resume only explicitly targeted pending Cards before reader assembly",
+    )
+    parser.add_argument("--source-review-sha256", help=argparse.SUPPRESS)
     parser.add_argument(
         "--select-report-body",
         action="store_true",
@@ -105,6 +113,40 @@ def add_command(commands):
 
 def run_command(args):
     try:
+        source_review = getattr(args, "source_review", None)
+        source_checksum = getattr(args, "source_review_sha256", None)
+        review_seed = None
+        if source_checksum is not None and source_review is None:
+            raise ValueError("A source-review checksum requires --source-review")
+        if source_review is not None:
+            if (
+                not args.model
+                or args.responses
+                or args.synthetic
+                or args.allow_legacy_analysis
+                or args.date is None
+                or args.source_collection is None
+                or not args.direct_reader_writing
+                or args.reader_checkpoint is None
+            ):
+                raise ValueError("Source review requires a dated native reader-checkpoint recovery")
+            if not args.reader_checkpoint.is_dir() or any(
+                (args.reader_checkpoint / name).is_symlink()
+                or not (args.reader_checkpoint / name).is_file()
+                for name in ("reader-entries.json", "reader-delivery.json")
+            ):
+                raise ValueError("Source review requires a real reader checkpoint")
+            if args.output.exists():
+                raise ValueError("Source-review assembly requires a new report output")
+            if source_review.is_symlink() or not source_review.is_file():
+                raise ValueError("Source-review seed must be a regular JSON file")
+            raw_seed = source_review.read_bytes()
+            checksum = hashlib.sha256(raw_seed).hexdigest()
+            if source_checksum is not None and checksum != source_checksum:
+                raise ValueError("Source-review seed checksum differs from the scheduled attempt")
+            review_seed = json.loads(raw_seed.decode("utf-8-sig"))
+            if not isinstance(review_seed, dict) or review_seed.get("day") != args.date.isoformat():
+                raise ValueError("Source-review seed differs from the assembly date")
         if args.responses:
             generator = ReplayGenerator(json.loads(args.responses.read_text(encoding="utf-8-sig")))
             result = run_daily_report(
@@ -148,6 +190,37 @@ def run_command(args):
                 ):
                     raise ValueError("invalid proxy URL")
             config = replace(config, proxy=args.model_proxy or config.proxy)
+            input_path = args.input
+            if review_seed is not None:
+                from sage_vllm_daily.orchestration.source_review import (
+                    SourceReviewPending,
+                    resume_source_review,
+                )
+
+                try:
+                    input_path = resume_source_review(
+                        parent_cards=args.input,
+                        initial_checkpoint=Path(review_seed["initial_checkpoint"]["path"]),
+                        parent_report=Path(review_seed["parent_report"]["path"]),
+                        source_collection=args.source_collection,
+                        review_seed=review_seed,
+                        output_root=args.output.with_name(args.output.name + ".source-review"),
+                        config=replace(config, max_tokens=1536),
+                    )
+                except SourceReviewPending as error:
+                    print(
+                        json.dumps(
+                            {
+                                "phase": "source_review",
+                                "status": "pending",
+                                "result_path": str(error.result_path),
+                                "pending_ids": list(error.pending_ids),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        file=sys.stderr,
+                    )
+                    return 2
             with ExitStack() as stack:
                 generator = report_generator(
                     stack,
@@ -157,7 +230,7 @@ def run_command(args):
                     state_dir=args.model_state_dir,
                 )
                 result = run_daily_report(
-                    args.input,
+                    input_path,
                     args.output,
                     generator,
                     font_files=args.font_file,
