@@ -85,6 +85,8 @@ seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 co
 
 `path` 是 stage 根目录；仅在原父档、来源及目标提案完全相同时复用其中真实 pass，未决目标仍执行原生复审。保留累计成本，不重置预算。原 reader checkpoint、同日模型账本与缓存继续复用，未标条目不变，不产生人工伪造的 pass。
 
+若最新正常封存的 `previous_source_review` 已产生真实 false/escalated，且同阶段原生 relevance 子判决为 supported、仅余一条 generic 测量规则，可显式指定 `rule_applicability_parent: {mode: "previous_pending", lineage_sha256: "...", native_cards_sha256: "...", native_manifest_sha256: "..."}`。三个 SHA 必须指向该最新 stage 的 lineage、`native/cards.jsonl` 和 `native/manifest.json`；授权的 `parent_cards_sha256`、`parent_line_sha256` 与 `parent_report_manifest_sha256` 分别绑定这些真实 native Cards、当前未决行和 native manifest，不冒用最初 true 父档。所有原目标提案和来源仍须完全相同，只允许当前 active pending；已通过项、祖先或 failed-native stage、无同阶段真实 T7 支持/摘要与全文引用、或原父存在 cannot_fix 均拒绝。这里只更换有明确血缘的授权上下文；仍须再次由同次真实 T7 按原 signal/context 双引要求裁定，其他审核门不变。最初父档、已通过回执和累计成本仍保留。
+
 若恢复的是失败 native 的原 `.pending` 归档，须在 `previous_source_review` 中显式使用 `mode: "failed_native"`：`path` 指向该原归档根目录，`files_sha256` 是全部原文件的相对路径 → SHA256 完整映射，`sha256` 则绑定该映射 canonical JSON 的 SHA256。不能用普通 stage 的 lineage SHA 代替此完整文件绑定。验证父档、来源与目标提案后，只复用其中真实 pass；未决或 `node_error` 不视为通过，仍交原生复审。旧文件和回执保持不变，所有失败成本继续累计，不清空模型预算，也不扩大未标条目的处理范围。
 
 `reuse_kimi_overview.py` 只复用实际既有 Kimi 响应及其 manifest、state、routing 和来源绑定。只允许按已 hash 绑定的原 native review，机械派生 examples 和 source_ids 的精确有序子集；保留的例子和 lead_parts 所需引用不能删。lead、正文和每个保留例子的字节不变，不能新增来源或例子、调换顺序或删除整段。原响应 SHA 保留，另记派生 SHA 与逐项删除记录；后续重排仅重绑结构化 source alias，仍须真实 fresh Flash 审核，不增加 Kimi 概览调用或清空计数。新增正文条目不自动证明概览可复用，实际选中来源的 source hash、定性字段和方法引文仍须匹配。
