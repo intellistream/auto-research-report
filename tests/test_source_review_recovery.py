@@ -408,6 +408,49 @@ def test_false_pending_promotion_requires_full_referenced_substantive_proposal(a
         validate(archive)
 
 
+@pytest.mark.parametrize(
+    "mechanism,expected",
+    [
+        ("A source-grounded but unstructured method description.", "must start with"),
+        ("Key idea：原文方法。", "numbered Design list"),
+        ("Key idea：原文方法。\nDesign：\n1.", "numbered Design list"),
+    ],
+)
+def test_full_candidate_preflight_rejects_invalid_paper_shape_without_output_or_model(
+    archive, monkeypatch, mechanism, expected
+):
+    target = next(iter(archive.seed["targets"].values()))
+    target["analysis_fields"] = {
+        "relevant": True,
+        "relevance_reason": "Proposed source-based interpretation.",
+        "category": "other",
+        "problem": "源中任务存在执行代价。",
+        "mechanism": mechanism,
+        "evidence_level": "proposal",
+        "performance_summary": None,
+        "limitations": [],
+        "evidence_quotes": ["Synthetic whole section."],
+    }
+    target["source_refs"][0]["fields"] = list(target["analysis_fields"])
+    # The old Analysis-only preflight accepted each of these values.
+    Analysis.model_validate(target["analysis_fields"])
+    monkeypatch.setattr(recovery, "_run_native", lambda *args: pytest.fail("native must not start"))
+    before = archive.cards.read_bytes()
+    output = archive.tmp / "invalid-proposal-output"
+    with pytest.raises(ValueError, match=expected):
+        recovery.resume_source_review(
+            archive.cards,
+            archive.initial,
+            archive.parent,
+            archive.collection,
+            archive.seed,
+            output,
+            CONFIG,
+        )
+    assert not output.exists() and not output.with_name(output.name + ".pending").exists()
+    assert archive.cards.read_bytes() == before
+
+
 @pytest.mark.parametrize("change", ["version", "redirect", "title", "missing_locator", "limit"])
 def test_fixed_source_identity_and_whole_source_limit_stay_strict(archive, change):
     plan = validate(archive)
@@ -482,6 +525,11 @@ def synthetic_native(plan, output, config):
             "kimi_or_summary_invoked": False,
         },
     )
+    write_json(
+        native / "analysis-receipts.json",
+        [row.model_dump(mode="json") for row in plan.projection.analysis_receipts],
+    )
+    write_json(native / "analysis-failures.json", [])
     (native / "trace.jsonl").write_bytes(b"")
     (native / "cards.jsonl").write_bytes(
         b"".join(c.model_dump_json().encode() + b"\n" for c in results)
@@ -760,5 +808,215 @@ def test_previous_checkpoint_reuse_rejects_mutation_before_native(archive, monke
         seed["source_files"]["acquisition.json"] = "0" * 64
     else:
         (first.parent.parent / "native/manifest.json").unlink()
+    with pytest.raises(ValueError):
+        validate(archive, seed)
+
+
+@pytest.fixture
+def failed_native_archive(archive):
+    plan = validate(archive)
+    identities = tuple(plan.targets)
+    root = archive.tmp / "failed-native-stage"
+    root.mkdir()
+    write_json(root / "seed.json", plan.seed)
+    native_outcomes({identities[0], identities[1], identities[4]}, [])(plan, root, CONFIG)
+    identity = identities[2]
+    initial = next(c for c in plan.initial.cards if c.card_id == identity)
+    v = ReviewVerdict(
+        card_id=identity,
+        round=1,
+        decision="escalate",
+        issues=[],
+        claim_checks=[],
+        escalate_reason="node_error: ReviewAgentNode (ValidationError)",
+    )
+    failed = initial.model_copy(
+        update={
+            "round": 1,
+            "final_status": "escalated",
+            "review_status": "escalated",
+            "review_history": [v],
+        }
+    )
+    rows = recovery._card_rows((root / "native/cards.jsonl").read_bytes())
+    (root / "native/cards.jsonl").write_bytes(
+        b"".join(
+            failed.model_dump_json().encode() + b"\n" if cid == identity else line
+            for cid, (_, line) in rows.items()
+        )
+    )
+    logs = [
+        json.loads(line) for line in (root / "native/review_log.jsonl").read_bytes().splitlines()
+    ]
+    for index, row in enumerate(logs):
+        if row["card_id"] == identity:
+            logs[index] = {
+                "card_id": identity,
+                "round": 1,
+                "verdict": v.model_dump(mode="json"),
+                "before": initial.model_copy(update={"round": 1}).model_dump(mode="json"),
+                "after": failed.model_dump(mode="json"),
+                "added_evidence": [],
+                "guard": "node_error",
+                "usage": {"tokens": 0, "tool_calls": 2, "seconds": 0.015},
+            }
+    (root / "native/review_log.jsonl").write_bytes(
+        b"".join(json.dumps(row).encode() + b"\n" for row in logs)
+    )
+    (root / "native/trace.jsonl").write_text(
+        json.dumps(
+            {
+                "card_id": identity,
+                "round": 1,
+                "kind": "graph_node",
+                "status": "escalated",
+                "node": "ReviewAgentNode",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    stem = identity.removeprefix("arxiv:").replace("@", "")
+    (root / (stem + "-proposal.json")).unlink()
+    (root / (stem + "-source.json")).unlink()
+    write_json(
+        root / "failure.json",
+        {
+            "schema_version": recovery.SCHEMA,
+            "status": "failed_unapproved",
+            "error_type": "SourceReviewError",
+            "native_approval": False,
+        },
+    )
+    return root, identities
+
+
+def failed_reference(root):
+    files = {
+        path.relative_to(root).as_posix(): sha(path.read_bytes())
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    return {
+        "mode": "failed_native",
+        "path": str(root),
+        "files_sha256": files,
+        "sha256": sha(recovery._canonical(files)),
+    }
+
+
+def test_failed_native_recovery_reuses_three_passes_and_preserves_node_error_cost(
+    archive, failed_native_archive, monkeypatch
+):
+    root, identities = failed_native_archive
+    seed = copy.deepcopy(archive.seed)
+    seed["previous_source_review"] = failed_reference(root)
+    original = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    plan = validate(archive, seed)
+    assert plan.active_targets == identities[2:4]
+    assert set(plan.reused_rows) == {identities[0], identities[1], identities[4]}
+    assert plan.previous_usage[identities[2]]["tokens"] == 200
+    assert plan.previous_usage[identities[2]]["tool_calls"] == 4
+    assert plan.previous_usage[identities[3]]["tokens"] == 212
+    calls = []
+    native = native_outcomes(set(identities), calls)
+
+    def check_descriptor(plan, output, config):
+        descriptor = json.loads((output / "previous-source-review.json").read_bytes())
+        assert descriptor["new_approval_granted"] is False
+        assert descriptor["pending_targets"] == list(identities[2:4])
+        return native(plan, output, config)
+
+    monkeypatch.setattr(recovery, "_run_native", check_descriptor)
+    result = recovery.resume_source_review(
+        archive.cards,
+        archive.initial,
+        archive.parent,
+        archive.collection,
+        seed,
+        archive.tmp / "recovered-failed-native",
+        CONFIG,
+    )
+    assert calls == [identities[2:4]]
+    assert {path: path.read_bytes() for path in original} == original
+    lineage = json.loads((result.parent / "source-review-lineage.json").read_bytes())
+    assert lineage["cumulative_usage"][identities[2]]["tokens"] == 212
+    assert lineage["cumulative_usage"][identities[2]]["tool_calls"] == 6
+    assert lineage["cumulative_usage"][identities[3]]["tokens"] == 224
+    # Existing sealed-checkpoint reuse must replay this explicit failed ancestor.
+    assert not validate(archive, previous_seed(archive, result.parent.parent)).active_targets
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "fake_pass",
+        "missing_map_file",
+        "changed_pass",
+        "bad_hash",
+        "wrong_parent",
+        "fake_node_error",
+        "changed_initial",
+        "used_tokens",
+    ],
+)
+def test_failed_native_adoption_rejects_forgery_or_incomplete_archives(
+    archive, failed_native_archive, change
+):
+    root, identities = failed_native_archive
+    seed = copy.deepcopy(archive.seed)
+    if change == "wrong_parent":
+        old = json.loads((root / "seed.json").read_bytes())
+        old["initial_checkpoint"]["sha256"] = "0" * 64
+        write_json(root / "seed.json", old)
+    elif change in {"fake_pass", "fake_node_error", "changed_initial", "used_tokens"}:
+        rows = recovery._card_rows((root / "native/cards.jsonl").read_bytes())
+        logs = [
+            json.loads(line)
+            for line in (root / "native/review_log.jsonl").read_bytes().splitlines()
+        ]
+        item = rows[identities[2]][0]
+        log = next(row for row in logs if row["card_id"] == identities[2])
+        if change == "fake_pass":
+            v = verdict(item, "pass")
+            item = item.model_copy(
+                update={
+                    "review_history": [v],
+                    "final_status": "passed",
+                    "review_status": "auto_passed",
+                }
+            )
+            log["verdict"] = v.model_dump(mode="json")
+        elif change == "fake_node_error":
+            log["guard"] = "max_rounds"
+        elif change == "changed_initial":
+            item = item.model_copy(
+                update={
+                    "analysis": item.analysis.model_copy(
+                        update={"relevance_reason": "Changed error input"}
+                    )
+                }
+            )
+            log["after"] = item.model_dump(mode="json")
+        else:
+            log["usage"]["tokens"] = 1
+        (root / "native/cards.jsonl").write_bytes(
+            b"".join(
+                item.model_dump_json().encode() + b"\n" if cid == item.card_id else line
+                for cid, (_, line) in rows.items()
+            )
+        )
+        (root / "native/review_log.jsonl").write_bytes(
+            b"".join(json.dumps(row).encode() + b"\n" for row in logs)
+        )
+    elif change == "changed_pass":
+        seed["targets"][identities[0]]["source_refs"][0]["quote"] = "whole section."
+    reference = failed_reference(root)
+    if change == "missing_map_file":
+        reference["files_sha256"].pop("native/trace.jsonl")
+        reference["sha256"] = sha(recovery._canonical(reference["files_sha256"]))
+    elif change == "bad_hash":
+        reference["sha256"] = "0" * 64
+    seed["previous_source_review"] = reference
     with pytest.raises(ValueError):
         validate(archive, seed)

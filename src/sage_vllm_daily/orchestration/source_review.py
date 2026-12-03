@@ -285,6 +285,38 @@ def _last_usage(log, identities):
     return result
 
 
+def _proposed_card(fresh, parent, patch, source_items):
+    """Use the identical full-card validation before and during first review."""
+    _require(
+        fresh.round in {0, 1} and fresh.final_status == "pending" and not fresh.review_history,
+        "Expert proposal requires genuine initial bookkeeping",
+    )
+    retained = [
+        item.model_copy(update={"retrieved_round": 1}, deep=True) for item in parent.evidence_items
+    ]
+    by_id = {item.item_id: item for item in retained}
+    for item in source_items:
+        previous = by_id.get(item.item_id)
+        _require(
+            previous is None
+            or (
+                previous.source_type == item.source_type
+                and previous.locator == item.locator
+                and previous.text == item.text
+            ),
+            "Conflicting source item identity",
+        )
+        by_id[item.item_id] = item.model_copy(deep=True)
+    values = fresh.model_dump(mode="json")
+    values["round"] = 1
+    values["evidence_items"] = [item.model_dump(mode="json") for item in by_id.values()]
+    values["analysis"] = parent.analysis.model_dump(mode="json") | patch
+    if values.get("report_section") is not None:
+        values["report_section"]["status"] = "proposed"
+        values["report_section"]["verification"] = None
+    return EvidenceCard.model_validate(values)
+
+
 @dataclass
 class SourceReviewPlan:
     seed: dict
@@ -535,6 +567,8 @@ def validate_source_review(
             all(any(quote in text for text in available_text) for quote in proposed_quotes),
             "Expert evidence quotes are not present in the actual sources",
         )
+        fresh = next(card for card in initial.cards if card.card_id == identity)
+        _proposed_card(fresh, parent, patch, items)
         source_items[identity], source_proofs[identity] = items, proof
     subjects = [subject for subject in initial.subjects if subject.subject_id in targets]
     activity_ids = {event.event_id for subject in subjects for event in subject.activity_events}
@@ -603,7 +637,7 @@ def validate_source_review(
     return plan
 
 
-def _native_output(plan, root, identities, seed=None):
+def _native_output(plan, root, identities, seed=None, *, allow_unproposed_errors=False):
     native = root / "native"
     seed = seed or plan.seed
     manifest = _json(_read(native / "manifest.json"))
@@ -615,7 +649,7 @@ def _native_output(plan, root, identities, seed=None):
         and manifest.get("kimi_or_summary_invoked") is False,
         "Native source-review manifest has different stage or budget bindings",
     )
-    _read(native / "trace.jsonl")
+    trace = [_json(line) for line in _read(native / "trace.jsonl").splitlines() if line.strip()]
     results = _card_rows(_read(native / "cards.jsonl"))
     _require(tuple(results) == tuple(identities), "Native review returned missing or extra targets")
     logs = [_json(line) for line in _read(native / "review_log.jsonl").splitlines() if line.strip()]
@@ -623,7 +657,6 @@ def _native_output(plan, root, identities, seed=None):
     for identity, (card, _) in results.items():
         records = [row for row in logs if row.get("card_id") == identity]
         stem = identity.removeprefix("arxiv:").replace("@", "")
-        proposal = _json(_read(root / (stem + "-proposal.json")))
         _require(
             card.event == plan.parent_rows[identity][0].event
             and card.round == 1
@@ -634,12 +667,51 @@ def _native_output(plan, root, identities, seed=None):
             and len(records) == 1
             and records[0].get("round") == 1
             and records[0].get("verdict") == card.review_history[-1].model_dump(mode="json")
-            and proposal["card_id"] == identity
-            and proposal["native_approval"] is False,
+            and card.review_status
+            == ("auto_passed" if card.final_status == "passed" else "escalated"),
             "Native review did not produce a real terminal result",
         )
+        proposal_path = root / (stem + "-proposal.json")
+        if not proposal_path.is_file():
+            initial = next(item for item in plan.initial.cards if item.card_id == identity)
+            bookkeeping = {"round", "review_history", "final_status", "review_status"}
+            events = [row for row in trace if row.get("card_id") == identity]
+            record = records[0]
+            _require(
+                allow_unproposed_errors
+                and card.final_status == "escalated"
+                and card.review_history[-1].escalate_reason
+                == "node_error: ReviewAgentNode (ValidationError)"
+                and not card.review_history[-1].issues
+                and not card.review_history[-1].claim_checks
+                and card.model_dump(mode="json", exclude=bookkeeping)
+                == initial.model_dump(mode="json", exclude=bookkeeping)
+                and record.get("guard") == "node_error"
+                and record.get("before")
+                == initial.model_copy(update={"round": 1}).model_dump(mode="json")
+                and record.get("after") == card.model_dump(mode="json")
+                and "review_verdict" not in record
+                and "section_review" not in record
+                and "source_review_proposal" not in record
+                and record.get("added_evidence") == []
+                and usage[identity]["tokens"] == 0
+                and usage[identity]["tool_calls"] == 2
+                and not (root / (stem + "-source.json")).exists()
+                and events
+                and all(
+                    row.get("kind") == "graph_node"
+                    and row.get("node") == "ReviewAgentNode"
+                    and row.get("status") == "escalated"
+                    for row in events
+                ),
+                "A missing proposal is only valid for an unchanged pre-review node error, never a pass",
+            )
+            continue
+        proposal = _json(_read(proposal_path))
         _require(
-            proposal["analysis_fields"] == seed["targets"][identity]["analysis_fields"]
+            proposal["card_id"] == identity
+            and proposal["native_approval"] is False
+            and proposal["analysis_fields"] == seed["targets"][identity]["analysis_fields"]
             and proposal["source_refs"] == seed["targets"][identity]["source_refs"]
             and proposal["parent_line_sha256"] == seed["targets"][identity]["parent_line_sha256"]
             and card.analysis.model_dump(mode="json")
@@ -651,6 +723,8 @@ def _native_output(plan, root, identities, seed=None):
 
 def _prior_checkpoint(plan, reference, seen):
     """Replay a sealed local stage and its native results; never approve from a flag."""
+    if isinstance(reference, dict) and reference.get("mode") == "failed_native":
+        return _failed_checkpoint(plan, reference, seen)
     _require(
         isinstance(reference, dict)
         and set(reference) == {"path", "sha256"}
@@ -767,6 +841,100 @@ def _prior_checkpoint(plan, reference, seen):
     return {identity: rows[identity] for identity in plan.targets}, cumulative, seed
 
 
+def _failed_checkpoint(plan, reference, seen):
+    """Adopt actual SaveRun results from a failed merge, without editing that stage."""
+    _require(
+        set(reference) == {"mode", "path", "files_sha256", "sha256"}
+        and Path(reference["path"]).is_absolute(),
+        "Invalid failed-native source-review reference",
+    )
+    root = Path(reference["path"]).resolve()
+    _require(root not in seen, "Cyclic source-review checkpoint lineage")
+    files = reference["files_sha256"]
+    _require(
+        isinstance(files, dict) and files and _sha(_canonical(files)) == reference["sha256"],
+        "Failed-native file inventory fingerprint differs",
+    )
+    actual = {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+    _require(set(files) == actual, "Failed-native source-review file inventory differs")
+    for name, digest in files.items():
+        path = _relative(root, name)
+        raw = _read(path)
+        _require(_sha(raw) == digest, "Failed-native source-review file hash differs")
+        plan.snapshots[path] = digest
+    seed = _json(_read(root / "seed.json"))
+    failure = _json(_read(root / "failure.json"))
+    _require(
+        failure.get("schema_version") == SCHEMA
+        and failure.get("status") == "failed_unapproved"
+        and failure.get("native_approval") is False,
+        "Expected the retained genuine failed source-review audit",
+    )
+    _require(
+        seed.get("schema_version") == SCHEMA
+        and seed.get("day") == plan.seed["day"]
+        and seed.get("parent_cards_sha256") == plan.seed["parent_cards_sha256"]
+        and seed.get("initial_checkpoint", {}).get("sha256")
+        == plan.seed["initial_checkpoint"]["sha256"]
+        and seed.get("parent_report", {}).get("files_sha256")
+        == plan.seed["parent_report"]["files_sha256"]
+        and seed.get("source_collection_manifest_sha256")
+        == plan.seed["source_collection_manifest_sha256"]
+        and seed.get("source_files") == plan.seed["source_files"]
+        and set(seed.get("targets", {})) == set(plan.targets)
+        and "previous_source_review" not in seed,
+        "Failed-native stage has different parent, version, source or target lineage",
+    )
+    results, usage = _native_output(plan, root, plan.targets, seed, allow_unproposed_errors=True)
+    receipts = [
+        row.model_dump(mode="json")
+        for row in plan.initial.analysis_receipts
+        if row.event_id in plan.targets
+    ]
+    _require(
+        _json(_read(root / "native/analysis-receipts.json")) == receipts
+        and _json(_read(root / "native/analysis-failures.json")) == [],
+        "Failed-native stage does not retain the genuine initial receipt projection",
+    )
+    for identity in plan.targets:
+        old = seed["targets"][identity]
+        _require(
+            old.get("parent_line_sha256") == plan.seed["targets"][identity]["parent_line_sha256"]
+            and old.get("last_issue_ids") == plan.seed["targets"][identity]["last_issue_ids"],
+            "Failed-native target differs from the original pending parent issues",
+        )
+        stem = identity.removeprefix("arxiv:").replace("@", "")
+        if (root / (stem + "-proposal.json")).is_file():
+            parent = plan.parent_rows[identity][0]
+            items, proof = read_source_supplement(
+                parent, plan.seed["source_root"], plan.seed["source_files"], old["source"]
+            )
+            _require(
+                _json(_read(root / (stem + "-source.json"))) == proof,
+                "Failed-native source proof differs from the pinned raw archive",
+            )
+            fresh = next(card for card in plan.initial.cards if card.card_id == identity)
+            candidate = _proposed_card(fresh, parent, old["analysis_fields"], items)
+            proposal = _json(_read(root / (stem + "-proposal.json")))
+            _require(
+                proposal["proposed_pending_card"] == candidate.model_dump(mode="json"),
+                "Failed-native proposal differs from the genuine initial projection",
+            )
+        if results[identity][0].final_status == "passed":
+            _require(
+                old == plan.seed["targets"][identity],
+                "A failed-stage native pass cannot be reused with a changed proposal",
+            )
+    cumulative = {
+        identity: {
+            key: plan.prior_usage[identity][key] + usage[identity][key]
+            for key in ("tokens", "tool_calls", "seconds")
+        }
+        for identity in plan.targets
+    }
+    return results, cumulative, seed
+
+
 def _reuse_previous(plan):
     rows, usage, seed = _prior_checkpoint(plan, plan.seed["previous_source_review"], set())
     reused = {}
@@ -871,30 +1039,9 @@ class _ExpertProposal:
         # Match the historical source adapter's two archive lookup operations.
         message.budget.before_tool()
         message.budget.before_tool()
-        retained = [
-            item.model_copy(update={"retrieved_round": 1}, deep=True)
-            for item in parent.evidence_items
-        ]
-        by_id = {item.item_id: item for item in retained}
-        for item in self.plan.source_items[identity]:
-            previous = by_id.get(item.item_id)
-            _require(
-                previous is None
-                or (
-                    previous.source_type == item.source_type
-                    and previous.locator == item.locator
-                    and previous.text == item.text
-                ),
-                "Conflicting source item identity",
-            )
-            by_id[item.item_id] = item.model_copy(deep=True)
-        values = message.card.model_dump(mode="json")
-        values["evidence_items"] = [item.model_dump(mode="json") for item in by_id.values()]
-        values["analysis"] = parent.analysis.model_dump(mode="json") | target["analysis_fields"]
-        if values.get("report_section") is not None:
-            values["report_section"]["status"] = "proposed"
-            values["report_section"]["verification"] = None
-        message.card = EvidenceCard.model_validate(values)
+        message.card = _proposed_card(
+            message.card, parent, target["analysis_fields"], self.plan.source_items[identity]
+        )
         stem = identity.removeprefix("arxiv:").replace("@", "")
         proof_path = self.output / (stem + "-source.json")
         _write(proof_path, self.plan.source_proofs[identity])
@@ -1051,6 +1198,20 @@ def resume_source_review(
     staging.mkdir(exist_ok=False)
     _write(staging / "seed.json", plan.seed)
     try:
+        if "previous_source_review" in plan.seed:
+            _write(
+                staging / "previous-source-review.json",
+                {
+                    "schema_version": "source-review-previous-stage/1",
+                    "reference": plan.seed["previous_source_review"],
+                    "previous_cumulative_usage": plan.previous_usage,
+                    "reused_native_line_sha256": {
+                        identity: _sha(row[1]) for identity, row in plan.reused_rows.items()
+                    },
+                    "pending_targets": list(plan.active_targets),
+                    "new_approval_granted": False,
+                },
+            )
         native = _run_native(plan, staging, config) if plan.active_targets else None
         _unchanged(plan)
         new_results, new_usage = (
