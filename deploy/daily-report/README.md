@@ -45,6 +45,44 @@ python scripts/deploy_daily_report.py \
 
 `assemble_current_guidance.py SEED <原 entrypoint 参数>` 保留原接口。`entrypoint` 和 `generator_src` 必须来自同一已校验 release；`placement_guidance`、`request_guidance` 是 **exact task ID → text** 的直接映射，不能再包一层同名对象。注入提示仍要求原 Flash 独立验证。
 
+原调度入口也可在明确重试时接入同一 JSON 指导，无须更换 controller：
+
+```bash
+/root/daily-report/venv/bin/python -I -B /root/daily-report/deploy/scheduler.py \
+  --config /root/daily-report/config/scheduler.json run-once \
+  --date YYYY-MM-DD --retry --reader-checkpoint PREVIOUS_CHECKPOINT \
+  --guidance-seed /root/daily-report/data/production/days/YYYY-MM-DD/guidance.json
+```
+
+seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 collection 和 reader checkpoint 已可用于 `assemble-report` 恢复时接受；冷采集、初筛和分析阶段拒绝此参数。`--reader-checkpoint` 可省略以沿用该日已有检查点。JSON 的最小内容如下；两个 release 路径必须精确属于当前 active release，不能指向其他版本或 Python 脚本：
+
+```json
+{
+  "entrypoint": "/root/daily-report/releases/git-<commit>/entrypoint.py",
+  "generator_src": "/root/daily-report/releases/git-<commit>/generator/src",
+  "placement_guidance": {
+    "reader-placement:<exact-card-id>": "原来源与位置依据；仍须原 Flash 独立确认"
+  }
+}
+```
+
+原 `request_guidance`、`summary_context`、`overview_checkpoint` 可选契约保持不变。调度记录 seed 的路径和 SHA，并由入口再次校验排队后的字节；不把该 SHA 当审核回执。正文、来源和位置仍执行原 native 检查；未传 seed 的行为不变，仍使用同日持久模型账本、缓存和原 12/2/3 上限。
+
+原生报告明确列出的待核 Cards，可在同一命令另传 `--source-review SOURCE_REVIEW_JSON`。它也只允许显式重试和合法 reader 组装恢复，文件须在持久数据目录内，调度记录并绑定其 SHA。`source-review-recovery/1` JSON 绑定原 Cards、原 initial checkpoint、原 live 报告与完整 source archive，并明确目标和补充来源；与仅提供提示的 guidance seed 分开。核心先验证这些绑定，再只对明确待核目标执行原 source review，沿用历史源审核的 1536 输出上限；reader 仍为 8192。
+
+结果先封存于 report 输出旁的 `.source-review` stage。任一目标仍待核时，返回 2 并输出 `source_review` / `pending` JSON，停止 reader 和 summary，不视为发布成功。全部目标真实通过后，才将新合并 Cards 交回原组装。再次从同一入口恢复时，可在 seed 中绑定已封存检查点：
+
+```json
+{
+  "previous_source_review": {
+    "path": "/absolute/path/to/previous.source-review",
+    "sha256": "<SHA256 of merged/source-review-lineage.json>"
+  }
+}
+```
+
+`path` 是 stage 根目录；仅在原父档、来源及目标提案完全相同时复用其中真实 pass，未决目标仍执行原生复审。保留累计成本，不重置预算。原 reader checkpoint、同日模型账本与缓存继续复用，未标条目不变，不产生人工伪造的 pass。
+
 `reuse_kimi_overview.py` 只复用实际既有 Kimi 响应及其 manifest、state、routing 和来源绑定。允许原 native review 已剔除的例子构成原顺序子集，不能改 lead、正文、引用、新增例子或删除整段。记录原响应及机械派生 SHA，重排仅重绑结构化 source alias。
 
 既有合法 state 总调用可为 1–12，summary 仍最多 2。当前真实计数不得低于绑定的旧 snapshot，也不得超过上限。复用期间不能新增 Kimi 调用或改变计数，仍须真实、非 cache 的 Flash 来源审核，并保留原概览文字。完整 reader checkpoint 继续按原 source hash、正文和来源引用重放；无法重放不代表可以伪写 verified receipt。
@@ -65,7 +103,8 @@ python scripts/deploy_daily_report.py \
 
 ```bash
 python -m pytest tests/test_daily_report_deployment.py \
-  tests/test_daily_report_guidance.py tests/test_kimi_overview_checkpoint.py
+  tests/test_daily_report_guidance.py tests/test_kimi_overview_checkpoint.py \
+  tests/test_daily_guidance_entrypoint.py tests/test_source_review_cli.py
 ```
 
 测试使用临时 Git 仓库与明确标注的 mock native packet，不引用工作区历史运行数据，也不调用远端模型。uid/gid、原子激活及原锁的 Linux 测试应在 Linux 上执行。

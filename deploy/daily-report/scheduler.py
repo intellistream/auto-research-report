@@ -102,6 +102,45 @@ def inside(path: Path, root: Path) -> Path:
     return resolved
 
 
+def source_review_paths(seed_path: Path, root: Path) -> None:
+    """Constrain formal scheduler input archives to its trusted data directory.
+
+    The standalone generator CLI may read explicitly hash-bound archives
+    elsewhere. A scheduled production attempt must stay inside its data_dir,
+    including every ancestor source-review checkpoint's own seed references.
+    Detailed source/receipt validation remains the generator core's contract.
+    """
+    seen: set[Path] = set()
+
+    def scoped(value: Any) -> Path:
+        if not isinstance(value, str) or not Path(value).is_absolute():
+            raise ValueError("Source-review input paths must be absolute and inside data_dir")
+        return inside(Path(value), root)
+
+    def visit(path: Path) -> None:
+        path = inside(path, root)
+        if path in seen:
+            raise ValueError("Cyclic source-review checkpoint references")
+        seen.add(path)
+        seed = read_json(path)
+        if not isinstance(seed, dict):
+            raise ValueError("Source-review seed must be an object")
+        scoped(seed.get("source_root"))
+        for field in ("initial_checkpoint", "parent_report"):
+            reference = seed.get(field)
+            if not isinstance(reference, dict):
+                raise ValueError("Source-review seed is missing an input archive reference")
+            scoped(reference.get("path"))
+        previous = seed.get("previous_source_review")
+        if previous is not None:
+            if not isinstance(previous, dict):
+                raise ValueError("Invalid previous source-review reference")
+            checkpoint = scoped(previous.get("path"))
+            visit(checkpoint / "seed.json")
+
+    visit(seed_path)
+
+
 @contextmanager
 def file_lock(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -886,7 +925,15 @@ class Scheduler:
             )
 
     def _plan(
-        self, day: str, record: dict[str, Any], attempt: Path, override: Path | None
+        self,
+        day: str,
+        record: dict[str, Any],
+        attempt: Path,
+        override: Path | None,
+        guidance_seed: Path | None = None,
+        guidance_sha256: str | None = None,
+        source_review: Path | None = None,
+        source_review_sha256: str | None = None,
     ) -> tuple[list[str], Path, str]:
         config = self.config
         day_root = self.root / "days" / day
@@ -914,7 +961,34 @@ class Scheduler:
                 "--output",
                 str(destination),
             ]
+            if guidance_seed is not None:
+                if digest(guidance_seed) != guidance_sha256:
+                    raise ValueError("Guidance seed changed while planning the attempt")
+                args += [
+                    "--guidance-seed",
+                    str(guidance_seed),
+                    "--guidance-seed-sha256",
+                    guidance_sha256,
+                ]
+            if source_review is not None:
+                if digest(source_review) != source_review_sha256:
+                    raise ValueError("Source-review seed changed while planning the attempt")
+                source_review_paths(source_review, self.root)
+                args += [
+                    "--source-review",
+                    str(source_review),
+                    "--source-review-sha256",
+                    source_review_sha256,
+                ]
             return [*config.generator_command, *args], output, "assemble"
+        if source_review is not None:
+            raise ValueError(
+                "Source review requires retained Cards, reader checkpoint and complete sources"
+            )
+        if guidance_seed is not None:
+            raise ValueError(
+                "Guidance requires retained Cards, reader checkpoint and complete sources"
+            )
         if override is not None:
             raise ValueError(
                 "A source-review checkpoint requires retained Cards and a complete collection"
@@ -971,6 +1045,8 @@ class Scheduler:
         *,
         retry: bool = False,
         reader_checkpoint: Path | None = None,
+        guidance_seed: Path | None = None,
+        source_review: Path | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         now = now or utcnow()
@@ -984,6 +1060,16 @@ class Scheduler:
         override = inside(reader_checkpoint, self.root) if reader_checkpoint is not None else None
         if override is not None and not retry:
             raise ValueError("Source-review checkpoint revisions require explicit --retry")
+        seed = inside(guidance_seed, self.root) if guidance_seed is not None else None
+        if seed is not None and not retry:
+            raise ValueError("Source guidance requires explicit --retry")
+        guidance_sha256 = digest(seed) if seed is not None else None
+        review = inside(source_review, self.root) if source_review is not None else None
+        if review is not None and not retry:
+            raise ValueError("Source review requires explicit --retry")
+        source_review_sha256 = digest(review) if review is not None else None
+        if review is not None:
+            source_review_paths(review, self.root)
         fingerprint = checkpoint_fingerprint(override) if override is not None else None
         with file_lock(self.root / "state.lock"):
             state = self.load()
@@ -1008,8 +1094,13 @@ class Scheduler:
             day = selected.isoformat()
             record = state["days"].get(day)
             if record is not None:
-                if record["status"] in SUCCESS and (
-                    override is None or record.get("reader_override_sha256") == fingerprint
+                if (
+                    record["status"] in SUCCESS
+                    and (override is None or record.get("reader_override_sha256") == fingerprint)
+                    and (seed is None or record.get("guidance_seed_sha256") == guidance_sha256)
+                    and (
+                        review is None or record.get("source_review_sha256") == source_review_sha256
+                    )
                 ):
                     return {"day": day, **record}
                 if record["status"] == "review_blocked" and not retry:
@@ -1041,7 +1132,9 @@ class Scheduler:
             while attempt.exists():
                 sequence += 1
                 attempt = attempt_root / f"attempt-{sequence:04d}"
-            command, output, phase = self._plan(day, record, attempt, override)
+            command, output, phase = self._plan(
+                day, record, attempt, override, seed, guidance_sha256, review, source_review_sha256
+            )
             attempt.mkdir(parents=True, exist_ok=False, mode=0o700)
             job_id = uuid.uuid4().hex
             job_file = attempt / "job.json"
@@ -1055,7 +1148,6 @@ class Scheduler:
                 "timeout": self.config.process_timeout_seconds,
                 "max_log_bytes": self.config.max_log_bytes,
             }
-            atomic_json(job_file, job)
             metadata = {
                 "job_id": job_id,
                 "phase": phase,
@@ -1065,6 +1157,24 @@ class Scheduler:
                 "command": command,
                 "generator_commit": self.config.generator_commit,
             }
+            if seed is not None:
+                binding = {"guidance_seed": str(seed), "guidance_seed_sha256": guidance_sha256}
+                job.update(binding)
+                metadata.update(binding)
+            else:
+                record.pop("guidance_seed", None)
+                record.pop("guidance_seed_sha256", None)
+            if review is not None:
+                binding = {
+                    "source_review": str(review),
+                    "source_review_sha256": source_review_sha256,
+                }
+                job.update(binding)
+                metadata.update(binding)
+            else:
+                record.pop("source_review", None)
+                record.pop("source_review_sha256", None)
+            atomic_json(job_file, job)
             record["attempts"].append(metadata.copy())
             record.update(
                 metadata,
@@ -1222,6 +1332,16 @@ def main(argv: list[str] | None = None) -> int:
     once.add_argument(
         "--reader-checkpoint", type=Path, help="Source-reviewed checkpoint revision inside data_dir"
     )
+    once.add_argument(
+        "--guidance-seed",
+        type=Path,
+        help="Active-release JSON guidance inside data_dir; requires --retry and reader recovery",
+    )
+    once.add_argument(
+        "--source-review",
+        type=Path,
+        help="Pending-card source-review JSON inside data_dir; requires --retry and reader recovery",
+    )
     commands.add_parser("daemon")
     args = parser.parse_args(argv)
     try:
@@ -1230,8 +1350,13 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(scheduler.status(), ensure_ascii=False))
             return 0
         if args.command == "run-once":
+            source_options = {"source_review": args.source_review} if args.source_review else {}
             result = scheduler.run_once(
-                args.date, retry=args.retry, reader_checkpoint=args.reader_checkpoint
+                args.date,
+                retry=args.retry,
+                reader_checkpoint=args.reader_checkpoint,
+                guidance_seed=args.guidance_seed,
+                **source_options,
             )
             print(json.dumps(result, ensure_ascii=False))
             return 0 if result["status"] in SUCCESS | {"running", "not_due"} else 1

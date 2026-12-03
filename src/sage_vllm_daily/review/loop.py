@@ -178,9 +178,16 @@ def _gate(card: Card, verdict: ReviewVerdict, rules: list[ReviewIssue]) -> Revie
 
 
 class CompositeReviewer:
-    def __init__(self, llm: Reviewer | None = None, *, profile: ReportProfile | None = None):
+    def __init__(
+        self,
+        llm: Reviewer | None = None,
+        *,
+        profile: ReportProfile | None = None,
+        rule_applicability=None,
+    ):
         self.llm = llm
         self.profile = profile or ReportProfile()
+        self.rule_applicability = rule_applicability
 
     def review(self, card: Card, round: int) -> ReviewVerdict:
         # Rules are code and may read the card's own review history (e.g. whether a
@@ -188,7 +195,11 @@ class CompositeReviewer:
         view = _clean_review_input(card)
         rules = rule_review(card, profile=self.profile)
         if self.llm is not None:
-            verdict = self.llm.review(view, round)
+            verdict = (
+                self.llm.review(view, round)
+                if self.rule_applicability is None
+                else self.rule_applicability.call_native(view, round, native_reviewer=self.llm)
+            )
             if verdict.card_id != card.card_id or verdict.round != round:
                 raise ValueError("Reviewer returned a different card or round")
         else:
@@ -214,7 +225,12 @@ class CompositeReviewer:
                 issues=[],
                 claim_checks=checks,
             )
-        return _gate(card, verdict, rules)
+        if self.rule_applicability is None:
+            return _gate(card, verdict, rules)
+        rules = self.rule_applicability.resolve(card, verdict, rules, native_reviewer=self.llm)
+        result = _gate(card, verdict, rules)
+        self.rule_applicability.record_result(card, result)
+        return result
 
 
 def _append_evidence(card: Card, items: list[EvidenceItem]) -> list[str]:

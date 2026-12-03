@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import runpy
 import sys
 from datetime import date
 from pathlib import Path
@@ -28,6 +29,82 @@ def verify_release():
         if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             raise RuntimeError("Generator release checksum differs: " + name)
     return receipt
+
+
+def take_option(arguments, name):
+    """Remove one entrypoint-only setting before the original CLI parses it."""
+    found = []
+    remaining = []
+    index = 0
+    while index < len(arguments):
+        value = arguments[index]
+        if value == name:
+            index += 1
+            if index >= len(arguments) or arguments[index].startswith("--"):
+                raise ValueError(name + " requires a value")
+            found.append(arguments[index])
+        elif value.startswith(name + "="):
+            found.append(value.split("=", 1)[1])
+        else:
+            remaining.append(value)
+        index += 1
+    if len(found) > 1 or (found and not found[0]):
+        raise ValueError(name + " must have exactly one nonempty value")
+    arguments[:] = remaining
+    return found[0] if found else None
+
+
+def install_seed(arguments):
+    """Use the released JSON adapter only for an existing reader recovery."""
+    path = take_option(arguments, "--guidance-seed")
+    expected = take_option(arguments, "--guidance-seed-sha256")
+    if path is None:
+        if expected is not None:
+            raise ValueError("A guidance checksum requires --guidance-seed")
+        return
+    checkpoint = option(arguments, "--reader-checkpoint")
+    if (
+        not arguments
+        or arguments[0] != "assemble-report"
+        or "--help" in arguments
+        or "--model" not in arguments
+        or "--direct-reader-writing" not in arguments
+        or option(arguments, "--backend") != "opencode-go"
+        or checkpoint is None
+    ):
+        raise ValueError("Guidance requires assemble-report with a real reader checkpoint")
+    checkpoint = Path(checkpoint)
+    if not checkpoint.is_dir() or any(
+        (checkpoint / name).is_symlink() or not (checkpoint / name).is_file()
+        for name in ("reader-entries.json", "reader-delivery.json")
+    ):
+        raise ValueError("Guidance requires a real reader checkpoint")
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Guidance seed must be a regular JSON file")
+    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if expected is not None and actual != expected:
+        raise ValueError("Guidance seed checksum differs from the scheduled attempt")
+    helper = runpy.run_path(
+        str(ROOT / "generator/deploy/daily-report/assemble_current_guidance.py")
+    )
+    seed, entrypoint, source = helper["load_seed"](path)
+    if entrypoint != ROOT / "entrypoint.py" or source != ROOT / "generator/src":
+        raise ValueError("Guidance seed does not belong to this active release")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != actual:
+        raise ValueError("Guidance seed changed while loading")
+    sys.path.insert(0, str(source))
+    from sage_vllm_daily.daily_report import cli as report_cli
+
+    if not Path(report_cli.__file__).resolve().is_relative_to(source):
+        raise ValueError("A different generator version was already imported")
+    helper["install_guidance"](
+        report_cli,
+        seed.get("placement_guidance", {}),
+        seed.get("summary_context", ""),
+        request_guidance=seed.get("request_guidance", {}),
+        overview_checkpoint=seed.get("overview_checkpoint"),
+    )
 
 
 def main():
@@ -69,6 +146,7 @@ def main():
                 ]
             )
     os.environ["SAGE_DAILY_MODEL_RELEASE"] = receipt["release_id"]
+    install_seed(arguments)
     sys.path.insert(0, str(ROOT / "generator/src"))
     from sage_vllm_daily.cli import main as generate
 

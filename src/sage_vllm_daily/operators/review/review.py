@@ -18,10 +18,20 @@ from sage_vllm_daily.schemas import (
 
 
 class ReviewAgentNode(_AgentNode):
-    def __init__(self, *args, section_agent=None, defer_reader_rework=False, **kwargs):
+    def __init__(
+        self,
+        *args,
+        section_agent=None,
+        defer_reader_rework=False,
+        before_first_review_hook=None,
+        rule_applicability=None,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.section_agent = section_agent
         self.defer_reader_rework = defer_reader_rework
+        self.before_first_review_hook = before_first_review_hook
+        self.rule_applicability = rule_applicability
 
     def make_agent(self, message):
         if self.demo:
@@ -32,6 +42,9 @@ class ReviewAgentNode(_AgentNode):
             self.connections[message.run_id] = LLMClient(
                 self.config, trace=message.context.batch["trace"]
             )
+        options = {"profile": self.profile}
+        if self.rule_applicability is not None:
+            options["rule_applicability"] = self.rule_applicability
         return CompositeReviewer(
             _BudgetReviewer(
                 LLMReviewer(
@@ -42,11 +55,13 @@ class ReviewAgentNode(_AgentNode):
                 ),
                 message.budget,
             ),
-            profile=self.profile,
+            **options,
         )
 
     def step(self, message):
         _begin_round(message)
+        if message.round == 1 and self.before_first_review_hook is not None:
+            self.before_first_review_hook(message)
         message.budget.check()
         from sage_vllm_daily.agents.section import SectionClassifier
         from sage_vllm_daily.contracts.report_sections import valid_section_verification
@@ -64,10 +79,17 @@ class ReviewAgentNode(_AgentNode):
             message.record["section_review"] = message.card.report_section.model_dump(mode="json")
             message.budget.check()
         reviewer = self.agent(message)
+        applicability = self.rule_applicability
+        if applicability is None and isinstance(reviewer, CompositeReviewer):
+            applicability = getattr(reviewer, "rule_applicability", None)
+        options = {"profile": self.profile}
+        if applicability is not None:
+            options["rule_applicability"] = applicability
         if not isinstance(reviewer, CompositeReviewer):
-            reviewer = CompositeReviewer(reviewer, profile=self.profile)
-        elif self.profile is not None:
-            reviewer = CompositeReviewer(reviewer.llm, profile=self.profile)
+            reviewer = CompositeReviewer(reviewer, **options)
+        elif self.profile is not None or applicability is not None:
+            options["profile"] = self.profile or reviewer.profile
+            reviewer = CompositeReviewer(reviewer.llm, **options)
         verdict = reviewer.review(message.card, message.round)
         if self.targeted_rework:
             verdict = _request_paper_body(message.card, verdict)
