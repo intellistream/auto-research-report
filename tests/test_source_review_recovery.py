@@ -20,12 +20,14 @@ from sage_vllm_daily.retrieval.contracts import Window
 from sage_vllm_daily.runtime.card import GraphTrace
 from sage_vllm_daily.schemas import (
     Analysis,
+    ClaimCheck,
     EvidenceCard,
     EvidenceItem,
     PaperEvent,
     PaperSubject,
     ReviewIssue,
     ReviewVerdict,
+    RevisionNote,
     Snapshot,
 )
 
@@ -995,6 +997,337 @@ def previous_seed(archive, checkpoint):
         "sha256": sha((checkpoint / "merged/source-review-lineage.json").read_bytes()),
     }
     return seed
+
+
+def previous_scope_stage(a, monkeypatch, *, sticky=False):
+    """Synthetic prior true parent -> one native-supported false pending result."""
+    from sage_vllm_daily.agents.paper_policy import PAPER_RELEVANCE_POLICY
+    from sage_vllm_daily.review.rules import performance_signal
+
+    rows = recovery._card_rows(a.cards.read_bytes())
+    identity = next(iter(a.seed["targets"]))
+    parent = rows[identity][0].model_copy(deep=True)
+    parent.analysis = parent.analysis.model_copy(
+        update={
+            "relevant": True,
+            "problem": "测试任务存在重复执行。",
+            "mechanism": "Key idea：沿原文执行。\nDesign：\n1. 复核同版方法。",
+            "evidence_quotes": ["Synthetic abstract."],
+        }
+    )
+    if sticky:
+        parent.revision_notes["scope"] = RevisionNote(
+            status="cannot_fix", explanation="Synthetic sticky issue"
+        )
+    a.cards.write_bytes(
+        b"".join(
+            parent.model_dump_json().encode() + b"\n" if cid == identity else line
+            for cid, (_, line) in rows.items()
+        )
+    )
+    a.seed["parent_cards_sha256"] = sha(a.cards.read_bytes())
+    a.seed["targets"][identity]["parent_line_sha256"] = sha(
+        a.cards.read_bytes().splitlines(keepends=True)[0]
+    )
+    inventory = json.loads((a.parent / "daily-report/pr-inventory.json").read_bytes())
+    inventory["cards_sha256"] = a.seed["parent_cards_sha256"]
+    a.seed["parent_report"]["files_sha256"]["daily-report/pr-inventory.json"] = write_json(
+        a.parent / "daily-report/pr-inventory.json", inventory
+    )
+    target = a.seed["targets"][identity]
+    target["analysis_fields"] = {
+        "relevant": False,
+        "relevance_reason": "Only synthetic scientific codec execution is evaluated.",
+    }
+    body = a.sources / target["source"]["body"]
+    body.write_text(
+        body.read_text()
+        .replace(
+            "Synthetic whole section.",
+            "Synthetic whole section. Throughput increases from 1 GB/s to 2 GB/s.",
+        )
+        .replace(
+            "</body>",
+            '<section id="S2"><h2>2 Scope</h2><p>Scientific codec scope.</p></section></body>',
+        ),
+        encoding="utf-8",
+    )
+    receipts = json.loads((a.sources / "acquisition.json").read_bytes())
+    receipts[0].update(body_sha256=sha(body.read_bytes()), body_bytes=len(body.read_bytes()))
+    a.seed["source_files"][body.name] = sha(body.read_bytes())
+    a.seed["source_files"]["acquisition.json"] = write_json(
+        a.sources / "acquisition.json", receipts
+    )
+    target["source"]["locators"] = ["S1", "S2"]
+    items, _ = recovery.read_source_supplement(
+        parent, a.sources, a.seed["source_files"], target["source"]
+    )
+    target["source_refs"][0].update(
+        text_sha256=sha(items[0].text.encode()), fields=list(target["analysis_fields"])
+    )
+
+    def native(plan, output, config):
+        path = native_outcomes(set(plan.targets) - {identity}, [])(plan, output, config)
+        native_rows = recovery._card_rows((path / "cards.jsonl").read_bytes())
+        current = native_rows[identity][0]
+        signal, context = current.evidence_items[-2:]
+        issue = ReviewIssue(
+            card_id=identity,
+            issue_id="temporary",
+            field="relevance",
+            claim="证据含性能测量：" + performance_signal(signal.text),
+            issue_type="unsupported",
+            severity="blocker",
+            target="research",
+            source="rule",
+        )
+        issue = issue.model_copy(update={"issue_id": "rule-" + issue.fingerprint})
+        check = ClaimCheck(
+            field="relevance",
+            claim=recovery._canonical(
+                {"relevant": False, "relevance_reason": current.analysis.relevance_reason}
+            ).decode(),
+            verdict="supported",
+            evidence_item_ids=[current.evidence_items[0].item_id, signal.item_id, context.item_id],
+        )
+        stage_verdict = ReviewVerdict(
+            card_id=identity, round=1, decision="revise", issues=[issue], claim_checks=[check]
+        )
+        terminal = stage_verdict.model_copy(
+            update={
+                "decision": "escalate",
+                "escalate_reason": "max_rounds: synthetic safety ceiling",
+            }
+        )
+        current = current.model_copy(update={"review_history": [terminal]})
+        (path / "cards.jsonl").write_bytes(
+            b"".join(
+                current.model_dump_json().encode() + b"\n" if cid == identity else line
+                for cid, (_, line) in native_rows.items()
+            )
+        )
+        logs = [json.loads(line) for line in (path / "review_log.jsonl").read_bytes().splitlines()]
+        record = next(row for row in logs if row["card_id"] == identity)
+        record.update(
+            verdict=terminal.model_dump(mode="json"),
+            review_verdict=stage_verdict.model_dump(mode="json"),
+        )
+        (path / "review_log.jsonl").write_bytes(
+            b"".join(json.dumps(row).encode() + b"\n" for row in logs)
+        )
+        (path / "trace.jsonl").write_text(
+            json.dumps(
+                {
+                    "card_id": identity,
+                    "round": 1,
+                    "node": "ReviewAgentNode",
+                    "kind": "llm",
+                    "role": "review",
+                    "model": CONFIG.model,
+                    "status": "validated",
+                    "tokens": 12,
+                }
+            )
+            + "\n"
+        )
+        return path
+
+    monkeypatch.setattr(recovery, "_run_native", native)
+    first = pending_result(a, a.tmp / "scope-first")
+    root = first.parent.parent
+    seed = previous_seed(a, root)
+    pending, line = recovery._card_rows((root / "native/cards.jsonl").read_bytes())[identity]
+    signal, context = pending.evidence_items[-2:]
+
+    def item_ref(item):
+        return {
+            "item_id": item.item_id,
+            "locator": item.locator,
+            "text_sha256": sha(item.text.encode()),
+        }
+
+    quote = "Scientific codec scope."
+    seed["rule_applicability_parent"] = {
+        "mode": "previous_pending",
+        "lineage_sha256": seed["previous_source_review"]["sha256"],
+        "native_cards_sha256": sha((root / "native/cards.jsonl").read_bytes()),
+        "native_manifest_sha256": sha((root / "native/manifest.json").read_bytes()),
+    }
+    seed["rule_applicability"] = {
+        "schema_version": "paper-rule-applicability/1",
+        "reviewer": "Synthetic source auditor",
+        "reviewed_at": NOW.isoformat(),
+        "paper_policy_sha256": sha(PAPER_RELEVANCE_POLICY.encode()),
+        "parent_cards_sha256": seed["rule_applicability_parent"]["native_cards_sha256"],
+        "parent_report_manifest_sha256": seed["rule_applicability_parent"][
+            "native_manifest_sha256"
+        ],
+        "entries": [
+            {
+                "card_id": identity,
+                "parent_line_sha256": sha(line),
+                "rule_fingerprint": pending.review_history[0].issues[0].fingerprint,
+                "claim": pending.review_history[0].issues[0].claim,
+                "rationale": "Synthetic source-bound scope finding.",
+                "signal_item": item_ref(signal),
+                "fulltext_context": item_ref(context)
+                | {
+                    "quote": quote,
+                    "start": context.text.index(quote),
+                    "end": context.text.index(quote) + len(quote),
+                },
+            }
+        ],
+    }
+    return seed, root, identity
+
+
+def reseal_scope_stage(seed, root):
+    """Rebind a synthetic mutation to exercise semantic guards beyond file hashes."""
+    lineage_path = root / "merged/source-review-lineage.json"
+    lineage = json.loads(lineage_path.read_bytes())
+    lineage["files_sha256"] = {
+        p.relative_to(root).as_posix(): sha(p.read_bytes())
+        for p in root.rglob("*")
+        if p.is_file() and p != lineage_path
+    }
+    lineage["native_cards_sha256"] = sha((root / "native/cards.jsonl").read_bytes())
+    lineage["merged_cards_sha256"] = sha((root / "merged/cards.jsonl").read_bytes())
+    write_json(lineage_path, lineage)
+    seed["previous_source_review"]["sha256"] = sha(lineage_path.read_bytes())
+    seed["rule_applicability_parent"].update(
+        lineage_sha256=sha(lineage_path.read_bytes()),
+        native_cards_sha256=lineage["native_cards_sha256"],
+        native_manifest_sha256=sha((root / "native/manifest.json").read_bytes()),
+    )
+    seed["rule_applicability"]["parent_cards_sha256"] = lineage["native_cards_sha256"]
+    seed["rule_applicability"]["parent_report_manifest_sha256"] = seed["rule_applicability_parent"][
+        "native_manifest_sha256"
+    ]
+
+
+def test_previous_pending_scope_uses_real_distinct_parent_and_reuses_passes(archive, monkeypatch):
+    seed, root, identity = previous_scope_stage(archive, monkeypatch)
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    monkeypatch.setattr(
+        recovery, "_run_native", lambda *args: pytest.fail("CPU preflight cannot review")
+    )
+    plan = validate(archive, seed)
+    assert plan.active_targets == (identity,) and len(plan.reused_rows) == 4
+    assert plan.parent_rows[identity][0].analysis.relevant is True
+    assert plan.previous_rows[identity][0].analysis.relevant is False
+    assert plan.previous_usage[identity]["tokens"] == 212
+    assert all(
+        plan.parent_rows[cid][1] == line
+        for cid, (_, line) in recovery._card_rows(archive.cards.read_bytes()).items()
+    )
+    applicability = recovery._applicability(plan, archive.tmp / "unused.jsonl")
+    assert applicability.authorization["parent_cards_sha256"] != plan.seed["parent_cards_sha256"]
+    assert list(applicability.entries) == [identity] and not (archive.tmp / "unused.jsonl").exists()
+    assert before == {p: p.read_bytes() for p in before}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "no_previous",
+        "no_auth",
+        "failed_native",
+        "ancestor_hash",
+        "cards_hash",
+        "manifest_hash",
+        "original_hash_disguise",
+        "changed_pending_proposal",
+        "passed_auth",
+        "no_t7",
+        "unsupported",
+        "forged_t7",
+        "no_abstract",
+        "no_fulltext",
+        "wrong_context",
+        "no_call",
+        "no_generic",
+    ],
+)
+def test_previous_pending_scope_rejects_forged_or_ineligible_context(archive, monkeypatch, change):
+    seed, root, identity = previous_scope_stage(archive, monkeypatch)
+    if change == "no_previous":
+        seed.pop("previous_source_review")
+    elif change == "no_auth":
+        seed.pop("rule_applicability")
+    elif change == "failed_native":
+        seed["previous_source_review"] = failed_reference(root)
+    elif change in {"ancestor_hash", "cards_hash", "manifest_hash"}:
+        key = {
+            "ancestor_hash": "lineage_sha256",
+            "cards_hash": "native_cards_sha256",
+            "manifest_hash": "native_manifest_sha256",
+        }[change]
+        seed["rule_applicability_parent"][key] = "0" * 64
+    elif change == "original_hash_disguise":
+        seed["rule_applicability"]["parent_cards_sha256"] = seed["parent_cards_sha256"]
+    elif change == "changed_pending_proposal":
+        seed["targets"][identity]["source_refs"][0]["quote"] = "whole section."
+    elif change == "passed_auth":
+        seed["rule_applicability"]["entries"][0]["card_id"] = list(seed["targets"])[1]
+    else:
+        logs = [
+            json.loads(line)
+            for line in (root / "native/review_log.jsonl").read_bytes().splitlines()
+        ]
+        record = next(r for r in logs if r["card_id"] == identity)
+        if change == "no_t7":
+            record.pop("review_verdict")
+        elif change in {"unsupported", "forged_t7"}:
+            record["review_verdict"]["claim_checks"][0]["verdict"] = "unsupported"
+            if change == "unsupported":
+                record["verdict"]["claim_checks"][0]["verdict"] = "unsupported"
+        elif change in {"no_abstract", "no_fulltext", "wrong_context"}:
+            refs = record["review_verdict"]["claim_checks"][0]["evidence_item_ids"]
+            selected = (
+                refs[1:]
+                if change == "no_abstract"
+                else refs[:1]
+                if change == "no_fulltext"
+                else refs[:2]
+            )
+            record["review_verdict"]["claim_checks"][0]["evidence_item_ids"] = selected
+            record["verdict"]["claim_checks"][0]["evidence_item_ids"] = selected
+        elif change == "no_generic":
+            record["verdict"]["issues"] = []
+            record["review_verdict"]["issues"] = []
+        if change not in {"no_t7", "forged_t7", "no_call"}:
+            for name in ("native/cards.jsonl", "merged/cards.jsonl"):
+                rows = recovery._card_rows((root / name).read_bytes())
+                c = rows[identity][0].model_copy(
+                    update={"review_history": [ReviewVerdict.model_validate(record["verdict"])]}
+                )
+                (root / name).write_bytes(
+                    b"".join(
+                        c.model_dump_json().encode() + b"\n" if cid == identity else line
+                        for cid, (_, line) in rows.items()
+                    )
+                )
+            seed["rule_applicability"]["entries"][0]["parent_line_sha256"] = sha(
+                recovery._card_rows((root / "native/cards.jsonl").read_bytes())[identity][1]
+            )
+        (root / "native/review_log.jsonl").write_bytes(
+            b"".join(json.dumps(r).encode() + b"\n" for r in logs)
+        )
+        if change == "no_call":
+            (root / "native/trace.jsonl").write_bytes(b"")
+        reseal_scope_stage(seed, root)
+    monkeypatch.setattr(
+        recovery, "_run_native", lambda *args: pytest.fail("must reject before native")
+    )
+    with pytest.raises(ValueError):
+        validate(archive, seed)
+
+
+def test_previous_pending_keeps_original_cannot_fix_boundary(archive, monkeypatch):
+    seed, _, _ = previous_scope_stage(archive, monkeypatch, sticky=True)
+    with pytest.raises(ValueError, match="exact generic rule"):
+        validate(archive, seed)
 
 
 def test_pending_stage_is_sealed_and_resume_only_reviews_unresolved_targets(archive, monkeypatch):

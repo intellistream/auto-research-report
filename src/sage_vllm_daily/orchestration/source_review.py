@@ -24,6 +24,7 @@ from sage_vllm_daily.schemas import (
     EvidenceCard,
     EvidenceItem,
     LoopGuardConfig,
+    ReviewVerdict,
     card_paper,
 )
 
@@ -341,6 +342,7 @@ class SourceReviewPlan:
     active_targets: tuple[str, ...] = ()
     reused_rows: dict | None = None
     previous_usage: dict | None = None
+    previous_rows: dict | None = None
 
 
 def _failed_reader_pending(parent, rows, initial, report, documents, pending_ids):
@@ -514,9 +516,15 @@ def validate_source_review(
     _require(
         isinstance(seed, dict)
         and required <= seed.keys()
-        and seed.keys() <= required | {"rule_applicability", "previous_source_review"}
+        and seed.keys()
+        <= required | {"rule_applicability", "previous_source_review", "rule_applicability_parent"}
         and seed["schema_version"] == SCHEMA,
         "Unsupported source-review seed",
+    )
+    _require(
+        "rule_applicability_parent" not in seed
+        or {"rule_applicability", "previous_source_review"} <= seed.keys(),
+        "A previous applicability parent requires its authorization and sealed checkpoint",
     )
     day = date.fromisoformat(seed["day"])
     _require(
@@ -1120,6 +1128,11 @@ def _failed_checkpoint(plan, reference, seen):
 
 def _reuse_previous(plan):
     rows, usage, seed = _prior_checkpoint(plan, plan.seed["previous_source_review"], set())
+    if "rule_applicability_parent" in plan.seed:
+        _require(
+            seed["targets"] == plan.seed["targets"],
+            "Previous-pending applicability cannot change any original target proposal",
+        )
     reused = {}
     for identity, row in rows.items():
         if row[0].final_status == "passed":
@@ -1128,7 +1141,7 @@ def _reuse_previous(plan):
                 "A verified source-review result cannot be reused with a changed proposal",
             )
             reused[identity] = row
-    plan.reused_rows, plan.previous_usage = reused, usage
+    plan.reused_rows, plan.previous_usage, plan.previous_rows = reused, usage, rows
     plan.active_targets = tuple(identity for identity in plan.targets if identity not in reused)
     values = plan.projection.model_dump(mode="json")
     subjects = [s for s in plan.projection.subjects if s.subject_id in plan.active_targets]
@@ -1165,22 +1178,161 @@ def _reuse_previous(plan):
     plan.projection = AnalyzedBatch.model_validate(values)
 
 
+def _previous_pending_applicability_parent(plan):
+    """Use the actual latest sealed pending result, not a false view of the first parent."""
+    from sage_vllm_daily.review.policy_applicability import _generic, _official, _sticky
+
+    reference = plan.seed["previous_source_review"]
+    binding = plan.seed["rule_applicability_parent"]
+    _require(
+        isinstance(binding, dict)
+        and set(binding)
+        == {"mode", "lineage_sha256", "native_cards_sha256", "native_manifest_sha256"}
+        and binding["mode"] == "previous_pending"
+        and set(reference) == {"path", "sha256"}
+        and plan.previous_rows is not None,
+        "Applicability needs the latest normal sealed previous-pending stage",
+    )
+    root = Path(reference["path"]).resolve()
+    paths = {
+        "lineage_sha256": root / "merged/source-review-lineage.json",
+        "native_cards_sha256": root / "native/cards.jsonl",
+        "native_manifest_sha256": root / "native/manifest.json",
+    }
+    _require(
+        binding["lineage_sha256"] == reference["sha256"]
+        and all(
+            plan.snapshots.get(path) == binding[key] == _sha(_read(path))
+            for key, path in paths.items()
+        ),
+        "Previous-pending applicability hashes differ from the verified latest native stage",
+    )
+    authorization = plan.seed["rule_applicability"]
+    _require(
+        isinstance(authorization, dict)
+        and isinstance(authorization.get("entries"), list)
+        and authorization["entries"],
+        "Previous-pending applicability needs explicit authorization entries",
+    )
+    rows = _card_rows(_read(paths["native_cards_sha256"]))
+    logs = [
+        _json(line) for line in _read(root / "native/review_log.jsonl").splitlines() if line.strip()
+    ]
+    trace = [
+        _json(line) for line in _read(root / "native/trace.jsonl").splitlines() if line.strip()
+    ]
+    pending, lines = {}, {}
+    for entry in authorization["entries"]:
+        _require(
+            isinstance(entry, dict)
+            and set(entry)
+            == {
+                "card_id",
+                "parent_line_sha256",
+                "rule_fingerprint",
+                "claim",
+                "rationale",
+                "signal_item",
+                "fulltext_context",
+            },
+            "Invalid previous-pending authorization entry",
+        )
+        identity = entry.get("card_id")
+        _require(
+            isinstance(identity, str)
+            and identity not in pending
+            and identity in plan.active_targets
+            and identity in rows
+            and rows[identity][1] == plan.previous_rows[identity][1],
+            "Applicability may only use a current active native pending row",
+        )
+        card, line = rows[identity]
+        verdict = card.review_history[-1]
+        records = [row for row in logs if row.get("card_id") == identity]
+        _require(
+            card.analysis.relevant is False
+            and card.final_status == card.review_status == "escalated"
+            and not _sticky(card)
+            and not _sticky(plan.parent_rows[identity][0])
+            and len(verdict.issues) == 1
+            and _generic(verdict.issues[0], entry, identity)
+            and len(records) == 1
+            and isinstance(records[0].get("review_verdict"), dict),
+            "Previous pending needs only its exact generic rule and a real native review",
+        )
+        native = ReviewVerdict.model_validate(records[0]["review_verdict"])
+        checks = [check for check in native.claim_checks if check.field == "relevance"]
+        claim = _canonical(
+            {"relevant": False, "relevance_reason": card.analysis.relevance_reason}
+        ).decode()
+        items = {item.item_id: item for item in card.evidence_items}
+        refs = checks[0].evidence_item_ids if len(checks) == 1 else []
+        _require(
+            all(
+                isinstance(entry.get(key), dict) and isinstance(entry[key].get("item_id"), str)
+                for key in ("signal_item", "fulltext_context")
+            ),
+            "Previous-pending authorization needs exact source identities",
+        )
+        identifier = card.event.arxiv_id + card.event.version
+        calls = [
+            row
+            for row in trace
+            if row.get("card_id") == identity
+            and row.get("kind") == "llm"
+            and row.get("node") == "ReviewAgentNode"
+            and row.get("role") == "review"
+            and row.get("status") == "validated"
+            and row.get("model") == card.model
+            and row.get("round") == native.round
+            and type(row.get("tokens")) is int
+            and row["tokens"] > 0
+        ]
+        _require(
+            native.card_id == identity
+            and native.round == card.round == 1
+            and native.decision in {"pass", "revise"}
+            and (not native.issues or native.issues == verdict.issues)
+            and native.claim_checks == verdict.claim_checks
+            and len(checks) == 1
+            and checks[0].claim == claim
+            and checks[0].verdict == "supported"
+            and refs
+            and len(refs) == len(set(refs))
+            and len(items) == len(card.evidence_items)
+            and {entry["signal_item"]["item_id"], entry["fulltext_context"]["item_id"]} <= set(refs)
+            and set(refs) <= items.keys()
+            and all(_official(items[key], identifier) for key in refs)
+            and any(items[key].source_type == "arxiv_abstract" for key in refs)
+            and any(_official(items[key], identifier, fulltext=True) for key in refs)
+            and calls,
+            "Previous pending lacks its same-stage native supported-false source check",
+        )
+        pending[identity], lines[identity] = card, _sha(line)
+    return pending, lines, binding["native_cards_sha256"], binding["native_manifest_sha256"]
+
+
 def _applicability(plan, log_path):
     if "rule_applicability" not in plan.seed:
         return None
     from sage_vllm_daily.review.policy_applicability import PaperRuleApplicability
 
-    return PaperRuleApplicability.from_authorization(
-        plan.seed["rule_applicability"],
-        parent_cards_sha256=plan.seed["parent_cards_sha256"],
-        parent_report_manifest_sha256=plan.seed["parent_report"]["files_sha256"][
-            "daily-report/manifest.json"
-        ],
-        pending_cards={identity: plan.parent_rows[identity][0] for identity in plan.targets},
-        parent_line_sha256={
+    if "rule_applicability_parent" in plan.seed:
+        pending, lines, cards_sha, manifest_sha = _previous_pending_applicability_parent(plan)
+    else:
+        pending = {identity: plan.parent_rows[identity][0] for identity in plan.targets}
+        lines = {
             identity: plan.seed["targets"][identity]["parent_line_sha256"]
             for identity in plan.targets
-        },
+        }
+        cards_sha = plan.seed["parent_cards_sha256"]
+        manifest_sha = plan.seed["parent_report"]["files_sha256"]["daily-report/manifest.json"]
+    return PaperRuleApplicability.from_authorization(
+        plan.seed["rule_applicability"],
+        parent_cards_sha256=cards_sha,
+        parent_report_manifest_sha256=manifest_sha,
+        pending_cards=pending,
+        parent_line_sha256=lines,
         source_items=plan.source_items,
         log_path=log_path,
     )
@@ -1489,6 +1641,8 @@ def resume_source_review(
                 if path.is_file()
             },
         }
+        if "rule_applicability_parent" in plan.seed:
+            lineage["rule_applicability_parent"] = plan.seed["rule_applicability_parent"]
         _write(merged / "source-review-lineage.json", lineage)
         _unchanged(plan)
     except Exception as error:
