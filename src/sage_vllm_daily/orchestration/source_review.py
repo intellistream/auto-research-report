@@ -44,6 +44,14 @@ PARENT_FILES = (
     "daily-report/pr-inventory.json",
     "daily-report/selection.json",
 )
+FAILED_READER_PARENT_FILES = tuple(
+    name for name in PARENT_FILES if name != "daily-report/report.json"
+) + (
+    "daily-report/cards.jsonl",
+    "daily-report/reader-entries.json",
+    "daily-report/reader-delivery.json",
+    "daily-report/diagnostics.json",
+)
 ISSUE_FIELDS = {
     "relevance": {"relevant", "relevance_reason", "category"},
     "problem": {"problem"},
@@ -335,6 +343,155 @@ class SourceReviewPlan:
     previous_usage: dict | None = None
 
 
+def _failed_reader_pending(parent, rows, initial, report, documents, pending_ids):
+    """Separate real source escalations from a failed reader's deferred prose.
+
+    All documents are hash-bound original files. This does not construct a
+    report, alter a terminal Card, or treat reader data as a source verdict.
+    """
+    from sage_vllm_daily.daily_report.reader import (
+        FIELDS,
+        reader_field,
+        reader_source_hash,
+        reader_sources,
+    )
+
+    _require(
+        parent.get("status") == "daily_report_failed"
+        and parent.get("daily_report_error_type") == "DailyReportFailed"
+        and parent.get("mode") == "live"
+        and parent.get("review_enabled") is True
+        and parent.get("review_mode") == "rule_and_llm"
+        and report.get("pending_papers") == len(pending_ids)
+        and report.get("status") == "failed"
+        and report.get("stage") == "reader_projection"
+        and report.get("error_type") == "ReportCheckFailed"
+        and report.get("error_code") == "direct_reader_verification_incomplete",
+        "Expected the original failed reader-projection parent",
+    )
+    accounting = parent.get("analysis_accounting", {})
+    _require(
+        isinstance(accounting, dict)
+        and accounting.get("complete") is True
+        and accounting.get("inputs") == accounting.get("succeeded") == len(initial.cards)
+        and all(accounting.get(key) == 0 for key in ("reused", "failed", "untracked")),
+        "Failed-reader parent lacks its complete original analysis accounting",
+    )
+    artifacts = report.get("artifacts")
+    _require(
+        isinstance(artifacts, dict)
+        and artifacts
+        and all(
+            "daily-report/" + name in documents
+            and _sha(documents["daily-report/" + name]) == digest
+            for name, digest in artifacts.items()
+        )
+        and all(
+            name.removeprefix("daily-report/") in artifacts
+            for name in FAILED_READER_PARENT_FILES
+            if name.startswith("daily-report/") and name != "daily-report/manifest.json"
+        ),
+        "Failed-reader parent needs every declared original artifact binding",
+    )
+    _require(
+        documents["daily-report/cards.jsonl"] == b"".join(line for _, line in rows.values()),
+        "Failed-reader Cards differ from the original native Cards",
+    )
+    logs = [_json(line) for line in documents["review_log.jsonl"].splitlines() if line.strip()]
+    _require(all(isinstance(row, dict) for row in logs), "Invalid native review log")
+    last = {row.get("card_id"): row for row in logs}
+    _require(
+        set(last) == set(rows)
+        and all(
+            card.review_history
+            and last[identity].get("after") == card.model_dump(mode="json")
+            and last[identity].get("round") == card.round
+            and last[identity].get("verdict") == card.review_history[-1].model_dump(mode="json")
+            for identity, (card, _) in rows.items()
+        ),
+        "Failed-reader native Cards do not match their original terminal review logs",
+    )
+    drafts = _json(documents["daily-report/reader-entries.json"])
+    delivery = _json(documents["daily-report/reader-delivery.json"])
+    diagnostics = _json(documents["daily-report/diagnostics.json"])
+    _require(
+        isinstance(drafts, dict)
+        and isinstance(delivery, dict)
+        and isinstance(diagnostics, dict)
+        and all(isinstance(draft, dict) for draft in drafts.values())
+        and set(delivery) <= set(drafts) <= set(rows)
+        and report.get("reader_entries_completed") == len(delivery)
+        and diagnostics.get("reader_source_sha256") == parent.get("source_sha256"),
+        "Failed-reader checkpoint or source binding differs",
+    )
+    unverified = {}
+    for identity, entry in delivery.items():
+        receipt = entry.get("receipt", {}) if isinstance(entry, dict) else {}
+        _require(isinstance(receipt, dict), "Invalid failed-reader delivery receipt")
+        status = receipt.get("status")
+        _require(
+            status in {"verified", "needs_revision", "unverified"}
+            and isinstance(drafts[identity], dict)
+            and receipt.get("source_sha256") == drafts[identity].get("source_sha256"),
+            "Failed-reader delivery does not bind its original draft",
+        )
+        if status != "verified":
+            unverified[identity] = status
+    _require(
+        unverified
+        and isinstance(report.get("check_details"), dict)
+        and report.get("check_details", {}).get("entries") == unverified,
+        "Failed-reader error does not name its actual unverified deliveries",
+    )
+    source_pending = set()
+    deferred = diagnostics.get("deferred_reader_papers", {})
+    blockers = diagnostics.get("reader_blockers", {})
+    _require(
+        isinstance(deferred, dict) and isinstance(blockers, dict), "Invalid deferred reader audit"
+    )
+    for identity in pending_ids:
+        _require(identity in rows, "Pending paper is not an original native Card")
+        card = rows[identity][0]
+        _require(card_paper(card) is not None, "Pending source scope contains a non-paper")
+        if card.final_status == card.review_status == "escalated":
+            source_pending.add(identity)
+            continue
+        draft = drafts.get(identity, {})
+        failure = deferred.get(identity, {})
+        sources = reader_sources(card, {})
+        fields = draft.get("fields", {}) if isinstance(draft, dict) else {}
+        _require(isinstance(fields, dict), "Invalid deferred reader fields")
+        invalid = [
+            key for key in FIELDS if not reader_field(key, fields.get(key), sources.values())
+        ]
+        _require(
+            card.analysis.relevant
+            and card.final_status == "passed"
+            and card.review_status == "auto_passed"
+            and card.review_history[-1].decision == "pass"
+            and not card.review_history[-1].issues
+            and identity not in delivery
+            and draft.get("source_sha256") == reader_source_hash(sources)
+            and invalid
+            and isinstance(failure, dict)
+            and failure.get("fields") == invalid
+            and failure.get("sources") == list(sources)
+            and blockers.get(identity) == failure,
+            "Pending passed paper needs its genuine source-bound deferred reader fields",
+        )
+    _require(
+        source_pending
+        == {
+            identity
+            for identity, (card, _) in rows.items()
+            if card_paper(card) is not None
+            and card.final_status == card.review_status == "escalated"
+        },
+        "Failed-reader pending list omits an original native source escalation",
+    )
+    return source_pending
+
+
 def validate_source_review(
     parent_cards, initial_checkpoint, parent_report, source_collection, review_seed, config
 ):
@@ -398,14 +555,26 @@ def validate_source_review(
     raw_cards = bound(parent_cards, seed["parent_cards_sha256"])
     raw_initial = bound(initial_checkpoint, seed["initial_checkpoint"]["sha256"])
     files = seed["parent_report"]["files_sha256"]
+    parent_mode = seed["parent_report"].get("mode", "report")
     _require(
-        isinstance(files, dict) and set(PARENT_FILES) <= files.keys(),
+        isinstance(parent_mode, str) and parent_mode in {"report", "failed_reader"},
+        "Unsupported source-review parent mode",
+    )
+    required_files = FAILED_READER_PARENT_FILES if parent_mode == "failed_reader" else PARENT_FILES
+    _require(
+        isinstance(files, dict) and set(required_files) <= files.keys(),
         "Source review requires the complete original parent audit bindings",
     )
     documents = {}
     for name, digest in files.items():
         raw = bound(_relative(parent_report, name), digest)
         documents[name] = raw
+    if parent_mode == "failed_reader":
+        _require(
+            "daily-report/report.json" not in documents
+            and not (parent_report / "daily-report/report.json").exists(),
+            "Failed-reader mode cannot substitute for an existing report",
+        )
     source_manifest = bound(
         source_collection / "manifest.json", seed["source_collection_manifest_sha256"]
     )
@@ -449,13 +618,27 @@ def validate_source_review(
         "Initial and terminal parent identities, order or source versions differ",
     )
     pending = _json(documents["daily-report/pending-papers.json"])
-    _require(isinstance(pending, list) and pending, "Parent has no explicit pending papers")
+    _require(
+        isinstance(pending, list)
+        and pending
+        and all(
+            isinstance(card, dict) and isinstance(card.get("card_id"), str) for card in pending
+        ),
+        "Parent has no explicit pending papers",
+    )
     pending_ids = [card["card_id"] for card in pending]
+    expected_targets = (
+        _failed_reader_pending(
+            parent_manifest, rows, initial, report_manifest, documents, pending_ids
+        )
+        if parent_mode == "failed_reader"
+        else set(pending_ids)
+    )
     targets = seed["targets"]
     _require(
         isinstance(targets, dict)
         and targets
-        and set(targets) == set(pending_ids)
+        and set(targets) == expected_targets
         and len(pending_ids) == len(set(pending_ids)),
         "Source-review targets must equal the original explicit pending-paper scope",
     )
