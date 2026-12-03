@@ -20,13 +20,17 @@ examples/workflow/CollectionBundle.example.json是status=failed的合成空包�
 
 原 `scheduler.py run-once --date D --retry` 在没有完整采集包、但存在唯一同日 partial 谱系时，改走原 `run --resume-collection PARENT`，不再运行 planning、editorial 或 shortlist。下游仍使用原分析、reader、导出和覆盖检查。
 
-当前恢复合同只接受：1.1 归档，GitHub merged/selected-v1 来源完整，announcement arXiv 的所有类别列表均在接收语义页之前失败，且没有成功 arXiv 记录或事件。HTTP 200 的完整原文不等于已接受的语义页。同一 arXiv 来源部分成功、其他来源组合或多条不相接的 partial 谱系会明确拒绝。
+旧 `failed-announcement-source-recovery/1` 合同保持：1.1 归档，GitHub merged/selected-v1 来源完整，announcement arXiv 的所有类别列表均在接收语义页之前失败，且没有成功 arXiv 记录或事件。HTTP 200 的完整原文不等于已接受的语义页。其他来源组合、多条不相接的 partial 谱系，以及不满足下述窄元数据合同的部分成功来源仍明确拒绝。
 
 恢复先核父 manifest 的全部 SHA、typed graph 和原 GitHub 独立回放，原 request、selected_records、screening_receipts、GitHub 对象及 raw 身份保持相同。当前严格日期/类别 parser 接受的原 HTTP 200 列表通过原 ArxivCache 复用，保留 captured_at，新观察标记 cache/reused_at；只请求缺失的同日、同类别页或固定 v1 元数据。正常零结果不追加检索或回退 first_submission。
 
+`archived-announcement-metadata-reparse/1` 是另一条仅离线重解析的窄合同：原始 sealed partial 包（不是已有 recovery 子包）中，GitHub merged/selected-v1 已完整，公告来源已部分成功；全部剩余失败必须恰为原 metadata query 的 `invalid_arxiv_abs_metadata`，并绑定已保存的完整 HTTP 200 固定 v1 响应。原类别列表、主题匹配、查询身份、日期及发现集合均由原 announcement 状态机重放，不能换日期、加入候选或改原筛选。旧失败事件按其原 query/response 保留在父档，修复后的 parser 不必继续重现旧显示比较错误。
+
+该模式只允许原失败的 metadata query 从未接受变为 complete，以及对应 discovery 从 fetch_failed 变为 supported；全部 GitHub 和已成功 arXiv 的 record/event/material、成功 query、raw 身份、原捕获时间及 raw/index 字节保持原样。`collection-recovery.json` 明示新模式、精确 query/response/hash、旧失败与 parser 来源哈希；parser 哈希是历史实现出处，不替代当前独立原文回放。新 HTTP、发现与重筛请求均为 0，不创建缓存观察或冒认新的捕获时间。此前响应已计入采集预算，因此 requests、pages_reserved、raw_bytes、query_splits 不变；只按原 record budget 新增准入数，例如 83 个原记录加两项变为 85，预算不足立即拒绝。
+
 输出是新归档，旧归档和 plan 不修改。`recovery-parent/` 原字节保留父 manifest、失败及 raw；子 manifest 包含嵌套父 manifest 的 SHA，并用 `source_recovery` 和 `collection-recovery.json` 绑定父 manifest SHA、原统计及新增真实用量。完整子档须通过原 replay；若仍 partial，则保留失败并阻止后续生成。
 
-底层 collect-only 入口为 `collect --resume-collection PARENT --output NEW_ROOT`，不能同时覆盖原日期、来源或预算。该入口不运行模型；正常定时任务继续使用上述 scheduler 原入口。
+两种模式共用底层 `collect --resume-collection PARENT --output NEW_ROOT`，不能同时覆盖原日期、来源或预算。该入口不运行模型；正常任务仍使用同一个 `scheduler.py run-once --date D --retry`，按已核验的父档形状分派，无新增控制器或恢复命令。
 
 ### RetrievalRequest
 

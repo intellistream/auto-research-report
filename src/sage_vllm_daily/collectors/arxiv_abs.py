@@ -11,6 +11,14 @@ def normalized(text):
     return " ".join(text.split())
 
 
+def display_text(text):
+    # The official page renders these author TeX spellings as Unicode, while
+    # citation metadata keeps the TeX. Compare only these exact presentation
+    # equivalents; retain every other character and the original metadata.
+    text = re.sub(r"\\mu(?![A-Za-z])", "μ", text)
+    return text.replace(r"\"{o}", "ö")
+
+
 class AbstractPage(HTMLParser):
     def __init__(self, html_parser_version=1):
         super().__init__(convert_charrefs=True)
@@ -150,7 +158,8 @@ def parse_arxiv_abs(body, identifier, version, *, html_parser_version=1):
     heading = normalized("".join(parser.text["heading"])).removeprefix("Title:").strip()
     abstract = parser.one_meta("citation_abstract")
     shown_abstract = normalized("".join(parser.text["abstract"])).removeprefix("Abstract:").strip()
-    if title != heading or abstract != shown_abstract:
+    compare = display_text if html_parser_version >= 2 else normalized
+    if compare(title) != compare(heading) or compare(abstract) != compare(shown_abstract):
         raise ValueError("Official abstract visible text and metadata disagree")
     authors = tuple(normalized(value) for value in parser.meta.get("citation_author", []))
     if not authors or any(not author for author in authors):
