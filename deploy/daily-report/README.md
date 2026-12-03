@@ -70,6 +70,8 @@ seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 co
 
 原生报告明确列出的待核 Cards，可在同一命令另传 `--source-review SOURCE_REVIEW_JSON`。它也只允许显式重试和合法 reader 组装恢复，文件须在持久数据目录内，调度记录并绑定其 SHA。`source-review-recovery/1` JSON 绑定原 Cards、原 initial checkpoint、原 live 报告与完整 source archive，并明确目标和补充来源；与仅提供提示的 guidance seed 分开。核心先验证这些绑定，再只对明确待核目标执行原 source review，沿用历史源审核的 1536 输出上限；reader 仍为 8192。
 
+若原生运行在 `reader_projection` 以 `direct_reader_verification_incomplete` 失败，尚未生成 `daily-report/report.json`，可显式设置 `parent_report.mode: "failed_reader"`。该模式绑定原 live 根目录、完整 native Cards/INITIAL/终态日志，以及失败 manifest 声明的全部 artifacts（含 reader drafts、delivery、diagnostics）的原文件 SHA，不补造报告或覆盖父档。`targets` 必须恰为原 pending 列表中上游真正 escalated 的论文；已通过源审核、仅缺 reader 字段的论文须有原 diagnostics 与同源 draft 证明，仍由 reader checkpoint 修复，不纳入源复审。未指定此模式时仍执行原完整报告合同；其他失败阶段或缺少证明均拒绝。
+
 结果先封存于 report 输出旁的 `.source-review` stage。任一目标仍待核时，返回 2 并输出 `source_review` / `pending` JSON，停止 reader 和 summary，不视为发布成功。全部目标真实通过后，才将新合并 Cards 交回原组装。再次从同一入口恢复时，可在 seed 中绑定已封存检查点：
 
 ```json

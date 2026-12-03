@@ -312,6 +312,259 @@ def validate(a, seed=None):
     )
 
 
+@pytest.fixture
+def failed_reader_archive(archive):
+    """A synthetic sealed source stage followed by a real-shaped reader failure."""
+    from sage_vllm_daily.daily_report.reader import reader_source_hash, reader_sources
+
+    a = archive
+    cards = [EvidenceCard.model_validate_json(line) for line in a.cards.read_bytes().splitlines()]
+    # One passed paper has only a missing reader effect; another has an
+    # unverified delivery. Neither becomes an upstream source-review target.
+    for index in (5, 6):
+        values = cards[index].model_dump(mode="json")
+        values["analysis"].update(
+            relevant=True,
+            problem="测试场景存在重复计算。",
+            mechanism="Key idea：复用已有结果。\nDesign：\n1. 复用计算。",
+            evidence_quotes=["Synthetic abstract."],
+        )
+        cards[index] = EvidenceCard.model_validate(values)
+    a.cards.write_bytes(b"".join(c.model_dump_json().encode() + b"\n" for c in cards))
+    a.seed["parent_cards_sha256"] = sha(a.cards.read_bytes())
+    for c, line in zip(cards[:5], a.cards.read_bytes().splitlines(keepends=True), strict=False):
+        a.seed["targets"][c.card_id]["parent_line_sha256"] = sha(line)
+    logs = [json.loads(line) for line in (a.parent / "review_log.jsonl").read_bytes().splitlines()]
+    by_id = {c.card_id: c for c in cards}
+    for row in logs:
+        if row["round"] == 2:
+            c = by_id[row["card_id"]]
+            row.update(
+                after=c.model_dump(mode="json"),
+                verdict=c.review_history[-1].model_dump(mode="json"),
+            )
+    (a.parent / "review_log.jsonl").write_bytes(
+        b"".join(json.dumps(row).encode() + b"\n" for row in logs)
+    )
+    files = a.seed["parent_report"]["files_sha256"]
+    files["review_log.jsonl"] = sha((a.parent / "review_log.jsonl").read_bytes())
+    report_json = a.parent / "daily-report/report.json"
+    report_json.unlink()
+    files.pop("daily-report/report.json")
+    a.seed["parent_report"]["mode"] = "failed_reader"
+    manifest = json.loads((a.parent / "manifest.json").read_bytes())
+    manifest.update(
+        status="daily_report_failed",
+        daily_report_error_type="DailyReportFailed",
+        mode="live",
+        review_enabled=True,
+        review_mode="rule_and_llm",
+        analysis_accounting={
+            "complete": True,
+            "inputs": 32,
+            "succeeded": 32,
+            "reused": 0,
+            "failed": 0,
+            "untracked": 0,
+        },
+    )
+    files["manifest.json"] = write_json(a.parent / "manifest.json", manifest)
+    pending = [{"card_id": c.card_id} for c in cards[:6]]
+    a.reader_only_id = cards[5].card_id
+    a.unverified_id = cards[6].card_id
+    a.reader_sources = reader_sources(cards[5], {})
+    fields = {
+        "title_zh": "测试执行条件",
+        "problem": "测试场景存在重复计算。",
+        "optimization": "复用已经计算完成的结果。",
+    }
+    drafts = {
+        c.card_id: {
+            "source_sha256": reader_source_hash(reader_sources(c, {})),
+            "fields": dict(fields),
+        }
+        for c in cards[5:7]
+    }
+    drafts[a.unverified_id]["fields"]["effects_and_limits"] = "实验仅验证测试场景的执行结果。"
+    delivery = {
+        a.unverified_id: {
+            "receipt": {
+                "status": "unverified",
+                "source_sha256": drafts[a.unverified_id]["source_sha256"],
+                "reason": "reader_review_disjoint_display_spans",
+            }
+        }
+    }
+    deferred = {
+        a.reader_only_id: {"fields": ["effects_and_limits"], "sources": list(a.reader_sources)}
+    }
+    diagnostics = {
+        "reader_source_sha256": a.seed["source_collection_manifest_sha256"],
+        "reader_blockers": deferred,
+        "deferred_reader_papers": deferred,
+    }
+    inventory = json.loads((a.parent / "daily-report/pr-inventory.json").read_bytes())
+    inventory["cards_sha256"] = a.seed["parent_cards_sha256"]
+    docs = {
+        "daily-report/pending-papers.json": pending,
+        "daily-report/pr-inventory.json": inventory,
+        "daily-report/reader-entries.json": drafts,
+        "daily-report/reader-delivery.json": delivery,
+        "daily-report/diagnostics.json": diagnostics,
+        "daily-report/candidate-outcomes.json": [],
+    }
+    for name, value in docs.items():
+        files[name] = write_json(a.parent / name, value)
+    (a.parent / "daily-report/cards.jsonl").write_bytes(a.cards.read_bytes())
+    files["daily-report/cards.jsonl"] = sha(a.cards.read_bytes())
+    artifacts = {
+        name.removeprefix("daily-report/"): digest
+        for name, digest in files.items()
+        if name.startswith("daily-report/") and name != "daily-report/manifest.json"
+    }
+    failed = {
+        "analysis_failures": 0,
+        "status": "failed",
+        "stage": "reader_projection",
+        "error_type": "ReportCheckFailed",
+        "error_code": "direct_reader_verification_incomplete",
+        "reader_entries_completed": 1,
+        "pending_papers": len(pending),
+        "check_details": {"entries": {a.unverified_id: "unverified"}},
+        "artifacts": artifacts,
+    }
+    files["daily-report/manifest.json"] = write_json(
+        a.parent / "daily-report/manifest.json", failed
+    )
+    return a
+
+
+def rebind_failed_document(a, name, value):
+    """Bind a synthetic mutation at both layers, so semantic guards are tested."""
+    files = a.seed["parent_report"]["files_sha256"]
+    files[name] = write_json(a.parent / name, value)
+    if name.startswith("daily-report/") and name != "daily-report/manifest.json":
+        manifest = json.loads((a.parent / "daily-report/manifest.json").read_bytes())
+        manifest["artifacts"][name.removeprefix("daily-report/")] = files[name]
+        files["daily-report/manifest.json"] = write_json(
+            a.parent / "daily-report/manifest.json", manifest
+        )
+
+
+def test_failed_reader_parent_projects_only_upstream_source_pending(failed_reader_archive):
+    a = failed_reader_archive
+    before = {p: p.read_bytes() for p in a.parent.rglob("*") if p.is_file()}
+    plan = validate(a)
+    assert len(plan.targets) == 5 and a.reader_only_id not in plan.targets
+    assert a.reader_only_id in plan.parent_rows
+    assert len(plan.initial.cards) == 32 and len(plan.projection.cards) == 5
+    assert before == {p: p.read_bytes() for p in before}
+    assert not (a.parent / "daily-report/report.json").exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "no_mode",
+        "wrong_stage",
+        "wrong_error",
+        "wrong_native_status",
+        "artifact_omitted",
+        "required_artifact_omitted",
+        "artifact_digest",
+        "native_card_copy",
+        "terminal_log",
+        "source_target_omitted",
+        "reader_as_source",
+        "false_as_reader",
+        "missing_deferred",
+        "reader_source",
+        "reader_fields",
+        "verified_as_deferred",
+        "omitted_source_pending",
+        "fake_report",
+    ],
+)
+def test_failed_reader_parent_rejects_unproven_scope_or_artifacts(failed_reader_archive, change):
+    a = failed_reader_archive
+
+    def load(name):
+        return json.loads((a.parent / name).read_bytes())
+
+    if change == "no_mode":
+        a.seed["parent_report"].pop("mode")
+    elif change in {"wrong_stage", "wrong_error", "artifact_digest"}:
+        doc = load("daily-report/manifest.json")
+        if change == "wrong_stage":
+            doc["stage"] = "summary"
+        elif change == "wrong_error":
+            doc["error_code"] = "unknown_failure"
+        else:
+            doc["artifacts"]["diagnostics.json"] = "0" * 64
+        rebind_failed_document(a, "daily-report/manifest.json", doc)
+    elif change == "wrong_native_status":
+        doc = load("manifest.json")
+        doc["status"] = "complete"
+        rebind_failed_document(a, "manifest.json", doc)
+    elif change == "artifact_omitted":
+        a.seed["parent_report"]["files_sha256"].pop("daily-report/candidate-outcomes.json")
+    elif change == "required_artifact_omitted":
+        a.seed["parent_report"]["files_sha256"].pop("daily-report/diagnostics.json")
+    elif change == "native_card_copy":
+        path = a.parent / "daily-report/cards.jsonl"
+        path.write_bytes(path.read_bytes() + b"\n")
+        files = a.seed["parent_report"]["files_sha256"]
+        files["daily-report/cards.jsonl"] = sha(path.read_bytes())
+        doc = load("daily-report/manifest.json")
+        doc["artifacts"]["cards.jsonl"] = sha(path.read_bytes())
+        rebind_failed_document(a, "daily-report/manifest.json", doc)
+    elif change == "terminal_log":
+        path = a.parent / "review_log.jsonl"
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        rows[-1]["after"]["analysis"]["relevance_reason"] = "Forged final state"
+        path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+        a.seed["parent_report"]["files_sha256"]["review_log.jsonl"] = sha(path.read_bytes())
+    elif change == "source_target_omitted":
+        a.seed["targets"].pop(next(iter(a.seed["targets"])))
+    elif change == "reader_as_source":
+        a.seed["targets"][a.reader_only_id] = copy.deepcopy(next(iter(a.seed["targets"].values())))
+    elif change in {"false_as_reader", "omitted_source_pending"}:
+        doc = load("daily-report/pending-papers.json")
+        if change == "false_as_reader":
+            doc[-1] = {"card_id": "arxiv:2612.00008@v1"}
+        else:
+            doc.pop(0)
+        rebind_failed_document(a, "daily-report/pending-papers.json", doc)
+    elif change == "missing_deferred":
+        doc = load("daily-report/diagnostics.json")
+        doc["deferred_reader_papers"] = {}
+        rebind_failed_document(a, "daily-report/diagnostics.json", doc)
+    elif change in {"reader_source", "reader_fields"}:
+        doc = load("daily-report/reader-entries.json")
+        if change == "reader_source":
+            doc[a.reader_only_id]["source_sha256"] = "0" * 64
+        else:
+            doc[a.reader_only_id]["fields"]["effects_and_limits"] = "实验验证了测试场景的结果。"
+        rebind_failed_document(a, "daily-report/reader-entries.json", doc)
+    elif change == "verified_as_deferred":
+        doc = load("daily-report/reader-delivery.json")
+        doc[a.reader_only_id] = {"receipt": {"status": "verified", "source_sha256": reader_hash(a)}}
+        rebind_failed_document(a, "daily-report/reader-delivery.json", doc)
+        manifest = load("daily-report/manifest.json")
+        manifest["reader_entries_completed"] = 2
+        rebind_failed_document(a, "daily-report/manifest.json", manifest)
+    elif change == "fake_report":
+        rebind_failed_document(a, "daily-report/report.json", {"synthetic_substitute": True})
+    with pytest.raises(recovery.SourceReviewError):
+        validate(a)
+
+
+def reader_hash(a):
+    from sage_vllm_daily.daily_report.reader import reader_source_hash
+
+    return reader_source_hash(a.reader_sources)
+
+
 def test_genuine_projection_preserves_receipts_and_does_not_double_charge_initial(archive):
     plan = validate(archive)
     assert len(plan.initial.cards) == len(plan.projection.snapshot.events) == 32
