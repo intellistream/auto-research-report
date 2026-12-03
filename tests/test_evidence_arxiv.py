@@ -197,6 +197,42 @@ def test_multiple_tabulars_and_merged_headers_do_not_drop_cells(reader_factory):
     assert "X | 1 | 2\nOther\n3" in items[0].text
 
 
+@pytest.mark.parametrize("prefix", ["S", "s", "A"])
+def test_supplement_table_caption_keeps_prefix_despite_restarted_html_number(
+    reader_factory, prefix
+):
+    # LaTeXML can restart the HTML T1 suffix in the supplement. The visible
+    # caption still identifies a different table, as in PlayRender v1.
+    body = f"""<article><section id="S1"><h2>Evaluation</h2>
+    <figure class="ltx_table" id="S1.T1"><figcaption>Table 1: Main result</figcaption>
+    <table><tr><th>Latency</th></tr><tr><td>12 ms</td></tr></table></figure>
+    </section><section id="S2"><h2>Supplement</h2>
+    <figure class="ltx_table" id="S2.T1"><figcaption>Table {prefix}1: Extra result</figcaption>
+    <table><tr><th>Memory</th></tr><tr><td>24 MB</td></tr></table></figure>
+    </section></article>""".encode()
+    reader, _, requests = reader_factory(lambda _: httpx.Response(200, content=body))
+    items = reader.paper_tables(PAPER, 2)
+    assert [item.locator.rsplit("#", 1)[1] for item in items] == ["T1", "T" + prefix.upper() + "1"]
+    assert items[0].text.startswith("Table 1\n") and "12 ms" in items[0].text
+    assert items[1].text.startswith(f"Table {prefix.upper()}1\n")
+    assert "24 MB" in items[1].text and "12 ms" not in items[1].text
+    assert f"HTML anchor: https://arxiv.org/html/{PAPER}v2#S2.T1" in items[1].text
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("label", ["1", "S1"])
+def test_genuinely_duplicate_caption_numbers_still_fail(reader_factory, label):
+    body = f"""<article><section id="S1"><h2>Evaluation</h2>
+    <figure class="ltx_table" id="S1.T1"><figcaption>Table {label}: First</figcaption>
+    <table><tr><td>12 ms</td></tr></table></figure>
+    <figure class="ltx_table" id="S1.T2"><figcaption>Table {label}: Second</figcaption>
+    <table><tr><td>24 ms</td></tr></table></figure>
+    </section></article>""".encode()
+    reader, _, _ = reader_factory(lambda _: httpx.Response(200, content=body))
+    with pytest.raises(ArxivError, match="duplicate_table_number"):
+        reader.paper_tables(PAPER, 2)
+
+
 def test_search_all_sections_and_tables_with_literal_snippets(reader_factory):
     reader, _, _ = reader_factory()
     hits = search_in_paper(PAPER, 2, "3.538 ms", client=reader, retrieved_round=4)

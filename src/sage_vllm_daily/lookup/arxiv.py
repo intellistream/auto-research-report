@@ -289,17 +289,18 @@ def _tables(root: _Node, url: str):
         captions = [n for n in container.walk() if n.tag in {"caption", "figcaption"}]
         caption = " ".join(_text(n) for n in captions)
         anchor = container.attrs.get("id") or node.attrs.get("id") or ""
-        number = re.search(r"\bTable\s+(\d+)\b", caption, re.I) or re.search(
+        number = re.search(r"\bTable\s+([A-Z]?\d+)\b", caption, re.I) or re.search(
             r"(?:^|\.)T(\d+)$", anchor
         )
         if not number:
             # LaTeXML also uses <table> for equations and layout: not evidence tables.
             continue
-        table_id = "T" + number[1]
+        label = number[1].upper()
+        table_id = "T" + label
         if table_id in seen:
             raise ArxivError("duplicate_table_number")
         seen.add(table_id)
-        lines = [f"Table {number[1]}", caption]
+        lines = [f"Table {label}", caption]
         if anchor:
             lines.append("HTML anchor: " + url + "#" + quote(anchor, safe="."))
         for row in container.walk():
