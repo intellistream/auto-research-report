@@ -85,7 +85,7 @@ seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 co
 
 若恢复的是失败 native 的原 `.pending` 归档，须在 `previous_source_review` 中显式使用 `mode: "failed_native"`：`path` 指向该原归档根目录，`files_sha256` 是全部原文件的相对路径 → SHA256 完整映射，`sha256` 则绑定该映射 canonical JSON 的 SHA256。不能用普通 stage 的 lineage SHA 代替此完整文件绑定。验证父档、来源与目标提案后，只复用其中真实 pass；未决或 `node_error` 不视为通过，仍交原生复审。旧文件和回执保持不变，所有失败成本继续累计，不清空模型预算，也不扩大未标条目的处理范围。
 
-`reuse_kimi_overview.py` 只复用实际既有 Kimi 响应及其 manifest、state、routing 和来源绑定。允许原 native review 已剔除的例子构成原顺序子集，不能改 lead、正文、引用、新增例子或删除整段。记录原响应及机械派生 SHA，重排仅重绑结构化 source alias。
+`reuse_kimi_overview.py` 只复用实际既有 Kimi 响应及其 manifest、state、routing 和来源绑定。只允许按已 hash 绑定的原 native review，机械派生 examples 和 source_ids 的精确有序子集；保留的例子和 lead_parts 所需引用不能删。lead、正文和每个保留例子的字节不变，不能新增来源或例子、调换顺序或删除整段。原响应 SHA 保留，另记派生 SHA 与逐项删除记录；后续重排仅重绑结构化 source alias，仍须真实 fresh Flash 审核，不增加 Kimi 概览调用或清空计数。新增正文条目不自动证明概览可复用，实际选中来源的 source hash、定性字段和方法引文仍须匹配。
 
 既有合法 state 总调用可为 1–12，summary 仍最多 2。当前真实计数不得低于绑定的旧 snapshot，也不得超过上限。复用期间不能新增 Kimi 调用或改变计数，仍须真实、非 cache 的 Flash 来源审核，并保留原概览文字。完整 reader checkpoint 继续按原 source hash、正文和来源引用重放；无法重放不代表可以伪写 verified receipt。
 
@@ -100,6 +100,8 @@ seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 co
 ```
 
 只对指定卡片的旧正文回执失效，保留其他卡片和可复用的位置证据，再交原 reader 真正审核。它不生成 verified 回执，不改原目录、预算或筛选范围。
+
+缺字段草稿须补全并通过原四字段检查才接受；显式 `retry_error_code` 必须精确匹配原草稿的实际失败码，只清新检查点的失败标记且对应正文回执仍失效，原失败记录、审计及其余有效稿保留。
 
 ## CPU 校验
 

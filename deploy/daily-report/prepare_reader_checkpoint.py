@@ -2,6 +2,8 @@
 
 This only seeds new drafts. Changed prose keeps no old body review; the original
 reader must audit it again. Unchanged cards and reusable placement data survive.
+An explicit matching retry_error_code retires that marker only in the new copy;
+the original failure and the requested retry remain in the corrections audit.
 """
 
 from __future__ import annotations
@@ -121,22 +123,39 @@ def prepare_reader_checkpoint(source, output, corrections, *, generator_src=None
             raise ValueError(f"Unknown or invalid draft card: {card_id}")
         if not isinstance(correction, dict):
             raise ValueError(f"{card_id}: correction must be an object")
-        replacements = correction.get("fields")
-        _validate_fields(replacements, card_id, limits, complete=False)
         draft, review = drafts[card_id], reviews.get(card_id, {})
+        retrying = "retry_error_code" in correction
+        if retrying:
+            error_code = correction["retry_error_code"]
+            if (
+                not isinstance(error_code, str)
+                or not error_code.strip()
+                or draft.get("error_code") != error_code
+            ):
+                raise ValueError(
+                    f"{card_id}: retry_error_code must match the original draft failure"
+                )
+        replacements = correction.get("fields", {} if retrying else None)
+        if not (retrying and isinstance(replacements, dict) and not replacements):
+            _validate_fields(replacements, card_id, limits, complete=False)
         if not isinstance(review, dict):
             raise ValueError(f"{card_id}: review must be an object")
         source_sha256 = draft.get("source_sha256")
         if not isinstance(source_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
             raise ValueError(f"{card_id}: draft has no valid source SHA256")
         baseline = review.get("final", draft.get("fields"))
-        if not isinstance(baseline, dict) or baseline.keys() != limits.keys():
-            raise ValueError(f"{card_id}: baseline must contain the original reader fields")
-        if all(baseline[name] == text for name, text in replacements.items()):
+        if not isinstance(baseline, dict) or not baseline or baseline.keys() - limits.keys():
+            raise ValueError(f"{card_id}: baseline must contain only original reader fields")
+        retained = {name: text for name, text in baseline.items() if name not in replacements}
+        if retained:
+            _validate_fields(retained, card_id, limits, complete=False)
+        if not retrying and all(baseline.get(name) == text for name, text in replacements.items()):
             raise ValueError(f"{card_id}: correction makes no change")
         fields = baseline | replacements
         _validate_fields(fields, card_id, limits, complete=True)
         draft["fields"] = fields
+        if retrying:
+            draft.pop("error_code")
         placement = review.get("placement")
         if _reusable_placement(placement, source_sha256, sections):
             reviews[card_id] = {"placement": placement}
