@@ -83,6 +83,8 @@ seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 co
 
 `path` 是 stage 根目录；仅在原父档、来源及目标提案完全相同时复用其中真实 pass，未决目标仍执行原生复审。保留累计成本，不重置预算。原 reader checkpoint、同日模型账本与缓存继续复用，未标条目不变，不产生人工伪造的 pass。
 
+若恢复的是失败 native 的原 `.pending` 归档，须在 `previous_source_review` 中显式使用 `mode: "failed_native"`：`path` 指向该原归档根目录，`files_sha256` 是全部原文件的相对路径 → SHA256 完整映射，`sha256` 则绑定该映射 canonical JSON 的 SHA256。不能用普通 stage 的 lineage SHA 代替此完整文件绑定。验证父档、来源与目标提案后，只复用其中真实 pass；未决或 `node_error` 不视为通过，仍交原生复审。旧文件和回执保持不变，所有失败成本继续累计，不清空模型预算，也不扩大未标条目的处理范围。
+
 `reuse_kimi_overview.py` 只复用实际既有 Kimi 响应及其 manifest、state、routing 和来源绑定。允许原 native review 已剔除的例子构成原顺序子集，不能改 lead、正文、引用、新增例子或删除整段。记录原响应及机械派生 SHA，重排仅重绑结构化 source alias。
 
 既有合法 state 总调用可为 1–12，summary 仍最多 2。当前真实计数不得低于绑定的旧 snapshot，也不得超过上限。复用期间不能新增 Kimi 调用或改变计数，仍须真实、非 cache 的 Flash 来源审核，并保留原概览文字。完整 reader checkpoint 继续按原 source hash、正文和来源引用重放；无法重放不代表可以伪写 verified receipt。
