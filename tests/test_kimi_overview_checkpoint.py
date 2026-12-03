@@ -64,6 +64,60 @@ def test_subset_copies_every_other_raw_field_and_records_both_hashes():
     assert proof["paragraphs"][0]["removed_examples"][0]["example"] == raw["first"]["examples"][0]
 
 
+@pytest.mark.parametrize("remove_example", [False, True])
+def test_bound_native_reference_subset_preserves_raw_prose_and_records_derivation(remove_example):
+    raw = candidate()
+    raw["first"]["source_ids"].extend(["s4", "s5"])
+    kept = copy.deepcopy(raw)
+    kept["first"]["source_ids"] = ["s1", "s2"]
+    if remove_example:
+        kept["first"]["examples"] = kept["first"]["examples"][1:]
+    before = copy.deepcopy(raw)
+    paragraphs = helper._paragraphs(kept)
+    derived, proof = helper._reviewed_example_subset(raw, paragraphs)
+    assert raw == before and derived == kept
+    assert derived["first"]["lead"] == raw["first"]["lead"]
+    assert derived["first"]["lead_parts"] == raw["first"]["lead_parts"]
+    assert helper._paragraphs(derived) == paragraphs
+    assert proof["raw_candidate_sha256"] == helper._hash(raw)
+    assert proof["derived_candidate_sha256"] == helper._hash(kept)
+    assert proof["operation"] == "bound-native-example-and-reference-deletion-only"
+    assert proof["paragraphs"][0]["source_ids"] == {
+        "raw": ["s1", "s2", "s4", "s5"],
+        "retained": ["s1", "s2"],
+        "retained_raw_indices": [0, 1],
+        "removed": [
+            {"raw_index": 2, "source_id": "s4"},
+            {"raw_index": 3, "source_id": "s5"},
+        ],
+    }
+
+
+@pytest.mark.parametrize("attack", ["new", "order", "duplicate", "empty", "example", "lead_part"])
+def test_reference_subset_cannot_change_order_add_sources_or_drop_retained_prose_evidence(attack):
+    raw = candidate()
+    raw["first"]["source_ids"].append("s4")
+    paragraphs = helper._paragraphs(raw)
+    if attack == "new":
+        paragraphs[0]["source_ids"].append("s9")
+    elif attack == "order":
+        paragraphs[0]["source_ids"] = ["s2", "s1", "s4"]
+    elif attack == "duplicate":
+        paragraphs[0]["source_ids"] = ["s1", "s1", "s2"]
+    elif attack == "empty":
+        paragraphs[0]["source_ids"] = []
+    elif attack == "example":
+        paragraphs[0]["source_ids"] = ["s1", "s4"]
+    elif attack == "lead_part":
+        paragraphs[0]["examples"] = paragraphs[0]["examples"][1:]
+        paragraphs[0]["source_ids"] = ["s2", "s4"]
+        paragraphs[0]["text"] = helper._paragraphs(
+            raw | {"first": raw["first"] | {"examples": raw["first"]["examples"][1:]}}
+        )[0]["text"]
+    with pytest.raises(helper.OverviewCheckpointRejected):
+        helper._reviewed_example_subset(raw, paragraphs)
+
+
 @pytest.mark.parametrize(
     "attack", ["lead", "prose", "reference", "new", "order", "paragraph", "empty", "theme_ref"]
 )
@@ -220,7 +274,7 @@ def packet(tmp_path):
     )
 
 
-@pytest.mark.parametrize("total", [6, 12])
+@pytest.mark.parametrize("total", [6, 7, 12])
 def test_mock_packet_accepts_six_or_twelve_without_increasing_summary(packet, total):
     packet.state["deep_calls"] = total
     packet.state["completed_requests"] = [
@@ -260,6 +314,19 @@ def test_selected_source_change_requires_a_new_source_review(packet):
     write(packet.current / "reader-delivery.json", changed)
     with pytest.raises(helper.OverviewCheckpointRejected, match="evidence changed"):
         ck.prepare(packet.entries)
+
+
+def test_unselected_new_entries_do_not_waive_selected_source_binding(packet):
+    ck = helper.KimiOverviewCheckpoint(packet.config)
+    extra = [
+        {"title": f"new paper {i}", "problem": "new problem", "optimization": "new method"}
+        for i in range(2)
+    ]
+    ck.prepare([extra[0], *packet.entries, extra[1]])
+    assert ck.aliases == {"s1": "s2", "s2": "s3", "s3": "s4"}
+    # A new entry with an identical qualitative triple makes the match ambiguous.
+    with pytest.raises(helper.OverviewCheckpointRejected, match="ambiguous"):
+        ck.prepare([*packet.entries, copy.deepcopy(packet.entries[0])])
 
 
 def test_active_budget_cannot_precede_the_bound_prior_checkpoint(packet):

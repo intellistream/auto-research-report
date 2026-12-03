@@ -127,7 +127,7 @@ def remap_aliases(candidate, aliases):
 
 
 def _reviewed_example_subset(candidate, paragraphs):
-    """Delete only examples already removed by the bound native review."""
+    """Replay only example/reference deletions in the bound native review."""
     raw_paragraphs = _paragraphs(candidate)
     if not isinstance(paragraphs, list) or len(paragraphs) != len(raw_paragraphs):
         raise OverviewCheckpointRejected("Native review changed the paragraph count")
@@ -149,7 +149,35 @@ def _reviewed_example_subset(candidate, paragraphs):
                 )
             retained.append(cursor)
             cursor += 1
+        raw_refs = candidate[slot]["source_ids"]
+        kept_refs = prior.get("source_ids")
+        if any(
+            not isinstance(refs, list)
+            or not refs
+            or not all(isinstance(ref, str) and ref for ref in refs)
+            or len(refs) != len(set(refs))
+            for refs in (raw_refs, kept_refs)
+        ):
+            raise OverviewCheckpointRejected("Native source references are invalid")
+        reference_indices, cursor = [], 0
+        for ref in kept_refs:
+            while cursor < len(raw_refs) and raw_refs[cursor] != ref:
+                cursor += 1
+            if cursor == len(raw_refs):
+                raise OverviewCheckpointRejected(
+                    "Native source references are not an exact ordered writer subset"
+                )
+            reference_indices.append(cursor)
+            cursor += 1
+        if any(
+            part["source_id"] not in kept_refs
+            for part in [*kept, *candidate[slot].get("lead_parts", [])]
+        ):
+            raise OverviewCheckpointRejected(
+                "Native source references omit retained prose evidence"
+            )
         derived[slot]["examples"] = copy.deepcopy(kept)
+        derived[slot]["source_ids"] = copy.deepcopy(kept_refs)
         changes.append(
             {
                 "paragraph": slot,
@@ -159,12 +187,24 @@ def _reviewed_example_subset(candidate, paragraphs):
                     for index, example in enumerate(raw_examples)
                     if index not in retained
                 ],
+                "source_ids": {
+                    "raw": copy.deepcopy(raw_refs),
+                    "retained": copy.deepcopy(kept_refs),
+                    "retained_raw_indices": reference_indices,
+                    "removed": [
+                        {"raw_index": index, "source_id": ref}
+                        for index, ref in enumerate(raw_refs)
+                        if index not in reference_indices
+                    ],
+                },
             }
         )
     if _paragraphs(derived) != paragraphs:
-        raise OverviewCheckpointRejected("Native overview differs beyond removed examples")
+        raise OverviewCheckpointRejected(
+            "Native overview differs beyond removed examples/references"
+        )
     return derived, {
-        "operation": "bound-native-example-deletion-only",
+        "operation": "bound-native-example-and-reference-deletion-only",
         "raw_candidate_sha256": _hash(candidate),
         "derived_candidate_sha256": _hash(derived),
         "bound_review_paragraphs_sha256": _hash(paragraphs),
@@ -380,7 +420,7 @@ class KimiOverviewCheckpoint:
             "selected_sources": self.selected,
             "prior_budget": self.prior_budget,
             "budget_before": {"deep_calls": before[0], "summary_calls": before[1]},
-            "meaning": "Actual prior Kimi checkpoint reused with only bound native example deletions; native source review runs again; external QA remains required",
+            "meaning": "Actual prior Kimi checkpoint reused with only bound native example/reference deletions; native source review runs again; external QA remains required",
         }
         self._receipt(receipt)
         try:

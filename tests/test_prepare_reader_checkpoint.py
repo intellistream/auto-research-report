@@ -162,6 +162,125 @@ def test_no_review_yet_uses_original_draft_and_still_does_not_invent_a_receipt(c
     assert load(output / "reader-delivery.json") == reviews
 
 
+def test_two_pending_paper_shapes_preserve_27_verified_records_and_original_failure(checkpoint):
+    source, output, corrections = checkpoint
+    old_drafts = load(source / "reader-entries.json")
+    old_reviews = load(source / "reader-delivery.json")
+    drafts = {
+        f"untouched-{index}": copy.deepcopy(old_drafts["verified-untouched"]) for index in range(27)
+    }
+    reviews = {cid: copy.deepcopy(old_reviews["verified-untouched"]) for cid in drafts}
+    js2, polaris = "arxiv:2611.38629@v1", "arxiv:2612.00074@v1"
+    drafts[js2] = copy.deepcopy(old_drafts["changed"])
+    drafts[js2]["error_code"] = "paper_relation_unknown_source_quote"
+    drafts[polaris] = copy.deepcopy(old_drafts["changed"])
+    drafts[polaris]["fields"].pop("effects_and_limits")
+    write(source / "reader-entries.json", drafts)
+    write(source / "reader-delivery.json", reviews)
+    changes = {
+        js2: {"retry_error_code": "paper_relation_unknown_source_quote"},
+        polaris: {"fields": {"effects_and_limits": "按原来源写成中文的结果与限制"}},
+    }
+    write(corrections, changes)
+    budget = source.parent / "model-state.json"
+    write(budget, {"deep_calls": 7, "summary_calls": 2, "pending": None})
+    original = {path: path.read_bytes() for path in (*source.iterdir(), corrections, budget)}
+    helper.prepare_reader_checkpoint(*checkpoint)
+    new_drafts = load(output / "reader-entries.json")
+    new_reviews = load(output / "reader-delivery.json")
+    assert len(new_drafts) == 29 and new_reviews == reviews
+    for cid in reviews:
+        assert new_drafts[cid] == drafts[cid]
+    assert new_drafts[js2] == {k: v for k, v in drafts[js2].items() if k != "error_code"}
+    assert new_drafts[polaris] == drafts[polaris] | {
+        "fields": drafts[polaris]["fields"] | changes[polaris]["fields"]
+    }
+    assert js2 not in new_reviews and polaris not in new_reviews
+    assert load(output / "source-review-corrections.json") == changes
+    assert all(path.read_bytes() == raw for path, raw in original.items())
+
+
+@pytest.mark.parametrize("fields", [None, {}])
+def test_explicit_exact_error_retry_retires_body_review_even_without_text_edits(checkpoint, fields):
+    source, output, corrections = checkpoint
+    drafts = load(source / "reader-entries.json")
+    drafts["changed"]["error_code"] = "paper_relation_unknown_source_quote"
+    write(source / "reader-entries.json", drafts)
+    change = {"retry_error_code": drafts["changed"]["error_code"]}
+    if fields is not None:
+        change["fields"] = fields
+    write(corrections, {"changed": change})
+    helper.prepare_reader_checkpoint(*checkpoint)
+    assert "error_code" not in load(output / "reader-entries.json")["changed"]
+    assert load(output / "reader-delivery.json")["changed"] == {
+        "placement": load(source / "reader-delivery.json")["changed"]["placement"]
+    }
+    assert load(output / "source-review-corrections.json")["changed"] == change
+    assert (
+        load(source / "reader-entries.json")["changed"]["error_code"] == change["retry_error_code"]
+    )
+
+
+def test_normal_field_correction_cannot_silently_clear_a_failed_paper_marker(checkpoint):
+    source, output, _ = checkpoint
+    drafts = load(source / "reader-entries.json")
+    drafts["changed"]["error_code"] = "paper_relation_unknown_source_quote"
+    write(source / "reader-entries.json", drafts)
+    helper.prepare_reader_checkpoint(*checkpoint)
+    assert (
+        load(output / "reader-entries.json")["changed"]["error_code"]
+        == drafts["changed"]["error_code"]
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing_marker",
+        "mismatch",
+        "empty",
+        "nonstring",
+        "null_fields",
+        "unknown_field",
+        "still_incomplete",
+        "invalid_retained",
+    ],
+)
+def test_invalid_retry_or_incomplete_baseline_never_creates_a_checkpoint(checkpoint, fault):
+    source, output, corrections = checkpoint
+    drafts = load(source / "reader-entries.json")
+    reviews = load(source / "reader-delivery.json")
+    reviews.pop("changed")
+    drafts["changed"]["error_code"] = "paper_relation_unknown_source_quote"
+    change = {"retry_error_code": drafts["changed"]["error_code"]}
+    if fault == "missing_marker":
+        drafts["changed"].pop("error_code")
+    elif fault == "mismatch":
+        change["retry_error_code"] = "different_error"
+    elif fault == "empty":
+        change["retry_error_code"] = ""
+    elif fault == "nonstring":
+        change["retry_error_code"] = True
+    elif fault == "null_fields":
+        change["fields"] = None
+    elif fault == "unknown_field":
+        change["fields"] = {"unknown": "文本"}
+    elif fault == "still_incomplete":
+        drafts["changed"]["fields"].pop("effects_and_limits")
+    else:
+        drafts["changed"]["fields"].pop("effects_and_limits")
+        drafts["changed"]["fields"]["optimization"] = ""
+        change["fields"] = {"effects_and_limits": "补齐结果"}
+    write(source / "reader-entries.json", drafts)
+    write(source / "reader-delivery.json", reviews)
+    write(corrections, {"changed": change})
+    before = {path: path.read_bytes() for path in (*source.iterdir(), corrections)}
+    with pytest.raises(ValueError):
+        helper.prepare_reader_checkpoint(*checkpoint)
+    assert not output.exists()
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
 @pytest.mark.parametrize("old_text", ["", None, "字" * (LIMITS["effects_and_limits"] + 1)])
 def test_a_correction_can_fix_the_old_failed_fields_empty_or_overlong_value(checkpoint, old_text):
     source, output, _ = checkpoint
