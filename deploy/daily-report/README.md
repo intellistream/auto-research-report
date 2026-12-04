@@ -138,3 +138,7 @@ python -m pytest tests/test_daily_report_deployment.py \
 ```
 
 测试使用临时 Git 仓库与明确标注的 mock native packet，不引用工作区历史运行数据，也不调用远端模型。uid/gid、原子激活及原锁的 Linux 测试应在 Linux 上执行。
+
+## 论文高价值筛选与已有日报恢复
+
+启用 arxiv_inference 的正式调度计划增加 --paper-high-value-screen：正常新日报在 SearchEvents 后、AnalyzeEvents 前筛选；PR 筛选、官方公告日、原模型角色与 Kimi 12/概览2/priority3 上限保持。已有卡片用 run-once --date YYYY-MM-DD --retry --paper-screen-only，在原 worker 内经同一 SAGE 算子封存相邻 .paper-screen/selection.json，状态仍为 review_blocked，原 cards/reader/analysis 续跑指针保留。主会话交付逐篇清单后，再以 --retry --paper-selection-checkpoint PATH 沿原 assemble 继续；选择路径须在 data_dir 内，排队和入口均验证 SHA。筛选待核、版本或源漂移、集合不完整均拒绝发表；新筛选费用追加，不清原缓存/计数，不改变每日07:00调度。原最终正文/Word/图和网站上线验收仍须完成。

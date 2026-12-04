@@ -92,6 +92,8 @@ def run_daily_report(
     body_history_path=None,
     source_collection_path=None,
     reader_checkpoint=None,
+    paper_selection_checkpoint=None,
+    paper_selection_sha256=None,
     verify_reader=False,
     compact_report=False,
 ):
@@ -177,7 +179,7 @@ def run_daily_report(
             for item in batch.pending_cards
             if item.source_type == "paper"
         ]
-        if pending:
+        if pending or paper_selection_checkpoint is not None:
             manifest["pending_papers"] = len(pending)
             write_json(output / "pending-papers.json", pending)
 
@@ -187,6 +189,10 @@ def run_daily_report(
 
         input_path = Path(input_path)
         raw_input = input_path.read_bytes()
+        if paper_selection_sha256 is not None and paper_selection_checkpoint is None:
+            raise ValueError("A paper selection checksum requires a checkpoint")
+        if paper_selection_checkpoint is not None and input_path.suffix != ".jsonl":
+            raise ValueError("Paper selection requires native Cards")
         inventory_path = input_path.with_name("pr-inventory.json")
         inventory = None
         if pr_candidates is None and input_path.suffix == ".jsonl" and inventory_path.is_file():
@@ -373,6 +379,71 @@ def run_daily_report(
                     "".join(event.model_dump_json() + "\n" for _, event in failed_events),
                     encoding="utf-8",
                 )
+            paper_selection = None
+            if paper_selection_checkpoint is not None:
+                from sage_vllm_daily.contracts.paper_screening import validate_selection
+                from sage_vllm_daily.operators.search._paper_screen_sources import (
+                    make_source_snapshot_replay,
+                )
+                from sage_vllm_daily.orchestration.source_review import (
+                    _fulltext_title,
+                    read_source_supplement,
+                )
+
+                if (
+                    day is None
+                    or source_collection_path is None
+                    or not direct_reader_writing
+                    or synthetic
+                    or allow_legacy_analysis
+                ):
+                    raise ValueError("Paper selection requires dated native source-bound assembly")
+                selection_path = Path(paper_selection_checkpoint)
+                if selection_path.is_symlink() or not selection_path.is_file():
+                    raise ValueError("Paper selection must be a regular checkpoint")
+                selection_raw = selection_path.read_bytes()
+                selection_digest = hashlib.sha256(selection_raw).hexdigest()
+                if (
+                    paper_selection_sha256 is not None
+                    and selection_digest != paper_selection_sha256
+                ):
+                    raise ValueError("Paper selection checksum differs from the scheduled attempt")
+                paper_selection = validate_selection(
+                    selection_path,
+                    input_path,
+                    day=day,
+                    collection_path=source_collection_path,
+                    source_snapshot_replay=make_source_snapshot_replay(
+                        source_supplement_reader=read_source_supplement,
+                        title_normalizer=_fulltext_title,
+                    ),
+                )
+                if paper_selection["status"] != "complete" or paper_selection["pending_card_ids"]:
+                    raise ValueError("Pending high-value paper decisions cannot be published")
+                if selection_path.read_bytes() != selection_raw:
+                    raise ValueError("Paper selection changed while loading")
+                if (
+                    input_path.read_bytes() != raw_input
+                    or hashlib.sha256(
+                        (source_collection_path / "manifest.json").read_bytes()
+                    ).hexdigest()
+                    != digest
+                ):
+                    raise ValueError(
+                        "Paper selection native input or archive changed while loading"
+                    )
+                (output / "paper-selection.json").write_bytes(selection_raw)
+                manifest["paper_selection_sha256"] = selection_digest
+                manifest["paper_selection"] = {
+                    "mode": paper_selection["mode"],
+                    "eligible": len(paper_selection["eligible_card_ids"]),
+                    "selected": len(paper_selection["selected_card_ids"]),
+                    "excluded": len(paper_selection["excluded_card_ids"]),
+                    "pending": 0,
+                }
+                manifest["checks"]["paper_high_value_selection"] = "passed"
+                responses["paper_selection_sha256"] = selection_digest
+                diagnostics["paper_selection_checkpoint"] = str(selection_path.resolve())
             body_history = {}
             if select_report_body:
                 from collections import Counter
@@ -423,7 +494,17 @@ def run_daily_report(
                 edit_pending=reader_writer is None,
                 select_body=plan_body if select_report_body else None,
                 body_history=body_history,
+                paper_selected_card_ids=(
+                    paper_selection["selected_card_ids"] if paper_selection is not None else None
+                ),
             )
+            if paper_selection is not None:
+                notice = (
+                    f"论文高价值筛选共 {len(paper_selection['eligible_card_ids'])} 篇，"
+                    f"保留 {len(paper_selection['selected_card_ids'])} 篇，"
+                    f"其余 {len(paper_selection['excluded_card_ids'])} 篇及原审核记录保留在筛选档案。"
+                )
+                batch.coverage_notice = "\n\n".join(filter(None, [batch.coverage_notice, notice]))
             write_json(output / "selection.json", selection.model_dump(mode="json"))
             write_json(
                 output / "pending.json",
@@ -571,6 +652,16 @@ def run_daily_report(
                         if not isinstance(value, dict):
                             raise ValueError("Invalid reader checkpoint records")
                         target.update(value)
+                if paper_selection_checkpoint is not None:
+                    active_ids = {row["card_id"] for row in batch.cards} | {
+                        row.card_id for row in batch.pending_cards
+                    }
+                    cached_entries = {
+                        key: value for key, value in cached_entries.items() if key in active_ids
+                    }
+                    cached_reviews = {
+                        key: value for key, value in cached_reviews.items() if key in active_ids
+                    }
                 diagnostics["reader_checkpoint"] = str(checkpoint_path.resolve())
                 manifest["reader_reused_drafts"] = manifest["reader_reused_reviews"] = 0
                 manifest["reader_reused_fields"] = 0

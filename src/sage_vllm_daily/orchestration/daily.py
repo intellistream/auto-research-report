@@ -74,6 +74,7 @@ def run_pipeline(
     screen_input_policy="segments",
     screen_history=None,
     shortlist_high_value=False,
+    paper_high_value_screen=False,
     recheck_archived=False,
     recheck_mechanisms_enabled=False,
     select_report_body=False,
@@ -83,6 +84,8 @@ def run_pipeline(
     body_history=None,
     analysis_checkpoint: Path | None = None,
 ) -> Path:
+    if paper_high_value_screen and (not daily_report or synthetic or snapshot_path is not None):
+        raise ValueError("Paper high-value screening requires a production collection daily report")
     if shortlist_high_value and screen_input_policy != POLICY_V2:
         raise ValueError("--shortlist-high-value requires --screen-input-policy editorial-v2")
     if recheck_archived and not shortlist_high_value:
@@ -366,6 +369,28 @@ def run_pipeline(
                 env, snapshot, day, max_events, one_event_per_work=one_event_per_work
             )
         )
+        paper_selection_path = None
+        if paper_high_value_screen:
+            from sage_vllm_daily.operators.search.paper_high_value import PaperHighValueScreen
+            from sage_vllm_daily.orchestration.source_review import (
+                _fulltext_title,
+                read_source_supplement,
+            )
+
+            paper_selection_path = (
+                destination.with_name(destination.name + ".paper-screen") / "selection.json"
+            )
+            batches = batches.map(
+                PaperHighValueScreen,
+                config,
+                day=day,
+                collection_path=collection_path,
+                output_dir=paper_selection_path.parent,
+                state_dir=model_state_dir,
+                history_path=screen_history,
+                source_supplement_reader=read_source_supplement,
+                title_normalizer=_fulltext_title,
+            )
         analyzed = build_analysis_stage(
             batches,
             annotations,
@@ -485,6 +510,7 @@ def run_pipeline(
                     analysis_failures=analysis_failures,
                     source_collection_path=collection_path,
                     reader_checkpoint=reader_checkpoint,
+                    paper_selection_checkpoint=paper_selection_path,
                     select_report_body=select_report_body,
                     verify_reader=verify_reader,
                     compact_report=compact_report,

@@ -170,3 +170,7 @@ python examples/operators/run_examples.py --case SearchEvents
 同一事件内通过资格校验的材料现在按正文、行内评审、一般讨论、文件摘要的顺序分配字符预算，再按时间排序。这样早期长讨论不再先挤掉后来的实现异议。历史归档中指向 `#issuecomment-` 的重复 `review_comment` 仍按一般讨论处理，不通过改类型抬高优先级。该顺序不判断评审结论真假，也不区分评论者是否机器人。
 
 同一 PR 的多个事件仍各自占用批次预算，跨事件共享材料尚未实现。真实样本、剩余缺口和验证结果见 [A7 自动来源实验](../../agent-loop-auto-research-20261102.md)。公共 `PreparedInput`、`EvidenceAttachment` 和离线示例接口未变；回归场景为 `test_inline_review_survives_long_earlier_discussion`。
+
+## 论文高价值阶段交接
+
+启用 --paper-high-value-screen 后，SearchEvents 的 PreparedInput 先交 PaperHighValueScreen，再进入 AnalyzeEvents。原 PR screening 和摘要附件契约保持；论文方法及实验材料使用独立版本绑定。见 [PaperHighValueScreen](paper-high-value-screen.md)。

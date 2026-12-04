@@ -187,3 +187,7 @@ def analyze_events():
 ## 2026-11-06 分类与展示交接核对
 
 当前日报使用 inference-v2 一级分类、输入0.2与报告0.4。输出返回/状态更新与结束后回收/缓存保留由上游按主要职责单选，证据不足保留待确认；开发阶段仅接受新版分类、输入和报告，不保留旧分类读取或升级路径。原 Card 正文、证据与审查结果保持原交接语义。最终展示标题在独立投影中统一补齐，标题专用生成不重写正文；失败保留原题并显式记录。SaveRun 后的正常组稿与独立入口共用唯一图位置规则，待审核工程条目同样填入唯一位置，论文不填执行图。详见[当前日报契约](../../contracts/daily-report.md)及[本轮维护清单](../../daily-display-v2-maintenance.md)。
+
+## 高价值筛选后的分析输入
+
+启用论文高价值筛选时，上游是 PaperHighValueScreen；只对入选论文和原 PR 执行首次分析，被排论文的选择理由与源版本留在独立归档。PreparedInput 的论文 evidence 仍只接受 arxiv_abstract，不把筛选全文混入 INITIAL。已有日报恢复走独立发表选择与组稿，复用真实 INITIAL，见 [选择契约](../../contracts/paper-screening.md)。

@@ -507,6 +507,244 @@ def search_events():
     }
 
 
+def paper_high_value_screen():
+    """Real normal SAGE screen; only public HTML and model HTTP replies are synthetic."""
+    import html
+
+    import httpx
+    from sage.foundation import BatchFunction, SinkFunction
+    from sage.runtime import LocalEnvironment
+
+    from sage_vllm_daily.agents.harness import LLMClient
+    from sage_vllm_daily.config import ModelConfig
+    from sage_vllm_daily.contracts.paper_screening import validate_selection
+    from sage_vllm_daily.lookup import arxiv
+    from sage_vllm_daily.operators.search import paper_high_value
+    from sage_vllm_daily.operators.search._paper_screen_sources import make_source_snapshot_replay
+    from sage_vllm_daily.operators.search.paper_high_value import (
+        PaperHighValueScreen,
+        PaperScreenPending,
+    )
+    from sage_vllm_daily.orchestration.source_review import _fulltext_title, read_source_supplement
+    from sage_vllm_daily.retrieval.storage import save_collection
+
+    bundle = synthetic_paper_collection()
+    original = PreparedInput.from_batch(SearchEvents(bundle, DAY, 20).execute())
+    pr_originals = {
+        subject.subject_id: subject.model_dump(mode="json")
+        for subject in original.subjects
+        if not isinstance(subject, PaperSubject)
+    }
+    paper_id = next(s.subject_id for s in original.subjects if isinstance(s, PaperSubject))
+    page = (
+        "<html><body><h1>Synthetic advisory KV transfer</h1><p>arXiv:2610.00001v1</p>"
+        '<section id="S1"><h2>Method</h2><p>The scheduler sends advisory requests '
+        "before dispatch so a node manager starts KV transfer in advance.</p></section>"
+        '<section id="S2"><h2>Evaluation</h2><p>In a synthetic replay on H100, '
+        "the scheduler reduces response latency from 200 ms to 100 ms. "
+        "The experiment does not establish benefits on other hardware.</p></section></body></html>"
+    ).encode()
+    config = ModelConfig("https://offline.invalid/v1", "synthetic-paper-screen", max_tokens=1536)
+    source_replay = make_source_snapshot_replay(
+        source_supplement_reader=read_source_supplement,
+        title_normalizer=_fulltext_title,
+    )
+    clients, model_calls, source_calls = [], [], []
+    client_init = arxiv.ArxivClient.__init__
+
+    def public_html(request):
+        assert str(request.url) == "https://arxiv.org/html/2610.00001v1"
+        source_calls.append(str(request.url))
+        return httpx.Response(200, content=page)
+
+    def offline_arxiv(self):
+        client = httpx.Client(transport=httpx.MockTransport(public_html), trust_env=False)
+        clients.append(client)
+        client_init(
+            self, client=client, pacer=arxiv.RequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+        )
+
+    class Source(BatchFunction):
+        def __init__(self):
+            super().__init__()
+            self.done = False
+
+        def execute(self):
+            if self.done:
+                return StopSignal("synthetic-paper-screen-complete")
+            self.done = True
+            return SearchEvents(bundle, DAY, 20).execute()
+
+    class Output(SinkFunction):
+        def __init__(self, results):
+            super().__init__()
+            self.results = results
+
+        def execute(self, batch):
+            self.results.append(batch)
+
+    with TemporaryDirectory(prefix="operator-paper-screen-") as directory:
+        root = Path(directory)
+        staging = root / "staging"
+        raw_root = staging / "raw/sha256"
+        raw_root.mkdir(parents=True)
+        # These match the existing explicitly synthetic bundle's raw placeholders.
+        for body, suffix in ((b"{}", ".json"), (b"<feed/>", ".bin")):
+            (raw_root / (hashlib.sha256(body).hexdigest() + suffix)).write_bytes(body)
+        archive = save_collection(bundle, staging, root / "archive")
+        outputs, kept_inputs = {}, None
+
+        def external_client(status):
+            def response(request):
+                body = json.loads(request.content)
+                wire = json.loads(
+                    html.unescape(
+                        body["messages"][-1]["content"]
+                        .split("\n", 1)[1]
+                        .rsplit("\n</untrusted_source>", 1)[0]
+                    )
+                )
+                ref = next(k for k, value in wire["sources"].items() if value["kind"] != "abstract")
+                model_calls.append(status)
+                answer = {
+                    "status": status,
+                    "impact": "unclear"
+                    if status == "pending"
+                    else "material"
+                    if status == "keep"
+                    else "local",
+                    "support": "partial" if status == "pending" else "direct",
+                    "novelty": "unclear" if status == "pending" else "independent",
+                    "reason": "合成固定回复，用于展示接口和真实来源绑定。",
+                    "mechanism": "调度器在分派前发出建议请求，提前搬运缓存。",
+                    "boundary": "仅验证合成回放及指定硬件，不表示生产价值审核结论。",
+                    "citations": []
+                    if status == "pending"
+                    else [{"source_ref": ref, "quote": wire["sources"][ref]["text"]}],
+                }
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {"message": {"content": json.dumps(answer)}, "finish_reason": "stop"}
+                        ],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+                    },
+                )
+
+            return lambda model, **kwargs: LLMClient(
+                model,
+                transport=httpx.MockTransport(response),
+                api_key="synthetic-offline-only",
+                **kwargs,
+            )
+
+        try:
+            with patch.object(arxiv.ArxivClient, "__init__", offline_arxiv):
+                for status in ("keep", "exclude"):
+                    env, results = LocalEnvironment("operator-paper-screen-" + status), []
+                    try:
+                        with (
+                            redirect_stdout(sys.stderr),
+                            patch.object(paper_high_value, "LLMClient", external_client(status)),
+                        ):
+                            env.from_batch(Source).map(
+                                PaperHighValueScreen,
+                                config,
+                                day=DAY,
+                                collection_path=archive,
+                                output_dir=root / status,
+                                state_dir=root / (status + "-state"),
+                                source_supplement_reader=read_source_supplement,
+                                title_normalizer=_fulltext_title,
+                            ).sink(Output, results)
+                            env.submit(autostop=True)
+                    finally:
+                        with redirect_stdout(sys.stderr):
+                            env.close()
+                    assert len(results) == 1
+                    prepared = PreparedInput.from_batch(results[0])
+                    assert {
+                        s.subject_id: s.model_dump(mode="json")
+                        for s in prepared.subjects
+                        if not isinstance(s, PaperSubject)
+                    } == pr_originals
+                    paper_ids = {
+                        s.subject_id for s in prepared.subjects if isinstance(s, PaperSubject)
+                    }
+                    assert paper_ids == ({paper_id} if status == "keep" else set())
+                    if status == "keep":
+                        kept_inputs = prepared.analysis_inputs()
+                    audit = validate_selection(
+                        root / status / "selection.json",
+                        prepared.analysis_inputs(),
+                        day=DAY,
+                        collection_path=archive,
+                        source_snapshot_replay=source_replay,
+                    )
+                    assert audit["usage"]["attempt"]["requests"] == 1
+                    assert all(
+                        a.item.source_type not in {"arxiv_section", "arxiv_table"}
+                        for a in prepared.evidence
+                    )
+                    outputs[status] = {"PR透传": len(pr_originals), "保留论文": len(paper_ids)}
+
+                node = PaperHighValueScreen(
+                    config,
+                    day=DAY,
+                    collection_path=archive,
+                    output_dir=root / "pending",
+                    state_dir=root / "pending-state",
+                    source_supplement_reader=read_source_supplement,
+                    title_normalizer=_fulltext_title,
+                )
+                with patch.object(paper_high_value, "LLMClient", external_client("pending")):
+                    pending_error = expect_error(
+                        PaperScreenPending,
+                        lambda: node.execute(SearchEvents(bundle, DAY, 20).execute()),
+                    )
+                assert json.loads((root / "pending/selection.json").read_bytes())[
+                    "pending_card_ids"
+                ] == [paper_id]
+
+                audit_path = root / "keep/selection.json"
+                validate_selection(
+                    audit_path,
+                    kept_inputs,
+                    day=DAY,
+                    collection_path=archive,
+                    source_snapshot_replay=source_replay,
+                )
+                audit = json.loads(audit_path.read_bytes())
+                inputs = json.loads(Path(audit["inputs_ref"]["path"]).read_bytes())
+                proof = inputs["candidates"][paper_id]["source_proof_refs"][0]
+                snapshot = json.loads(Path(proof["path"]).read_bytes())
+                raw = Path(snapshot["documents"][0]["raw_ref"]["path"])
+                raw.write_bytes(raw.read_bytes() + b"changed")
+                drift = expect_error(
+                    ValueError,
+                    lambda: validate_selection(
+                        audit_path,
+                        kept_inputs,
+                        day=DAY,
+                        collection_path=archive,
+                        source_snapshot_replay=source_replay,
+                    ),
+                )
+        finally:
+            for client in clients:
+                client.close()
+        return {
+            "合成离线示例": True,
+            **outputs,
+            "待核阻止分析": pending_error,
+            "原文漂移拒绝": drift,
+            "模型固定回复次数": len(model_calls),
+            "模拟版本化HTML读取": len(source_calls),
+            "真实外部网络请求": 0,
+        }
+
+
 def select_daily_events():
     snapshot = read_snapshot(EXAMPLES / "events.json")
     batch = {"snapshot": snapshot}
@@ -1395,6 +1633,7 @@ def require_complete():
 CASES = {
     "SnapshotSource": snapshot_source,
     "SearchEvents": search_events,
+    "PaperHighValueScreen": paper_high_value_screen,
     "SelectDailyEvents": select_daily_events,
     "AnalyzeEvents": analyze_events,
     "ExplodeCards": explode_cards,
@@ -1425,7 +1664,7 @@ def main():
     args = parser.parse_args()
     selected = CASES if args.all else {args.case: CASES[args.case]}
     results = {name: example() for name, example in selected.items()}
-    print(json.dumps(results, ensure_ascii=False, indent=2))
+    print(json.dumps(results, ensure_ascii=True, indent=2))
 
 
 if __name__ == "__main__":

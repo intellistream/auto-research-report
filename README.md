@@ -17,14 +17,21 @@ flowchart TB
     Plan["当日合入检索与取材筛选<br/>SearchEvents.prepare_collection"]
     Archive["完整取材与归档<br/>SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt"]
     Prepare["按 PR/论文回放并绑定版本<br/>SearchEvents"]
+    PaperValue["论文高价值初筛 · PR 透传<br/>PaperHighValueScreen"]
+    PaperArchive["逐篇决定、原文依据与费用<br/>独立发表选择记录"]
+    Recover["原卡片及 reader 检查点<br/>复用分析、来源审核及费用"]
     Analyze["首次分析与拆卡<br/>AnalyzeEvents → ExplodeCards"]
     Review["逐卡审查<br/>ReviewAgentNode"]
     Rework["定向补查与修订<br/>SearchAgentNode → ResearchAgentNode"]
     Save["汇总终态并保存卡片和回执<br/>CollectCards · RenderDraft<br/>ReportReviewLoopOperator · SaveRun"]
     Write["三栏写作及独立原文核对<br/>run_daily_report · ModelGenerator"]
-    Export["分章、首章归纳与导出<br/>十一章 Word · Markdown · 运行台账"]
+    Export["分章、首章归纳与导出<br/>十一章 Word / Markdown<br/>原始运行台账"]
 
-    Start --> Plan --> Archive --> Prepare --> Analyze --> Review
+    Start --> Plan --> Archive --> Prepare --> PaperValue
+    PaperValue -->|新日报| Analyze --> Review
+    Recover --> PaperValue
+    PaperValue -. 决定与来源绑定 .-> PaperArchive
+    PaperArchive -->|恢复选稿审核后显式续跑| Write
     Review -->|需要返工| Rework
     Rework -. card_rework .-> Review
     Review -->|本卡结束| Save
@@ -34,9 +41,11 @@ flowchart TB
     classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e
     classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46
     class Start,Archive arrSource
-    class Analyze,Review,Rework,Write arrAgent
+    class PaperValue,Analyze,Review,Rework,Write arrAgent
     class Export arrSink
 ```
+
+2026-12-04 接线核对：启用 `--paper-high-value-screen` 时，论文在 `AnalyzeEvents` 前经独立高价值算子，PR 原样透传；未启用时沿原分析链。已有卡片的恢复沿同一算子生成独立选稿记录，不重跑采集、INITIAL 或来源审核。筛选只决定发表取材，不改变相关性或既有审核结论。
 
 检索与筛选按运行影响、证据和往期增量决定完整取材名单。分析与审查以归档绑定的 PR 版本或 arXiv 版本为依据，需返工的卡片走定向补查。论文首次分析以归档摘要为必需证据：问题写成陈述句，优化方法按 `Key idea` 与编号 `Design` 组织，效果只引用实验或结论材料。组稿读取卡片和同批归档，独立核对实际入稿文字，再按入稿条目写首章。
 
@@ -143,6 +152,8 @@ sage-daily run --collect --date $reportDate --arxiv-inference `
 | `run --reuse-collection PATH` | 复用已有或中断采集包中成功取得的 GitHub 响应 |
 | `run --collection PATH` | 从已验证的采集归档重新进入分析链 |
 | `run --analysis-checkpoint PATH` | 复用来源与配置匹配的首次分析；有同属运行的完整封存终态时，验证父档后保留其原卡、审查记录与累计用量，仅缺失卡继续分析/审查 |
+| `run --daily-report --paper-high-value-screen` | 在首次分析前用独立 SAGE 算子筛论文，保留版本化取材理由，PR透传 |
+| `assemble-report --paper-screen-only` | 先封存已有候选的逐篇取材清单，停在读者稿之前；显式用 `--paper-selection-checkpoint PATH` 继续 |
 | `assemble-report --source-collection PATH --reader-checkpoint PATH` | 配合 `--input cards.jsonl`，从卡片和同批来源归档继续组稿与核对 |
 
 完整参数、历史索引和续跑命令见[运行与交付指南](docs/daily-report-v2.0.md)、[SearchEvents 接口](docs/operators/input/search-events.md)及[组稿接口](docs/daily-report-assembly.md)。

@@ -33,6 +33,8 @@ sage-daily assemble-report --input delivered-cards.json --model --output outputs
 
 ## 程序执行顺序
 
+启用论文高价值筛选后，已有日报先用 `--paper-screen-only` 沿真实 SAGE 筛选阶段封存相邻 `.paper-screen/selection.json`，停止在正文与归纳前。逐篇选择清单交付后，显式用 `--paper-selection-checkpoint PATH` 及调度器绑定的 SHA 恢复。组稿校验完整候选、同版来源、父 Card 和 reader 字节，只对 PR 加入选论文生成 active 正文、目录和概览引用；全部原 Card 和完整父 reader 归档保留。存在待核选择或入选正文未通过时仍阻止成稿。零篇论文入选时，论文导语说明本轮高价值取材为空，原采集/相关性数量另行保留。[完整选择契约](contracts/paper-screening.md)
+
 CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily/orchestration/daily_report.py)。该入口读取信封与适配器投影，按工作身份稳定排序，程序分章；分组模型仅读取当前章，生成动态关系、组名和当天的简短章首导语。验证当前章身份集合的覆盖、唯一性与引用后，程序整理组序、取回原文、编号，并把最终整报条目交给归纳生成。最后填固定母版、输出图像与两种格式，核对机械一致性并写终态。
 
 实现分别在 daily_report/adapter.py、assembly.py、generation.py、diagram.py、render.py；公共模型在 contracts/daily_report.py。分章响应包含当天导语intro、动态分组关系与标题groups；归纳请求每项的上游章节与三段原文，直接输出完整中文正文，程序整体插入第一章。生成提示词作为包资源分发，母版与 PR26 的原始 SVG 字节一致；文档编号工具委托同一个运行实现，避免两份算法漂移。

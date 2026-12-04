@@ -173,6 +173,11 @@ def main() -> int:
         help="After editorial-v2, send only high-value PRs to full evidence collection",
     )
     live.add_argument(
+        "--paper-high-value-screen",
+        action="store_true",
+        help="Screen version-bound paper contributions in SAGE before initial analysis",
+    )
+    live.add_argument(
         "--search-plan-directory", type=Path, help="Durable scope and screening checkpoints"
     )
     live.add_argument(
@@ -321,6 +326,7 @@ def main() -> int:
             screen_input_policy=getattr(args, "screen_input_policy", "segments"),
             screen_history=getattr(args, "screen_history", None),
             shortlist_high_value=getattr(args, "shortlist_high_value", False),
+            paper_high_value_screen=getattr(args, "paper_high_value_screen", False),
             recheck_archived=getattr(args, "recheck_archived_evidence", False),
             recheck_mechanisms_enabled=getattr(args, "recheck_archived_mechanisms", False),
             annotations_path=annotations,

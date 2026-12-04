@@ -13,14 +13,21 @@ flowchart TB
     Plan["当日合入检索与取材筛选<br/>SearchEvents.prepare_collection"]
     Archive["完整取材与归档<br/>SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt"]
     Prepare["按 PR/论文回放并绑定版本<br/>SearchEvents"]
+    PaperValue["论文高价值初筛 · PR 透传<br/>PaperHighValueScreen"]
+    PaperArchive["逐篇决定、原文依据与费用<br/>独立发表选择记录"]
+    Recover["原卡片及 reader 检查点<br/>复用分析、来源审核及费用"]
     Analyze["首次分析与拆卡<br/>AnalyzeEvents → ExplodeCards"]
     Review["逐卡审查<br/>ReviewAgentNode"]
     Rework["定向补查与修订<br/>SearchAgentNode → ResearchAgentNode"]
     Save["汇总终态并保存卡片和回执<br/>CollectCards · RenderDraft<br/>ReportReviewLoopOperator · SaveRun"]
     Write["三栏写作及独立原文核对<br/>run_daily_report · ModelGenerator"]
-    Export["分章、首章归纳与导出<br/>十一章 Word · Markdown · 运行台账"]
+    Export["分章、首章归纳与导出<br/>十一章 Word / Markdown<br/>原始运行台账"]
 
-    Start --> Plan --> Archive --> Prepare --> Analyze --> Review
+    Start --> Plan --> Archive --> Prepare --> PaperValue
+    PaperValue -->|新日报| Analyze --> Review
+    Recover --> PaperValue
+    PaperValue -. 决定与来源绑定 .-> PaperArchive
+    PaperArchive -->|恢复选稿审核后显式续跑| Write
     Review -->|需要返工| Rework
     Rework -. card_rework .-> Review
     Review -->|本卡结束| Save
@@ -30,9 +37,11 @@ flowchart TB
     classDef arrAgent fill:#fffbeb,stroke:#fbbf24,color:#92400e
     classDef arrSink fill:#ecfdf5,stroke:#6ee7b7,color:#065f46
     class Start,Archive arrSource
-    class Analyze,Review,Rework,Write arrAgent
+    class PaperValue,Analyze,Review,Rework,Write arrAgent
     class Export arrSink
 ```
+
+2026-12-04 接线核对：启用 `--paper-high-value-screen` 时，论文在 `AnalyzeEvents` 前经独立高价值算子，PR 原样透传；未启用时沿原分析链。已有卡片的恢复沿同一算子生成独立选稿记录，不重跑采集、INITIAL 或来源审核。筛选只决定发表取材，不改变相关性或既有审核结论。
 
 `SearchEvents.prepare_collection()` 在 GitHub 日报采集前生成取材计划。`run --collection` 从已有采集包开始；采集完成后的 `SearchEvents` 按 PR 聚合并确定合入版本，同时把有明确 `vN` 版本的 arXiv 首次提交投影为论文分析单元。卡片审查使用下文的 SAGE 反馈边。`--direct-reader-writing` 在 `SaveRun` 后从卡片和版本化归档起草三栏，并核对实际显示的文字，随后组装章节、首章和 Word。组稿的状态与发前复核方式见[启动与发布指南](daily-report-v2.0.md)。
 
