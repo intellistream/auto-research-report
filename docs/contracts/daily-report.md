@@ -64,6 +64,8 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 选证或论文关系绑定失败时，另以 `reader-binding-failures.json` 保存有界的结构化候选与所引来源编号、偏移和摘要，附原模型回复的 SHA256、长度及截断标记。记录沿用现有凭据过滤，不保存完整回复、提示、HTTP 内容或整段来源；`model.trace.jsonl` 仍只保存安全调用元数据。该诊断不构成回执，不改绑定判定、自动重试次数或预算；成功路径不增加此文件。
 
+正文审稿选择了不连续的展示片段时，原 `unverified` 回执附 `display_span_diagnostics`，只保存可信展示目录中的片段编号、字段、偏移和失配类型；Trace 对应记录为 `reader_display_span_binding`。初审与原有协议重试分别保留各自诊断。所选片段、相邻失配及跳过编号均有数量上限，不保存正文、模型解释或回复。原失败代码、连续性判定、重试次数和费用累计保持不变；诊断不能作为通过凭据。
+
 `report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose、entry_titles 和 pending_prose，分别保存正文润色、独立标题及待核查字段的最终替换。分组与归纳保存复核后结果，全部绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
 
 最终输出 Markdown、原生可编辑 Word、flow.svg/png；程序核对文本、链接、字体声明、图图片字节及编号。页面排版由开发验证另外渲染检查，运行时记为 not_checked_by_runtime。成功状态 completed_program_checks 仅表示程序检查完成，始终记录 semantic_quality=not_assessed；待处理、正文失败和标题失败分别记录。未包含自动发布或周期任务。

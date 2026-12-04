@@ -1406,6 +1406,53 @@ def display_passages(fields):
     return wire, catalog
 
 
+def _disjoint_display_error(fields, catalog, refs, *, kind, index):
+    """Describe trusted display positions only; the rejected prose never enters metadata."""
+    selected = [{"ref": ref, **catalog[ref]} for ref in refs]
+    mismatches = []
+    for left, right in zip(selected, selected[1:]):
+        pair = {"left_ref": left["ref"], "right_ref": right["ref"]}
+        if left["field"] != right["field"]:
+            pair["type"] = "cross_field"
+        elif left["start"] > right["start"]:
+            pair["type"] = "reversed_order"
+        elif left["end"] > right["start"]:
+            pair["type"] = "overlap"
+        elif fields[left["field"]][left["end"] : right["start"]].strip():
+            skipped, count = [], 0
+            for ref, row in catalog.items():
+                if (
+                    row["field"] == left["field"]
+                    and left["end"] <= row["start"]
+                    and row["end"] <= right["start"]
+                ):
+                    count += 1
+                    if len(skipped) < 8:
+                        skipped.append(ref)
+            pair.update(
+                type="skipped_text",
+                field=left["field"],
+                gap_start=left["end"],
+                gap_end=right["start"],
+                skipped_refs=skipped,
+                skipped_ref_count=count,
+                skipped_refs_truncated=count > len(skipped),
+            )
+        else:
+            continue
+        mismatches.append(pair)
+    error = ReaderReviewProtocol("reader_review_disjoint_display_spans")
+    error.display_span_diagnostics = {
+        "key_fact_index": index,
+        "kind": kind,
+        "total_display_spans": len(catalog),
+        "selected": selected,
+        "mismatch_types": list(dict.fromkeys(row["type"] for row in mismatches)),
+        "mismatches": mismatches,
+    }
+    return error
+
+
 def remove_unattributed_experiments(fields, receipt):
     """Keep a separate checked result when an older comparison can be removed whole."""
     quotes = receipt.get("unattributed_experiments", [])
@@ -1733,7 +1780,7 @@ def bind_reader_review(
     _, display_catalog = display_passages(fields)
     key_facts = []
     unattributed_experiments = []
-    for fact in review.key_facts:
+    for fact_index, fact in enumerate(review.key_facts):
         citations = _bind_citations(fact.citations, catalog, groups)
         fact_text = _bind_fact_metric(
             fact.fact,
@@ -1753,7 +1800,9 @@ def bind_reader_review(
                 left["end"] > right["start"] or fields[field][left["end"] : right["start"]].strip()
                 for left, right in zip(selected, selected[1:])
             ):
-                raise ReaderReviewProtocol("reader_review_disjoint_display_spans")
+                raise _disjoint_display_error(
+                    fields, display_catalog, fact.display_refs, kind=fact.kind, index=fact_index
+                )
             quote = fields[field][selected[0]["start"] : selected[-1]["end"]]
         display = _supported_display(fact.kind, fact_text, quote, fields) if fact.present else None
         if display:

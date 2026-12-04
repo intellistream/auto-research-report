@@ -1383,7 +1383,20 @@ class ModelGenerator:
                     receipt["status"] = "needs_revision"
                 return receipt
             except ReaderReviewProtocol as error:
-                return unverified(draft, str(error))
+                receipt = unverified(draft, str(error))
+                if diagnostics := getattr(error, "display_span_diagnostics", None):
+                    receipt["display_span_diagnostics"] = diagnostics
+                    if self.client is not None:
+                        self.client.trace.record(
+                            kind="reader_display_span_binding",
+                            card_id=card_id,
+                            stage=stage,
+                            status="binding_failed",
+                            error_code=str(error),
+                            fields_sha256=receipt["fields_sha256"],
+                            display_span_diagnostics=diagnostics,
+                        )
+                return receipt
             except ValidationError as error:
                 return {
                     **unverified(draft, "reader_review_wire_shape"),
