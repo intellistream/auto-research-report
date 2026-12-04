@@ -367,6 +367,112 @@ def _analysis_numbers(field, value, *, paper=False):
     return _numbers(value)
 
 
+def _diagnostic_text_hash(value):
+    """Hash text without allocating a second unbounded UTF-8 copy."""
+    digest = hashlib.sha256()
+    for offset in range(0, len(value), 1024):
+        digest.update(value[offset : offset + 1024].encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _numeric_set_diagnostic(values, *, trace=None, include_values=False):
+    """Bound display; hash sorted, character-length-framed tokens in chunks."""
+    tokens = sorted(token for token in values if isinstance(token, str))
+    digest = hashlib.sha256(b"initial-numeric-set/1\0")
+    digest.update(len(tokens).to_bytes(8, "big"))
+    sample = []
+    for token in tokens:
+        digest.update(len(token).to_bytes(8, "big"))
+        for offset in range(0, len(token), 1024):
+            digest.update(token[offset : offset + 1024].encode("utf-8"))
+        if (
+            include_values
+            and len(sample) < 8
+            and len(token) <= 32
+            and re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:E[+-][0-9]+)?", token)
+            and _canonical_number(token) == token
+            and (trace is None or not trace.contains_secret(token))
+        ):
+            sample.append(token)
+    result = {"count": len(tokens), "sha256": digest.hexdigest()}
+    if include_values:
+        result.update(values=sample, omitted_count=len(tokens) - len(sample))
+    return result
+
+
+def _record_initial_numeric_gap(
+    trace,
+    *,
+    stage,
+    card_id,
+    round,
+    candidates,
+    supported,
+    measurements,
+    evidence_items=(),
+    paper=False,
+):
+    """Diagnostic metadata only; it neither rewrites candidates nor grants a pass."""
+    if stage not in {"initial", "repair_1", "repair_2"}:
+        return
+    fields = {}
+    for field in sorted(set(candidates) & (set(Analysis.model_fields) - {"evidence_quotes"})):
+        available = measurements if field == "performance_summary" else supported
+        missing = _analysis_numbers(field, candidates[field], paper=paper) - available
+        summary = _numeric_set_diagnostic(missing, trace=trace, include_values=True)
+        if trace.contains_secret(candidates[field]):
+            summary.update(values=[], omitted_count=summary["count"])
+        fields[field] = {
+            "scope": "non_diff_evidence"
+            if field == "performance_summary"
+            else "evidence_plus_title"
+            if paper
+            else "evidence_plus_metadata",
+            "missing": summary,
+            "supported": _numeric_set_diagnostic(available),
+        }
+    if not fields or (
+        stage == "initial" and not any(row["missing"]["count"] for row in fields.values())
+    ):
+        return
+    sources = []
+    for item in evidence_items[:8]:
+        identity = item.item_id
+        source = {
+            "item_id_sha256": _diagnostic_text_hash(identity),
+            "text_sha256": _diagnostic_text_hash(item.text),
+        }
+        if (
+            re.fullmatch(r"[A-Za-z0-9:_./@-]+", identity)
+            and not re.search(r"(?i)bearer|basic|sk-|api.?key|password|secret", identity)
+            and not trace.contains_secret(identity)
+        ):
+            source.update(item_id_prefix=identity[:80], item_id_truncated=len(identity) > 80)
+        sources.append(source)
+    identity = (
+        card_id
+        if isinstance(card_id, str)
+        and len(card_id) <= 240
+        and re.fullmatch(r"[A-Za-z0-9:_./@-]+", card_id)
+        else "unrendered"
+    )
+    trace.record(
+        kind="initial_numeric_gap",
+        stage=stage,
+        status="mismatch"
+        if any(row["missing"]["count"] for row in fields.values())
+        else "supported",
+        card_id=identity,
+        round=round,
+        fields=fields,
+        evidence={
+            "count": len(evidence_items),
+            "items": sources,
+            "omitted_count": max(0, len(evidence_items) - len(sources)),
+        },
+    )
+
+
 def _number_source(item: EvidenceItem) -> str:
     """Exclude version identifiers from the numeric evidence surface."""
     if item.source_type != "diff":
@@ -808,6 +914,17 @@ class ResearchAgent:
             <= (measurements if field == "performance_summary" else supported)
         }
         if unsupported:
+            _record_initial_numeric_gap(
+                self.trace,
+                stage="initial",
+                card_id=event.event_id,
+                round=round,
+                candidates={field: data[field] for field in unsupported},
+                supported=supported,
+                measurements=measurements,
+                evidence_items=tuple(items.values()),
+                paper=paper,
+            )
             if not allow_numeric_repair:
                 raise InitialNumericError("Analysis introduced numbers absent from evidence")
             self._repair_initial_numbers(
@@ -820,6 +937,7 @@ class ResearchAgent:
                 supported,
                 measurements,
                 paper=paper,
+                evidence_items=tuple(items.values()),
             )
             analysis = Analysis.model_validate(data)
         if paper and round > 0 and analysis.performance_summary:
@@ -893,6 +1011,7 @@ class ResearchAgent:
         measurements,
         *,
         paper=False,
+        evidence_items=(),
     ):
         fields = sorted(unsupported)
         for attempt in range(2):
@@ -944,7 +1063,19 @@ class ResearchAgent:
                 raise
             except HarnessError:
                 continue
-            for field, value in repair.model_dump(mode="json").items():
+            candidate = repair.model_dump(mode="json")
+            _record_initial_numeric_gap(
+                self.trace,
+                stage=f"repair_{attempt + 1}",
+                card_id=card_id,
+                round=round,
+                candidates=candidate,
+                supported=supported,
+                measurements=measurements,
+                evidence_items=evidence_items,
+                paper=paper,
+            )
+            for field, value in candidate.items():
                 if _analysis_numbers(field, value, paper=paper) <= (
                     measurements if field == "performance_summary" else supported
                 ):

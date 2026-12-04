@@ -67,6 +67,8 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 直接 Pydantic 验证失败只在安全 trace 附加有界 `validation_model`/`validation_details`（最多 8 项字段位置、类型与应用校验消息），不加入公共阶段模型，也不记录输入或模型全文。普通异常仍只保留安全错误类型；失败回执、预算与检查点不改变。
 
+首次分析数字不匹配的 `initial_numeric_gap` 同样只进入原 trace：区分初稿和两次修复候选，记录有界 canonical 数字缺口、比较范围、集合计数/SHA 与有界来源标识及文本 SHA。每字段最多 8 个完整短数字，长值只留计数/SHA；字段原文、来源文本和模型响应不进入诊断。公共 AnalysisCheckpoint/Failure/Receipt 没有新增字段，原失败、修复次数和费用累计保持。
+
 整日报在相邻的 `<运行名>.analysis/analysis.json` 保存分析进度，允许显式传入 `--analysis-checkpoint` 恢复。发生分析失败时仍保存 `.failed/analysis.json`、`analysis.trace.jsonl` 和失败清单。允许部分草稿的运行在正常清单中保留分析失败，其他运行停止在分析阶段。单独分析阶段把失败检查点保存到输出文件名对应的 `.failed/analysis.json`，正常交接 JSON 不生成。
 
 缺少 fixture annotation 也属于明确分析失败，不能被看作空结果。对于配置类型错误和不完整输入应在运行前或边界验证时拒绝；不能用失败空卡替代合法 EvidenceCard。

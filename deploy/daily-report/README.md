@@ -78,6 +78,8 @@ seed 文件须位于配置的持久数据目录内。通常仅当原 Cards、完
 
 原生报告明确列出的待核 Cards，可在同一命令另传 `--source-review SOURCE_REVIEW_JSON`。它也只允许显式重试和合法 reader 组装恢复，文件须在持久数据目录内，调度记录并绑定其 SHA。`source-review-recovery/1` JSON 绑定原 Cards、原 initial checkpoint、原 live 报告与完整 source archive，并明确目标和补充来源；与仅提供提示的 guidance seed 分开。核心先验证这些绑定，再只对明确待核目标执行原 source review，沿用历史源审核的 1536 输出上限；reader 仍为 8192。
 
+补充全文的标题比较把 ASCII `'` 与右弯撇号 `’` 视为同一字形；不改变原文件、原 SHA、arXiv 版本、词语和数字，其他标题差异仍按原校验拒绝。它只解决同版源的排版差异，不写入来源审核通过回执。
+
 补充来源仍使用 `body`、`http_receipts`、`locators` 三项。HTML 绑定同版本官方 `/html/` 原件和完整章节/表格；若该版本只能提供 PDF，可绑定对应官方 `/pdf/` 原件，文件名以 `.pdf` 结尾，定位为 `page=8` 这样的完整物理页。PDF 由 `[report]` 中固定版本的 pypdf 直接从原始字节重放，读取第一页所有文字方向中的 arXiv 版本水印并核对标题，不能用手工转录文本替代。两种格式都要求真实同版 HTTP 200、无重定向、原字节和取得记录 SHA、一致的版本与标题、唯一完整定位，总源文本仍不超过 16000 字符；解析失败或不存在的页保持失败。部署该 PDF 能力前，现有虚拟环境须安装 main 对应的 `[report]` 依赖；部署工具不会代为安装依赖。
 
 若原生运行在 `reader_projection` 以 `direct_reader_verification_incomplete` 失败，尚未生成 `daily-report/report.json`，可显式设置 `parent_report.mode: "failed_reader"`。该模式绑定原 live 根目录、完整 native Cards/INITIAL/终态日志，以及失败 manifest 声明的全部 artifacts（含 reader drafts、delivery、diagnostics）的原文件 SHA，不补造报告或覆盖父档。`targets` 必须恰为原 pending 列表中上游真正 escalated 的论文；已通过源审核、仅缺 reader 字段的论文须有原 diagnostics 与同源 draft 证明，仍由 reader checkpoint 修复，不纳入源复审。未指定此模式时仍执行原完整报告合同；其他失败阶段或缺少证明均拒绝。
