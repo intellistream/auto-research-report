@@ -63,6 +63,10 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 数字校验允许针对失败字段修正一次，修正使用原材料与本卡预算。若仅性能字段仍无依据，移除该结论并保留卡片进入审查。若其他字段仍有无依据的数字，`AnalysisFailure.error_type` 记录 `InitialNumericError`。运行追踪记录受影响字段与修正状态，交接字段和 Schema 沿用现有定义。
 
+字面规范化区分无符号左端点的 TeX `--` 正区间与带符号测量值；“二次规划”不是执行次数，真实次数继续校验。论文效果的结果线索接受明确量化且包含对照对象的实际 `faster than` 比较，不把目标或预测句当结果。引用必须逐字对应原材料，数字、实验条件和独立审查门保持。
+
+直接 Pydantic 验证失败只在安全 trace 附加有界 `validation_model`/`validation_details`（最多 8 项字段位置、类型与应用校验消息），不加入公共阶段模型，也不记录输入或模型全文。普通异常仍只保留安全错误类型；失败回执、预算与检查点不改变。
+
 整日报在相邻的 `<运行名>.analysis/analysis.json` 保存分析进度，允许显式传入 `--analysis-checkpoint` 恢复。发生分析失败时仍保存 `.failed/analysis.json`、`analysis.trace.jsonl` 和失败清单。允许部分草稿的运行在正常清单中保留分析失败，其他运行停止在分析阶段。单独分析阶段把失败检查点保存到输出文件名对应的 `.failed/analysis.json`，正常交接 JSON 不生成。
 
 缺少 fixture annotation 也属于明确分析失败，不能被看作空结果。对于配置类型错误和不完整输入应在运行前或边界验证时拒绝；不能用失败空卡替代合法 EvidenceCard。
@@ -76,6 +80,8 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 AnalyzeEvents 仍输出原 AnalyzedBatch：成功输入以 `reused` 回执记录本轮零新增分析用量，缺失卡照常分析。内部 TerminalReuse 对象只在运行时传给 ExplodeCards；其匹配的原终态经既有 TerminalCards 旁路进入 CollectCards，保留 escalated 状态与原历史，缺失卡仍进入原审查环。SaveRun 保留复用卡和日志的原行字节，另封存 `initial-terminal-reuse.json`、父档和 INITIAL 原字节，区分 prior/attempt/cumulative 用量并保留历史失败。`validated_initial_receipts` 递归核对这条 SHA 血缘，把新 `reused` 回执解析回原真实初分析回执，不修改原回执。
 
 这不是恢复运行中的模型会话或任意未完成轮次。普通阶段 JSON 不携带 TerminalReuse，也不能据此恢复生产历史预算。完整合成输入、真实 SAGE 分流与关键拒绝案例已登记：
+
+严格的 INITIAL/reader 联合恢复也可沿原 `guidance-seed` 复用已封存概览。模型 factory 的角色和预算不变，只有原概览恢复装饰器接收 `run_daily_report` 实际输出路径的一次性晚绑定；随后仍执行原源哈希、定性字段、方法引文与 fresh Flash 检查。冷启动不能使用此例外，也不能借它接入尚无完整 INITIAL 的来源审核；旧 INITIAL 的失败和当前真实用量仍保留。
 
 ```bash
 python examples/operators/run_examples.py --case InitialTerminalReuse

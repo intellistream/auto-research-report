@@ -4,6 +4,8 @@ This only seeds new drafts. Changed prose keeps no old body review; the original
 reader must audit it again. Unchanged cards and reusable placement data survive.
 An explicit matching retry_error_code retires that marker only in the new copy;
 the original failure and the requested retry remain in the corrections audit.
+A matching retry_placement_sha256 retires only that placement in the new copy;
+it cannot be combined with a prose correction or a draft-error retry.
 """
 
 from __future__ import annotations
@@ -61,8 +63,10 @@ def _unique_object(pairs):
     return result
 
 
-def _read_object(path):
-    value = json.loads(Path(path).read_bytes(), object_pairs_hook=_unique_object)
+def _read_object(path, *, raw=None):
+    value = json.loads(
+        Path(path).read_bytes() if raw is None else raw, object_pairs_hook=_unique_object
+    )
     if not isinstance(value, dict):
         raise ValueError(f"Expected a JSON object: {path}")
     return value
@@ -112,7 +116,8 @@ def prepare_reader_checkpoint(source, output, corrections, *, generator_src=None
         raise ValueError(f"Output parent directory does not exist: {output.parent}")
     limits, sections, provenance = _reader_contract(generator_src)
 
-    drafts = _read_object(source / "reader-entries.json")
+    drafts_raw = (source / "reader-entries.json").read_bytes()
+    drafts = _read_object(source / "reader-entries.json", raw=drafts_raw)
     reviews = _read_object(source / "reader-delivery.json")
     changes = _read_object(corrections)
     if not changes:
@@ -124,6 +129,30 @@ def prepare_reader_checkpoint(source, output, corrections, *, generator_src=None
         if not isinstance(correction, dict):
             raise ValueError(f"{card_id}: correction must be an object")
         draft, review = drafts[card_id], reviews.get(card_id, {})
+        if "retry_placement_sha256" in correction:
+            if "fields" in correction or "retry_error_code" in correction:
+                raise ValueError(f"{card_id}: placement retry must not change or retry prose")
+            source_sha256 = draft.get("source_sha256")
+            placement = review.get("placement") if isinstance(review, dict) else None
+            expected = correction["retry_placement_sha256"]
+            if (
+                not isinstance(source_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", source_sha256)
+                or not isinstance(expected, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", expected)
+                or not _reusable_placement(placement, source_sha256, sections)
+                or hashlib.sha256(
+                    json.dumps(
+                        placement, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                    ).encode("utf-8")
+                ).hexdigest()
+                != expected
+            ):
+                raise ValueError(
+                    f"{card_id}: retry_placement_sha256 must match the original source-bound placement"
+                )
+            reviews[card_id] = {key: value for key, value in review.items() if key != "placement"}
+            continue
         retrying = "retry_error_code" in correction
         if retrying:
             error_code = correction["retry_error_code"]
@@ -172,6 +201,8 @@ def prepare_reader_checkpoint(source, output, corrections, *, generator_src=None
             ("source-review-corrections.json", changes),
         )
     }
+    if all("retry_placement_sha256" in correction for correction in changes.values()):
+        payloads["reader-entries.json"] = drafts_raw
     with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
         staging = Path(temporary)
         for name, raw in payloads.items():
@@ -190,7 +221,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Existing native reader checkpoint directory")
     parser.add_argument("output", type=Path, help="New, separate checkpoint directory")
-    parser.add_argument("corrections", type=Path, help="Source-checked card_id -> fields JSON")
+    parser.add_argument(
+        "corrections",
+        type=Path,
+        help="Source-checked card_id -> fields or exact placement-retry JSON",
+    )
     parser.add_argument("--generator-src", type=Path, help="Absolute current release generator/src")
     args = parser.parse_args(argv)
     try:

@@ -493,7 +493,26 @@ class EvidenceCard(ReviewState):
                 r"实验|评估|结果|基准|测量|报告|达到|加速|降低|减少|提升|优于|缩短|节省",
                 re.I,
             )
-            if not any(result_cue.search(quote) for quote in self.analysis.evidence_quotes):
+            quantified_faster = re.compile(
+                r"\b(?:is|are|was|were|runs?|ran|decodes?|decoded)\b"
+                r"[^.!?。！？\n]{0,120}?(?<![\w.])\d+(?:\.\d+)?\s*(?:%|x|×)"
+                r"\s+faster\s+than\b",
+                re.I,
+            )
+            prospective = re.compile(
+                r"\b(?:aims?|goals?|objectives?|plans?|expects?|expected|hopes?|"
+                r"intends?|intended|seeks?|designed\s+to|potentially|"
+                r"hypothesiz(?:e[sd]?|ing)|may|might|could|would|should|will)\b",
+                re.I,
+            )
+            if not any(
+                result_cue.search(quote)
+                or any(
+                    quantified_faster.search(sentence) and not prospective.search(sentence)
+                    for sentence in re.split(r"(?<=[.!?。！？])\s+|\n+", quote)
+                )
+                for quote in self.analysis.evidence_quotes
+            ):
                 raise ValueError("Paper effect statement requires experimental or result evidence")
         return self
 

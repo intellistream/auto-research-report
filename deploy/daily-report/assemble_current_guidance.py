@@ -67,11 +67,20 @@ def install_guidance(
     *,
     request_guidance: dict[str, str] | None = None,
     overview_checkpoint: dict | None = None,
+    run_output_root: Path | None = None,
 ):
     requests = request_guidance or {}
     if set(requests) & (set(placements) | SUMMARY_TASKS):
         raise ValueError("Request guidance must not duplicate placement or summary tasks")
     original_factory = report_cli.report_generator
+    if run_output_root is not None:
+        if not isinstance(overview_checkpoint, dict) or "current_report_dir" in overview_checkpoint:
+            raise ValueError("Initial recovery requires an overview with a runtime-bound output")
+        run_output_root = Path(run_output_root).resolve()
+        from sage_vllm_daily.daily_report import model_setup
+
+        if model_setup.report_generator is not original_factory:
+            raise ValueError("Initial recovery report factory differs from the active release")
 
     @wraps(original_factory)
     def factory(*args, **kwargs):
@@ -92,10 +101,45 @@ def install_guidance(
         generator._request_client = request_client
         if overview_checkpoint is not None:
             helper = runpy.run_path(str(Path(__file__).with_name("reuse_kimi_overview.py")))
-            helper["install_overview_checkpoint"](generator, overview_checkpoint)
+            if run_output_root is None:
+                helper["install_overview_checkpoint"](generator, overview_checkpoint)
+            else:
+                bound = False
+                original_validated = generator._validated
+
+                @wraps(original_validated)
+                def require_output(*validated_args, **validated_kwargs):
+                    if not bound:
+                        raise ValueError("Overview recovery output has not been bound")
+                    return original_validated(*validated_args, **validated_kwargs)
+
+                generator._validated = require_output
+
+                def bind_output(output):
+                    nonlocal bound
+                    output = Path(output).resolve()
+                    if bound or not output.is_relative_to(run_output_root):
+                        raise ValueError("Overview recovery output is outside its planned run")
+                    relative = output.relative_to(run_output_root)
+                    if (
+                        len(relative.parts) != 3
+                        or relative.parts[0] != overview_checkpoint.get("day")
+                        or not relative.parts[1].startswith("live-")
+                        or relative.parts[2] != "daily-report"
+                    ):
+                        raise ValueError("Overview recovery output is not the native dated report")
+                    config = {**overview_checkpoint, "current_report_dir": str(output)}
+                    helper["install_overview_checkpoint"](generator, config)
+                    bound = True
+
+                generator._bind_overview_output = bind_output
         return generator
 
     report_cli.report_generator = factory
+    if run_output_root is not None:
+        # run_pipeline imports this original factory at its report handoff.
+        # Both paths retain the same clients, daily state, cache and limits.
+        model_setup.report_generator = factory
 
 
 def load_seed(path: Path) -> tuple[dict[str, Any], Path, Path]:

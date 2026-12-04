@@ -233,6 +233,136 @@ def test_normal_field_correction_cannot_silently_clear_a_failed_paper_marker(che
     )
 
 
+def placement_sha256(value):
+    return hashlib.sha256(
+        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def test_placement_only_retry_preserves_all_drafts_and_body_approvals(checkpoint):
+    source, output, corrections = checkpoint
+    drafts = load(source / "reader-entries.json")
+    reviews = load(source / "reader-delivery.json")
+    target = "verified-untouched"
+    # The source checkpoint's formatting is also preserved for untouched drafts.
+    (source / "reader-entries.json").write_text(
+        json.dumps(drafts, ensure_ascii=False, indent=4) + "\n", encoding="utf-8"
+    )
+    change = {"retry_placement_sha256": placement_sha256(reviews[target]["placement"])}
+    write(corrections, {target: change})
+    before = {path: path.read_bytes() for path in (*source.iterdir(), corrections)}
+    helper.prepare_reader_checkpoint(*checkpoint)
+    expected = copy.deepcopy(reviews)
+    expected[target].pop("placement")
+    assert load(output / "reader-delivery.json") == expected
+    assert (output / "reader-entries.json").read_bytes() == before[source / "reader-entries.json"]
+    assert load(output / "source-review-corrections.json") == {target: change}
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "wrong_hash",
+        "null_hash",
+        "boolean_hash",
+        "uppercase_hash",
+        "missing_review",
+        "invalid_review",
+        "missing_placement",
+        "foreign_source",
+        "invalid_source",
+        "unconfirmed",
+        "invented_status",
+        "unknown_section",
+        "papers",
+        "empty_quote",
+        "missing_reason",
+        "unknown_id",
+        "empty_fields",
+        "null_fields",
+        "no_op_fields",
+        "changed_fields",
+        "error_retry",
+    ],
+)
+def test_invalid_or_mixed_placement_retry_is_rejected_before_output(checkpoint, fault):
+    source, output, corrections = checkpoint
+    drafts = load(source / "reader-entries.json")
+    reviews = load(source / "reader-delivery.json")
+    target = "verified-untouched"
+    row = reviews[target]
+    if fault == "missing_review":
+        reviews.pop(target)
+    elif fault == "invalid_review":
+        reviews[target] = []
+    elif fault == "missing_placement":
+        row.pop("placement")
+    elif fault == "foreign_source":
+        row["placement"]["source_sha256"] = "0" * 64
+    elif fault == "invalid_source":
+        drafts[target]["source_sha256"] = True
+    elif fault in {"unconfirmed", "invented_status"}:
+        row["placement"]["status"] = "unconfirmed" if fault == "unconfirmed" else "verified"
+    elif fault == "unknown_section":
+        row["placement"]["section_id"] = "unknown"
+    elif fault == "papers":
+        row["placement"]["section_id"] = "papers"
+    elif fault == "empty_quote":
+        row["placement"]["quote"] = " "
+    elif fault == "missing_reason":
+        row["placement"].pop("reason")
+    change = {"retry_placement_sha256": placement_sha256(row.get("placement"))}
+    if fault == "wrong_hash":
+        change["retry_placement_sha256"] = "0" * 64
+    elif fault == "null_hash":
+        change["retry_placement_sha256"] = None
+    elif fault == "boolean_hash":
+        change["retry_placement_sha256"] = True
+    elif fault == "uppercase_hash":
+        change["retry_placement_sha256"] = change["retry_placement_sha256"].upper()
+    elif fault == "unknown_id":
+        target = "not-in-checkpoint"
+    elif fault == "empty_fields":
+        change["fields"] = {}
+    elif fault == "null_fields":
+        change["fields"] = None
+    elif fault == "no_op_fields":
+        change["fields"] = {"problem": row["final"]["problem"]}
+    elif fault == "changed_fields":
+        change["fields"] = {"problem": "本次不允许混合的正文更正"}
+    elif fault == "error_retry":
+        drafts[target]["error_code"] = "saved_failure"
+        change["retry_error_code"] = "saved_failure"
+    write(source / "reader-entries.json", drafts)
+    write(source / "reader-delivery.json", reviews)
+    write(corrections, {target: change})
+    before = {path: path.read_bytes() for path in (*source.iterdir(), corrections)}
+    with pytest.raises(ValueError):
+        helper.prepare_reader_checkpoint(*checkpoint)
+    assert not output.exists()
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+def test_later_invalid_placement_retry_does_not_publish_an_earlier_valid_change(checkpoint):
+    source, output, corrections = checkpoint
+    reviews = load(source / "reader-delivery.json")
+    write(
+        corrections,
+        {
+            "changed": {
+                "retry_placement_sha256": placement_sha256(reviews["changed"]["placement"])
+            },
+            "verified-untouched": {"retry_placement_sha256": "0" * 64},
+        },
+    )
+    before = {path: path.read_bytes() for path in (*source.iterdir(), corrections)}
+    with pytest.raises(ValueError):
+        helper.prepare_reader_checkpoint(*checkpoint)
+    assert not output.exists()
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
 @pytest.mark.parametrize(
     "fault",
     [

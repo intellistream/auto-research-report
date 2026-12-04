@@ -985,15 +985,24 @@ class Scheduler:
             raise ValueError(
                 "Source review requires retained Cards, reader checkpoint and complete sources"
             )
-        if guidance_seed is not None:
-            raise ValueError(
-                "Guidance requires retained Cards, reader checkpoint and complete sources"
-            )
         initial_reader_recovery = (
             collection is not None
             and resume.get("analysis_checkpoint")
             and resume.get("reader_checkpoint")
         )
+        if guidance_seed is not None and not initial_reader_recovery:
+            raise ValueError(
+                "Guidance requires retained Cards, reader checkpoint and complete sources"
+            )
+        if guidance_seed is not None:
+            if digest(guidance_seed) != guidance_sha256:
+                raise ValueError("Guidance seed changed while planning the attempt")
+            seed_value = read_json(guidance_seed)
+            overview = (
+                seed_value.get("overview_checkpoint") if isinstance(seed_value, dict) else None
+            )
+            if not isinstance(overview, dict) or "current_report_dir" in overview:
+                raise ValueError("Initial guidance requires a runtime-bound overview checkpoint")
         if override is not None and not initial_reader_recovery:
             raise ValueError(
                 "A source-review checkpoint requires retained Cards and a complete collection"
@@ -1044,6 +1053,13 @@ class Scheduler:
             args += ["--analysis-checkpoint", resume["analysis_checkpoint"]]
         if initial_reader_recovery:
             args += ["--reader-checkpoint", str(override or Path(resume["reader_checkpoint"]))]
+        if guidance_seed is not None:
+            args += [
+                "--guidance-seed",
+                str(guidance_seed),
+                "--guidance-seed-sha256",
+                guidance_sha256,
+            ]
         return [*config.generator_command, *args], output, "generate"
 
     def run_once(
