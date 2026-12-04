@@ -123,6 +123,8 @@ INITIAL 恢复仍使用原 SAGE 图、缺失项分析和有效终态/reader 检�
 
 缺字段草稿须补全并通过原四字段检查才接受；显式 `retry_error_code` 必须精确匹配原草稿的实际失败码，只清新检查点的失败标记且对应正文回执仍失效，原失败记录、审计及其余有效稿保留。
 
+若真实失败草稿的 `fields` 是空对象 `{}`，只有精确匹配 `retry_error_code` 且一次提供全部四个有效字段时才允许恢复；缺失、非对象或未知字段的旧 baseline 仍拒绝。补写内容不产生正文批准，后续仍走原来源绑定、字段与论文关系审核。
+
 正文已正确、但同来源的缓存位置需要重新核实时，可单独提交 `{"retry_placement_sha256": "<当前 placement 的 canonical JSON SHA256>"}`。摘要使用 UTF-8、`ensure_ascii=False`、排序键及紧凑分隔符计算；旧 placement 必须通过同来源摘要与位置字段完整性检查，引用仍由原 runtime 重放核验。该请求不能与 `fields`（含空值或无变化正文）或 `retry_error_code` 混用，只从新检查点移除匹配的位置缓存，保留原正文、正文审核和 draft SHA；纯位置批次还保留 `reader-entries.json` 原字节。未知卡片、错误摘要、无效或跨来源位置在写输出前拒绝。它不写入目标栏目或位置批准；后续仍由原 guidance 和 Flash 独立确认。已经 unconfirmed 的位置沿原恢复自然重试，不需要此请求。
 
 ## CPU 校验
