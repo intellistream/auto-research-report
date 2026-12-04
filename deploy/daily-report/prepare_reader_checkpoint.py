@@ -173,7 +173,14 @@ def prepare_reader_checkpoint(source, output, corrections, *, generator_src=None
         if not isinstance(source_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
             raise ValueError(f"{card_id}: draft has no valid source SHA256")
         baseline = review.get("final", draft.get("fields"))
-        if not isinstance(baseline, dict) or not baseline or baseline.keys() - limits.keys():
+        empty_retry = retrying and baseline == {} and draft.get("fields") == {}
+        if empty_retry:
+            _validate_fields(replacements, card_id, limits, complete=True)
+        if (
+            not isinstance(baseline, dict)
+            or (not baseline and not empty_retry)
+            or baseline.keys() - limits.keys()
+        ):
             raise ValueError(f"{card_id}: baseline must contain only original reader fields")
         retained = {name: text for name, text in baseline.items() if name not in replacements}
         if retained:

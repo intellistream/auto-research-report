@@ -221,6 +221,106 @@ def test_explicit_exact_error_retry_retires_body_review_even_without_text_edits(
     )
 
 
+def test_empty_failed_draft_exact_retry_requires_complete_prose_without_approval(checkpoint):
+    source, output, corrections = checkpoint
+    drafts = load(source / "reader-entries.json")
+    reviews = load(source / "reader-delivery.json")
+    fields = drafts["changed"]["fields"].copy()
+    drafts["changed"]["fields"] = {}
+    drafts["changed"]["error_code"] = "reader_evidence_unanchored_number"
+    reviews.pop("changed")
+    write(source / "reader-entries.json", drafts)
+    write(source / "reader-delivery.json", reviews)
+    write(
+        corrections,
+        {"changed": {"retry_error_code": drafts["changed"]["error_code"], "fields": fields}},
+    )
+    budget = source.parent / "model-state.json"
+    cache = source.parent / "response-original.json"
+    write(budget, {"deep_calls": 4, "summary_calls": 1, "completed_requests": ["original"]})
+    write(cache, {"request_hash": "original", "content": "原模型响应"})
+    originals = {
+        path: path.read_bytes() for path in (*source.iterdir(), corrections, budget, cache)
+    }
+
+    helper.prepare_reader_checkpoint(*checkpoint)
+
+    expected = {key: value for key, value in drafts["changed"].items() if key != "error_code"}
+    expected["fields"] = fields
+    assert load(output / "reader-entries.json")["changed"] == expected
+    assert load(output / "reader-delivery.json") == reviews
+    for identity in ("verified-untouched", "failed-untouched"):
+        assert load(output / "reader-entries.json")[identity] == drafts[identity]
+    assert load(output / "source-review-corrections.json") == load(corrections)
+    assert all(path.read_bytes() == raw for path, raw in originals.items())
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing_retry",
+        "wrong_retry",
+        "no_error_marker",
+        "missing_field",
+        "no_fields",
+        "unknown_field",
+        "invalid_value",
+        "overlong",
+        "missing_baseline",
+        "none_baseline",
+        "list_baseline",
+        "unknown_baseline",
+        "empty_final_displaces_real_draft",
+    ],
+)
+def test_empty_failed_draft_recovery_rejects_unbound_or_incomplete_inputs(checkpoint, fault):
+    source, output, corrections = checkpoint
+    drafts = load(source / "reader-entries.json")
+    reviews = load(source / "reader-delivery.json")
+    fields = drafts["changed"]["fields"].copy()
+    drafts["changed"]["fields"] = {}
+    drafts["changed"]["error_code"] = "reader_evidence_unanchored_number"
+    reviews.pop("changed")
+    change = {"retry_error_code": drafts["changed"]["error_code"], "fields": fields}
+    if fault == "missing_retry":
+        change.pop("retry_error_code")
+    elif fault == "wrong_retry":
+        change["retry_error_code"] = "different_failure"
+    elif fault == "no_error_marker":
+        drafts["changed"].pop("error_code")
+    elif fault == "missing_field":
+        fields.pop("effects_and_limits")
+    elif fault == "no_fields":
+        change["fields"] = {}
+    elif fault == "unknown_field":
+        fields["unknown"] = "未知字段"
+    elif fault == "invalid_value":
+        fields["problem"] = None
+    elif fault == "overlong":
+        fields["problem"] = "字" * (LIMITS["problem"] + 1)
+    elif fault == "missing_baseline":
+        drafts["changed"].pop("fields")
+    elif fault == "none_baseline":
+        drafts["changed"]["fields"] = None
+    elif fault == "list_baseline":
+        drafts["changed"]["fields"] = []
+    elif fault == "unknown_baseline":
+        drafts["changed"]["fields"] = {"unknown": "未知旧字段"}
+    elif fault == "empty_final_displaces_real_draft":
+        drafts["changed"]["fields"] = fields.copy()
+        reviews["changed"] = {"final": {}}
+    write(source / "reader-entries.json", drafts)
+    write(source / "reader-delivery.json", reviews)
+    write(corrections, {"changed": change})
+    originals = {path: path.read_bytes() for path in (*source.iterdir(), corrections)}
+
+    with pytest.raises(ValueError):
+        helper.prepare_reader_checkpoint(*checkpoint)
+
+    assert not output.exists()
+    assert all(path.read_bytes() == raw for path, raw in originals.items())
+
+
 def test_normal_field_correction_cannot_silently_clear_a_failed_paper_marker(checkpoint):
     source, output, _ = checkpoint
     drafts = load(source / "reader-entries.json")
