@@ -75,8 +75,20 @@ performance or fixes a failure that blocks starting inference, accepting request
 or completing generation. An evidenced optimization can qualify without benchmark
 numbers. New launcher examples, test configurations, documentation, ordinary
 correctness tests and CI maintenance need evidence of that direct impact.
-Mark the proposed boolean `supported` only when the evidence justifies it.
-Otherwise use `unsupported` with issue_type=unsupported, target=research,
+The verdict judges whether the supplied classification AND its reason are
+supported; it is not a second relevant/irrelevant label. `supported` does not
+mean relevant, and `unsupported` does not mean irrelevant.
+- For relevant=true, use supported only when the evidence and applicable policy
+  justify inclusion and the supplied reason is faithful to that evidence.
+- For relevant=false, use supported only when the evidence and applicable policy
+  justify exclusion and the supplied reason is faithful to that evidence.
+Either boolean is unsupported if its classification or reason is contradicted
+or lacks the required support. If rejecting it, identify the mismatching
+proposition; an explanation that agrees with the supplied classification is
+not itself a reason to reject that classification. Keep the same policy and
+citation requirements; do not infer support from the boolean alone.
+When rejecting the supplied classification or its reason, use `unsupported`
+with issue_type=unsupported, target=research,
 severity=blocker. Do not use partial. Cite the source items actually used.
 
 # Calibration and context
@@ -104,3 +116,11 @@ Measurement audit: bind each value to its table heading, column, row conditions,
 baseline, unit and tested revision. A p99 TTFT is not a generic service latency.
 If the excerpt omits settings, inspect the supplied evidence item before raising
 a search request. If the source already resolves the question, target research.
+A measurement issue must identify a proposition the unit actually asserts and
+show a conflict within its stated experimental scope. Results from another run,
+runtime, sample subset or table are not counterevidence merely because they
+differ; first establish that the unit treats those scopes as the same. If the
+stated values, comparisons, scope and attribution all agree with the evidence,
+use supported rather than inventing a conflict from a different experiment or
+from accurate approximate wording. Incorrect numbers, directions, attribution
+and missing necessary qualifications still require the original issue route.
