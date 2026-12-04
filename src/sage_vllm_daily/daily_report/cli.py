@@ -42,6 +42,23 @@ def add_command(commands):
     )
     parser.add_argument("--source-review-sha256", help=argparse.SUPPRESS)
     parser.add_argument(
+        "--paper-high-value-screen",
+        action="store_true",
+        help="Apply the version-bound paper high-value selection before reader assembly",
+    )
+    paper_mode = parser.add_mutually_exclusive_group()
+    paper_mode.add_argument(
+        "--paper-screen-only",
+        action="store_true",
+        help="Seal paper selection for review and stop before reader assembly",
+    )
+    paper_mode.add_argument(
+        "--paper-selection-checkpoint",
+        type=Path,
+        help="Reuse a complete source-bound paper selection without new screening calls",
+    )
+    parser.add_argument("--paper-selection-sha256", help=argparse.SUPPRESS)
+    parser.add_argument(
         "--select-report-body",
         action="store_true",
         help="Select independent contributions for today's report body",
@@ -113,6 +130,36 @@ def add_command(commands):
 
 def run_command(args):
     try:
+        paper_selection = getattr(args, "paper_selection_checkpoint", None)
+        paper_checksum = getattr(args, "paper_selection_sha256", None)
+        paper_only = getattr(args, "paper_screen_only", False)
+        paper_enabled = getattr(args, "paper_high_value_screen", False) or paper_only
+        if paper_only and paper_selection is not None:
+            raise ValueError("Selection-only screening and selection replay are mutually exclusive")
+        if paper_checksum is not None and paper_selection is None:
+            raise ValueError("A paper-selection checksum requires its checkpoint")
+        if paper_selection is not None:
+            if paper_selection.is_symlink() or not paper_selection.is_file():
+                raise ValueError("Paper selection must be a regular JSON file")
+            if (
+                paper_checksum is not None
+                and hashlib.sha256(paper_selection.read_bytes()).hexdigest() != paper_checksum
+            ):
+                raise ValueError("Paper selection changed after scheduling")
+        if paper_enabled and (
+            not args.model
+            or args.responses
+            or args.synthetic
+            or args.allow_legacy_analysis
+            or not args.direct_reader_writing
+            or args.source_collection is None
+            or args.date is None
+        ):
+            raise ValueError("Paper screening requires a dated production source assembly")
+        if paper_only and (args.reader_checkpoint is None or getattr(args, "source_review", None)):
+            raise ValueError(
+                "Selection-only recovery requires retained reader Cards without source rework"
+            )
         source_review = getattr(args, "source_review", None)
         source_checksum = getattr(args, "source_review_sha256", None)
         review_seed = None
@@ -167,6 +214,8 @@ def run_command(args):
                 body_history_path=args.body_history,
                 source_collection_path=args.source_collection,
                 reader_checkpoint=args.reader_checkpoint,
+                paper_selection_checkpoint=paper_selection,
+                paper_selection_sha256=paper_checksum,
                 analysis_failures=json.loads(args.analysis_failures.read_text(encoding="utf-8-sig"))
                 if args.analysis_failures
                 else None,
@@ -221,6 +270,39 @@ def run_command(args):
                         file=sys.stderr,
                     )
                     return 2
+            if paper_enabled and paper_selection is None:
+                from sage_vllm_daily.orchestration.paper_screening import screen_cards
+
+                paper_selection = screen_cards(
+                    input_path,
+                    day=args.date,
+                    collection_path=args.source_collection,
+                    reader_checkpoint=args.reader_checkpoint,
+                    state_dir=args.model_state_dir,
+                    output_dir=args.output.with_name(args.output.name + ".paper-screen"),
+                    config=replace(config, max_tokens=1536),
+                )
+                selection = json.loads(paper_selection.read_bytes())
+                if paper_only or selection["status"] != "complete":
+                    print(
+                        json.dumps(
+                            {
+                                "phase": "paper_high_value_screen",
+                                "status": selection["status"],
+                                "selection_path": str(paper_selection),
+                                "selection_sha256": hashlib.sha256(
+                                    paper_selection.read_bytes()
+                                ).hexdigest(),
+                                "eligible_papers": len(selection["eligible_card_ids"]),
+                                "selected_papers": len(selection["selected_card_ids"]),
+                                "excluded_papers": len(selection["excluded_card_ids"]),
+                                "pending_papers": len(selection["pending_card_ids"]),
+                                "reader_assembly_started": False,
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                    return 0 if selection["status"] == "complete" else 2
             with ExitStack() as stack:
                 generator = report_generator(
                     stack,
@@ -247,6 +329,8 @@ def run_command(args):
                     body_history_path=args.body_history,
                     source_collection_path=args.source_collection,
                     reader_checkpoint=args.reader_checkpoint,
+                    paper_selection_checkpoint=paper_selection,
+                    paper_selection_sha256=paper_checksum,
                     analysis_failures=json.loads(
                         args.analysis_failures.read_text(encoding="utf-8-sig")
                     )

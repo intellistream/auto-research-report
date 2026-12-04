@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import runpy
+import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -619,7 +621,7 @@ def _validate_paper_delivery(identity, published, delivery, record, sources):
     )
 
 
-def _paper_coverage(collection, report, cards, deliveries, manifest):
+def _paper_coverage(collection, report, cards, deliveries, manifest, publication_selection=None):
     request, records = collection["request"], {}
     window = request["window"]
     start, end = _time(window["start"]), _time(window["end_exclusive"])
@@ -687,8 +689,31 @@ def _paper_coverage(collection, report, cards, deliveries, manifest):
             "Native paper card identity or version differs from collection: " + identity,
         )
         native[identity] = card
-    _require(set(native) == set(records), "Collected paper has no native decision")
+    selected_for_publication = None
+    if publication_selection is None:
+        _require(set(native) == set(records), "Collected paper has no native decision")
+    else:
+        _require(
+            publication_selection["status"] == "complete"
+            and not publication_selection["pending_card_ids"]
+            and set(publication_selection["archive_paper_ids"]) == set(records),
+            "Paper publication selection does not cover the complete archive",
+        )
+        selected_for_publication = set(publication_selection["selected_card_ids"])
+        if publication_selection["mode"] == "recovery":
+            _require(set(native) == set(records), "Recovery must retain every original paper Card")
+        else:
+            _require(
+                set(native) == selected_for_publication,
+                "Screened native papers differ from the retained selection",
+            )
+        _require(
+            selected_for_publication <= set(native),
+            "Selected paper has no native decision",
+        )
     included, excluded = set(), set()
+    relevance_excluded = set()
+    publication_excluded = set(records) - set(native)
     for identity, card in native.items():
         analysis = card.get("analysis", {})
         relevant = analysis.get("relevant")
@@ -710,6 +735,11 @@ def _paper_coverage(collection, report, cards, deliveries, manifest):
                 "Paper exclusion has no verified relevance decision: " + identity,
             )
             excluded.add(identity)
+            relevance_excluded.add(identity)
+            continue
+        if selected_for_publication is not None and identity not in selected_for_publication:
+            excluded.add(identity)
+            publication_excluded.add(identity)
             continue
         classification = card.get("report_section") or {}
         _require(
@@ -723,11 +753,12 @@ def _paper_coverage(collection, report, cards, deliveries, manifest):
             identity, report[identity], deliveries[identity], records[identity], sources
         )
         included.add(identity)
+    excluded.update(publication_excluded)
     delivery_ids = {identity for identity in deliveries if identity.startswith("arxiv:")}
     _require(
         included == set(report) == delivery_ids, "Published and native paper identities differ"
     )
-    return {
+    result = {
         "paper_counts": {
             "total": len(records),
             "included": len(included),
@@ -737,9 +768,78 @@ def _paper_coverage(collection, report, cards, deliveries, manifest):
         "paper_ids": sorted(included),
         "paper_excluded_ids": sorted(excluded),
     }
+    if publication_selection is not None:
+        result["paper_publication_selection"] = {
+            "mode": publication_selection["mode"],
+            "eligible": len(publication_selection["eligible_card_ids"]),
+            "selected": len(publication_selection["selected_card_ids"]),
+            "published": len(included),
+            "screen_excluded": len(publication_selection["excluded_card_ids"]),
+            "publication_excluded": len(publication_excluded),
+            "relevance_excluded": len(relevance_excluded),
+            "pending": 0,
+        }
+        result["paper_publication_excluded_ids"] = sorted(publication_excluded)
+        result["paper_relevance_excluded_ids"] = sorted(relevance_excluded)
+    return result
 
 
-def validate_coverage_files(report_dir, day_root, collection_dir):
+def paper_selection_source_replay(generator_src):
+    """Load original parser services only if a sealed snapshot needs replay."""
+    source = Path(generator_src).resolve()
+
+    def require_same_source():
+        for name, module in tuple(sys.modules.items()):
+            if name != "sage_vllm_daily" and not name.startswith("sage_vllm_daily."):
+                continue
+            filename = getattr(module, "__file__", None)
+            locations = tuple(getattr(module, "__path__", ()))
+            _require(filename or locations, "Unknown loaded paper selection module")
+            _require(
+                (filename is None or Path(filename).resolve().is_relative_to(source))
+                and all(Path(path).resolve().is_relative_to(source) for path in locations),
+                "Paper selection replay loaded a different generator source",
+            )
+
+    def replay(snapshot, candidate, documents):
+        _require(source.is_dir(), "Paper selection replay source is missing")
+        require_same_source()
+        original_path = sys.path[:]
+        try:
+            sys.path.insert(0, str(source))
+            from sage_vllm_daily.operators.search._paper_screen_sources import (
+                make_source_snapshot_replay,
+            )
+            from sage_vllm_daily.orchestration.source_review import (
+                _fulltext_title,
+                read_source_supplement,
+            )
+
+            require_same_source()
+            _require(
+                all(
+                    Path(function.__code__.co_filename).resolve().is_relative_to(source)
+                    for function in (
+                        make_source_snapshot_replay,
+                        read_source_supplement,
+                        _fulltext_title,
+                    )
+                ),
+                "Paper selection replay service has a different source",
+            )
+            result = make_source_snapshot_replay(
+                source_supplement_reader=read_source_supplement,
+                title_normalizer=_fulltext_title,
+            )(snapshot, candidate, documents)
+            require_same_source()
+            return result
+        finally:
+            sys.path[:] = original_path
+
+    return replay
+
+
+def validate_coverage_files(report_dir, day_root, collection_dir, *, generator_src=None):
     """Verify sealed full-run evidence before applying the pure identity gate."""
     report_dir, day_root, collection_dir = map(Path, (report_dir, day_root, collection_dir))
     _require(
@@ -862,8 +962,64 @@ def validate_coverage_files(report_dir, day_root, collection_dir):
         cards = [
             json.loads(line) for line in paper_files["cards.jsonl"].splitlines() if line.strip()
         ]
+        publication_selection = None
+        selection_name = "paper-selection.json"
+        has_selection = selection_name in artifacts
+        _require(
+            has_selection == ("paper_selection_sha256" in manifest),
+            "Paper publication selection artifact or binding is missing",
+        )
+        if has_selection:
+            selection_raw = _read_verified(report_dir, selection_name, artifacts)
+            _require(
+                _sha(selection_raw) == manifest["paper_selection_sha256"]
+                and manifest.get("checks", {}).get("paper_high_value_selection") == "passed",
+                "Paper publication selection checksum or validation differs",
+            )
+            _require(
+                generator_src is not None, "Paper selection requires the active generator source"
+            )
+            source = Path(generator_src)
+            contract = source / "sage_vllm_daily/contracts/paper_screening.py"
+            _require(
+                contract.is_file()
+                and not any(path.is_symlink() for path in (contract, *contract.parents)),
+                "Paper selection validator source is missing or unsafe",
+            )
+            try:
+                validator = runpy.run_path(str(contract))["validate_selection"]
+                publication_selection = validator(
+                    report_dir / selection_name,
+                    report_dir / "cards.jsonl",
+                    day=report["day"],
+                    collection_path=collection_dir,
+                    source_snapshot_replay=paper_selection_source_replay(source),
+                )
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise CoverageError("Paper publication selection validation failed") from error
+            _require(
+                (report_dir / selection_name).read_bytes() == selection_raw,
+                "Paper publication selection changed while validating",
+            )
+            _require(
+                manifest.get("paper_selection")
+                == {
+                    "mode": publication_selection["mode"],
+                    "eligible": len(publication_selection["eligible_card_ids"]),
+                    "selected": len(publication_selection["selected_card_ids"]),
+                    "excluded": len(publication_selection["excluded_card_ids"]),
+                    "pending": len(publication_selection["pending_card_ids"]),
+                },
+                "Paper publication selection counts differ from the bound audit",
+            )
+            blobs[selection_name] = selection_raw
         paper_proof = _paper_coverage(
-            collection, papers, cards, json.loads(paper_files["reader-delivery.json"]), manifest
+            collection,
+            papers,
+            cards,
+            json.loads(paper_files["reader-delivery.json"]),
+            manifest,
+            publication_selection,
         )
         blobs.update(paper_files)
     pr_collection = (

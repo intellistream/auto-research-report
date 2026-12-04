@@ -102,6 +102,73 @@ def inside(path: Path, root: Path) -> Path:
     return resolved
 
 
+def persistent_file(path: Path, root: Path) -> Path:
+    """Bind queued selection inputs to regular files in the persistent archive."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Paper selection input must be a regular file")
+    return inside(path, root)
+
+
+def validate_paper_selection(
+    selection: Path,
+    cards: Path,
+    *,
+    day: str,
+    collection: Path,
+    reader_checkpoint: Path | None,
+    generator_src: Path,
+    data_root: Path,
+) -> dict[str, Any]:
+    """Load the same stdlib-only contract from the configured generator source."""
+    contract = generator_src / "sage_vllm_daily/contracts/paper_screening.py"
+    digest(contract)
+    helper = runpy.run_path(str(contract))
+    validator = helper["validate_selection"]
+    coverage = runpy.run_path(str(Path(__file__).with_name("coverage_gate.py")))
+    replay = coverage["paper_selection_source_replay"](generator_src)
+    before = digest(selection)
+    references = helper["selection_references"](selection)
+    if not isinstance(references, dict):
+        raise ValueError("Invalid paper selection input references")
+    snapshots = {}
+    for name, checksum in references.items():
+        if (
+            not isinstance(name, str)
+            or not isinstance(checksum, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", checksum)
+        ):
+            raise ValueError("Invalid paper selection input reference")
+        path = persistent_file(Path(name), data_root)
+        if digest(path) != checksum:
+            raise ValueError("Paper selection archive input changed")
+        snapshots[path] = checksum
+    audit = validator(
+        selection,
+        cards,
+        day=day,
+        collection_path=collection,
+        # The audit owns its original reader anchor. A newer recovery draft is
+        # not allowed to replace that anchor during selection validation.
+        reader_checkpoint=None,
+        source_snapshot_replay=replay,
+    )
+    if digest(selection) != before or any(
+        digest(path) != checksum for path, checksum in snapshots.items()
+    ):
+        raise ValueError("Paper selection changed while validating")
+    return audit
+
+
+def paper_screen_output(command: list[str], root: Path, day: str) -> Path:
+    """The screen-only CLI writes beside its precise, uncreated report directory."""
+    if command.count("--output") != 1 or "assemble-report" not in command:
+        raise ValueError("Paper screening-only requires the original assembly command")
+    output = inside(Path(command[command.index("--output") + 1]), root / "days" / day)
+    return inside(
+        output.with_name(output.name + ".paper-screen") / "selection.json", root / "days" / day
+    )
+
+
 def source_review_paths(seed_path: Path, root: Path) -> None:
     """Constrain formal scheduler input archives to its trusted data directory.
 
@@ -570,7 +637,12 @@ def candidate_paths(output: Path, day: str) -> dict[str, Any]:
 
 
 def check_program_output(
-    output: Path, day: str, day_root: Path, *, require_arxiv: bool = False
+    output: Path,
+    day: str,
+    day_root: Path,
+    *,
+    require_arxiv: bool = False,
+    generator_src: Path | None = None,
 ) -> dict[str, Any]:
     """Strict operational gate. This intentionally does NOT perform source QA."""
     candidate = candidate_paths(output, day)
@@ -680,7 +752,9 @@ def check_program_output(
         # The native GitHub ledger can include screened-out, detail-confirmed PRs.
         helper = runpy.run_path(str(Path(__file__).with_name("coverage_gate.py")))
         try:
-            coverage_proof = helper["validate_coverage_files"](directory, day_root, collection)
+            coverage_proof = helper["validate_coverage_files"](
+                directory, day_root, collection, generator_src=generator_src
+            )
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise GateError(
                 "Candidate coverage is incomplete or inconsistent: " + str(error)
@@ -751,9 +825,222 @@ class Scheduler:
         if not review:
             record["retry_after"] = stamp(now + timedelta(seconds=self.config.retry_delay_seconds))
 
+    def _paper_screen_result(
+        self,
+        record: dict[str, Any],
+        day: str,
+        now: datetime,
+        *,
+        returncode: int | None,
+        finished_at: str,
+    ) -> None:
+        """A genuine selection is a review checkpoint, never a delivered report."""
+        try:
+            selection = persistent_file(
+                paper_screen_output(record["command"], self.root, day), self.root
+            )
+            if str(selection) != record["paper_screen_selection_path"]:
+                raise GateError("Paper selection output path changed")
+            cards = persistent_file(Path(record["resume"]["cards"]), self.root)
+            if digest(cards) != record["paper_screen_input_sha256"]:
+                raise GateError("Paper selection input changed")
+            reader = inside(Path(record["resume"]["reader_checkpoint"]), self.root)
+            collection = verified_collection(self.root / "days" / day, day)
+            if collection is None:
+                raise GateError("Paper selection collection is incomplete")
+            audit = validate_paper_selection(
+                selection,
+                cards,
+                day=day,
+                collection=collection,
+                reader_checkpoint=reader,
+                generator_src=self.config.source_dir / "src",
+                data_root=self.root,
+            )
+            if (
+                audit["schema_version"] != "paper-high-value-selection/1"
+                or audit["day"] != day
+                or audit["mode"] != "recovery"
+                or audit["status"] not in {"complete", "pending"}
+                or (audit["status"] == "complete") != (not audit["pending_card_ids"])
+            ):
+                raise GateError("Invalid paper selection outcome")
+            if returncode is not None and returncode != (0 if audit["status"] == "complete" else 2):
+                raise GateError("Paper selection exit code and outcome disagree")
+            proof = {
+                "path": str(selection),
+                "sha256": digest(selection),
+                "mode": "recovery",
+                "status": audit["status"],
+                "eligible_card_ids": audit["eligible_card_ids"],
+                "selected_card_ids": audit["selected_card_ids"],
+                "excluded_card_ids": audit["excluded_card_ids"],
+                "pending_card_ids": audit["pending_card_ids"],
+            }
+        except (OSError, ValueError, KeyError, TypeError):
+            self._failure(
+                record,
+                "Paper selection requires review; its output or retained-input checks failed",
+                now,
+                review=True,
+            )
+            return
+        record["resume"].update(
+            paper_selection_checkpoint=proof["path"], paper_selection_sha256=proof["sha256"]
+        )
+        record["paper_selection"] = proof
+        record["attempts"][-1].update(
+            paper_selection_checkpoint=proof["path"],
+            paper_selection_sha256=proof["sha256"],
+            paper_selection_status=proof["status"],
+        )
+        record.update(
+            status="review_blocked",
+            source_qa="pending",
+            finished_at=finished_at,
+            last_exit_code=returncode,
+            last_error=(
+                "Paper selection ready for review before assembly"
+                if proof["status"] == "complete"
+                else "Paper selection has pending decisions; review before assembly"
+            ),
+        )
+        record.pop("candidate", None)
+        record.pop("retry_after", None)
+        if returncode is None:
+            record["recovered_without_exit_receipt"] = True
+
+    def _normal_paper_pending(
+        self,
+        record: dict[str, Any],
+        day: str,
+        now: datetime,
+        *,
+        returncode: int | None,
+        finished_at: str,
+    ) -> bool:
+        """Recognize the one real pre-Analyze pending selection of this attempt."""
+        if "--paper-high-value-screen" not in record.get("command", ()):
+            return False
+        output = inside(Path(record["output_root"]), self.root)
+        paths = list((output / day).glob("live-*.paper-screen/selection.json"))
+        if len(paths) != 1:
+            return False
+        try:
+            selection = persistent_file(paths[0], self.root)
+            value = read_json(selection)
+        except (OSError, ValueError, TypeError):
+            return False
+        if not isinstance(value, dict) or (
+            value.get("schema_version") != "paper-high-value-selection/1"
+            or value.get("day") != day
+            or value.get("mode") != "normal"
+            or value.get("status") != "pending"
+        ):
+            return False
+        try:
+            inputs_ref = value["inputs_ref"]
+            if not isinstance(inputs_ref, dict) or set(inputs_ref) != {"path", "sha256"}:
+                raise GateError("Invalid paper selection inputs reference")
+            inputs_path = persistent_file(Path(inputs_ref["path"]), self.root)
+            if digest(inputs_path) != inputs_ref["sha256"]:
+                raise GateError("Paper selection inputs changed")
+            parent_ref = read_json(inputs_path)["parent_cards_ref"]
+            if not isinstance(parent_ref, dict) or set(parent_ref) != {"path", "sha256"}:
+                raise GateError("Invalid paper selection parent reference")
+            parent = persistent_file(Path(parent_ref["path"]), self.root)
+            if digest(parent) != parent_ref["sha256"]:
+                raise GateError("Paper selection parent changed")
+            collection = verified_collection(self.root / "days" / day, day)
+            if collection is None:
+                raise GateError("Paper selection collection is incomplete")
+            audit = validate_paper_selection(
+                selection,
+                parent,
+                day=day,
+                collection=collection,
+                reader_checkpoint=None,
+                generator_src=self.config.source_dir / "src",
+                data_root=self.root,
+            )
+            if (
+                audit["mode"] != "normal"
+                or audit["status"] != "pending"
+                or not audit["pending_card_ids"]
+            ):
+                raise GateError("Invalid pending paper selection")
+            proof = {
+                "path": str(selection),
+                "sha256": digest(selection),
+                "mode": "normal",
+                "status": "pending",
+                "pending_card_ids": audit["pending_card_ids"],
+            }
+        except (OSError, ValueError, KeyError, TypeError):
+            self._failure(
+                record, "Pending paper selection archive requires review", now, review=True
+            )
+            return True
+        record.update(
+            status="review_blocked",
+            source_qa="pending",
+            finished_at=finished_at,
+            last_exit_code=returncode,
+            paper_selection=proof,
+            last_error="Paper selection has pending decisions; review before analysis",
+        )
+        record["attempts"][-1].update(
+            paper_selection_output=proof["path"],
+            paper_selection_sha256=proof["sha256"],
+            paper_selection_status="pending",
+        )
+        record.pop("candidate", None)
+        record.pop("retry_after", None)
+        return True
+
     def reconcile(self, record: dict[str, Any], day: str, now: datetime) -> None:
         day_root = self.root / "days" / day
         require_arxiv = "--arxiv-inference" in record.get("command", ())
+        screen_only = "--paper-screen-only" in record.get("command", ())
+        if screen_only and record["status"] != "running":
+            if record["status"] in SUCCESS:
+                self._failure(
+                    record, "Paper selection is not a report or publication", now, review=True
+                )
+            elif proof := record.get("paper_selection"):
+                try:
+                    selection = persistent_file(Path(proof["path"]), self.root)
+                    cards = persistent_file(Path(record["resume"]["cards"]), self.root)
+                    if (
+                        digest(selection) != proof["sha256"]
+                        or digest(cards) != record["paper_screen_input_sha256"]
+                    ):
+                        raise GateError("Selection or input changed")
+                except (OSError, ValueError, KeyError, TypeError):
+                    self._failure(
+                        record,
+                        "Paper selection archive changed; review is required",
+                        now,
+                        review=True,
+                    )
+            return
+        if (
+            record["status"] == "review_blocked"
+            and record.get("paper_selection", {}).get("mode") == "normal"
+            and record["paper_selection"]["status"] == "pending"
+        ):
+            proof = record["paper_selection"]
+            try:
+                if digest(persistent_file(Path(proof["path"]), self.root)) != proof["sha256"]:
+                    raise GateError("Pending selection changed")
+            except (OSError, ValueError, KeyError, TypeError):
+                self._failure(
+                    record,
+                    "Pending paper selection archive changed; review is required",
+                    now,
+                    review=True,
+                )
+            return
         if record["status"] in SUCCESS:
             candidate = record.get("candidate", {})
             try:
@@ -793,6 +1080,7 @@ class Scheduler:
                     day,
                     day_root,
                     require_arxiv=require_arxiv,
+                    generator_src=self.config.source_dir / "src",
                 )
             except (OSError, ValueError, KeyError, TypeError):
                 return
@@ -813,11 +1101,24 @@ class Scheduler:
             if result.get("job_id") != record["job_id"] or result.get("day") != day:
                 raise ValueError("Worker result identity mismatch")
             output = Path(record["output_root"])
-            record["resume"] = {**record.get("resume", {}), **discover_resume(output, day)}
             record["last_exit_code"] = result["returncode"]
             record["attempts"][-1].update(
                 finished_at=result["finished_at"], returncode=result["returncode"]
             )
+            if screen_only:
+                self._paper_screen_result(
+                    record,
+                    day,
+                    now,
+                    returncode=result["returncode"],
+                    finished_at=result["finished_at"],
+                )
+                return
+            if self._normal_paper_pending(
+                record, day, now, returncode=result["returncode"], finished_at=result["finished_at"]
+            ):
+                return
+            record["resume"] = {**record.get("resume", {}), **discover_resume(output, day)}
             try:
                 record["candidate"] = candidate_paths(output, day)
                 if result["returncode"] != 0:
@@ -825,7 +1126,11 @@ class Scheduler:
                         "Generator returned a nonzero exit code; inspect its retained diagnostics"
                     )
                 record["candidate"] = check_program_output(
-                    output, day, day_root, require_arxiv=require_arxiv
+                    output,
+                    day,
+                    day_root,
+                    require_arxiv=require_arxiv,
+                    generator_src=self.config.source_dir / "src",
                 )
                 record.update(
                     status="review_ready",
@@ -902,10 +1207,19 @@ class Scheduler:
         if pid is None and age < 30:
             return
         output = inside(Path(record["output_root"]), self.root)
+        if screen_only:
+            self._paper_screen_result(record, day, now, returncode=None, finished_at=stamp(now))
+            return
+        if self._normal_paper_pending(record, day, now, returncode=None, finished_at=stamp(now)):
+            return
         record["resume"] = {**record.get("resume", {}), **discover_resume(output, day)}
         try:
             record["candidate"] = check_program_output(
-                output, day, day_root, require_arxiv=require_arxiv
+                output,
+                day,
+                day_root,
+                require_arxiv=require_arxiv,
+                generator_src=self.config.source_dir / "src",
             )
         except (OSError, ValueError, KeyError, TypeError):
             self._failure(
@@ -934,11 +1248,24 @@ class Scheduler:
         guidance_sha256: str | None = None,
         source_review: Path | None = None,
         source_review_sha256: str | None = None,
+        paper_screen_only: bool = False,
+        paper_selection_checkpoint: Path | None = None,
+        paper_selection_sha256: str | None = None,
     ) -> tuple[list[str], Path, str]:
         config = self.config
         day_root = self.root / "days" / day
         collection = verified_collection(day_root, day)
         resume = record.get("resume", {})
+        if paper_screen_only and paper_selection_checkpoint is not None:
+            raise ValueError("Paper screening-only and selection checkpoint are mutually exclusive")
+        if paper_screen_only and source_review is not None:
+            raise ValueError("Paper screening-only cannot change source-review Cards")
+        if (paper_screen_only or paper_selection_checkpoint is not None) and not (
+            collection is not None and resume.get("cards") and resume.get("reader_checkpoint")
+        ):
+            raise ValueError(
+                "Paper selection recovery requires retained Cards, reader and complete sources"
+            )
         if collection is not None and resume.get("cards") and resume.get("reader_checkpoint"):
             output = attempt / "assemble"
             destination = output / day / "live-recovered" / "daily-report"
@@ -961,6 +1288,38 @@ class Scheduler:
                 "--output",
                 str(destination),
             ]
+            if paper_screen_only or paper_selection_checkpoint is not None:
+                cards = persistent_file(Path(resume["cards"]), self.root)
+                reader = inside(override or Path(resume["reader_checkpoint"]), self.root)
+                if not reader.is_dir() or reader.is_symlink():
+                    raise ValueError(
+                        "Paper selection recovery requires an archived reader checkpoint"
+                    )
+                if paper_screen_only:
+                    args.append("--paper-screen-only")
+                else:
+                    selection = persistent_file(paper_selection_checkpoint, self.root)
+                    if digest(selection) != paper_selection_sha256:
+                        raise ValueError("Paper selection changed while planning the attempt")
+                    audit = validate_paper_selection(
+                        selection,
+                        cards,
+                        day=day,
+                        collection=collection,
+                        reader_checkpoint=reader,
+                        generator_src=self.config.source_dir / "src",
+                        data_root=self.root,
+                    )
+                    if audit["status"] != "complete" or audit["pending_card_ids"]:
+                        raise ValueError("Paper selection still has pending decisions")
+                    args += [
+                        "--paper-selection-checkpoint",
+                        str(selection),
+                        "--paper-selection-sha256",
+                        paper_selection_sha256,
+                    ]
+            if config.arxiv_inference and not paper_screen_only:
+                args.append("--paper-high-value-screen")
             if guidance_seed is not None:
                 if digest(guidance_seed) != guidance_sha256:
                     raise ValueError("Guidance seed changed while planning the attempt")
@@ -1049,6 +1408,8 @@ class Scheduler:
             ]
             if config.arxiv_inference:
                 args.append("--arxiv-inference")
+        if config.arxiv_inference:
+            args.append("--paper-high-value-screen")
         if resume.get("analysis_checkpoint"):
             args += ["--analysis-checkpoint", resume["analysis_checkpoint"]]
         if initial_reader_recovery:
@@ -1070,6 +1431,8 @@ class Scheduler:
         reader_checkpoint: Path | None = None,
         guidance_seed: Path | None = None,
         source_review: Path | None = None,
+        paper_screen_only: bool = False,
+        paper_selection_checkpoint: Path | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         now = now or utcnow()
@@ -1080,6 +1443,20 @@ class Scheduler:
             raise ValueError(
                 "The requested date is outside the completed, scheduled reporting window"
             )
+        if paper_screen_only and paper_selection_checkpoint is not None:
+            raise ValueError("Paper screening-only and selection checkpoint are mutually exclusive")
+        if (paper_screen_only or paper_selection_checkpoint is not None) and (
+            not retry or requested is None
+        ):
+            raise ValueError("Paper selection recovery requires an explicit dated --retry")
+        if paper_screen_only and source_review is not None:
+            raise ValueError("Paper screening-only cannot change source-review Cards")
+        selection = (
+            persistent_file(paper_selection_checkpoint, self.root)
+            if paper_selection_checkpoint is not None
+            else None
+        )
+        selection_sha256 = digest(selection) if selection is not None else None
         override = inside(reader_checkpoint, self.root) if reader_checkpoint is not None else None
         if override is not None and not retry:
             raise ValueError("Source-review checkpoint revisions require explicit --retry")
@@ -1119,12 +1496,37 @@ class Scheduler:
             if record is not None:
                 if (
                     record["status"] in SUCCESS
+                    and not paper_screen_only
                     and (override is None or record.get("reader_override_sha256") == fingerprint)
                     and (seed is None or record.get("guidance_seed_sha256") == guidance_sha256)
                     and (
                         review is None or record.get("source_review_sha256") == source_review_sha256
                     )
+                    and (
+                        selection is None
+                        or record.get("paper_selection_sha256") == selection_sha256
+                    )
                 ):
+                    if selection is not None:
+                        # The selection file can stay unchanged while a bound
+                        # source or parent receipt changes. Idempotent explicit
+                        # retries still verify every referenced archive input.
+                        collection = verified_collection(self.root / "days" / day, day)
+                        if collection is None:
+                            raise ValueError("Paper selection collection is incomplete")
+                        audit = validate_paper_selection(
+                            selection,
+                            persistent_file(Path(record["resume"]["cards"]), self.root),
+                            day=day,
+                            collection=collection,
+                            reader_checkpoint=None,
+                            generator_src=self.config.source_dir / "src",
+                            data_root=self.root,
+                        )
+                        if audit["status"] != "complete" or audit["pending_card_ids"]:
+                            raise ValueError("Paper selection still has pending decisions")
+                        if digest(selection) != selection_sha256:
+                            raise ValueError("Paper selection changed while checking the retry")
                     return {"day": day, **record}
                 if record["status"] == "review_blocked" and not retry:
                     return {"day": day, **record}
@@ -1155,8 +1557,24 @@ class Scheduler:
             while attempt.exists():
                 sequence += 1
                 attempt = attempt_root / f"attempt-{sequence:04d}"
+            paper_options = {}
+            if paper_screen_only:
+                paper_options["paper_screen_only"] = True
+            if selection is not None:
+                paper_options.update(
+                    paper_selection_checkpoint=selection,
+                    paper_selection_sha256=selection_sha256,
+                )
             command, output, phase = self._plan(
-                day, record, attempt, override, seed, guidance_sha256, review, source_review_sha256
+                day,
+                record,
+                attempt,
+                override,
+                seed,
+                guidance_sha256,
+                review,
+                source_review_sha256,
+                **paper_options,
             )
             attempt.mkdir(parents=True, exist_ok=False, mode=0o700)
             job_id = uuid.uuid4().hex
@@ -1180,6 +1598,32 @@ class Scheduler:
                 "command": command,
                 "generator_commit": self.config.generator_commit,
             }
+            if paper_screen_only:
+                binding = {
+                    "paper_screen_only": True,
+                    "paper_screen_input_sha256": digest(
+                        persistent_file(Path(record["resume"]["cards"]), self.root)
+                    ),
+                    "paper_screen_selection_path": str(
+                        paper_screen_output(command, self.root, day)
+                    ),
+                }
+                job.update(binding)
+                metadata.update(binding)
+            else:
+                record.pop("paper_screen_only", None)
+                record.pop("paper_screen_input_sha256", None)
+                record.pop("paper_screen_selection_path", None)
+            if selection is not None:
+                binding = {
+                    "paper_selection_checkpoint": str(selection),
+                    "paper_selection_sha256": selection_sha256,
+                }
+                job.update(binding)
+                metadata.update(binding)
+            else:
+                record.pop("paper_selection_checkpoint", None)
+                record.pop("paper_selection_sha256", None)
             if seed is not None:
                 binding = {"guidance_seed": str(seed), "guidance_seed_sha256": guidance_sha256}
                 job.update(binding)
@@ -1210,6 +1654,7 @@ class Scheduler:
             if not retry:
                 record["automatic_attempts"] += 1
             record.pop("candidate", None)
+            record.pop("paper_selection", None)
             record.pop("worker_pid", None)
             record.pop("worker_identity", None)
             state["days"][day] = record
@@ -1365,6 +1810,16 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Pending-card source-review JSON inside data_dir; requires --retry and reader recovery",
     )
+    once.add_argument(
+        "--paper-screen-only",
+        action="store_true",
+        help="Screen archived papers, then stop for review; requires a dated --retry",
+    )
+    once.add_argument(
+        "--paper-selection-checkpoint",
+        type=Path,
+        help="Complete source-bound paper selection inside data_dir; requires a dated --retry",
+    )
     commands.add_parser("daemon")
     args = parser.parse_args(argv)
     try:
@@ -1374,6 +1829,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "run-once":
             source_options = {"source_review": args.source_review} if args.source_review else {}
+            if args.paper_screen_only:
+                source_options["paper_screen_only"] = True
+            if args.paper_selection_checkpoint is not None:
+                source_options["paper_selection_checkpoint"] = args.paper_selection_checkpoint
             result = scheduler.run_once(
                 args.date,
                 retry=args.retry,

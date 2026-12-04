@@ -11,11 +11,14 @@
 ```bash
 python examples/operators/run_examples.py --all
 python examples/operators/run_examples.py --case SearchAgentNode
+python examples/operators/run_examples.py --case PaperHighValueScreen
 ```
 
-脚本为 20 个公共算子类各提供一个命名案例，另登记联合恢复案例 `InitialTerminalReuse`，合计 21 个 CASES，输出 JSON 摘要。完整输入来自现有 events.json、annotations.json、review/correct.json、workflow/CollectionBundle.example.json。各案例、导入和公用构造函数均位于 run_examples.py。日报节点使用 `operators/` 的规范导入，运行消息使用 `runtime/`，采集节点继续使用 `retrieval/`。每份[算子文档](../../docs/operators/README.md)展示对应函数及其输入输出断言。CI 运行全部案例。
+脚本为 21 个公共算子类各提供一个命名案例，另登记联合恢复案例 `InitialTerminalReuse`，合计 22 个 CASES，输出 JSON 摘要。完整输入来自现有 events.json、annotations.json、review/correct.json、workflow/CollectionBundle.example.json。各案例、导入和公用构造函数均位于 run_examples.py。日报节点使用 `operators/` 的规范导入，运行消息使用 `runtime/`，采集节点继续使用 `retrieval/`。每份[算子文档](../../docs/operators/README.md)展示对应函数及其输入输出断言。CI 运行全部案例。
 
 例子调用真实算子方法，但模型/搜索使用固定代理和合成材料，不发HTTP请求、不读密钥。`SearchEvents` 案例构造同一PR的两条事件、明确base/head及带hunk的真实patch片段，并加入一篇带 `v1` 和归档摘要的 arXiv 论文，验证分别生成一个 PR subject 与一个 PaperSubject；`AnalyzeEvents` 既验证旧事件附件原样保留，也验证 PR 只生成一张卡、论文问题为陈述句且机制采用 `Key idea + Design` 结构。`ExplodeCards` 案例对比 `body_semantics` 的正文回退限制，并展示同地址下的版本补齐/冲突；`ReviewAgentNode` 案例展示缺口阻止放行、截断只记录、同PR补查后解除。文件示例使用TemporaryDirectory，退出后清理；输出不记录真实临时路径。除下述联合恢复案例外，这些案例说明单节点接口；更广整图验证仍使用已有demo和测试。
+
+2026-12-04：新增 `paper_high_value_screen()` / `PaperHighValueScreen`。保留与排除两例都运行真实 SAGE 正常 MapFunction，使用共享判定和校验器；仅以 MockTransport 固定版本化 arXiv HTML 和模型 HTTP 回复，真实 ArxivClient 继续检查版本、解析并封存方法/实验材料，真实 LLMClient 记录调用与用量。PR subject 及原附件透传，方法全文不会进入 INITIAL 附件。示例另证明 pending 阻止 Analyze、原 HTML 字节漂移使旧审计失效。输入沿用明确标为合成的 `synthetic_paper_collection()`，原始采集占位正文不代表真实采集完整性；三种固定判断也不是生产高价值或事实审核通过。输出只含计数与异常类型，无密钥、无真实外部网络请求、无临时绝对路径。
 
 2026-12-04 实际执行的 `python examples/operators/run_examples.py --case InitialTerminalReuse` 使用完整合成 INITIAL、逐项回执、终态父卡、review_log、source SHA 和 inventory，调用真实 `load_terminal_reuse`、SAGE 审查图、CollectCards、SaveRun 与 `validated_initial_receipts`。只替换外部分析模型为计数 fixture、外部 reviewer 为真实规则实现，不手工构造通过 verdict。父档的 live/rule_and_llm 元数据仅用于合成合同输入，不是实际模型审核证明。输出为：2 张旧终态及行字节保留，仅 synthetic-doc-3 新分析/审查，原失败 3 tokens 保留且累计 12 tokens；错误来源摘要和父档漂移均 ValueError。临时父档也由真实规则/图/SaveRun 生成，最终篡改负例仅发生在临时目录；不读取或修改实际日报档案。
 

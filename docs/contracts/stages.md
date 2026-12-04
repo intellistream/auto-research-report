@@ -1,5 +1,7 @@
 # 四段业务交接契约
 
+2026-12-04 新增论文取材阶段：启用时，`SearchEvents → PaperHighValueScreen → AnalyzeEvents`。筛选按入选论文同步裁减当前 `PreparedInput` 的 subjects、events 及其附件，PR 和原 Snapshot 保留；原论文 INITIAL 附件仍只接受归档摘要。独立选择记录见[论文高价值契约](paper-screening.md)，不混入仅覆盖 PR 的 `screening` 字段。运行消息 `_paper_screen_selection` 只携带文件引用，既有公共交接版本和字段约束保持。
+
 可执行定义位于 [contracts/stages.py](../../src/sage_vllm_daily/contracts/stages.py)。这些模型用于实际节点边界和离线子流程交接，不替换既有领域模型。当前 schema_version 为 1.0，未知字段被拒绝。
 
 | 阶段 | 输入 | 输出 | 关键约束 |

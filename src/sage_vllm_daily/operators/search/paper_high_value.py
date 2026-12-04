@@ -1,0 +1,498 @@
+"""Real SAGE paper-value MapFunction and its shared, source-bound decision engine."""
+
+import json
+from dataclasses import asdict, replace
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from sage.foundation import MapFunction
+
+from sage_vllm_daily.agents.harness import Budget, HarnessError, LLMClient, RoleConfig
+from sage_vllm_daily.agents.tools import untrusted_source
+from sage_vllm_daily.contracts.base import Contract, NonEmptyText
+from sage_vllm_daily.contracts.paper_screening import (
+    POLICY,
+    POLICY_SHA256,
+    POLICY_VERSION,
+    SCHEMA_VERSION,
+    billing_from_trace,
+    billing_sum,
+    candidate_fingerprint,
+    canonical,
+    collection_binding,
+    digest,
+    load_items,
+    paper_identity,
+    sha,
+    validate_decision,
+    validate_selection,
+)
+from sage_vllm_daily.contracts.stages import PreparedInput
+from sage_vllm_daily.operators.search._paper_screen_sources import (
+    candidates,
+    make_source_snapshot_replay,
+    write,
+)
+
+
+class Citation(Contract):
+    source_ref: NonEmptyText = Field(max_length=16)
+    quote: NonEmptyText = Field(min_length=8, max_length=1200)
+
+
+class Judgment(Contract):
+    status: Literal["keep", "exclude", "pending"]
+    impact: Literal["material", "local", "unclear"]
+    support: Literal["direct", "partial"]
+    novelty: Literal["independent", "repeated", "unclear"]
+    reason: NonEmptyText = Field(max_length=600)
+    mechanism: NonEmptyText = Field(max_length=600)
+    boundary: str = Field(max_length=600)
+    citations: list[Citation] = Field(default_factory=list, max_length=3)
+
+
+def _usage(records):
+    return {
+        "tokens": sum(r.get("tokens", 0) for r in records),
+        "requests": sum(r.get("kind") == "llm" for r in records),
+        "seconds": sum(r.get("elapsed_seconds", 0) for r in records),
+    }
+
+
+def _pending(cid, reason):
+    return {
+        "card_id": cid,
+        "status": "pending",
+        "impact": "unclear",
+        "support": "partial",
+        "novelty": "unclear",
+        "reason": reason,
+        "mechanism": "现有材料尚不足以完成独立价值判断。",
+        "boundary": "保持待核，不作为排除或事实审核通过。",
+        "citations": [],
+    }
+
+
+def _judge(cid, candidate, config, history, directory):
+    refs = {f"s{i}": sid for i, sid in enumerate(candidate["source_order"], 1)}
+    wire = {
+        "paper_id": cid,
+        "title": candidate["title"],
+        "version": candidate["version"],
+        "sources": {
+            ref: {"kind": candidate["source_kinds"][sid], "text": candidate["sources"][sid]}
+            for ref, sid in refs.items()
+        },
+        "omitted_source_count": len(candidate["omitted_source_ids"]),
+        "history": history,
+    }
+    prompt = (
+        POLICY
+        + '\n只返回JSON：status,impact,support,novelty,reason,mechanism,boundary,citations；citations每项为{"source_ref":"s2","quote":"该段内连续原句"}。'
+    )
+    calls, latest, last_error = [], None, None
+    for attempt in range(1, 3):
+        config = replace(config, max_tokens=min(config.max_tokens, 1536))
+        with LLMClient(
+            config, roles={"research": RoleConfig(temperature=0, json_object=True)}
+        ) as client:
+            raw = None
+            try:
+                response = client.complete(
+                    "research",
+                    [
+                        {
+                            "role": "system",
+                            "content": prompt
+                            + ("\n上次结构或来源绑定错误：" + last_error if last_error else ""),
+                        },
+                        {
+                            "role": "user",
+                            "content": untrusted_source(json.dumps(wire, ensure_ascii=False), cid),
+                        },
+                    ],
+                    Budget(
+                        "paper-high-value:" + cid,
+                        max_tokens=30000,
+                        max_tool_calls=0,
+                        max_seconds=120,
+                    ),
+                    require_json=True,
+                )
+                raw = response.message["content"]
+                answer = Judgment.model_validate_json(raw)
+                row = answer.model_dump(exclude={"citations"}) | {"card_id": cid, "citations": []}
+                for citation in answer.citations:
+                    if citation.source_ref not in refs:
+                        raise ValueError("paper_selection_citation_source")
+                    sid = refs[citation.source_ref]
+                    start = candidate["sources"][sid].find(citation.quote)
+                    if start < 0:
+                        raise ValueError("paper_selection_citation_literal")
+                    row["citations"].append(
+                        {
+                            "source_id": sid,
+                            "quote": citation.quote,
+                            "start": start,
+                            "end": start + len(citation.quote),
+                            "sha256": sha(citation.quote.encode()),
+                        }
+                    )
+                latest = validate_decision(row, candidate)
+                last_error = None
+            except (ValueError, HarnessError) as error:
+                last_error = (
+                    str(error)
+                    if str(error).startswith("paper_selection_")
+                    else type(error).__name__
+                )
+            record = {
+                "attempt": attempt,
+                "trace": client.trace.records,
+                "usage": _usage(client.trace.records),
+                "billing": billing_from_trace(client.trace.records),
+                "error_code": last_error,
+                "reply": client.trace.clean(raw) if raw is not None else None,
+            }
+            if client.trace.contains_secret(record):
+                record["reply"] = None
+            calls.append(record)
+        if latest is not None:
+            break
+    return latest or _pending(cid, "模型回复或逐字来源绑定未通过，保留原失败记录待核。"), calls
+
+
+def _screen(
+    items,
+    *,
+    day,
+    collection_path,
+    reader_checkpoint,
+    state_dir,
+    output_dir,
+    config,
+    evidence_packet=None,
+    history=None,
+    source_supplement_reader=None,
+    title_normalizer=None,
+):
+    output = Path(output_dir).resolve()
+    if (output / "selection.json").exists():
+        raise FileExistsError("Paper selection output already exists")
+    output.mkdir(parents=True, exist_ok=True)
+    rows = load_items(items)
+    mode = "recovery" if any("analysis" in row for row in rows) else "normal"
+    archive = collection_binding(collection_path)
+    state = (
+        (Path(state_dir).resolve() if state_dir else output / "state")
+        / "paper-screening"
+        / str(day)
+    )
+    state.mkdir(parents=True, exist_ok=True)
+    prior = (
+        json.loads(Path(history).read_bytes())
+        if isinstance(history, (str, Path))
+        else history or {}
+    )
+    model = {
+        key: value
+        for key, value in asdict(config).items()
+        if key not in {"proxy", "longcat_native_tools"}
+    }
+    model.update(role="research", temperature=0, max_tokens=min(config.max_tokens, 1536))
+    model_fp = digest(model)
+    material, packet = candidates(
+        rows,
+        mode=mode,
+        archive=archive,
+        directory=output / "sources",
+        state_root=state,
+        evidence_packet=evidence_packet,
+        source_supplement_reader=source_supplement_reader,
+        title_normalizer=title_normalizer,
+    )
+    parent = output / "parent-cards.jsonl"
+    parent_raw = (
+        Path(items).read_bytes()
+        if isinstance(items, (str, Path))
+        else b"".join(canonical(row) + b"\n" for row in rows)
+    )
+    with parent.open("xb") as stream:
+        stream.write(parent_raw)
+    reader_ref = None
+    if reader_checkpoint is not None:
+        reader = Path(reader_checkpoint).resolve()
+        reader_ref = {
+            "path": str(reader),
+            "files_sha256": {
+                name: sha((reader / name).read_bytes())
+                for name in (
+                    "reader-entries.json",
+                    "reader-delivery.json",
+                    "reader-overview-review.json",
+                )
+                if (reader / name).is_file()
+            },
+        }
+        if not {"reader-entries.json", "reader-delivery.json"} <= reader_ref["files_sha256"].keys():
+            raise ValueError("paper_screen_reader_checkpoint_incomplete")
+    inputs = {
+        "day": str(day),
+        "mode": mode,
+        "collection": {k: v for k, v in archive.items() if k != "bundle"},
+        "parent_cards_ref": {"path": str(parent), "sha256": sha(parent_raw)},
+        "reader_checkpoint_ref": reader_ref,
+        "candidates": material,
+        "source_files": packet.get("source_files", {}) if packet else {},
+        "evidence_packet_sha256": digest(packet) if packet is not None else None,
+        "history": prior,
+        "history_sha256": digest(prior),
+        "model": model,
+        "model_fingerprint": model_fp,
+    }
+    input_ref = write(output / "inputs.json", inputs)
+    decisions, journal_refs = [], []
+    for cid, candidate in material.items():
+        fingerprint = candidate_fingerprint(cid, candidate, digest(prior), model_fp)
+        directory = state / fingerprint
+        final_path = directory / "final.json"
+        cached = False
+        prior_usage = {"tokens": 0, "requests": 0, "seconds": 0}
+        directory.mkdir(parents=True, exist_ok=True)
+        old = sorted(directory.glob("attempt-*.json"))
+        superseded = []
+        for path in sorted(state.glob("*/attempt-*.json")):
+            if path.parent != directory:
+                previous = json.loads(path.read_bytes())
+                if previous["decision"]["card_id"] == cid:
+                    superseded.append(path)
+        prior_billing = []
+        for path in [*old, *superseded]:
+            previous = json.loads(path.read_bytes())
+            prior_billing.append(previous["billing"])
+            for key in prior_usage:
+                prior_usage[key] += previous["usage"][key]
+        if final_path.exists():
+            saved = json.loads(final_path.read_bytes())
+            if saved["fingerprint"] != fingerprint:
+                raise ValueError("paper_screen_cache_fingerprint")
+            row = validate_decision(saved["decision"], candidate)
+            calls, cached = [], True
+        elif not candidate["substantive_sources"]:
+            row, calls = (
+                _pending(cid, "只有摘要或同版方法与验证材料不可用，不能按宣传判定价值。"),
+                [],
+            )
+        else:
+            row, calls = _judge(cid, candidate, config, prior, directory)
+        attempt_usage = {key: sum(call["usage"][key] for call in calls) for key in prior_usage}
+        billing = {
+            "prior": billing_sum(prior_billing),
+            "attempt": billing_sum([call["billing"] for call in calls]),
+        }
+        billing["cumulative"] = billing_sum(list(billing.values()))
+        attempt_refs = []
+        final_ref = None
+        if not cached:
+            log_ref = write(
+                directory / f"attempt-{len(old) + 1:04}.json",
+                {
+                    "fingerprint": fingerprint,
+                    "decision": row,
+                    "calls": calls,
+                    "usage": attempt_usage,
+                    "billing": billing["attempt"],
+                },
+            )
+            journal_refs.append(log_ref)
+            attempt_refs.append(log_ref)
+            if row["status"] != "pending":
+                final_ref = write(final_path, {"fingerprint": fingerprint, "decision": row})
+        else:
+            final_ref = {"path": str(final_path), "sha256": sha(final_path.read_bytes())}
+            journal_refs.append(final_ref)
+        cumulative = {key: prior_usage[key] + attempt_usage[key] for key in prior_usage}
+        decisions.append(
+            {
+                **row,
+                "input_fingerprint": fingerprint,
+                "source_sha256": candidate["source_sha256"],
+                "cache_hit": cached,
+                "attempt_journal_refs": attempt_refs,
+                "final_ref": final_ref,
+                "usage": {"prior": prior_usage, "attempt": attempt_usage, "cumulative": cumulative},
+                "billing": billing,
+                "superseded_usage_refs": [
+                    {"path": str(path), "sha256": sha(path.read_bytes())} for path in superseded
+                ],
+                "cache_lineage": [
+                    {"path": str(path), "sha256": sha(path.read_bytes())} for path in old
+                ],
+            }
+        )
+    selected = sorted(row["card_id"] for row in decisions if row["status"] == "keep")
+    pending = sorted(row["card_id"] for row in decisions if row["status"] == "pending")
+    audit = {
+        "schema_version": SCHEMA_VERSION,
+        "policy_version": POLICY_VERSION,
+        "policy_sha256": POLICY_SHA256,
+        "day": str(day),
+        "mode": mode,
+        "status": "pending" if pending else "complete",
+        "eligible_card_ids": sorted(material),
+        "archive_paper_ids": archive["archive_paper_ids"],
+        "required_native_ids": archive["archive_paper_ids"] if mode == "recovery" else selected,
+        "selected_card_ids": selected,
+        "excluded_card_ids": sorted(
+            row["card_id"] for row in decisions if row["status"] == "exclude"
+        ),
+        "pending_card_ids": pending,
+        "inputs_ref": input_ref,
+        "history_sha256": digest(prior),
+        "model_fingerprint": model_fp,
+        "decisions": decisions,
+        "journal_refs": journal_refs,
+        "billing": {
+            part: billing_sum([row["billing"][part] for row in decisions])
+            for part in ("prior", "attempt", "cumulative")
+        },
+        "usage": {
+            part: {
+                key: sum(row["usage"][part][key] for row in decisions)
+                for key in ("tokens", "requests", "seconds")
+            }
+            for part in ("prior", "attempt", "cumulative")
+        },
+    }
+    references = {input_ref["path"]: input_ref["sha256"], str(parent): sha(parent_raw)}
+    archive_root = Path(archive["path"])
+    references[str(archive_root / "manifest.json")] = archive["manifest_sha256"]
+    archive_manifest = json.loads((archive_root / "manifest.json").read_bytes())
+    references.update(
+        {str(archive_root / name): checksum for name, checksum in archive_manifest["files"].items()}
+    )
+    references.update(inputs["source_files"])
+    if reader_ref:
+        references.update(
+            {
+                str(Path(reader_ref["path"]) / name): checksum
+                for name, checksum in reader_ref["files_sha256"].items()
+            }
+        )
+    for candidate in material.values():
+        for ref in candidate["source_proof_refs"]:
+            references[ref["path"]] = ref["sha256"]
+            snapshot = json.loads(Path(ref["path"]).read_bytes())
+            for document in snapshot["documents"]:
+                ref = document["raw_ref"]
+                references[ref["path"]] = ref["sha256"]
+                if "http_receipts_ref" in document:
+                    receipt_ref = document["http_receipts_ref"]
+                    references[receipt_ref["path"]] = receipt_ref["sha256"]
+    for row in decisions:
+        for ref in [
+            *row["cache_lineage"],
+            *row["superseded_usage_refs"],
+            *row["attempt_journal_refs"],
+            *([row["final_ref"]] if row["final_ref"] else []),
+        ]:
+            references[ref["path"]] = ref["sha256"]
+    audit["files_sha256"] = references
+    # Fail before publishing the selection if any original archive, source or
+    # parent reader binding no longer agrees. This validation never calls a model.
+    validate_selection(
+        audit,
+        items,
+        day=day,
+        collection_path=collection_path,
+        source_snapshot_replay=make_source_snapshot_replay(
+            source_supplement_reader=source_supplement_reader, title_normalizer=title_normalizer
+        ),
+    )
+    write(output / "selection.json", audit)
+    return output / "selection.json"
+
+
+class PaperHighValueScreen(MapFunction):
+    def __init__(
+        self,
+        config,
+        *,
+        day,
+        collection_path,
+        output_dir,
+        state_dir=None,
+        history_path=None,
+        evidence_packet=None,
+        source_supplement_reader=None,
+        title_normalizer=None,
+    ):
+        super().__init__()
+        self.config, self.day, self.collection_path = config, day, collection_path
+        self.output_dir, self.state_dir = output_dir, state_dir
+        self.history, self.evidence_packet = history_path, evidence_packet
+        self.source_supplement_reader = source_supplement_reader
+        self.title_normalizer = title_normalizer
+
+    def execute(self, batch):
+        if "_paper_screen_cards" in batch:
+            path = _screen(
+                batch["_paper_screen_cards"],
+                day=self.day,
+                collection_path=self.collection_path,
+                reader_checkpoint=batch.get("_paper_screen_reader_checkpoint"),
+                state_dir=self.state_dir,
+                output_dir=self.output_dir,
+                config=self.config,
+                evidence_packet=self.evidence_packet,
+                history=self.history,
+                source_supplement_reader=self.source_supplement_reader,
+                title_normalizer=self.title_normalizer,
+            )
+        else:
+            prepared = PreparedInput.from_batch(batch)
+            path = _screen(
+                prepared.analysis_inputs(),
+                day=self.day,
+                collection_path=self.collection_path,
+                reader_checkpoint=None,
+                state_dir=self.state_dir,
+                output_dir=self.output_dir,
+                config=self.config,
+                evidence_packet=self.evidence_packet,
+                history=self.history,
+                source_supplement_reader=self.source_supplement_reader,
+                title_normalizer=self.title_normalizer,
+            )
+            audit = json.loads(path.read_bytes())
+            if audit["status"] == "pending":
+                raise PaperScreenPending("paper_high_value_screen_pending")
+            admitted = set(audit["selected_card_ids"])
+            subjects = [
+                s
+                for s in prepared.subjects
+                if paper_identity(s.model_dump(mode="json")) is None or s.subject_id in admitted
+            ]
+            ids = {s.subject_id for s in subjects}
+            events = [
+                event
+                for event in prepared.events
+                if not hasattr(event, "arxiv_id")
+                or f"arxiv:{event.arxiv_id}@{event.version}" in ids
+            ]
+            values = prepared.model_dump()
+            values.update(
+                subjects=subjects,
+                events=events,
+                evidence=[a for a in prepared.evidence if a.event_id in ids],
+                evidence_gaps=[a for a in prepared.evidence_gaps if a.event_id in ids],
+                omitted=[a for a in prepared.omitted if a.event_id in ids],
+            )
+            PreparedInput.model_validate(values).apply_to(batch)
+        batch["_paper_screen_selection"] = {"path": str(path), "sha256": sha(path.read_bytes())}
+        return batch
+
+
+class PaperScreenPending(ValueError):
+    """The real sealed screen has unresolved papers; INITIAL must not start."""

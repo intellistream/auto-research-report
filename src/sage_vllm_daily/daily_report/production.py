@@ -604,6 +604,7 @@ def production_input(
     edit_pending=True,
     select_body=None,
     body_history=None,
+    paper_selected_card_ids=None,
 ):
     """Return full selected cards plus a separately named display projection and audit."""
     # A caller flag may add a synthetic warning, but cannot erase known provenance.
@@ -619,6 +620,24 @@ def production_input(
         collection_notes=collection_notes,
         profile=ReportProfile.inference(),
     )
+    if paper_selected_card_ids is not None:
+        # Publication is a separate projection. Keep every original Card and
+        # its relevance/review decision in the upstream archive.
+        paper_ids = {card.card_id for card in cards if card_paper(card) is not None}
+        keep = set(paper_selected_card_ids)
+        if not keep <= paper_ids:
+            raise ValueError("Paper publication selection contains an unknown native paper")
+        for section in selected.sections:
+            section.entries = [
+                entry
+                for entry in section.entries
+                if entry.card_id not in paper_ids or entry.card_id in keep
+            ]
+        selected.pending_entries = [
+            entry
+            for entry in selected.pending_entries
+            if entry.card_id not in paper_ids or entry.card_id in keep
+        ]
     use_writer = not direct_reader_writing and (not allow_legacy_analysis or bool(writing_audit))
     if use_writer:
         enforce_writing_handoff(selected, cards, writing_audit)

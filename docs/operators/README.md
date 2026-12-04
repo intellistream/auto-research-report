@@ -39,9 +39,9 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 `ReworkCards` 与 `ReworkCards_1`、`TerminalCards` 与 `TerminalCards_1` 分别是同一类的两处实例，所以日报主图的16个节点对应14个算子类页面。下面逐项保留当前图的实例名和中文标签。
 
-[Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，涵盖4个类，其中 `RequireComplete` 可独立调用。加上采集包入口的 `SearchEvents` 及生产日报的 `WriteReportCards`，本手册共说明 **20 个公共算子类**。内部基类、Agent 服务和构图函数见各算子依赖说明。
+[Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，涵盖4个类，其中 `RequireComplete` 可独立调用。加上采集包入口的 `SearchEvents` 及生产日报的 `WriteReportCards`，本手册共说明 **21 个公共算子类**。内部基类、Agent 服务和构图函数见各算子依赖说明。
 
-2026-12-04 核对：终态恢复只给 ExplodeCards 增加内部参数、给 SaveRun 增加条件审计产物，复用既有 TerminalCards 旁路；没有新算子或图连接，因此上述 16 实例/17 连接/20 公共类计数不变。新增联合案例 `InitialTerminalReuse` 不是算子类，详见[阶段契约](../contracts/stages.md#已封存终态与首次分析检查点的联合恢复)。
+2026-12-04 核对：终态恢复只给 ExplodeCards 增加内部参数、给 SaveRun 增加条件审计产物，复用既有 TerminalCards 旁路；没有新算子或图连接，因此该恢复改动对应的 16 实例/17 连接/20 公共类历史计数不变。新增联合案例 `InitialTerminalReuse` 不是算子类，详见[阶段契约](../contracts/stages.md#已封存终态与首次分析检查点的联合恢复)。 本次论文高价值功能另新增一个 `PaperHighValueScreen` 公共类，当前总数为21；兼容快照图的16实例和17连接保持。
 
 ## 采集与归档
 
@@ -64,6 +64,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 | 算子详情 | README图中实例或位置 | README中文标签 | 职责 |
 | --- | --- | --- | --- |
+| [PaperHighValueScreen](input/paper-high-value-screen.md) | 生产图 `PaperValue` | 论文高价值筛选 | 新日报在首次分析前筛论文，PR透传；恢复复用同一判定并封存独立发表选择 |
 | [AnalyzeEvents](analysis/analyze-events.md) | `AnalyzeEvents` | 首次分析 | 采集包按 PR/论文版本、旧快照按事件完成首次分析 |
 | [ExplodeCards](analysis/explode-cards.md) | `ExplodeCards` | 拆成单卡 | 拆为单卡消息，空批次也保留标记 |
 
@@ -94,7 +95,7 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 新增说明使用[算子模板](../templates/operator.md)，负责人和接收评审方登记在[负责人表](../contributing/ownership.md)。**每次修改都必须在同一PR完整核对并同步接口文档和示例**；逐项执行[新增与修改文件清单、完整性要求和提交前必查表](maintenance.md)，不得遗漏相关页面、公共字段、案例、输出或链接。
 
-图示与位置核对日期：2026-10-29；基线：[main ce7209f](https://github.com/intellistream/auto-research-report/blob/ce7209f480de4016631cf316abb130e2ccc61343/README.md#当前算子图)。这是图示核对记录，各详情页的接口源码基线另行保留；模型案例为fake/fixture，不代表真实服务质量。
+生产图新增论文筛选节点与恢复选择分支的接线核对日期：2026-12-04；兼容快照图保持原连接，图示与位置核对日期：2026-10-29；基线：[main ce7209f](https://github.com/intellistream/auto-research-report/blob/ce7209f480de4016631cf316abb130e2ccc61343/README.md#当前算子图)。这是图示核对记录，各详情页的接口源码基线另行保留；模型案例为fake/fixture，不代表真实服务质量。
 
 ## 独立报告交付入口
 
