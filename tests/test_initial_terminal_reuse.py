@@ -1,6 +1,9 @@
 """Synthetic native parents; no live model, HTTP, production data or approval."""
 
 import json
+import os
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +29,75 @@ GUARD = LoopGuardConfig(
     max_rounds=2, max_tokens_per_card=42000, max_tool_calls_per_card=5, max_seconds_per_card=150
 )
 SOURCE = "c" * 64
+
+
+def test_artifact_boundary_canonicalizes_a_relative_root(tmp_path, monkeypatch):
+    root = tmp_path / "parent"
+    root.mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert recovery._relative(Path("parent"), "initial/analysis.json") == (
+        root / "initial/analysis.json"
+    )
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows short-path aliases")
+def test_artifact_boundary_accepts_the_same_windows_short_path_root(tmp_path):
+    import ctypes
+
+    root = tmp_path / "terminal reuse parent with long name"
+    root.mkdir()
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetShortPathNameW(str(root), buffer, len(buffer))
+    if not length or length >= len(buffer):
+        pytest.skip("The current volume does not expose an 8.3 alias")
+    alias = Path(buffer.value)
+    if str(alias).casefold() == str(root).casefold():
+        pytest.skip("8.3 aliases are disabled for the current directory")
+    assert alias.resolve() == root.resolve()
+    assert recovery._relative(alias, "initial/analysis.json") == (
+        root.resolve() / "initial/analysis.json"
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["../outside", "sub/../../outside", "..\\outside", "\\outside", "", None]
+)
+def test_artifact_boundary_keeps_traversal_and_unsafe_names_rejected(tmp_path, name):
+    with pytest.raises(ValueError):
+        recovery._relative(tmp_path / "parent", name)
+
+
+def test_artifact_boundary_keeps_absolute_names_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        recovery._relative(tmp_path / "parent", str(tmp_path / "outside.json"))
+
+
+def test_artifact_boundary_keeps_external_symlink_rejected(tmp_path):
+    root, outside = tmp_path / "parent", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    try:
+        (root / "escape").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Creating a directory symlink is unavailable")
+    with pytest.raises(ValueError, match="escapes"):
+        recovery._relative(root, "escape/initial/analysis.json")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junctions")
+def test_artifact_boundary_keeps_external_junction_rejected(tmp_path):
+    root, outside = tmp_path / "parent", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(root / "escape"), str(outside)],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        pytest.skip("Creating a directory junction is unavailable")
+    with pytest.raises(ValueError, match="escapes"):
+        recovery._relative(root, "escape/initial/analysis.json")
 
 
 def write(path, value):

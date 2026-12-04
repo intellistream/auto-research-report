@@ -80,6 +80,9 @@ def rows(raw):
 def _relative(root, name):
     if not isinstance(name, str) or not name or "\\" in name or Path(name).is_absolute():
         raise ValueError("Unsafe terminal-reuse artifact")
+    # Windows may supply an 8.3 TEMP alias; compare canonical paths on both
+    # sides, otherwise a child of the same directory appears to escape it.
+    root = Path(root).resolve()
     path = root / name
     if ".." in Path(name).parts or not path.resolve().is_relative_to(root):
         raise ValueError("Terminal-reuse artifact escapes its parent")

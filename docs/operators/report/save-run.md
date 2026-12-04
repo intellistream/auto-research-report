@@ -59,6 +59,8 @@ def execute(self, batch):
 
 2026-12-04 核对：收到内部 `terminal_reuse` 时，再验父档未变且复用卡/日志与原对象精确相同，随后将其原 JSONL 行字节写入新档（包括原换行），不重新序列化这些行。父 INITIAL、终态、逐轮记录、trace、回执、失败和 inventory 原字节复制到 `analysis-checkpoint-parent/`，历史失败和 prior/attempt/cumulative 用量进入独立 proof；本次 `reused` 零新增分析用量不代表历史用量为零。父档改变、复用卡/日志改变均拒绝完成保存。原父目录和旧回执不修改。
 
+封存文件的边界检查先规范化父目录和目标路径，因此 Windows 的同目录 8.3 临时路径别名可正常使用；绝对文件名、`..`、反斜杠及指向父目录外的链接仍拒绝。正常与逃逸反例见 `tests/test_initial_terminal_reuse.py`；完整封存仍由上述 `InitialTerminalReuse` 示例执行。
+
 ## 状态与副作用
 
 磁盘写入和目录改名；不发布、不发送、不记录人工批准。输出清单见report-and-artifacts公共说明。
