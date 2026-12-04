@@ -51,7 +51,12 @@ def release(tmp_path):
     (source / "daily_report").mkdir(parents=True)
     (source / "__init__.py").write_text("", encoding="utf-8")
     (source / "daily_report/__init__.py").write_text("", encoding="utf-8")
-    (source / "daily_report/cli.py").write_text("def report_generator(): pass\n", encoding="utf-8")
+    (source / "daily_report/model_setup.py").write_text(
+        "def report_generator(): pass\n", encoding="utf-8"
+    )
+    (source / "daily_report/cli.py").write_text(
+        "from .model_setup import report_generator\n", encoding="utf-8"
+    )
     (source / "cli.py").write_text(
         "import json, os, sys\n"
         "def main():\n"
@@ -361,6 +366,94 @@ def test_initial_checkpoint_recovery_forwards_existing_reader_checkpoint(control
     assert not {"--collect", "--shortlist-high-value", "--recheck-archived-evidence"}.intersection(
         command
     )
+
+
+def test_initial_recovery_forwards_only_the_bound_overview_guidance(controller):
+    record, old = retained(controller)
+    record["resume"].pop("cards")
+    record["resume"]["analysis_checkpoint"] = str(controller.root / "old.failed/analysis.json")
+    seed = controller.root / "seed.json"
+    write_json(seed, {"overview_checkpoint": {"day": DAY}})
+    command, _, phase = controller._plan(
+        DAY, record, controller.root / "attempt", old, seed, scheduler.digest(seed)
+    )
+    assert phase == "generate" and command[2] == "run"
+    assert command[-4:] == [
+        "--guidance-seed",
+        str(seed),
+        "--guidance-seed-sha256",
+        scheduler.digest(seed),
+    ]
+    for invalid in ({}, {"overview_checkpoint": {"day": DAY, "current_report_dir": "guessed"}}):
+        write_json(seed, invalid)
+        with pytest.raises(ValueError, match="runtime-bound overview"):
+            controller._plan(
+                DAY, record, controller.root / "attempt", old, seed, scheduler.digest(seed)
+            )
+
+
+@pytest.mark.parametrize(
+    "attack",
+    [
+        None,
+        "no_initial",
+        "no_sources",
+        "partial_sources",
+        "no_failures",
+        "wrong_day",
+        "guessed_output",
+        "no_overview",
+    ],
+)
+def test_released_initial_recovery_seed_is_strictly_scoped(release, checkpoint, tmp_path, attack):
+    initial = tmp_path / "old.analysis/analysis.json"
+    collection = tmp_path / "collection"
+    write_json(initial, {"status": "failed", "failures": [{"event_id": "mock-missing"}]})
+    write_json(collection / "manifest.json", {"status": "complete"})
+    seed = tmp_path / "seed.json"
+    value = seed_for(release, seed)
+    value["overview_checkpoint"] = {"day": DAY}
+    args = [
+        "run",
+        "--date",
+        DAY,
+        "--collection",
+        str(collection),
+        "--analysis-checkpoint",
+        str(initial),
+        "--reader-checkpoint",
+        str(checkpoint),
+        "--daily-report",
+        "--direct-reader-writing",
+        "--backend",
+        "opencode-go",
+        "--output",
+        str(tmp_path / "generate"),
+    ]
+    if attack == "no_initial":
+        args[args.index("--analysis-checkpoint") : args.index("--analysis-checkpoint") + 2] = []
+    elif attack == "no_sources":
+        (collection / "manifest.json").unlink()
+    elif attack == "partial_sources":
+        write_json(collection / "manifest.json", {"status": "partial"})
+    elif attack == "no_failures":
+        write_json(initial, {"status": "complete", "failures": []})
+    elif attack == "wrong_day":
+        value["overview_checkpoint"]["day"] = "2000-01-02"
+    elif attack == "guessed_output":
+        value["overview_checkpoint"]["current_report_dir"] = str(tmp_path / "guessed")
+    elif attack == "no_overview":
+        value.pop("overview_checkpoint")
+    write_json(seed, value)
+    result = invoke(
+        release,
+        [*args, "--guidance-seed", str(seed), "--guidance-seed-sha256", scheduler.digest(seed)],
+    )
+    if attack is None:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["arguments"][: len(args)] == args
+    else:
+        assert result.returncode != 0 and not result.stdout
 
 
 @pytest.mark.parametrize("missing", ["analysis_checkpoint", "reader_checkpoint", "collection"])

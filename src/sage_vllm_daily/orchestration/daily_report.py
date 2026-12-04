@@ -97,6 +97,8 @@ def run_daily_report(
 ):
     """No overwrite, no heuristic fallback, no publishing; failures end explicitly."""
     output = Path(output)
+    if bind_output := getattr(generator, "_bind_overview_output", None):
+        bind_output(output)
     output.mkdir(parents=True, exist_ok=False)
     manifest = {
         "schema_version": "daily-report-run/0.1",

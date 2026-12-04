@@ -47,7 +47,7 @@ python scripts/deploy_daily_report.py \
 
 新结果保留复用卡片和审查记录的原始行，并在 `initial-terminal-reuse.json` 与 `analysis-checkpoint-parent/` 中封存父文件 SHA、复用范围、历史失败及 prior/attempt/cumulative 实耗。原 `reused` INITIAL 回执保持原状态；后续来源审核通过这条真实血缘追溯初分析费用。原失败文件、同日模型账本及缓存保持；终态复用不新增审查调用，也不重置原预算。
 
-同一 scheduler 的明确 `--retry` 已发现完整 collection、INITIAL 和 reader 检查点时，会转发原 `--reader-checkpoint`。因此可先用下文原 preparer 写入来源核实后的字段修订，保留其余有效正文，再从这个入口补缺失分析。来源审核与指导仍在原 Cards 和完整 INITIAL 可用于 `assemble-report` 时接入。
+同一 scheduler 的明确 `--retry` 已发现完整 collection、INITIAL 和 reader 检查点时，会转发原 `--reader-checkpoint`。因此可先用下文原 preparer 写入来源核实后的字段修订，保留其余有效正文，再从这个入口补缺失分析。来源审核仍在原 Cards 和完整 INITIAL 可用于 `assemble-report` 时接入。若补 INITIAL 前已有真实通过来源与主题检查的 Kimi 概览，下面的原 `overview_checkpoint` 也可随同一 guidance seed 接入这条恢复路径，保留其每日预算。
 
 ## 有源恢复
 
@@ -62,7 +62,7 @@ python scripts/deploy_daily_report.py \
   --guidance-seed /root/daily-report/data/production/days/YYYY-MM-DD/guidance.json
 ```
 
-seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 collection 和 reader checkpoint 已可用于 `assemble-report` 恢复时接受；冷采集、初筛和分析阶段拒绝此参数。`--reader-checkpoint` 可省略以沿用该日已有检查点。JSON 的最小内容如下；两个 release 路径必须精确属于当前 active release，不能指向其他版本或 Python 脚本：
+seed 文件须位于配置的持久数据目录内。通常仅当原 Cards、完整 collection 和 reader checkpoint 已可用于 `assemble-report` 恢复时接受；另允许同时具备完整 collection、真实失败 INITIAL 和 reader checkpoint 的原 `run --daily-report` 恢复，但这条路径必须绑定既有 `overview_checkpoint`。冷采集、初筛或没有这组检查点的分析仍拒绝此参数。`--reader-checkpoint` 可省略以沿用该日已有检查点。JSON 的最小内容如下；两个 release 路径必须精确属于当前 active release，不能指向其他版本或 Python 脚本：
 
 ```json
 {
@@ -101,6 +101,10 @@ seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 co
 
 `reuse_kimi_overview.py` 只复用实际既有 Kimi 响应及其 manifest、state、routing 和来源绑定。只允许按已 hash 绑定的原 native review，机械派生 examples 和 source_ids 的精确有序子集；保留的例子和 lead_parts 所需引用不能删。lead、正文和每个保留例子的字节不变，不能新增来源或例子、调换顺序或删除整段。原响应 SHA 保留，另记派生 SHA 与逐项删除记录；后续重排仅重绑结构化 source alias，仍须真实 fresh Flash 审核，不增加 Kimi 概览调用或清空计数。新增正文条目不自动证明概览可复用，实际选中来源的 source hash、定性字段和方法引文仍须匹配。
 
+在上述 INITIAL 恢复路径中，overview 对象仍使用原来的 `day`、`report_dir`、`response_file`、`state_file` 及对应的 `manifest_sha256`、`response_sha256`、`state_sha256`，**省略 `current_report_dir`**。原 pipeline 的 `live-<随机运行ID>` 不能预先猜定；入口从原 `--output` 得到本次计划根目录，原报告阶段在任何报告模型调用和本次 `daily-report` 输出目录创建前，把实际 `日期/live-*/daily-report` 路径一次性绑定给同一个复用 helper。错日期、越出计划目录、手写输出路径、重复绑定或没有实际输出上下文均拒绝。`assemble-report` 的原精确 `current_report_dir` 用法不变；没有 seed 的运行行为不变。
+
+INITIAL 恢复仍使用原 SAGE 图、缺失项分析和有效终态/reader 检查点。新增通过的论文可以重排 source alias，但不会扩写旧概览；原概览选中的每一份来源仍须唯一匹配且保持源哈希、标题、问题、做法和方法引文，才进入原 fresh Flash 复审。任何不匹配都会拒绝复用，不改为另发 Kimi 概览。原 `identical_request` 缓存只有完整提示、参数和模型配置完全相同时才命中；补卡、重排或指导变化后不能预设命中。
+
 既有合法 state 总调用可为 1–12，summary 仍最多 2。当前真实计数不得低于绑定的旧 snapshot，也不得超过上限。复用期间不能新增 Kimi 调用或改变计数，仍须真实、非 cache 的 Flash 来源审核，并保留原概览文字。完整 reader checkpoint 继续按原 source hash、正文和来源引用重放；无法重放不代表可以伪写 verified receipt。
 
 一次性的特定 PR/日期取证补丁不在正式工具中。原 `source_evidence_63002` seed flag 明确拒绝。
@@ -116,6 +120,8 @@ seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 co
 只对指定卡片的旧正文回执失效，保留其他卡片和可复用的位置证据，再交原 reader 真正审核。它不生成 verified 回执，不改原目录、预算或筛选范围。
 
 缺字段草稿须补全并通过原四字段检查才接受；显式 `retry_error_code` 必须精确匹配原草稿的实际失败码，只清新检查点的失败标记且对应正文回执仍失效，原失败记录、审计及其余有效稿保留。
+
+正文已正确、但同来源的缓存位置需要重新核实时，可单独提交 `{"retry_placement_sha256": "<当前 placement 的 canonical JSON SHA256>"}`。摘要使用 UTF-8、`ensure_ascii=False`、排序键及紧凑分隔符计算；旧 placement 必须通过同来源摘要与位置字段完整性检查，引用仍由原 runtime 重放核验。该请求不能与 `fields`（含空值或无变化正文）或 `retry_error_code` 混用，只从新检查点移除匹配的位置缓存，保留原正文、正文审核和 draft SHA；纯位置批次还保留 `reader-entries.json` 原字节。未知卡片、错误摘要、无效或跨来源位置在写输出前拒绝。它不写入目标栏目或位置批准；后续仍由原 guidance 和 Flash 独立确认。已经 unconfirmed 的位置沿原恢复自然重试，不需要此请求。
 
 ## CPU 校验
 

@@ -5,10 +5,12 @@ import json
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 
+from pydantic import ValidationError
 from sage.foundation import MapFunction
 
 from sage_vllm_daily.agents import Budget, BudgetExceeded, HarnessError
 from sage_vllm_daily.agents import research as research_module
+from sage_vllm_daily.agents.harness import safe_validation_details
 from sage_vllm_daily.agents.research import ResearchAgent
 from sage_vllm_daily.contracts.report_sections import ReportSectionAssignment
 from sage_vllm_daily.contracts.stages import (
@@ -324,11 +326,24 @@ class AnalyzeEvents(MapFunction):
                     )
                 )
             except Exception as error:
+                diagnostic = {}
+                if isinstance(error, ValidationError):
+                    details = safe_validation_details(error)[:8]
+                    for detail in details:
+                        detail["loc"] = [
+                            part[:80] if isinstance(part, str) else part
+                            for part in detail["loc"][:8]
+                        ]
+                    diagnostic = {
+                        "validation_model": error.title[:80],
+                        "validation_details": details,
+                    }
                 batch["trace"].record(
                     kind="analysis",
                     status="failed",
                     card_id=event.event_id,
                     error_type=type(error).__name__,
+                    **diagnostic,
                 )
                 failures.append(
                     AnalysisFailure(

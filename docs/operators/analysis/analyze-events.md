@@ -87,6 +87,10 @@ def execute(self, batch):
 
 配置错误在运行前拒绝。各分析单元的 annotation、结构、引用、模型或预算错误收集为 AnalysisFailure。处理完本批后如有失败，保存 AnalysisCheckpoint。默认抛 InitialAnalysisFailed，生产日报可继续用成功卡片组稿并保留失败条目的核查标记。空输入生成空 cards。
 
+Pydantic 后验证失败的 trace 另存 `validation_model` 和最多 8 项 `validation_details`：仅字段位置、错误类型及应用自定义校验消息，不保存输入值、模型回复、prompt、HTTP 内容或任意异常正文；字段路径与消息限长，仍经原 Trace 凭证过滤。AnalysisFailure/Receipt 的公共字段、失败状态与实际费用不变。
+
+首次数字校验把 `84--94%` 这样的无符号左端点 TeX 区间按正端点比较，保留带符号负数、负区间和真实调用次数；“二次规划”表示优化问题，不作为执行两次的依据。论文结果线索补认有谓语、明确百分比或倍数以及对照对象的 `faster than` 实际比较，目标、预测和纯动机句不据此通过。逐字引用、数字、实验条件与后续独立审核仍按原规则执行。
+
 ## 状态与副作用
 
 覆盖 batch.trace、budgets、cards、analysis_fingerprint 与 analysis_receipts。fixture 模式离线，模型模式调用模型并累计活动处理预算，其他卡的等待时间不计入。checkpoint_path 用于失败审计。agent_factory 和 budget_factory 是依赖注入点。
@@ -158,11 +162,15 @@ def analyze_events():
   "paper_cards": 1,
   "paper_problem_is_declarative": true,
   "paper_mechanism_is_structured": true,
-  "missing_annotation": "InitialAnalysisFailed"
+  "missing_annotation": "InitialAnalysisFailed",
+  "safe_validation_failures": 1,
+  "initial_literal_checks": 4
 }
 ```
 
 完整运行方式和边界见[示例说明](../../../examples/operators/README.md)。模型示例是固定fake输出，不代表真实服务质量。
+
+同一 CASE 还以缺失引文的完整 fixture 调用真实 `AnalyzeEvents`，确认只保存安全校验位置且不产生 Card；4 项字面数字检查分别覆盖 TeX 正区间、二次规划术语、负数符号和真实两次调用。额外边界见 `tests/test_initial_failure_diagnostics.py`、`tests/test_initial_numeric_source_notation.py`、`tests/test_paper_quantified_faster_evidence.py`。
 
 ## 验证依据与维护
 

@@ -617,6 +617,22 @@ def analyze_events():
     error = expect_error(
         RuntimeError, lambda: AnalyzeEvents({}, None, guard()).execute({"events": batch["events"]})
     )
+    invalid = {event.event_id: {**annotations[event.event_id], "evidence_quotes": []}}
+    diagnostic_batch = AnalyzeEvents(
+        invalid, None, guard(), continue_analysis_failures=True
+    ).execute({"events": [event]})
+    failure = next(
+        row for row in diagnostic_batch["trace"].records if row.get("status") == "failed"
+    )
+    assert failure["validation_model"] == "Analysis"
+    assert failure["validation_details"] and not diagnostic_batch["cards"]
+    assert all(set(row) <= {"loc", "type", "msg"} for row in failure["validation_details"])
+    from sage_vllm_daily.agents.research import _numbers
+
+    assert _numbers("84--94%") == _numbers("84%至94%")
+    assert _numbers("二次规划") == set()
+    assert _numbers("-94%") != _numbers("94%")
+    assert _numbers("两次调用") == {"2"}
     return {
         "cards": 3,
         "analysis_source": "fixture",
@@ -628,6 +644,8 @@ def analyze_events():
         "paper_problem_is_declarative": True,
         "paper_mechanism_is_structured": True,
         "missing_annotation": error,
+        "safe_validation_failures": 1,
+        "initial_literal_checks": 4,
     }
 
 

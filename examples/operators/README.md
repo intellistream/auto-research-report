@@ -1,5 +1,7 @@
 # 算子离线输入输出示例
 
+2026-12-04：AnalyzeEvents CASE 增加真实 fixture 验证失败的安全 trace 检查，以及 TeX 正区间、二次规划术语、负数和实际调用次数的 4 个字面边界。完整 Card 的量化 `faster than` 结果线索正反例见 `tests/test_paper_quantified_faster_evidence.py`；新增检查不产生真实模型审核或生产批准。
+
 2026-11-23：AnalyzeEvents 案例增加论文来源直接归栏和确认的断言，验证有效栏目回执及零模型 token；原 JSON 输出摘要保持兼容。
 
 安装项目开发依赖后，从仓库根目录执行：

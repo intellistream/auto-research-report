@@ -63,11 +63,23 @@ def install_seed(arguments):
             raise ValueError("A guidance checksum requires --guidance-seed")
         return
     checkpoint = option(arguments, "--reader-checkpoint")
+    initial_recovery = (
+        arguments
+        and arguments[0] == "run"
+        and "--daily-report" in arguments
+        and option(arguments, "--analysis-checkpoint") is not None
+        and option(arguments, "--collection") is not None
+        and option(arguments, "--output") is not None
+        and not any(
+            setting in arguments
+            for setting in ("--collect", "--resume-collection", "--synthetic", "--no-review")
+        )
+    )
     if (
         not arguments
-        or arguments[0] != "assemble-report"
+        or (arguments[0] != "assemble-report" and not initial_recovery)
         or "--help" in arguments
-        or "--model" not in arguments
+        or (not initial_recovery and "--model" not in arguments)
         or "--direct-reader-writing" not in arguments
         or option(arguments, "--backend") != "opencode-go"
         or checkpoint is None
@@ -91,6 +103,27 @@ def install_seed(arguments):
     seed, entrypoint, source = helper["load_seed"](path)
     if entrypoint != ROOT / "entrypoint.py" or source != ROOT / "generator/src":
         raise ValueError("Guidance seed does not belong to this active release")
+    run_output_root = None
+    if initial_recovery:
+        initial = Path(option(arguments, "--analysis-checkpoint"))
+        collection = Path(option(arguments, "--collection")) / "manifest.json"
+        if any(path.is_symlink() or not path.is_file() for path in (initial, collection)):
+            raise ValueError("Initial guidance requires archived INITIAL and complete sources")
+        initial_value = json.loads(initial.read_text(encoding="utf-8-sig"))
+        collection_value = json.loads(collection.read_text(encoding="utf-8-sig"))
+        if (
+            not isinstance(initial_value, dict)
+            or not isinstance(collection_value, dict)
+            or initial_value.get("status") != "failed"
+            or not initial_value.get("failures")
+            or collection_value.get("status") != "complete"
+            or not isinstance(seed.get("overview_checkpoint"), dict)
+            or "current_report_dir" in seed["overview_checkpoint"]
+        ):
+            raise ValueError("Initial guidance requires a failed INITIAL and bound overview")
+        if seed["overview_checkpoint"].get("day") != option(arguments, "--date"):
+            raise ValueError("Overview checkpoint differs from the initial recovery date")
+        run_output_root = Path(option(arguments, "--output")).resolve()
     if hashlib.sha256(path.read_bytes()).hexdigest() != actual:
         raise ValueError("Guidance seed changed while loading")
     sys.path.insert(0, str(source))
@@ -104,6 +137,7 @@ def install_seed(arguments):
         seed.get("summary_context", ""),
         request_guidance=seed.get("request_guidance", {}),
         overview_checkpoint=seed.get("overview_checkpoint"),
+        run_output_root=run_output_root,
     )
 
 

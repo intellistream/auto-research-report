@@ -1,5 +1,9 @@
 # 报告对象与运行产物
 
+首次分析恢复的概览复用仍使用原 `KimiOverviewCheckpoint`：随机运行目录由原日报组稿函数在报告模型调用前晚绑定一次，必须处于原计划输出根的同日报告目录。源哈希、标题、问题、做法和方法引文不匹配就拒绝复用；不以另一份概览或人工文字替代，模型角色、每日计数及 fresh Flash 复核保持。
+
+原 reader 检查点准备工具可接受仅含 `retry_placement_sha256` 的明确位置复核请求。它绑定当前合法同源 placement 的 canonical JSON SHA，仅在新检查点移除匹配位置；正文、正文审核及其余位置不变。新位置仍须原生确认，原缓存与回执留在父档。参数与拒绝条件见[正式部署入口](../../deploy/daily-report/README.md)。
+
 RenderDraft生成StructuredReport与Markdown；ReportReviewLoopOperator更新报告和审查字段。默认栏目为highlights、ascend、upstream、publications、pending。报告重组只投影证据卡，不能把待核实内容升级成确定结论。
 
 SaveRun落盘：

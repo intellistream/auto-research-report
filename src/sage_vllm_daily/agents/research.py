@@ -301,6 +301,15 @@ def _numbers(value: JsonValue) -> set[str]:
     # subtraction in a formula. Keep signs on standalone measured changes.
     text = _PLUS_MINUS.sub("±", text)
     text = _SUBTRACTION.sub(r"\g<operand> ", text)
+    # arXiv abstracts can retain TeX's ``--`` range separator. Only an
+    # unsigned left endpoint makes this an unambiguous positive range; a
+    # signed/triple-hyphen interval must keep its original measured signs.
+    text = re.sub(
+        r"(?<![\w.,+-])(?P<start>\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+        r"[ \t]*--[ \t]*(?=\d)",
+        r"\g<start> ",
+        text,
+    )
     # A compact count range (1-3) does not introduce a negative count. Standalone
     # signed changes and scientific exponents retain their signs.
     text = re.sub(r"(?<=\d)[-–—](?=\d)", " ", text)
@@ -333,6 +342,14 @@ def _numbers(value: JsonValue) -> set[str]:
                 and match["number"] in {"二", "三"}
                 and match["unit"] == "次"
                 and re.match(r"(?:时间|空间|计算)?复杂度", text[match.end("unit") :])
+            )
+            # Quadratic programming names an optimization problem, not two
+            # executions. Actual 二次执行/两次调用 remain measured counts.
+            or (
+                not match["sign"]
+                and match["number"] == "二"
+                and match["unit"] == "次"
+                and text[match.end("unit") :].startswith("规划")
             )
         )
     }
