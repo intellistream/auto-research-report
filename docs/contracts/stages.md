@@ -67,6 +67,22 @@ Budget、GraphTrace、CardMessage、CardBatch、资源管理器保留在运行�
 
 缺少 fixture annotation 也属于明确分析失败，不能被看作空结果。对于配置类型错误和不完整输入应在运行前或边界验证时拒绝；不能用失败空卡替代合法 EvidenceCard。
 
+### 已封存终态与首次分析检查点的联合恢复
+
+2026-12-04 核对：[analysis_recovery.py](../../src/sage_vllm_daily/orchestration/analysis_recovery.py) 为现有 `run --analysis-checkpoint` 增加窄范围的终态复用；不增加公共阶段字段或 schema 版本。顶层仅在 `daily_report`、`direct_reader_writing`、同批 `collection`、`targeted_rework` 均启用，且无 fixture annotations、未关闭审查时尝试加载。INITIAL 必须位于 `<run>.analysis/analysis.json` 或 `<run>.failed/analysis.json`，且存在同名 `<run>` 父运行；没有父运行的独立 INITIAL 保留原行为。
+
+`load_terminal_reuse(checkpoint, day=..., source_sha256=..., guard=...)` 核对同日同源、分析策略指纹、原 guard、逐项 INITIAL 回执与失败分区、inventory 的 cards/source SHA、原卡身份/顺序、首轮输入与全部审查历史。INITIAL 只能包含零轮 pending 卡；父卡必须是真实已封存的 passed/escalated 终态，最终 review_log.after/轮次/历史必须与卡一致，累计用量不得少于真实 INITIAL 用量。输入不符或父档加载后改变即拒绝，不通过改写旧卡状态来恢复。
+
+AnalyzeEvents 仍输出原 AnalyzedBatch：成功输入以 `reused` 回执记录本轮零新增分析用量，缺失卡照常分析。内部 TerminalReuse 对象只在运行时传给 ExplodeCards；其匹配的原终态经既有 TerminalCards 旁路进入 CollectCards，保留 escalated 状态与原历史，缺失卡仍进入原审查环。SaveRun 保留复用卡和日志的原行字节，另封存 `initial-terminal-reuse.json`、父档和 INITIAL 原字节，区分 prior/attempt/cumulative 用量并保留历史失败。`validated_initial_receipts` 递归核对这条 SHA 血缘，把新 `reused` 回执解析回原真实初分析回执，不修改原回执。
+
+这不是恢复运行中的模型会话或任意未完成轮次。普通阶段 JSON 不携带 TerminalReuse，也不能据此恢复生产历史预算。完整合成输入、真实 SAGE 分流与关键拒绝案例已登记：
+
+```bash
+python examples/operators/run_examples.py --case InitialTerminalReuse
+```
+
+案例在临时目录产生完整 INITIAL/父卡/逐轮记录/用量/inventory，使用真实规则和图，只替换外部分析模型：2 张旧终态原行不变、仅第 3 张缺失卡新增分析和审查，原失败 3 tokens 仍计入累计 12 tokens；错 source SHA、加载后父档改变均拒绝。不是实际模型质量或人工批准证明。
+
 ## 预算语义
 
 图执行为每卡使用 active 计时预算：仅在该卡首次分析、审查、补查、修订的处理上下文中累计时间；等待其他卡不消耗该卡活动时间。token 与工具调用累计不重置。已有独立 agent 调用默认 wall 计时行为保留，避免静默改变外部调用约定。

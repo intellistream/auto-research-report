@@ -136,8 +136,23 @@ def _aware(value):
     return result
 
 
+def _fulltext_title(value):
+    """Compare the same rendered title without changing any source text."""
+    value = re.sub(
+        r"\$\^(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))\$",
+        lambda match: match[1] or match[2],
+        value,
+    )
+    value = value.replace(r"$\mu$", "μ").replace("µ", "μ")
+    value = value.translate(str.maketrans({"–": "-", "—": "-", "‐": "-", "‑": "-"}))
+    # Inline spans next to a display break can join punctuation to the next
+    # word; this is typographic spacing, unlike word/number/symbol changes.
+    value = re.sub(r"\s*([:\-])\s*", r"\1", value)
+    return " ".join(value.split())
+
+
 def read_source_supplement(card, source_root, source_files, source_spec):
-    """Replay selected whole fixed-version HTML sources, without HTTP or models.
+    """Replay whole fixed-version HTML sections or PDF pages without HTTP/models.
 
     The source files and acquisition receipt are hashed inputs. Text and item
     identities are produced by the ordinary released arXiv parser, never by
@@ -163,7 +178,8 @@ def read_source_supplement(card, source_root, source_files, source_spec):
         _sha(body) == source_files[body_name] and _sha(receipt_raw) == source_files[receipt_name],
         "Source supplement fingerprint differs",
     )
-    url = f"https://arxiv.org/html/{identifier}{version}"
+    is_pdf = body_name.endswith(".pdf")
+    url = f"https://arxiv.org/{'pdf' if is_pdf else 'html'}/{identifier}{version}"
     receipts = _json(receipt_raw)
     _require(isinstance(receipts, list), "Source acquisition must be an actual receipt list")
     matches = [r for r in receipts if r.get("requested_url") == url]
@@ -184,24 +200,30 @@ def read_source_supplement(card, source_root, source_files, source_spec):
     _require(
         _aware(acquisition["started_at_utc"]) <= captured, "Source acquisition time is inconsistent"
     )
-    html = arxiv._HTML(body.decode("utf-8")).root
-    visible = arxiv._text(html)
+    parser_proof = {}
+    if is_pdf:
+        from sage_vllm_daily.lookup.arxiv_pdf import read_pages
+
+        try:
+            visible, pages, parser_proof = read_pages(body, source_spec["locators"])
+        except Exception as error:
+            raise SourceReviewError(f"Fixed-version PDF replay failed: {error}") from error
+        available = {
+            url + "#" + fragment: ("arxiv_section", text) for fragment, text in pages.items()
+        }
+    else:
+        html = arxiv._HTML(body.decode("utf-8")).root
+        visible = arxiv._text(html)
+        available = {loc: ("arxiv_section", text) for loc, text in arxiv._sections(html, url, ())}
+        available.update({loc: ("arxiv_table", text) for loc, text in arxiv._tables(html, url)})
     expected = identifier + version
     stamps = re.findall(r"arXiv:\s*(" + re.escape(identifier) + r"v[1-9]\d*)", visible)
     _require(stamps and set(stamps) == {expected}, "Fulltext version declaration differs")
-    # arXiv's metadata keeps the inline TeX in JS$^2$, whereas the same
-    # version's HTML renders that exact superscript as JS2.
-    title = re.sub(
-        r"\$\^(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))\$",
-        lambda match: match[1] or match[2],
-        card.event.title,
-    )
     _require(
-        " ".join(title.split()) in " ".join(visible.split()),
+        _fulltext_title(card.event.title)
+        in _fulltext_title(" ".join((parser_proof.get("metadata_title", ""), visible))),
         "Fulltext title differs from the original paper",
     )
-    available = {loc: ("arxiv_section", text) for loc, text in arxiv._sections(html, url, ())}
-    available.update({loc: ("arxiv_table", text) for loc, text in arxiv._tables(html, url)})
     fragments = source_spec["locators"]
     _require(
         isinstance(fragments, list)
@@ -241,7 +263,8 @@ def read_source_supplement(card, source_root, source_files, source_spec):
         "http_receipt_path": receipt_name,
         "http_receipt_sha256": _sha(receipt_raw),
         "acquisition": acquisition,
-        "parser": "lookup.arxiv._HTML/_sections/_tables",
+        "parser": "lookup.arxiv._HTML/_sections/_tables" if not is_pdf else parser_proof["parser"],
+        **parser_proof,
         "items": [item.model_dump(mode="json") for item in items],
         "omitted_source_selections": sorted(set(available) - set(locators)),
         "new_http_requests": 0,
@@ -372,11 +395,17 @@ def _failed_reader_pending(parent, rows, initial, report, documents, pending_ids
         "Expected the original failed reader-projection parent",
     )
     accounting = parent.get("analysis_accounting", {})
+    initial_statuses = {
+        status: sum(receipt.status == status for receipt in initial.analysis_receipts)
+        for status in ("succeeded", "reused")
+    }
     _require(
         isinstance(accounting, dict)
         and accounting.get("complete") is True
-        and accounting.get("inputs") == accounting.get("succeeded") == len(initial.cards)
-        and all(accounting.get(key) == 0 for key in ("reused", "failed", "untracked")),
+        and accounting.get("inputs") == len(initial.cards)
+        and all(accounting.get(key) == count for key, count in initial_statuses.items())
+        and sum(initial_statuses.values()) == len(initial.cards)
+        and all(accounting.get(key) == 0 for key in ("failed", "untracked")),
         "Failed-reader parent lacks its complete original analysis accounting",
     )
     artifacts = report.get("artifacts")
@@ -625,6 +654,18 @@ def validate_source_review(
         and all(rows[card.card_id][0].event == card.event for card in initial.cards),
         "Initial and terminal parent identities, order or source versions differ",
     )
+    effective_initial_receipts = {
+        receipt.event_id: receipt for receipt in initial.analysis_receipts
+    }
+    if any(receipt.status == "reused" for receipt in initial.analysis_receipts):
+        from sage_vllm_daily.orchestration.analysis_recovery import validated_initial_receipts
+
+        try:
+            inherited, inherited_snapshots = validated_initial_receipts(parent_report, initial)
+        except ValueError:
+            raise SourceReviewError("Invalid reused initial-analysis lineage") from None
+        effective_initial_receipts.update(inherited)
+        snapshots.update(inherited_snapshots)
     pending = _json(documents["daily-report/pending-papers.json"])
     _require(
         isinstance(pending, list)
@@ -781,11 +822,11 @@ def validate_source_review(
     projection = AnalyzedBatch.model_validate(values)
     old_log = [_json(line) for line in documents["review_log.jsonl"].splitlines() if line.strip()]
     prior_review = _last_usage(old_log, ordered)
-    receipts = {row.event_id: row for row in initial.analysis_receipts}
+    receipts = effective_initial_receipts
     # AnalyzeEvents passes its live Budget to the review graph. The terminal
     # cumulative usage already contains that same initial analysis receipt.
-    # A reused initial checkpoint has a different budget lineage; do not guess
-    # how to combine an unproven lineage in this source-review stage.
+    # Reused receipts remain reused. Only the sealed terminal-reuse ancestry can
+    # resolve their original initial cost; an unproven lineage is rejected above.
     _require(
         all(
             receipts[identity].status == "succeeded"

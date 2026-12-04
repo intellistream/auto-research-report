@@ -4,7 +4,7 @@
 
 分类：事件分析与卡片生成。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-16；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-12-04；历史源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L64)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 2026-11-02 Prompt 校准
 
@@ -36,7 +36,9 @@ SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInp
 
 ```python
 def __init__(
-    self, annotations, config, guard, *, checkpoint_path=None, agent_factory=None, budget_factory=None
+    self, annotations, config, guard, *, checkpoint_path=None, progress_path=None,
+    agent_factory=None, budget_factory=None, continue_analysis_failures=False,
+    reuse_checkpoint=None,
 ):
     ...
 
@@ -50,6 +52,9 @@ def execute(self, batch):
 | config | ModelConfig \| None；必填 | 真实模型配置；fixture示例传None |
 | guard | LoopGuardConfig；必填 | 每卡预算与轮数配置 |
 | checkpoint_path | Path \| None；None | 失败检查点路径；生产入口提供本次运行专属.failed目录 |
+| progress_path | Path \| None；None | 每完成一项原子保存 INITIAL 进度；父目录必须尚不存在 |
+| continue_analysis_failures | bool=False | 为 true 时保留明确分析失败分区并继续后续步骤；不伪造缺失卡 |
+| reuse_checkpoint | Path \| None；None | 只接收 INITIAL pending 卡，按策略与逐项输入核对成功结果；不接收审查后的终态卡 |
 | agent_factory | callable \| None；None | 模型分析代理注入点；默认ResearchAgent |
 | budget_factory | callable \| None；None | 每卡预算工厂；生产图使用active计时 |
 
@@ -86,7 +91,9 @@ def execute(self, batch):
 
 覆盖 batch.trace、budgets、cards、analysis_fingerprint 与 analysis_receipts。fixture 模式离线，模型模式调用模型并累计活动处理预算，其他卡的等待时间不计入。checkpoint_path 用于失败审计。agent_factory 和 budget_factory 是依赖注入点。
 
-整日报首次分析在相邻的 `<运行名>.analysis/analysis.json` 中保存已完成的条目和对应回执。每完成一条原子更新一次，状态为 `running`，全批结束后更新为 `complete` 或 `failed`。可用 `--analysis-checkpoint` 传入该文件续跑。模型、提示、预算、证据截止点和材料语义须匹配。取材名单变化时逐条核对输入摘要、事件和附带证据，已成功且匹配的卡片直接复用，其余按本次输入重新分析。旧版无逐条回执的检查点仍要求整批输入一致。审查和组稿按本次运行继续执行，实用量见运行清单的 `analysis_accounting` 和 `analysis_usage`。
+整日报首次分析在相邻的 `<运行名>.analysis/analysis.json` 中保存已完成的条目和对应回执。每完成一条原子更新一次，状态为 `running`，全批结束后更新为 `complete` 或 `failed`。可用 `--analysis-checkpoint` 传入该文件续跑。模型、提示、预算、证据截止点和材料语义须匹配。取材名单变化时逐条核对输入摘要、事件和附带证据，已成功且匹配的卡片直接复用，其余按本次输入重新分析。旧版无逐条回执的检查点仍要求整批输入一致。实用量见运行清单的 `analysis_accounting` 和 `analysis_usage`。
+
+2026-12-04 核对：AnalyzeEvents 的公共 AnalyzedBatch/AnalysisCheckpoint 交接不变。符合条件的生产运行另由 `load_terminal_reuse` 校验 INITIAL 同属运行的已封存终态，在下游 [ExplodeCards](explode-cards.md) 恢复原 passed/escalated 记录；不是把终态改写为 INITIAL，也不恢复运行中的模型会话。缺失卡继续真实分析和审查，旧失败及用量保留。没有对应父运行目录的独立 INITIAL 仍走原首次分析复用。完整边界与离线 `InitialTerminalReuse` 示例见[联合恢复契约](../../contracts/stages.md#已封存终态与首次分析检查点的联合恢复)。
 
 ## 输入输出示例
 

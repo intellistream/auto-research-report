@@ -14,6 +14,10 @@ SaveRun落盘：
 | report_review_log.jsonl | 报告各轮审查与修订记录 |
 | trace.jsonl | 脱敏调用/节点追踪 |
 | manifest.json | 身份、来源摘要、配置、统计、审查与审核状态 |
+| initial-terminal-reuse.json（条件生成） | schema=`initial-terminal-reuse/1`；父文件 SHA、复用行 SHA、本次 cards/log/receipts SHA、历史失败及 prior/attempt/cumulative 用量 |
+| analysis-checkpoint-parent/（条件生成） | 联合恢复时复制的原父档与 `initial/analysis.json` 原字节；递归父链也保留，不改原目录 |
+
+2026-12-04 核对：后两项只在验证过的 INITIAL/终态联合恢复中生成。manifest.initial_terminal_reuse 记录 proof_file/proof_sha256/reused_cards；复用卡及 review_log 行保留原字节，不重新写成新审核。新 `reused` 回执只表示本轮零新增分析消耗，历史成功/失败用量仍由 proof 累计，旧 escalated 仍未通过。完整约束及重验 API 见[阶段恢复契约](stages.md#已封存终态与首次分析检查点的联合恢复)，实际合成示例见 `InitialTerminalReuse`。
 
 先写destination.pending，成功后rename为destination。pending可能是失败残留，不能消费为完成结果。manifest.status=draft_ready、review_status=needs_review；report_review单独表示auto_passed/escalated。自动放行不等于人工批准，也不触发发布。
 

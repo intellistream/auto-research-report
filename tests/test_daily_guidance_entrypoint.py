@@ -341,6 +341,45 @@ def test_cold_generation_cannot_use_guidance(controller):
         )
 
 
+@pytest.mark.parametrize("override", [False, True])
+def test_initial_checkpoint_recovery_forwards_existing_reader_checkpoint(controller, override):
+    record, old = retained(controller)
+    record["resume"].pop("cards")
+    checkpoint = controller.root / "old.failed/analysis.json"
+    write_json(checkpoint, {})
+    record["resume"]["analysis_checkpoint"] = str(checkpoint)
+    corrected = controller.root / "corrected-reader"
+    for name in ("reader-entries.json", "reader-delivery.json"):
+        write_json(corrected / name, {})
+    command, _, phase = controller._plan(
+        DAY, record, controller.root / "attempt", corrected if override else None
+    )
+    assert phase == "generate" and command[2] == "run"
+    assert command[command.index("--analysis-checkpoint") + 1] == str(checkpoint)
+    assert command[command.index("--reader-checkpoint") + 1] == str(corrected if override else old)
+    assert "--collection" in command
+    assert not {"--collect", "--shortlist-high-value", "--recheck-archived-evidence"}.intersection(
+        command
+    )
+
+
+@pytest.mark.parametrize("missing", ["analysis_checkpoint", "reader_checkpoint", "collection"])
+def test_initial_reader_override_requires_both_checkpoints_and_complete_sources(
+    controller, missing
+):
+    record, old = retained(controller)
+    record["resume"].pop("cards")
+    record["resume"]["analysis_checkpoint"] = str(controller.root / "old.failed/analysis.json")
+    if missing == "collection":
+        (
+            controller.root / "days" / DAY / "collections" / DAY / "collect-original/manifest.json"
+        ).unlink()
+    else:
+        record["resume"].pop(missing)
+    with pytest.raises(ValueError, match="requires retained Cards"):
+        controller._plan(DAY, record, controller.root / "attempt", old)
+
+
 def test_cold_run_once_rejects_seed_before_starting_a_worker(controller, monkeypatch):
     seed = controller.root / "seed.json"
     write_json(seed, {})

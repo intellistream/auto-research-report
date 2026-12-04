@@ -4,7 +4,7 @@
 
 分类：卡片审查与修订。SAGE类型：FilterFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L86)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-12-04；历史源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L86)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
@@ -17,7 +17,7 @@
 
 ## 职责与流程位置
 
-TerminalCards为ReviewAgentNode → CollectCards，放行passed或升级escalated消息；TerminalCards_1为ExplodeCards → CollectCards，直接传递EmptyBatch、关闭审查的消息或已升级消息。它与ReworkCards的判定互补。_1是图中实例后缀，源码没有TerminalCards_1类。
+TerminalCards为ReviewAgentNode → CollectCards，放行passed或升级escalated消息；TerminalCards_1为ExplodeCards → CollectCards，直接传递EmptyBatch、关闭审查的消息或已终结消息。2026-12-04 核对：也包括 ExplodeCards 从完整验证父档恢复的原 passed/escalated 消息；过滤谓词、节点和连线均未变。复用 escalated 保持原未决状态。它与ReworkCards的判定互补。_1是图中实例后缀，源码没有TerminalCards_1类。
 
 ## 接口与初始化
 
@@ -49,6 +49,8 @@ def execute(self, message):
 ## 状态与副作用
 
 无业务状态或外部副作用。终态路由不代表人工审核通过。
+
+联合恢复的真实 SAGE 路由验证见 `python examples/operators/run_examples.py --case InitialTerminalReuse`：2 张已验证旧终态不再调用 reviewer，缺失的合成卡仍经原审查节点；完整父档与原字节验证由[恢复契约](../../contracts/stages.md#已封存终态与首次分析检查点的联合恢复)负责，本过滤器不能单独证明来源或审核完成。
 
 ## 输入输出示例
 

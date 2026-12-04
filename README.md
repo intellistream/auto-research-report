@@ -142,10 +142,12 @@ sage-daily run --collect --date $reportDate --arxiv-inference `
 | --- | --- |
 | `run --reuse-collection PATH` | 复用已有或中断采集包中成功取得的 GitHub 响应 |
 | `run --collection PATH` | 从已验证的采集归档重新进入分析链 |
-| `run --analysis-checkpoint PATH` | 复用来源与配置匹配的首次分析 |
+| `run --analysis-checkpoint PATH` | 复用来源与配置匹配的首次分析；有同属运行的完整封存终态时，验证父档后保留其原卡、审查记录与累计用量，仅缺失卡继续分析/审查 |
 | `assemble-report --source-collection PATH --reader-checkpoint PATH` | 配合 `--input cards.jsonl`，从卡片和同批来源归档继续组稿与核对 |
 
 完整参数、历史索引和续跑命令见[运行与交付指南](docs/daily-report-v2.0.md)、[SearchEvents 接口](docs/operators/input/search-events.md)及[组稿接口](docs/daily-report-assembly.md)。
+
+2026-12-04 恢复合同核对：上述终态复用沿既有 TerminalCards 旁路，不改变算子图节点/连接；旧 escalated 不会升级为通过。新档另存 `initial-terminal-reuse.json` 和父档原字节，原失败与成本保留，不重置旧预算。边界、检查点布局及零模型完整示例见[阶段契约](docs/contracts/stages.md#已封存终态与首次分析检查点的联合恢复)。
 
 ### 查看与交付
 

@@ -61,15 +61,34 @@ class SaveRun(SinkFunction):
         (staging / "events.jsonl").write_text(
             "".join(event.model_dump_json() + "\n" for event in batch["events"]), encoding="utf-8"
         )
-        (staging / "cards.jsonl").write_text(
-            "".join(card.model_dump_json() + "\n" for card in batch["cards"]), encoding="utf-8"
-        )
+        reuse = batch.get("_terminal_reuse")
+        reused_ids = batch.get("_terminal_reused_ids", [])
+        card_lines = []
+        for card in batch["cards"]:
+            if card.card_id in reused_ids:
+                retained, line = reuse.cards[card.card_id]
+                if card != retained:
+                    raise ValueError("A reused terminal card changed before SaveRun")
+                card_lines.append(line)
+            else:
+                card_lines.append((card.model_dump_json() + "\n").encode())
+        (staging / "cards.jsonl").write_bytes(b"".join(card_lines))
         (staging / "report.md").write_text(batch["report"], encoding="utf-8")
         review_log = batch.get("review_log", [])
-        (staging / "review_log.jsonl").write_text(
-            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in review_log),
-            encoding="utf-8",
-        )
+        log_lines, positions = [], Counter()
+        for record in review_log:
+            identity = record["card_id"]
+            if identity in reused_ids:
+                index = positions[identity]
+                if record != reuse.logs[identity][index]:
+                    raise ValueError("A reused review record changed before SaveRun")
+                log_lines.append(reuse.log_lines[identity][index])
+                positions[identity] += 1
+            else:
+                log_lines.append((json.dumps(record, ensure_ascii=False) + "\n").encode())
+        if reuse is not None and any(positions[key] != len(reuse.logs[key]) for key in reused_ids):
+            raise ValueError("SaveRun lost reused terminal review records")
+        (staging / "review_log.jsonl").write_bytes(b"".join(log_lines))
         batch.get("trace", Trace()).write_jsonl(staging / "trace.jsonl")
         report_log = batch["report_review_log"]
         (staging / "report_review_log.jsonl").write_text(
@@ -120,6 +139,8 @@ class SaveRun(SinkFunction):
                 **manifest["initial_analysis_reuse"],
                 "reused_cards": analysis_statuses["reused"],
             }
+        if reuse is not None:
+            manifest["initial_terminal_reuse"] = reuse.seal(staging, reused_ids, batch)
         (staging / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

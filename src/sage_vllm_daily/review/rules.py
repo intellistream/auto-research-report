@@ -160,7 +160,10 @@ def _assertions(text: str, profile: ReportProfile) -> list[str]:
     for sentence in _sentences(text):
         clauses = re.split(r",(?!\d)|，", sentence)
         metrics = {_metric(part, profile) for part in clauses} - {None}
-        if _negated(sentence) or len(metrics) > 1:
+        quality_and_runtime = any(_quality_metric(part) for part in clauses) and any(
+            _PAPER_RUNTIME.search(part) and not _quality_metric(part) for part in clauses
+        )
+        if _negated(sentence) or len(metrics) > 1 or quality_and_runtime:
             result.extend(part.strip() for part in clauses if part.strip())
             continue
         if len(clauses) > 1:
@@ -185,10 +188,31 @@ def _metric(text: str, profile: ReportProfile) -> str | None:
         for alias in profile.glossary.get(kind, ()):
             for match in re.finditer(re.escape(alias), text, re.I):
                 hits.append((match.start(), kind))
+    hits.extend(
+        (match.start(), kind)
+        for kind, label in _QUALITY_LABELS.items()
+        for match in label.finditer(text)
+    )
     return max(hits)[1] if hits else None
 
 
 def _metric_at(text: str, number: ExtractedNumber, profile: ReportProfile) -> str | None:
+    # A workload rate introduced by at/在 is a condition, even when the
+    # measured TPOT/TTFT occurs later in the same sentence. A rate written
+    # directly as the latency value still keeps that incompatible label.
+    for interval in _RATE_RANGE.finditer(text):
+        if interval.start() <= number.start < interval.end() and re.search(
+            r"(?:\bat|在)\s*$", text[: interval.start()], re.I
+        ):
+            return "throughput"
+    # Removal is a separate percentage, not the success rate reported after
+    # applying that removal setting.
+    if number.unit == "%" and re.match(
+        r"\s*(?:token\s+)?(?:removal|pruning)\b|\s*(?:词元|token)?移除",
+        text[number.end :],
+        re.I,
+    ):
+        return "removal_ratio"
     # A capacity suffix (A100-80GB or H100 80GB) describes that device,
     # even if the same sentence later discusses latency or throughput.
     identifier = re.search(
@@ -250,9 +274,68 @@ _RATE_WITH_RATIO = re.compile(
 )
 _SCALED_RATE_HEADER = re.compile(r"(?<![\w.])[KMG]\s*(?:tokens?|toks?|requests?)\s*/\s*s\b", re.I)
 _HEADER_SPAN = re.compile(r"\s*\[((?:rowspan|colspan)=\d+(?:,\s*(?:rowspan|colspan)=\d+)*)\]\s*$")
+_MEAN_SD = re.compile(rf"(?P<mean>{_VALUE})\s*±\s*(?P<sd>{_VALUE})")
+_MEAN_SD_LABEL = re.compile(r"\bmean\s*±\s*(?:sample\s+)?(?:SD|standard deviation)\b", re.I)
+_SR_LABEL = re.compile(r"(?<![A-Za-z0-9_])(?:SR|success rate)(?![A-Za-z0-9_])|成功率", re.I)
+_QUALITY_LABELS = {
+    "success_rate": _SR_LABEL,
+    "accuracy": re.compile(
+        r"(?<![A-Za-z0-9_])(?:accuracy|acc\.?)(?![A-Za-z0-9_])|准确率|正确率", re.I
+    ),
+    "win_rate": re.compile(r"(?<![A-Za-z0-9_])win(?:[ -]rates?)?(?![A-Za-z0-9_])|胜率", re.I),
+}
+_MODEL_ID = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:Llama|Qwen|DeepSeek|Mistral|Mixtral|Gemma|Phi|GLM|GPT|OPT)"
+    r"[A-Za-z0-9_]*(?:[.-][A-Za-z0-9_]+)+(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
+)
+_CARDINALS = dict(
+    zip(
+        (
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+        ),
+        range(1, 17),
+        strict=True,
+    )
+)
+_CARDINAL = re.compile(r"\b(?:" + "|".join(_CARDINALS) + r")\b", re.I)
+_RATE_RANGE = re.compile(
+    rf"(?<![A-Za-z0-9_.])(?P<low>{_VALUE})\s*[–—-]\s*(?P<high>{_VALUE})\s*"
+    r"(?P<unit>(?:requests?|reqs?|tokens?|toks?)\s*/\s*s|(?:请求|词元|令牌)\s*/\s*秒)(?![A-Za-z])",
+    re.I,
+)
 
 
-def _spanned_header(lines: list[str], start: int) -> tuple[list[str], int] | None:
+def _quality_metric(text):
+    hits = [
+        (match.start(), kind)
+        for kind, label in _QUALITY_LABELS.items()
+        for match in label.finditer(text)
+    ]
+    return max(hits)[1] if hits else None
+
+
+def _table_split(line, arxiv=False):
+    # Native arXiv table text has no Markdown border pipes. Its first empty
+    # cell is real and must not shift the grouped result columns left.
+    return [c.strip() for c in (line if arxiv else line.strip().strip("|")).split("|")]
+
+
+def _spanned_header(lines: list[str], start: int, *, arxiv=False) -> tuple[list[str], int] | None:
     """Expand explicit arXiv HTML header spans without guessing data-cell units."""
     if not any(_HEADER_SPAN.search(cell) for cell in lines[start].split("|")):
         return None
@@ -261,7 +344,7 @@ def _spanned_header(lines: list[str], start: int) -> tuple[list[str], int] | Non
     while row < depth:
         if start + row >= len(lines) or "|" not in lines[start + row]:
             return None
-        cells = [c.strip() for c in lines[start + row].strip().strip("|").split("|")]
+        cells = _table_split(lines[start + row], arxiv)
         column = 0
         for cell in cells:
             span = _HEADER_SPAN.search(cell)
@@ -289,10 +372,145 @@ def _spanned_header(lines: list[str], start: int) -> tuple[list[str], int] | Non
         if any((row, ci) not in grid for ci in range(width)):
             return None
         row += 1
+    # A colspan-only group row can be followed by ordinary leaf headings even
+    # when no explicit rowspan=2 marker was emitted for its empty first cell.
+    if arxiv and any("colspan=" in cell for cell in lines[start].split("|")):
+        next_row = start + depth
+        if next_row < len(lines) and "|" in lines[next_row]:
+            leaves = _table_split(lines[next_row], arxiv)
+            if len(leaves) == width and all(
+                not _HEADER_SPAN.search(label)
+                and (
+                    not extract_numbers(label)
+                    or re.fullmatch(r"\d+", label)
+                    and re.search(r"\bbatch\b|批", grid[0, ci], re.I)
+                )
+                for ci, label in enumerate(leaves)
+            ):
+                for ci, label in enumerate(leaves):
+                    grid[depth, ci] = label
+                depth += 1
     return [
         " ".join(dict.fromkeys(grid[ri, ci] for ri in range(depth) if grid[ri, ci]))
         for ci in range(width)
     ], depth
+
+
+def _arxiv_body_row(cells, width, spans):
+    """Align only explicitly shared label cells; never repeat a measurement."""
+    row = {column: label for column, (label, _) in spans.items()}
+    following = {
+        column: (label, remaining - 1)
+        for column, (label, remaining) in spans.items()
+        if remaining > 1
+    }
+    column = 0
+    for cell in cells:
+        while column in row:
+            column += 1
+        marker = _HEADER_SPAN.search(cell)
+        label = cell[: marker.start()].strip() if marker else cell
+        sizes = dict(re.findall(r"(rowspan|colspan)=(\d+)", marker[1])) if marker else {}
+        height, length = int(sizes.get("rowspan", 1)), int(sizes.get("colspan", 1))
+        if not (height >= 1 and length >= 1 and column + length <= width):
+            return None
+        numbers = extract_numbers(label)
+        if height > 1 and (not label or len(numbers) == 1 and numbers[0].raw == label):
+            return None
+        # A merged nonmeasurement annotation (e.g. an infeasible configuration)
+        # must not discard the surrounding rowspans. Numeric merged cells cannot
+        # become readings for several differently typed columns.
+        if length > 1 and (
+            not label or _MEAN_SD.fullmatch(label) or len(numbers) == 1 and numbers[0].raw == label
+        ):
+            return None
+        for ci in range(column, column + length):
+            if ci in row:
+                return None
+            row[ci] = label
+        if height > 1:
+            for ci in range(column, column + length):
+                following[ci] = (label, height - 1)
+        column += length
+    if set(row) != set(range(width)):
+        return None
+    spans.clear()
+    spans.update(following)
+    return [row[i] for i in range(width)]
+
+
+def _sr_caption_groups(caption, group_line):
+    """SR(%) applies only to explicit caption-named result groups, not all cells."""
+    declaration = re.search(r"\(\s*(?:SR|success rate)\s*[%％]\s*[,，↑↓ ]*\)", caption, re.I)
+    if not declaration or {
+        _unit_name(m.group())
+        for m in _UNIT_LABEL.finditer(caption[: declaration.start()] + caption[declaration.end() :])
+    } - {"%"}:
+        return ()
+    groups = []
+    if "colspan=" in group_line:
+        for cell in _table_split(group_line, True):
+            marker = _HEADER_SPAN.search(cell)
+            label = (cell[: marker.start()] if marker else cell).strip()
+            if label and _table_label_in(label, caption[: declaration.start()]):
+                groups.append(label)
+    return tuple(groups)
+
+
+def _table_label_in(label, text):
+    return (
+        re.search(r"(?<![A-Za-z0-9_])" + re.escape(label) + r"(?![A-Za-z0-9_])", text, re.I)
+        is not None
+    )
+
+
+def _sr_literal_reading(sentence, heading, text, *, relative_context=None):
+    if _relative_quality_change(sentence if relative_context is None else relative_context):
+        return False
+    lines = text.splitlines()
+    index = next((i for i, line in enumerate(lines) if "|" in line), None)
+    groups = _sr_caption_groups("\n".join(lines[:index]), lines[index]) if index is not None else ()
+    if groups:
+        return any(
+            _table_label_in(group, heading) and _table_label_in(group, sentence) for group in groups
+        )
+    return bool(_SR_LABEL.search(sentence))
+
+
+def _relative_quality_change(sentence):
+    if re.search(r"\b(?:speedup|relative|by)\b|增幅|降幅", sentence, re.I):
+        return True
+    # An absolute endpoint has an explicit to/至/达到 marker. Bare increases
+    # are relative changes, not another reading of the final accuracy/SR cell.
+    return bool(
+        re.search(
+            r"(?:提升|提高|增加|降低|下降|减少)(?!至|到|达到)|\b(?:improv\w*|increas\w*|decreas\w*|gain\w*)\b(?!\s+to\b)",
+            sentence,
+            re.I,
+        )
+    )
+
+
+def _number_clause(text, number):
+    """Keep a numeric reading separate from another comma-delimited metric."""
+    boundaries = [m for m in re.finditer(r",(?!\d)|，|、", text)]
+    start = max((m.end() for m in boundaries if m.end() <= number.start), default=0)
+    end = min((m.start() for m in boundaries if m.start() >= number.end), default=len(text))
+    return text[start:end]
+
+
+def _quality_literal_reading(kind, sentence, heading, text, number=None):
+    local = _number_clause(sentence, number) if number is not None else sentence
+    if kind == "success_rate":
+        # A payload reduction elsewhere does not turn an absolute success
+        # rate into a relative improvement. Group labels still use the full
+        # claim, so the existing grouped SR-column binding remains strict.
+        return _sr_literal_reading(sentence, heading, text, relative_context=local)
+    return (
+        kind in _QUALITY_LABELS
+        and _quality_metric(sentence) == kind
+        and not _relative_quality_change(local)
+    )
 
 
 def _row_measurement(header, cells, profile):
@@ -311,6 +529,26 @@ def _row_measurement(header, cells, profile):
     return metric, units, _STATISTIC_LIST.search(label)
 
 
+def _wall_clock_result(header, column, caption):
+    if column == 0 or not re.search(r"\bwall.clock\s+in\s+ms\b", caption, re.I):
+        return False
+    label = header[column]
+    if re.search(
+        r"\b(?:model|method|descriptor|description|config\w*|sequence|tokens?|count|size|batch|speedup|ratio|vs)\b",
+        label,
+        re.I,
+    ):
+        return False
+    if re.fullmatch(r"before|after|baseline|patch(?:ed)?|measurement|result", label, re.I):
+        return True
+    # Named algorithm columns are readings only if the caption actually names
+    # them; a miscellaneous descriptor cannot acquire time units from proximity.
+    return any(
+        re.search(r"(?<![A-Za-z])" + re.escape(word) + r"(?![A-Za-z])", caption, re.I)
+        for word in re.findall(r"[A-Za-z]{3,}", label)
+    )
+
+
 def _table_cells(text: str, profile: ReportProfile):
     """Literal cells with units from their own column, never a neighbouring one.
 
@@ -323,15 +561,30 @@ def _table_cells(text: str, profile: ReportProfile):
     caption = None
     throughput_unit = None
     lines = text.replace("\r", "").splitlines()
+    arxiv = any(line.startswith("HTML anchor: ") for line in lines)
+    body_spans = {}
+    prefix = []
+    sr_groups = ()
+    mean_sd = False
     skip = 0
     for index, line in enumerate(lines):
         if skip:
             skip -= 1
             continue
+        group = (
+            _HEADER_SPAN.search(line) if arxiv and header is not None and "|" not in line else None
+        )
+        if (
+            group
+            and group[1] == f"colspan={len(header)}"
+            and not extract_numbers(line[: group.start()])
+        ):
+            continue
         if header is not None and "|" not in line:
             throughput_unit = None
             if line.strip():
                 header = None
+                body_spans.clear()
         if line.lstrip().startswith("#"):
             caption = None
             throughput_unit = None
@@ -363,18 +616,39 @@ def _table_cells(text: str, profile: ReportProfile):
             continue
         if "|" not in line:
             header = None
+            if arxiv and re.match(r"Table\s+[\w.]+(?:\s*$|:)", line):
+                prefix.clear()
+            prefix.append(line)
             continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        cells = _table_split(line, arxiv)
         if all(re.fullmatch(r":?-+:?", c) for c in cells):
             continue
         if header is None:
-            expanded = _spanned_header(lines, index)
+            expanded = _spanned_header(lines, index, arxiv=arxiv)
             if expanded:
                 header, count = expanded
                 skip = count - 1
             else:
                 header = cells
+            body_spans.clear()
+            sr_groups = _sr_caption_groups("\n".join(prefix), line) if arxiv else ()
+            mean_sd = bool(_MEAN_SD_LABEL.search("\n".join(prefix)))
             continue
+        if arxiv:
+            # Full-width nonnumeric group labels are separators, not new headers
+            # or data rows whose caption unit may leak into neighbouring columns.
+            group = _HEADER_SPAN.search(cells[0]) if len(cells) == 1 else None
+            if (
+                group
+                and group[1] == f"colspan={len(header)}"
+                and not extract_numbers(cells[0][: group.start()])
+            ):
+                continue
+            cells = _arxiv_body_row(cells, len(header), body_spans)
+            if cells is None:
+                header = None
+                body_spans.clear()
+                continue
         if len(cells) != len(header):
             header = None
             throughput_unit = None
@@ -391,6 +665,19 @@ def _table_cells(text: str, profile: ReportProfile):
             cell = cell.strip("*")
             units = {_unit_name(m.group()) for m in _UNIT_LABEL.finditer(header[column])}
             cell_metric = _metric(header[column], profile)
+            if units == {"%"} and (quality := _quality_metric(header[column])):
+                cell_metric = quality
+            if not units and _wall_clock_result(header, column, "\n".join(prefix)):
+                units, cell_metric = {"ms"}, "latency"
+            if (
+                not units
+                and cell_metric is None
+                and not re.search(
+                    r"\b(?:decode|count|size|time|memory|tokens?|requests?)\b", header[column], re.I
+                )
+                and any(_table_label_in(group, header[column]) for group in sr_groups)
+            ):
+                units, cell_metric = {"%"}, "success_rate"
             role = header[column].strip("`* ")
             comparison = bool(_TABLE_BASELINE.fullmatch(role) or _TABLE_PATCH.fullmatch(role))
             labelled_row = comparison and row_metric is not None and len(row_units) == 1
@@ -433,6 +720,11 @@ def _table_cells(text: str, profile: ReportProfile):
                 rate_column = False
             if rate_column and (rate := _RATE_WITH_RATIO.fullmatch(cell)):
                 cell = rate["rate"]
+            if mean_sd and len(units) == 1 and (statistic := _MEAN_SD.fullmatch(cell)):
+                if Decimal(statistic["sd"].replace(",", "")) < 0:
+                    continue
+                # The dispersion is not another mean/throughput/latency reading.
+                cell = statistic["mean"]
             values = (
                 [part.strip() for part in cell.split("/")]
                 if (import_table and column)
@@ -530,10 +822,64 @@ def _context_numbers(text: str, profile: ReportProfile) -> list[ExtractedNumber]
         inferred.update(
             (runs.start() + number.start, unit) for number in extract_numbers(runs.group())
         )
-    return [
+    numbers = [
         replace(number, unit=inferred.get(number.start, "")) if not number.unit else number
         for number in extract_numbers(text)
     ]
+    for interval in _RATE_RANGE.finditer(text):
+        unit = _unit_name(interval["unit"])
+        endpoints = []
+        for name in ("low", "high"):
+            number = extract_numbers(interval[name])[0]
+            end = interval.end() if name == "high" else interval.end(name)
+            endpoints.append(
+                replace(
+                    number,
+                    unit=unit,
+                    raw=text[interval.start(name) : end],
+                    start=interval.start(name),
+                    end=end,
+                )
+            )
+        numbers = [
+            n for n in numbers if n.end <= interval.start() or n.start >= interval.end()
+        ] + endpoints
+    return sorted(numbers, key=lambda n: n.start)
+
+
+def _quantity_object(text, number):
+    suffix = text[number.end :]
+    if re.match(
+        r"\s+(?:(?:visible|compute-enabled|computing|compute)\s+)*satellites?\b", suffix, re.I
+    ) or re.match(r"\s*(?:颗|个)?(?:可见|计算|启用计算的)*卫星", suffix):
+        return "satellite"
+    return None
+
+
+def _source_context_numbers(text, profile):
+    masked = list(text)
+    for identifier in _MODEL_ID.finditer(text):
+        masked[identifier.start() : identifier.end()] = " " * (
+            identifier.end() - identifier.start()
+        )
+    result = _context_numbers("".join(masked), profile)
+    for word in _CARDINAL.finditer(text):
+        number = ExtractedNumber(
+            Decimal(_CARDINALS[word[0].lower()]), "", word[0], word.start(), word.end(), 0
+        )
+        if _quantity_object(text, number) is not None:
+            result.append(number)
+    return sorted(result, key=lambda n: n.start)
+
+
+def _literal_quantity_equal(number, sentence, found, source):
+    requested = _quantity_object(sentence, number)
+    observed = _quantity_object(source, found)
+    if requested is not None and requested != observed:
+        return False
+    if found.raw.lower() in _CARDINALS and (requested is None or requested != observed):
+        return False
+    return _equal(number, found)
 
 
 def _compatible(left: str | None, right: str | None) -> bool:
@@ -543,31 +889,64 @@ def _compatible(left: str | None, right: str | None) -> bool:
 def _number_supported(
     number: ExtractedNumber, sentence: str, texts: list[str], profile: ReportProfile
 ) -> bool:
+    identifier = next(
+        (
+            m[0]
+            for m in _MODEL_ID.finditer(sentence)
+            if m.start() <= number.start and number.end <= m.end()
+        ),
+        None,
+    )
+    if identifier is not None:
+        return any(identifier == m[0] for text in texts for m in _MODEL_ID.finditer(text))
     metric = _metric_at(sentence, number, profile)
-    direction = _direction(sentence, metric)
+    direction = _direction(_number_clause(sentence, number), metric)
     for text in texts:
-        if number.unit not in {"", "%", "x"} and any(
-            _equal(number, cell) and _compatible(metric, cell_metric)
+        if number.unit not in {"", "x"} and any(
+            _equal(number, cell)
+            and _compatible(metric, cell_metric)
+            and (
+                number.unit != "%"
+                or _quality_literal_reading(cell_metric, sentence, heading, text, number)
+            )
             for row in _table_cells(text, profile)
-            for _, cell, cell_metric in row
+            for heading, cell, cell_metric in row
         ):
             return True
         for source_sentence in _assertions(text, profile):
             if _negated(source_sentence):
                 continue
-            source_direction = _direction(source_sentence, metric)
-            if (
-                number.unit in {"%", "x"}
-                and direction
-                and source_direction
-                and direction != source_direction
-            ):
-                continue
-            if any(
-                _equal(number, found)
-                and _compatible(metric, _metric_at(source_sentence, found, profile))
-                for found in _context_numbers(source_sentence, profile)
-            ):
+            for found in _source_context_numbers(source_sentence, profile):
+                source_metric = _metric_at(source_sentence, found, profile)
+                if not _literal_quantity_equal(number, sentence, found, source_sentence) or not (
+                    _compatible(metric, source_metric)
+                ):
+                    continue
+                if (
+                    number.unit == "%"
+                    and metric in _QUALITY_LABELS
+                    and source_metric is None
+                    and not _QUALITY_LABELS[metric].search(text)
+                ):
+                    continue
+                if metric == "removal_ratio" and source_metric != metric:
+                    continue
+                source_direction = _direction(_number_clause(source_sentence, found), metric)
+                if (
+                    number.unit in {"%", "x"}
+                    and direction
+                    and source_direction
+                    and direction != source_direction
+                ):
+                    continue
+                if (
+                    number.unit == "%"
+                    and (metric in _QUALITY_LABELS or source_metric in _QUALITY_LABELS)
+                    and not _quality_literal_reading(
+                        source_metric or metric, sentence, "", source_sentence, number
+                    )
+                ):
+                    continue
                 return True
         if number.unit not in {"%", "x"}:
             continue
@@ -636,7 +1015,7 @@ _CONDITIONS = {
 }
 _PAPER_QUALITY = re.compile(
     r"准确率|正确率|困惑度|音质|重建质量|验证损失|accuracy|perplexity|validation loss|"
-    r"\bfad(?:clap)?\b|\bvisqol\b|\bsi-sdr\b",
+    r"\bfad(?:clap)?\b|\bvisqol\b|\bsi-sdr\b|胜率|(?<![A-Za-z])win(?:[ -]rates?)?(?![A-Za-z])",
     re.I,
 )
 _PAPER_RUNTIME = re.compile(
@@ -644,6 +1023,49 @@ _PAPER_RUNTIME = re.compile(
     r"latency|throughput|speed|runtime|memory|tokens/s",
     re.I,
 )
+
+
+def _paper_runtime_asserted(text, profile):
+    for clause in _assertions(text, profile):
+        if _negated(clause) or re.search(
+            r"\bno\b[^.;]*(?:measur|claim)|\bnot\s+(?:measured|claimed)\b", clause, re.I
+        ):
+            continue
+        physical_text = _MODEL_ID.sub(lambda match: " " * len(match[0]), clause)
+        physical = any(
+            _canonical(number)[0] in {"time", "bytes", "tok/s", "req/s", "bandwidth"}
+            for number in extract_numbers(physical_text)
+        ) or re.search(r"\b\d+(?:\.\d+)?\s*bytes?\s*/\s*s\b", physical_text, re.I)
+        if physical:
+            return True
+        if re.search(
+            r"未(?:披露|报告|提供|测量|测试)|\b(?:undisclosed|unreported|unmeasured)\b",
+            clause,
+            re.I,
+        ):
+            continue
+        if _PAPER_RUNTIME.search(clause):
+            return True
+    return False
+
+
+def _quality_direction_conflict(sentence, metric, profile):
+    if metric not in _QUALITY_LABELS:
+        return False
+    direction = _direction(sentence, metric)
+    numbers = extract_numbers(sentence)
+    for before, after in zip(numbers, numbers[1:]):
+        if before.unit not in {"", "%"} or after.unit != "%":
+            continue
+        bridge = sentence[before.end : after.start]
+        if (
+            re.search(r"至|到|→|\bto\b", bridge, re.I)
+            and direction * (after.value - before.value) < 0
+        ):
+            return True
+    return False
+
+
 _PAPER_WORKLOAD = re.compile(
     r"数据集|评测集|评估集|评价集|基准测试集|词元|样本|推理步|\bdatasets?\b|\binference steps?\b",
     re.I,
@@ -1282,7 +1704,9 @@ def rule_review(
             else []
         )
         paper = card_paper(card) is not None
-        quality_only = paper and _PAPER_QUALITY.search(label) and not _PAPER_RUNTIME.search(label)
+        quality_only = (
+            paper and _PAPER_QUALITY.search(label) and not _paper_runtime_asserted(label, profile)
+        )
         quality_models = {
             model
             for item in card.evidence_items
@@ -1527,8 +1951,14 @@ def rule_review(
                     add(field, f"无性能数据却声称收益：{sentence}", "unsupported")
             metric = _metric(sentence, profile)
             direction = _direction(sentence, metric)
+            if field == "performance" and _quality_direction_conflict(sentence, metric, profile):
+                add(field, f"收益方向与基线/新值相反：{sentence}", "number_mismatch")
             source_pairs = [
-                p for t in texts for p in _pairs(t, profile) if _compatible(metric, p.metric)
+                p
+                for t in texts
+                for p in _pairs(t, profile)
+                if _compatible(metric, p.metric)
+                and (metric not in _QUALITY_LABELS or p.metric is not None)
             ]
             if (
                 field == "performance"

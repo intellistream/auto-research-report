@@ -4,7 +4,7 @@
 
 分类：汇总与报告输出。SAGE类型：MapFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-02；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L409)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-12-04；历史源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L409)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
@@ -19,6 +19,8 @@
 ## 职责与流程位置
 
 TerminalCards、TerminalCards_1 → CollectCards → RenderDraft。按run_id维护pending与completed，收到所有预期ID后一次性输出批次；EmptyBatch在预期ID为空时立即输出。它不进行推理环节分类。
+
+2026-12-04 恢复核对：同一 context 可收齐完整父档验证后的旧终态和本次新审查终态。仍按同一 expected_ids 收齐、恢复顺序并合并原逐轮记录；旧 escalated 不会变为 passed。该节点自身没有增加磁盘恢复入口，校验与原字节保存分别由 [ExplodeCards](../analysis/explode-cards.md) 和 [SaveRun](save-run.md) 承担。真实 SAGE 联合案例：`python examples/operators/run_examples.py --case InitialTerminalReuse`（2 张旧卡 + 1 张新卡；仅新卡调用 reviewer）。
 
 ## 接口与初始化
 

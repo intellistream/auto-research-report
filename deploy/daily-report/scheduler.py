@@ -989,7 +989,12 @@ class Scheduler:
             raise ValueError(
                 "Guidance requires retained Cards, reader checkpoint and complete sources"
             )
-        if override is not None:
+        initial_reader_recovery = (
+            collection is not None
+            and resume.get("analysis_checkpoint")
+            and resume.get("reader_checkpoint")
+        )
+        if override is not None and not initial_reader_recovery:
             raise ValueError(
                 "A source-review checkpoint requires retained Cards and a complete collection"
             )
@@ -1037,6 +1042,8 @@ class Scheduler:
                 args.append("--arxiv-inference")
         if resume.get("analysis_checkpoint"):
             args += ["--analysis-checkpoint", resume["analysis_checkpoint"]]
+        if initial_reader_recovery:
+            args += ["--reader-checkpoint", str(override or Path(resume["reader_checkpoint"]))]
         return [*config.generator_command, *args], output, "generate"
 
     def run_once(

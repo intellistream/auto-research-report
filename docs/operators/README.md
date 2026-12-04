@@ -33,13 +33,15 @@ README 的日报主图从左向右展示日报流程，包含 **16 个执行实�
 
 - **中间主线**：读入快照 → 筛选与去重 → 首次分析 → 拆成单卡 → 进入审查、汇合新卡与返工卡 → 规则与模型审查 → 放行或升级 → 收齐并恢复顺序 → 组稿 → 报告审查 → 保存待审草稿。
 - **下方返工路径**：`ReviewAgentNode → ReworkCards_1 → SearchAgentNode → ResearchAgentNode → MergeRework`。反馈边 `card_rework` 表示进入下一轮审查；修订本身不直接放行。
-- **上方旁路**：`ExplodeCards → TerminalCards_1 → CollectCards`。用于关闭审查、空批次等直接汇总消息；跳过审查不等于自动放行。不相关卡默认仍接受审查。
+- **上方旁路**：`ExplodeCards → TerminalCards_1 → CollectCards`。用于关闭审查、空批次及完整校验 INITIAL/父档后的原终态复用；跳过审查不等于自动放行，旧 escalated 仍未通过。不相关新卡默认仍接受审查。
 
 `MergeRework` 汇合两路消息后逐条交给审查，不合并卡片内容、不等待两张卡配对；`CollectCards` 才按批次收齐并恢复顺序。升级（escalated）表示结束自动返工，保留问题供人工核实。报告审查在 `ReportReviewLoopOperator` 内部循环；自动放行仍需人工审核。
 
 `ReworkCards` 与 `ReworkCards_1`、`TerminalCards` 与 `TerminalCards_1` 分别是同一类的两处实例，所以日报主图的16个节点对应14个算子类页面。下面逐项保留当前图的实例名和中文标签。
 
 [Collect 入口](../compatibility/collect.md#当前入口)负责采集与归档，涵盖4个类，其中 `RequireComplete` 可独立调用。加上采集包入口的 `SearchEvents` 及生产日报的 `WriteReportCards`，本手册共说明 **20 个公共算子类**。内部基类、Agent 服务和构图函数见各算子依赖说明。
+
+2026-12-04 核对：终态恢复只给 ExplodeCards 增加内部参数、给 SaveRun 增加条件审计产物，复用既有 TerminalCards 旁路；没有新算子或图连接，因此上述 16 实例/17 连接/20 公共类计数不变。新增联合案例 `InitialTerminalReuse` 不是算子类，详见[阶段契约](../contracts/stages.md#已封存终态与首次分析检查点的联合恢复)。
 
 ## 采集与归档
 
