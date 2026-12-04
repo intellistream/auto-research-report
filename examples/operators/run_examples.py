@@ -1664,7 +1664,7 @@ def main():
     args = parser.parse_args()
     selected = CASES if args.all else {args.case: CASES[args.case]}
     results = {name: example() for name, example in selected.items()}
-    print(json.dumps(results, ensure_ascii=False, indent=2))
+    print(json.dumps(results, ensure_ascii=True, indent=2))
 
 
 if __name__ == "__main__":

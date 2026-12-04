@@ -159,7 +159,7 @@ def test_high_value_keep_cannot_override_native_false_relevance(tmp_path, mode):
     assert result["paper_publication_selection"]["relevance_excluded"] == 1
 
 
-def sealed_selection(tmp_path, monkeypatch, *, retain=True):
+def sealed_selection(tmp_path, monkeypatch, *, retain=True, mixed_pr=None, second_pending=False):
     """A real archived collection and reader run; only external replies are fake."""
     from test_arxiv_adapter import DAY, collect, entry, feed, paged
     from test_paper_evidence_refresh import ABSTRACT, FULL_TEXT
@@ -169,7 +169,66 @@ def sealed_selection(tmp_path, monkeypatch, *, retain=True):
     from sage_vllm_daily.retrieval.storage import save_collection
 
     atom = entry().replace("Abstract text", ABSTRACT)
-    bundle = collect(tmp_path / "staging", paged({0: feed(atom, 1, 0)}))
+    total = 2 if second_pending else 1
+    if second_pending:
+        assert mixed_pr is not None
+        atom += entry("2610.00002v1").replace("Abstract text", ABSTRACT)
+    if mixed_pr is None:
+        bundle = collect(tmp_path / "staging", paged({0: feed(atom, 1, 0)}))
+    else:
+        import httpx
+        from test_arxiv_adapter import NOW, request
+        from test_github_retrieval import pr as github_pr
+
+        from sage_vllm_daily.retrieval.arxiv import make_arxiv_adapter
+        from sage_vllm_daily.retrieval.contracts import GitHubSource
+        from sage_vllm_daily.retrieval.dispatch import collect_sources
+        from sage_vllm_daily.retrieval.github import make_github_adapter
+
+        raw_pr = github_pr()
+        raw_pr.update(
+            body="The scheduler prepares cache before dispatch so later requests reuse cached data.",
+            merged_at=str(DAY) + "T08:00:00Z",
+            closed_at=str(DAY) + "T08:00:00Z",
+            created_at=str(DAY) + "T02:00:00Z",
+            updated_at=str(DAY) + "T09:00:00Z",
+        )
+
+        def archived_http(req):
+            if req.url.host != "api.github.com":
+                return httpx.Response(200, content=feed(atom, total, 0, size=total))
+            if req.url.path == "/search/issues":
+                return httpx.Response(
+                    200, json={"total_count": 1, "incomplete_results": False, "items": [raw_pr]}
+                )
+            if req.url.path.endswith("/pulls/1"):
+                return httpx.Response(200, json=raw_pr)
+            return httpx.Response(200, json=[])
+
+        request_value = request()
+        request_value = request_value.model_copy(
+            update={
+                "sources": [
+                    GitHubSource(repositories=["vllm-project/vllm"], discovery_scope="merged"),
+                    *request_value.sources,
+                ]
+            }
+        )
+        with httpx.Client(transport=httpx.MockTransport(archived_http)) as client:
+            bundle = collect_sources(
+                request_value,
+                tmp_path / "staging",
+                adapters={
+                    "github": make_github_adapter(
+                        client=client, now=lambda: NOW, sleep=lambda _: None
+                    ),
+                    "arxiv": make_arxiv_adapter(
+                        client=client, now=lambda: NOW, sleep=lambda _: None
+                    ),
+                },
+                now=lambda: NOW,
+            )
+        assert bundle.status == "complete"
     archive = tmp_path / "archive"
     save_collection(bundle, tmp_path / "staging", archive)
     paper, _ = paper_with_search_evidence()
@@ -181,11 +240,114 @@ def sealed_selection(tmp_path, monkeypatch, *, retain=True):
         status="confirmed",
     )
     cards = tmp_path / "cards.jsonl"
-    cards.write_text(paper.model_dump_json() + "\n", encoding="utf8")
+    original_cards = [paper]
+    if second_pending:
+        original_cards.append(
+            type(paper).model_validate_json(
+                paper.model_dump_json().replace("2610.00001", "2610.00002")
+            )
+        )
+    first_generator = PaperGenerator()
+    if mixed_pr is not None:
+        from sage_vllm_daily.operators.search.events import SearchEvents
+        from sage_vllm_daily.schemas import Analysis, EvidenceCard, is_paper_source
+
+        prepared = SearchEvents(bundle, DAY, one_event_per_work=True).execute()
+        subject = next(
+            subject for subject in prepared["subjects"] if not hasattr(subject, "arxiv_id")
+        )
+        pr = EvidenceCard(
+            event=subject,
+            analysis_source="fixture",
+            analysis=Analysis(
+                relevant=True,
+                relevance_reason="推理缓存准备。",
+                category="kv_cache",
+                problem="请求等待缓存准备。",
+                mechanism="Key idea：提前准备缓存。\nDesign：\n1. 调度器在分派前准备缓存。",
+                evidence_level="none",
+                performance_summary=None,
+                limitations=[],
+                evidence_quotes=[raw_pr["body"]],
+            ),
+            evidence_items=[
+                attachment.item
+                for attachment in prepared["evidence"]
+                if attachment.event_id == subject.subject_id
+            ],
+        )
+        original_cards.append(pr)
+
+        class MixedGenerator(PaperGenerator):
+            def audit_paper_relations(self, card_id, fields, sources):
+                previous = self.relation_verdict
+                if second_pending and card_id == "arxiv:2610.00002@v1":
+                    self.relation_verdict = "not_established"
+                try:
+                    return super().audit_paper_relations(card_id, fields, sources)
+                finally:
+                    self.relation_verdict = previous
+
+            def write_reader_entry(self, card_id, sources):
+                assert card_id == pr.card_id
+                return {
+                    "title_zh": "提前准备缓存以减少等待",
+                    "problem": "请求需要等待缓存准备。",
+                    "optimization": "调度器在分派前提前准备缓存。",
+                    "effects_and_limits": "后续请求可以复用已经准备的缓存。",
+                }
+
+            def audit_reader_entry(self, card_id, fields, sources, **kwargs):
+                if not is_paper_source(pr) and card_id == pr.card_id:
+                    kwargs["evidence"] = self.plan
+                return super().audit_reader_entry(card_id, fields, sources, **kwargs)
+
+            def confirm_reader_section(self, card_id, title, sources, **kwargs):
+                from sage_vllm_daily.daily_report.reader import reader_source_hash
+
+                assert card_id == pr.card_id
+                source_id = next(
+                    key for key, text in sources.items() if "prepares cache before dispatch" in text
+                )
+                return {
+                    "source_sha256": reader_source_hash(sources),
+                    "section_id": "request_scheduling",
+                    "source_id": source_id,
+                    "quote": sources[source_id],
+                    "reason": "原文说明调度器提前准备缓存。",
+                }
+
+        first_generator = MixedGenerator()
+    cards.write_text(
+        "".join(row.model_dump_json() + "\n" for row in original_cards), encoding="utf8"
+    )
+    if mixed_pr is not None:
+        cards.with_name("pr-inventory.json").write_text(
+            json.dumps(
+                {
+                    "day": str(DAY),
+                    "cards_sha256": hashlib.sha256(cards.read_bytes()).hexdigest(),
+                    "collection_manifest_sha256": hashlib.sha256(
+                        (archive / "manifest.json").read_bytes()
+                    ).hexdigest(),
+                    "collection_complete": True,
+                    "analysis_failures": [],
+                    "candidates": [
+                        {
+                            "repository": "vllm-project/vllm",
+                            "pr_number": 1,
+                            "title": subject.title,
+                            "event_id": pr.card_id,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf8",
+        )
     old = run_daily_report(
         cards,
         tmp_path / "old-reader",
-        PaperGenerator(),
+        first_generator,
         day=DAY,
         source_collection_path=archive,
         collection_complete=True,
@@ -213,8 +375,12 @@ def sealed_selection(tmp_path, monkeypatch, *, retain=True):
             key for key, value in wire["sources"].items() if value["text"] == FULL_TEXT
         )
         result = {
-            "status": "keep" if retain else "exclude",
-            "impact": "material" if retain else "local",
+            "status": "keep"
+            if retain or (second_pending and wire["paper_id"].endswith("00002@v1"))
+            else "exclude",
+            "impact": "material"
+            if retain or (second_pending and wire["paper_id"].endswith("00002@v1"))
+            else "local",
             "support": "direct",
             "novelty": "independent",
             "reason": "合成外部筛选回复。",
@@ -249,8 +415,8 @@ def sealed_selection(tmp_path, monkeypatch, *, retain=True):
         config=ModelConfig("https://offline.invalid/v1", "synthetic-flash", max_tokens=1536),
     )
     actual = json.loads(selection_path.read_bytes())
-    assert actual["usage"]["attempt"]["requests"] == 1
-    assert actual["usage"]["attempt"]["tokens"] == 20
+    assert actual["usage"]["attempt"]["requests"] == total
+    assert actual["usage"]["attempt"]["tokens"] == 20 * total
     assert actual["decisions"][0]["cache_hit"] is False
     return DAY, paper, cards, archive, old, selection_path
 
@@ -407,3 +573,81 @@ def test_snapshot_replay_refuses_foreign_loaded_source_and_preserves_import_path
     with pytest.raises(gate.CoverageError, match="different generator source"):
         gate.paper_selection_source_replay(foreign)({}, {}, [])
     assert sys.path == before
+
+
+def test_mixed_cached_pr_placement_cannot_restore_excluded_paper(tmp_path, monkeypatch):
+    from test_paper_reader_pipeline import PaperGenerator
+
+    from sage_vllm_daily.orchestration.daily_report import run_daily_report
+
+    day, paper, cards, archive, old, selection = sealed_selection(
+        tmp_path,
+        monkeypatch,
+        retain=False,
+        mixed_pr=True,
+    )
+    before = {path.name: path.read_bytes() for path in old.iterdir() if path.is_file()}
+    cached = json.loads(before["reader-delivery.json"])
+    (pr_id,) = set(cached) - {paper.card_id}
+    assert cached[pr_id]["placement"]["section_id"] == "request_scheduling"
+    generator = PaperGenerator()
+    result = run_daily_report(
+        cards,
+        tmp_path / "filtered-mixed",
+        generator,
+        day=day,
+        collection_complete=True,
+        source_collection_path=archive,
+        reader_checkpoint=old,
+        direct_reader_writing=True,
+        paper_selection_checkpoint=selection,
+    )
+    active = json.loads((result / "reader-delivery.json").read_bytes())
+    assert set(active) == {pr_id}
+    assert active[pr_id]["placement"] == cached[pr_id]["placement"]
+    assert {path.name: path.read_bytes() for path in old.iterdir() if path.is_file()} == before
+    assert generator.order == []
+
+
+def test_reader_failure_partial_checkpoint_excludes_only_unselected_old_paper(
+    tmp_path, monkeypatch
+):
+    from test_paper_reader_pipeline import PaperGenerator
+
+    from sage_vllm_daily.orchestration.daily_report import DailyReportFailed, run_daily_report
+
+    day, excluded, cards, archive, old, selection = sealed_selection(
+        tmp_path,
+        monkeypatch,
+        retain=False,
+        mixed_pr=True,
+        second_pending=True,
+    )
+    before = {path.name: path.read_bytes() for path in old.iterdir() if path.is_file()}
+    old_delivery = json.loads(before["reader-delivery.json"])
+    selected = "arxiv:2610.00002@v1"
+    assert old_delivery[selected]["receipt"]["status"] == "needs_revision"
+
+    class FailedExternalPlan(PaperGenerator):
+        def plan_reader_evidence(self, card_id, sources):
+            assert card_id == selected
+            raise RuntimeError("Synthetic external reader plan transport failure")
+
+    output = tmp_path / "partial-filtered"
+    with pytest.raises(DailyReportFailed, match="reader_projection"):
+        run_daily_report(
+            cards,
+            output,
+            FailedExternalPlan(),
+            day=day,
+            collection_complete=True,
+            source_collection_path=archive,
+            reader_checkpoint=old,
+            direct_reader_writing=True,
+            paper_selection_checkpoint=selection,
+        )
+    active = json.loads((output / "reader-delivery.json").read_bytes())
+    assert excluded.card_id not in active
+    assert selected in active and active[selected]["receipt"] == old_delivery[selected]["receipt"]
+    assert excluded.card_id not in json.loads((output / "reader-entries.json").read_bytes())
+    assert {path.name: path.read_bytes() for path in old.iterdir() if path.is_file()} == before

@@ -652,6 +652,16 @@ def run_daily_report(
                         if not isinstance(value, dict):
                             raise ValueError("Invalid reader checkpoint records")
                         target.update(value)
+                if paper_selection_checkpoint is not None:
+                    active_ids = {row["card_id"] for row in batch.cards} | {
+                        row.card_id for row in batch.pending_cards
+                    }
+                    cached_entries = {
+                        key: value for key, value in cached_entries.items() if key in active_ids
+                    }
+                    cached_reviews = {
+                        key: value for key, value in cached_reviews.items() if key in active_ids
+                    }
                 diagnostics["reader_checkpoint"] = str(checkpoint_path.resolve())
                 manifest["reader_reused_drafts"] = manifest["reader_reused_reviews"] = 0
                 manifest["reader_reused_fields"] = 0
