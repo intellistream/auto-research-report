@@ -144,6 +144,7 @@ def _fulltext_title(value):
         value,
     )
     value = value.replace(r"$\mu$", "μ").replace("µ", "μ")
+    value = value.replace("’", "'")
     value = value.translate(str.maketrans({"–": "-", "—": "-", "‐": "-", "‑": "-"}))
     # Inline spans next to a display break can join punctuation to the next
     # word; this is typographic spacing, unlike word/number/symbol changes.

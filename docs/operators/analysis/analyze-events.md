@@ -32,6 +32,8 @@ SelectDailyEvents/SearchEvents → AnalyzeEvents → ExplodeCards。`PreparedInp
 
 数字检查按字段执行。等价的中文数量、小数、误差范围写法和算式空格使用相同的数值口径，独立的正负读数保留符号。遇到无对应来源的数字时，用原证据和同一张卡的预算定向修正，最多两次，其他字段和引用保持原样。性能数值只能在非补丁证据中核对，PR 编号和事件时间不能作为测量依据。性能数字仍无法核对时撤下性能结论，保留问题、改法和核查记录，卡片继续进入审查。问题、机制等必填字段的数字仍无依据时记录 `InitialNumericError`，追踪保留未解决的字段名。
 
+数字不匹配时，原 trace 另记 `initial_numeric_gap`，区分 `initial`、`repair_1` 和 `repair_2`。每次记录对应候选自己的数字缺口、比较范围、缺口与来源数字集合的计数/摘要，以及有界来源标识和文本 SHA；不以未写回的旧字段冒充新候选。每字段最多显示 8 个完整且不超过 32 字符的 canonical 数字，长值只计数和摘要，不截断成另一个数。不会记录字段原文、引文、提示词、模型回复或异常正文。原通过条件、两次修复上限、失败状态与预算保持。
+
 ## 接口与初始化
 
 ```python
@@ -164,13 +166,14 @@ def analyze_events():
   "paper_mechanism_is_structured": true,
   "missing_annotation": "InitialAnalysisFailed",
   "safe_validation_failures": 1,
-  "initial_literal_checks": 4
+  "initial_literal_checks": 4,
+  "bounded_numeric_gap_diagnostics": 1
 }
 ```
 
 完整运行方式和边界见[示例说明](../../../examples/operators/README.md)。模型示例是固定fake输出，不代表真实服务质量。
 
-同一 CASE 还以缺失引文的完整 fixture 调用真实 `AnalyzeEvents`，确认只保存安全校验位置且不产生 Card；4 项字面数字检查分别覆盖 TeX 正区间、二次规划术语、负数符号和真实两次调用。额外边界见 `tests/test_initial_failure_diagnostics.py`、`tests/test_initial_numeric_source_notation.py`、`tests/test_paper_quantified_faster_evidence.py`。
+同一 CASE 还以缺失引文的完整 fixture 调用真实 `AnalyzeEvents`，确认只保存安全校验位置且不产生 Card；4 项字面数字检查分别覆盖 TeX 正区间、二次规划术语、负数符号和真实两次调用。另用完整合成 EvidenceItem 调用真实数字诊断 helper，确认有界 gap 记录且字段原文和来源文本未进入 trace。额外边界见 `tests/test_initial_failure_diagnostics.py`、`tests/test_initial_numeric_source_notation.py`、`tests/test_paper_quantified_faster_evidence.py`。
 
 ## 验证依据与维护
 

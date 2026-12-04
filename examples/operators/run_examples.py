@@ -627,12 +627,30 @@ def analyze_events():
     assert failure["validation_model"] == "Analysis"
     assert failure["validation_details"] and not diagnostic_batch["cards"]
     assert all(set(row) <= {"loc", "type", "msg"} for row in failure["validation_details"])
-    from sage_vllm_daily.agents.research import _numbers
+    from sage_vllm_daily.agents import Trace
+    from sage_vllm_daily.agents.research import _numbers, _record_initial_numeric_gap
 
     assert _numbers("84--94%") == _numbers("84%至94%")
     assert _numbers("二次规划") == set()
     assert _numbers("-94%") != _numbers("94%")
     assert _numbers("两次调用") == {"2"}
+    numeric_trace = Trace()
+    private_prose = "仅供合成校验的字段原文，不能进入诊断。"
+    _record_initial_numeric_gap(
+        numeric_trace,
+        stage="initial",
+        card_id=event.event_id,
+        round=0,
+        candidates={"mechanism": private_prose + "99次调用"},
+        supported={"1"},
+        measurements={"1"},
+        evidence_items=[item],
+    )
+    assert len(numeric_trace.records) == 1
+    assert numeric_trace.records[0]["kind"] == "initial_numeric_gap"
+    assert numeric_trace.records[0]["stage"] == "initial"
+    assert private_prose not in json.dumps(numeric_trace.records, ensure_ascii=False)
+    assert text not in json.dumps(numeric_trace.records, ensure_ascii=False)
     return {
         "cards": 3,
         "analysis_source": "fixture",
@@ -646,6 +664,7 @@ def analyze_events():
         "missing_annotation": error,
         "safe_validation_failures": 1,
         "initial_literal_checks": 4,
+        "bounded_numeric_gap_diagnostics": 1,
     }
 
 
