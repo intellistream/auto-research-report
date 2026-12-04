@@ -1306,6 +1306,10 @@ def run_daily_report(
         now = time.monotonic()
         manifest["timings_seconds"][manifest["stage"]] = round(now - stage_started, 6)
         manifest["elapsed_seconds"] = round(now - started, 6)
+        from sage_vllm_daily.daily_report.binding_diagnostics import binding_failure_artifact
+
+        if binding_failures := binding_failure_artifact(generator):
+            write_json(output / "reader-binding-failures.json", binding_failures)
         if hasattr(generator, "client"):
             generator.client.trace.write_jsonl(output / "model.trace.jsonl")
         if hasattr(generator, "priority_plan"):

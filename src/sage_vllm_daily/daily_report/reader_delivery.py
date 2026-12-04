@@ -530,7 +530,13 @@ def bind_reader_citation_repair(reply, previous, sources, *, catalog):
         if len(refs) > 8:
             raise ReaderReviewProtocol("reader_citation_repair_budget")
         patched[row.kind]["citations"] = refs
-    return bind_reader_evidence(patched, sources, catalog=catalog)
+    try:
+        return bind_reader_evidence(patched, sources, catalog=catalog)
+    except ReaderReviewProtocol as error:
+        # Preserve this exact rejected candidate for bounded offline diagnostics.
+        # The original exception code and all citation/fact guards remain unchanged.
+        error._reader_evidence_candidate = patched
+        raise
 
 
 def validate_reader_evidence(evidence, sources):

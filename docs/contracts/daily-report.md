@@ -62,6 +62,8 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 
 旧论文直接写作检查点缺少该回执须重新核对，显式响应重放则明确拒绝；来源、稿件或原文定位改变时拒绝旧回执。失败 manifest 标记 `needs_review`，`review_paper_relations` 指向待处理的关系核对；证据计划和引用补丁绑定失败则使用 `repair_evidence_plan`。这些是诊断产物，不增加自动发布行为。
 
+选证或论文关系绑定失败时，另以 `reader-binding-failures.json` 保存有界的结构化候选与所引来源编号、偏移和摘要，附原模型回复的 SHA256、长度及截断标记。记录沿用现有凭据过滤，不保存完整回复、提示、HTTP 内容或整段来源；`model.trace.jsonl` 仍只保存安全调用元数据。该诊断不构成回执，不改绑定判定、自动重试次数或预算；成功路径不增加此文件。
+
 `report.json` 保存十一章、最终中文标题、原题及完成状态、正文与来源、编号和八位置编号表。原 Card 完整保留在 cards.jsonl / input.json，展示投影在 normalized-cards.json。responses.json 可选 entry_prose、entry_titles 和 pending_prose，分别保存正文润色、独立标题及待核查字段的最终替换。分组与归纳保存复核后结果，全部绑定规范化输入哈希；输入变化时拒绝重放。冻结响应使用当前 daily-report-responses/0.3；只允许与本批输入哈希和当前章节一致的重放。
 
 最终输出 Markdown、原生可编辑 Word、flow.svg/png；程序核对文本、链接、字体声明、图图片字节及编号。页面排版由开发验证另外渲染检查，运行时记为 not_checked_by_runtime。成功状态 completed_program_checks 仅表示程序检查完成，始终记录 semantic_quality=not_assessed；待处理、正文失败和标题失败分别记录。未包含自动发布或周期任务。
