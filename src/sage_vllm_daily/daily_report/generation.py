@@ -849,7 +849,20 @@ class ModelGenerator:
                     )
                     receipt["status"] = "needs_revision"
             return receipt
-        except RelationAuditError:
+        except RelationAuditError as error:
+            from sage_vllm_daily.daily_report.binding_diagnostics import record_binding_failure
+
+            record_binding_failure(
+                self,
+                stage="paper_relations",
+                card_id=card_id,
+                error_code=str(error),
+                raw=raw,
+                reply=json.loads(raw),
+                fields=fields,
+                sources=sources,
+                catalog=catalog,
+            )
             raise
         except ValueError:
             raise RelationAuditError("paper_relation_invalid_response") from None
@@ -905,6 +918,23 @@ class ModelGenerator:
                         status="binding_failed",
                         error_code=code,
                     )
+                from sage_vllm_daily.daily_report.binding_diagnostics import record_binding_failure
+
+                record_binding_failure(
+                    self,
+                    stage="reader_evidence_plan",
+                    card_id=card_id,
+                    error_code=code,
+                    raw=raw,
+                    reply=reply,
+                    candidate=getattr(
+                        error, "_reader_evidence_candidate", None if repair_citations else reply
+                    ),
+                    input_plan=payload["previous_plan"] if repair_citations else None,
+                    sources=source_texts,
+                    catalog=catalog,
+                    attempt=attempt + 1,
+                )
                 if attempt:
                     raise
                 payload = {"sources": passages, "previous_plan": reply, "validation_error": code}

@@ -91,6 +91,7 @@ CLI 读取参数，调用 [orchestration/daily_report.py](../src/sage_vllm_daily
 | report.md / report.docx | 相同顺序与正文的 Markdown、原生可编辑 Word 段落和来源超链接 |
 | flow.svg / flow.png | 固定母版填号，2200×2100；全部展示工程条目唯一位置，待审核工程条目同样有唯一图号，论文无图号，空位置清空 |
 | model.trace.jsonl | 仅真实/注入模型模式产生的安全调用元数据和用量，无凭据或模型正文 |
+| reader-binding-failures.json | 仅选证或论文关系绑定失败时保存的有界结构化候选、原回复 SHA256/长度、截断标记与所选来源定位摘要；不是审核回执，不含完整模型回复、提示或 HTTP 内容 |
 | titles.json | 每项原题、最终中文标题、完成状态与安全失败代码 |
 | manifest.json | 终态、执行阶段、检查结果、耗时、输入及产物哈希 |
 
