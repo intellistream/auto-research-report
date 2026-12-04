@@ -25,11 +25,13 @@ SearchEvents 负责主流程入口的事件发现与取材；SearchAgent 负责�
 | 子流程 | 主责 | 主要代码范围 | 对外交付 | 接收评审方 |
 | --- | --- | --- | --- | --- |
 | 搜索与输入准备 | MingXuan、shiwen 共同负责 | orchestration/search.py、operators/search/；来源实现仍在 retrieval/、lookup/ | 快照、筛选后事件、PR聚合、所选代码版本、patch覆盖与完整性信息 | MingXuan、shiwen 联合验收分析输入 |
-| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | orchestration/analysis.py、operators/analysis/ | 采集包每 PR 或论文版本一张初始卡、旧快照每事件一卡；失败时保存已完成卡片及安全错误记录 | Agent 组 |
+| 首次分析与卡片生成 | MingXuan、shiwen 共同负责 | orchestration/analysis.py、orchestration/analysis_recovery.py、operators/analysis/ | 采集包每 PR 或论文版本一张初始卡、旧快照每事件一卡；失败时保存已完成卡片及安全错误记录 | Agent 组 |
 | 审查与修订 | Agent 组；个人分工待登记 | orchestration/review.py、operators/review/、review/；模型策略在 agents/ | 已终结卡片、逐轮记录和升级原因 | 报告生产接收方待确认；网站组参与展示交接 |
 | 汇总与报告 | 新分工下细分主责待阶段 issue 确认（历史维护：ziao） | orchestration/report.py、operators/report/、reporting.py | 顺序恢复后的卡片、报告草稿与运行清单；后续扩展相关工作关联和两层分类 | 主流程协调人和最终发布审核人（均待定） |
 
 SnapshotSource/SelectDailyEvents 属于输入准备；AnalyzeEvents/ExplodeCards 属于分析；六种审查节点属于审查；CollectCards/RenderDraft/ReportReviewLoopOperator/SaveRun 属于报告。反馈子图负责连接拆卡与汇总节点，节点实现仍由对应主责维护，构图调用不改变代码所有权。
+
+2026-12-04 核对：INITIAL/终态联合恢复未增加算子或改分组。首次分析方维护父 INITIAL、来源/回执绑定，Agent 组核对保留的原终态/历史/用量，报告方核对 SaveRun 原字节与审计文件交接；上述人员和接收评审责任不变。`TerminalReuse` 是内部校验对象，不另登记为新算子或新增负责人。
 
 搜索阶段接受标准快照或已验证采集包。`SearchEvents` 接入 `run --collection` 和 `run --collect`，负责同批次 PR 聚合、版本选择及改动证据交接，并将带 `vN` 的 arXiv 论文和归档摘要交给首次分析。定向补查的外部查询由来源维护者评审，补查时机、范围和修订由 Agent 组评审。
 

@@ -29,10 +29,11 @@ def build_card_review_graph(
     defer_reader_rework=False,
     before_first_review_hook=None,
     rule_applicability=None,
+    terminal_reuse=None,
 ):
     """Return a batch stream with the same contract consumed by RenderDraft."""
     future = env.from_future("card_rework")
-    cards = batches.flatmap(ExplodeCards, run_id, guard, demo, no_review)
+    cards = batches.flatmap(ExplodeCards, run_id, guard, demo, no_review, terminal_reuse)
     merged = cards.filter(ReworkCards).connect(future).map(MergeRework, guard)
     reviewed = merged.map(
         ReviewAgentNode,

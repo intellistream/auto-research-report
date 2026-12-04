@@ -41,6 +41,14 @@ python scripts/deploy_daily_report.py \
 
 新 commit 配置须满足对应 release 的 `source_commit`、入口布局、完整文件清单和所有 SHA。旧两个 baseline 仍可读取。schema 1 的 `state.json` 顶层旧 hash 继续作为历史 marker，不迁移；新的 attempt 才记录实际部署 commit。
 
+## 原初分析检查点恢复
+
+原 `run --analysis-checkpoint PATH` 在正式 `--daily-report --direct-reader-writing` 的 targeted live 模式下，还会核对该 INITIAL 同一次运行旁已经封存的终态、审查日志与库存。日期、完整来源包 SHA、策略指纹、逐项输入、原 INITIAL、终态和费用均匹配时，精确复用的旧 INITIAL 对应终态沿现有 `TerminalCards` 支路交回汇总；缺卡仍由原 `AnalyzeEvents` 和卡片审查处理。独立 INITIAL 检查点继续使用原初分析复用行为。
+
+新结果保留复用卡片和审查记录的原始行，并在 `initial-terminal-reuse.json` 与 `analysis-checkpoint-parent/` 中封存父文件 SHA、复用范围、历史失败及 prior/attempt/cumulative 实耗。原 `reused` INITIAL 回执保持原状态；后续来源审核通过这条真实血缘追溯初分析费用。原失败文件、同日模型账本及缓存保持；终态复用不新增审查调用，也不重置原预算。
+
+同一 scheduler 的明确 `--retry` 已发现完整 collection、INITIAL 和 reader 检查点时，会转发原 `--reader-checkpoint`。因此可先用下文原 preparer 写入来源核实后的字段修订，保留其余有效正文，再从这个入口补缺失分析。来源审核与指导仍在原 Cards 和完整 INITIAL 可用于 `assemble-report` 时接入。
+
 ## 有源恢复
 
 `assemble_current_guidance.py SEED <原 entrypoint 参数>` 保留原接口。`entrypoint` 和 `generator_src` 必须来自同一已校验 release；`placement_guidance`、`request_guidance` 是 **exact task ID → text** 的直接映射，不能再包一层同名对象。注入提示仍要求原 Flash 独立验证。
@@ -69,6 +77,8 @@ seed 文件须位于配置的持久数据目录内。仅当原 Cards、完整 co
 原 `request_guidance`、`summary_context`、`overview_checkpoint` 可选契约保持不变。调度记录 seed 的路径和 SHA，并由入口再次校验排队后的字节；不把该 SHA 当审核回执。正文、来源和位置仍执行原 native 检查；未传 seed 的行为不变，仍使用同日持久模型账本、缓存和原 12/2/3 上限。
 
 原生报告明确列出的待核 Cards，可在同一命令另传 `--source-review SOURCE_REVIEW_JSON`。它也只允许显式重试和合法 reader 组装恢复，文件须在持久数据目录内，调度记录并绑定其 SHA。`source-review-recovery/1` JSON 绑定原 Cards、原 initial checkpoint、原 live 报告与完整 source archive，并明确目标和补充来源；与仅提供提示的 guidance seed 分开。核心先验证这些绑定，再只对明确待核目标执行原 source review，沿用历史源审核的 1536 输出上限；reader 仍为 8192。
+
+补充来源仍使用 `body`、`http_receipts`、`locators` 三项。HTML 绑定同版本官方 `/html/` 原件和完整章节/表格；若该版本只能提供 PDF，可绑定对应官方 `/pdf/` 原件，文件名以 `.pdf` 结尾，定位为 `page=8` 这样的完整物理页。PDF 由 `[report]` 中固定版本的 pypdf 直接从原始字节重放，读取第一页所有文字方向中的 arXiv 版本水印并核对标题，不能用手工转录文本替代。两种格式都要求真实同版 HTTP 200、无重定向、原字节和取得记录 SHA、一致的版本与标题、唯一完整定位，总源文本仍不超过 16000 字符；解析失败或不存在的页保持失败。部署该 PDF 能力前，现有虚拟环境须安装 main 对应的 `[report]` 依赖；部署工具不会代为安装依赖。
 
 若原生运行在 `reader_projection` 以 `direct_reader_verification_incomplete` 失败，尚未生成 `daily-report/report.json`，可显式设置 `parent_report.mode: "failed_reader"`。该模式绑定原 live 根目录、完整 native Cards/INITIAL/终态日志，以及失败 manifest 声明的全部 artifacts（含 reader drafts、delivery、diagnostics）的原文件 SHA，不补造报告或覆盖父档。`targets` 必须恰为原 pending 列表中上游真正 escalated 的论文；已通过源审核、仅缺 reader 字段的论文须有原 diagnostics 与同源 draft 证明，仍由 reader checkpoint 修复，不纳入源复审。未指定此模式时仍执行原完整报告合同；其他失败阶段或缺少证明均拒绝。
 

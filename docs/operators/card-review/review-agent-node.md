@@ -6,7 +6,7 @@
 
 分类：卡片审查与修订。SAGE类型：_AgentNode（继承MapFunction）。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-11-01；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L308)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-12-04；历史源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/review/graph.py#L308)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 2026-11-02 Prompt 校准
 
@@ -73,6 +73,10 @@ def step(self, message):
 
 规则层另拒绝“性能结论只引用diff”的卡：代码变化可以支撑机制解释，但不能单独证明收益；这种情况生成performance/overclaim major并进入修订。正文、评论或测试材料仍需接受既有数字、方向、条件与证据范围检查。
 
+2026-12-04 表格数值绑定核对：[规则实现](../../../src/sage_vllm_daily/review/rules.py) 按归档 HTML 明示的 rowspan/colspan 对齐表头与非数值共享标签，不将跨列数值复制为多个读数。明确写为 mean ± SD / mean ± sample SD 的表格，只有 mean 可继承自身列的单位，SD 不能当 mean。caption 明示的 `SR%` 只用于实际 SR 列或 caption 点名的结果分组，已有列单位优先，不向 latency/count 等邻列借用百分号。绝对成功率不是相对提升；错单位、错列、缺源数字仍拒绝。这里只修复原文的机械绑定，不改变 CompositeReviewer 的规则优先级、数字门、Schema 或独立事实审核，模型 supported 也不能覆盖 numeric blocker。
+
+字面数字绑定也区分数量、模型标识和指标：英文数量词只支撑同一对象的数量，完整模型名中的数字不当作性能读数，速率区间的两个端点沿同一明确单位核对。`at/在` 引出的请求速率是工作负载条件，不因同句后面的 TPOT 标签而变成时延；移除比例与成功率分别匹配。单个读数的增减方向按其分句核对，负载减少不改变另一分句的绝对成功率。质量读数按其准确率、胜率或成功率上下文核对，未标指标的物理时间对不能决定准确率的方向；真实运行性能仍要求原有硬件条件。相关合成正反例见 `tests/test_literal_quantity_binding.py`、`tests/test_quality_metric_boundaries.py`、`tests/test_table_statistic_binding.py` 和 `tests/test_mixed_metric_numeric_binding.py`。这些检查不替代来源与相关性的原生语义审核。
+
 ## 状态与副作用
 
 修改消息、卡片、审查记录与追踪；真实模式使用模型连接与同一卡预算。资源由CardGraphResources.close清理。
@@ -123,6 +127,23 @@ def review_agent_node():
 ```
 
 完整运行方式和边界见[示例说明](../../../examples/operators/README.md)。模型示例是固定fake输出，不代表真实服务质量。
+
+同一个 `ReviewAgentNode` CASE 还调用脚本内的完整合成 `table_literal_binding()`，包含带 rowspan 的 Decode/Latency 表、带 colspan 的 SR 结果组及全部数据行。2026-12-04 实际输出新增：
+
+```json
+{
+  "table_literal_binding": {
+    "supported_literals": 3,
+    "rejected_wrong_statistic_unit_column_or_ratio": 5,
+    "mixed_metric_supported": 2,
+    "mixed_metric_rejected_wrong_endpoint_or_percentage_object": 2
+  }
+}
+```
+
+具体断言为：mean=150 tok/s、latency=8 ms、SR=90% 可从各自源列绑定；SD=6 当作吞吐、邻列的 8 当作 tok/s、150 当作 ms、latency 的 8 当作成功率及将 90% 写成相对增益均拒绝。调用真实 `_number_supported`，不是语义通过回执；原节点的模型/证据/循环门仍独立执行。
+
+同一完整示例另核对四个混合指标场景：1–16 请求/秒条件和 TPOT 开销可共存，50% 移除、98.4%/92.0% 成功率及64×负载减少可共存；把区间端点改成17或把移除比例50%当成功率均拒绝。示例仅执行机械数值绑定，不生成原生审查回执。
 
 ## 验证依据与维护
 

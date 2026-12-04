@@ -12,9 +12,10 @@ from sage_vllm_daily.schemas import (
 
 
 class ExplodeCards(FlatMapFunction):
-    def __init__(self, run_id, guard, demo=False, no_review=False):
+    def __init__(self, run_id, guard, demo=False, no_review=False, terminal_reuse=None):
         super().__init__()
         self.run_id, self.guard, self.demo, self.no_review = run_id, guard, demo, no_review
+        self.terminal_reuse = terminal_reuse
 
     def execute(self, batch):
         if "snapshot" in batch:
@@ -23,6 +24,13 @@ class ExplodeCards(FlatMapFunction):
         batch.setdefault("budgets", {})
         batch["review_log"] = []
         batch["review_disabled"] = self.no_review
+        if self.terminal_reuse is not None:
+            if self.no_review or self.demo:
+                raise ValueError("Terminal reuse requires the original live review")
+            self.terminal_reuse.unchanged()
+            batch["_terminal_reuse"] = self.terminal_reuse
+            batch["_terminal_reused_ids"] = []
+        receipts = {r.event_id: r for r in batch.get("analysis_receipts", [])}
         ids = tuple(card.card_id for card in batch["cards"])
         if len(set(ids)) != len(ids):
             raise ValueError("Duplicate input card_id")
@@ -32,6 +40,37 @@ class ExplodeCards(FlatMapFunction):
         messages = []
         for original in batch["cards"]:
             card = original.model_copy(deep=True)
+            retained = (
+                self.terminal_reuse.match(
+                    card, receipts.get(card.card_id), batch.get("analysis_fingerprint")
+                )
+                if self.terminal_reuse is not None
+                else None
+            )
+            if retained is not None:
+                records = self.terminal_reuse.logs[card.card_id]
+                budget = Budget.from_config(card.card_id, self.guard, timing="active")
+                used = records[-1]["usage"]
+                budget.tokens, budget.tool_calls = used["tokens"], used["tool_calls"]
+                budget._elapsed = used["seconds"]
+                budget.round = retained.round
+                messages.append(
+                    CardMessage(
+                        self.run_id,
+                        retained,
+                        budget,
+                        context,
+                        round=retained.round,
+                        status=retained.final_status,
+                        verdict=retained.review_history[-1],
+                        review_log=[dict(record) for record in records],
+                    )
+                )
+                batch["_terminal_reused_ids"].append(card.card_id)
+                batch["trace"].record(
+                    kind="terminal_reuse", card_id=card.card_id, status="retained_original"
+                )
+                continue
             budget = batch["budgets"].get(card.card_id)
             if budget is None:
                 budget = Budget.from_config(card.card_id, self.guard, timing="active")

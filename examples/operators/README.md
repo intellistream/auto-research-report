@@ -9,9 +9,13 @@ python examples/operators/run_examples.py --all
 python examples/operators/run_examples.py --case SearchAgentNode
 ```
 
-脚本为 20 个公共算子类各提供一个命名案例，输出 JSON 摘要。完整输入来自现有 events.json、annotations.json、review/correct.json、workflow/CollectionBundle.example.json。各案例、导入和公用构造函数均位于 run_examples.py。日报节点使用 `operators/` 的规范导入，运行消息使用 `runtime/`，采集节点继续使用 `retrieval/`。每份[算子文档](../../docs/operators/README.md)展示对应函数及其输入输出断言。CI 运行全部案例。
+脚本为 20 个公共算子类各提供一个命名案例，另登记联合恢复案例 `InitialTerminalReuse`，合计 21 个 CASES，输出 JSON 摘要。完整输入来自现有 events.json、annotations.json、review/correct.json、workflow/CollectionBundle.example.json。各案例、导入和公用构造函数均位于 run_examples.py。日报节点使用 `operators/` 的规范导入，运行消息使用 `runtime/`，采集节点继续使用 `retrieval/`。每份[算子文档](../../docs/operators/README.md)展示对应函数及其输入输出断言。CI 运行全部案例。
 
-例子调用真实算子方法，但模型/搜索使用固定代理和合成材料，不发HTTP请求、不读密钥。`SearchEvents` 案例构造同一PR的两条事件、明确base/head及带hunk的真实patch片段，并加入一篇带 `v1` 和归档摘要的 arXiv 论文，验证分别生成一个 PR subject 与一个 PaperSubject；`AnalyzeEvents` 既验证旧事件附件原样保留，也验证 PR 只生成一张卡、论文问题为陈述句且机制采用 `Key idea + Design` 结构。`ExplodeCards` 案例对比 `body_semantics` 的正文回退限制，并展示同地址下的版本补齐/冲突；`ReviewAgentNode` 案例展示缺口阻止放行、截断只记录、同PR补查后解除。文件示例使用TemporaryDirectory，退出后清理；输出不记录真实临时路径。此脚本说明单节点接口，整图执行仍使用已有demo和测试。
+例子调用真实算子方法，但模型/搜索使用固定代理和合成材料，不发HTTP请求、不读密钥。`SearchEvents` 案例构造同一PR的两条事件、明确base/head及带hunk的真实patch片段，并加入一篇带 `v1` 和归档摘要的 arXiv 论文，验证分别生成一个 PR subject 与一个 PaperSubject；`AnalyzeEvents` 既验证旧事件附件原样保留，也验证 PR 只生成一张卡、论文问题为陈述句且机制采用 `Key idea + Design` 结构。`ExplodeCards` 案例对比 `body_semantics` 的正文回退限制，并展示同地址下的版本补齐/冲突；`ReviewAgentNode` 案例展示缺口阻止放行、截断只记录、同PR补查后解除。文件示例使用TemporaryDirectory，退出后清理；输出不记录真实临时路径。除下述联合恢复案例外，这些案例说明单节点接口；更广整图验证仍使用已有demo和测试。
+
+2026-12-04 实际执行的 `python examples/operators/run_examples.py --case InitialTerminalReuse` 使用完整合成 INITIAL、逐项回执、终态父卡、review_log、source SHA 和 inventory，调用真实 `load_terminal_reuse`、SAGE 审查图、CollectCards、SaveRun 与 `validated_initial_receipts`。只替换外部分析模型为计数 fixture、外部 reviewer 为真实规则实现，不手工构造通过 verdict。父档的 live/rule_and_llm 元数据仅用于合成合同输入，不是实际模型审核证明。输出为：2 张旧终态及行字节保留，仅 synthetic-doc-3 新分析/审查，原失败 3 tokens 保留且累计 12 tokens；错误来源摘要和父档漂移均 ValueError。临时父档也由真实规则/图/SaveRun 生成，最终篡改负例仅发生在临时目录；不读取或修改实际日报档案。
+
+同日的 `ReviewAgentNode` 案例增加完整合成表格断言：真实数值绑定函数识别明示 rowspan/colspan、mean±SD 的 mean 和 caption 点名结果组的 SR 单位；3 个正确读数可绑定，5 个 SD/错单位/错列/相对百分率混用拒绝。输入和断言在 `table_literal_binding()`，输出摘要见[节点说明](../../docs/operators/card-review/review-agent-node.md)。它只验证机械词法绑定，不表示模型已确认结论或允许跳过原规则门。
 
 重点边界包括：数据源结束、北京时间筛选与事件上限、零卡和重复ID、过滤路由、异常轮数兜底、补查新增证据、修订后下一轮、收齐前None与重复终态、保存冲突、检查点哈希改变和不完整采集门控。更多异常场景参考各页链接的已有tests。
 

@@ -318,8 +318,10 @@ def run_pipeline(
     }
     if analysis_progress is not None:
         metadata["analysis_progress_path"] = str(analysis_progress)
+    terminal_reuse = None
     if analysis_checkpoint is not None:
         from sage_vllm_daily.contracts.stages import AnalysisCheckpoint
+        from sage_vllm_daily.orchestration.analysis_recovery import load_terminal_reuse
 
         analysis_checkpoint = Path(analysis_checkpoint).resolve()
         checkpoint_bytes = analysis_checkpoint.read_bytes()
@@ -331,6 +333,21 @@ def run_pipeline(
             "retry_events": len(prior_analysis.failures),
             "mode": "reuse_initial_cards_new_downstream_run",
         }
+        if (
+            daily_report
+            and direct_reader_writing
+            and collection is not None
+            and targeted_rework
+            and annotations is None
+            and not no_review
+        ):
+            terminal_reuse = load_terminal_reuse(
+                analysis_checkpoint, day=day, source_sha256=source_digest, guard=guard
+            )
+            if terminal_reuse is not None:
+                metadata["initial_analysis_reuse"]["mode"] = (
+                    "reuse_initial_and_hash_bound_terminal_cards"
+                )
     env = LocalEnvironment(f"sage-vllm-daily-{run_id}")
     resources = CardGraphResources()
     try:
@@ -372,6 +389,7 @@ def run_pipeline(
             profile=report_profile,
             targeted_rework=targeted_rework,
             defer_reader_rework=defer_reader_rework,
+            terminal_reuse=terminal_reuse,
         )
         if daily_report and not direct_reader_writing:
             from sage_vllm_daily.operators.report.write_content import WriteReportCards

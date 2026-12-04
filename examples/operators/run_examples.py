@@ -3,9 +3,12 @@
 import argparse
 import hashlib
 import json
+import sys
+from contextlib import redirect_stdout
 from datetime import date, datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from sage.runtime import StopSignal
 
@@ -673,6 +676,186 @@ def explode_cards():
     }
 
 
+def initial_terminal_reuse():
+    """Synthetic failed INITIAL -> real SAGE terminal branch -> immutable SaveRun."""
+    from sage.foundation import BatchFunction, SinkFunction
+    from sage.runtime import LocalEnvironment
+
+    from sage_vllm_daily.orchestration import analysis_recovery as recovery
+    from sage_vllm_daily.orchestration.review import build_card_review_graph
+    from sage_vllm_daily.runtime.card import CardGraphResources
+
+    config = guard().model_copy(update={"max_rounds": 1})
+    templates = {card.card_id: card for card in analyzed_batch()["cards"]}
+    prepared = SelectDailyEvents(DAY, 20).execute(
+        {"snapshot": read_snapshot(EXAMPLES / "events.json")}
+    )
+    missing = "synthetic-doc-3"
+    source_sha = hashlib.sha256((EXAMPLES / "events.json").read_bytes()).hexdigest()
+
+    class SyntheticAnalysis:
+        """Only the external model is replaced; AnalyzeEvents writes real receipts."""
+
+        fail = True
+        calls = []
+
+        def __init__(self, config, *, budget, trace):
+            self.budget = budget
+
+        def analyze(self, event, evidence, **kwargs):
+            self.calls.append(event.event_id)
+            self.budget.tokens += 3
+            if self.fail and event.event_id == missing:
+                raise ValueError("Synthetic initial failure")
+            return templates[event.event_id].model_copy(deep=True)
+
+    class CountingRules:
+        calls = []
+
+        def review(self, card, round):
+            self.calls.append(card.card_id)
+            return CompositeReviewer().review(card, round)
+
+    class Source(BatchFunction):
+        def __init__(self, batch):
+            super().__init__()
+            self.batch = batch
+
+        def execute(self):
+            batch, self.batch = self.batch, None
+            return batch if batch is not None else StopSignal("done")
+
+    class Output(SinkFunction):
+        def __init__(self, results):
+            super().__init__()
+            self.results = results
+
+        def execute(self, batch):
+            self.results.append(batch)
+
+    def graph(batch, reuse=None):
+        env = LocalEnvironment("operator-terminal-reuse")
+        resources, results = CardGraphResources(), []
+        # Inject a real rule reviewer instead of an external model. No verdict is
+        # manufactured: original checks, guards, routing and collection all run.
+        with (
+            redirect_stdout(sys.stderr),
+            patch.object(ReviewAgentNode, "make_agent", lambda self, msg: CountingRules()),
+        ):
+            try:
+                build_card_review_graph(
+                    env,
+                    env.from_batch(Source, batch),
+                    "synthetic-reuse",
+                    config,
+                    resources=resources,
+                    terminal_reuse=reuse,
+                ).sink(Output, results)
+                env.submit(autostop=True)
+            finally:
+                try:
+                    resources.close()
+                finally:
+                    env.close()
+        assert len(results) == 1
+        return results[0]
+
+    def save(batch, destination):
+        batch = RenderDraft(DAY, synthetic=True).execute(batch)
+        batch = ReportReviewLoopOperator(config).execute(batch)
+        SaveRun(
+            destination,
+            {
+                # These are synthetic live-shaped artifacts for the verifier,
+                # not evidence of any actual LLM or production review.
+                "mode": "live",
+                "report_date": str(DAY),
+                "source_sha256": source_sha,
+                "review_enabled": True,
+                "review_mode": "rule_and_llm",
+                "review_guard": config.model_dump(),
+                "analysis_fingerprint": batch["analysis_fingerprint"],
+            },
+        ).execute(batch)
+        # run_pipeline normally writes this inventory after SaveRun.
+        (destination / "pr-inventory.json").write_text(
+            json.dumps(
+                {
+                    "day": str(DAY),
+                    "cards_sha256": recovery.digest((destination / "cards.jsonl").read_bytes()),
+                    "collection_manifest_sha256": source_sha,
+                    "analysis_failures": [
+                        f.model_dump(mode="json") for f in batch["analysis_failures"]
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    with TemporaryDirectory(prefix="operator-terminal-reuse-") as directory:
+        root = Path(directory)
+        checkpoint = root / "old.analysis/analysis.json"
+        original = AnalyzeEvents(
+            None,
+            None,
+            config,
+            agent_factory=SyntheticAnalysis,
+            continue_analysis_failures=True,
+            progress_path=checkpoint,
+        ).execute(dict(prepared))
+        save(graph(original), root / "old")
+        assert SyntheticAnalysis.calls == list(templates)
+        assert CountingRules.calls == list(templates)[:2]
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        wrong_source = expect_error(
+            ValueError,
+            lambda: recovery.load_terminal_reuse(
+                checkpoint, day=DAY, source_sha256="f" * 64, guard=config
+            ),
+        )
+        plan = recovery.load_terminal_reuse(
+            checkpoint, day=DAY, source_sha256=source_sha, guard=config
+        )
+        SyntheticAnalysis.fail = False
+        SyntheticAnalysis.calls, CountingRules.calls = [], []
+        progress = root / "new.analysis/analysis.json"
+        analyzed = AnalyzeEvents(
+            None,
+            None,
+            config,
+            agent_factory=SyntheticAnalysis,
+            reuse_checkpoint=checkpoint,
+            progress_path=progress,
+        ).execute(dict(prepared))
+        save(graph(analyzed, plan), root / "new")
+        assert SyntheticAnalysis.calls == CountingRules.calls == [missing]
+        current = recovery.rows((root / "new/cards.jsonl").read_bytes())
+        assert all(current[key][1] == original[1] for key, original in plan.cards.items())
+        assert all(path.read_bytes() == raw for path, raw in before.items())
+        from sage_vllm_daily.contracts.stages import AnalysisCheckpoint
+
+        initial = AnalysisCheckpoint.model_validate_json(progress.read_bytes())
+        resolved, _ = recovery.validated_initial_receipts(root / "new", initial)
+        assert len(resolved) == 2
+        proof = json.loads((root / "new" / recovery.PROOF).read_bytes())
+        assert proof["new_review_calls_for_reused_cards"] == 0
+        assert proof["cumulative_usage"]["tokens"] == 12  # 9 old + 3 retried.
+        changed = root / "old/cards.jsonl"
+        changed.write_bytes(changed.read_bytes() + b"\n")
+        changed_parent = expect_error(ValueError, plan.unchanged)
+        return {
+            "synthetic": True,
+            "retained_terminal_cards": len(resolved),
+            "new_analysis_ids": SyntheticAnalysis.calls,
+            "new_review_ids": CountingRules.calls,
+            "retained_rows_byte_equal": True,
+            "historical_failure_tokens": 3,
+            "cumulative_tokens": proof["cumulative_usage"]["tokens"],
+            "wrong_source": wrong_source,
+            "changed_parent": changed_parent,
+        }
+
+
 COMMENT_LOCATOR = "https://github.com/vllm-project/vllm/pull/1#issuecomment-8"
 
 
@@ -816,9 +999,81 @@ def review_agent_node():
             ],
             "omitted_still_passes": omitted_message.status,
             "omitted_count": omitted_message.review_log[-1]["evidence_completeness"]["omitted"],
+            "table_literal_binding": table_literal_binding(),
         }
     finally:
         node.close()
+
+
+def table_literal_binding():
+    """Synthetic source text checks lexical binding, never a semantic pass."""
+    from sage_vllm_daily.review.profile import ReportProfile
+    from sage_vllm_daily.review.rules import _context_numbers, _number_supported, extract_numbers
+
+    throughput = (
+        "HTML anchor: #T1\nTable 1: Synthetic measurements; mean ± sample SD.\n"
+        "Model | Method | Decode (tok/s) | Latency (ms)\n"
+        "Example [rowspan=2] | Base | 120 ± 5 | 10 ± 2\n"
+        "Patch | 150 ± 6 | 8 ± 1\n"
+    )
+    success = (
+        "HTML anchor: #T2\nTable 2: Suite (SR%, ↑) results.\n"
+        "Method [rowspan=2] | Suite [colspan=2] | Latency (ms) [rowspan=2]\n"
+        "Task A | Task B\nBase | 80 | 75 | 10\nPatch | 90 | 85 | 8\n"
+    )
+    readings = [
+        (throughput, "decode throughput 150 tok/s", True),
+        (throughput, "latency 8 ms", True),
+        (throughput, "decode throughput 6 tok/s", False),
+        (throughput, "decode throughput 8 tok/s", False),
+        (throughput, "latency 150 ms", False),
+        (success, "Suite success rate 90%", True),
+        (success, "success rate 8%", False),
+        (success, "relative improvement by 90%", False),
+    ]
+    for source, claim, expected in readings:
+        assert (
+            _number_supported(extract_numbers(claim)[0], claim, [source], ReportProfile())
+            is expected
+        )
+    mixed_readings = [
+        (
+            "At 1–16 requests/s, median TPOT overhead is 1.4–3.8%.",
+            "模型在1–16请求/秒的压力设置下，TPOT开销为1.4–3.8%",
+            True,
+        ),
+        (
+            "At 1–16 requests/s, median TPOT overhead is 1.4–3.8%.",
+            "模型在1–17请求/秒的压力设置下，TPOT开销为1.4–3.8%",
+            False,
+        ),
+        (
+            "Success rate is evaluated on SyntheticQA. At d=128 the proposed score "
+            "and random selection reach 98.4% and 92.0% at 50% removal (64×).",
+            "PCA维度d=128加50%移除时成功率为98.4%、特征负载降低64×，基线成功率为92.0%",
+            True,
+        ),
+        (
+            "Success rate is evaluated on SyntheticQA. At d=128 the proposed score "
+            "and random selection reach 98.4% and 92.0% at 50% removal (64×).",
+            "成功率为50%",
+            False,
+        ),
+    ]
+    for source, claim, expected in mixed_readings:
+        assert (
+            all(
+                _number_supported(number, claim, [source], ReportProfile())
+                for number in _context_numbers(claim, ReportProfile())
+            )
+            is expected
+        )
+    return {
+        "supported_literals": 3,
+        "rejected_wrong_statistic_unit_column_or_ratio": 5,
+        "mixed_metric_supported": 2,
+        "mixed_metric_rejected_wrong_endpoint_or_percentage_object": 2,
+    }
 
 
 def search_agent_node():
@@ -1106,6 +1361,7 @@ CASES = {
     "SelectDailyEvents": select_daily_events,
     "AnalyzeEvents": analyze_events,
     "ExplodeCards": explode_cards,
+    "InitialTerminalReuse": initial_terminal_reuse,
     "ReworkCards": rework_cards,
     "MergeRework": merge_rework,
     "ReviewAgentNode": review_agent_node,

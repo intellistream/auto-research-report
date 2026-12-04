@@ -273,23 +273,33 @@ def _sections(root: _Node, url: str, want: tuple[str, ...]):
             yield url + ("#" + quote(anchor, safe=".") if anchor else ""), content
 
 
+def _table_grid(node: _Node) -> bool:
+    return node.tag == "table" or (
+        node.tag == "span" and "ltx_tabular" in (node.attrs.get("class") or "").split()
+    )
+
+
 def _tables(root: _Node, url: str):
     seen = set()
     containers = set()
     for node in root.walk():
-        if node.tag != "table" or any(a.tag == "table" for a in node.ancestors()):
+        if not _table_grid(node) or any(_table_grid(a) for a in node.ancestors()):
             continue
         container = next(
             (a for a in node.ancestors() if "ltx_table" in (a.attrs.get("class") or "").split()),
             node,
         )
+        # LaTeXML's span grid is evidence only inside an explicitly labelled
+        # table container. Ordinary spans and equation/layout grids stay out.
+        if node.tag == "span" and container is node:
+            continue
         if id(container) in containers:
             continue
         containers.add(id(container))
         captions = [n for n in container.walk() if n.tag in {"caption", "figcaption"}]
         caption = " ".join(_text(n) for n in captions)
         anchor = container.attrs.get("id") or node.attrs.get("id") or ""
-        number = re.search(r"\bTable\s+([A-Z]?\d+)\b", caption, re.I) or re.search(
+        number = re.search(r"\bTable\s+([A-Z](?:\.)?\d+|\d+)\b", caption, re.I) or re.search(
             r"(?:^|\.)T(\d+)$", anchor
         )
         if not number:
@@ -304,11 +314,20 @@ def _tables(root: _Node, url: str):
         if anchor:
             lines.append("HTML anchor: " + url + "#" + quote(anchor, safe="."))
         for row in container.walk():
-            if row.tag != "tr":
+            if row.tag != "tr" and not (
+                row.tag == "span" and "ltx_tr" in (row.attrs.get("class") or "").split()
+            ):
                 continue
+            grid = next((a for a in row.ancestors() if _table_grid(a)), None)
+            if grid is None or any(_table_grid(a) for a in grid.ancestors()):
+                continue  # Nested grids cannot contribute rows to the outer table.
             cells = []
             for cell in row.children:
-                if not isinstance(cell, _Node) or cell.tag not in {"td", "th"}:
+                if not isinstance(cell, _Node) or not (
+                    cell.tag in {"td", "th"}
+                    or cell.tag == "span"
+                    and {"ltx_td", "ltx_th"} & set((cell.attrs.get("class") or "").split())
+                ):
                     continue
                 value = _text(cell)
                 spans = [
@@ -328,7 +347,8 @@ def _table_context_locators(root: _Node, url: str, table_numbers) -> set[str]:
     selected = set(table_numbers)
     locators = set()
     for locator, text in _tables(root, url):
-        if int(locator.rsplit("#T", 1)[1]) not in selected:
+        label = locator.rsplit("#T", 1)[1]
+        if not label.isdecimal() or int(label) not in selected:
             continue
         match = re.search(r"^HTML anchor: (\S+)$", text, re.M)
         node = by_id.get(unquote(urlsplit(match[1]).fragment)) if match else None
@@ -592,7 +612,8 @@ class ArxivClient:
         items = [
             _item("arxiv_table", loc, text, retrieved_round)
             for loc, text in _tables(root, url)
-            if table_numbers is None or int(loc.rsplit("#T", 1)[1]) in table_numbers
+            if table_numbers is None
+            or ((label := loc.rsplit("#T", 1)[1]).isdecimal() and int(label) in table_numbers)
         ]
         if table_numbers is not None:
             found = {int(item.locator.rsplit("#T", 1)[1]) for item in items}

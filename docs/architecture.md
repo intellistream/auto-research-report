@@ -88,6 +88,8 @@ flowchart TB
 
 图执行的单卡预算采用累计活动处理时间；等待其他卡不计入，token和工具调用跨轮累计。首次分析错误保存成功卡片、失败清单和trace到本次运行的.failed目录，不写正常草稿。离线阶段JSON重放会创建新预算，不是生产恢复能力。后文既有流程与产物说明在此基础上阅读。
 
+2026-12-04 恢复合同核对：生产 `--analysis-checkpoint` 可从其同属运行的已封存父档恢复匹配的原终态；AnalyzeEvents 的公共交接不变，ExplodeCards 内部接收已验证 TerminalReuse，沿既有 TerminalCards 旁路进入 CollectCards。缺失卡继续原分析/审查，SaveRun 保留旧卡/日志行字节，并封存 `initial-terminal-reuse.json` 与 `analysis-checkpoint-parent/`。原失败和累计用量不清零，旧 escalated 保留未决。这是[有 SHA 血缘的终态复用](contracts/stages.md#已封存终态与首次分析检查点的联合恢复)，不恢复模型会话或未完成轮次；未新增图节点、连接或并行度，既有图布局及图版本日期不变。
+
 最近核对：**2026-11-16，PR/论文版本化首次分析交接**。本文对照 `run_pipeline()` 的 `env.pipeline` 描述当前运行链。`run --input` 仍使用 v1 快照事件。`run --collection` / `run --collect` 以 PR subject 或版本化 `PaperSubject` 生成 v1 分析卡。卡片循环、ResearchAgent、LLMReviewer、SearchAgent 同时支持扩展 v2 卡片，`eval` 已使用它们（v2 完整重新分析暂保守返回 cannot_fix）。独立的 [v2 证据契约](evidence-contract-v2.md) 与 [日报验收规范](report-acceptance.md) 尚未全面替换日报主链输入。
 
 采集链的命令与迁移边界见 [Collect 兼容说明](compatibility/collect.md)。当前链为：`SourceRetrieval → PersistCollectionCheckpoint → CollectionReceipt`。`CollectionBundle` 是跨来源采集契约；当前批量采集支持 GitHub 与 arXiv。`run --collect` 已把两类来源的采集、回放和首次分析串联：GitHub 按 PR 聚合并默认归档实际 patch，arXiv 按论文版本交付归档摘要；版本缺失的论文拒绝进入首次分析。[统一研究工作流协议](operator-contracts.md) 中的其他目标节点不能视作全部已经接线。
@@ -329,10 +331,10 @@ task_id / card_id、revision / round、claim_id / field，并转换 materials。
 `AnalyzeEvents` 在 fixture 模式读取预制 Analysis，在模型模式调用 ResearchAgent.analyze。
 模型模式从初次分析开始创建每卡 Budget，传入后续审查、补查与修订，不能每轮重置。
 `ExplodeCards` 为 v1 原 event.body 建立初始 EvidenceItem，不相关卡也进入三个 Agent 节点的循环。
-第一处分流仅跳过 no-review 和 EmptyBatch；is_terminal 另认可已 passed / escalated 消息，
+第一处分流跳过 no-review、EmptyBatch 及完整验证父档后复用的终态；is_terminal 认可原 passed / escalated 消息，
 不再产生 not_relevant 终态。参考 run_review_loop 使用同一规则和门控。
 不相关判定经审查成立则 auto_passed，仍不进入正文；升级后进入“待核实”，标注“不相关判定存疑”。
-循环只接受全新 pending 卡，尚不支持恢复历史轮次。
+进入新审查循环的卡仍必须全新 pending。已封存终态只走原旁路，不重开历史轮次；未封存的运行中循环状态不能由此恢复。
 
 每轮先检查预算，再用去掉 review_history / revision_notes 的全新卡片视图审查。
 CompositeReviewer 合并规则与模型问题，模型 pass 不能覆盖规则失败。
@@ -444,7 +446,7 @@ review_log.before 与最终卡计算，不增添卡片身份字段。原 relevan
 | 写盘失败或 SAGE 结束但没有最终 manifest | 返回非零；可能保留 `.pending`，不得当作成功产物；完整性不能仅凭目录存在判断 |
 
 自动审查升级与运行失败是不同结果。退出 0 / draft_ready 都不代表事实审核通过；须同时查看卡片状态、
-report_review 和人工审核意见。没有自动发布、持久化循环恢复或模型备用切换。
+report_review 和人工审核意见。没有自动发布、未完成模型会话/轮次的持久化恢复或模型备用切换；已封存终态复用见上文恢复合同。
 已有 harness 对传输/结构化输出提供有限重试，采集器也有 HTTP 有限重试；它们不构成整次任务恢复。
 
 ## 评估报告与质量边界

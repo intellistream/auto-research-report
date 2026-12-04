@@ -4,7 +4,7 @@
 
 分类：汇总与报告输出。SAGE类型：SinkFunction。主责与交接评审方见[负责人表](../../contributing/ownership.md)。
 
-最近核对：2026-10-29；源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L159)。本文说明当前实现；示例使用合成输入和离线代理。
+最近核对：2026-12-04；历史源码基线：[fb12e5d](https://github.com/intellistream/auto-research-report/blob/fb12e5ddce272e6b3901e0952e857b44ce5071c7/src/sage_vllm_daily/pipeline.py#L159)。本文说明当前实现；示例使用合成输入和离线代理。
 
 ## 图中位置
 
@@ -48,13 +48,18 @@ def execute(self, batch):
 | 字段/返回值 | 类型与语义 |
 | --- | --- |
 | Python返回值 | None，Sink不向下游输出业务消息 |
-| 目录产物 | 13 个文件，包括快照、搜索摘要、分析失败、逐项分析回执及写作凭据。manifest.review_status 固定为 needs_review |
+| 目录产物 | 无终态复用时为 13 个基础文件，包括快照、搜索摘要、分析失败、逐项分析回执及写作凭据。manifest.review_status 固定为 needs_review |
+| 终态复用附加产物 | `initial-terminal-reuse.json` 与 `analysis-checkpoint-parent/`；manifest.initial_terminal_reuse 绑定 proof SHA、schema 和复用数量，详见[运行产物](../../contracts/report-and-artifacts.md) |
 
 批次和对象的字段定义见[公共数据结构索引](../../contracts/README.md)。Python对象与JSON表达分别说明，外部完整模型字段以源码定义为准。
 
 ## 异常与限制
 
 落盘前先校验 ReportBatch。路径冲突、序列化或磁盘错误可能留下 `.pending` 暂存目录。首次分析阶段可留存独立检查点，SaveRun 将本批失败写入 `analysis-failures.json`，并把每项 succeeded/failed/reused、输入/策略摘要及 token/tool/active seconds 写入 `analysis-receipts.json`。manifest 的 `analysis_accounting` 分别记录输入、成功、复用、失败和未追踪数量；`complete` 只有在回执恰好覆盖全部分析输入时为 true。旧产物没有回执时以 `untracked` 明示，不能作为分析完成。分析或写作有失败时 manifest 记录 `partial_draft`。
+
+2026-12-04 核对：收到内部 `terminal_reuse` 时，再验父档未变且复用卡/日志与原对象精确相同，随后将其原 JSONL 行字节写入新档（包括原换行），不重新序列化这些行。父 INITIAL、终态、逐轮记录、trace、回执、失败和 inventory 原字节复制到 `analysis-checkpoint-parent/`，历史失败和 prior/attempt/cumulative 用量进入独立 proof；本次 `reused` 零新增分析用量不代表历史用量为零。父档改变、复用卡/日志改变均拒绝完成保存。原父目录和旧回执不修改。
+
+封存文件的边界检查先规范化父目录和目标路径，因此 Windows 的同目录 8.3 临时路径别名可正常使用；绝对文件名、`..`、反斜杠及指向父目录外的链接仍拒绝。正常与逃逸反例见 `tests/test_initial_terminal_reuse.py`；完整封存仍由上述 `InitialTerminalReuse` 示例执行。
 
 ## 状态与副作用
 
@@ -118,6 +123,8 @@ def save_run():
 ```
 
 完整运行方式和边界见[示例说明](../../../examples/operators/README.md)。模型示例是固定fake输出，不代表真实服务质量。
+
+附加产物的完整合成案例：`python examples/operators/run_examples.py --case InitialTerminalReuse`。2026-12-04 实际执行证明 2 张旧卡原行字节一致、只分析/审查第 3 张卡、累计 12 tokens（含原失败 3 tokens），并用 `validated_initial_receipts` 重验封存血缘；错误来源和父档漂移均拒绝。无复用的 `SaveRun` 案例仍为原 13 文件。
 
 ## 验证依据与维护
 
