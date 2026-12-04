@@ -75,6 +75,17 @@ performance or fixes a failure that blocks starting inference, accepting request
 or completing generation. An evidenced optimization can qualify without benchmark
 numbers. New launcher examples, test configurations, documentation, ordinary
 correctness tests and CI maintenance need evidence of that direct impact.
+For papers, locate the contribution's before/after change in inference-time
+execution; distinguish it from samples generated during training. Fewer
+generator evaluations inside an RL training rollout still describe training
+work. Reusing an already few-step checkpoint and improving quality at the same
+deployed sampler or budget does not by itself establish a new inference
+execution change. Comparisons with a different pretrained initialization do not
+establish that change either. Conversely, a training method can qualify when
+source evidence shows that it introduces different deployed computation, such
+as fewer inference steps or a replacement forward operator. Apply the supplied
+policy in both directions; infer neither inclusion nor exclusion from the
+method being trained or from inference-quality measurements alone.
 The verdict judges whether the supplied classification AND its reason are
 supported; it is not a second relevant/irrelevant label. `supported` does not
 mean relevant, and `unsupported` does not mean irrelevant.
