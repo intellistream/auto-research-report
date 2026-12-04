@@ -1,6 +1,6 @@
 # 已交付 Card 的日报组装接口
 
-核对日期：2026-11-08。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，冻结响应 `daily-report-responses/0.3`。开发阶段统一使用当前版本，不提供旧分类、旧输入或旧报告的读取和迁移。
+核对日期：2026-11-15。可执行定义：[daily_report.py](../../src/sage_vllm_daily/contracts/daily_report.py)、[report_sections.py](../../src/sage_vllm_daily/contracts/report_sections.py)。当前输入 `daily-report-input/0.2`，报告 `daily-report/0.4`，冻结响应 `daily-report-responses/0.3`。开发阶段统一使用当前版本，不提供旧分类、旧输入或旧报告的读取和迁移。
 
 ## 上游一级分类
 
@@ -53,6 +53,12 @@ Schema：[当前分类 v2](../../schemas/report-section-v2.schema.json)。Card v
 归纳单独接收最终章节、最终中文标题和展示正文，排除待处理条目。归纳只概括问题和改动方向，测量读数及量级留在条目正文。模型仍返回完整中文纯文本。实时模型组稿对章首导语和归纳增加独立事实核对，须引用程序分配的交付条目编号作为依据。核对失败时只替换对应导语或归纳，保留原分组与正文。
 
 对于待核查且已有证据的 Card，程序为原始段落分配编号。原始证据优先取 PR 正文或论文摘要，总量上限 16000 字符。单独提取的至多六项来源事实仅作阅读提示，提取失败时直接核对原文。复核逐栏对照来源关系、草稿关系及来源编号。已通过的字段继续使用，失败字段依据原文局部重写并复核。格式检查通过的候选先接受事实核对，再简化未解释的术语。简写需复核，仍未通过时可保留有依据的中文描述及至多两个来自原文的必要名称，不能保留源码路径。无法保留可读且有依据的描述时显示自动核对未通过，运行清单记录具体原因。待核查状态、原 Card 和审查凭据保留。
+
+## 章首导语与当日聚焦
+
+新模型生成的章首导语 intro 目标25—45字符，最多60字符（含空格和标点），用一句话说明本章当天的主要具体问题及必要范围。超长沿用已有的一次格式修正，仍不符则使用既有失败处理，不机械截句。
+
+导语仍随本章分组请求一起生成，使用原有输入与事实复核；报告字段、完成状态和 Word/Markdown 章首结构不变。网站直接复用现有 chapters[i].intro 或 Word 章首导语展示“当日聚焦”，不另生成总结。新生成长度限制不用于截断已保存的导语。
 
 ## 输出
 
